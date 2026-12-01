@@ -18,7 +18,7 @@ use std::{
 mod replay;
 pub(super) use replay::replay;
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,

@@ -18,6 +18,11 @@ expanded tokens to stdout. Source messages and the count of shipped semantic
 pages go to stderr. The command can publish managed auxiliary files.
 Use `source-pdf` to paint and write the PDF.
 
+Add `--typeset` to the saved-format command to run the same paragraph layout,
+page builder, and shipout used by `source-pdf`. This checks source execution
+and publishes authorized auxiliary files without loading visual font programs
+or writing a PDF. Leftover document tokens are errors in this mode.
+
 ```powershell
 ./target/release/latech run-format --format target/latex.ltf job.tex `
   --texmf-tree D:/texlive/2026/texmf-dist --managed-output job.aux `

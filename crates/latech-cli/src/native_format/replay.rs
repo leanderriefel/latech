@@ -16,6 +16,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
     let mut trees = Vec::<Rc<TexLiveTree>>::new();
     let mut budget = None;
     let mut interaction = None;
+    let mut typeset = false;
     while let Some(option) = args.next() {
         match option.to_str() {
             Some("-I" | "--include-directory") if roots < 64 => {
@@ -48,6 +49,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
             Some(option) if option == "--interaction" || option.starts_with("--interaction=") => {
                 crate::parse_interaction_option(option, &mut args, &mut interaction)?;
             }
+            Some("--typeset") if !typeset => typeset = true,
             _ => {
                 return Err(format!(
                     "unknown, repeated, or excessive run-format option: {option:?}"
@@ -73,20 +75,33 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;
     }
-    loop {
-        match engine.next() {
-            Ok(Some(token)) => crate::print_expanded_token(&engine, token),
-            Ok(None) => break,
-            Err(error) => {
-                crate::report_project_diagnostics(engine.source_map(), Some(&error));
+    let (mut map, diagnostics, shipped_pages) = if typeset {
+        engine.enable_source_typesetting()?;
+        match latech_pdf::execute_source(&mut engine) {
+            Ok(job) => (job.map, job.diagnostics, job.pages.pages().len()),
+            Err(failure) => {
+                crate::report_project_diagnostics(&failure.source_map, Some(&failure.error));
                 return Ok(ExitCode::FAILURE);
             }
         }
-    }
-    let diagnostics = engine.diagnostic_count();
+    } else {
+        loop {
+            match engine.next() {
+                Ok(Some(token)) => crate::print_expanded_token(&engine, token),
+                Ok(None) => break,
+                Err(error) => {
+                    crate::report_project_diagnostics(engine.source_map(), Some(&error));
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        (
+            engine.take_source_map(),
+            engine.diagnostic_count(),
+            engine.shipped_pages().len(),
+        )
+    };
     let execution_tokens = engine.execution_token_count();
-    let shipped_pages = engine.shipped_pages().len();
-    let mut map = engine.take_source_map();
     // The .ltf files and tree indexes are host configuration inputs. Protect
     // them from output replacement without granting them to the TeX provider.
     map.binary_sources.push(BinarySource {

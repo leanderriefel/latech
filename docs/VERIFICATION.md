@@ -3772,3 +3772,12 @@ The 144 DPI comparison with TeX Live, dvips, and Ghostscript puts both figure
 bounds within one pixel. Revoking the grant preserves existing native output.
 Workbench also preserves the previous successful preview and recovers when the
 source returns to the authorized figure.
+
+## Saved-format typesetting replay
+
+`run-format --format` with `--typeset` runs the source paragraph and page
+builders without painting a PDF. Both passes of the standard book ship 13
+semantic pages and match the PDF compiler's AUX and TOC bytes. An unsupported
+document command keeps the prior artifacts intact. Three original LaTeX2e
+cases for paragraph line counts and club penalties also match the complete
+live pdfTeX logs over two passes.
