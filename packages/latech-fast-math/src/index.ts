@@ -26,7 +26,9 @@ const enum Code {
   CarriageReturn = 13,
   Space = 32,
   Percent = 37,
+  Ampersand = 38,
   Prime = 39,
+  Star = 42,
   Dot = 46,
   OpenBracket = 91,
   Backslash = 92,
@@ -42,7 +44,28 @@ const enum End {
   Group = Code.CloseBrace,
   Index = Code.CloseBracket,
   Fence = -1,
+  Cell = Code.Ampersand,
 }
+
+const enum TableLayout {
+  Matrix,
+  Cases,
+  Aligned,
+}
+
+type TableEnvironment = readonly [layout: TableLayout, opening?: string, closing?: string];
+
+const tableEnvironments: Record<string, TableEnvironment | undefined> =
+  Object.assign(Object.create(null), {
+    matrix: [TableLayout.Matrix],
+    pmatrix: [TableLayout.Matrix, "(", ")"],
+    bmatrix: [TableLayout.Matrix, "[", "]"],
+    Bmatrix: [TableLayout.Matrix, "{", "}"],
+    vmatrix: [TableLayout.Matrix, "∣", "∣"],
+    Vmatrix: [TableLayout.Matrix, "∥", "∥"],
+    cases: [TableLayout.Cases, "{"],
+    aligned: [TableLayout.Aligned],
+  });
 
 interface Operator {
   markup: string;
@@ -76,6 +99,25 @@ function token(tag: string, text: string, attributes = ""): string {
 
 function row(body: string): string {
   return "<mrow>" + body + "</mrow>";
+}
+
+function fence(delimiter: string, form: "prefix" | "postfix"): string {
+  if (!delimiter) return "";
+  return token("mo", delimiter,
+    ' fence="true" stretchy="true" symmetric="true" form="' + form + '" lspace="0" rspace="0"');
+}
+
+function tableCell(layout: TableLayout, column: number, body: string): string {
+  if (layout === TableLayout.Aligned) {
+    if (column % 2 !== 0) {
+      return '<mtd style="text-align:left;padding-inline:0 0.5em">' +
+        (body ? EMPTY_ROW + body : "") + "</mtd>";
+    }
+    return '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0">' +
+      body + "</mtd>";
+  }
+  const start = layout === TableLayout.Cases ? '<mtd style="text-align:left">' : "<mtd>";
+  return start + body + "</mtd>";
 }
 
 function escapeText(text: string): string {
@@ -145,9 +187,10 @@ registerSymbols("mo", {
   uparrow: "↑", downarrow: "↓", updownarrow: "↕",
   Uparrow: "⇑", Downarrow: "⇓", Updownarrow: "⇕",
   forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", top: "⊤", bot: "⊥",
-  ldots: "…", cdots: "⋯",
+  ldots: "…", cdots: "⋯", ddots: "⋱",
   "%": "%", "#": "#", "&": "&", "$": "$", _: "_", backslash: "\\",
 }, ' stretchy="false"');
+registerSymbols("mi", { vdots: "⋮" }, ' mathvariant="normal"');
 unicode["−"] = ascii[45];
 
 const delimiters: Record<string, string | undefined> = Object.assign(Object.create(null), {
@@ -298,16 +341,24 @@ class Parser {
   private readList(end: End, depth: number, roman: boolean): string {
     this.checkDepth(depth);
     const { source } = this;
+    const stopAtControl = end === End.Fence || end === End.Cell;
     let body = "";
     let code = this.skipSpace();
     while (this.position < source.length) {
       if (code === end) {
-        this.position++;
+        if (end !== End.Cell) this.position++;
         return body;
       }
-      if (end === End.Fence && code === Code.Backslash && this.atControl("right")) {
-        this.position += 6;
-        return body;
+      if (stopAtControl && code === Code.Backslash) {
+        if (end === End.Fence) {
+          if (this.atControl("right")) {
+            this.position += 6;
+            return body;
+          }
+        } else if (source.charCodeAt(this.position + 1) === Code.Backslash ||
+          this.atControl("end") || this.atControl("cr")) {
+          return body;
+        }
       }
 
       let atom: Atom;
@@ -329,7 +380,7 @@ class Parser {
       }
     }
 
-    if (end === End.Source) return body;
+    if (end === End.Source || end === End.Cell) return body;
     const token = end === End.Group ? "}" : end === End.Index ? "]" : "\\right";
     throw new ParseError("Expected " + token, this.position);
   }
@@ -476,6 +527,8 @@ class Parser {
       }
       case "right":
         throw new ParseError("Unexpected \\right", start);
+      case "begin":
+        return this.readTable(start, depth + 1, roman);
       case "limits":
       case "nolimits":
       case "displaylimits":
@@ -506,9 +559,101 @@ class Parser {
     const name = code === Code.Backslash ? "\\" + this.readControlName() : this.source[start]!;
     const delimiter = delimiters[name];
     if (delimiter === undefined) throw new ParseError("Invalid delimiter " + shortName(name), start);
-    if (!delimiter) return "";
-    return token("mo", delimiter,
-      ' fence="true" stretchy="true" symmetric="true" form="' + form + '" lspace="0" rspace="0"');
+    return fence(delimiter, form);
+  }
+
+  private readEnvironmentName(): string {
+    if (this.skipSpace() !== Code.OpenBrace) {
+      throw new ParseError("Expected a braced environment name", this.position);
+    }
+    this.position++;
+    const { source } = this;
+    let name = "";
+    while (this.position < source.length) {
+      const start = this.position++;
+      const code = source.charCodeAt(start);
+      if (code === Code.CloseBrace) return name;
+      if (code === Code.OpenBrace || code === Code.Backslash) {
+        throw new ParseError("Invalid environment name", start);
+      }
+      if (code === Code.Percent) {
+        this.skipComment();
+        if (source.charCodeAt(this.position) === Code.CarriageReturn) this.position++;
+        if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
+      } else {
+        name += source[start]!;
+      }
+    }
+    throw new ParseError("Expected } after the environment name", this.position);
+  }
+
+  private readTable(start: number, depth: number, roman: boolean): string {
+    this.checkDepth(depth);
+    const name = this.readEnvironmentName();
+    const environment = tableEnvironments[name];
+    if (environment === undefined) {
+      throw new ParseError("Unsupported environment " + JSON.stringify(shortName(name)), start);
+    }
+    const [layout, opening = "", closing = ""] = environment;
+    const { source } = this;
+    if (layout === TableLayout.Aligned && this.skipSpace() === Code.OpenBracket) {
+      if (source.startsWith("[c]", this.position)) {
+        this.position += 3;
+      } else if (source.startsWith("[t]", this.position) || source.startsWith("[b]", this.position)) {
+        throw new ParseError("Only centered aligned environments are supported", this.position);
+      }
+    }
+
+    let rows = "";
+    let cells = "";
+    let column = 0;
+    for (;;) {
+      const body = this.readList(End.Cell, depth, roman);
+      const separator = this.position;
+      const code = source.charCodeAt(separator);
+      if (Number.isNaN(code)) throw new ParseError("Expected \\end{" + name + "}", separator);
+      if (code === Code.Ampersand) {
+        if (layout === TableLayout.Cases && column === 1) {
+          throw new ParseError("A cases row can have at most two columns", separator);
+        }
+        cells += tableCell(layout, column++, body);
+        this.position++;
+        continue;
+      }
+      const rowBreak = source.charCodeAt(separator + 1) === Code.Backslash;
+      const closesTable = !rowBreak && !this.atControl("cr");
+      if (!closesTable || cells || body || (!rows && layout === TableLayout.Aligned)) {
+        rows += "<mtr>" + cells + tableCell(layout, column, body) + "</mtr>";
+      }
+      if (closesTable) {
+        this.position += 4;
+        const closingName = this.readEnvironmentName();
+        if (closingName !== name) {
+          throw new ParseError("Expected \\end{" + name + "}, got \\end{" +
+            shortName(closingName) + "}", separator);
+        }
+        break;
+      }
+      this.position += rowBreak ? 2 : 3;
+      if (rowBreak) {
+        let option = source.charCodeAt(this.position);
+        if (option === Code.Percent) option = this.skipSpace();
+        if (option === Code.Star) {
+          this.position++;
+          option = source.charCodeAt(this.position);
+          if (option === Code.Percent) option = this.skipSpace();
+        }
+        if (option === Code.OpenBracket) {
+          throw new ParseError("Optional row spacing is unsupported", this.position);
+        }
+      }
+      cells = "";
+      column = 0;
+    }
+
+    const style = layout === TableLayout.Aligned ? "true" : "false";
+    const table = '<mtable scriptlevel="0" displaystyle="' + style + '">' + rows + "</mtable>";
+    return opening ? row(fence(opening, "prefix") + table + fence(closing, "postfix")) : table;
   }
 
   private readText(depth: number): string {

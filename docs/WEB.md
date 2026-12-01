@@ -94,3 +94,11 @@ Node 24.19.0. Fresh-process import medians were 5.61 ms and 24.37 ms. In Chrome
 158, the mixed workload plus DOM insertion and synchronous layout measured
 236.36 µs and 330.30 µs at the median, a 1.40× ratio. The Chrome timer ends
 when layout finishes. The build used a Ryzen 9 3900X desktop.
+
+Fast Math also supports six matrix environments, `cases`, and centered
+`aligned`. On 70 table expressions, Fast Math and KaTeX 0.19.1 had warm Node
+medians of 2.22 µs and 44.97 µs per formula. With DOM insertion and synchronous
+layout in Chrome, the medians were 207.71 µs and 353.57 µs. Each renderer had
+21 alternating measured batches. The earlier 144 expressions still produce
+byte-identical Fast Math output and have overlapping timing ranges across
+the two Fast Math versions.

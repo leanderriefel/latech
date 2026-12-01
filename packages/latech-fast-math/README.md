@@ -49,17 +49,29 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\mathrm{d}x`, `\text{for all }` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
+| Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix` |
+| Piecewise functions and aligned equations | `cases`, `aligned` |
 
 `\mathrm` sets Latin letters upright. `\text` and `\operatorname` accept
 plain text groups with escaped TeX punctuation, such as `\text{A \& B}`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
+
+Write matrices and alignments with `\begin{name}` and `\end{name}`. Use `&`
+between columns and `\\` between rows. Row breaks also accept `\\*` and `\cr`.
+`\begin{pmatrix}a&b\\c&d\end{pmatrix}` creates a two-by-two matrix in
+parentheses. These environments accept empty cells, ragged rows, and nested
+tables. Matrix cells are centered, `cases` has up to two left-aligned columns,
+and `aligned` uses right-left column pairs in display style.
+
+`aligned` accepts its default centered position and the explicit `[c]` option.
+The `[t]` and `[b]` positions, optional row spacing such as `\\[2pt]`, and
+other environments raise a `ParseError`.
 
 Unknown commands, malformed arguments and expressions beyond 32,768 UTF-16 code
 units or 64 nested parse levels raise a `ParseError`. Its `position` is a
 zero-based UTF-16 offset suitable for a browser text field, including the end of
 input when a closing token or operand is missing.
 
-The subset excludes document syntax, math wrappers such as `$...$`, macro
-expansion, environments, matrices and alignment. Use the separate LaTech
-compiler for documents and broader TeX execution. Native MathML spacing and
-glyph metrics can vary by browser and installed math fonts.
+Use the separate LaTech compiler for documents, macro expansion, and broader
+TeX execution. Native MathML spacing and glyph metrics can vary by browser and
+installed math fonts.
