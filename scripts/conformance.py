@@ -727,7 +727,7 @@ def stage_pinned_trees(trees, destination):
 
 
 def execute_l3build_latex2e_base(case, args, directory, result):
-    """Two unchanged base tests under the pinned, freshly unpacked real kernel.
+    """Unchanged base tests under the pinned, freshly unpacked real kernel.
 
     This substantial local protocol is opt-in. It runs both passes, uses the
     original upstream log normalizer and never invokes arbitrary build hooks.
@@ -738,7 +738,11 @@ def execute_l3build_latex2e_base(case, args, directory, result):
     if args.include_dir or case.get("include_dirs"):
         raise ContractError("reviewed LaTeX2e upstream context does not accept additional native include roots")
     config = case["l3build"]
-    if (case.get("sourcePath") not in {"base/testfiles/tlb1498.lvt", "base/testfiles/github-0795.lvt"}
+    reviewed = {
+        "base/testfiles/tlb1498.lvt", "base/testfiles/github-0795.lvt",
+        "base/testfiles/tlb-ifundefined.lvt", "base/testfiles/tlb-newinsert-001.lvt",
+    }
+    if (case.get("sourcePath") not in reviewed
             or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != 2):
         raise ContractError("l3build-latex2e-base supports only the reviewed two-pass base cases")
     pdftex = reference_program(case, args)
@@ -821,20 +825,31 @@ rewrite_log(arg[2],arg[3],"pdftex",{tonumber(arg[4]),tonumber(arg[5])})
                 return dict(result, status=process_limit(process), reason="reference kernel initialization exceeded its process bound")
             if process["exit"] != 0:
                 return dict(result, status="FAIL", reason="pinned reference kernel initialization failed")
+        else:
+            init = directory / "native-format"
+            init.mkdir()
+            wrapper = init / "init.tex"
+            wrapper.write_text("\\input latex.ltx\n", encoding="ascii")
+            snapshot = init / "latex-native.ltf"
+            includes = [value for root in roots + metrics for value in ("-I", str(root))]
+            budget = ["--max-tokens", str(case["max_tokens"])]
+            process = run([str(args.binary), "make-format", str(wrapper), "-o", str(snapshot),
+                           *includes, *budget], init, "native-init")
+            if process_limit(process):
+                return dict(result, status=process_limit(process), reason="pinned native kernel initialization exceeded its process bound")
+            if process["exit"] != 0 or not snapshot.is_file():
+                gap = re.search(r"unsupported|not (?:yet )?implemented|unavailable", process["stderr"], re.I)
+                return dict(result, status="UNSUPPORTED" if gap else "FAIL", reason="pinned native kernel initialization failed")
+            result["upstreamRuntime"]["nativeFormat"] = {
+                "path": str(snapshot), "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest()}
         exits = []
         for iteration in (1, 2):
             label = f"{role}-{iteration}"
             if role == "reference":
                 command = [pdftex, "-fmt=latex-reference.fmt", "-translate-file", "./ascii.tcx", "-interaction=nonstopmode", "-no-shell-escape", "-jobname=" + source.stem, "\\input " + source.name]
             else:
-                # Each run restores a fresh format. Separate initialization
-                # wrappers isolate texsys.aux while preserving job-pass files.
-                init = directory / ("native-init-" + str(iteration))
-                init.mkdir()
-                (init / "init.tex").write_text("\\input latex.ltx\n", encoding="ascii")
-                command = [str(args.binary), "run-format", str(init / "init.tex"), str(staged), "--max-tokens", str(case["max_tokens"])]
-                for root in roots + metrics:
-                    command += ["-I", str(root)]
+                command = [str(args.binary), "run-format", "--format", str(snapshot),
+                           str(staged), *includes, *budget]
             process = run(command, workspace, label, tex_environment if role == "reference" else None)
             exits.append(process["exit"])
             if process_limit(process):

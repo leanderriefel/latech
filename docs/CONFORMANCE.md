@@ -62,9 +62,9 @@ This is an input inventory. Entries without reviewed execution adapters are
 unchanged 61-line reference transcript, including source and expansion contexts.
 The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
-intentional diagnostic contexts. The LaTeX2e base cases `tlb1498.lvt` and
-`github-0795.lvt` have a separate reviewed two-pass adapter for their complete
-original logs. The other 1,957 upstream entries still await
+intentional diagnostic contexts. Four LaTeX2e base cases have a separate
+reviewed two-pass adapter for their complete original logs.
+The other 1,955 upstream entries still await
 execution adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -102,26 +102,28 @@ The adapter records the installed plain, hyphenation, docstrip and TFM hashes;
 its upstream runtime and support hashes are pinned in the catalog. Without the
 explicit reference/input options it reports `SKIP`, leaving offline smoke usable.
 
-Two substantial LaTeX2e base contracts are also explicitly opt-in. The adapter
+The LaTeX2e base contracts are also explicitly opt-in. The adapter
 unpacks the pinned base and firstaid sources, uses that repository's pinned expl3,
 Unicode data and unchanged `test2e` support, and builds the real source format.
 It executes the actual two-pass protocol, comparing both native and live pdfTeX
 passes with the entire original `.tlg` through the pinned upstream normalizer.
 Every pass must exit zero with one complete log frame; native passes also require
 no residual document tokens. `tlb1498` checks a paragraph token in an option
-definition; `github-0795` checks command after-hooks when the original command
-closes a conditional. Source membership/bytes, licenses and configuration inputs
-are fingerprinted before extraction and retained in each run's runtime manifest.
+definition. `github-0795` checks command after-hooks when the original command
+closes a conditional. `tlb-ifundefined` checks the kernel's undefined-meaning
+test. `tlb-newinsert-001` checks insertion register allocation. The adapter
+fingerprints source files, licenses, and configuration before extraction and
+records them in the run's manifest.
 
 ```powershell
 python scripts/conformance.py --suite upstream --filter upstream.latex2e.tlb1498 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 python scripts/conformance.py --suite upstream --filter upstream.latex2e.github-0795 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
 
-These are local source/log contracts. Fresh native initialization uses an explicit
-512-million-token budget per pass and can take around a minute per pass; it does
-not use an external engine's format as native output. Normal smoke and upstream
-runs without the explicit reference/input options do not start these jobs.
+These are local source/log contracts. Native initialization uses an explicit
+512-million-token budget and can take around a minute. The adapter saves one
+native snapshot per case and restores it in each job pass. Normal smoke and
+upstream runs without the explicit reference/input options skip these jobs.
 This bounded adapter does not evaluate arbitrary Lua build configurations or
 establish PDF compatibility. Keep these jobs local, without scheduled Actions.
 

@@ -10,6 +10,25 @@ A format is a frozen snapshot. Editing an initialization dependency does not
 silently select a different format or rebuild an existing one. The caller must
 decide when its source or binary dependencies require fresh initialization.
 
+## Replay a source job
+
+Use the saved format when checking TeX execution or comparing upstream logs.
+The command takes the input mode from the format and prints any residual
+expanded tokens to stdout. Source messages and the count of shipped semantic
+pages go to stderr. The command can publish managed auxiliary files.
+Use `source-pdf` to paint and write the PDF.
+
+```powershell
+./target/release/latech run-format --format target/latex.ltf job.tex `
+  --texmf-tree D:/texlive/2026/texmf-dist --managed-output job.aux `
+  --max-tokens 16000000
+```
+
+Each replay takes its include directories, tree indexes, and output grants from
+the command line. It protects the format and input files from generated writes.
+Use `run-format init.tex job.tex` to run a fresh initialization and job in the
+same process.
+
 ## Retained state and job boundaries
 
 The native encoding retains the current format's character/category tables,

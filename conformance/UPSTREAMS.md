@@ -57,8 +57,9 @@ original complete `.tlg`; recorded intentional-diagnostic exits are required.
 Runtime/support hashes protect the code executed by the adapter. Installed plain,
 hyphenation, docstrip and font-metric inputs are identified in its report. This
 bounded source/log contract does not claim general l3build or PDF compatibility.
-The two reviewed LaTeX2e base cases `tlb1498.lvt` and `github-0795.lvt` use their
-real pinned kernel, firstaid, expl3, Unicode and validation support. Their
+The four reviewed LaTeX2e base cases `tlb1498.lvt`, `github-0795.lvt`,
+`tlb-ifundefined.lvt`, and `tlb-newinsert-001.lvt` use their pinned kernel,
+firstaid, expl3, Unicode and validation support. Their
 `l3build-latex2e-base` adapter fingerprints source file sets before extracting
 them, executes both native and reference passes and requires each complete log
 to match its original baseline with exit zero. It requires the same explicit

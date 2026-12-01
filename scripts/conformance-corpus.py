@@ -299,6 +299,7 @@ def test_case(item, path, cache, config_index):
         result["configuration"]["resolution"] = "reviewed bounded config-plain/pdftex protocol; other configurations remain inventory-only"
     if item["id"] == "latex2e" and path.relative_to(cache).as_posix() in {
         "base/testfiles/tlb1498.lvt", "base/testfiles/github-0795.lvt",
+        "base/testfiles/tlb-ifundefined.lvt", "base/testfiles/tlb-newinsert-001.lvt",
     }:
         trees = [tree_metadata(cache / "base", "base"),
                  tree_metadata(cache / "support", "base", (

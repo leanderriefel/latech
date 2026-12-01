@@ -15,7 +15,10 @@ use std::{
     rc::Rc,
 };
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/SOURCE-PDF.md.\n";
+mod replay;
+pub(super) use replay::replay;
+
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,
@@ -138,6 +141,14 @@ pub(super) fn validate_outputs(
     } else {
         latech_host::validate_outputs(map, Some(primary))?;
     }
+    validate_tree_outputs(map, Some(primary), trees)
+}
+
+fn validate_tree_outputs(
+    map: &SourceMap,
+    primary: Option<&Path>,
+    trees: &[Rc<TexLiveTree>],
+) -> Result<(), Box<dyn Error>> {
     if !trees.is_empty() {
         let configuration = SourceMap {
             binary_sources: trees
@@ -151,7 +162,7 @@ pub(super) fn validate_outputs(
             generated_files: map.generated_files.clone(),
             ..SourceMap::default()
         };
-        latech_host::validate_outputs(&configuration, Some(primary))?;
+        latech_host::validate_outputs(&configuration, primary)?;
     }
     Ok(())
 }
