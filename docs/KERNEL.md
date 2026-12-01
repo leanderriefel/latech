@@ -267,9 +267,11 @@ Missing sources never fall back to the native article/bootstrap in this profile.
 The global `\interactionmode` integer and `\batchmode`, `\nonstopmode`,
 `\scrollmode`, `\errorstopmode` selectors retain their actual TeX assignment
 semantics, including callbacks and ignoring group restoration/globaldefs.
-This headless engine still collects structured diagnostics and fails on errors
-in every mode; terminal prompting, error recovery and print suppression remain
-unfinished.
+Headless execution stops on explicit errors by default. Rust hosts can call
+`TexEngine::enable_error_recovery` before execution. The corresponding
+`--interaction=nonstopmode` and `--interaction=scrollmode` options apply to
+`expand`, `initex`, `run-format` jobs and `source-pdf` jobs. Format construction
+uses the default error policy.
 
 `\creationdate` and `\pdfcreationdate` are aliases of one expandable primitive.
 They return a frozen per-job PDF date string with Other-category characters.
@@ -333,14 +335,22 @@ execution. Run it with the same initialization file through `run-format`.
 ## Execution diagnostics
 
 Source execution includes `\show`, `\showthe` and e-TeX `\showtokens`.
-These append ordered, provenance-rich diagnostic messages and continue the job;
-`TexEngine::diagnostic_count` exposes their error history. Source CLI commands
-publish otherwise completed results and exit nonzero after diagnostic reports.
-They do not abort after one hundred shows. Interactive prompting/recovery is not
-implemented. Token/value capture preserves actual expansion and category rules;
-diagnostics include live macro/argument/inserted/backed-up contexts, printing
-parameters and line cropping. The unchanged upstream expanded-token transcript
-and nine independent local diagnostic transcripts match completely.
+These append ordered diagnostics with source provenance and continue the job.
+Opted-in execution also continues after a well-formed `\errmessage` in
+nonstop, scroll or batch mode. The live interaction value controls each error,
+so `\errorstopmode` restores immediate failure. The report includes the
+expanded message, live input context, and literal `\errhelp` or default help.
+The CLI includes the transcript in stderr diagnostics, including in batch mode.
+The 100th explicit error terminates an opted-in job. Show commands use their
+existing diagnostic budget. `TexEngine::diagnostic_count` exposes the job's error history,
+and `SourceMap::recovered_errors` retains reported explicit errors.
+Source CLI commands publish otherwise completed results and exit nonzero after
+these diagnostics. Scanner failures, unsupported executed operations, and
+resource limits still stop execution. Terminal prompts and print suppression
+are unsupported. Token and value capture follows the expansion and category
+rules. Diagnostics include live macro, argument, inserted and backed-up input
+contexts, printing parameters and line cropping. The unchanged upstream
+expanded-token transcript and nine local diagnostic transcripts match completely.
 Box/list diagnostics and unrestricted TeX recovery remain compatibility gaps.
 The live `\ifincsname` conditional observes both nested csname scanners and
 restores its previous state when each scan finishes. Macro meanings and `\ifx`

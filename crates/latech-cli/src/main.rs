@@ -1,12 +1,12 @@
 use std::{
-    collections::HashMap, env, error::Error, fs, hint::black_box, path::PathBuf, process::ExitCode,
-    time::Instant,
+    collections::HashMap, env, error::Error, ffi::OsString, fs, hint::black_box, path::PathBuf,
+    process::ExitCode, time::Instant,
 };
 
 use latech_core::{
     BUNDLED_FONT, CatCode, CompileError, Font, Lexer, LineIndex, MathOptions, RasterMathOptions,
-    Severity, SourceMap, TexEngine, TexTokenKind, compile_with_provider, encode_png_rgba, lint,
-    parse, render_math_raster_with_font, render_math_with_font,
+    Severity, SourceMap, TexEngine, TexInteractionMode, TexTokenKind, compile_with_provider,
+    encode_png_rgba, lint, parse, render_math_raster_with_font, render_math_with_font,
 };
 use latech_host as files;
 mod font_glyph;
@@ -17,6 +17,28 @@ mod type1_glyph;
 
 const TYPE1_HELP: &str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n";
 const SOURCE_PDF_HELP: &str = "\nExecuted source pages:\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [-I directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts; explicit program/encoding mappings.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
+const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode: continue after an explicit TeX \\errmessage and exit nonzero if the job reported an error. Applies to expand, initex, run-format jobs, and source-pdf jobs.\n";
+
+fn parse_interaction_option(
+    option: &str,
+    args: &mut impl Iterator<Item = OsString>,
+    interaction: &mut Option<TexInteractionMode>,
+) -> Result<(), &'static str> {
+    if interaction.is_some() {
+        return Err("--interaction may be given once");
+    }
+    let value = if let Some(value) = option.strip_prefix("--interaction=") {
+        OsString::from(value)
+    } else {
+        args.next().ok_or("--interaction requires a mode")?
+    };
+    *interaction = Some(match value.to_str() {
+        Some("nonstopmode") => TexInteractionMode::Nonstop,
+        Some("scrollmode") => TexInteractionMode::Scroll,
+        _ => return Err("--interaction expects nonstopmode or scrollmode"),
+    });
+    Ok(())
+}
 
 fn report_project_error(map: &SourceMap, error: &CompileError) {
     report_project_messages(map, std::iter::once((error, "error")));
@@ -25,9 +47,14 @@ fn report_project_error(map: &SourceMap, error: &CompileError) {
 fn report_project_diagnostics(map: &SourceMap, error: Option<&CompileError>) {
     report_project_messages(
         map,
-        map.warnings
-            .iter()
-            .map(|warning| (warning, "warning"))
+        map.execution_diagnostics()
+            .map(|(severity, diagnostic)| {
+                let kind = match severity {
+                    Severity::Error => "error",
+                    Severity::Warning => "warning",
+                };
+                (diagnostic, kind)
+            })
             .chain(error.map(|error| (error, "error"))),
     );
 }
@@ -127,6 +154,7 @@ fn run_source_format(
     include_directories: &[PathBuf],
     managed_outputs: &[PathBuf],
     token_budget: Option<usize>,
+    interaction: Option<TexInteractionMode>,
 ) -> Result<ExitCode, Box<dyn Error>> {
     if fs::metadata(job_path)?.len() > 16 * 1024 * 1024 {
         return Err("format job input exceeds 16 MiB".into());
@@ -224,12 +252,19 @@ fn run_source_format(
     if let Some(budget) = token_budget {
         engine.set_execution_token_budget(budget)?;
     }
+    if let Some(mode) = interaction {
+        engine.enable_error_recovery(mode)?;
+    }
     loop {
         match engine.next() {
             Ok(Some(token)) => print_expanded_token(&engine, token),
             Ok(None) => break,
             Err(error) => {
-                report_project_error(engine.source_map(), &error);
+                if interaction.is_some() {
+                    report_project_diagnostics(&engine.take_source_map(), Some(&error));
+                } else {
+                    report_project_error(engine.source_map(), &error);
+                }
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -307,8 +342,14 @@ const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latec
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
-    let Some(command) = args.next() else {
-        print!("{HELP}{TYPE1_HELP}{SOURCE_PDF_HELP}{}", native_format::HELP);
+    let Some(command) = args
+        .next()
+        .filter(|command| command != "--help" && command != "-h")
+    else {
+        print!(
+            "{HELP}{INTERACTION_HELP}{TYPE1_HELP}{SOURCE_PDF_HELP}{}",
+            native_format::HELP
+        );
         return Ok(ExitCode::SUCCESS);
     };
     if command == "type1-glyph" {
@@ -323,10 +364,6 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     }
     if command == "source-pdf" {
         return source_pdf::run(args);
-    }
-    if command == "--help" || command == "-h" {
-        print!("{HELP}{TYPE1_HELP}{SOURCE_PDF_HELP}{}", native_format::HELP);
-        return Ok(ExitCode::SUCCESS);
     }
     if command == "--version" {
         println!("latech {}", env!("CARGO_PKG_VERSION"));
@@ -381,6 +418,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut include_directories = Vec::new();
     let mut latex_expansion = false;
     let mut token_budget = None;
+    let mut interaction = None;
     let mut font_path = None;
     let output = if command == "math" {
         let mut output = None;
@@ -439,8 +477,14 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                     token_budget = Some(args.next().ok_or("missing count after --max-tokens")?
                         .to_str().ok_or("token budget is not UTF-8")?.parse::<usize>()?);
                 }
+                Some(option)
+                    if matches!(command.to_str(), Some("initex" | "expand" | "run-format"))
+                        && (option == "--interaction" || option.starts_with("--interaction=")) =>
+                {
+                    parse_interaction_option(option, &mut args, &mut interaction)?;
+                }
                 _ => return Err(
-                    "expected -I <directory>, -o <output.pdf> or --font <font.ttf|font.otf> for compile, --latex for expand, --managed-output <path> for run-format, or --max-tokens <count> for initex/expand/run-format"
+                    "expected -I <directory>, -o <output.pdf> or --font <font.ttf|font.otf> for compile, --latex for expand, --managed-output <path> for run-format, or --max-tokens <count> or --interaction=<mode> for initex/expand/run-format"
                         .into(),
                 ),
             }
@@ -480,6 +524,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             &include_directories,
             &managed_outputs,
             token_budget,
+            interaction,
         );
     }
     if command == "math" {
@@ -615,6 +660,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         };
         if let Some(budget) = token_budget {
             engine.set_execution_token_budget(budget)?;
+        }
+        if let Some(mode) = interaction {
+            engine.enable_error_recovery(mode)?;
         }
         if latex_expansion {
             engine.enable_latex()?;

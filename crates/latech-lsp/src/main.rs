@@ -164,6 +164,10 @@ const BUILTINS: &[(&str, &str)] = &[
         "Assign scoped literal help tokens attached to a TeX errmessage diagnostic; assigning help never executes it.",
     ),
     (
+        "errmessage",
+        "Expand and report an explicit TeX error. Opted-in source jobs can continue in noninteractive modes and still exit nonzero.",
+    ),
+    (
         "detokenize",
         "Convert a balanced token list to character tokens, preserving spaces and separating control words.",
     ),
@@ -765,23 +769,23 @@ const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         "interactionmode",
-        "Read or set the global interaction value 0=batch, 1=nonstop, 2=scroll, 3=errorstop. Groups and globaldefs do not restore it; this headless engine always fails on errors and retains diagnostics, without terminal prompting or recovery.",
+        "Read or set the global interaction value 0=batch, 1=nonstop, 2=scroll, 3=errorstop. Explicit TeX errors can continue in modes 0 through 2 when the source job opts into recovery.",
     ),
     (
         "batchmode",
-        "Select global interaction value 0. The headless engine retains structured diagnostics and fails on errors; terminal print suppression is not implemented.",
+        "Select global interaction value 0. Opted-in source jobs continue after explicit TeX errors and retain the transcript in diagnostics.",
     ),
     (
         "nonstopmode",
-        "Select global interaction value 1. The headless engine retains its fail-fast diagnostics without terminal recovery.",
+        "Select global interaction value 1. Opted-in source jobs continue after an explicit TeX error.",
     ),
     (
         "scrollmode",
-        "Select global interaction value 2. The headless engine does not provide terminal prompting or recovery.",
+        "Select global interaction value 2. Opted-in source jobs continue after an explicit TeX error.",
     ),
     (
         "errorstopmode",
-        "Select global interaction value 3, the initial value. Errors fail immediately; interactive terminal recovery is not implemented.",
+        "Select global interaction value 3. The headless engine stops immediately on an error.",
     ),
     (
         "afterassignment",

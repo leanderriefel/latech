@@ -6,7 +6,7 @@ use std::{error::Error, ffi::OsString, fs, path::PathBuf, process::ExitCode, rc:
 pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
     let snapshot = args.next().ok_or(HELP)?;
     if snapshot == "--help" || snapshot == "-h" {
-        print!("{HELP}");
+        print!("{HELP}{}", crate::INTERACTION_HELP);
         return Ok(ExitCode::SUCCESS);
     }
     let input = fs::canonicalize(args.next().ok_or("run-format expects a job source")?)?;
@@ -15,6 +15,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
     let mut roots = 0;
     let mut trees = Vec::<Rc<TexLiveTree>>::new();
     let mut budget = None;
+    let mut interaction = None;
     while let Some(option) = args.next() {
         match option.to_str() {
             Some("-I" | "--include-directory") if roots < 64 => {
@@ -44,6 +45,9 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
                 let value = args.next().ok_or("--max-tokens requires a count")?;
                 budget = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
             }
+            Some(option) if option == "--interaction" || option.starts_with("--interaction=") => {
+                crate::parse_interaction_option(option, &mut args, &mut interaction)?;
+            }
             _ => {
                 return Err(format!(
                     "unknown, repeated, or excessive run-format option: {option:?}"
@@ -65,6 +69,9 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
     };
     if let Some(budget) = budget {
         engine.set_execution_token_budget(budget)?;
+    }
+    if let Some(mode) = interaction {
+        engine.enable_error_recovery(mode)?;
     }
     loop {
         match engine.next() {

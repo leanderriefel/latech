@@ -1,6 +1,31 @@
 //! Job metadata and an explicit, unformatted initialization profile.
-use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
+use super::{
+    CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, diagnostics::ErrorRecovery,
+};
 use crate::{CompileError, Origin};
+
+/// Global TeX interaction state. The host chooses whether to recover errors.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TexInteractionMode {
+    Batch = 0,
+    Nonstop = 1,
+    Scroll = 2,
+    #[default]
+    ErrorStop = 3,
+}
+
+impl TexInteractionMode {
+    fn from_tex_value(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::Batch),
+            1 => Some(Self::Nonstop),
+            2 => Some(Self::Scroll),
+            3 => Some(Self::ErrorStop),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -47,12 +72,12 @@ impl Command {
             || self == Self::Interactionmode
             || self.selected_interaction().is_some()
     }
-    fn selected_interaction(self) -> Option<u8> {
+    fn selected_interaction(self) -> Option<TexInteractionMode> {
         match self {
-            Self::Batchmode => Some(0),
-            Self::Nonstopmode => Some(1),
-            Self::Scrollmode => Some(2),
-            Self::Errorstopmode => Some(3),
+            Self::Batchmode => Some(TexInteractionMode::Batch),
+            Self::Nonstopmode => Some(TexInteractionMode::Nonstop),
+            Self::Scrollmode => Some(TexInteractionMode::Scroll),
+            Self::Errorstopmode => Some(TexInteractionMode::ErrorStop),
             _ => None,
         }
     }
@@ -66,11 +91,9 @@ pub(super) struct State {
     pub(super) capture_format: bool,
     pub(super) dump_origin: Option<Origin>,
     pub(super) stop_token: Option<TexToken>,
-    // TeX keeps this state outside eqtb: neither groups nor globaldefs restore
-    // it. The headless host retains structured diagnostics and fails on errors
-    // in every mode; terminal prompting, recovery and print-selector control
-    // are not provided by this execution profile.
-    interaction_mode: u8,
+    // TeX keeps the mode outside eqtb, so neither groups nor globaldefs restore it.
+    interaction_mode: TexInteractionMode,
+    pub(super) error_recovery: Option<ErrorRecovery>,
     // This timestamp is job metadata, independent from mutable TeX registers.
     // A provider supplies civil minute precision without a known time zone.
     creation_date: String,
@@ -86,7 +109,8 @@ impl Default for State {
             capture_format: false,
             dump_origin: None,
             stop_token: None,
-            interaction_mode: 3,
+            interaction_mode: TexInteractionMode::default(),
+            error_recovery: None,
             creation_date,
             clock_values,
         }
@@ -94,15 +118,20 @@ impl Default for State {
 }
 impl State {
     pub(super) fn format_interaction_mode(&self) -> u8 {
-        self.interaction_mode
+        self.interaction_mode as u8
     }
 
     pub(super) fn from_format_interaction_mode(interaction_mode: u8) -> Option<Self> {
-        (interaction_mode <= 3).then(|| Self {
+        Some(Self {
             native_bootstrap: false,
-            interaction_mode,
+            interaction_mode: TexInteractionMode::from_tex_value(i64::from(interaction_mode))?,
             ..Self::default()
         })
+    }
+
+    pub(super) fn active_error_recovery(&self) -> Option<ErrorRecovery> {
+        self.error_recovery
+            .filter(|_| self.interaction_mode != TexInteractionMode::ErrorStop)
     }
 
     pub(super) fn job_clock_values(&self) -> [(u16, i64); 4] {
@@ -118,6 +147,18 @@ impl State {
     }
 }
 impl TexEngine<'_> {
+    /// Opt in before execution. Only a successfully scanned explicit \errmessage
+    /// can continue, and only while the live interaction mode is noninteractive.
+    /// A snapshot retains its interaction value without retaining host opt-in.
+    pub fn enable_error_recovery(&mut self, mode: TexInteractionMode) -> Result<(), &'static str> {
+        if self.raw_tokens != 0 || self.runtime.finished {
+            return Err("error recovery must be configured before executing source");
+        }
+        self.runtime.interaction_mode = mode;
+        self.runtime.error_recovery = Some(ErrorRecovery::default());
+        Ok(())
+    }
+
     pub fn set_job_clock(&mut self, clock: crate::JobClock) {
         self.runtime.clock_values = [clock.year(), clock.month(), clock.day(), clock.time()];
         self.runtime.creation_date = format!(
@@ -274,7 +315,7 @@ impl TexEngine<'_> {
                     1
                 }
             })),
-            Command::Interactionmode => Some(i64::from(self.runtime.interaction_mode)),
+            Command::Interactionmode => Some(self.runtime.interaction_mode as i64),
             Command::Shellescape => Some(0),
             _ => command.parameter().map(|index| self.count_value(index)),
         }
@@ -296,13 +337,13 @@ impl TexEngine<'_> {
             Command::Interactionmode => {
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
-                if !(0..=3).contains(&value) {
-                    return Err(self.source_map.error(
-                        origin,
-                        "interaction mode must be 0=batch, 1=nonstop, 2=scroll, or 3=errorstop",
-                    ));
-                }
-                self.runtime.interaction_mode = value as u8;
+                self.runtime.interaction_mode = TexInteractionMode::from_tex_value(value)
+                    .ok_or_else(|| {
+                        self.source_map.error(
+                            origin,
+                            "interaction mode must be 0=batch, 1=nonstop, 2=scroll, or 3=errorstop",
+                        )
+                    })?;
                 Ok(())
             }
             Command::End => {

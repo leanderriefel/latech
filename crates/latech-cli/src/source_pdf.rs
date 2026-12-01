@@ -1,5 +1,7 @@
 //! Host policy and publication for real source-profile shipout PDFs.
-use latech_core::{BinarySource, ProjectError, SourceMap, TexEngine, TexInputMode};
+use latech_core::{
+    BinarySource, ProjectError, SourceMap, TexEngine, TexInputMode, TexInteractionMode,
+};
 use latech_host::{LocalFiles, TexLiveTree};
 use latech_pdf::{
     SourceBackend, SourceExecution, SourcePaintError, SourcePaintOptions, SourceRenderData,
@@ -28,6 +30,7 @@ struct Config {
     paint: SourcePaintOptions,
     managed: Vec<PathBuf>,
     budget: Option<usize>,
+    interaction: Option<TexInteractionMode>,
 }
 
 fn assignment(value: OsString, map: &mut BTreeMap<String, String>) -> Result<(), Box<dyn Error>> {
@@ -63,6 +66,7 @@ impl Config {
             paint: SourcePaintOptions::default(),
             managed: Vec::new(),
             budget: None,
+            interaction: None,
         };
         let mut ps_headers = BTreeMap::new();
         let mut dvips = false;
@@ -159,6 +163,11 @@ impl Config {
                 Some("--max-tokens") if value.budget.is_none() => {
                     let text = args.next().ok_or("--max-tokens requires a count")?;
                     value.budget = Some(text.to_str().ok_or("token count must be UTF-8")?.parse()?);
+                }
+                Some(option)
+                    if option == "--interaction" || option.starts_with("--interaction=") =>
+                {
+                    super::parse_interaction_option(option, &mut args, &mut value.interaction)?;
                 }
                 Some("--paper-sp") if !paper_seen => {
                     let width = args.next().ok_or("--paper-sp requires width and height")?;
@@ -282,7 +291,7 @@ fn same_path(left: &str, right: &str) -> bool {
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
     let input = args.next().ok_or(HELP)?;
     if input == "--help" || input == "-h" {
-        print!("{HELP}");
+        print!("{HELP}{}", super::INTERACTION_HELP);
         return Ok(ExitCode::SUCCESS);
     }
     let mut config = Config::parse(input, args)?;
@@ -341,6 +350,9 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         }
         if let Some(budget) = config.budget {
             engine.set_execution_token_budget(budget)?;
+        }
+        if let Some(mode) = config.interaction {
+            engine.enable_error_recovery(mode)?;
         }
         engine.enable_source_typesetting()?;
         match execute(&mut engine) {

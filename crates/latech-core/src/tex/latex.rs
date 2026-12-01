@@ -137,6 +137,10 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn notice_count(&self) -> usize {
+        self.warning_count
+    }
+
     /// Loaded resources, option state and future document hooks are part of a
     /// prepared format. A resource execution stack and this job's notices are
     /// not. The caller rejects active loading/document execution first.

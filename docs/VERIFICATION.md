@@ -3735,3 +3735,17 @@ Framed LSP compilation also reproduces both native passes of the 13-page book
 byte-for-byte, including the AUX and TOC. A broken open-buffer edit and an
 ungranted TOC write preserve all three output files. The TypeScript/WASM source
 API independently reproduces both native book passes.
+
+## Explicit TeX error recovery
+
+The source CLI can continue after `\errmessage` in nonstop or scroll mode.
+It prints the recovered diagnostics in order and returns status 1. The live
+pdfTeX comparison covers 121 full error reports, including scoped help, nested
+source context, mode switches, and the 100-error limit.
+
+A two-page source job with two recovered errors produces the same native PDF
+with fresh or saved initialization. Raw PDF text and generated auxiliary bytes
+match pdfTeX. A later fatal or malformed command preserves the prior PDF and
+auxiliary file. Replay from a saved format applies the same opt-in policy and
+publishes the permitted auxiliary output after a completed job. The browser
+source API retains fail-fast behavior.

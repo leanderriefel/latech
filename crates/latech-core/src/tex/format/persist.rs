@@ -335,8 +335,11 @@ fn read_indices(reader: &mut Decoder<'_>, limit: usize) -> Result<Vec<usize>, St
 }
 
 fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String> {
-    if !map.generated_files.is_empty() || !map.warnings.is_empty() {
-        return Err("format snapshot contains transient outputs or warnings".into());
+    if !map.generated_files.is_empty()
+        || !map.warnings.is_empty()
+        || !map.recovered_errors.is_empty()
+    {
+        return Err("format snapshot contains transient outputs or diagnostics".into());
     }
     writer.usize(map.names.len())?;
     for name in &map.names {

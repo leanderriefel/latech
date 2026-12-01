@@ -45,7 +45,7 @@ pub use project::{
 pub use raster_png::encode_png_rgba;
 pub use source::{
     BinarySource, CompileError, ExpansionTrace, GeneratedFile, LineIndex, Origin, Position,
-    RawSourceSnapshot, SourceFile, SourceMap, SourceRun, Span, TraceNote,
+    RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap, SourceRun, Span, TraceNote,
 };
 pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
 pub use syntax::{Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse};
@@ -54,7 +54,7 @@ pub use tex::{
     MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES, MAX_TOKEN_BUDGET,
     MAX_UNPRODUCTIVE_EXPANSIONS, ParagraphStatistics, ShippedGlyphComponent, ShippedItem,
     ShippedLayoutError, ShippedPage, ShippedSpecial, TexEngine, TexFontSnapshot, TexFontSource,
-    TexFormat, TexInputMode, TexToken, TexTokenKind, builtin_input,
+    TexFormat, TexInputMode, TexInteractionMode, TexToken, TexTokenKind, builtin_input,
 };
 pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,

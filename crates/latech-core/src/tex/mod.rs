@@ -53,6 +53,7 @@ mod primitives;
 mod provenance;
 mod reconstitution;
 mod runtime;
+pub use runtime::TexInteractionMode;
 mod scoping;
 mod shipout;
 pub use shipout::{ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
@@ -1010,7 +1011,12 @@ impl<'a> TexEngine<'a> {
     pub fn take_source_map(&mut self) -> SourceMap {
         let generated = self.drain_stream_outputs();
         self.source_map.generated_files.extend(generated);
-        for (origin, message) in self.take_latex_warnings() {
+        let notices = self.take_latex_warnings();
+        let drained = self.latex.notice_count() - notices.len();
+        for error in &mut self.source_map.recovered_errors {
+            error.after_warnings = error.after_warnings.saturating_sub(drained);
+        }
+        for (origin, message) in notices {
             let warning = self.source_map.error(origin, message);
             self.source_map.warnings.push(warning);
         }

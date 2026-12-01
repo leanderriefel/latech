@@ -29,6 +29,10 @@ the command line. It protects the format and input files from generated writes.
 Use `run-format init.tex job.tex` to run a fresh initialization and job in the
 same process.
 
+Pass `--interaction=nonstopmode` or `--interaction=scrollmode` to keep running
+after a well-formed `\errmessage`. A completed replay can publish authorized
+auxiliary files and exits with status 1 when it reports a recovered error.
+
 ## Retained state and job boundaries
 
 The native encoding retains the current format's character/category tables,

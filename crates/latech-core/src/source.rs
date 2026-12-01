@@ -54,6 +54,13 @@ pub struct GeneratedFile {
     pub origin: Origin,
 }
 
+/// An explicit TeX error with its printed context, mapped to the source call.
+#[derive(Debug, Clone)]
+pub struct RecoveredTexError {
+    pub diagnostic: CompileError,
+    pub(crate) after_warnings: usize,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct SourceMap {
     pub names: Vec<String>,
@@ -87,9 +94,31 @@ pub struct SourceMap {
     pub generated_files: Vec<GeneratedFile>,
     /// Nonfatal execution messages, with the same provenance as compiler errors.
     pub warnings: Vec<CompileError>,
+    /// Explicit errors retained by an opted-in job, even if it later failed.
+    pub recovered_errors: Vec<RecoveredTexError>,
 }
 
 impl SourceMap {
+    /// Ordered execution notices after draining a job's source map.
+    pub fn execution_diagnostics(&self) -> impl Iterator<Item = (crate::Severity, &CompileError)> {
+        let mut warnings = self.warnings.iter().enumerate().peekable();
+        let mut errors = self.recovered_errors.iter().peekable();
+        std::iter::from_fn(move || {
+            if let Some(error) = errors.peek()
+                && warnings
+                    .peek()
+                    .is_none_or(|(index, _)| error.after_warnings <= *index)
+            {
+                return errors
+                    .next()
+                    .map(|error| (crate::Severity::Error, &error.diagnostic));
+            }
+            warnings
+                .next()
+                .map(|(_, warning)| (crate::Severity::Warning, warning))
+        })
+    }
+
     /// The current job's main input, independent of its global byte offset.
     pub fn main_source(&self) -> Option<&SourceFile> {
         self.sources.get(self.main_source)

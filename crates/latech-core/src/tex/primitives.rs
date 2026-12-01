@@ -412,16 +412,9 @@ impl TexEngine<'_> {
             Command::Setcounter | Command::Addtocounter | Command::Stepcounter => {
                 self.extra_counter_assignment(command, origin)
             }
-            Command::Errmessage => {
-                let message = self.extra_message(origin)?;
-                let mut error = self
-                    .source_map
-                    .error(origin, format!("TeX error: {message}"));
-                self.attach_error_help(&mut error);
-                Err(error)
-            }
+            Command::Errmessage => self.execute_errmessage(origin),
             Command::Message => {
-                let message = self.extra_message(origin)?;
+                let message = self.extra_message(origin, false)?;
                 self.extra_warning(origin, format!("TeX message: {message}"))
             }
             _ => Err(self.source_map.error(
@@ -955,13 +948,17 @@ impl TexEngine<'_> {
         self.queue_execution_message(origin, message)
     }
 
-    fn extra_message(&mut self, origin: Origin) -> Result<String, CompileError> {
+    pub(super) fn extra_message(
+        &mut self,
+        origin: Origin,
+        raw: bool,
+    ) -> Result<String, CompileError> {
         self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
-            engine.extra_message_inner(origin)
+            engine.extra_message_inner(origin, raw)
         })
     }
 
-    fn extra_message_inner(&mut self, origin: Origin) -> Result<String, CompileError> {
+    fn extra_message_inner(&mut self, origin: Origin, raw: bool) -> Result<String, CompileError> {
         let opening = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing braced message text"))?;
@@ -976,7 +973,12 @@ impl TexEngine<'_> {
         let expanded = self.collect_live_expanded_list(origin, true, "message expansion")?;
         let mut message = String::new();
         for token in expanded {
-            message.push_str(&self.converted_token(token.kind, true, true));
+            let printed = if raw {
+                self.converted_write_token(token.kind, true, true)
+            } else {
+                self.converted_token(token.kind, true, true)
+            };
+            message.push_str(&printed);
             if message.len() > 16_384 {
                 return Err(self
                     .source_map

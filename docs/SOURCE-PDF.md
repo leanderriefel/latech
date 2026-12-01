@@ -918,9 +918,12 @@ from both phases. Document outputs cannot replace retained initialization inputs
 
 Rendering and destination validation finish before publication. A failed render
 preserves the previous PDF and auxiliary files. Successful publication is atomic
-per file, rather than a transaction across all generated outputs. Diagnostic
-commands can finish and publish their completed job while returning a nonzero
-diagnostic status, consistently with the source execution commands.
+per file. `--interaction=nonstopmode` or `--interaction=scrollmode` enables
+headless continuation after an explicit `\errmessage` in the document job.
+A completed opt-in job can publish PDF and auxiliary files and returns a nonzero
+status when it issued an error. Format initialization uses the default
+fail-fast policy. A fatal execution error preserves existing outputs.
+TeX show commands also return a nonzero status after publication.
 
 The reusable Rust APIs are `TexEngine::font_snapshot`, `ShippedPage::display_list`,
 and `latech_pdf::render_source`. They have no filesystem or process access.
