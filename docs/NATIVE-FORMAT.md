@@ -73,9 +73,10 @@ permission to overwrite them in a later job.
 
 ## Compatibility and bounded loading
 
-Version 2 uses explicit text/raw source tags and fixed-width little-endian fields. Its header
-contains a native signature, schema version, core implementation fingerprint,
-payload length and accidental-corruption check. The fingerprint covers core
+Version 3 preserves shared glue specifications across skip and muskip registers.
+It uses explicit text/raw source tags and fixed-width little-endian fields. Its
+header contains a native signature, schema version, core implementation
+fingerprint, payload length and accidental-corruption check. The fingerprint covers core
 Rust sources, including the Adobe glyph-name mapping, and the core and workspace
 Cargo manifests. It ignores one leading UTF-8 byte order mark in these files
 and folds CRLF to LF in Rust sources and manifests without multiline string
@@ -83,8 +84,8 @@ delimiters. Manifests with those delimiters preserve their line endings because
 Cargo can retain them inside strings. The bundled font, native kernel and article
 class contribute their exact embedded bytes.
 
-Run `latech make-format` with the initialization source when the fingerprint
-changes, including when upgrading from the previous fingerprint algorithm.
+Run `latech make-format` with the initialization source when the schema version
+or fingerprint changes.
 Fingerprint compatibility is independent of the package version. Rust object
 layouts and process pointers never appear on disk.
 

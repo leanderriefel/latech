@@ -37,6 +37,7 @@ pub(crate) enum SharedKind {
     Bytes,
     Tfm,
     Shape,
+    RegisterGlue,
 }
 
 pub(crate) struct Encoder {
@@ -113,8 +114,8 @@ impl Encoder {
     /// Emit one identity reference. New objects must be encoded immediately.
     /// Decoders reserve their slot before children and reject references to an
     /// unfinished slot, making even a hostile cyclic graph fail closed.
-    pub(crate) fn shared(&mut self, kind: SharedKind, address: usize) -> Result<bool> {
-        if let Some(&id) = self.objects.get(&(kind, address)) {
+    pub(crate) fn shared(&mut self, kind: SharedKind, identity: usize) -> Result<bool> {
+        if let Some(&id) = self.objects.get(&(kind, identity)) {
             self.u32(id << 1)?;
             return Ok(false);
         }
@@ -128,7 +129,7 @@ impl Encoder {
         self.object_counts
             .try_reserve(1)
             .map_err(|_| "could not allocate format identity counts")?;
-        self.objects.insert((kind, address), id);
+        self.objects.insert((kind, identity), id);
         self.object_counts.insert(kind, id + 1);
         self.u32((id << 1) | 1)?;
         Ok(true)

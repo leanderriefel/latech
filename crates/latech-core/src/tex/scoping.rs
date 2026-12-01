@@ -3,7 +3,7 @@
 
 use super::boxes::TexBox;
 use super::characters::Table;
-use super::dimensions::{Glue, RegisterKind};
+use super::dimensions::{RegisterKind, SavedMeasurement};
 use super::fonts::MathFontSize;
 use super::parameters::TRACING_RESTORES;
 use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
@@ -52,7 +52,7 @@ pub(super) enum SavedValue {
     Catcode(char, CatCode),
     Count(u16, i64),
     Toks(u16, Rc<[TexToken]>),
-    Measurement(RegisterKind, u16, Glue),
+    Measurement(SavedMeasurement),
     MeasurementFont(i64, i64, bool),
 }
 
@@ -70,7 +70,7 @@ impl SavedValue {
             Self::Catcode(ch, _) => SavedKey::Catcode(ch),
             Self::Count(index, _) => SavedKey::Count(index),
             Self::Toks(index, _) => SavedKey::Toks(index),
-            Self::Measurement(kind, index, _) => SavedKey::Measurement(kind, index),
+            Self::Measurement(ref saved) => saved.key(),
             Self::MeasurementFont(..) => SavedKey::MeasurementFont,
         }
     }
@@ -106,9 +106,7 @@ impl SavedValue {
             Self::Toks(index, previous) => {
                 engine.toks.insert(index, previous);
             }
-            Self::Measurement(kind, index, previous) => {
-                engine.restore_measurement(kind, index, previous)
-            }
+            Self::Measurement(previous) => previous.restore(&mut engine.measurements),
             Self::MeasurementFont(em, ex, known) => {
                 engine.measurements.em = em;
                 engine.measurements.ex = ex;

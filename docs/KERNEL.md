@@ -51,9 +51,9 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Characters | `\char`, `\chardef`, `\string`, `\meaning`, `\detokenize`; conversions honor scoped `\escapechar`, including empty control sequence names; character codes use this engine's Unicode scalar model |
 | Definition controls | `\protected`, `\long`, `\unexpanded`; protected definitions survive direct `\edef`/`\xdef` collection; `\noexpand` retains token identity with TeX's transient relax257 command; nested name/integer and explicit `\expandafter` scanners retain their expansion rules |
 | Execution parameters | Scoped `\globaldefs` overrides assignment prefixes; scoped `\endlinechar` is captured when each physical input line is read; values outside 0–255 suppress its character |
-| Restoration tracing | Positive `\tracingrestores` reports restored or retained equivalents in save-stack order. Trace messages carry the group-closing source location and use the TeX diagnostic budget. A grouped copy of a shared nonzero glue specification can produce an extra trace because glue registers store values. |
+| Restoration tracing | Positive `\tracingrestores` reports restored or retained equivalents in save-stack order. Trace messages carry the group-closing source location and use the TeX diagnostic budget. |
 | Dimensions | Scaled-point `\dimen`, `\newdimen`, `\dimendef`, `\dimexpr`, `\ifdim`; exact physical units, current-font `em`/`ex`, internal operands, arithmetic and canonical `\the` output |
-| Glue | `\skip`, `\muskip`, allocators/aliases, `\glueexpr`/`\muexpr`, stretch/shrink and `fil`/`fill`/`filll`, copying and arithmetic; `\newlength`, source `\setlength`/`\addtolength` |
+| Glue | `\skip`, `\muskip`, allocators/aliases, `\glueexpr`/`\muexpr`, stretch/shrink and `fil`/`fill`/`filll`, copying and arithmetic; `\newlength`, source `\setlength`/`\addtolength`. Register copies, unmodified expressions and unit conversions preserve allocation identity for scoped assignments. |
 | Glue inspection | `\gluestretch`, `\glueshrink`, order queries, `\mutoglue`, `\gluetomu`; conversions reinterpret the stored unit values, following e-TeX |
 | Input rewriting | Lazy classic `^^` ASCII/byte decoding, lowercase hexadecimal forms, repeated rewriting and control names; trailing physical spaces are removed before appending the line's endline character |
 | Token registers | `\toks0`–`\toks32767`, `\newtoks`, `\toksdef`, copying, local/global assignments, `\the`; immutable shared buffers retain token catcodes and physical origins |
@@ -76,6 +76,10 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Adjustments and insertions | Ordinary/pre `\vadjust` migrates immediate material from lines, direct hboxes and display formulas; `\insert0`–`\insert254` uses per-class page accounting, winning-break snapshots, splitting, class-box extraction and held-node replay, including `\holdinginserts` |
 | Deferred output | Source profiles retain open/write/close nodes in lists and execute them in shipped-tree order; saved write tokens expand at shipout |
 | Counters | `\newcounter`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\value`, `\arabic`, `\roman`, `\Roman`, `\alph`, `\Alph`; parent-reset relationships explicitly unsupported |
+
+Assigning a nonzero `\lastskip` creates a fresh glue specification in Latech.
+This can emit an additional restore trace when e-TeX reuses the last node's
+specification.
 
 Normal `\ProcessOptions` executes declared options in declaration order, then
 unknown explicit options through the default handler. Its starred form follows

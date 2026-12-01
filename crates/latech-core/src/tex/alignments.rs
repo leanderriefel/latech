@@ -6,6 +6,7 @@
 
 use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
+use super::parameters::TAB_SKIP;
 use super::{
     CatCode, GroupKind, InputFrame, Key, MAX_EXPANSION_DEPTH, Meaning, Primitive, TexEngine,
     TexToken, TexTokenKind,
@@ -17,7 +18,6 @@ use std::rc::Rc;
 const MAX_COLUMNS: usize = 32_768;
 const MAX_SPAN: usize = 256;
 const MAX_WORK: usize = 2_000_000;
-const TAB_SKIP: u16 = 43_009;
 const EVERY_CR: u16 = 45_006;
 const IGNORE_DEPTH: i64 = -65_536_000;
 
@@ -433,7 +433,7 @@ impl TexEngine<'_> {
             {
                 // This scanner performs the assignment itself, rather than a
                 // prefixed main-control command: no afterassignment callback.
-                self.assign_measurement(RegisterKind::Skip, TAB_SKIP, false, token.origin)?;
+                self.assign_alignment_tabskip(token.origin)?;
                 continue;
             }
             return Ok(token);

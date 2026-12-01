@@ -8,7 +8,7 @@ use super::{
     TexTokenKind,
 };
 use crate::{CompileError, Origin};
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroU32};
 
 const UNITY: i64 = 65_536;
 pub(super) const MAX_DIMENSION: i64 = 1_073_741_823;
@@ -85,6 +85,10 @@ impl Glue {
         }
     }
 
+    fn is_zero(self) -> bool {
+        self.width == 0 && self.stretch.amount == 0 && self.shrink.amount == 0
+    }
+
     fn negated(self) -> Self {
         Self {
             width: -self.width,
@@ -100,10 +104,92 @@ impl Glue {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GlueId(NonZeroU32);
+
+impl GlueId {
+    const ZERO: Self = Self(NonZeroU32::MIN);
+}
+
+#[derive(Clone, Copy)]
+struct RegisterGlue {
+    glue: Glue,
+    id: GlueId,
+}
+
+impl PartialEq for RegisterGlue {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScannedMeasurement {
+    glue: Glue,
+    id: Option<GlueId>,
+}
+
+impl ScannedMeasurement {
+    fn fresh(glue: Glue) -> Self {
+        Self { glue, id: None }
+    }
+
+    fn negated(self) -> Self {
+        Self::fresh(self.glue.negated())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RegisterValue {
+    Dimen(i64),
+    Skip(Option<RegisterGlue>),
+    Muskip(Option<RegisterGlue>),
+}
+
+impl RegisterValue {
+    fn kind(self) -> RegisterKind {
+        match self {
+            Self::Dimen(_) => RegisterKind::Dimen,
+            Self::Skip(_) => RegisterKind::Skip,
+            Self::Muskip(_) => RegisterKind::Muskip,
+        }
+    }
+
+    fn scanned(self) -> ScannedMeasurement {
+        match self {
+            Self::Dimen(width) => ScannedMeasurement::fresh(Glue::scalar(width)),
+            Self::Skip(Some(value)) | Self::Muskip(Some(value)) => ScannedMeasurement {
+                glue: value.glue,
+                id: Some(value.id),
+            },
+            Self::Skip(None) | Self::Muskip(None) => ScannedMeasurement {
+                glue: Glue::default(),
+                id: Some(GlueId::ZERO),
+            },
+        }
+    }
+}
+
+pub(super) struct SavedMeasurement {
+    index: u16,
+    value: RegisterValue,
+}
+
+impl SavedMeasurement {
+    pub(super) fn key(&self) -> SavedKey {
+        SavedKey::Measurement(self.value.kind(), self.index)
+    }
+
+    pub(super) fn restore(self, state: &mut State) {
+        state.store_register(self.index, self.value);
+    }
+}
+
 pub(super) struct State {
     dimen: HashMap<u16, i64>,
-    skip: HashMap<u16, Glue>,
-    muskip: HashMap<u16, Glue>,
+    skip: HashMap<u16, RegisterGlue>,
+    muskip: HashMap<u16, RegisterGlue>,
+    last_glue_id: NonZeroU32,
     next: [u16; 3],
     scanner_depth: usize,
     pub(super) em: i64,
@@ -118,20 +204,21 @@ impl Default for State {
             skip: HashMap::from([
                 (
                     40010,
-                    Glue {
-                        width: 12 * UNITY,
-                        ..Glue::default()
+                    RegisterGlue {
+                        glue: Glue::scalar(12 * UNITY),
+                        id: GlueId(NonZeroU32::new(2).unwrap()),
                     },
                 ),
                 (
                     40011,
-                    Glue {
-                        width: UNITY,
-                        ..Glue::default()
+                    RegisterGlue {
+                        glue: Glue::scalar(UNITY),
+                        id: GlueId(NonZeroU32::new(3).unwrap()),
                     },
                 ),
             ]),
             muskip: HashMap::new(),
+            last_glue_id: NonZeroU32::new(3).unwrap(),
             next: [10; 3],
             scanner_depth: 0,
             em: 655_361,
@@ -143,6 +230,34 @@ impl Default for State {
 }
 
 impl State {
+    fn register_value(&self, kind: RegisterKind, index: u16) -> RegisterValue {
+        match kind {
+            RegisterKind::Dimen => RegisterValue::Dimen(self.dimension(index)),
+            RegisterKind::Skip => RegisterValue::Skip(self.skip.get(&index).copied()),
+            RegisterKind::Muskip => RegisterValue::Muskip(self.muskip.get(&index).copied()),
+        }
+    }
+
+    fn dimension(&self, index: u16) -> i64 {
+        self.dimen.get(&index).copied().unwrap_or_default()
+    }
+
+    fn store_register(&mut self, index: u16, value: RegisterValue) {
+        let (table, spec) = match value {
+            RegisterValue::Dimen(width) => {
+                self.dimen.insert(index, width);
+                return;
+            }
+            RegisterValue::Skip(value) => (&mut self.skip, value),
+            RegisterValue::Muskip(value) => (&mut self.muskip, value),
+        };
+        if let Some(spec) = spec {
+            table.insert(index, spec);
+        } else {
+            table.remove(&index);
+        }
+    }
+
     pub(super) fn encode_format(
         &self,
         e: &mut super::format_io::Encoder,
@@ -163,7 +278,12 @@ impl State {
             e.usize(entries.len())?;
             for (&index, &value) in entries {
                 e.u16(index)?;
-                value.encode_format(e)?;
+                if e.shared(
+                    super::format_io::SharedKind::RegisterGlue,
+                    value.id.0.get() as usize,
+                )? {
+                    value.glue.encode_format(e)?;
+                }
             }
         }
         for &next in &self.next {
@@ -188,6 +308,7 @@ impl State {
                 return d.fail("duplicate dimension register");
             }
         }
+        let mut specs: Vec<RegisterGlue> = Vec::new();
         let mut tables = [HashMap::new(), HashMap::new()];
         for (slot, table) in tables.iter_mut().enumerate() {
             let kind = if slot == 0 {
@@ -196,14 +317,39 @@ impl State {
                 RegisterKind::Muskip
             };
             let maximum = usize::from(MAX_REGISTER) + if slot == 0 { 16 } else { 4 };
-            let count = d.count(maximum, 28)?;
+            let count = d.count(maximum, 6)?;
             *table = format_map(d, count)?;
             for _ in 0..count {
                 let index = d.u16()?;
                 if !valid_format_register(kind, index) {
                     return d.fail("invalid glue register index");
                 }
-                if table.insert(index, Glue::decode_format(d)?).is_some() {
+                let (id, new) = d.shared_header()?;
+                let value = if new {
+                    if id != specs.len() {
+                        return d.fail("nonsequential glue specification ID");
+                    }
+                    d.claim(std::mem::size_of::<RegisterGlue>())?;
+                    specs
+                        .try_reserve(1)
+                        .map_err(|_| "could not allocate glue specification identities")?;
+                    let value = RegisterGlue {
+                        glue: Glue::decode_format(d)?,
+                        id: GlueId(NonZeroU32::new(id as u32 + 2).unwrap()),
+                    };
+                    specs.push(value);
+                    value
+                } else {
+                    *specs
+                        .get(id)
+                        .ok_or("native format has a forward glue specification reference")?
+                };
+                if value.glue.is_zero()
+                    && (kind, index) != (RegisterKind::Skip, super::parameters::TAB_SKIP)
+                {
+                    return d.fail("noncanonical zero glue register");
+                }
+                if table.insert(index, value).is_some() {
                     return d.fail("duplicate glue register");
                 }
             }
@@ -223,6 +369,7 @@ impl State {
             dimen,
             skip,
             muskip,
+            last_glue_id: NonZeroU32::new(specs.len() as u32 + 1).unwrap(),
             next,
             scanner_depth: 0,
             em,
@@ -238,6 +385,7 @@ impl State {
             dimen: self.dimen.clone(),
             skip: self.skip.clone(),
             muskip: self.muskip.clone(),
+            last_glue_id: self.last_glue_id,
             next: self.next,
             scanner_depth: 0,
             em: self.em,
@@ -527,68 +675,86 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn measurement_value(&self, kind: RegisterKind, index: u16) -> Glue {
-        match kind {
-            RegisterKind::Dimen => {
-                Glue::scalar(self.measurements.dimen.get(&index).copied().unwrap_or(0))
-            }
-            RegisterKind::Skip => self
-                .measurements
-                .skip
-                .get(&index)
-                .copied()
-                .unwrap_or_default(),
-            RegisterKind::Muskip => self
-                .measurements
-                .muskip
-                .get(&index)
-                .copied()
-                .unwrap_or_default(),
-        }
+        let table = match kind {
+            RegisterKind::Dimen => return Glue::scalar(self.measurements.dimension(index)),
+            RegisterKind::Skip => &self.measurements.skip,
+            RegisterKind::Muskip => &self.measurements.muskip,
+        };
+        table.get(&index).map(|spec| spec.glue).unwrap_or_default()
     }
 
-    pub(super) fn restore_measurement(&mut self, kind: RegisterKind, index: u16, value: Glue) {
-        match kind {
-            RegisterKind::Dimen => {
-                self.measurements.dimen.insert(index, value.width);
-            }
-            RegisterKind::Skip => {
-                self.measurements.skip.insert(index, value);
-            }
-            RegisterKind::Muskip => {
-                self.measurements.muskip.insert(index, value);
-            }
-        }
+    pub(super) fn clear_measurement(&mut self, kind: RegisterKind, index: u16) {
+        let value = match kind {
+            RegisterKind::Dimen => RegisterValue::Dimen(0),
+            RegisterKind::Skip => RegisterValue::Skip(None),
+            RegisterKind::Muskip => RegisterValue::Muskip(None),
+        };
+        self.measurements.store_register(index, value);
+    }
+
+    pub(super) fn set_dimension_value(&mut self, index: u16, value: i64, global: bool) {
+        self.set_measurement_value(index, RegisterValue::Dimen(value), global);
     }
 
     fn assign_measurement_value(
         &mut self,
         kind: RegisterKind,
         index: u16,
-        value: Glue,
+        scanned: ScannedMeasurement,
         global: bool,
-    ) {
-        self.set_measurement_value(kind, index, value, self.effective_global(global));
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let value = match kind {
+            RegisterKind::Dimen => RegisterValue::Dimen(scanned.glue.width),
+            RegisterKind::Skip => RegisterValue::Skip(self.register_glue(scanned, true, origin)?),
+            RegisterKind::Muskip => {
+                RegisterValue::Muskip(self.register_glue(scanned, true, origin)?)
+            }
+        };
+        self.set_measurement_value(index, value, self.effective_global(global));
+        Ok(())
     }
 
-    pub(super) fn set_measurement_value(
+    fn register_glue(
         &mut self,
-        kind: RegisterKind,
-        index: u16,
-        value: Glue,
-        global: bool,
-    ) {
+        scanned: ScannedMeasurement,
+        trap_zero: bool,
+        origin: Origin,
+    ) -> Result<Option<RegisterGlue>, CompileError> {
+        if scanned.id == Some(GlueId::ZERO) || (trap_zero && scanned.glue.is_zero()) {
+            return Ok(None);
+        }
+        let id = match scanned.id {
+            Some(id) => id,
+            None => {
+                let next = self
+                    .measurements
+                    .last_glue_id
+                    .checked_add(1)
+                    .ok_or_else(|| {
+                        self.source_map
+                            .error(origin, "glue specification identities exhausted")
+                    })?;
+                self.measurements.last_glue_id = next;
+                GlueId(next)
+            }
+        };
+        Ok(Some(RegisterGlue {
+            glue: scanned.glue,
+            id,
+        }))
+    }
+
+    fn set_measurement_value(&mut self, index: u16, value: RegisterValue, global: bool) {
+        let kind = value.kind();
         self.save_equivalent(SavedKey::Measurement(kind, index), global, |engine| {
-            let previous = engine.measurement_value(kind, index);
-            // Dimensions are words. Glue scans allocate a new specification,
-            // except for the canonical zero glue shared by all locations.
-            let unchanged = if kind == RegisterKind::Dimen {
-                previous == value
-            } else {
-                previous == Glue::default() && value == Glue::default()
-            };
-            (!unchanged).then_some(SavedValue::Measurement(kind, index, previous))
+            let previous = engine.measurements.register_value(kind, index);
+            (previous != value).then_some(SavedValue::Measurement(SavedMeasurement {
+                index,
+                value: previous,
+            }))
         });
-        self.restore_measurement(kind, index, value);
+        self.measurements.store_register(index, value);
     }
 
     pub(super) fn assign_measurement(
@@ -599,8 +765,19 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         self.consume_optional_equals()?;
-        let value = self.read_measurement(kind, origin)?;
-        self.assign_measurement_value(kind, index, value, global);
+        let value = self.scan_measurement(kind, origin)?;
+        self.assign_measurement_value(kind, index, value, global, origin)
+    }
+
+    pub(super) fn assign_alignment_tabskip(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.consume_optional_equals()?;
+        let scanned = self.scan_measurement(RegisterKind::Skip, origin)?;
+        let value = RegisterValue::Skip(self.register_glue(scanned, false, origin)?);
+        self.set_measurement_value(
+            super::parameters::TAB_SKIP,
+            value,
+            self.effective_global(false),
+        );
         Ok(())
     }
 
@@ -635,17 +812,36 @@ impl TexEngine<'_> {
         token: TexToken,
         origin: Origin,
     ) -> Result<Option<(RegisterKind, Glue)>, CompileError> {
-        if let Some(value) = self.page_measurement(token) {
-            return Ok(Some(value));
+        Ok(self
+            .scan_internal_measurement(token, origin)?
+            .map(|(kind, scanned)| (kind, scanned.glue)))
+    }
+
+    fn scan_internal_measurement(
+        &mut self,
+        token: TexToken,
+        origin: Origin,
+    ) -> Result<Option<(RegisterKind, ScannedMeasurement)>, CompileError> {
+        if let Some((kind, value)) = self.page_measurement(token) {
+            return Ok(Some((kind, ScannedMeasurement::fresh(value))));
         }
         if let Some(value) = self.font_internal_dimension(token)? {
-            return Ok(Some((RegisterKind::Dimen, Glue::scalar(value))));
+            return Ok(Some((
+                RegisterKind::Dimen,
+                ScannedMeasurement::fresh(Glue::scalar(value)),
+            )));
         }
         if let Some(value) = self.box_internal_dimension(token)? {
-            return Ok(Some((RegisterKind::Dimen, Glue::scalar(value))));
+            return Ok(Some((
+                RegisterKind::Dimen,
+                ScannedMeasurement::fresh(Glue::scalar(value)),
+            )));
         }
         if let Some((kind, index)) = self.measurement_reference(token)? {
-            return Ok(Some((kind, self.measurement_value(kind, index))));
+            return Ok(Some((
+                kind,
+                self.measurements.register_value(kind, index).scanned(),
+            )));
         }
         match self.primitive_meaning(token.kind) {
             Some(Primitive::Dimension(Command::Gluestretch | Command::Glueshrink)) => {
@@ -657,18 +853,21 @@ impl TexEngine<'_> {
                 } else {
                     value.shrink
                 };
-                return Ok(Some((RegisterKind::Dimen, Glue::scalar(flex.amount))));
+                return Ok(Some((
+                    RegisterKind::Dimen,
+                    ScannedMeasurement::fresh(Glue::scalar(flex.amount)),
+                )));
             }
             Some(Primitive::Dimension(Command::Mutoglue)) => {
                 return Ok(Some((
                     RegisterKind::Skip,
-                    self.read_measurement(RegisterKind::Muskip, origin)?,
+                    self.scan_measurement(RegisterKind::Muskip, origin)?,
                 )));
             }
             Some(Primitive::Dimension(Command::Gluetomu)) => {
                 return Ok(Some((
                     RegisterKind::Muskip,
-                    self.read_measurement(RegisterKind::Skip, origin)?,
+                    self.scan_measurement(RegisterKind::Skip, origin)?,
                 )));
             }
             _ => {}
@@ -791,8 +990,13 @@ impl TexEngine<'_> {
                 }
                 self.measurements.next[slot] += 1;
                 self.assign_meaning(target, Meaning::MeasurementRegister(kind, index), true);
-                self.assign_measurement_value(kind, index, Glue::default(), true);
-                Ok(())
+                self.assign_measurement_value(
+                    kind,
+                    index,
+                    ScannedMeasurement::fresh(Glue::default()),
+                    true,
+                    origin,
+                )
             }
         }
     }
@@ -816,7 +1020,7 @@ impl TexEngine<'_> {
         let tokens = self.scan_argument(origin, true)?;
         self.frames.push(InputFrame::Boundary);
         self.push_replay(tokens.to_vec(), false, origin)?;
-        let mut value = self.read_measurement(kind, origin)?;
+        let mut value = self.scan_measurement(kind, origin)?;
         while let Some(token) = self.next_nonspace_expanded()? {
             if self.primitive_meaning(token.kind) != Some(Primitive::Relax) {
                 return Err(self
@@ -827,11 +1031,15 @@ impl TexEngine<'_> {
         debug_assert!(matches!(self.frames.last(), Some(InputFrame::Boundary)));
         self.frames.pop();
         if command == Command::Addtolength {
-            value =
-                self.add_measurements(self.measurement_value(kind, index), value, false, origin)?;
+            let sum = self.add_measurements(
+                self.measurement_value(kind, index),
+                value.glue,
+                false,
+                origin,
+            )?;
+            value = ScannedMeasurement::fresh(sum);
         }
-        self.assign_measurement_value(kind, index, value, false);
-        Ok(())
+        self.assign_measurement_value(kind, index, value, false, origin)
     }
 
     pub(super) fn read_dimension(&mut self, origin: Origin) -> Result<i64, CompileError> {
@@ -868,6 +1076,14 @@ impl TexEngine<'_> {
         kind: RegisterKind,
         origin: Origin,
     ) -> Result<Glue, CompileError> {
+        Ok(self.scan_measurement(kind, origin)?.glue)
+    }
+
+    fn scan_measurement(
+        &mut self,
+        kind: RegisterKind,
+        origin: Origin,
+    ) -> Result<ScannedMeasurement, CompileError> {
         if self.measurements.scanner_depth >= MAX_SCANNER_DEPTH {
             return Err(self
                 .source_map
@@ -883,20 +1099,21 @@ impl TexEngine<'_> {
         &mut self,
         kind: RegisterKind,
         origin: Origin,
-    ) -> Result<Glue, CompileError> {
+    ) -> Result<ScannedMeasurement, CompileError> {
         let (token, negative) = self.measurement_signs(origin)?;
-        if let Some((source_kind, mut value)) = self.internal_measurement(token, origin)? {
+        if let Some((source_kind, mut value)) = self.scan_internal_measurement(token, origin)? {
             self.check_measurement_units(kind, source_kind, token.origin)?;
             if negative {
                 value = value.negated();
             }
             if kind == RegisterKind::Dimen {
-                return Ok(Glue::scalar(value.width));
+                return Ok(ScannedMeasurement::fresh(Glue::scalar(value.glue.width)));
             }
             if source_kind != RegisterKind::Dimen {
                 return Ok(value);
             }
-            return self.read_glue_flex(kind, value, origin);
+            let glue = self.read_glue_flex(kind, value.glue, origin)?;
+            return Ok(ScannedMeasurement::fresh(glue));
         }
         self.unread(token);
         let width = self.read_dimension_component(kind, false, origin)?.amount;
@@ -904,7 +1121,7 @@ impl TexEngine<'_> {
         if kind != RegisterKind::Dimen {
             value = self.read_glue_flex(kind, value, origin)?;
         }
-        Ok(value)
+        Ok(ScannedMeasurement::fresh(value))
     }
 
     fn read_glue_flex(
@@ -1213,7 +1430,13 @@ impl TexEngine<'_> {
                 origin,
             )?
         };
-        self.assign_measurement_value(kind, index, value, global);
+        self.assign_measurement_value(
+            kind,
+            index,
+            ScannedMeasurement::fresh(value),
+            global,
+            origin,
+        )?;
         Ok(true)
     }
 
@@ -1299,7 +1522,7 @@ impl TexEngine<'_> {
         kind: RegisterKind,
         origin: Origin,
         depth: usize,
-    ) -> Result<Glue, CompileError> {
+    ) -> Result<ScannedMeasurement, CompileError> {
         let mut result = self.measurement_term(kind, origin, depth)?;
         loop {
             let Some(token) = self.next_nonspace_expanded()? else {
@@ -1314,7 +1537,12 @@ impl TexEngine<'_> {
                 }
             };
             let rhs = self.measurement_term(kind, origin, depth)?;
-            result = self.add_measurements(result, rhs, subtract, token.origin)?;
+            result = ScannedMeasurement::fresh(self.add_measurements(
+                result.glue,
+                rhs.glue,
+                subtract,
+                token.origin,
+            )?);
         }
     }
 
@@ -1323,7 +1551,7 @@ impl TexEngine<'_> {
         kind: RegisterKind,
         origin: Origin,
         depth: usize,
-    ) -> Result<Glue, CompileError> {
+    ) -> Result<ScannedMeasurement, CompileError> {
         let mut value = self.measurement_factor(kind, origin, depth)?;
         loop {
             let Some(token) = self.next_nonspace_expanded()? else {
@@ -1343,12 +1571,23 @@ impl TexEngine<'_> {
                         }
                         1
                     };
-                    value =
-                        self.scale_measurement(value, numerator, denominator, true, token.origin)?;
+                    value = ScannedMeasurement::fresh(self.scale_measurement(
+                        value.glue,
+                        numerator,
+                        denominator,
+                        true,
+                        token.origin,
+                    )?);
                 }
                 TexTokenKind::Character('/', CatCode::Other) => {
                     let denominator = self.measurement_integer_factor(origin, depth)?;
-                    value = self.scale_measurement(value, 1, denominator, true, token.origin)?;
+                    value = ScannedMeasurement::fresh(self.scale_measurement(
+                        value.glue,
+                        1,
+                        denominator,
+                        true,
+                        token.origin,
+                    )?);
                 }
                 _ => {
                     self.unread(token);
@@ -1363,7 +1602,7 @@ impl TexEngine<'_> {
         kind: RegisterKind,
         origin: Origin,
         depth: usize,
-    ) -> Result<Glue, CompileError> {
+    ) -> Result<ScannedMeasurement, CompileError> {
         if depth >= MAX_SCANNER_DEPTH || self.measurements.scanner_depth >= MAX_SCANNER_DEPTH {
             return Err(self
                 .source_map
@@ -1388,7 +1627,7 @@ impl TexEngine<'_> {
             value
         } else {
             self.unread(token);
-            self.read_measurement(kind, origin)?
+            self.scan_measurement(kind, origin)?
         };
         Ok(if negative { value.negated() } else { value })
     }

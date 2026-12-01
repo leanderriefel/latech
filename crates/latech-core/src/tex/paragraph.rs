@@ -298,7 +298,7 @@ impl TexEngine<'_> {
             }
         }
         if self.measurement_value(RegisterKind::Dimen, 42012).width != 0 {
-            self.set_measurement_value(RegisterKind::Dimen, 42012, Glue::default(), false);
+            self.set_dimension_value(42012, 0, false);
         }
         if !self.boxes.paragraphs.shape.is_empty() {
             self.set_paragraph_shape(Rc::from([]), false);

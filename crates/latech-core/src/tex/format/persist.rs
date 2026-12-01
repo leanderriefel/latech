@@ -5,7 +5,7 @@ use super::*;
 use crate::{BinarySource, ExpansionTrace, RawSourceSnapshot, SourceFile};
 
 const MAGIC: &[u8; 8] = b"LTFMT\0\r\n";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const HEADER_BYTES: usize = 8 + 4 + 32 + 8 + 16;
 const ABI: &str = env!("LATECH_NATIVE_FORMAT_ABI");
 

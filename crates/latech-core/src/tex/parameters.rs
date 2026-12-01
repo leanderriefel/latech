@@ -11,7 +11,7 @@
 //! maxdeadcycles=25. Clock/escape/endline values have their own owners.
 //! Reference: https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/tex.web
 
-use super::dimensions::{Glue, RegisterKind};
+use super::dimensions::RegisterKind;
 use super::{Key, Meaning, Primitive, TexEngine};
 use crate::{CompileError, Origin};
 
@@ -151,9 +151,11 @@ const GLUE_SPECS: &[(&str, u16)] = &[
     ("rightskip", GLUE_BASE + 6),
     ("topskip", GLUE_BASE + 7),
     ("splittopskip", SPLIT_TOP_SKIP),
-    ("tabskip", GLUE_BASE + 9),
+    ("tabskip", TAB_SKIP),
     ("parfillskip", GLUE_BASE + 10),
 ];
+
+pub(super) const TAB_SKIP: u16 = GLUE_BASE + 9;
 
 const MUGLUE_NAMES: &[&str] = &["thinmuskip", "medmuskip", "thickmuskip"];
 
@@ -192,7 +194,7 @@ impl TexEngine<'_> {
             (RegisterKind::Skip, GLUE_SPECS),
         ] {
             for &(name, index) in specs {
-                self.restore_measurement(kind, index, Glue::default());
+                self.clear_measurement(kind, index);
                 if index >= DIMENSION_BASE {
                     self.bind_parameter(name, Command::Measurement(kind, index));
                 }
@@ -200,7 +202,6 @@ impl TexEngine<'_> {
         }
         for (offset, &name) in MUGLUE_NAMES.iter().enumerate() {
             let index = MUGLUE_BASE + offset as u16;
-            self.restore_measurement(RegisterKind::Muskip, index, Glue::default());
             self.bind_parameter(name, Command::Measurement(RegisterKind::Muskip, index));
         }
         // These values are zero in INITEX; a format such as plain/LaTeX later

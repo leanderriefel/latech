@@ -3781,3 +3781,12 @@ semantic pages and match the PDF compiler's AUX and TOC bytes. An unsupported
 document command keeps the prior artifacts intact. Three original LaTeX2e
 cases for paragraph line counts and club penalties also match the complete
 live pdfTeX logs over two passes.
+
+## Shared glue in saved formats
+
+Version 3 snapshots retain shared glue specifications across skip and muskip
+registers. Live pdfTeX comparisons cover 21 ordinary and alignment-preamble
+trace records and 14 records from saved and in-memory replay. Scoped copies,
+arithmetic, and unit conversions preserve the observed restoration behavior.
+The installed LaTeX `amsmath` article still produces byte-identical PDFs and AUX
+files. Five alternating release pairs had overlapping timing ranges.
