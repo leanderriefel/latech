@@ -11,6 +11,8 @@ const MAX_OPTIONS: usize = 256;
 const MAX_HOOK_TOKENS: usize = 65_536;
 const MAX_WARNINGS: usize = 256;
 const MAX_INITIALIZATION_WARNINGS: usize = 4_096;
+const MAX_LOG_WRITES: usize = 4_096;
+const MAX_NOTICE_BYTES: usize = 16 * 1024 * 1024;
 const KERNEL_DATE: u32 = 20261013;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,14 +134,102 @@ pub(super) struct State {
     document_started: bool,
     document_ended: bool,
     current_option: String,
-    warnings: Vec<(Origin, String)>,
-    warning_count: usize,
-    trace_count: usize,
+    notices: ExecutionNotices,
+}
+
+#[derive(Default)]
+struct ExecutionNotices {
+    pending: Vec<(Origin, CompileError)>,
+    drained: usize,
+    warnings: usize,
+    log_writes: usize,
+    bytes: usize,
+}
+
+impl ExecutionNotices {
+    fn push(
+        &mut self,
+        source_map: &SourceMap,
+        origin: Origin,
+        message: String,
+    ) -> Result<(), CompileError> {
+        let diagnostic = source_map.error(origin, message);
+        let bytes = size_of::<(Origin, CompileError)>()
+            + diagnostic.message.capacity()
+            + diagnostic.notes.capacity() * size_of::<crate::TraceNote>()
+            + diagnostic
+                .notes
+                .iter()
+                .map(|note| note.message.capacity())
+                .sum::<usize>();
+        if bytes > MAX_NOTICE_BYTES - self.bytes {
+            return Err(CompileError {
+                message: "TeX execution notices exceed the 16 MiB job budget".into(),
+                ..diagnostic
+            });
+        }
+        self.pending
+            .try_reserve(1)
+            .map_err(|_| source_map.error(origin, "could not allocate TeX execution notices"))?;
+        self.pending.push((origin, diagnostic));
+        self.bytes += bytes;
+        Ok(())
+    }
+
+    fn push_warning(
+        &mut self,
+        initialization: bool,
+        source_map: &SourceMap,
+        origin: Origin,
+        message: String,
+    ) -> Result<(), CompileError> {
+        let limit = if initialization {
+            MAX_INITIALIZATION_WARNINGS
+        } else {
+            MAX_WARNINGS
+        };
+        if self.warnings >= limit {
+            return Err(source_map.error(
+                origin,
+                format!("LaTeX warning/info count exceeds {limit} per run"),
+            ));
+        }
+        self.push(source_map, origin, message)?;
+        self.warnings += 1;
+        Ok(())
+    }
+
+    fn push_log_write(
+        &mut self,
+        source_map: &SourceMap,
+        origin: Origin,
+        message: String,
+    ) -> Result<(), CompileError> {
+        if self.log_writes >= MAX_LOG_WRITES {
+            return Err(source_map.error(
+                origin,
+                format!("TeX log-only write count exceeds {MAX_LOG_WRITES} per run"),
+            ));
+        }
+        self.push(source_map, origin, message)?;
+        self.log_writes += 1;
+        Ok(())
+    }
 }
 
 impl State {
     pub(super) fn notice_count(&self) -> usize {
-        self.warning_count + self.trace_count
+        self.notices.drained + self.notices.pending.len()
+    }
+
+    pub(super) fn drained_notice_count(&self) -> usize {
+        self.notices.drained
+    }
+
+    pub(super) fn take_notices(&mut self) -> Vec<(Origin, CompileError)> {
+        let notices = std::mem::take(&mut self.notices.pending);
+        self.notices.drained += notices.len();
+        notices
     }
 
     /// Loaded resources, option state and future document hooks are part of a
@@ -161,9 +251,7 @@ impl State {
             document_started: false,
             document_ended: false,
             current_option: self.current_option.clone(),
-            warnings: Vec::new(),
-            warning_count: 0,
-            trace_count: 0,
+            notices: ExecutionNotices::default(),
         }
     }
 
@@ -680,11 +768,22 @@ fn valid_format_date(value: u32) -> bool {
 }
 
 impl TexEngine<'_> {
-    // Restoration traces share the ordered transcript and its byte budget.
-    // They do not consume the separate source warning quota.
-    pub(super) fn queue_execution_trace(&mut self, origin: Origin, message: String) {
-        self.latex.trace_count += 1;
-        self.latex.warnings.push((origin, message));
+    pub(super) fn queue_execution_trace(
+        &mut self,
+        origin: Origin,
+        message: String,
+    ) -> Result<(), CompileError> {
+        self.latex.notices.push(&self.source_map, origin, message)
+    }
+
+    pub(super) fn queue_log_write(
+        &mut self,
+        origin: Origin,
+        message: String,
+    ) -> Result<(), CompileError> {
+        self.latex
+            .notices
+            .push_log_write(&self.source_map, origin, message)
     }
 
     pub(super) fn queue_execution_message(
@@ -692,9 +791,7 @@ impl TexEngine<'_> {
         origin: Origin,
         message: String,
     ) -> Result<(), CompileError> {
-        latex_notice(
-            &mut self.latex.warnings,
-            &mut self.latex.warning_count,
+        self.latex.notices.push_warning(
             self.runtime.initialization,
             &self.source_map,
             origin,
@@ -979,9 +1076,7 @@ impl TexEngine<'_> {
                 }
                 self.latex.document_started = true;
                 if !self.latex.unused_global.is_empty() {
-                    latex_notice(
-                        &mut self.latex.warnings,
-                        &mut self.latex.warning_count,
+                    self.latex.notices.push_warning(
                         self.runtime.initialization,
                         &self.source_map,
                         origin,
@@ -1014,7 +1109,11 @@ impl TexEngine<'_> {
     /// Warnings are retained with their physical/expansion origins for CLI and
     /// editor reporting. Resource version warnings must never disappear.
     pub fn take_latex_warnings(&mut self) -> Vec<(Origin, String)> {
-        std::mem::take(&mut self.latex.warnings)
+        self.latex
+            .take_notices()
+            .into_iter()
+            .map(|(origin, diagnostic)| (origin, diagnostic.message))
+            .collect()
     }
 
     pub(super) fn finish_latex(
@@ -1060,9 +1159,7 @@ impl TexEngine<'_> {
                 .supplied_date
                 .is_none_or(|supplied| supplied < requested)
         {
-            latex_notice(
-                &mut self.latex.warnings,
-                &mut self.latex.warning_count,
+            self.latex.notices.push_warning(
                 self.runtime.initialization,
                 &self.source_map,
                 entry.origin,
@@ -1412,9 +1509,7 @@ impl TexEngine<'_> {
                     .supplied_date
                     .is_none_or(|supplied| supplied < date)
             }) {
-                latex_notice(
-                    &mut self.latex.warnings,
-                    &mut self.latex.warning_count,
+                self.latex.notices.push_warning(
                     self.runtime.initialization,
                     &self.source_map,
                     origin,
@@ -1534,9 +1629,7 @@ impl TexEngine<'_> {
             let current = self.latex_current(origin)?;
             let resource = &mut self.latex.resources[current];
             if resource.name != name {
-                latex_notice(
-                    &mut self.latex.warnings,
-                    &mut self.latex.warning_count,
+                self.latex.notices.push_warning(
                     self.runtime.initialization,
                     &self.source_map,
                     origin,
@@ -1858,9 +1951,7 @@ impl TexEngine<'_> {
             } else {
                 "warning"
             };
-            latex_notice(
-                &mut self.latex.warnings,
-                &mut self.latex.warning_count,
+            self.latex.notices.push_warning(
                 self.runtime.initialization,
                 &self.source_map,
                 origin,
@@ -1898,30 +1989,6 @@ impl TexEngine<'_> {
         }
         Ok(message.trim().to_owned())
     }
-}
-
-fn latex_notice(
-    warnings: &mut Vec<(Origin, String)>,
-    count: &mut usize,
-    initialization: bool,
-    source_map: &SourceMap,
-    origin: Origin,
-    message: String,
-) -> Result<(), CompileError> {
-    let limit = if initialization {
-        MAX_INITIALIZATION_WARNINGS
-    } else {
-        MAX_WARNINGS
-    };
-    if *count >= limit {
-        return Err(source_map.error(
-            origin,
-            format!("LaTeX warning/info count exceeds {limit} per run"),
-        ));
-    }
-    *count += 1;
-    warnings.push((origin, message));
-    Ok(())
 }
 
 fn parse_date(date: &str) -> Option<u32> {

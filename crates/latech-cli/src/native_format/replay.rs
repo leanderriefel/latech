@@ -90,7 +90,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
                 Ok(Some(token)) => crate::print_expanded_token(&engine, token),
                 Ok(None) => break,
                 Err(error) => {
-                    crate::report_project_diagnostics(engine.source_map(), Some(&error));
+                    crate::report_project_diagnostics(&engine.take_source_map(), Some(&error));
                     return Ok(ExitCode::FAILURE);
                 }
             }

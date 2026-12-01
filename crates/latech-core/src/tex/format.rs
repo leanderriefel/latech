@@ -34,6 +34,7 @@ pub struct TexFormat {
     toks: HashMap<u16, Rc<[TexToken]>>,
     next_toks: u16,
     conditional_relax: Option<u32>,
+    alignment_controls: alignments::FrozenControls,
     runtime: runtime::State,
     dump_origin: Origin,
     initialization_tokens: usize,
@@ -82,7 +83,7 @@ impl TexFormat {
             ));
         }
         let source_len = source.text.len();
-        if self.source_map.sources.len() >= MAX_INPUT_FILES {
+        if self.source_map.sources.len() - self.source_map.pseudo_sources.len() >= MAX_INPUT_FILES {
             return Err(self.source_map.error(
                 self.dump_origin,
                 "format source count leaves no room for a new job",
@@ -144,6 +145,7 @@ impl TexFormat {
         engine.toks = self.toks.clone();
         engine.next_toks = self.next_toks;
         engine.conditional_relax = self.conditional_relax;
+        engine.alignments.frozen = self.alignment_controls;
         engine.prepare_input_line();
         engine.replay_every_job()?;
         Ok(engine)
@@ -230,6 +232,7 @@ impl TexEngine<'_> {
             toks: self.toks.clone(),
             next_toks: self.next_toks,
             conditional_relax: self.conditional_relax,
+            alignment_controls: self.alignments.frozen,
             runtime: self.runtime.format_job(),
             dump_origin: origin,
             initialization_tokens: self.raw_tokens,

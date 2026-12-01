@@ -2,8 +2,8 @@
 //! a successful job; read tokenization uses the ordinary category-aware scanner.
 
 use super::{
-    BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, MAX_INPUT_FILES,
-    Macro, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
+    BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, Macro, Meaning,
+    Primitive, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, GeneratedFile, InputSnapshot, InputSource, Origin, SourceText, Span};
 use std::collections::{HashMap, HashSet};
@@ -371,9 +371,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<usize, CompileError> {
         let loaded_len = loaded.text.len();
-        if self.source_map.sources.len() >= MAX_INPUT_FILES {
-            return Err(self.source_map.error(origin, "input file count exceeded"));
-        }
+        self.check_file_snapshot_capacity(origin)?;
         if loaded.text.len() > MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
             return Err(self
                 .source_map
@@ -1202,18 +1200,12 @@ impl TexEngine<'_> {
             self.streams.files[file].text.push_str(&printed);
             Ok(())
         } else {
-            self.queue_execution_message(
-                origin,
-                format!(
-                    "TeX write{}: {}",
-                    if index < 0 || index == 17 {
-                        " (log)"
-                    } else {
-                        ""
-                    },
-                    printed.trim_end_matches('\n')
-                ),
-            )
+            let printed = printed.trim_end_matches('\n');
+            if index < 0 || index == 17 {
+                self.queue_log_write(origin, format!("TeX write (log): {printed}"))
+            } else {
+                self.queue_execution_message(origin, format!("TeX write: {printed}"))
+            }
         }
     }
 

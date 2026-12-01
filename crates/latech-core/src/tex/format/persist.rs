@@ -5,7 +5,7 @@ use super::*;
 use crate::{BinarySource, ExpansionTrace, RawSourceSnapshot, SourceFile};
 
 const MAGIC: &[u8; 8] = b"LTFMT\0\r\n";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const HEADER_BYTES: usize = 8 + 4 + 32 + 8 + 16;
 const ABI: &str = env!("LATECH_NATIVE_FORMAT_ABI");
 
@@ -96,8 +96,7 @@ impl TexFormat {
             writer.char(ch)?;
             writer.u8(code as u8)?;
         }
-        // Frozen conditional relax intentionally has a duplicate printed name
-        // absent from this public interner. Rebuilding the map loses identity.
+        // Frozen control IDs are excluded from the public name interner.
         let mut names: Vec<_> = self.name_ids.iter().collect();
         names.sort_unstable_by_key(|(_, id)| **id);
         writer.usize(names.len())?;
@@ -126,9 +125,15 @@ impl TexFormat {
             writer.tokens(value)?;
         }
         writer.u16(self.next_toks)?;
-        writer.bool(self.conditional_relax.is_some())?;
-        if let Some(id) = self.conditional_relax {
-            writer.u32(id)?;
+        for id in [
+            self.conditional_relax,
+            self.alignment_controls.preamble_marker,
+            self.alignment_controls.end_template,
+        ] {
+            writer.bool(id.is_some())?;
+            if let Some(id) = id {
+                writer.u32(id)?;
+            }
         }
         writer.u8(self.runtime.format_interaction_mode())?;
         writer.origin(self.dump_origin)?;
@@ -219,11 +224,13 @@ impl TexFormat {
             toks.insert(index, reader.tokens()?);
         }
         let next_toks = read_allocator(reader)?;
-        let conditional_relax = if reader.bool()? {
-            Some(reader.name_id()?)
-        } else {
-            None
-        };
+        let mut frozen_ids = [None; 3];
+        for id in &mut frozen_ids {
+            if reader.bool()? {
+                *id = Some(reader.name_id()?);
+            }
+        }
+        let [conditional_relax, preamble_marker, end_template] = frozen_ids;
         if let Some(id) = conditional_relax
             && (reader.source_map.names[id as usize] != "relax"
                 || !matches!(
@@ -234,10 +241,33 @@ impl TexFormat {
         {
             return reader.fail("invalid frozen conditional relax identity");
         }
-        for (id, name) in reader.source_map.names.iter().enumerate() {
-            if Some(id as u32) != conditional_relax && name_ids.get(name) != Some(&(id as u32)) {
-                return reader.fail("source name is missing from its public interner");
+        for (id, name, primitive) in [
+            (
+                preamble_marker,
+                alignments::PREAMBLE_MARKER_NAME,
+                Primitive::Relax,
+            ),
+            (
+                end_template,
+                alignments::END_TEMPLATE_NAME,
+                alignments::END_TEMPLATE,
+            ),
+        ] {
+            if let Some(id) = id
+                && (reader.source_map.names[id as usize] != name
+                    || !matches!(
+                        bindings.get(&Key::Control(id)),
+                        Some(Meaning::Primitive(value)) if *value == primitive
+                    )
+                    || name_ids.get(name) == Some(&id)
+                    || primitive_labels.iter().any(|&(_, label)| label == id))
+            {
+                return reader.fail("invalid frozen alignment control identity");
             }
+        }
+        let frozen_count = frozen_ids.iter().flatten().count();
+        if name_ids.len() + frozen_count != reader.source_map.names.len() {
+            return reader.fail("source name is missing from its public interner");
         }
         let runtime = runtime::State::from_format_interaction_mode(reader.u8()?)
             .ok_or("native format has an invalid interaction mode")?;
@@ -286,6 +316,10 @@ impl TexFormat {
             toks,
             next_toks,
             conditional_relax,
+            alignment_controls: alignments::FrozenControls {
+                preamble_marker,
+                end_template,
+            },
             runtime,
             dump_origin,
             initialization_tokens,
@@ -321,8 +355,12 @@ fn write_indices(writer: &mut Encoder, values: &[usize]) -> Result<(), String> {
     Ok(())
 }
 
-fn read_indices(reader: &mut Decoder<'_>, limit: usize) -> Result<Vec<usize>, String> {
-    let count = reader.count(limit, 8)?;
+fn read_indices(
+    reader: &mut Decoder<'_>,
+    limit: usize,
+    item_limit: usize,
+) -> Result<Vec<usize>, String> {
+    let count = reader.count(limit.min(item_limit), 8)?;
     let mut values = reader.vector(count)?;
     for _ in 0..count {
         let value = reader.usize()?;
@@ -352,7 +390,13 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
         writer.source_text(&source)?;
         writer.usize(file.span.start)?;
         writer.usize(file.span.end)?;
-        writer.bool(file.included_from.is_some())?;
+        let origin_tag = match (map.is_pseudo_input(index), file.included_from) {
+            (true, Some(_)) => 2,
+            (false, Some(_)) => 1,
+            (false, None) => 0,
+            (true, None) => return Err("pseudo-file has no source call".into()),
+        };
+        writer.u8(origin_tag)?;
         if let Some(origin) = file.included_from {
             writer.origin(origin)?;
         }
@@ -390,12 +434,13 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         names.push(reader.string()?);
     }
     reader.source_map.names = names;
-    let count = reader.count(MAX_INPUT_FILES, 29)?;
+    let count = reader.count(MAX_INPUT_SNAPSHOTS, 29)?;
     if count == 0 {
         return reader.fail("native format has no source provenance");
     }
     let mut sources = reader.vector(count)?;
     let mut raw_sources = reader.vector(count)?;
+    let mut pseudo_sources = reader.vector(count.min(MAX_PSEUDO_INPUTS))?;
     let mut base = 0usize;
     let mut total_bytes = 0usize;
     for index in 0..count {
@@ -420,11 +465,25 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
             .end
             .checked_add(1)
             .ok_or("native format source address overflow")?;
-        let included_from = if reader.bool()? {
-            Some(reader.raw_origin()?)
-        } else {
-            None
+        let included_from = match reader.u8()? {
+            0 => None,
+            1 => Some(reader.raw_origin()?),
+            2 => {
+                if pseudo_sources.len() >= MAX_PSEUDO_INPUTS {
+                    return reader.fail("native format exceeds the pseudo-file snapshot limit");
+                }
+                let origin = reader.raw_origin()?;
+                if origin.span.end >= span.start {
+                    return reader.fail("pseudo-file origin must precede its snapshot");
+                }
+                pseudo_sources.push(index);
+                Some(origin)
+            }
+            _ => return reader.fail("invalid format source origin tag"),
         };
+        if index + 1 - pseudo_sources.len() > MAX_INPUT_FILES {
+            return reader.fail("native format exceeds the physical source snapshot limit");
+        }
         sources.push(SourceFile {
             path,
             text,
@@ -440,8 +499,9 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
     }
     reader.source_map.sources = sources;
     reader.source_map.raw_sources = raw_sources;
+    reader.source_map.pseudo_sources = pseudo_sources;
     let main_source = reader.usize()?;
-    if main_source >= count {
+    if main_source >= count || reader.source_map.is_pseudo_input(main_source) {
         return reader.fail("invalid format main source");
     }
     reader.source_map.main_source = main_source;
@@ -478,8 +538,8 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         return reader.fail("invalid format binary-source boundary");
     }
     reader.source_map.binary_main = binary_main;
-    reader.source_map.metadata_sources = read_indices(reader, count)?;
-    reader.source_map.managed_metadata_sources = read_indices(reader, count)?;
+    reader.source_map.metadata_sources = read_indices(reader, count, count)?;
+    reader.source_map.managed_metadata_sources = read_indices(reader, count, count)?;
     if reader
         .source_map
         .managed_metadata_sources
@@ -489,9 +549,19 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         return reader.fail("managed metadata role is not metadata");
     }
     let count = reader.source_map.sources.len();
-    reader.source_map.stream_sources = read_indices(reader, count)?;
-    reader.source_map.generated_sources = read_indices(reader, count)?;
-    reader.source_map.managed_sources = read_indices(reader, count)?;
+    reader.source_map.stream_sources = read_indices(reader, count, MAX_INPUT_FILES)?;
+    reader.source_map.generated_sources = read_indices(reader, count, MAX_INPUT_FILES)?;
+    reader.source_map.managed_sources = read_indices(reader, count, MAX_INPUT_FILES)?;
+    if reader
+        .source_map
+        .stream_sources
+        .iter()
+        .chain(&reader.source_map.generated_sources)
+        .chain(&reader.source_map.managed_sources)
+        .any(|&index| reader.source_map.is_pseudo_input(index))
+    {
+        return reader.fail("native format assigns a physical source role to a pseudo-file");
+    }
     for source in &reader.source_map.sources {
         if let Some(origin) = source.included_from {
             reader.validate_origin(origin)?;

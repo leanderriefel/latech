@@ -3804,3 +3804,17 @@ are 0.01356 bp for link rectangles and 0.00372 bp for destinations. Poppler
 renders both PDFs and reports embedded native Type1 fonts with Unicode maps.
 The separately checked 13-page stock book retains byte-identical PDF, AUX and
 TOC output on both passes.
+
+## Restored alignments and large diagnostic workloads
+
+The saved-format alignment fixture retains private template controls alongside
+ordinary controls with the same printed names. Disk and in-memory replay produce
+the same two-page PDF and match live pdfTeX box measurements, trace records and
+extracted words. Older, corrupt and inconsistent snapshots fail without
+replacing a prior PDF. A separate CLI check saves and reloads 4,096 rescan
+snapshots and exercises the physical-input quota independently.
+
+The unchanged pinned LaTeX `github-0186` and `github-1015` cases each preserve
+814 rollback notices and match their original transcripts in both passes. The
+joint build retains both installed-book and stock Hyperref outputs in the CLI,
+framed LSP and cached WASM paths checked above.

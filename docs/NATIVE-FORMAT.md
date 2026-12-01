@@ -49,8 +49,10 @@ when a later job consumes or ships their particular occurrence.
 
 Original text snapshots, global physical byte spans, control IDs, binary-input
 identities and expansion-arena edges retain their exact addresses and ordering.
-The public name interner remains separate from printed names: TeX's private
-conditional relax can share a printed name with an ordinary control sequence.
+Frozen conditional and alignment controls keep their original IDs. Ordinary
+control sequences can have the same printed names and remain independently
+accessible through the public name interner. An alias made by `\futurelet`
+also keeps its captured alignment meaning.
 Unicode and classic byte input modes are explicit saved state. Byte-mode origins
 can address arbitrary source bytes, including non-UTF-8 snapshots. Original
 bytes are serialized; escaped Unicode display text and its byte-position index
@@ -73,10 +75,11 @@ permission to overwrite them in a later job.
 
 ## Compatibility and bounded loading
 
-Version 3 preserves shared glue specifications across skip and muskip registers.
-It uses explicit text/raw source tags and fixed-width little-endian fields. Its
-header contains a native signature, schema version, core implementation
-fingerprint, payload length and accidental-corruption check. The fingerprint covers core
+Version 4 stores the private controls used by completed alignments and preserves
+shared glue specifications across skip and muskip registers. The format uses
+explicit text/raw source tags and fixed-width little-endian fields. Its header
+contains a native signature, schema version, core implementation fingerprint,
+payload length and accidental-corruption check. The fingerprint covers core
 Rust sources, including the Adobe glyph-name mapping, and the core and workspace
 Cargo manifests. It ignores one leading UTF-8 byte order mark in these files
 and folds CRLF to LF in Rust sources and manifests without multiline string
@@ -94,8 +97,11 @@ trailing data, inconsistent lengths, duplicate identities, invalid references,
 forward/cyclic graph edges and invalid source accounting. It reserves bounded
 storage before filling collections. Limits include 256 MiB of encoded bytes,
 512 MiB of cumulative decoded allocation requests, two million shared objects,
-the existing source/input limits, 32 box levels and two million expanded box
-node operations. Existing module-specific limits still apply.
+32 box levels and two million expanded box node operations. Source snapshots have
+separate count limits of 256 physical inputs and 4,096 `\scantokens` inputs.
+The saved source records retain that distinction even when a provider assigns a
+physical input the same display path as a synthetic snapshot. Both kinds share
+the same 16 MiB input budget. Existing module-specific limits still apply.
 
 Saved signed numeric storage has the conservative envelope `[-2^60, 2^60]`.
 Validated TFM fix-words at the maximum font size are below `2^39` scaled points;

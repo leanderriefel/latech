@@ -85,6 +85,8 @@ pub struct SourceMap {
     pub managed_metadata_sources: Vec<usize>,
     /// Source snapshots read through streams rather than executed by input.
     pub stream_sources: Vec<usize>,
+    /// Appended source indices of in-memory `\scantokens` files, in source order.
+    pub pseudo_sources: Vec<usize>,
     /// Executed immutable snapshots of this job's staged immediate text outputs.
     /// These retain input provenance without protecting their output destination
     /// against a later auxiliary rewrite in the same job.
@@ -143,14 +145,7 @@ impl SourceMap {
 
     /// Resolve a global span to a file and a physical byte span in that file.
     pub fn locate(&self, span: Span) -> Option<(&SourceFile, Span)> {
-        let index = self
-            .sources
-            .partition_point(|file| file.span.start <= span.start)
-            .checked_sub(1)?;
-        let file = self.sources.get(index)?;
-        if span.end < span.start || span.end > file.span.end {
-            return None;
-        }
+        let file = &self.sources[self.source_index(span)?];
         Some((
             file,
             Span {
@@ -158,6 +153,18 @@ impl SourceMap {
                 end: span.end - file.span.start,
             },
         ))
+    }
+
+    fn source_index(&self, span: Span) -> Option<usize> {
+        let index = self
+            .sources
+            .partition_point(|file| file.span.start <= span.start)
+            .checked_sub(1)?;
+        (span.end >= span.start && span.end <= self.sources[index].span.end).then_some(index)
+    }
+
+    pub(crate) fn is_pseudo_input(&self, index: usize) -> bool {
+        self.pseudo_sources.binary_search(&index).is_ok()
     }
 
     pub fn source_slice(&self, span: Span) -> Option<&str> {
@@ -281,12 +288,20 @@ impl SourceMap {
                 call = trace.call;
                 continue;
             }
-            let Some((file, _)) = self.locate(call.span) else {
+            if self.pseudo_sources.is_empty() {
+                break;
+            }
+            let Some(index) = self
+                .source_index(call.span)
+                .filter(|&index| self.is_pseudo_input(index))
+            else {
                 break;
             };
-            let Some(input) = file.included_from.filter(|input| {
-                file.path.starts_with(SCANTOKENS_SOURCE_PREFIX) && input.span.end < file.span.start
-            }) else {
+            let file = &self.sources[index];
+            let Some(input) = file
+                .included_from
+                .filter(|input| input.span.end < file.span.start)
+            else {
                 break;
             };
             if notes.len() < 33 {

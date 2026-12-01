@@ -15,7 +15,7 @@
 //! Reference: https://tug.ctan.org/systems/doc/etex/etex_ref.html
 
 use super::parameters::Command;
-use super::{Key, MAX_INPUT_FILES, Meaning, Primitive, TexEngine};
+use super::{Key, MAX_INPUT_SNAPSHOTS, Meaning, Primitive, TexEngine};
 use crate::{CompileError, ExpansionTrace, Origin, Span};
 
 // User token registers stop at 32767. The other private token indices are
@@ -91,10 +91,11 @@ impl TexEngine<'_> {
             span: Span { start: end, end },
             expansion: None,
         };
-        if self.source_index >= MAX_INPUT_FILES {
-            return Err(self
-                .source_map
-                .error(call, "input file count exceeded while inserting EOF tokens"));
+        if self.source_index >= MAX_INPUT_SNAPSHOTS {
+            return Err(self.source_map.error(
+                call,
+                "input snapshot count exceeded while inserting EOF tokens",
+            ));
         }
         if self.end_of_file.completed.len() <= self.source_index {
             self.end_of_file

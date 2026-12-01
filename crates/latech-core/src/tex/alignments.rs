@@ -20,6 +20,9 @@ const MAX_SPAN: usize = 256;
 const MAX_WORK: usize = 2_000_000;
 const EVERY_CR: u16 = 45_006;
 const IGNORE_DEPTH: i64 = -65_536_000;
+pub(super) const PREAMBLE_MARKER_NAME: &str = "<alignment preamble marker>";
+pub(super) const END_TEMPLATE_NAME: &str = "<alignment template end>";
+pub(super) const END_TEMPLATE: Primitive = Primitive::Alignment(Command::EndTemplate);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -160,13 +163,18 @@ struct Display {
     tail: Option<usize>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct FrozenControls {
+    pub(super) preamble_marker: Option<u32>,
+    pub(super) end_template: Option<u32>,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     frames: Vec<Frame>,
     raw_state: i64,
     next_id: u64,
-    end_template: Option<u32>,
-    preamble_marker: Option<u32>,
+    pub(super) frozen: FrozenControls,
     work: usize,
     display: Option<Display>,
     converted_alias: Option<(TexToken, TexTokenKind)>,
@@ -421,9 +429,7 @@ impl TexEngine<'_> {
                     })?;
                 }
             }
-            if self.primitive_meaning(token.kind)
-                == Some(Primitive::Alignment(Command::EndTemplate))
-            {
+            if self.primitive_meaning(token.kind) == Some(END_TEMPLATE) {
                 return Err(self
                     .source_map
                     .error(token.origin, "interwoven TeX alignment preambles"));
@@ -1345,34 +1351,28 @@ impl TexEngine<'_> {
     }
 
     fn alignment_preamble_marker(&mut self) -> u32 {
-        if let Some(id) = self.alignments.preamble_marker {
+        if let Some(id) = self.alignments.frozen.preamble_marker {
             return id;
         }
         let id = u32::try_from(self.source_map.names.len()).expect("name limit exceeds u32");
-        self.source_map
-            .names
-            .push("<alignment preamble marker>".into());
+        self.source_map.names.push(PREAMBLE_MARKER_NAME.into());
         self.bindings
             .insert(Key::Control(id), Meaning::Primitive(Primitive::Relax));
-        self.alignments.preamble_marker = Some(id);
+        self.alignments.frozen.preamble_marker = Some(id);
         id
     }
 
     fn alignment_end_template(&mut self) -> u32 {
-        if let Some(id) = self.alignments.end_template {
+        if let Some(id) = self.alignments.frozen.end_template {
             return id;
         }
         // A frozen WEB end-template control is outside TeX's name hash. Keep
         // this private ID out of name_ids too, so csname cannot construct it.
         let id = u32::try_from(self.source_map.names.len()).expect("name limit exceeds u32");
-        self.source_map
-            .names
-            .push("<alignment template end>".into());
-        self.bindings.insert(
-            Key::Control(id),
-            Meaning::Primitive(Primitive::Alignment(Command::EndTemplate)),
-        );
-        self.alignments.end_template = Some(id);
+        self.source_map.names.push(END_TEMPLATE_NAME.into());
+        self.bindings
+            .insert(Key::Control(id), Meaning::Primitive(END_TEMPLATE));
+        self.alignments.frozen.end_template = Some(id);
         id
     }
 

@@ -128,6 +128,8 @@ also checks the following original logs.
 
 - `github-0335` checks paragraph tokens and unexpanded content in log messages.
 - `github-1222+1262` and `github-1733` check file, class, and package queries.
+- `github-0186` and `github-1015` check date queries after asking
+  `latexrelease` to emulate the 2018-12-01 release.
 - `tlb2048` checks repeated index and glossary setup. `tlb4393` checks
   cascading counter resets. `tlb-ealloc-003` checks box allocation after a
   group ends.

@@ -51,8 +51,7 @@ impl TexEngine<'_> {
             self.diagnostic_byte_print(),
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
-        self.queue_execution_trace(origin, format!("TeX diagnostic: {text}"));
-        Ok(())
+        self.queue_execution_trace(origin, format!("TeX diagnostic: {text}"))
     }
 
     /// Intentional TeX diagnostic reports and explicit errors that continued

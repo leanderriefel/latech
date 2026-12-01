@@ -1,6 +1,6 @@
 //! e-TeX's in-memory input produced by `\scantokens`.
 
-use super::{MAX_INPUT_BYTES, TexEngine, TexInputMode, outer, parameters};
+use super::{MAX_INPUT_BYTES, MAX_PSEUDO_INPUTS, TexEngine, TexInputMode, outer, parameters};
 use crate::{CompileError, InputSnapshot, Origin, SourceText, source::SCANTOKENS_SOURCE_PREFIX};
 
 pub(super) struct Input {
@@ -41,7 +41,13 @@ impl TexEngine<'_> {
     pub(super) fn expand_scantokens(&mut self, origin: Origin) -> Result<(), CompileError> {
         let bytes = self.scan_restricted(outer::ScannerStatus::Absorbing, origin, |engine| {
             engine.scan_conversion_open(origin)?;
-            engine.check_input_capacity(origin)?;
+            engine.check_input_depth(origin)?;
+            if engine.source_map.pseudo_sources.len() >= MAX_PSEUDO_INPUTS {
+                return Err(engine.source_map.error(
+                    origin,
+                    format!("scantokens input snapshot count exceeded ({MAX_PSEUDO_INPUTS})"),
+                ));
+            }
             let limit = MAX_INPUT_BYTES.saturating_sub(engine.input_bytes);
             let classic = engine.input_mode == TexInputMode::ClassicBytes;
             let mut bytes = Vec::new();

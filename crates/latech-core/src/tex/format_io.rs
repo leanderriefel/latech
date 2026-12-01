@@ -625,9 +625,17 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn validate_primitive_labels(&self, labels: &[(Primitive, u32)]) -> Result<()> {
+        if labels
+            .iter()
+            .any(|&(primitive, _)| primitive == super::alignments::END_TEMPLATE)
+        {
+            return self.fail("frozen alignment template has a public primitive label");
+        }
         for &primitive in &self.primitives {
-            if primitive != Primitive::NoexpandRelax
-                && !labels.iter().any(|&(value, _)| value == primitive)
+            if !matches!(
+                primitive,
+                Primitive::NoexpandRelax | super::alignments::END_TEMPLATE
+            ) && !labels.iter().any(|&(value, _)| value == primitive)
             {
                 return self.fail("primitive has no registered diagnostic label");
             }
@@ -862,7 +870,7 @@ fn shared_start<T: ?Sized>(pool: &mut Vec<Option<Rc<T>>>, id: usize) -> Result<(
 }
 
 /// Canonical command registration supplies stable opcodes for this exact
-/// engine revision, including source-only primitives and private relax257.
+/// engine revision, including source-only and frozen primitives.
 /// The envelope fingerprints the implementation before any opcode is read.
 fn primitive_catalog() -> Vec<Primitive> {
     let native = TexEngine::new("");
@@ -880,5 +888,6 @@ fn primitive_catalog() -> Vec<Primitive> {
     if !values.contains(&Primitive::NoexpandRelax) {
         values.push(Primitive::NoexpandRelax);
     }
+    values.push(super::alignments::END_TEMPLATE);
     values
 }

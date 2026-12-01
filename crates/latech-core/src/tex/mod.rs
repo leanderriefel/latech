@@ -83,6 +83,10 @@ pub const MAX_UNPRODUCTIVE_EXPANSIONS: usize = 4_096;
 const MAX_TEX_INTEGER: i64 = 2_147_483_647;
 pub const MAX_INPUT_DEPTH: usize = 32;
 pub const MAX_INPUT_FILES: usize = 256;
+// Even an empty pseudo-file retains source identity for EOF and diagnostics.
+// Its separate count bound keeps these snapshots off the host file budget.
+const MAX_PSEUDO_INPUTS: usize = 4096;
+const MAX_INPUT_SNAPSHOTS: usize = MAX_INPUT_FILES + MAX_PSEUDO_INPUTS;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// How immutable physical source snapshots enter the execution tokenizer.
@@ -1004,15 +1008,14 @@ impl<'a> TexEngine<'a> {
     pub fn take_source_map(&mut self) -> SourceMap {
         let generated = self.drain_stream_outputs();
         self.source_map.generated_files.extend(generated);
-        let notices = self.take_latex_warnings();
-        let drained = self.latex.notice_count() - notices.len();
+        let drained = self.latex.drained_notice_count();
+        let notices = self.latex.take_notices();
         for error in &mut self.source_map.recovered_errors {
             error.after_warnings = error.after_warnings.saturating_sub(drained);
         }
-        for (origin, message) in notices {
-            let warning = self.source_map.error(origin, message);
-            self.source_map.warnings.push(warning);
-        }
+        self.source_map
+            .warnings
+            .extend(notices.into_iter().map(|(_, diagnostic)| diagnostic));
         self.provenance = provenance::State::default();
         std::mem::take(&mut self.source_map)
     }
@@ -1751,7 +1754,8 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
         include: bool,
     ) -> Result<(), CompileError> {
-        self.check_input_capacity(origin)?;
+        self.check_input_depth(origin)?;
+        self.check_file_snapshot_capacity(origin)?;
         let staged = if name == "latech-kernel.ltx" && self.runtime.native_bootstrap {
             None
         } else {
@@ -1799,7 +1803,7 @@ impl<'a> TexEngine<'a> {
             }
         };
         if loaded.path == *current_path || self.frames.iter().any(|frame| {
-            matches!(frame, InputFrame::File { source_index, .. } if self.source_map.sources[*source_index].path == loaded.path)
+            matches!(frame, InputFrame::File { source_index, pseudo_input: None, .. } if self.source_map.sources[*source_index].path == loaded.path)
         }) {
             return Err(self.source_map.error(origin, format!("input cycle involving '{}'", loaded.path)));
         }
@@ -1814,7 +1818,7 @@ impl<'a> TexEngine<'a> {
         Ok(())
     }
 
-    fn check_input_capacity(&self, origin: Origin) -> Result<(), CompileError> {
+    fn check_input_depth(&self, origin: Origin) -> Result<(), CompileError> {
         if self
             .frames
             .iter()
@@ -1826,7 +1830,11 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(origin, "input nesting depth exceeded"));
         }
-        if self.source_map.sources.len() >= MAX_INPUT_FILES {
+        Ok(())
+    }
+
+    fn check_file_snapshot_capacity(&self, origin: Origin) -> Result<(), CompileError> {
+        if self.source_map.sources.len() - self.source_map.pseudo_sources.len() >= MAX_INPUT_FILES {
             return Err(self.source_map.error(origin, "input file count exceeded"));
         }
         Ok(())
@@ -1900,6 +1908,9 @@ impl<'a> TexEngine<'a> {
             },
             Some(origin),
         );
+        if self.pseudo_input.is_some() {
+            self.source_map.pseudo_sources.push(self.source_index);
+        }
         self.source = loaded.text;
         self.cursor = 0;
         self.line_state = LineState::NewLine;

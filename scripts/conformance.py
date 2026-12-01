@@ -37,6 +37,7 @@ class Latex2eBaseCase(NamedTuple):
 
 
 LATEX2E_BASE_CASES = {
+    "base/testfiles/github-0186.lvt": Latex2eBaseCase(),
     "base/testfiles/github-0247.lvt": Latex2eBaseCase(("github-0247.aux",), typeset=True),
     "base/testfiles/github-0335.lvt": Latex2eBaseCase(),
     "base/testfiles/github-0481.lvt": Latex2eBaseCase(("github-0481.aux",)),
@@ -44,6 +45,7 @@ LATEX2E_BASE_CASES = {
     "base/testfiles/github-0795.lvt": Latex2eBaseCase(),
     "base/testfiles/github-0872.lvt": Latex2eBaseCase(("github-0872.aux",)),
     "base/testfiles/github-0967.lvt": Latex2eBaseCase(("github-0967.aux",), typeset=True),
+    "base/testfiles/github-1015.lvt": Latex2eBaseCase(),
     "base/testfiles/github-1222+1262.lvt": Latex2eBaseCase(),
     "base/testfiles/github-1733.lvt": Latex2eBaseCase(),
     "base/testfiles/tlb-ealloc-003.lvt": Latex2eBaseCase(),
