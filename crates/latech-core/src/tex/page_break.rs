@@ -9,8 +9,10 @@
 
 use super::boxes::{BoxKind, BoxNode};
 use super::dimensions::{Glue, MAX_DIMENSION};
+use super::vertical_break::InfiniteShrink;
 use crate::Origin;
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 
 const INF_BAD: i64 = 10_000;
 const INF_PENALTY: i64 = 10_000;
@@ -47,6 +49,7 @@ pub(super) struct InsertionSettings {
     pub(super) limit: i64,
     pub(super) skip: Glue,
     pub(super) initial_height: i64,
+    pub(super) split_infinite_shrink: InfiniteShrink,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -235,10 +238,10 @@ impl State {
     where
         F: FnMut(u8, bool, Origin) -> Result<InsertionSettings, BreakError>,
     {
-        while let Some(node) = self.pending.pop_front() {
+        while let Some(mut node) = self.pending.pop_front() {
             let origin = node_origin(&node);
             self.update_last(&node);
-            match &node {
+            match &mut node {
                 BoxNode::Discretionary { .. } => {
                     return Err(failure(
                         origin,
@@ -269,7 +272,7 @@ impl State {
                     return Ok(None);
                 }
                 BoxNode::Insertion { .. } => {
-                    self.plan_insertion(&node, settings, &mut insertion_settings)?;
+                    self.plan_insertion(&mut node, settings, &mut insertion_settings)?;
                 }
                 _ => {}
             }
@@ -393,7 +396,7 @@ impl State {
 
     fn plan_insertion<F>(
         &mut self,
-        node: &BoxNode,
+        node: &mut BoxNode,
         settings: Settings,
         get_settings: &mut F,
     ) -> Result<(), BreakError>
@@ -498,9 +501,19 @@ impl State {
             };
             target = target.min(sum(config.limit, -state.height, origin)?);
             self.charge_insertion_work(value.nodes.len(), origin)?;
-            let selected =
-                super::vertical_break::select(&value.nodes, target, *split_max_depth, origin)
-                    .map_err(|error| failure(error.origin, error.message))?;
+            let selected = super::vertical_break::select(
+                &value.nodes,
+                target,
+                *split_max_depth,
+                config.split_infinite_shrink,
+                origin,
+            )
+            .map_err(|error| failure(error.origin, error.message))?;
+            if selected.finite_shrink_end != 0 {
+                self.charge_insertion_work(value.nodes.len(), origin)?;
+                let nodes = &mut Rc::make_mut(value).nodes;
+                selected.make_shrink_finite(0, Rc::make_mut(nodes));
+            }
             let accepted = sum(selected.height, selected.depth, origin)?;
             state.height = sum(state.height, accepted, origin)?;
             self.so_far[0] = sum(

@@ -246,6 +246,10 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
     fn preflight(&mut self, special: SourceSpecial<'_>) -> Result<(), String> {
         self.failure_origin = Some(special.origin);
         self.colors.visit(special.page_index)?;
+        if is_blank_special(special.payload) {
+            self.failure_origin = None;
+            return Ok(());
+        }
         if let Some(header) = parse_header(special.payload)? {
             self.load(header)?;
         } else if !self.colors.preflight(special.payload, special.origin)?
@@ -432,6 +436,10 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         if !self.ready || self.page.is_none_or(|p| p.page_index != special.page_index) {
             return Err("dvips special has no matching active page".into());
         }
+        if is_blank_special(special.payload) {
+            self.failure_origin = None;
+            return Ok(());
+        }
         if let Some(header) = parse_header(special.payload)? {
             if !self.loaded.contains(header.name) {
                 return Err("dvips header was not executed by document preflight".into());
@@ -488,6 +496,10 @@ enum PageSpecial<'a> {
     Raw(&'a [u8]),
     Restored(&'a [u8]),
     Eps(Inclusion<'a>),
+}
+
+fn is_blank_special(payload: &[u8]) -> bool {
+    payload.iter().all(|&byte| byte <= b' ')
 }
 
 fn inline_prolog(payload: &[u8]) -> Option<&[u8]> {

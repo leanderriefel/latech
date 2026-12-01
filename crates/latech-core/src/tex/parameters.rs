@@ -26,6 +26,7 @@ pub(super) const LANGUAGE: u16 = INTEGER_BASE + 30;
 pub(super) const TRACING_RESTORES: u16 = INTEGER_BASE + 29;
 pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
 pub(super) const TRACING_SCAN_TOKENS: u16 = INTEGER_BASE + 48;
+pub(super) const IGNORE_PRIMITIVE_ERROR: u16 = INTEGER_BASE + 50;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
 
@@ -171,6 +172,10 @@ impl TexEngine<'_> {
         ] {
             self.bind_parameter(name, Command::Measurement(kind, index));
         }
+        self.bind_parameter(
+            "ignoreprimitiveerror",
+            Command::Integer(IGNORE_PRIMITIVE_ERROR),
+        );
     }
 
     pub(super) fn register_restoration_parameter(&mut self) {

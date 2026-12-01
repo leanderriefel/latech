@@ -411,6 +411,30 @@ foreach ($pass in 1, 2) {
 }
 ```
 
+The [longtable example](../examples/source-latex/longtable.tex) produces a
+four-page table with a list of tables, repeated headings, and distinct
+continuation and final footers. Keep the example's AUX and LOT files between
+passes. Use an installed LaTeX format captured by the same Latech build.
+
+```powershell
+$texData = 'D:/texlive/2026/texmf-dist'
+$cm = "$texData/fonts/type1/public/amsfonts/cm"
+New-Item -ItemType Directory -Force target/longtable | Out-Null
+Copy-Item examples/source-latex/longtable.tex target/longtable/table.tex
+foreach ($pass in 1, 2, 3) {
+  ./target/release/latech source-pdf target/longtable/table.tex `
+    --format target/longtable/kernel.ltf --texmf-tree $texData --backend dvips `
+    --max-tokens 16000000 `
+    --font-map "cmr10=$cm/cmr10.pfb" --font-map "cmbx12=$cm/cmbx12.pfb" `
+    --font-map "cmr12=$cm/cmr12.pfb" --font-map "cmbx10=$cm/cmbx10.pfb" `
+    --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+    --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+    --paper-sp 39158276 55380990 --managed-output table.aux --managed-output table.lot `
+    -o target/longtable/table.pdf
+  if ($LASTEXITCODE) { break }
+}
+```
+
 ## Ordinary paragraphs
 
 The paragraph example needs only the regular font data:

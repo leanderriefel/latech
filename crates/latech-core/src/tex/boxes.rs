@@ -689,6 +689,7 @@ impl TexEngine<'_> {
                 .width,
             skip: self.measurement_value(RegisterKind::Skip, u16::from(class)),
             initial_height,
+            split_infinite_shrink: self.split_infinite_shrink(),
         })
     }
 
@@ -1645,9 +1646,8 @@ impl TexEngine<'_> {
         let max_depth = self
             .measurement_value(RegisterKind::Dimen, super::parameters::SPLIT_MAX_DEPTH)
             .width;
-        let split = self
-            .vertical_break(&source.nodes, target, max_depth, origin)?
-            .at;
+        let selection = self.vertical_break(&source.nodes, target, max_depth, origin)?;
+        let split = selection.at;
         // Repacking creates new list headers without changing the original
         // immutable nodes. Bound repeated copying/splitting as well as input.
         let work = source.nodes.len() + 1;
@@ -1663,6 +1663,7 @@ impl TexEngine<'_> {
                 .error(origin, "unable to allocate split box list")
         })?;
         prefix.extend(source.nodes[..split].iter().cloned());
+        selection.make_shrink_finite(0, &mut prefix);
         for node in &prefix {
             if let BoxNode::Mark {
                 class,
@@ -1742,7 +1743,9 @@ impl TexEngine<'_> {
                     origin,
                 });
             }
+            let start = nodes.len();
             nodes.extend(source.nodes[first..].iter().cloned());
+            selection.make_shrink_finite(first, &mut nodes[start..]);
             Some(self.pack_vertical_nodes(nodes, Packing::Natural, MAX_DIMENSION, origin)?)
         };
         let result = self.pack_vertical_nodes(prefix, Packing::To(target), max_depth, origin)?;

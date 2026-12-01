@@ -453,10 +453,10 @@ executed shipouts into real pages using explicit TFM/Type1/encoding bindings,
 original embedded programs, logical Unicode and per-shipout driver offsets.
 The optional bounded dvips backend executes explicitly supplied tex.pro and
 header programs, then native page/paint procedures. Its real standard article
-workloads include ordinary and mathematical text, and stock Hyperref with PDF
-links, destinations, a flat outline and managed AUX and OUT files. General
-PostScript, other special forms and full dvips batching remain
-open. Unsupported operations fail before publication. [SOURCE-PDF.md](SOURCE-PDF.md)
+workloads include ordinary and mathematical text, stock `longtable` with
+repeated headers and footers, and Hyperref with PDF links, destinations and a
+flat outline. General PostScript, other special forms and full dvips batching
+remain open. Unsupported operations fail before publication. [SOURCE-PDF.md](SOURCE-PDF.md)
 documents the CLI and reusable Rust API. The native article pipeline remains separate.
 
 Immediate stream writes are expanded, staged in memory, and visible to numbered

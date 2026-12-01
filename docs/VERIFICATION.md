@@ -3818,3 +3818,13 @@ The unchanged pinned LaTeX `github-0186` and `github-1015` cases each preserve
 814 rollback notices and match their original transcripts in both passes. The
 joint build retains both installed-book and stock Hyperref outputs in the CLI,
 framed LSP and cached WASM paths checked above.
+
+## Stock multipage longtable
+
+An installed `longtable` job placed 46 rows over four pages. Three native
+passes matched the live TeX Live reference on extracted page text, row breaks,
+repeated headings and footers, and every AUX and LOT byte. The CLI, framed LSP
+and cached WASM produced identical PDFs on each corresponding pass. Chrome
+resolved the table reference and list of tables during a second build with the
+first build's retained outputs. An unrecognized dvips special leaves the prior
+PDF, AUX and LOT intact.

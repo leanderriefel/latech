@@ -12,12 +12,36 @@ const EJECT_PENALTY: i64 = -10_000;
 const DEPLORABLE: i64 = 100_000;
 const AWFUL_BAD: i64 = 1_073_741_823;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InfiniteShrink {
+    Error,
+    Finite,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Selection {
     pub(super) at: usize,
     pub(super) height: i64,
     pub(super) depth: i64,
     pub(super) penalty: i64,
+    // Includes any glue scanned beyond the selected break.
+    pub(super) finite_shrink_end: usize,
+}
+
+impl Selection {
+    pub(super) fn make_shrink_finite(self, start: usize, nodes: &mut [BoxNode]) {
+        let end = self
+            .finite_shrink_end
+            .saturating_sub(start)
+            .min(nodes.len());
+        for node in &mut nodes[..end] {
+            if let BoxNode::Glue { spec, .. } = node
+                && spec.shrink.amount != 0
+            {
+                spec.shrink.order = 0;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +51,14 @@ pub(super) struct Error {
 }
 
 impl TexEngine<'_> {
+    pub(super) fn split_infinite_shrink(&self) -> InfiniteShrink {
+        if self.count_value(super::parameters::IGNORE_PRIMITIVE_ERROR) & 1 == 0 {
+            InfiniteShrink::Error
+        } else {
+            InfiniteShrink::Finite
+        }
+    }
+
     pub(super) fn vertical_break(
         &self,
         nodes: &[BoxNode],
@@ -34,8 +66,14 @@ impl TexEngine<'_> {
         max_depth: i64,
         origin: Origin,
     ) -> Result<Selection, CompileError> {
-        select(nodes, target, max_depth, origin)
-            .map_err(|error| self.source_map.error(error.origin, error.message))
+        select(
+            nodes,
+            target,
+            max_depth,
+            self.split_infinite_shrink(),
+            origin,
+        )
+        .map_err(|error| self.source_map.error(error.origin, error.message))
     }
 }
 
@@ -43,6 +81,7 @@ pub(super) fn select(
     nodes: &[BoxNode],
     target: i64,
     max_depth: i64,
+    infinite_shrink: InfiniteShrink,
     origin: Origin,
 ) -> Result<Selection, Error> {
     let mut height = 0;
@@ -50,11 +89,13 @@ pub(super) fn select(
     let mut stretch = [0_i64; 4];
     let mut shrink = 0;
     let mut least_cost = AWFUL_BAD;
+    let mut finite_shrink_end = 0;
     let mut best = Selection {
         at: nodes.len(),
         height: 0,
         depth: 0,
         penalty: EJECT_PENALTY,
+        finite_shrink_end: 0,
     };
     for index in 0..=nodes.len() {
         let node = nodes.get(index);
@@ -134,10 +175,11 @@ pub(super) fn select(
                     height,
                     depth,
                     penalty,
+                    finite_shrink_end: 0,
                 };
             }
             if cost == AWFUL_BAD || penalty <= EJECT_PENALTY {
-                return Ok(best);
+                break;
             }
         }
         match node {
@@ -145,10 +187,13 @@ pub(super) fn select(
                 spec, origin: at, ..
             }) => {
                 if spec.shrink.order != 0 && spec.shrink.amount != 0 {
-                    return Err(failure(
-                        *at,
-                        "infinite glue shrinkage found in box being split",
-                    ));
+                    if infinite_shrink == InfiniteShrink::Error {
+                        return Err(failure(
+                            *at,
+                            "infinite glue shrinkage found in box being split",
+                        ));
+                    }
+                    finite_shrink_end = index + 1;
                 }
                 let amount = stretch
                     .get_mut(usize::from(spec.stretch.order))
@@ -171,6 +216,7 @@ pub(super) fn select(
             depth = max_depth;
         }
     }
+    best.finite_shrink_end = finite_shrink_end;
     Ok(best)
 }
 
