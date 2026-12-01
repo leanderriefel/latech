@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Latech Fast Math Playground</title>
+    <link rel="stylesheet" href="./playground.css">
+    <script type="module" src="./playground.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="masthead">
+        <span class="brand-mark" aria-hidden="true">√</span>
+        <span class="brand">Latech</span>
+        <span class="brand-section">Fast Math</span>
+      </header>
+
+      <div class="intro">
+        <h1>Math playground</h1>
+        <p>Write TeX and see your equation update as you edit.</p>
+      </div>
+
+      <div class="examples" role="group" aria-labelledby="examples-label">
+        <span id="examples-label">Examples</span>
+        <button type="button" data-example="quadratic" aria-current="true">Quadratic</button>
+        <button type="button" data-example="euler">Euler’s identity</button>
+        <button type="button" data-example="integral">Integral</button>
+        <button type="button" data-example="series">Series</button>
+        <button type="button" data-example="limit">Limit</button>
+      </div>
+
+      <div class="workbench">
+        <section class="pane editor" aria-labelledby="source-label">
+          <div class="pane-heading">
+            <label id="source-label" for="tex-source">TeX source</label>
+          </div>
+          <textarea id="tex-source" autocapitalize="off" autocomplete="off" spellcheck="false"
+            aria-describedby="editor-hint" aria-errormessage="source-error"
+            placeholder="\frac{a}{b}">x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}</textarea>
+          <div class="editor-footer">
+            <p id="editor-hint">Enter one math expression.</p>
+            <div class="editor-error" id="editor-error" hidden>
+              <p id="source-error"></p>
+              <button type="button" id="go-to-error" hidden>Go to error</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="pane preview" aria-labelledby="preview-label">
+          <div class="pane-heading">
+            <h2 id="preview-label">Preview</h2>
+            <fieldset class="layout-options">
+              <legend class="visually-hidden">Math layout</legend>
+              <label>
+                <input type="radio" name="math-layout" value="display" checked>
+                <span>Display</span>
+              </label>
+              <label>
+                <input type="radio" name="math-layout" value="inline">
+                <span>Inline</span>
+              </label>
+            </fieldset>
+          </div>
+          <div class="preview-canvas">
+            <div id="equation" hidden></div>
+            <p id="preview-message">Loading renderer…</p>
+            <noscript><p>Enable JavaScript to render the expression.</p></noscript>
+          </div>
+          <div class="preview-footer">
+            <span>MathML</span>
+            <span class="render-time" title="Elapsed time inside the latest renderToString() call.">
+              Render time <output id="render-time" aria-live="off">—</output>
+            </span>
+          </div>
+        </section>
+      </div>
+      <p class="visually-hidden" id="editor-announcement" role="status"></p>
+
+      <details class="markup-panel">
+        <summary>Generated markup</summary>
+        <div class="markup-body">
+          <div class="markup-tools">
+            <button type="button" id="copy-markup" disabled>Copy markup</button>
+            <span id="copy-status" role="status"></span>
+          </div>
+          <pre tabindex="0"><code id="markup-code">Enter a valid expression to generate markup.</code></pre>
+        </div>
+      </details>
+    </main>
+  </body>
+</html>

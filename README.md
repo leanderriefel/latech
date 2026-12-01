@@ -194,6 +194,23 @@ Open `http://127.0.0.1:4173/`; stop the reported preview PID with Ctrl+C afterwa
 See [the TypeScript API](packages/latech-math/README.md) and [math coverage](docs/MATH.md).
 This is an experimental renderer with a KaTeX-like API, not full KaTeX compatibility.
 
+## Browser tools
+
+```powershell
+node scripts/web.mjs build
+node scripts/web.mjs serve
+```
+
+- **Workbench** edits a multi-file LaTeX project, navigates compiler
+  diagnostics, and previews or downloads the Rust/WASM-compiled PDF.
+  [Local Workbench](http://127.0.0.1:4173/workbench/).
+- **Fast Math** renders a smaller TeX math subset synchronously into native
+  MathML. Use the playground or import `@latech/fast-math`.
+  [Local Fast Math](http://127.0.0.1:4173/fast/).
+
+See [browser setup and benchmark results](docs/WEB.md) and
+[project-local pstack skills](docs/pstack.md).
+
 ## Remaining work and performance
 
 Full TeX/LaTeX compatibility still requires broader upstream class and

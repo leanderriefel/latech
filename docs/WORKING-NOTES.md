@@ -39,6 +39,13 @@ font and Unicode bindings. German-pattern initialization reaches a legacy
 - The local launcher serves both apps on loopback. Track owned preview PIDs and
   stop the process trees after manual browser verification.
 
+## Publication
+
+The public repository is [leanderriefel/latech](https://github.com/leanderriefel/latech).
+Publish verified batches directly to `main`. Keep the local evidence and
+internal checkpoint history outside the public tree. The pstack import and
+its pinned provenance are documented in [pstack](pstack.md).
+
 The next compiler and editor checks are real legacy-encoded inputs and saved
 format replay, standard-class dotted leaders on a second table-of-contents
 pass, and opt-in kernel-backed editor diagnostics. Continue using independent

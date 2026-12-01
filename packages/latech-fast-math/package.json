@@ -1,0 +1,16 @@
+{
+  "name": "@latech/fast-math",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Synchronous TeX math subset renderer for native browser MathML",
+  "sideEffects": false,
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": { "typescript": "^5.1.6" }
+}

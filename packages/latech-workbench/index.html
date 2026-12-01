@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Edit a LaTeX project and compile its PDF with Latech in your browser.">
+  <meta name="theme-color" content="#f6f5ef">
+  <title>Latech Workbench</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-header-inner">
+      <a class="wordmark" href="./" aria-label="Latech Workbench">
+        <span class="brand-mark"><span data-icon="brand"></span></span>
+        <span>latech</span>
+      </a>
+      <span class="header-divider" aria-hidden="true"></span>
+      <span class="app-name">Workbench</span>
+      <div class="header-actions">
+        <a class="quiet-action lab-link" href="/fast/">
+          <span>Fast Math</span><span data-icon="arrowUpRight"></span>
+        </a>
+        <button class="secondary-button" id="open-examples" type="button" aria-haspopup="dialog">
+          <span data-icon="book"></span><span>Examples</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-shell">
+    <div class="project-bar">
+      <div class="project-heading">
+        <h1 id="project-name">Reading notes</h1>
+        <div class="project-meta">
+          <span id="file-count"></span><span class="meta-dot" aria-hidden="true"></span>
+          <span id="storage-status">Browser storage</span>
+        </div>
+      </div>
+      <div class="build-controls">
+        <label class="picker">
+          <span>Root file</span>
+          <select id="root-file" aria-label="Root file"></select>
+          <span data-icon="chevron"></span>
+        </label>
+        <button class="compile-button" id="compile" type="button" aria-keyshortcuts="Control+Enter Meta+Enter">
+          <span data-icon="play"></span>
+          <span id="compile-label">Compile PDF</span>
+          <kbd id="compile-shortcut" aria-hidden="true">Ctrl ↵</kbd>
+        </button>
+      </div>
+    </div>
+
+    <nav class="mobile-tabs" aria-label="Workspace panes">
+      <button type="button" data-pane="files" aria-controls="files-pane" aria-pressed="false"><span data-icon="folder"></span> Files</button>
+      <button type="button" data-pane="source" aria-controls="source-pane" aria-pressed="true"><span data-icon="code"></span> Source</button>
+      <button type="button" data-pane="pdf" aria-controls="pdf-pane" aria-pressed="false"><span data-icon="paper"></span> PDF</button>
+    </nav>
+
+    <div class="workspace" id="workspace" data-pane="source">
+      <aside class="files-pane" id="files-pane" aria-labelledby="files-heading">
+        <div class="pane-toolbar files-toolbar">
+          <h2 id="files-heading">Project files</h2>
+          <div class="file-actions">
+            <button type="button" class="icon-button" id="new-file" title="New file" aria-label="New file"><span data-icon="plus"></span></button>
+            <details class="file-menu" id="file-menu">
+              <summary class="icon-button" title="File actions" aria-label="File actions"><span data-icon="more"></span></summary>
+              <div class="action-menu">
+                <button type="button" id="import-files"><span data-icon="upload"></span>Import files</button>
+                <button type="button" id="import-folder"><span data-icon="folder"></span>Import folder</button>
+                <hr>
+                <button type="button" id="rename-file"><span data-icon="edit"></span>Rename active file</button>
+                <button type="button" id="download-file"><span data-icon="download"></span>Download active file</button>
+                <button type="button" id="delete-file"><span data-icon="trash"></span>Delete active file</button>
+              </div>
+            </details>
+          </div>
+        </div>
+        <div class="file-tree" id="file-tree"></div>
+        <div class="files-footer">
+          <span data-icon="terminal"></span>
+          <div><strong>Latech engine</strong><small id="engine-status">Starting WebAssembly…</small></div>
+        </div>
+        <input type="file" id="file-import" multiple hidden>
+        <input type="file" id="folder-import" webkitdirectory multiple hidden>
+      </aside>
+
+      <section class="source-pane" id="source-pane" aria-label="LaTeX source">
+        <div class="pane-toolbar source-toolbar">
+          <div class="file-tabs" id="file-tabs" aria-label="Open files"></div>
+        </div>
+        <div class="editor" id="editor">
+          <div class="editor-line" aria-hidden="true"></div>
+          <div class="editor-gutter" aria-hidden="true"><div id="line-numbers"></div></div>
+          <div class="editor-code" aria-hidden="true"><pre id="highlight"></pre></div>
+          <label for="source" class="visually-hidden" id="source-label">LaTeX source</label>
+          <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea>
+        </div>
+        <div class="editor-status">
+          <span id="active-path"></span>
+          <span id="caret-position">Ln 1, Col 1</span>
+        </div>
+        <section class="output-pane" aria-label="Build output">
+          <div class="output-tabs" aria-label="Build output views">
+            <button type="button" data-output="problems" aria-controls="problems" aria-pressed="true">
+              Problems <span class="problem-count" id="problem-count">0</span>
+            </button>
+            <button type="button" data-output="build" aria-controls="build-details" aria-pressed="false">Build details</button>
+          </div>
+          <div class="output-body" id="problems"></div>
+          <div class="output-body" id="build-details" hidden></div>
+        </section>
+      </section>
+
+      <section class="pdf-pane" id="pdf-pane" aria-labelledby="pdf-heading">
+        <div class="pane-toolbar pdf-toolbar">
+          <h2 id="pdf-heading">PDF preview</h2>
+          <div class="pdf-actions">
+            <a class="icon-button" id="open-pdf" target="_blank" rel="noopener" title="Open PDF in a new tab" aria-label="Open PDF in a new tab" aria-disabled="true"><span data-icon="arrowUpRight"></span></a>
+            <a class="icon-button" id="download-pdf" download title="Download PDF" aria-label="Download PDF" aria-disabled="true"><span data-icon="download"></span></a>
+          </div>
+        </div>
+        <div class="preview-status">
+          <span class="preview-state" id="preview-state" data-state="working"><span class="state-light" aria-hidden="true"></span><span id="preview-label">Starting engine</span></span>
+          <span id="pdf-metadata"></span>
+        </div>
+        <div class="pdf-surface" id="pdf-surface" aria-busy="true">
+          <div class="preview-placeholder" id="preview-placeholder">
+            <span class="placeholder-icon"><span data-icon="paper"></span></span>
+            <h3 id="placeholder-heading">Starting the engine</h3>
+            <p id="placeholder-text">WebAssembly is loading in this browser.</p>
+            <button class="secondary-button" id="view-problems" type="button" hidden>View problems</button>
+          </div>
+          <iframe id="preview-frame" title="Compiled PDF preview" hidden></iframe>
+        </div>
+      </section>
+    </div>
+
+    <footer class="status-bar">
+      <span class="status-message" id="status-message" role="status">Starting WebAssembly…</span>
+      <span class="local-status"><span class="state-light" aria-hidden="true"></span> Runs in this browser</span>
+    </footer>
+    <noscript><p class="noscript">Enable JavaScript to edit and compile LaTeX in the workbench.</p></noscript>
+  </main>
+
+  <dialog id="examples-dialog" aria-labelledby="examples-heading">
+    <div class="dialog-heading">
+      <h2 id="examples-heading">Example projects</h2>
+      <form method="dialog"><button class="icon-button" title="Close examples" aria-label="Close examples"><span data-icon="close"></span></button></form>
+    </div>
+    <div class="examples-list" id="examples-list"></div>
+    <p class="dialog-note">The browser article profile supports a subset of LaTeX. The compiler reports unsupported commands.</p>
+  </dialog>
+
+  <dialog id="file-dialog" aria-labelledby="file-dialog-heading">
+    <form id="file-form">
+      <div class="dialog-heading">
+        <h2 id="file-dialog-heading">New file</h2>
+        <button class="icon-button" type="button" data-close-dialog title="Close" aria-label="Close"><span data-icon="close"></span></button>
+      </div>
+      <p class="dialog-note" id="file-dialog-note"></p>
+      <label class="input-label" for="file-path">Project path</label>
+      <input class="path-input" id="file-path" type="text" required spellcheck="false" autocomplete="off" placeholder="sections/results.tex">
+      <p class="form-error" id="file-form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="secondary-button" type="button" data-close-dialog>Cancel</button>
+        <button class="primary-button" id="save-file" type="submit">Create file</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-heading">
+    <form method="dialog">
+      <div class="dialog-heading"><h2 id="delete-heading">Delete file?</h2></div>
+      <p class="dialog-note" id="delete-note"></p>
+      <div class="dialog-actions">
+        <button class="secondary-button" value="cancel" autofocus>Cancel</button>
+        <button class="danger-button" value="delete">Delete file</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

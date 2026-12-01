@@ -1,0 +1,583 @@
+export interface RenderOptions {
+  displayMode?: boolean;
+}
+
+export class ParseError extends Error {
+  /** Zero-based UTF-16 offset in the source expression. */
+  readonly position: number;
+
+  constructor(message: string, position: number) {
+    super(message);
+    this.name = "ParseError";
+    this.position = position;
+  }
+}
+
+const INLINE_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML">';
+const DISPLAY_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">';
+const EMPTY_ROW = "<mrow></mrow>";
+const PRIME = '<mo lspace="0" rspace="0">′</mo>';
+const MAX_SOURCE_LENGTH = 32_768;
+const MAX_DEPTH = 64;
+
+const enum Code {
+  Tab = 9,
+  LineFeed = 10,
+  CarriageReturn = 13,
+  Space = 32,
+  Percent = 37,
+  Prime = 39,
+  Dot = 46,
+  OpenBracket = 91,
+  Backslash = 92,
+  CloseBracket = 93,
+  Superscript = 94,
+  Subscript = 95,
+  OpenBrace = 123,
+  CloseBrace = 125,
+}
+
+const enum End {
+  Source = -2,
+  Group = Code.CloseBrace,
+  Index = Code.CloseBracket,
+  Fence = -1,
+}
+
+interface Operator {
+  markup: string;
+  fixedLimitsMarkup: string;
+  movableLimits: boolean;
+}
+
+type Atom = string | Operator;
+
+const ascii: (string | undefined)[] = new Array(128).fill(undefined);
+const upright: string[] = new Array(128).fill("");
+const commands: Record<string, Atom | undefined> = Object.create(null);
+const unicode: Record<string, Atom | undefined> = Object.create(null);
+
+function isLetter(code: number): boolean {
+  return ((code | 32) - 97) >>> 0 < 26;
+}
+
+function isDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isSpace(code: number): boolean {
+  return code === Code.Space || code === Code.Tab ||
+    code === Code.LineFeed || code === Code.CarriageReturn;
+}
+
+function token(tag: string, text: string, attributes = ""): string {
+  return "<" + tag + attributes + ">" + text + "</" + tag + ">";
+}
+
+function row(body: string): string {
+  return "<mrow>" + body + "</mrow>";
+}
+
+function escapeText(text: string): string {
+  return text.replace(/[&<>]/g, (character) =>
+    character === "&" ? "&amp;" : character === "<" ? "&lt;" : "&gt;");
+}
+
+for (let code = 48; code <= 122; code++) {
+  const character = String.fromCharCode(code);
+  if (isLetter(code)) {
+    ascii[code] = token("mi", character);
+    upright[code] = token("mi", character, ' mathvariant="normal"');
+  } else if (isDigit(code)) {
+    ascii[code] = token("mn", character);
+  }
+}
+
+for (const character of "+=<>!,;:") {
+  ascii[character.charCodeAt(0)] = token("mo", escapeText(character));
+}
+ascii[42] = "<mo>∗</mo>";
+ascii[45] = "<mo>−</mo>";
+ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
+for (const character of "()[]|/") {
+  ascii[character.charCodeAt(0)] = token(
+    "mo", character, ' stretchy="false" lspace="0" rspace="0"',
+  );
+}
+
+function registerSymbols(
+  tag: string,
+  symbols: Record<string, string>,
+  attributes = "",
+): void {
+  for (const [command, character] of Object.entries(symbols)) {
+    const markup = token(tag, escapeText(character), attributes);
+    commands[command] = markup;
+    unicode[character] = markup;
+  }
+}
+
+registerSymbols("mi", {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", varepsilon: "ε",
+  zeta: "ζ", eta: "η", theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ",
+  varkappa: "ϰ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", omicron: "ο",
+  pi: "π", varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς",
+  tau: "τ", upsilon: "υ", phi: "ϕ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+  infty: "∞", partial: "∂", nabla: "∇", ell: "ℓ", hbar: "ℏ", imath: "ı", jmath: "ȷ",
+  Re: "ℜ", Im: "ℑ", emptyset: "∅", varnothing: "∅", aleph: "ℵ",
+});
+
+registerSymbols("mi", {
+  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
+  Sigma: "Σ", Upsilon: "Υ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+}, ' mathvariant="normal"');
+
+registerSymbols("mo", {
+  times: "×", cdot: "⋅", div: "÷", pm: "±", mp: "∓", ast: "∗", star: "⋆",
+  circ: "∘", bullet: "∙", oplus: "⊕", ominus: "⊖", otimes: "⊗", oslash: "⊘",
+  cap: "∩", cup: "∪", setminus: "∖", land: "∧", wedge: "∧", lor: "∨", vee: "∨",
+  le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", approx: "≈",
+  sim: "∼", simeq: "≃", cong: "≅", equiv: "≡", propto: "∝",
+  in: "∈", notin: "∉", ni: "∋", subset: "⊂", subseteq: "⊆", supset: "⊃", supseteq: "⊇",
+  prec: "≺", preceq: "⪯", succ: "≻", succeq: "⪰", mid: "∣", parallel: "∥", perp: "⊥",
+  to: "→", rightarrow: "→", gets: "←", leftarrow: "←", leftrightarrow: "↔",
+  Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", mapsto: "↦",
+  uparrow: "↑", downarrow: "↓", updownarrow: "↕",
+  Uparrow: "⇑", Downarrow: "⇓", Updownarrow: "⇕",
+  forall: "∀", exists: "∃", nexists: "∄", neg: "¬", lnot: "¬", top: "⊤", bot: "⊥",
+  ldots: "…", cdots: "⋯",
+  "%": "%", "#": "#", "&": "&", "$": "$", _: "_", backslash: "\\",
+}, ' stretchy="false"');
+unicode["−"] = ascii[45];
+
+const delimiters: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  "(": "(", ")": ")", "[": "[", "]": "]", "/": "/", "|": "∣", ".": "",
+  "<": "⟨", ">": "⟩", "⟨": "⟨", "⟩": "⟩", "∣": "∣", "∥": "∥",
+  "⌊": "⌊", "⌋": "⌋", "⌈": "⌈", "⌉": "⌉",
+  "\\{": "{", "\\}": "}", "\\lbrace": "{", "\\rbrace": "}",
+  "\\langle": "⟨", "\\rangle": "⟩", "\\lfloor": "⌊", "\\rfloor": "⌋",
+  "\\lceil": "⌈", "\\rceil": "⌉", "\\vert": "∣", "\\lvert": "∣", "\\rvert": "∣",
+  "\\|": "∥", "\\Vert": "∥", "\\lVert": "∥", "\\rVert": "∥", "\\backslash": "\\",
+  "\\uparrow": "↑", "\\downarrow": "↓", "\\updownarrow": "↕",
+  "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
+});
+for (const [command, character] of Object.entries(delimiters)) {
+  if (command[0] === "\\" && commands[command.slice(1)] === undefined) {
+    const markup = token("mo", character!, ' stretchy="false" lspace="0" rspace="0"');
+    commands[command.slice(1)] = markup;
+    unicode[character!] ??= markup;
+  }
+}
+
+function operator(text: string, movableLimits: boolean, large = false): Operator {
+  const attributes = large
+    ? ' form="prefix" largeop="true"'
+    : ' form="prefix" lspace="0.166667em" rspace="0.166667em"';
+  return {
+    markup: token("mo", text, attributes + (movableLimits ? ' movablelimits="true"' : "")),
+    fixedLimitsMarkup: token("mo", text, attributes + ' movablelimits="false"'),
+    movableLimits,
+  };
+}
+
+for (const [command, character] of Object.entries({
+  sum: "∑", prod: "∏", coprod: "∐", bigcup: "⋃", bigcap: "⋂", bigvee: "⋁",
+  bigwedge: "⋀", bigoplus: "⨁", bigotimes: "⨂", bigodot: "⨀",
+})) {
+  unicode[character] = commands[command] = operator(character, true, true);
+}
+
+for (const [command, character] of Object.entries({ int: "∫", iint: "∬", iiint: "∭", oint: "∮" })) {
+  unicode[character] = commands[command] = operator(character, false, true);
+}
+
+for (const name of [
+  "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+  "sinh", "cosh", "tanh", "coth", "exp", "log", "ln", "lg", "arg", "deg", "dim",
+  "hom", "ker",
+]) {
+  commands[name] = operator(name, false);
+}
+
+for (const name of ["lim", "sup", "inf", "max", "min", "det", "gcd", "Pr"]) {
+  commands[name] = operator(name, true);
+}
+commands.liminf = operator("lim inf", true);
+commands.limsup = operator("lim sup", true);
+
+for (const [name, width] of Object.entries({
+  ",": "0.166667em", ":": "0.222222em", ";": "0.277778em", "!": "-0.166667em",
+  ">": "0.222222em", " ": "0.333333em", quad: "1em", qquad: "2em",
+  enspace: "0.5em", thinspace: "0.166667em", medspace: "0.222222em",
+  thickspace: "0.277778em", negthinspace: "-0.166667em",
+})) {
+  commands[name] = width.startsWith("-")
+    ? '<mspace style="margin-inline-end:' + width + '"></mspace>'
+    : '<mspace width="' + width + '"></mspace>';
+}
+
+const accents: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  hat: '<mo stretchy="false">^</mo>',
+  widehat: '<mo stretchy="true">^</mo>',
+  tilde: '<mo stretchy="false">~</mo>',
+  widetilde: '<mo stretchy="true">~</mo>',
+  bar: '<mo stretchy="false">ˉ</mo>',
+  overline: '<mo stretchy="true">‾</mo>',
+  vec: '<mo stretchy="false">⃗</mo>',
+  dot: '<mo stretchy="false">˙</mo>',
+  ddot: '<mo stretchy="false">¨</mo>',
+});
+
+const textControls: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  "{": "{", "}": "}", "%": "%", "#": "#", "&": "&amp;", "$": "$", _: "_",
+  " ": "&#160;", textbackslash: "\\", textasciicircum: "^", textasciitilde: "~",
+});
+
+function markup(atom: Atom): string {
+  return typeof atom === "string" ? atom : atom.markup;
+}
+
+class Parser {
+  private position = 0;
+
+  constructor(private readonly source: string) {}
+
+  parse(): string {
+    return this.readList(End.Source, 0, false);
+  }
+
+  private skipComment(): void {
+    const { source } = this;
+    while (this.position < source.length) {
+      const code = source.charCodeAt(this.position);
+      if (code === Code.LineFeed || code === Code.CarriageReturn) break;
+      this.position++;
+    }
+  }
+
+  private skipSpace(): number {
+    const { source } = this;
+    let code = source.charCodeAt(this.position);
+    while (isSpace(code) || code === Code.Percent) {
+      this.position++;
+      if (code === Code.Percent) this.skipComment();
+      code = source.charCodeAt(this.position);
+    }
+    return code;
+  }
+
+  private readControlName(): string {
+    const { source, position: start } = this;
+    let code = source.charCodeAt(start);
+    if (Number.isNaN(code)) throw new ParseError("Expected a control sequence", start - 1);
+    let end = start + 1;
+    if (isLetter(code)) {
+      code = source.charCodeAt(end);
+      while (isLetter(code)) code = source.charCodeAt(++end);
+    } else if (isSpace(code)) {
+      this.position = code === Code.CarriageReturn && source.charCodeAt(end) === Code.LineFeed
+        ? end + 1
+        : end;
+      return " ";
+    }
+    this.position = end;
+    return source.slice(start, end);
+  }
+
+  private atControl(name: string): boolean {
+    return this.source.startsWith(name, this.position + 1) &&
+      !isLetter(this.source.charCodeAt(this.position + 1 + name.length));
+  }
+
+  private checkDepth(depth: number): void {
+    if (depth > MAX_DEPTH) {
+      throw new ParseError("Expression nesting exceeds " + MAX_DEPTH, this.position);
+    }
+  }
+
+  private readList(end: End, depth: number, roman: boolean): string {
+    this.checkDepth(depth);
+    const { source } = this;
+    let body = "";
+    let code = this.skipSpace();
+    while (this.position < source.length) {
+      if (code === end) {
+        this.position++;
+        return body;
+      }
+      if (end === End.Fence && code === Code.Backslash && this.atControl("right")) {
+        this.position += 6;
+        return body;
+      }
+
+      let atom: Atom;
+      if (isDigit(code) || (code === Code.Dot && isDigit(source.charCodeAt(this.position + 1)))) {
+        atom = this.readNumber(code);
+      } else if (code === Code.Superscript || code === Code.Subscript || code === Code.Prime) {
+        atom = EMPTY_ROW;
+      } else {
+        atom = this.readAtom(code, depth, roman, true);
+      }
+
+      code = this.skipSpace();
+      if (code === Code.Superscript || code === Code.Subscript || code === Code.Prime ||
+        (code === Code.Backslash && typeof atom !== "string")) {
+        body += this.readScripts(atom, code, depth, roman);
+        code = source.charCodeAt(this.position);
+      } else {
+        body += markup(atom);
+      }
+    }
+
+    if (end === End.Source) return body;
+    const token = end === End.Group ? "}" : end === End.Index ? "]" : "\\right";
+    throw new ParseError("Expected " + token, this.position);
+  }
+
+  private readNumber(code: number): string {
+    const { source, position: start } = this;
+    let end = start + 1;
+    while (isDigit(source.charCodeAt(end))) end++;
+    if (code !== Code.Dot && source.charCodeAt(end) === Code.Dot &&
+      isDigit(source.charCodeAt(end + 1))) {
+      end += 2;
+      while (isDigit(source.charCodeAt(end))) end++;
+    }
+    this.position = end;
+    return end === start + 1 ? ascii[code]! : "<mn>" + source.slice(start, end) + "</mn>";
+  }
+
+  private readAtom(code: number, depth: number, roman: boolean, allowCompound: boolean): Atom {
+    const { source, position: start } = this;
+    this.position++;
+    const asciiMarkup = ascii[code];
+    if (asciiMarkup !== undefined) {
+      return roman && isLetter(code) ? upright[code]! : asciiMarkup;
+    }
+    switch (code) {
+      case Code.OpenBrace:
+        return row(this.readList(End.Group, depth + 1, roman));
+      case Code.CloseBrace:
+        throw new ParseError("Unexpected }", start);
+      case Code.Backslash:
+        return this.readCommand(this.readControlName(), start, depth, roman, allowCompound);
+    }
+    if (code >= 128) {
+      const value = unicode[source[start]!];
+      if (value !== undefined) return value;
+    }
+    const character = String.fromCodePoint(source.codePointAt(start)!);
+    throw new ParseError("Unexpected character " + JSON.stringify(character), start);
+  }
+
+  private readArgument(depth: number, roman: boolean, allowCompound = true): string {
+    this.checkDepth(depth);
+    const code = this.skipSpace();
+    if (Number.isNaN(code) || code === Code.CloseBrace || code === Code.Subscript ||
+      code === Code.Superscript || code === Code.Prime) {
+      throw new ParseError("Expected a math argument", this.position);
+    }
+    return markup(this.readAtom(code, depth, roman, allowCompound));
+  }
+
+  private readScripts(atom: Atom, code: number, depth: number, roman: boolean): string {
+    const op = typeof atom === "string" ? undefined : atom;
+    let placement = op?.movableLimits ? "movable" : "side";
+    let sub: string | undefined;
+    let sup: string | undefined;
+    for (;;) {
+      const position = this.position;
+      if (code === Code.Subscript) {
+        if (sub !== undefined) throw new ParseError("Double subscript", position);
+        this.position++;
+        sub = this.readArgument(depth + 1, roman);
+      } else if (code === Code.Superscript) {
+        if (sup !== undefined) throw new ParseError("Double superscript", position);
+        this.position++;
+        sup = this.readArgument(depth + 1, roman);
+      } else if (code === Code.Prime) {
+        if (sup !== undefined) throw new ParseError("Double superscript", position);
+        let count = 0;
+        do {
+          count++;
+          this.position++;
+          code = this.skipSpace();
+        } while (code === Code.Prime);
+        const primes = PRIME.repeat(count);
+        if (code === Code.Superscript) {
+          this.position++;
+          sup = row(primes + this.readArgument(depth + 1, roman));
+        } else {
+          sup = count === 1 ? PRIME : row(primes);
+        }
+      } else if (op && code === Code.Backslash && this.atControl("limits")) {
+        placement = "fixed";
+        this.position += 7;
+      } else if (op && code === Code.Backslash && this.atControl("nolimits")) {
+        placement = "side";
+        this.position += 9;
+      } else if (op && code === Code.Backslash && this.atControl("displaylimits")) {
+        placement = "movable";
+        this.position += 14;
+      } else {
+        break;
+      }
+      code = this.skipSpace();
+    }
+
+    let base = placement === "fixed" ? op!.fixedLimitsMarkup : markup(atom);
+    if (placement === "movable" && op && !op.movableLimits) {
+      base = base.replace(' form="prefix"', ' form="prefix" movablelimits="true"');
+    }
+    if (sub === undefined && sup === undefined) return base;
+    if (placement === "side") {
+      if (sub === undefined) return "<msup>" + base + sup + "</msup>";
+      if (sup === undefined) return "<msub>" + base + sub + "</msub>";
+      return "<msubsup>" + base + sub + sup + "</msubsup>";
+    }
+    if (sub === undefined) return "<mover>" + base + sup + "</mover>";
+    if (sup === undefined) return "<munder>" + base + sub + "</munder>";
+    return "<munderover>" + base + sub + sup + "</munderover>";
+  }
+
+  private readCommand(
+    name: string, start: number, depth: number, roman: boolean, allowCompound: boolean,
+  ): Atom {
+    const registered = commands[name];
+    if (registered !== undefined) return registered;
+
+    if (!allowCompound) {
+      throw new ParseError("Expected a grouped argument for \\" + shortName(name), start);
+    }
+    switch (name) {
+      case "frac":
+      case "dfrac":
+      case "tfrac": {
+        const numerator = this.readArgument(depth + 1, roman, false);
+        const denominator = this.readArgument(depth + 1, roman, false);
+        const style = name === "frac" ? "" :
+          ' scriptlevel="0" displaystyle="' + (name === "dfrac" ? "true" : "false") + '"';
+        return "<mfrac" + style + ">" + numerator + denominator + "</mfrac>";
+      }
+      case "sqrt": {
+        if (this.skipSpace() !== Code.OpenBracket) {
+          return "<msqrt>" + this.readArgument(depth + 1, roman) + "</msqrt>";
+        }
+        this.position++;
+        const index = row(this.readList(End.Index, depth + 1, roman));
+        const radicand = this.readArgument(depth + 1, roman);
+        return "<mroot>" + radicand + index + "</mroot>";
+      }
+      case "left": {
+        const opening = this.readDelimiter("prefix");
+        const body = this.readList(End.Fence, depth + 1, roman);
+        const closing = this.readDelimiter("postfix");
+        return row(opening + body + closing);
+      }
+      case "right":
+        throw new ParseError("Unexpected \\right", start);
+      case "limits":
+      case "nolimits":
+      case "displaylimits":
+        throw new ParseError("\\" + name + " requires an operator", start);
+      case "mathrm":
+        return this.readArgument(depth + 1, true, false);
+      case "text":
+        return "<mtext>" + this.readText(depth + 1) + "</mtext>";
+      case "operatorname":
+        return operator(this.readText(depth + 1), false);
+      case "underline":
+        return '<munder accentunder="true">' + this.readArgument(depth + 1, roman) +
+          '<mo stretchy="true">‾</mo></munder>';
+    }
+
+    const accent = accents[name];
+    if (accent !== undefined) {
+      return '<mover accent="true">' + this.readArgument(depth + 1, roman) + accent + "</mover>";
+    }
+    throw new ParseError("Unsupported command \\" + shortName(name), start);
+  }
+
+  private readDelimiter(form: "prefix" | "postfix"): string {
+    const code = this.skipSpace();
+    const start = this.position;
+    if (Number.isNaN(code)) throw new ParseError("Expected a delimiter", start);
+    this.position++;
+    const name = code === Code.Backslash ? "\\" + this.readControlName() : this.source[start]!;
+    const delimiter = delimiters[name];
+    if (delimiter === undefined) throw new ParseError("Invalid delimiter " + shortName(name), start);
+    if (!delimiter) return "";
+    return token("mo", delimiter,
+      ' fence="true" stretchy="true" symmetric="true" form="' + form + '" lspace="0" rspace="0"');
+  }
+
+  private readText(depth: number): string {
+    if (this.skipSpace() !== Code.OpenBrace) {
+      throw new ParseError("Expected a text group", this.position);
+    }
+    this.checkDepth(depth);
+    this.position++;
+    const { source } = this;
+    let groupDepth = depth;
+    let body = "";
+    while (this.position < source.length) {
+      const start = this.position++;
+      const code = source.charCodeAt(start);
+      if (code === Code.CloseBrace) {
+        if (groupDepth === depth) return body;
+        groupDepth--;
+      } else if (code === Code.OpenBrace) {
+        this.checkDepth(++groupDepth);
+      } else if (isSpace(code)) {
+        while (isSpace(source.charCodeAt(this.position))) this.position++;
+        body += "&#160;";
+      } else if (code === Code.Percent) {
+        this.skipComment();
+        while (isSpace(source.charCodeAt(this.position))) this.position++;
+      } else if (code === Code.Backslash) {
+        const name = this.readControlName();
+        const value = textControls[name];
+        if (value === undefined) {
+          throw new ParseError("Unsupported text command \\" + shortName(name), start);
+        }
+        body += value;
+        if (isLetter(name.charCodeAt(0))) {
+          while (isSpace(source.charCodeAt(this.position))) this.position++;
+        }
+      } else if (code === 126) {
+        body += "&#160;";
+      } else if (code === 36 || code === 38 || code === 35 || code === 94 || code === 95) {
+        throw new ParseError("Unexpected character " + JSON.stringify(source[start]), start);
+      } else {
+        const point = source.codePointAt(start)!;
+        if (point < 32 || (point >= 0xd800 && point <= 0xdfff) ||
+          point === 0xfffe || point === 0xffff) {
+          throw new ParseError("Invalid text character", start);
+        }
+        if (point > 0xffff) this.position++;
+        body += point === 60 ? "&lt;" : point === 62 ? "&gt;" : source.slice(start, this.position);
+      }
+    }
+    throw new ParseError("Expected }", this.position);
+  }
+}
+
+function shortName(name: string): string {
+  return name.length > 40 ? name.slice(0, 40) + "…" : name;
+}
+
+/** Render a bare TeX math expression to standalone MathML. */
+export function renderToString(source: string, options?: RenderOptions): string {
+  if (typeof source !== "string") throw new TypeError("Expected a TeX expression string");
+  if (source.length > MAX_SOURCE_LENGTH) {
+    throw new ParseError("Expression exceeds " + MAX_SOURCE_LENGTH + " UTF-16 code units",
+      MAX_SOURCE_LENGTH);
+  }
+  const root = options?.displayMode === true ? DISPLAY_MATH : INLINE_MATH;
+  return root + new Parser(source).parse() + "</math>";
+}
+
+/** Render into an existing HTML element. A parse error leaves the element untouched. */
+export function render(source: string, element: HTMLElement, options?: RenderOptions): void {
+  element.innerHTML = renderToString(source, options);
+}
