@@ -22,6 +22,33 @@ function checkedPath(value, name) {
   }
 }
 
+function managedOutputPaths(value) {
+  if (value === undefined) return new Set();
+  if (!Array.isArray(value) || value.length > maxResources) {
+    throw new Error("managedOutputs must be an array of up to 1024 virtual paths.");
+  }
+  const paths = new Set();
+  for (const path of value) {
+    if (typeof path !== "string" || path.includes("\0")) {
+      throw new Error("Each managed output must be a virtual path.");
+    }
+    // Match MemoryFiles' path normalization so grants and journal paths agree.
+    const parts = [];
+    for (const part of path.replaceAll("\\", "/").split("/")) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        if (!parts.length) throw new Error("A managed output cannot escape the virtual project.");
+        parts.pop();
+      } else {
+        parts.push(part);
+      }
+    }
+    if (!parts.length) throw new Error("Each managed output needs a filename.");
+    paths.add(parts.join("/"));
+  }
+  return paths;
+}
+
 function filesByPath(selected, folder) {
   const files = new Map();
   for (const file of selected) {
@@ -100,6 +127,8 @@ export async function readSourceBundle(selected, folder) {
   if (size > maxBundleBytes) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
 
   const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
+  const managedOutputs = managedOutputPaths(manifest.managedOutputs);
+  if (manifest.managedOutputs !== undefined) settings.managedOutputs = Array.from(managedOutputs);
   for (const key of ["fontMap", "encodings", "psHeaders", "eps"]) {
     if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
   }
@@ -117,14 +146,21 @@ export async function readSourceBundle(selected, folder) {
   return {
     name: manifest.name?.trim() ?? fileName(formatPath),
     resourceCount: claimed.size,
+    byteLength: size,
     format: {path: formatPath, bytes: formatBytes},
     files: textFiles,
     binaryFiles,
+    managedOutputs,
     settings,
   };
 }
 
-export function sourceJob(bundle, project) {
+function canRetain(bundle, project, path) {
+  return bundle.managedOutputs.has(path) && !project.files.has(path) && path !== bundle.format.path &&
+    !Object.hasOwn(bundle.files, path) && !Object.hasOwn(bundle.binaryFiles, path);
+}
+
+export function sourceJob(bundle, project, journal = new Map()) {
   const {root, files} = project;
   const text = new Map(Object.entries(bundle.files));
   for (const [path, source] of files) {
@@ -132,6 +168,9 @@ export function sourceJob(bundle, project) {
       throw new Error("Project file " + path + " also appears in the source-format bundle.");
     }
     if (path !== root) text.set(path, source);
+  }
+  for (const [path, source] of journal) {
+    if (canRetain(bundle, project, path)) text.set(path, source);
   }
   return {
     ...bundle.settings,
@@ -141,4 +180,29 @@ export function sourceJob(bundle, project) {
     files: Object.fromEntries(text),
     binaryFiles: bundle.binaryFiles,
   };
+}
+
+function fitsSourceJob(bundle, project, files) {
+  if (bundle.resourceCount + project.files.size - 1 + files.size > maxResources) return false;
+  let bytes = bundle.byteLength;
+  for (const text of [...project.files.values(), ...files.values()]) {
+    if (text.length > maxBundleBytes - bytes) return false;
+    bytes += new Blob([text]).size;
+    if (bytes > maxBundleBytes) return false;
+  }
+  return true;
+}
+
+export function nextSourceJournal(bundle, project, previous, generatedFiles = []) {
+  const files = new Map(Array.from(previous).filter(([path]) => canRetain(bundle, project, path)));
+  let changed = false;
+  for (const {path, text} of generatedFiles) {
+    if (!canRetain(bundle, project, path)) continue;
+    if (files.get(path) !== text) changed = true;
+    files.set(path, text);
+  }
+  if (changed && !fitsSourceJob(bundle, project, files)) {
+    return {files: previous, changed: false, limited: true};
+  }
+  return {files, changed, limited: false};
 }

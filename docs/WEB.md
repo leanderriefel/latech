@@ -43,6 +43,21 @@ TeX job with the current project files and output grants. Replacing the bundle
 releases the previous handle. A format that fails to load produces a diagnostic
 and leaves the PDF panel empty for the new bundle.
 
+Declare exact virtual paths in `managedOutputs` to carry generated files into
+the next compile. For a root named `job.tex` using Hyperref, list `job.aux` and
+`job.out`. When a successful build changes retained files, the PDF preview
+shows **Compile again**. Choose **Compile PDF** to apply those files. Check
+**Problems** for TeX warnings about unresolved references and **Build details**
+for the number of files the build retained.
+
+The Workbench keeps retained files in page memory for the selected project,
+root, profile, and bundle. Editing source files preserves them. Changing the
+selection or reloading the page clears them. Project files and uploaded bundle
+resources take precedence over retained files at the same path. A failed
+build or a build that finishes after the source has changed leaves the
+previous retained files available. Retained files count toward the source job's
+file and byte limits.
+
 In Chrome 158, an installed-kernel article with `amsmath` and a 37.8 MB
 snapshot had a median warm worker round trip of 1,548 ms with a retained
 format and 1,752 ms with one-shot format loading. Each arm ran six interleaved

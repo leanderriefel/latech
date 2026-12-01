@@ -73,6 +73,9 @@ export function updateBuild(build, project, openFile) {
     failed: "Failed",
     obsolete: "Source changed during compilation",
   };
+  const retained = build.retainedCount ?? 0;
+  const managed = retained === 1 ? "1 file retained" : retained + " files retained";
+  const journal = build.journalLimited ? "Job limit reached. " + managed : retained ? managed : "";
   const info = node("dl", "build-overview");
   const fields = [
     ["Status", states[build.status]],
@@ -81,6 +84,7 @@ export function updateBuild(build, project, openFile) {
     ["Format", build.format],
     ["PDF driver", build.driver],
     ["TeX input mode", build.inputMode],
+    ["Managed outputs", journal],
     ["Engine", build.backend?.label],
     ["Duration", build.elapsed != null ? Math.round(build.elapsed) + " ms" : ""],
   ];
@@ -150,6 +154,7 @@ export function updatePreview(pdf, status, blocked) {
   const labels = {
     working: pdf ? "Compiling · previous PDF" : "Compiling…",
     ready: "Up to date",
+    rerun: "Compile again",
     stale: pdf ? "Out of date" : "Needs a build",
     failed: pdf ? "Failed · previous PDF" : "Build failed",
     idle: "Waiting for a build",

@@ -437,7 +437,7 @@ button.build-file:hover { color: var(--green); text-decoration: underline; }
 }
 .preview-state { display: inline-flex; align-items: center; gap: 6px; font-weight: 610; }
 .state-light { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; color: #4e8066; background: currentColor; }
-.preview-state[data-state="working"] .state-light, .preview-state[data-state="stale"] .state-light { color: #a56a13; }
+.preview-state:is([data-state="working"], [data-state="stale"], [data-state="rerun"]) .state-light { color: #a56a13; }
 .preview-state[data-state="failed"] .state-light { color: #ae4c40; }
 .preview-state[data-state="idle"] .state-light, .preview-state[data-state="blocked"] .state-light { color: #797e72; }
 #pdf-metadata { text-align: right; white-space: nowrap; }

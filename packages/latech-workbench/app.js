@@ -2,7 +2,7 @@ import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {activeExample, canonicalPath, checkPathAvailable, examples, fileName, fileTree, openProject, saveProject} from "./ui/project.js";
-import {readSourceBundle, sourceJob} from "./ui/source-bundle.js";
+import {nextSourceJournal, readSourceBundle, sourceJob} from "./ui/source-bundle.js";
 
 const byId = id => document.getElementById(id);
 const rootSelect = byId("root-file");
@@ -24,6 +24,7 @@ let engine;
 let backend;
 let sourceCapability = "checking";
 let sourceBundle;
+let sourceJournal = new Map();
 let supportsSourceFormatHandles = false;
 let preparedSourceFormat;
 let releasingSourceFormat;
@@ -379,7 +380,7 @@ function renderBuild() {
   if (blocked) state = "blocked";
   else if (waiting) state = "working";
   else if (build?.status === "failed" && build.revision === revision) state = "failed";
-  else if (pdf?.revision === revision) state = "ready";
+  else if (pdf?.revision === revision) state = build?.journalChanged ? "rerun" : "ready";
   else if (pdf || build?.status === "obsolete") state = "stale";
   updatePreview(pdf, state, blocked);
   if (build !== renderedBuild) {
@@ -401,9 +402,16 @@ function sourceChanged() {
 function clearBuild() {
   ++buildRequest;
   build = null;
+  sourceJournal.clear();
   compilerDiagnostics = [];
   if (pdf) URL.revokeObjectURL(pdf.url);
   pdf = null;
+}
+
+function setRoot(path) {
+  if (path === project.root) return;
+  project.root = path;
+  sourceJournal.clear();
 }
 
 function replacePdf(output, path) {
@@ -452,7 +460,7 @@ async function compile() {
   renderProblems();
   status("Compiling " + path + "…");
   try {
-    const result = sourceFormat ? await compileSourceBundle(sourceJob(sourceBundle, project), id) :
+    const result = sourceFormat ? await compileSourceBundle(sourceJob(sourceBundle, project, sourceJournal), id) :
       await request("compile", {
         source: project.files.get(path), path,
         files: Object.fromEntries(Array.from(project.files).filter(([filename]) => filename !== path)),
@@ -460,13 +468,21 @@ async function compile() {
     if (id !== buildRequest) return;
     setEngineState(result.backend);
     if (submitted === revision) {
-      replacePdf(result, path);
+      const journal = sourceFormat ?
+        nextSourceJournal(sourceBundle, project, sourceJournal, result.sourceMap?.generatedFiles) : null;
       const texOutput = reportCompilation(result.diagnostics ?? []);
+      replacePdf(result, path);
+      if (journal) sourceJournal = journal.files;
       build = {
         ...build, status: "compiled", elapsed: performance.now() - start, backend,
         sourceMap: result.sourceMap, inputMode: result.inputMode, texOutput,
+        journalChanged: journal?.changed,
+        journalLimited: journal?.limited,
+        retainedCount: journal?.files.size,
       };
-      status("Compiled " + path + ".");
+      const followUp = journal?.limited ? " Managed output exceeds the job limit. Reduce the inputs to retain it." :
+        journal?.changed ? " Managed files changed. Compile PDF again to use them." : "";
+      status("Compiled " + path + "." + followUp);
     } else {
       build = {...build, status: "obsolete", elapsed: performance.now() - start, backend};
       status("Source changed during compilation. Compile again to update the PDF.");
@@ -479,7 +495,9 @@ async function compile() {
       const texOutput = reportCompilation(diagnostics);
       build = {...build, status: "failed", elapsed: performance.now() - start, backend, sourceMap: error.sourceMap, texOutput};
       setOutput("problems");
-      status("Build failed. See Problems for details.", true);
+      status(sourceFormat && sourceJournal.size && error.code === "inputLimit" ?
+        "Build exceeded the job limit. Reduce the inputs or reload the bundle to clear retained files." :
+        "Build failed. See Problems for details.", true);
     } else {
       build = {...build, status: "obsolete", elapsed: performance.now() - start, backend};
       status("Source changed during compilation. Compile again to update the PDF.");
@@ -595,7 +613,7 @@ function addOrRename(event) {
   if (renamingPath) {
     project.files.set(path, project.files.get(renamingPath));
     project.files.delete(renamingPath);
-    if (project.root === renamingPath) project.root = path;
+    if (project.root === renamingPath) setRoot(path);
     project.tabs = project.tabs.map(tab => tab === renamingPath ? path : tab);
   } else {
     project.files.set(path, "");
@@ -624,7 +642,7 @@ function deleteFile() {
   project.tabs = project.tabs.filter(tab => tab !== deletingPath);
   if (deletingRoot) {
     const remaining = Array.from(project.files.keys());
-    project.root = remaining.find(path => /\.(?:tex|ltx)$/i.test(path)) ?? remaining[0];
+    setRoot(remaining.find(path => /\.(?:tex|ltx)$/i.test(path)) ?? remaining[0]);
   }
   project.active = project.tabs.at(-1) ?? project.root;
   if (!project.tabs.length) project.tabs.push(project.active);
@@ -704,7 +722,7 @@ for (const [action, picker, folder] of [["choose-bundle-folder", "bundle-folder-
 }
 byId("view-problems").addEventListener("click", showProblems);
 rootSelect.addEventListener("change", () => {
-  project.root = rootSelect.value;
+  setRoot(rootSelect.value);
   byId("file-tree").replaceChildren(treeList(fileTree(project.files)));
   sourceChanged();
   status("Root file set to " + project.root + ".");
