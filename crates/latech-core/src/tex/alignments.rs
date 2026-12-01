@@ -1,0 +1,1417 @@
+//! Live TeX alignment templates, rows, spans and unset-box resolution.
+//!
+//! Cell input remains on the ordinary scanner stack. An alignment delimiter
+//! starts its closing template even when a nested box or operand scanner is
+//! reading; final widths are resolved only after every row has executed.
+
+use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
+use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
+use super::{
+    CatCode, GroupKind, InputFrame, Key, MAX_EXPANSION_DEPTH, Meaning, Primitive, TexEngine,
+    TexToken, TexTokenKind,
+};
+use crate::{CompileError, Origin, SourceMap};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+const MAX_COLUMNS: usize = 32_768;
+const MAX_SPAN: usize = 256;
+const MAX_WORK: usize = 2_000_000;
+const TAB_SKIP: u16 = 43_009;
+const EVERY_CR: u16 = 45_006;
+const IGNORE_DEPTH: i64 = -65_536_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Command {
+    Halign,
+    Valign,
+    Span,
+    Cr,
+    Crcr,
+    Omit,
+    Noalign,
+    EndTemplate,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Delimiter {
+    Tab,
+    Span,
+    Row,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Preamble,
+    Peek,
+    Prefix,
+    Cell,
+    Suffix,
+    Noalign,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Orientation {
+    Halign,
+    Valign,
+}
+
+impl Orientation {
+    fn outer_kind(self) -> BoxKind {
+        match self {
+            Self::Halign => BoxKind::Vertical,
+            Self::Valign => BoxKind::Horizontal,
+        }
+    }
+
+    fn entry_kind(self) -> BoxKind {
+        match self {
+            Self::Halign => BoxKind::Horizontal,
+            Self::Valign => BoxKind::Vertical,
+        }
+    }
+
+    fn entry_max_depth(self) -> i64 {
+        match self {
+            Self::Halign => MAX_DIMENSION,
+            // fin_col folds a vertical entry's depth into its height before
+            // recording the constraint in the preamble's width field.
+            Self::Valign => 0,
+        }
+    }
+
+    fn extent(self, value: &TexBox) -> i64 {
+        match self {
+            Self::Halign => value.width,
+            Self::Valign => value.height,
+        }
+    }
+
+    fn set_extent(self, value: &mut TexBox, extent: i64) {
+        match self {
+            Self::Halign => value.width = extent,
+            Self::Valign => value.height = extent,
+        }
+    }
+
+    fn set_cross_dimensions(self, value: &mut TexBox, row: &TexBox) {
+        match self {
+            Self::Halign => {
+                value.height = row.height;
+                value.depth = row.depth;
+            }
+            Self::Valign => value.width = row.width,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Column {
+    prefix: Rc<[TexToken]>,
+    suffix: Rc<[TexToken]>,
+    parameter: Origin,
+    after: Glue,
+    after_origin: Origin,
+    width: Option<i64>,
+    /// Number of columns covered, including this column. Only values 2–256
+    /// are stored; single-column constraints live in `width`.
+    spans: BTreeMap<usize, i64>,
+}
+
+struct Cell {
+    start: usize,
+    columns: usize,
+    value: Rc<TexBox>,
+    origin: Origin,
+}
+
+struct Row {
+    provisional: Rc<TexBox>,
+    cells: Vec<Cell>,
+}
+
+struct Frame {
+    id: u64,
+    origin: Origin,
+    boundary: usize,
+    orientation: Orientation,
+    packing: Packing,
+    saved_state: i64,
+    list_builder: usize,
+    initial_skip: Glue,
+    columns: Vec<Column>,
+    repeat_from: Option<usize>,
+    original_columns: usize,
+    phase: Phase,
+    column: usize,
+    span_start: usize,
+    omitted: bool,
+    delimiter: Option<Delimiter>,
+    row_cells: Vec<Cell>,
+    row_before: Vec<super::boxes::BoxNode>,
+    row_after: Vec<super::boxes::BoxNode>,
+    rows: Vec<Row>,
+    display: Option<super::math_execution::SuspendedMath>,
+}
+
+struct Display {
+    nodes: Vec<BoxNode>,
+    previous_depth: i64,
+    tail: Option<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    frames: Vec<Frame>,
+    raw_state: i64,
+    next_id: u64,
+    end_template: Option<u32>,
+    preamble_marker: Option<u32>,
+    work: usize,
+    display: Option<Display>,
+    converted_alias: Option<(TexToken, TexTokenKind)>,
+}
+
+fn alignment_work(
+    work: &mut usize,
+    source_map: &SourceMap,
+    origin: Origin,
+) -> Result<(), CompileError> {
+    if *work >= MAX_WORK {
+        return Err(source_map.error(origin, "TeX alignment work budget exceeded"));
+    }
+    *work += 1;
+    Ok(())
+}
+
+/// WEB propagates each span's remaining width into the next column. A column
+/// without any ordinary or completed span contribution is distinct from a
+/// genuine zero-width column: its following tabskip must also become zero.
+fn resolve_widths(
+    columns: &mut [Column],
+    work: &mut usize,
+    source_map: &SourceMap,
+    origin: Origin,
+) -> Result<(), CompileError> {
+    if columns.len() > MAX_COLUMNS {
+        return Err(source_map.error(origin, "TeX alignment column limit exceeded"));
+    }
+    for index in 0..columns.len() {
+        alignment_work(work, source_map, origin)?;
+        if columns[index].width.is_none() {
+            columns[index].width = Some(0);
+            columns[index].after = Glue::default();
+        }
+        let width = columns[index].width.expect("resolved alignment column");
+        if !(-MAX_DIMENSION..=MAX_DIMENSION).contains(&width) {
+            return Err(source_map.error(origin, "TeX alignment column dimension overflow"));
+        }
+        let consumed = width + columns[index].after.width;
+        let spans = std::mem::take(&mut columns[index].spans);
+        for (count, width) in spans {
+            alignment_work(work, source_map, origin)?;
+            if !(2..=MAX_SPAN).contains(&count) || index + count > columns.len() {
+                return Err(source_map.error(origin, "invalid TeX alignment span extent"));
+            }
+            // Stored dimensions are individually bounded. The residual may
+            // temporarily exceed max_dimen before a later column is resolved.
+            let residual = width.checked_sub(consumed).ok_or_else(|| {
+                source_map.error(origin, "TeX alignment span arithmetic overflow")
+            })?;
+            let next = &mut columns[index + 1];
+            if count == 2 {
+                next.width = Some(next.width.map_or(residual, |old| old.max(residual)));
+            } else {
+                next.spans
+                    .entry(count - 1)
+                    .and_modify(|old| *old = (*old).max(residual))
+                    .or_insert(residual);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn brace_change(kind: TexTokenKind) -> i64 {
+    match kind {
+        TexTokenKind::Character(_, CatCode::BeginGroup) => 1,
+        TexTokenKind::Character(_, CatCode::EndGroup) => -1,
+        _ => 0,
+    }
+}
+
+fn alignment_builder(kind: BoxKind, body_depth: usize, prevdepth: i64) -> Builder {
+    Builder {
+        kind,
+        paragraph: false,
+        adjusted_marks: false,
+        nodes: Vec::new(),
+        word: Vec::new(),
+        word_left_boundary: true,
+        language: 0,
+        prevdepth,
+        prev_graf: 0,
+        spacefactor: 1_000,
+        body_depth,
+        packing_max_depth: MAX_DIMENSION,
+    }
+}
+
+impl TexEngine<'_> {
+    pub(super) fn execute_alignment_command(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        match command {
+            Command::Halign => self.start_source_alignment(Orientation::Halign, origin),
+            Command::Valign => self.start_source_alignment(Orientation::Valign, origin),
+            Command::EndTemplate => self.finish_alignment_column(origin),
+            _ => Err(self
+                .source_map
+                .error(origin, "misplaced TeX alignment command")),
+        }
+    }
+
+    fn start_source_alignment(
+        &mut self,
+        orientation: Orientation,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if orientation == Orientation::Valign && self.in_source_math() {
+            return Err(self
+                .source_map
+                .error(origin, "valign is not allowed in TeX math mode"));
+        }
+        let display = if self.in_source_math() {
+            Some(self.suspend_alignment_display(origin)?)
+        } else {
+            None
+        };
+        if orientation == Orientation::Halign && self.in_source_paragraph() {
+            self.execute_paragraph_command(super::boxes::Command::Par, origin, false)?;
+        }
+        let horizontal = self
+            .boxes
+            .active
+            .last()
+            .is_some_and(|builder| builder.kind == BoxKind::Horizontal);
+        if horizontal != (orientation == Orientation::Valign) {
+            return Err(self.source_map.error(
+                origin,
+                match orientation {
+                    Orientation::Halign => "halign requires vertical mode or an outer display",
+                    Orientation::Valign => "valign requires horizontal TeX mode",
+                },
+            ));
+        }
+        if self.boxes.active.len() + 3 > 32 {
+            return Err(self
+                .source_map
+                .error(origin, "alignment/box nesting depth exceeded"));
+        }
+        self.flush_box_word(origin)?;
+        let previous_depth = self
+            .boxes
+            .active
+            .last()
+            .map_or_else(|| self.source_prevdepth(), |builder| builder.prevdepth);
+        let spacefactor = self
+            .boxes
+            .active
+            .last()
+            .map_or(1_000, |builder| builder.spacefactor);
+        let list_builder = self.boxes.active.len();
+        let boundary = self.group_depth();
+        let id = self.alignments.next_id;
+        self.alignments.next_id += 1;
+        let saved_state = self.alignments.raw_state;
+        self.alignments.raw_state = -1_000_000;
+        self.alignments.frames.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate TeX alignment stack")
+        })?;
+        self.alignments.frames.push(Frame {
+            id,
+            origin,
+            boundary,
+            orientation,
+            packing: Packing::Natural,
+            saved_state,
+            list_builder,
+            initial_skip: self.measurement_value(RegisterKind::Skip, TAB_SKIP),
+            columns: Vec::new(),
+            repeat_from: None,
+            original_columns: 0,
+            phase: Phase::Preamble,
+            column: 0,
+            span_start: 0,
+            omitted: false,
+            delimiter: None,
+            row_cells: Vec::new(),
+            row_before: Vec::new(),
+            row_after: Vec::new(),
+            rows: Vec::new(),
+            display,
+        });
+        let mut builder = alignment_builder(orientation.outer_kind(), boundary + 1, previous_depth);
+        builder.spacefactor = spacefactor;
+        self.boxes.active.push(builder);
+        // init_align changes its semantic mode before scan_spec examines the
+        // optional specification; scan_spec installs group 6 before the brace.
+        let packing = if self.measurement_keyword("to", origin)? {
+            Packing::To(self.read_dimension(origin)?)
+        } else if self.measurement_keyword("spread", origin)? {
+            Packing::Spread(self.read_dimension(origin)?)
+        } else {
+            Packing::Natural
+        };
+        self.begin_group(GroupKind::Alignment, origin);
+        self.scan_math_construction_brace(origin)?;
+        self.alignments.raw_state = -1_000_000;
+        self.alignments
+            .frames
+            .last_mut()
+            .expect("alignment frame")
+            .packing = packing;
+        self.scan_restricted(super::outer::ScannerStatus::Aligning, origin, |engine| {
+            engine.scan_alignment_preamble(origin)
+        })?;
+        self.begin_group(GroupKind::Alignment, origin);
+        self.extra_replay_shared(self.tok_value(EVERY_CR), false, origin)?;
+        self.peek_alignment(origin)
+    }
+
+    fn preamble_token(&mut self, origin: Origin) -> Result<TexToken, CompileError> {
+        loop {
+            let mut token = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "unfinished TeX alignment preamble")
+            })?;
+            while self.primitive_meaning(token.kind) == Some(Primitive::Alignment(Command::Span))
+                && !self.raw_noexpand
+            {
+                token = self.next_raw()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing token after span in alignment preamble")
+                })?;
+                if self.token_command_expandable(token.kind) && !self.raw_noexpand {
+                    // Reuse the shared one-step expander. Its held first token
+                    // is a private marker consumed here before returning the
+                    // first unexpanded result token, just as get_preamble_token.
+                    let marker = TexToken {
+                        kind: TexTokenKind::Control(self.alignment_preamble_marker()),
+                        origin: token.origin,
+                    };
+                    self.back_replay(vec![token], false, token.origin)?;
+                    self.push_replay(vec![marker], false, origin)?;
+                    self.expand_after(origin)?;
+                    let held = self.next_raw()?.ok_or_else(|| {
+                        self.source_map
+                            .error(origin, "lost alignment preamble expansion marker")
+                    })?;
+                    if held.kind != marker.kind {
+                        return Err(self
+                            .source_map
+                            .error(held.origin, "interwoven TeX alignment preamble expansion"));
+                    }
+                    token = self.next_raw()?.ok_or_else(|| {
+                        self.source_map
+                            .error(origin, "unfinished expanded alignment preamble")
+                    })?;
+                }
+            }
+            if self.primitive_meaning(token.kind)
+                == Some(Primitive::Alignment(Command::EndTemplate))
+            {
+                return Err(self
+                    .source_map
+                    .error(token.origin, "interwoven TeX alignment preambles"));
+            }
+            if !self.raw_noexpand
+                && self.measurement_meaning(token.kind) == Some((RegisterKind::Skip, TAB_SKIP))
+            {
+                // This scanner performs the assignment itself, rather than a
+                // prefixed main-control command: no afterassignment callback.
+                self.assign_measurement(RegisterKind::Skip, TAB_SKIP, false, token.origin)?;
+                continue;
+            }
+            return Ok(token);
+        }
+    }
+
+    fn scan_alignment_preamble(&mut self, origin: Origin) -> Result<(), CompileError> {
+        loop {
+            let mut prefix = Vec::new();
+            let parameter = loop {
+                let token = self.preamble_token(origin)?;
+                if self.alignment_category(token.kind, CatCode::Parameter) {
+                    break token.origin;
+                }
+                if self.alignments.raw_state == -1_000_000
+                    && self.alignment_delimiter(token.kind).is_some()
+                {
+                    let tab = self.alignment_category(token.kind, CatCode::AlignmentTab);
+                    let frame = self.alignments.frames.last_mut().expect("alignment frame");
+                    if tab && prefix.is_empty() && frame.repeat_from.is_none() {
+                        frame.repeat_from = Some(frame.columns.len());
+                        continue;
+                    }
+                    return Err(self.source_map.error(
+                        token.origin,
+                        "missing parameter mark in TeX alignment preamble",
+                    ));
+                }
+                if token.kind != TexTokenKind::Space || !prefix.is_empty() {
+                    self.count_source_node(token.origin)?;
+                    prefix.push(token);
+                }
+            };
+            let mut suffix = Vec::new();
+            let delimiter = loop {
+                let token = self.preamble_token(origin)?;
+                if self.alignments.raw_state == -1_000_000
+                    && let Some(delimiter) = self.alignment_delimiter(token.kind)
+                {
+                    break (delimiter, token.origin);
+                }
+                if self.alignment_category(token.kind, CatCode::Parameter) {
+                    return Err(self.source_map.error(
+                        token.origin,
+                        "multiple parameter marks in TeX alignment template",
+                    ));
+                }
+                self.count_source_node(token.origin)?;
+                suffix.push(token);
+            };
+            let after = self.measurement_value(RegisterKind::Skip, TAB_SKIP);
+            let frame = self.alignments.frames.last_mut().expect("alignment frame");
+            if frame.columns.len() >= MAX_COLUMNS {
+                return Err(self
+                    .source_map
+                    .error(origin, "TeX alignment column limit exceeded"));
+            }
+            frame.columns.try_reserve(1).map_err(|_| {
+                self.source_map
+                    .error(origin, "unable to allocate alignment column")
+            })?;
+            frame.columns.push(Column {
+                prefix: prefix.into(),
+                suffix: suffix.into(),
+                parameter,
+                after,
+                after_origin: delimiter.1,
+                width: None,
+                spans: BTreeMap::new(),
+            });
+            if delimiter.0 == Delimiter::Row {
+                frame.original_columns = frame.columns.len();
+                frame.phase = Phase::Peek;
+                return Ok(());
+            }
+        }
+    }
+
+    fn peek_alignment(&mut self, origin: Origin) -> Result<(), CompileError> {
+        loop {
+            self.alignments.raw_state = 1_000_000;
+            self.alignments
+                .frames
+                .last_mut()
+                .expect("alignment frame")
+                .phase = Phase::Peek;
+            let token = self
+                .next_nonspace_expanded()?
+                .ok_or_else(|| self.source_map.error(origin, "unfinished TeX alignment"))?;
+            match self.primitive_meaning(token.kind) {
+                Some(Primitive::Alignment(Command::Noalign)) => {
+                    self.scan_math_construction_brace(token.origin)?;
+                    self.begin_group(GroupKind::NoAlign, token.origin);
+                    if self
+                        .alignments
+                        .frames
+                        .last()
+                        .expect("alignment frame")
+                        .orientation
+                        == Orientation::Halign
+                    {
+                        self.normal_source_paragraph();
+                    }
+                    self.alignments
+                        .frames
+                        .last_mut()
+                        .expect("alignment frame")
+                        .phase = Phase::Noalign;
+                    return Ok(());
+                }
+                Some(Primitive::Alignment(Command::Crcr)) => continue,
+                _ if self.alignment_category(token.kind, CatCode::EndGroup) => {
+                    return self.finish_source_alignment(token.origin);
+                }
+                _ => {
+                    self.start_alignment_row(token.origin)?;
+                    return self.start_alignment_column(token);
+                }
+            }
+        }
+    }
+
+    fn start_alignment_row(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let depth = self.group_depth();
+        let frame = self.alignments.frames.last_mut().expect("alignment frame");
+        frame.column = 0;
+        frame.span_start = 0;
+        frame.row_cells.clear();
+        frame.row_before.clear();
+        frame.row_after.clear();
+        let initial = frame.initial_skip;
+        let kind = frame.orientation.entry_kind();
+        let mut builder = alignment_builder(kind, depth, 0);
+        // init_row's auxiliary field is unused until the next span nest.
+        builder.spacefactor = 0;
+        self.boxes.active.push(builder);
+        self.append_box_node_raw(
+            BoxNode::Glue {
+                spec: initial,
+                origin,
+            },
+            origin,
+        )?;
+        self.start_alignment_span(0, origin)
+    }
+
+    fn start_alignment_span(&mut self, column: usize, origin: Origin) -> Result<(), CompileError> {
+        if self.boxes.active.len() >= 32 {
+            return Err(self
+                .source_map
+                .error(origin, "alignment/box nesting depth exceeded"));
+        }
+        let frame = self.alignments.frames.last_mut().expect("alignment frame");
+        frame.span_start = column;
+        let orientation = frame.orientation;
+        self.boxes.active.push(alignment_builder(
+            orientation.entry_kind(),
+            self.group_depth(),
+            IGNORE_DEPTH,
+        ));
+        if orientation == Orientation::Valign {
+            self.normal_source_paragraph();
+        }
+        Ok(())
+    }
+
+    fn start_alignment_column(&mut self, first: TexToken) -> Result<(), CompileError> {
+        let omitted =
+            self.primitive_meaning(first.kind) == Some(Primitive::Alignment(Command::Omit));
+        let frame = self.alignments.frames.last_mut().expect("alignment frame");
+        frame.omitted = omitted;
+        if omitted {
+            frame.phase = Phase::Cell;
+            self.alignments.raw_state = 0;
+            return Ok(());
+        }
+        frame.phase = Phase::Prefix;
+        let (id, tokens, definition) = (
+            frame.id,
+            Rc::clone(&frame.columns[frame.column].prefix),
+            frame.columns[frame.column].parameter,
+        );
+        self.back_replay(vec![first], false, first.origin)?;
+        self.push_alignment_template(id, tokens, true, definition, first.origin)
+    }
+
+    fn finish_alignment_column(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let frame = self.alignments.frames.last().ok_or_else(|| {
+            self.source_map
+                .error(origin, "misplaced alignment template end")
+        })?;
+        let valid_input = matches!(self.frames.last(), Some(InputFrame::AlignmentTemplate {
+            alignment, tokens, index, prefix: false, emitted_end: true, ..
+        }) if *alignment == frame.id && *index == tokens.len());
+        if !valid_input || frame.phase != Phase::Suffix || self.alignments.raw_state < 500_000 {
+            return Err(self
+                .source_map
+                .error(origin, "interwoven or absorbed TeX alignment template"));
+        }
+        if self.in_source_math()
+            || self.group_depth() != frame.boundary + 2
+            || self
+                .groups
+                .last()
+                .is_none_or(|group| group.kind != GroupKind::Alignment)
+        {
+            return Err(self.source_map.error(
+                origin,
+                "unfinished group or math field in TeX alignment entry",
+            ));
+        }
+        let orientation = frame.orientation;
+        // do_endv executes end_graf before packaging a valign entry. The
+        // paragraph is its own semantic nest inside the vertical span.
+        if self.in_source_paragraph() {
+            self.execute_paragraph_command(super::boxes::Command::Par, origin, false)?;
+        }
+        self.frames.pop();
+        let frame = self.alignments.frames.last().expect("alignment frame");
+        let delimiter = frame.delimiter.expect("alignment suffix delimiter");
+        let column = frame.column;
+        let span_start = frame.span_start;
+        if delimiter == Delimiter::Span && column - span_start + 2 > MAX_SPAN {
+            return Err(self
+                .source_map
+                .error(origin, "TeX alignment span exceeds 256 columns"));
+        }
+        if delimiter != Delimiter::Row {
+            self.ensure_alignment_column(column + 1, origin)?;
+        }
+        if delimiter != Delimiter::Span {
+            self.flush_box_word(origin)?;
+            // Unsaving precedes packing: assignments and aftergroup callbacks
+            // belong to the entry, while the next entry already has group 6.
+            self.end_group(GroupKind::Alignment, origin)?;
+            self.begin_group(GroupKind::Alignment, origin);
+            let builder = self.boxes.active.pop().ok_or_else(|| {
+                self.source_map
+                    .error(origin, "alignment entry lost its list")
+            })?;
+            if builder.kind != orientation.entry_kind() {
+                return Err(self
+                    .source_map
+                    .error(origin, "alignment entry has an unfinished semantic list"));
+            }
+            let value = Rc::new(self.pack_box(
+                builder,
+                Packing::Natural,
+                orientation.entry_max_depth(),
+                origin,
+            )?);
+            let migrated = if orientation == Orientation::Halign {
+                self.collect_box_adjustments(value, origin)?
+            } else {
+                super::boxes::MigratedBox {
+                    value,
+                    before: Vec::new(),
+                    after: Vec::new(),
+                }
+            };
+            let count = column - span_start + 1;
+            if count > MAX_SPAN {
+                return Err(self
+                    .source_map
+                    .error(origin, "TeX alignment span exceeds 256 columns"));
+            }
+            let frame = self.alignments.frames.last_mut().expect("alignment frame");
+            alignment_work(&mut self.alignments.work, &self.source_map, origin)?;
+            frame
+                .row_before
+                .try_reserve(migrated.before.len())
+                .map_err(|_| {
+                    self.source_map
+                        .error(origin, "unable to allocate alignment pre-adjustments")
+                })?;
+            frame
+                .row_after
+                .try_reserve(migrated.after.len())
+                .map_err(|_| {
+                    self.source_map
+                        .error(origin, "unable to allocate alignment adjustments")
+                })?;
+            frame.row_cells.try_reserve(1).map_err(|_| {
+                self.source_map
+                    .error(origin, "unable to allocate alignment cell")
+            })?;
+            let record = &mut frame.columns[span_start];
+            let width = orientation.extent(&migrated.value);
+            if count == 1 {
+                record.width = Some(record.width.map_or(width, |old| old.max(width)));
+            } else {
+                record
+                    .spans
+                    .entry(count)
+                    .and_modify(|old| *old = (*old).max(width))
+                    .or_insert(width);
+            }
+            frame.row_before.extend(migrated.before);
+            frame.row_after.extend(migrated.after);
+            frame.row_cells.push(Cell {
+                start: span_start,
+                columns: count,
+                value: Rc::clone(&migrated.value),
+                origin,
+            });
+            let after = frame.columns[column].after;
+            self.append_box_node_raw(
+                BoxNode::Box {
+                    value: migrated.value,
+                    shift: 0,
+                    origin,
+                },
+                origin,
+            )?;
+            self.append_box_node_raw(
+                BoxNode::Glue {
+                    spec: after,
+                    origin,
+                },
+                origin,
+            )?;
+            if delimiter == Delimiter::Row {
+                return self.finish_alignment_row(origin);
+            }
+            self.start_alignment_span(column + 1, origin)?;
+        }
+        self.alignments.raw_state = 1_000_000;
+        self.alignments
+            .frames
+            .last_mut()
+            .expect("alignment frame")
+            .column = column + 1;
+        let first = self.next_nonspace_expanded()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "unfinished TeX alignment row")
+        })?;
+        self.start_alignment_column(first)
+    }
+
+    fn ensure_alignment_column(
+        &mut self,
+        index: usize,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let frame = self.alignments.frames.last_mut().expect("alignment frame");
+        if index < frame.columns.len() {
+            return Ok(());
+        }
+        let Some(repeat) = frame.repeat_from else {
+            return Err(self
+                .source_map
+                .error(origin, "extra tab or span in TeX alignment row"));
+        };
+        if index >= MAX_COLUMNS || repeat >= frame.original_columns {
+            return Err(self
+                .source_map
+                .error(origin, "TeX alignment column limit exceeded"));
+        }
+        alignment_work(&mut self.alignments.work, &self.source_map, origin)?;
+        let source = repeat + (index - frame.original_columns) % (frame.original_columns - repeat);
+        let mut column = frame.columns[source].clone();
+        column.width = None;
+        column.spans.clear();
+        self.count_source_node(origin)?;
+        let frame = self.alignments.frames.last_mut().expect("alignment frame");
+        frame.columns.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to extend periodic alignment preamble")
+        })?;
+        frame.columns.push(column);
+        Ok(())
+    }
+
+    fn finish_alignment_row(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let builder = self
+            .boxes
+            .active
+            .pop()
+            .ok_or_else(|| self.source_map.error(origin, "alignment row lost its list"))?;
+        let mut value = self.pack_box(builder, Packing::Natural, MAX_DIMENSION, origin)?;
+        value.unresolved_alignment = true;
+        let value = Rc::new(value);
+        let frame = self.alignments.frames.last_mut().expect("alignment frame");
+        let cells = std::mem::take(&mut frame.row_cells);
+        frame.rows.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate alignment row")
+        })?;
+        frame.rows.push(Row {
+            provisional: Rc::clone(&value),
+            cells,
+        });
+        let before = std::mem::take(&mut frame.row_before);
+        let after = std::mem::take(&mut frame.row_after);
+        for node in before {
+            self.append_box_node_raw(node, origin)?;
+        }
+        self.emit_box(value, 0, origin)?;
+        for node in after {
+            self.append_box_node_raw(node, origin)?;
+        }
+        self.extra_replay_shared(self.tok_value(EVERY_CR), false, origin)?;
+        self.peek_alignment(origin)
+    }
+
+    pub(super) fn consume_alignment_group_close(
+        &mut self,
+        token: TexToken,
+    ) -> Result<bool, CompileError> {
+        if !self.alignment_active()
+            || !matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
+        {
+            return Ok(false);
+        }
+        let kind = self.groups.last().map(|group| group.kind);
+        if kind == Some(GroupKind::Alignment) {
+            return Err(self.source_map.error(
+                token.origin,
+                "missing cr before the end of a TeX alignment row",
+            ));
+        }
+        if kind != Some(GroupKind::NoAlign) {
+            return Ok(false);
+        }
+        if self.in_source_paragraph() {
+            self.execute_paragraph_command(super::boxes::Command::Par, token.origin, false)?;
+        }
+        self.end_group(GroupKind::NoAlign, token.origin)?;
+        self.peek_alignment(token.origin)?;
+        Ok(true)
+    }
+
+    fn alignment_dimension(&self, value: i64, origin: Origin) -> Result<i64, CompileError> {
+        if (-MAX_DIMENSION..=MAX_DIMENSION).contains(&value) {
+            Ok(value)
+        } else {
+            Err(self
+                .source_map
+                .error(origin, "TeX alignment dimension overflow"))
+        }
+    }
+
+    fn finish_source_alignment(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let frame = self.alignments.frames.last().expect("alignment frame");
+        if frame.phase != Phase::Peek
+            || self.group_depth() != frame.boundary + 2
+            || self.boxes.active.len() != frame.list_builder + 1
+        {
+            return Err(self
+                .source_map
+                .error(origin, "unfinished TeX alignment construction"));
+        }
+        self.end_group(GroupKind::Alignment, origin)?;
+        self.end_group(GroupKind::Alignment, origin)?;
+        let mut frame = self.alignments.frames.pop().expect("alignment frame");
+        self.alignments.raw_state = frame.saved_state;
+        let displacement = if frame.display.is_some() {
+            self.measurement_value(RegisterKind::Dimen, 42011).width
+        } else {
+            0
+        };
+        resolve_widths(
+            &mut frame.columns,
+            &mut self.alignments.work,
+            &self.source_map,
+            origin,
+        )?;
+        let orientation = frame.orientation;
+        let mut prototype =
+            alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
+        prototype.nodes.push(BoxNode::Glue {
+            spec: frame.initial_skip,
+            origin: frame.origin,
+        });
+        for column in &frame.columns {
+            alignment_work(&mut self.alignments.work, &self.source_map, origin)?;
+            let mut empty = self.pack_box(
+                alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH),
+                Packing::Natural,
+                MAX_DIMENSION,
+                origin,
+            )?;
+            orientation.set_extent(&mut empty, column.width.expect("resolved alignment width"));
+            prototype.nodes.push(BoxNode::Box {
+                value: Rc::new(empty),
+                shift: 0,
+                origin: column.parameter,
+            });
+            prototype.nodes.push(BoxNode::Glue {
+                spec: column.after,
+                origin: column.after_origin,
+            });
+        }
+        let prototype = self.pack_box(prototype, frame.packing, MAX_DIMENSION, origin)?;
+        let mut replacements = BTreeMap::new();
+        for row in frame.rows {
+            let mut nodes = vec![BoxNode::Glue {
+                spec: frame.initial_skip,
+                origin: row.provisional.origin,
+            }];
+            for cell in row.cells {
+                alignment_work(&mut self.alignments.work, &self.source_map, cell.origin)?;
+                let first_width = frame.columns[cell.start]
+                    .width
+                    .expect("resolved alignment width");
+                let mut target = first_width;
+                let mut blanks = Vec::new();
+                for index in cell.start..cell.start + cell.columns - 1 {
+                    alignment_work(&mut self.alignments.work, &self.source_map, cell.origin)?;
+                    let column = &frame.columns[index];
+                    let mut total = 0;
+                    let mut rounded = 0;
+                    // WEB rounds each prototype gap independently here. Row
+                    // painting will still round cumulative glue products.
+                    target += prototype
+                        .glue_set
+                        .advance(column.after, &mut total, &mut rounded);
+                    let next_width = frame.columns[index + 1]
+                        .width
+                        .expect("resolved alignment width");
+                    target += next_width;
+                    blanks.push(BoxNode::Glue {
+                        spec: column.after,
+                        origin: column.after_origin,
+                    });
+                    let mut empty = self.pack_box(
+                        alignment_builder(
+                            orientation.entry_kind(),
+                            self.group_depth(),
+                            IGNORE_DEPTH,
+                        ),
+                        Packing::Natural,
+                        MAX_DIMENSION,
+                        cell.origin,
+                    )?;
+                    orientation.set_extent(&mut empty, next_width);
+                    blanks.push(BoxNode::Box {
+                        value: Rc::new(empty),
+                        shift: 0,
+                        origin: cell.origin,
+                    });
+                }
+                let target = self.alignment_dimension(target, cell.origin)?;
+                let mut builder =
+                    alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
+                builder.nodes = cell.value.nodes.to_vec();
+                let mut value = self.pack_box(
+                    builder,
+                    Packing::To(target),
+                    orientation.entry_max_depth(),
+                    cell.origin,
+                )?;
+                orientation.set_extent(&mut value, first_width);
+                orientation.set_cross_dimensions(&mut value, &row.provisional);
+                nodes.push(BoxNode::Box {
+                    value: Rc::new(value),
+                    shift: 0,
+                    origin: cell.origin,
+                });
+                nodes.extend(blanks);
+                let after = &frame.columns[cell.start + cell.columns - 1];
+                nodes.push(BoxNode::Glue {
+                    spec: after.after,
+                    origin: after.after_origin,
+                });
+            }
+            let mut header = (*row.provisional).clone();
+            header.unresolved_alignment = false;
+            orientation.set_extent(&mut header, orientation.extent(&prototype));
+            header.glue_set = prototype.glue_set;
+            header.nodes = nodes.into();
+            replacements.insert(Rc::as_ptr(&row.provisional) as usize, Rc::new(header));
+        }
+        let mut tail = self.current_alignment_tail();
+        let builder = self.boxes.active.pop().expect("alignment semantic list");
+        let previous_depth = builder.prevdepth;
+        let spacefactor = builder.spacefactor;
+        let length = builder.nodes.len();
+        let mut finished = Vec::new();
+        for (index, node) in builder.nodes.into_iter().enumerate() {
+            let node = match node {
+                BoxNode::Box {
+                    value,
+                    shift,
+                    origin,
+                } if value.unresolved_alignment => {
+                    let replacement = replacements
+                        .remove(&(Rc::as_ptr(&value) as usize))
+                        .ok_or_else(|| {
+                            self.source_map
+                                .error(origin, "lost unset TeX alignment row")
+                        })?;
+                    BoxNode::Box {
+                        value: replacement,
+                        shift: self.alignment_dimension(shift + displacement, origin)?,
+                        origin,
+                    }
+                }
+                BoxNode::Rule {
+                    width,
+                    height,
+                    depth,
+                    origin,
+                } => {
+                    let rule = BoxNode::Rule {
+                        width: Some(width.unwrap_or(prototype.width)),
+                        height: Some(height.unwrap_or(prototype.height)),
+                        depth: Some(depth.unwrap_or(prototype.depth)),
+                        origin,
+                    };
+                    if displacement == 0 {
+                        rule
+                    } else {
+                        let mut builder = alignment_builder(
+                            BoxKind::Horizontal,
+                            self.group_depth(),
+                            IGNORE_DEPTH,
+                        );
+                        builder.nodes.push(rule);
+                        let mut value =
+                            self.pack_box(builder, Packing::Natural, MAX_DIMENSION, origin)?;
+                        if index + 1 == length {
+                            // fin_align keeps q=tail pointing at the original
+                            // rule inside this wrapper, not the wrapper node.
+                            tail = Some(self.new_alignment_tail(&mut value, origin)?);
+                        }
+                        BoxNode::Box {
+                            value: Rc::new(value),
+                            shift: displacement,
+                            origin,
+                        }
+                    }
+                }
+                other => other,
+            };
+            finished.push(node);
+        }
+        if let Some(display) = frame.display {
+            self.restore_source_math(Some(display));
+            self.alignments.display = Some(Display {
+                nodes: finished,
+                previous_depth,
+                tail,
+            });
+            return Ok(());
+        }
+        for node in finished {
+            self.append_box_node_raw(node, origin)?;
+        }
+        self.activate_alignment_tail(tail);
+        if let Some(builder) = self.boxes.active.last_mut() {
+            match orientation {
+                Orientation::Halign => builder.prevdepth = previous_depth,
+                Orientation::Valign => builder.spacefactor = spacefactor,
+            }
+        } else {
+            self.set_source_prevdepth(previous_depth);
+            self.request_page_build();
+        }
+        Ok(())
+    }
+
+    pub(super) fn alignment_display_waiting(&self) -> bool {
+        self.alignments.display.is_some()
+    }
+
+    pub(super) fn prepare_alignment_display_token(
+        &mut self,
+        token: TexToken,
+        frozen: bool,
+    ) -> Result<bool, CompileError> {
+        if self.alignments.display.is_none() {
+            return Ok(false);
+        }
+        if matches!(token.kind, TexTokenKind::Space) {
+            return Ok(true);
+        }
+        if matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift)) {
+            let display = self
+                .alignments
+                .display
+                .take()
+                .expect("pending alignment display");
+            self.finish_alignment_display_math(
+                display.nodes,
+                display.previous_depth,
+                display.tail,
+                token.origin,
+            )?;
+            return Ok(true);
+        }
+        let assignment = !frozen
+            && (self.count_meaning(token.kind).is_some()
+                || self.tok_meaning(token.kind).is_some()
+                || self.measurement_meaning(token.kind).is_some()
+                || self.font_meaning(token.kind).is_some()
+                || match self.primitive_meaning(token.kind) {
+                    Some(
+                        Primitive::Relax
+                        | Primitive::NoexpandRelax
+                        | Primitive::Parameter(_)
+                        | Primitive::Hyphenation(_)
+                        | Primitive::Def
+                        | Primitive::Gdef
+                        | Primitive::Edef
+                        | Primitive::Xdef
+                        | Primitive::Global
+                        | Primitive::Long
+                        | Primitive::Outer
+                        | Primitive::Protected
+                        | Primitive::Let
+                        | Primitive::Catcode
+                        | Primitive::Count
+                        | Primitive::Advance
+                        | Primitive::Multiply
+                        | Primitive::Divide,
+                    ) => true,
+                    Some(Primitive::Box(command)) => command.assignment(),
+                    Some(Primitive::Runtime(command)) => command.assignment(),
+                    Some(Primitive::Character(command)) => command.assignment(),
+                    Some(Primitive::Font(command)) => command.assignment(),
+                    Some(Primitive::Dimension(command)) => command.assignment(),
+                    Some(Primitive::Extra(command)) => command.assignment(),
+                    Some(Primitive::Expansion(command)) => command.internal_integer(),
+                    _ => false,
+                });
+        if assignment {
+            return Ok(false);
+        }
+        Err(self.source_map.error(
+            token.origin,
+            "display alignment must be followed by assignments and two math shifts",
+        ))
+    }
+
+    pub(super) fn register_alignment_primitives(&mut self) {
+        for (name, command) in [
+            ("halign", Command::Halign),
+            ("valign", Command::Valign),
+            ("span", Command::Span),
+            ("cr", Command::Cr),
+            ("crcr", Command::Crcr),
+            ("omit", Command::Omit),
+            ("noalign", Command::Noalign),
+        ] {
+            let id = self.intern(name);
+            let primitive = Primitive::Alignment(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+
+    pub(super) fn alignment_active(&self) -> bool {
+        !self.alignments.frames.is_empty()
+    }
+
+    pub(super) fn alignments_refer_to_trace(&self, trace: u32) -> bool {
+        let refers = |origin: Origin| origin.expansion == Some(trace);
+        self.alignments.frames.iter().any(|frame| {
+            refers(frame.origin)
+                || frame.columns.iter().any(|column| {
+                    refers(column.parameter)
+                        || refers(column.after_origin)
+                        || column
+                            .prefix
+                            .iter()
+                            .chain(column.suffix.iter())
+                            .any(|token| refers(token.origin))
+                })
+        })
+    }
+
+    /// Only literal brace tokens affect WEB align_state. A control sequence
+    /// let to a brace keeps its control-token identity and does not count.
+    pub(super) fn alignment_back_token(&mut self, mut token: TexToken) -> TexToken {
+        if self.alignment_active() {
+            if let Some((original, converted)) = self.alignments.converted_alias
+                && token.origin == original.origin
+                && token.kind == converted
+            {
+                token = original;
+                self.alignments.converted_alias = None;
+            }
+            self.alignments.raw_state -= brace_change(token.kind);
+        }
+        token
+    }
+
+    pub(super) fn alignment_record_alias(&mut self, original: TexToken, converted: TexTokenKind) {
+        if self.alignment_active() {
+            self.alignments.converted_alias = Some((original, converted));
+        }
+    }
+
+    pub(super) fn alignment_clear_alias(&mut self) {
+        self.alignments.converted_alias = None;
+    }
+
+    pub(super) fn alignment_begin_rescan(&mut self) -> i64 {
+        let saved = self.alignments.raw_state;
+        if self.alignment_active() {
+            self.alignments.raw_state += 1;
+        }
+        saved
+    }
+
+    pub(super) fn alignment_restore_rescan(&mut self, saved: i64) {
+        self.alignments.raw_state = saved;
+    }
+
+    /// A separate operation from replaying a saved list: these tokens have
+    /// already gone through get_next, so back_input reverses their braces.
+    pub(super) fn back_replay(
+        &mut self,
+        mut tokens: Vec<TexToken>,
+        mut frozen: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        for token in &mut tokens {
+            let original = self.alignment_back_token(*token);
+            if original.kind != token.kind {
+                frozen = false;
+            }
+            *token = original;
+        }
+        self.push_replay(tokens, frozen, origin)
+    }
+
+    fn alignment_category(&self, kind: TexTokenKind, category: CatCode) -> bool {
+        if matches!(kind, TexTokenKind::Character(_, cat) if cat == category) {
+            return true;
+        }
+        let key = match kind {
+            TexTokenKind::Control(id) => Key::Control(id),
+            TexTokenKind::Active(character) => Key::Active(character),
+            _ => return false,
+        };
+        matches!(self.bindings.get(&key), Some(Meaning::Token(TexTokenKind::Character(_, cat))) if *cat == category)
+    }
+
+    fn alignment_delimiter(&self, kind: TexTokenKind) -> Option<Delimiter> {
+        if self.alignment_category(kind, CatCode::AlignmentTab) {
+            return Some(Delimiter::Tab);
+        }
+        match self.primitive_meaning(kind) {
+            Some(Primitive::Alignment(Command::Span)) => Some(Delimiter::Span),
+            Some(Primitive::Alignment(Command::Cr | Command::Crcr)) => Some(Delimiter::Row),
+            _ => None,
+        }
+    }
+
+    /// Return true when get_next consumed a delimiter and started its suffix.
+    /// The caller restarts its raw read, including inside other scanners.
+    pub(super) fn alignment_raw_token(&mut self, token: TexToken) -> Result<bool, CompileError> {
+        if !self.alignment_active() {
+            return Ok(false);
+        }
+        self.alignments.raw_state += brace_change(token.kind);
+        if self.alignments.raw_state != 0 || self.raw_noexpand {
+            return Ok(false);
+        }
+        let Some(delimiter) = self.alignment_delimiter(token.kind) else {
+            return Ok(false);
+        };
+        let frame = self.alignments.frames.last_mut().expect("active alignment");
+        if frame.phase != Phase::Cell {
+            return Err(self
+                .source_map
+                .error(token.origin, "interwoven TeX alignment templates"));
+        }
+        frame.delimiter = Some(delimiter);
+        frame.phase = Phase::Suffix;
+        let (id, tokens, definition) = if frame.omitted {
+            (frame.id, Rc::from([]), frame.origin)
+        } else {
+            let column = &frame.columns[frame.column];
+            (frame.id, Rc::clone(&column.suffix), column.parameter)
+        };
+        self.alignments.raw_state = 1_000_000;
+        self.push_alignment_template(id, tokens, false, definition, token.origin)?;
+        Ok(true)
+    }
+
+    pub(super) fn finish_alignment_prefix(
+        &mut self,
+        id: u64,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let frame = self.alignments.frames.last_mut().ok_or_else(|| {
+            self.source_map
+                .error(origin, "alignment prefix lost its construction")
+        })?;
+        if frame.id != id || frame.phase != Phase::Prefix || self.alignments.raw_state <= 500_000 {
+            return Err(self
+                .source_map
+                .error(origin, "interwoven TeX alignment templates"));
+        }
+        self.alignments.raw_state = 0;
+        frame.phase = Phase::Cell;
+        Ok(())
+    }
+
+    fn alignment_preamble_marker(&mut self) -> u32 {
+        if let Some(id) = self.alignments.preamble_marker {
+            return id;
+        }
+        let id = u32::try_from(self.source_map.names.len()).expect("name limit exceeds u32");
+        self.source_map
+            .names
+            .push("<alignment preamble marker>".into());
+        self.bindings
+            .insert(Key::Control(id), Meaning::Primitive(Primitive::Relax));
+        self.alignments.preamble_marker = Some(id);
+        id
+    }
+
+    fn alignment_end_template(&mut self) -> u32 {
+        if let Some(id) = self.alignments.end_template {
+            return id;
+        }
+        // A frozen WEB end-template control is outside TeX's name hash. Keep
+        // this private ID out of name_ids too, so csname cannot construct it.
+        let id = u32::try_from(self.source_map.names.len()).expect("name limit exceeds u32");
+        self.source_map
+            .names
+            .push("<alignment template end>".into());
+        self.bindings.insert(
+            Key::Control(id),
+            Meaning::Primitive(Primitive::Alignment(Command::EndTemplate)),
+        );
+        self.alignments.end_template = Some(id);
+        id
+    }
+
+    fn push_alignment_template(
+        &mut self,
+        alignment: u64,
+        tokens: Rc<[TexToken]>,
+        prefix: bool,
+        definition: Origin,
+        call: Origin,
+    ) -> Result<(), CompileError> {
+        if self.frames.len() + 1 + usize::from(self.lookahead.is_some()) > MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(call, "alignment template input depth exceeded"));
+        }
+        if let Some(token) = self.lookahead.take() {
+            self.frames.push(InputFrame::Replay {
+                tokens: Rc::from([token]),
+                index: 0,
+                frozen: self.lookahead_frozen,
+            });
+        }
+        let label = match self
+            .alignments
+            .frames
+            .last()
+            .expect("alignment template frame")
+            .orientation
+        {
+            Orientation::Halign => "halign template",
+            Orientation::Valign => "valign template",
+        };
+        let name = self.intern(label);
+        let trace = self.macro_expansion_trace(call, definition, name)?;
+        let end = self.alignment_end_template();
+        self.frames.push(InputFrame::AlignmentTemplate {
+            alignment,
+            tokens,
+            index: 0,
+            prefix,
+            trace,
+            end,
+            emitted_end: false,
+            origin: call,
+        });
+        Ok(())
+    }
+}

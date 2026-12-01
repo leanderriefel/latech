@@ -1,0 +1,133 @@
+# Native OpenType CFF1 outlines and PDF fonts
+
+`Font::parse` accepts static TrueType `glyf` faces and static OpenType `OTTO`
+faces containing CFF version 1.0 Type 2 charstrings. Both use the same Unicode
+lookup, metric, exact outline, SVG and native unhinted RGBA APIs. The reader,
+interpreter, coverage renderer and PNG encoder use Rust's standard library.
+
+```powershell
+cargo build -p latech-cli --locked
+./target/debug/latech glyph A --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-A.svg --size 96
+./target/debug/latech glyph é --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-eacute.png --size 96
+./target/debug/latech compile examples/hello.tex --font conformance/fixtures/cff/lmroman10-regular.otf -o target/cff-hello.pdf
+```
+
+Without `--font`, `glyph` still uses the bundled Libertinus TrueType face.
+The command accepts one Unicode scalar and writes PNG or exact path SVG. Empty
+ink retains its advance; PNG represents it as a transparent 1×1 canvas. Font
+inputs, including filesystem aliases, are protected against output replacement.
+Publication is atomic and follows successful decoding and painting.
+
+## Shared Rust API
+
+```rust
+use latech_core::{Font, FontOutlineFormat, RasterOptions};
+
+let font = Font::parse(&font_bytes)?;
+let glyph = font.glyph('é').ok_or("font has no eacute")?;
+let outline = font.outline(glyph.id)?;
+let path = outline.svg_path();
+let image = font.rasterize(glyph.id, RasterOptions::default())?;
+assert_eq!(font.outline_format(), FontOutlineFormat::Cff1);
+```
+
+Coordinates are in OpenType design units, relative to the pen, with y increasing
+up. CFF FontMatrix is applied using the face's units per em. Horizontal advances
+come from `hmtx`, as required by the OpenType layout contract. Type 2 optional
+widths/defaults are still interpreted when decoding the charstrings.
+
+`GlyphOutline::cubic_commands()` exposes exact CFF Move/Line/Curve/Close data;
+its public `contours` remain the quadratic TrueType representation.
+`point_count()`, `is_empty()`, `bounds`, `ink_bounds()` and `svg_path()` work for
+both forms. Cubics are subdivided only during rasterization, using a 0.05-pixel
+control-hull distance bound and explicit precision/work limits. Synthetic math
+styles use the same shared path preparation and coverage renderer.
+
+## Supported profile and boundaries
+
+The bounded CFF reader validates INDEX/DICT structures, charsets, encoding
+tables, private widths and local/global subroutine data. The dedicated Type 2
+interpreter implements path operators, flex forms, arithmetic, stack operations,
+initialized transient values, biased local/global subroutine calls, hint-mask
+transport and StandardEncoding endchar composition. CID-keyed CFF supports
+FDArray and FDSelect formats 0/3, selecting the actual per-glyph private
+dictionary and local subroutines. OpenType Unicode selection uses cmap 4/12,
+independently of CFF SIDs, CIDs and byte encodings.
+
+Limits include 64 MiB of CFF data, 262,144 cumulative INDEX entries, 48 operands,
+96 stem hints, ten nested subroutine calls, one million executed operations,
+262,144 path segments, bounded coordinates and the shared raster budgets.
+Malformed or unsupported execution reports an error. Parsing is lazy and does
+not establish that every unused charstring will execute successfully.
+
+CFF2 and variable fonts, per-FD FontMatrix, synthetic/multiple-master programs,
+PaintType stroking and the Type 2 random operator remain explicit rejections.
+Hints are consumed without grid fitting. General shaping, bidi, variation
+selectors, GSUB/GPOS and OpenType MATH typography are separate work.
+
+## PDF embedding
+
+`latech_pdf::render(&document, &font)` embeds supported mapped static CFF1 faces
+as PDF 1.7 CIDFontType0 fonts. `compile --font` uses the supplied face for both
+layout metrics and PDF output. Source-page Type1 bindings are separate.
+
+- Name-keyed CFF1 embeds the complete unchanged OpenType sfnt as
+  `FontFile3 /Subtype /OpenType`; its PDF CIDs equal OpenType glyph indices.
+- CID-keyed CFF1 embeds the complete unchanged CFF table as
+  `FontFile3 /Subtype /CIDFontType0C`. Its charset supplies actual CIDs; ROS,
+  FDArray, FDSelect, charstrings and private/global subroutines remain intact.
+  The PDF descriptor uses the CFF Name INDEX entry, which can differ from the
+  OpenType name table. Registry/Ordering strings are copied as byte strings.
+- A custom horizontal Encoding CMap maps dense text codes to the actual CIDs.
+  Widths use the authoritative OpenType `hmtx` metrics, indexed by actual CID.
+  Every painted Unicode scalar retains its own UTF-16 ToUnicode destination,
+  including supplementary characters and aliases selecting the same glyph.
+  Alias-bearing documents also use bounded `/ActualText` spans because some
+  readers cache ToUnicode by CID. No CIDToGIDMap is attached to CIDFontType0.
+
+`Font::cff1_info()` exposes borrowed original table bytes, CFF name, FontMatrix,
+and the parsed charset/character collection. The writer does not subset, rewrite,
+rename or replace outlines with drawing paths. The original licensed fixture is
+unchanged. No external font library or runtime process is used.
+
+PDF embedding currently requires the canonical FontMatrix
+`[1/unitsPerEm, 0, 0, 1/unitsPerEm, 0, 0]`, allowing numerical roundoff.
+Shear, translation and a scale inconsistent with `head.unitsPerEm` are explicit
+PDF errors; the native outline API retains its wider matrix support. The same
+CFF interpreter limits and lazy unused-charstring boundary apply. PDF adds a
+65,534-distinct-scalar text-code limit and bounded character-collection strings
+and supplement integers. Actual CIDs may reach 65,535.
+
+The existing OS/2 `fsType` policy rejects any restricted-license (`0x0002`) or
+bitmap-only (`0x0200`) flag. Installable, preview/print and editable outline
+embedding are accepted. The no-subsetting flag (`0x0100`) is respected by
+retaining every original glyph and subroutine. This policy does not infer a
+font's license from its name or replace the upstream license text.
+
+Local verification uses Poppler 25.02/26.07 and MuPDF 1.29 (PyMuPDF 1.28). Sparse CID-keyed
+fonts render correctly in both using the bare-CFF form; those Poppler versions
+painted the equivalent OpenType-wrapped sparse-CID control blank. `/ActualText`
+retains aliases in both readers' extraction. Canonical 2048-unit controls expose
+MuPDF's width quantization (up to 0.094 points over a 39-glyph line here);
+the PDF stores fractional widths without rounding. Font-rendered pixels include
+each reader's hinting and antialiasing and need not equal unhinted path pixels.
+
+The WASM glyph/math adapter can reuse explicitly loaded static-font handles;
+see [the browser package](../packages/latech-math/README.md). PDF font embedding
+does not add general shaping, bidi or OpenType MATH typography.
+
+The unchanged, licensed Latin Modern fixture and original interpreter controls
+run locally through ignored manual harnesses; the existing workspace tests are
+preserved. Manual independent verification
+compares all 40,152 glyph paths and advances from Latin Modern Roman, TeX Gyre
+Termes, Latin Modern Math, Fandol Song and Harano Aji Mincho. CID coverage includes
+an 18-dictionary face. Geometry comparison and raster coverage are distinct:
+FreeType is an optional local verification oracle, never an implementation or
+runtime dependency. This profile is not a full OpenType compatibility claim.
+
+Primary format sources:
+
+- [Microsoft OpenType CFF table](https://learn.microsoft.com/en-us/typography/opentype/spec/cff).
+- [Adobe CFF specification, Technical Note 5176](https://adobe-type-tools.github.io/font-tech-notes/pdfs/5176.CFF.pdf).
+- [Adobe Type 2 Charstring Format, Technical Note 5177](https://adobe-type-tools.github.io/font-tech-notes/pdfs/5177.Type2.pdf).
+- [Adobe PDF Reference 1.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/pdfreference1.7old.pdf), sections 5.6.3 and 5.8, Table 5.23.

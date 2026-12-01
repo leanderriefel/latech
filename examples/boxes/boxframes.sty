@@ -1,0 +1,11 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{boxframes}[2026/10/13 Native restricted-list frames]
+\newdimen\framepad
+\framepad=4pt
+\newcommand\frameboxnative[1]{%
+  \hbox{\vrule width0.6pt%
+    \vbox{\hrule height0.6pt\kern\framepad%
+      \hbox{\kern\framepad#1\kern\framepad}%
+      \kern\framepad\hrule height0.6pt}%
+    \vrule width0.6pt}}
+\endinput

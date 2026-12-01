@@ -1,0 +1,50 @@
+START
+> \foo=macro:
+->A.
+l.6 \show\foo
+             
+
+> \foo=\relax.
+<recently read> \notexpanded: \foo 
+                                   
+l.7 \expandafter\show\noexpand\foo
+                                  
+
+> \foo=macro:
+->A.
+l.8 \show\foo
+             
+
+> \undefined=\relax.
+<recently read> \notexpanded: \undefined 
+                                         
+l.9 \expandafter\show\noexpand\undefined
+                                        
+
+> \relax=\relax.
+<recently read> \notexpanded: \relax 
+                                     
+l.10 \expandafter\show\noexpand\relax
+                                     
+
+> \show=\show.
+<recently read> \notexpanded: \show 
+                                    
+l.11 \expandafter\show\noexpand\show
+                                    
+
+> \letterA=the letter A.
+<recently read> \notexpanded: \letterA 
+                                       
+l.12 ...etterA=A\expandafter\show\noexpand\letterA
+                                                  
+
+> \noexpand \foo .
+l.13 \showtokens{\noexpand\foo}
+                               
+
+> \foo .
+l.14 ...fter\showtokens\expandafter{\noexpand\foo}
+                                                  
+
+END

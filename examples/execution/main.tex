@@ -1,0 +1,47 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[formal]{casejournal}
+\title{Source Execution and Text Streams}
+\author{Latech native Rust engine}
+\date{13 October 2026}
+\providecommand{\journalpath}{../../target/execution-journal.txt}
+
+\immediate\openout0=\journalpath
+\immediate\write0{Package journal: \FrozenNote.}
+\immediate\write0{Case table: uppercase a maps to \the\uccode`a.}
+\immediate\closeout0
+\openin0=\journalpath
+\read0 to\journalentry
+\closein0
+
+\begin{document}
+\maketitle
+\section{A package executed from source}
+The document loaded \journalstyle, and \journalstatus.
+Its token expansion produced \FrozenNote.
+
+\CaseTitle{case conversion preserves commands}: \CaseText{UPPERCASE WORDS}.
+\begingroup
+\uccode`a=`Z
+\uppercase{a local mapping changes a}
+\endgroup
+The outer mapping is restored: \uppercase{a}.
+
+\section{Writing and reading within a job}
+The compiler wrote a journal, then read its first line through a TeX stream:
+\emph{\journalentry}
+The write is expanded at execution time and its staged text is returned to
+the host after the document succeeds.
+
+\begingroup
+\everyeof{\par The source ended naturally and its scoped hook executed.\par}
+\input{chapter}
+\endgroup
+
+\section{Shared rendering}
+The same source, case tables, expansion, and input hooks run in the native
+compiler and Rust WebAssembly library. Mathematical output uses the shared
+native renderer:
+\[
+  \sum_{k=1}^{n} k = \frac{n(n+1)}{2}.
+\]
+\end{document}

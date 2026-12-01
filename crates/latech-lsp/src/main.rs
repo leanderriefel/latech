@@ -1,0 +1,2610 @@
+//! LSP editor features over the shared raw-source syntax tree. Compiler
+//! diagnostics come from the separate, category-aware execution path.
+use std::{
+    collections::HashMap,
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use latech_core::{
+    BUNDLED_FONT, CompileError, Font, LineIndex, NodeKind, Severity, SourceMap, Span, SymbolKind,
+    SyntaxTree, TokenKind, compile_with_provider, parse,
+};
+use latech_json::{Object as Map, Value};
+use latech_lsp_wire::{
+    Connection, ErrorCode, Inbound, Lifecycle, LifecycleAction, Message, Notification, Request,
+    Response, TransportOptions,
+};
+#[macro_use]
+mod json;
+mod compiler;
+mod protocol;
+mod server_transport;
+mod uri;
+use compiler::CompileQueue;
+use json::ToJson;
+use protocol::{
+    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DidChangeTextDocumentParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, Location, NumberOrString, Position,
+    PublishDiagnosticsParams, Range, TextDocumentContentChangeEvent,
+};
+use server_transport::Output;
+use uri::{Uri, file_uri_path, output_path, output_uri, same_path};
+mod commands;
+mod project;
+use project::Project;
+
+const MAX_OPEN_DOCUMENTS: usize = 128;
+const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_OPEN_BYTES: usize = 64 * 1024 * 1024;
+
+const BUILTINS: &[(&str, &str)] = &[
+    (
+        "documentclass",
+        "Execute a document class from a .cls file; the bundled article class uses native layout services.",
+    ),
+    (
+        "LoadClass",
+        "Execute a base class from the current class, with explicit options.",
+    ),
+    (
+        "LoadClassWithOptions",
+        "Execute a base class with the current class's options.",
+    ),
+    (
+        "usepackage",
+        "Execute package files in the document preamble.",
+    ),
+    (
+        "RequirePackage",
+        "Execute package files from a class, package, or document preamble.",
+    ),
+    (
+        "RequirePackageWithOptions",
+        "Execute a package with the current class or package's options.",
+    ),
+    (
+        "ProvidesClass",
+        "Declare the executing class's name and optional version metadata.",
+    ),
+    (
+        "ProvidesPackage",
+        "Declare the executing package's name and optional version metadata.",
+    ),
+    (
+        "PassOptionsToClass",
+        "Pass options to a class before loading it.",
+    ),
+    (
+        "PassOptionsToPackage",
+        "Pass options to a package before loading it.",
+    ),
+    (
+        "DeclareOption",
+        "Declare an option handler in the executing class or package.",
+    ),
+    (
+        "ProcessOptions",
+        "Execute the current class or package's declared option handlers.",
+    ),
+    (
+        "AtBeginDocument",
+        "Register tokens to execute when the document begins.",
+    ),
+    (
+        "AtEndDocument",
+        "Register tokens to execute when the document ends.",
+    ),
+    (
+        "PackageWarning",
+        "Report a nonfatal package warning with source provenance.",
+    ),
+    (
+        "ClassWarning",
+        "Report a nonfatal class warning with source provenance.",
+    ),
+    ("begin", "Begin an environment."),
+    ("end", "End an environment."),
+    ("def", "Define a TeX macro."),
+    ("gdef", "Define a global TeX macro."),
+    ("edef", "Define a macro after expansion."),
+    ("xdef", "Globally define a macro after expansion."),
+    ("newcommand", "Define a LaTeX-style command."),
+    ("renewcommand", "Redefine a LaTeX-style command."),
+    ("providecommand", "Define a command if absent."),
+    ("newenvironment", "Define an environment."),
+    ("renewenvironment", "Redefine an environment."),
+    ("label", "Define a cross-reference label."),
+    ("ref", "Reference a label."),
+    ("pageref", "Reference a label's page."),
+    ("section", "Start a section."),
+    ("subsection", "Start a subsection."),
+    ("subsubsection", "Start a subsubsection."),
+    ("textbf", "Set an argument in bold."),
+    ("textit", "Set an argument in italics."),
+    ("emph", "Emphasize an argument."),
+    ("newpage", "Start a new page."),
+    ("par", "End a paragraph."),
+    ("relax", "Do nothing."),
+    (
+        "catcode",
+        "Change a TeX category code. Raw editor analysis may be inaccurate afterward.",
+    ),
+    ("iftrue", "Begin a true conditional."),
+    ("iffalse", "Begin a false conditional."),
+    ("else", "Switch conditional branches."),
+    ("fi", "End a conditional."),
+    ("csname", "Construct a control sequence name."),
+    ("endcsname", "End a constructed name."),
+    ("expandafter", "Change token expansion order."),
+    ("noexpand", "Prevent one token expansion."),
+    (
+        "protected",
+        "Prefix a macro definition so the macro remains unexpanded while collecting an expanded definition.",
+    ),
+    (
+        "unexpanded",
+        "Return a balanced token list without expanding its contents, including in an expanded definition.",
+    ),
+    (
+        "expanded",
+        "Expand a balanced token list while preserving protected macros and explicitly unexpanded tokens, then replay it for the surrounding context.",
+    ),
+    (
+        "everyeof",
+        "Assign scoped tokens inserted once before a physical input's natural EOF; endinput suppresses the hook.",
+    ),
+    (
+        "errhelp",
+        "Assign scoped literal help tokens attached to a TeX errmessage diagnostic; assigning help never executes it.",
+    ),
+    (
+        "detokenize",
+        "Convert a balanced token list to character tokens, preserving spaces and separating control words.",
+    ),
+    (
+        "meaning",
+        "Convert an unexpanded token's current meaning to character tokens.",
+    ),
+    (
+        "escapechar",
+        "Set the scoped character code used to print control sequence names; a negative value omits the escape character.",
+    ),
+    (
+        "endlinechar",
+        "Set the scoped character appended to each physical input line: 0..255 selects a character, and other values suppress insertion. The value is captured when each line is read.",
+    ),
+    (
+        "globaldefs",
+        "Override assignment scope: positive values force global assignments, negative values force local assignments, and zero uses each assignment's prefix.",
+    ),
+    (
+        "newif",
+        "Define a scoped boolean condition and its true/false setters.",
+    ),
+    (
+        "ifdefined",
+        "Test whether an unexpanded token has a defined meaning; ordinary character tokens are defined.",
+    ),
+    (
+        "ifcsname",
+        "Expand a name through endcsname and test its binding without creating a control sequence.",
+    ),
+    (
+        "strcmp",
+        "Compare two expanded token strings lexicographically, returning -1, 0, or 1.",
+    ),
+    (
+        "pdfstrcmp",
+        "Compare two expanded token strings lexicographically, returning -1, 0, or 1.",
+    ),
+    (
+        "filesize",
+        "Expand a file's raw byte length; a missing file expands to no tokens. File metadata remains a tracked dependency.",
+    ),
+    (
+        "pdffilesize",
+        "Expand a file's raw byte length; a missing file expands to no tokens. File metadata remains a tracked dependency.",
+    ),
+    ("ifx", "Compare two unexpanded token meanings."),
+    (
+        "ifincsname",
+        "Test whether expansion is currently scanning a control-sequence name inside csname or ifcsname. False outside name scanning.",
+    ),
+    (
+        "currentiflevel",
+        "Expand the current conditional nesting depth as an integer.",
+    ),
+    (
+        "currentiftype",
+        "Expand the innermost open test's signed one-based TeX command code; unless makes it negative, and zero means no open conditional.",
+    ),
+    (
+        "currentifbranch",
+        "Expand the current conditional branch: zero while scanning operands or outside a conditional, one in the selected then/or branch, and minus one in the selected else branch.",
+    ),
+    (
+        "unless",
+        "Reverse the following raw boolean conditional; aliases are accepted, while ifcase and expandable wrappers are rejected.",
+    ),
+    ("ifnum", "Compare two integer values."),
+    ("ifdim", "Compare two dimensions in integral scaled points."),
+    (
+        "iffontchar",
+        "Test whether a metric-backed font contains the character at the given code.",
+    ),
+    (
+        "fontcharwd",
+        "Read the given character code's scaled width from a metric-backed font.",
+    ),
+    (
+        "fontcharht",
+        "Read the given character code's scaled height from a metric-backed font.",
+    ),
+    (
+        "fontchardp",
+        "Read the given character code's scaled depth from a metric-backed font.",
+    ),
+    (
+        "fontcharic",
+        "Read the given character code's scaled italic correction from a metric-backed font.",
+    ),
+    ("ifcat", "Compare expanded character categories."),
+    ("ifodd", "Test whether an integer is odd."),
+    ("ifcase", "Select an integer-indexed conditional branch."),
+    ("or", "Separate branches of an ifcase conditional."),
+    (
+        "numexpr",
+        "Evaluate an internal integer expression with checked TeX integer bounds.",
+    ),
+    (
+        "newtoks",
+        "Allocate a token register; assignments preserve token categories.",
+    ),
+    ("toks", "Read or assign an indexed token register."),
+    ("toksdef", "Define a token-register alias."),
+    (
+        "the",
+        "Expand an internal integer, dimension, glue, math-glue, font identity, or token-register value.",
+    ),
+    (
+        "show",
+        "Report the next unexpanded token's meaning and source/expansion context. Execution continues; source INITEX and restored-format CLI jobs exit nonzero after diagnostic reports.",
+    ),
+    (
+        "showthe",
+        "Report an internal integer, dimension, glue, math-glue, font identity, or raw token-register value with source/expansion context. Execution continues; source INITEX and restored-format CLI jobs exit nonzero after diagnostic reports.",
+    ),
+    (
+        "showtokens",
+        "Expand while seeking the opening brace, then report balanced tokens without expanding their contents, including source/expansion context. Execution continues; source INITEX and restored-format CLI jobs exit nonzero after diagnostic reports.",
+    ),
+    (
+        "font",
+        "Define a scoped font control sequence from a metric or TrueType file, optionally at a dimension or scaled by an integer. As an internal font operand, select the current font identity. TFM metrics alone do not provide a visual face for PDF painting.",
+    ),
+    (
+        "textfont",
+        "Read or assign one of the sixteen scoped text-size math-family fonts; assigning it does not select the current text font.",
+    ),
+    (
+        "scriptfont",
+        "Read or assign one of the sixteen scoped script-size math-family fonts.",
+    ),
+    (
+        "scriptscriptfont",
+        "Read or assign one of the sixteen scoped scriptscript-size math-family fonts.",
+    ),
+    (
+        "fontdimen",
+        "Read or globally assign a numbered parameter of a font, such as its space width, x-height, or quad. A font parameter assignment survives groups.",
+    ),
+    (
+        "fontname",
+        "Expand a font's external name and any explicit size.",
+    ),
+    (
+        "nullfont",
+        "Select the font with no visible glyphs and zero metrics.",
+    ),
+    (
+        "hyphenchar",
+        "Read or globally assign a font's hyphen character code.",
+    ),
+    (
+        "defaulthyphenchar",
+        "Read or assign the scoped hyphen character code used when a new font instance is loaded.",
+    ),
+    (
+        "skewchar",
+        "Read or globally assign a font's skew character code.",
+    ),
+    (
+        "defaultskewchar",
+        "Read or assign the scoped skew character code used when a new font instance is loaded.",
+    ),
+    (
+        "newbox",
+        "Allocate a box register and globally bind its literal control sequence name.",
+    ),
+    (
+        "setbox",
+        "Assign a horizontal or vertical box to a scoped box register.",
+    ),
+    (
+        "hbox",
+        "Build a restricted horizontal list, optionally to a dimension or spread by a dimension; set glue while preserving child geometry.",
+    ),
+    (
+        "vbox",
+        "Build an internal vertical list with its baseline at the final box, including ordinary paragraphs, inline math and scoped list construction; optional to or spread controls packing.",
+    ),
+    (
+        "vtop",
+        "Build an internal vertical list with its baseline at the first box, including ordinary paragraphs, inline math and scoped list construction; optional to or spread controls packing.",
+    ),
+    (
+        "vsplit",
+        "Split a restricted vertical box to a requested height, replacing its register with the pruned remainder.",
+    ),
+    (
+        "vadjust",
+        "Build a scoped internal vertical list in horizontal or math mode. Its immediate material migrates after the enclosing line or adjusted hbox; optional pre material precedes paragraph lines and direct adjusted hboxes. Display migration follows its equation number, with ordinary material before pre material. Stored boxes retain adjustments until an adjusted list is packaged.",
+    ),
+    (
+        "insert",
+        "Build a scoped internal vertical list for insertion class 0..254. The source page builder accounts for the class box, count scaling, skip and dimension limit, splits with captured settings, and extracts selected material into the class box for the output routine. Held material resumes before output-routine material and old contributions; box 255 is reserved for output.",
+    ),
+    (
+        "ignorespaces",
+        "Execute in the current mode: expand and discard spaces until the next nonspace token, retaining noexpand's temporary relax behavior.",
+    ),
+    (
+        "special",
+        "Source execution expands the special's tokens when constructing its whatsit and retains the exact bytes and origin at shipout. Source PDF rejects specials by default; its explicit bounded dvips backend executes authorized header resources and supported native paint procedures. Unknown executed operations fail.",
+    ),
+    (
+        "shipout",
+        "Source execution ships a box, retains its semantic page tree and executes deferred file operations. Source PDF paints positioned glyphs and rules using explicit TFM/Type1 font bindings; backend resources require explicit capabilities. The native article profile uses its own renderer.",
+    ),
+    (
+        "deadcycles",
+        "INITEX/restored source formats only: read or assign the global count of output-routine cycles without a successful shipout. Native article PDFs do not run this output routine.",
+    ),
+    (
+        "insertpenalties",
+        "Source profiles: read or assign the global insertion counter. During page planning it contributes split/float costs; during output it reports held insertion nodes. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "holdinginserts",
+        "Read or assign the scoped insertion holding parameter. Positive values retain nonpainting insertion nodes in source output box 255; zero and negative values extract selected material into class boxes.",
+    ),
+    (
+        "floatingpenalty",
+        "Read or assign the scoped float cost captured when an insertion group closes. Later insertions of a class already split on the current page add their captured cost to insertpenalties.",
+    ),
+    (
+        "pagegoal",
+        "INITEX/restored source formats only: read or assign the current page builder's target height. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "pagetotal",
+        "INITEX/restored source formats only: read or assign the accumulated page height, excluding its final depth. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "pagestretch",
+        "INITEX/restored source formats only: read or assign the page's finite glue stretch. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "pagefilstretch",
+        "INITEX/restored source formats only: read or assign the page's first-order infinite glue stretch. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "pagefillstretch",
+        "INITEX/restored source formats only: read or assign the page's second-order infinite glue stretch. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "pagefilllstretch",
+        "INITEX/restored source formats only: read or assign the page's third-order infinite glue stretch. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "pageshrink",
+        "INITEX/restored source formats only: read or assign the page's finite glue shrink. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "pagedepth",
+        "INITEX/restored source formats only: read or assign the final box depth currently held by the page builder. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "lastpenalty",
+        "INITEX/restored source formats only: read the final list node's penalty, or zero when it is not a penalty. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "lastkern",
+        "INITEX/restored source formats only: read the final list node's kern dimension, or zero when it is not a kern. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "lastskip",
+        "INITEX/restored source formats only: read the final list node's glue, including stretch and shrink, or zero glue. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "lastnodetype",
+        "INITEX/restored source formats only: read the e-TeX type number of the current list's last node, or -1 for an empty list or write expansion. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "unskip",
+        "INITEX/restored source formats only: remove final glue where TeX permits list-tail deletion. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "unkern",
+        "INITEX/restored source formats only: remove the final kern where TeX permits list-tail deletion. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "unpenalty",
+        "INITEX/restored source formats only: remove the final penalty where TeX permits list-tail deletion. Native article PDFs use a separate renderer.",
+    ),
+    (
+        "mark",
+        "Capture expanded immutable tokens in a class-zero mark node. INITEX/restored source formats support page marks; native article PDFs accept restricted-list marks only.",
+    ),
+    (
+        "marks",
+        "Capture expanded immutable mark tokens for class 0..32767; class zero shares mark data. INITEX/restored source formats support page marks; native article PDFs accept restricted-list marks only.",
+    ),
+    (
+        "topmark",
+        "Expand the class-zero mark inherited from the previous page in INITEX/restored source formats. Native article page-state queries remain unsupported.",
+    ),
+    (
+        "firstmark",
+        "Expand the first class-zero mark selected for the current output page in INITEX/restored source formats. Native article page-state queries remain unsupported.",
+    ),
+    (
+        "botmark",
+        "Expand the final class-zero mark selected for the current output page in INITEX/restored source formats. Native article page-state queries remain unsupported.",
+    ),
+    (
+        "topmarks",
+        "Expand the previous page's mark for class 0..32767 in INITEX/restored source formats. Native article page-state queries remain unsupported.",
+    ),
+    (
+        "firstmarks",
+        "Expand the first mark selected for the current output page for class 0..32767 in INITEX/restored source formats. Native article page-state queries remain unsupported.",
+    ),
+    (
+        "botmarks",
+        "Expand the final mark selected for the current output page for class 0..32767 in INITEX/restored source formats. Native article page-state queries remain unsupported.",
+    ),
+    (
+        "splitfirstmark",
+        "Expand the first class-zero top-level mark in the most recent vsplit result, preserving its original tokens and source origins.",
+    ),
+    (
+        "splitbotmark",
+        "Expand the last class-zero top-level mark in the most recent vsplit result; every split resets the global split-mark state.",
+    ),
+    (
+        "splitfirstmarks",
+        "Expand the first top-level mark for class 0..32767 in the most recent vsplit result; missing classes expand to nothing.",
+    ),
+    (
+        "splitbotmarks",
+        "Expand the last top-level mark for class 0..32767 in the most recent vsplit result; retrieval expands saved commands normally.",
+    ),
+    (
+        "box",
+        "Remove a box from a register and append it to the current list; the register becomes void.",
+    ),
+    (
+        "copy",
+        "Append a copy of a register's box while preserving the register.",
+    ),
+    (
+        "wd",
+        "Read or globally change a box register's width without repacking its contents; a void register remains void.",
+    ),
+    (
+        "ht",
+        "Read or globally change a box register's height without repacking its contents; a void register remains void.",
+    ),
+    (
+        "dp",
+        "Read or globally change a box register's depth without repacking its contents; a void register remains void.",
+    ),
+    (
+        "ifvoid",
+        "Test whether a box register is void. An allocated empty box is not void.",
+    ),
+    (
+        "ifhbox",
+        "Test whether a box register contains a horizontal box.",
+    ),
+    (
+        "ifvbox",
+        "Test whether a box register contains a vertical box, including a vtop.",
+    ),
+    (
+        "vrule",
+        "Append a vertical rule, with optional width, height, and depth. Omitted height and depth run to the containing horizontal box.",
+    ),
+    (
+        "hrule",
+        "Append a horizontal rule, with optional width, height, and depth. Omitted width runs to the containing vertical box.",
+    ),
+    (
+        "kern",
+        "Append a fixed dimension of spacing in the current horizontal or vertical list.",
+    ),
+    (
+        "penalty",
+        "Append a dimensionless break penalty to a restricted list or an INITEX/restored source-format page. Native article page penalties remain unsupported.",
+    ),
+    (
+        "hskip",
+        "Append horizontal glue with optional stretch and shrink.",
+    ),
+    (
+        "vskip",
+        "Append vertical glue with optional stretch and shrink.",
+    ),
+    (
+        "hfil",
+        "Append ordinary horizontal glue with zero width and one fil of stretch in boxes or source math; lastskip retains the full glue specification.",
+    ),
+    (
+        "hfill",
+        "Append ordinary horizontal glue with zero width and one fill of stretch in boxes or source math.",
+    ),
+    (
+        "hss",
+        "Append ordinary horizontal glue with one fil of stretch and shrink in boxes or source math.",
+    ),
+    (
+        "hfilneg",
+        "Append ordinary horizontal glue with negative one fil of stretch in boxes or source math; it can cancel matching positive fil glue.",
+    ),
+    (
+        "vfil",
+        "Append vertical glue with zero width and one fil of stretch.",
+    ),
+    (
+        "vfill",
+        "Append vertical glue with zero width and one fill of stretch.",
+    ),
+    (
+        "vss",
+        "Append vertical glue with one fil of stretch and shrink.",
+    ),
+    (
+        "vfilneg",
+        "Append vertical glue with negative one fil of stretch.",
+    ),
+    (
+        "raise",
+        "Shift the following box upward in a horizontal list.",
+    ),
+    (
+        "lower",
+        "Shift the following box downward in a horizontal list.",
+    ),
+    (
+        "moveleft",
+        "Shift the following box leftward in a vertical list.",
+    ),
+    (
+        "moveright",
+        "Shift the following box rightward in a vertical list.",
+    ),
+    (
+        "unhbox",
+        "Move the contents of a horizontal box into the current horizontal list and clear the register.",
+    ),
+    (
+        "unhcopy",
+        "Copy the contents of a horizontal box into the current horizontal list and preserve the register.",
+    ),
+    (
+        "unvbox",
+        "Move the contents of a vertical box into the current vertical list and clear the register.",
+    ),
+    (
+        "unvcopy",
+        "Copy the contents of a vertical box into the current vertical list and preserve the register.",
+    ),
+    (
+        "lastbox",
+        "Remove the final box from the current list; return a void box if its final node is not a box.",
+    ),
+    (
+        "prevdepth",
+        "Read or assign the previous box depth in a vertical list; -1000pt suppresses the next baseline glue.",
+    ),
+    (
+        "spacefactor",
+        "Read or assign the current horizontal list's space factor, from 1 to 32767.",
+    ),
+    (
+        "sfcode",
+        "Read or assign a character's scoped space-factor code.",
+    ),
+    (
+        "spaceskip",
+        "Read or assign explicit interword glue. Nonzero glue overrides the current font's normal space glue.",
+    ),
+    (
+        "xspaceskip",
+        "Read or assign explicit intersentence glue, used when the current space factor is at least 2000.",
+    ),
+    (
+        "baselineskip",
+        "Read or assign the baseline-distance glue between boxes in a vertical list.",
+    ),
+    (
+        "lineskip",
+        "Read or assign the fallback glue inserted when baseline spacing is too small.",
+    ),
+    (
+        "lineskiplimit",
+        "Read or assign the minimum gap permitted before lineskip replaces baseline glue.",
+    ),
+    (
+        "boxmaxdepth",
+        "Read or assign the greatest depth preserved when packing a vertical box; excess depth moves into its height.",
+    ),
+    (
+        "splitmaxdepth",
+        "Read or assign the maximum depth of the part returned by vsplit.",
+    ),
+    (
+        "splittopskip",
+        "Read or assign the glue inserted before the first box or rule in a pruned vertical remainder.",
+    ),
+    (
+        "everyhbox",
+        "Read or assign the scoped token list executed at the beginning of each horizontal box.",
+    ),
+    (
+        "everyvbox",
+        "Read or assign the scoped token list executed at the beginning of each vertical box.",
+    ),
+    (
+        "noboundary",
+        "Suppress the adjacent font ligature boundaries in a restricted horizontal box; intervening non-character commands end suppression.",
+    ),
+    (
+        "/",
+        "Append the preceding font glyph's italic correction to the current horizontal list.",
+    ),
+    (
+        "openin",
+        "Open a numbered text input stream without executing the file.",
+    ),
+    ("closein", "Close a numbered text input stream."),
+    (
+        "ifeof",
+        "Test whether a numbered text input stream has reached its end.",
+    ),
+    (
+        "read",
+        "Read balanced text into a macro using the current category codes.",
+    ),
+    (
+        "readline",
+        "Read one physical line as character tokens without ordinary category processing.",
+    ),
+    (
+        "immediate",
+        "Execute an openout, write, or closeout command now; generated files are staged until the job succeeds.",
+    ),
+    (
+        "openout",
+        "Scan a text-output filename now and open it at shipout in INITEX/restored source formats. Immediate output works in both profiles; native article PDFs reject deferred operations.",
+    ),
+    (
+        "closeout",
+        "Close a text output stream at shipout in INITEX/restored source formats, or now with immediate. Native article PDFs reject deferred operations.",
+    ),
+    (
+        "write",
+        "Capture raw tokens now and expand them with current bindings at shipout in INITEX/restored source formats; immediate expands now. Native article PDFs reject deferred writes; shell execution remains unsupported.",
+    ),
+    (
+        "newlinechar",
+        "Read or assign the character converted into a line break in text output.",
+    ),
+    (
+        "inputlineno",
+        "Read the current physical input line number.",
+    ),
+    (
+        "year",
+        "Read or assign the scoped job year; the native host starts with UTC date fields.",
+    ),
+    ("month", "Read or assign the scoped job month."),
+    ("day", "Read or assign the scoped job day of the month."),
+    (
+        "time",
+        "Read or assign the scoped job time as minutes after midnight.",
+    ),
+    (
+        "jobname",
+        "Expand to the main source filename without its extension.",
+    ),
+    (
+        "creationdate",
+        "Expand the frozen job creation date as a PDF date string. Native jobs capture UTC seconds; a supplied civil clock keeps its known minute precision without inventing a timezone.",
+    ),
+    (
+        "pdfcreationdate",
+        "Alias of creationdate; it does not identify this engine as pdfTeX.",
+    ),
+    (
+        "shellescape",
+        "Read the shell execution capability as an internal integer: zero, because this engine does not execute shell commands.",
+    ),
+    (
+        "pdfshellescape",
+        "Alias of the read-only shellescape capability query.",
+    ),
+    (
+        "eTeXversion",
+        "Read the compatibility value 2; the native engine's e-TeX implementation remains incomplete.",
+    ),
+    (
+        "eTeXrevision",
+        "Expand the compatibility revision .0; the native engine remains experimental.",
+    ),
+    (
+        "currentgrouplevel",
+        "Read the current TeX group nesting depth as an internal integer; the outer level is zero.",
+    ),
+    (
+        "interactionmode",
+        "Read or set the global interaction value 0=batch, 1=nonstop, 2=scroll, 3=errorstop. Groups and globaldefs do not restore it; this headless engine always fails on errors and retains diagnostics, without terminal prompting or recovery.",
+    ),
+    (
+        "batchmode",
+        "Select global interaction value 0. The headless engine retains structured diagnostics and fails on errors; terminal print suppression is not implemented.",
+    ),
+    (
+        "nonstopmode",
+        "Select global interaction value 1. The headless engine retains its fail-fast diagnostics without terminal recovery.",
+    ),
+    (
+        "scrollmode",
+        "Select global interaction value 2. The headless engine does not provide terminal prompting or recovery.",
+    ),
+    (
+        "errorstopmode",
+        "Select global interaction value 3, the initial value. Errors fail immediately; interactive terminal recovery is not implemented.",
+    ),
+    (
+        "afterassignment",
+        "Save one raw token globally and insert it after the next TeX assignment; a constructed setbox inserts it at box opening.",
+    ),
+    (
+        "aftergroup",
+        "Save one raw token for the current group; saved tokens run in order after the group's state is restored.",
+    ),
+    (
+        "ifhmode",
+        "Test the executing source horizontal mode, including paragraphs and restricted horizontal boxes or alignment entries.",
+    ),
+    (
+        "ifvmode",
+        "Test the executing source outer or internal vertical mode, including vertical boxes and alignment noalign lists.",
+    ),
+    (
+        "ifmmode",
+        "Test the executing source math mode, including inline formulas, outer displays and nested math fields.",
+    ),
+    (
+        "ifinner",
+        "Test for an inner source mode, including restricted boxes, inline math and nested math fields. An outer display is not an inner math mode.",
+    ),
+    (
+        "everyjob",
+        "Store the scoped job-start hook, replayed once when an in-memory source format starts a new job. Native article builds do not execute this hook; disk format loading remains unfinished.",
+    ),
+    (
+        "everypar",
+        "Store the scoped hook executed after an ordinary source paragraph's initial indentation. Resuming after a display does not run it again.",
+    ),
+    (
+        "everymath",
+        "Store the scoped hook executed on entry to source inline math or an equation-number math group, before its first token expands.",
+    ),
+    (
+        "everydisplay",
+        "Store the scoped hook queued on entry to an outer source display, after its dimensions and math-shift group are established. Pending page output runs before the queued hook tokens.",
+    ),
+    (
+        "everycr",
+        "Store the scoped source-alignment hook, executed after preamble completion and row termination before scanning the next row or noalign material.",
+    ),
+    (
+        "halign",
+        "Source execution: construct horizontal alignment rows from real scoped templates, spans, tabskip glue and optional to/spread dimensions. Supports noalign material and empty outer-display placement; source PDF uses explicit font bindings.",
+    ),
+    (
+        "valign",
+        "Source execution: construct alignment columns from scoped vertical entries, sharing resolved heights and tabskip glue. Supports spans, periodic templates, noalign and to/spread packing in horizontal mode; vertical mode starts a paragraph first. TeX math mode rejects valign.",
+    ),
+    (
+        "cr",
+        "Terminate a source alignment preamble or row at the current alignment brace level, preserving template scanning and entry scopes.",
+    ),
+    (
+        "crcr",
+        "Terminate a source alignment row; redundant row terminators are ignored while looking for the next row.",
+    ),
+    (
+        "span",
+        "Continue a source alignment entry across the next column without closing its scope. During preamble scanning, expand the following token once.",
+    ),
+    (
+        "omit",
+        "Omit the current entry's source alignment template when used at the beginning of that entry.",
+    ),
+    (
+        "noalign",
+        "Execute a scoped internal vertical list between horizontal alignment rows; the source noalign group has currentgrouptype 7.",
+    ),
+    (
+        "tabskip",
+        "Read or assign scoped alignment intercolumn glue. Preamble assignments capture the glue for each boundary, including stretch and shrink orders.",
+    ),
+    (
+        "output",
+        "Store the scoped source-page output routine with its selected page in box 255. Paragraph and pending display state survive nested callbacks; source PDF painting uses explicit font bindings.",
+    ),
+    (
+        "lccode",
+        "Read or assign a scoped character mapping used by lowercase.",
+    ),
+    (
+        "uccode",
+        "Read or assign a scoped character mapping used by uppercase.",
+    ),
+    (
+        "mathcode",
+        "Read or assign a scoped classic TeX mathematical character code.",
+    ),
+    (
+        "delcode",
+        "Read or assign a scoped classic TeX delimiter code.",
+    ),
+    (
+        "lowercase",
+        "Transform a balanced token list through lccode while retaining token categories and control sequences.",
+    ),
+    (
+        "uppercase",
+        "Transform a balanced token list through uccode while retaining token categories and control sequences.",
+    ),
+    (
+        "mathchar",
+        "Insert an encoded classic TeX math class, family and character slot into a source math list.",
+    ),
+    (
+        "mathchardef",
+        "Define a scoped classic TeX mathematical character code alias.",
+    ),
+    ("mathord", "Construct an ordinary source-math atom."),
+    (
+        "mathop",
+        "Construct a source-math operator using the selected TFM family and limit parameters.",
+    ),
+    (
+        "mathbin",
+        "Construct a binary source-math atom, with contextual class normalization.",
+    ),
+    ("mathrel", "Construct a relation source-math atom."),
+    ("mathopen", "Construct an opening source-math atom."),
+    ("mathclose", "Construct a closing source-math atom."),
+    ("mathpunct", "Construct a punctuation source-math atom."),
+    ("mathinner", "Construct an inner source-math atom."),
+    (
+        "mathchoice",
+        "Execute four scoped source-math lists in order, including assignments and side effects in every branch. Conversion selects the display, text, script or scriptscript list for the actual style and continues in that branch's resulting style.",
+    ),
+    (
+        "vcenter",
+        "Build a scoped internal vertical list in source math, optionally to or spread by a dimension. Conversion centers its total height and depth on the actual style's symbol-font axis, preserving paragraphs, hooks, scripts and source origins.",
+    ),
+    (
+        "overline",
+        "Build an ordinary source-math atom with a cramped nucleus and a running overbar using the selected extension font's rule thickness. Following scripts attach in the enclosing style; aliases and rules preserve physical source origins.",
+    ),
+    (
+        "underline",
+        "Build an ordinary source-math atom with a nucleus in the current style and a running underline using the selected extension font's rule thickness. Preserve nucleus height, add rule clearance and depth, and attach scripts in the enclosing style.",
+    ),
+    (
+        "limits",
+        "Place the immediately preceding operator's scripts above and below its nucleus.",
+    ),
+    (
+        "nolimits",
+        "Place the immediately preceding operator's scripts beside its nucleus.",
+    ),
+    (
+        "displaylimits",
+        "Use limits in display style and side scripts in smaller styles for the preceding operator.",
+    ),
+    (
+        "displaystyle",
+        "Select display style and its configured family fonts inside the current source math list. Source displays have their own paragraph, spacing and equation-number lifecycle.",
+    ),
+    (
+        "textstyle",
+        "Select text style inside the current source math list.",
+    ),
+    (
+        "scriptstyle",
+        "Select script style and its configured family fonts.",
+    ),
+    (
+        "scriptscriptstyle",
+        "Select scriptscript style and its configured family fonts.",
+    ),
+    (
+        "mkern",
+        "Append an explicit source-math kern measured in mu.",
+    ),
+    (
+        "mskip",
+        "Append source-math glue with mu width, stretch and shrink.",
+    ),
+    (
+        "over",
+        "Finish the current source-math numerator and collect a denominator, using the extension font's default rule thickness.",
+    ),
+    (
+        "atop",
+        "Build a source TeX fraction with no rule; braces select the numerator and denominator scope.",
+    ),
+    (
+        "above",
+        "Build an infix source TeX fraction using an explicit dimension as its rule thickness.",
+    ),
+    (
+        "overwithdelims",
+        "Scan two source TeX delimiters, then build an infix fraction with the default rule thickness.",
+    ),
+    (
+        "atopwithdelims",
+        "Scan two source TeX delimiters, then build an infix fraction without a rule.",
+    ),
+    (
+        "abovewithdelims",
+        "Scan two source TeX delimiters and an explicit rule thickness, then collect the denominator.",
+    ),
+    (
+        "patterns",
+        "Load global language-specific Liang patterns during format initialization; native article paragraph hyphenation remains unfinished.",
+    ),
+    (
+        "hyphenation",
+        "Load global explicit hyphenation exceptions during format initialization; native article paragraph hyphenation remains unfinished.",
+    ),
+    (
+        "setlanguage",
+        "Append a nonpainting language whatsit with current hyphenation minima in a source horizontal list; the language parameter remains unchanged.",
+    ),
+    (
+        "mathaccent",
+        "Build a source TeX math accent from a 15-bit code and one field, using the current family, font skew kerns and width variants; character scripts can move inside the accent.",
+    ),
+    (
+        "delimiter",
+        "Read a classic 27-bit source TeX delimiter code, using its small math character in ordinary fields or variable variants when a delimiter scanner requests it.",
+    ),
+    (
+        "radical",
+        "Build a source TeX radical from a 27-bit delimiter code and one math field, with real font variants, extensible pieces and an overbar; scripts after the field attach to the radical.",
+    ),
+    (
+        "left",
+        "Begin a scoped source-math fence group. Delimiters use the entire body's dimensions, configured variants and extensible recipes.",
+    ),
+    (
+        "middle",
+        "Insert an e-TeX middle delimiter sized from the entire fenced body; finish the current fraction segment, restore its assignments and continue in a fresh fence scope.",
+    ),
+    (
+        "right",
+        "Close a source-math fence group. The complete fenced expression becomes an inner atom and accepts following scripts.",
+    ),
+    (
+        "currentgrouptype",
+        "Read the e-TeX code of the current modeled source group, including math fields (9), math-shift groups (15) for inline math/displays/equation numbers, and left/middle fence groups (16).",
+    ),
+    (
+        "eqno",
+        "Start a right-side equation number in the outer source display's current math-shift group. Its own text-style math group runs everymath and closes with the display's final two math shifts.",
+    ),
+    (
+        "leqno",
+        "Start a left-side equation number in the outer source display's current math-shift group. Crowded or zero-width numbers use TeX's separate-line placement.",
+    ),
+    (
+        "predisplaysize",
+        "Read or assign the scoped width of the preceding source paragraph's visible final line, computed at display entry with TeX's font-quad and active-glue rules.",
+    ),
+    (
+        "displaywidth",
+        "Read or assign the scoped source display width. Display entry derives it from the paragraph shape at the next display line.",
+    ),
+    (
+        "displayindent",
+        "Read or assign the scoped source display indentation, initialized from hanging indentation or parshape at display entry.",
+    ),
+    (
+        "predisplaypenalty",
+        "Read or assign the page-break penalty inserted before an outer source display.",
+    ),
+    (
+        "postdisplaypenalty",
+        "Read or assign the page-break penalty inserted after an outer source display and its equation number.",
+    ),
+    (
+        "displaywidowpenalty",
+        "Read or assign the final interline penalty used when breaking the source paragraph immediately before a display.",
+    ),
+    (
+        "abovedisplayskip",
+        "Read or assign the normal scoped glue above an outer source display, including stretch and shrink.",
+    ),
+    (
+        "belowdisplayskip",
+        "Read or assign the normal scoped glue below an outer source display, including stretch and shrink.",
+    ),
+    (
+        "abovedisplayshortskip",
+        "Read or assign the scoped short glue above a source display whose preceding line permits short spacing.",
+    ),
+    (
+        "belowdisplayshortskip",
+        "Read or assign the scoped short glue below a source display. Equation-number placement can select normal spacing or suppress the lower glue.",
+    ),
+    (
+        "newdimen",
+        "Allocate a dimension register and globally define its control sequence alias.",
+    ),
+    (
+        "dimen",
+        "Read or assign an indexed dimension register in integral scaled points.",
+    ),
+    ("dimendef", "Define a dimension-register alias."),
+    (
+        "newskip",
+        "Allocate a glue register and globally define its control sequence alias.",
+    ),
+    (
+        "skip",
+        "Read or assign an indexed glue register with a width and optional stretch and shrink.",
+    ),
+    ("skipdef", "Define a glue-register alias."),
+    (
+        "newmuskip",
+        "Allocate a math-glue register and globally define its control sequence alias.",
+    ),
+    (
+        "muskip",
+        "Read or assign an indexed math-glue register in mu units, with optional stretch and shrink.",
+    ),
+    ("muskipdef", "Define a math-glue-register alias."),
+    (
+        "dimexpr",
+        "Evaluate a dimension expression with parentheses, arithmetic precedence, rounded division, and checked scaled-point bounds.",
+    ),
+    (
+        "glueexpr",
+        "Evaluate a glue expression with dimension widths, stretch and shrink orders, and checked arithmetic.",
+    ),
+    (
+        "muexpr",
+        "Evaluate a math-glue expression in mu units with checked arithmetic.",
+    ),
+    (
+        "newlength",
+        "Allocate a LaTeX length as a glue register; report an error if the target command is already defined.",
+    ),
+    (
+        "setlength",
+        "Assign a LaTeX length from a dimension or glue value.",
+    ),
+    (
+        "addtolength",
+        "Add a dimension or glue value to a LaTeX length.",
+    ),
+    (
+        "gluestretch",
+        "Extract a glue value's stretch amount as an internal dimension.",
+    ),
+    (
+        "glueshrink",
+        "Extract a glue value's shrink amount as an internal dimension.",
+    ),
+    (
+        "gluestretchorder",
+        "Extract a glue value's stretch order: 0 for finite glue, 1 for fil, 2 for fill, or 3 for filll.",
+    ),
+    (
+        "glueshrinkorder",
+        "Extract a glue value's shrink order: 0 for finite glue, 1 for fil, 2 for fill, or 3 for filll.",
+    ),
+    (
+        "mutoglue",
+        "Convert internal math glue to ordinary glue by reinterpreting its mu amounts as point amounts; stretch and shrink orders are preserved.",
+    ),
+    (
+        "gluetomu",
+        "Convert internal ordinary glue to math glue by reinterpreting its point amounts as mu amounts; stretch and shrink orders are preserved.",
+    ),
+    (
+        "vfuzz",
+        "Read or assign the scoped vertical-box overflow tolerance dimension. Full TeX box overflow diagnostics are not implemented.",
+    ),
+    (
+        "hfuzz",
+        "Read or assign the scoped horizontal-box overflow tolerance dimension. Full TeX box overflow diagnostics are not implemented.",
+    ),
+    (
+        "overfullrule",
+        "Read or assign the scoped overfull-box marker width. TeX overfull-box marker rendering is not implemented.",
+    ),
+    (
+        "futurelet",
+        "Snapshot the next token's meaning for lookahead.",
+    ),
+    (
+        "newcounter",
+        "Allocate an independent LaTeX counter; parent resets remain unsupported.",
+    ),
+    ("setcounter", "Set a named LaTeX counter."),
+    ("addtocounter", "Add an integer to a named LaTeX counter."),
+    ("stepcounter", "Increment a named LaTeX counter."),
+    (
+        "value",
+        "Expand to a named counter's integer-register reference.",
+    ),
+    (
+        "ExecuteOptions",
+        "Execute declared default option handlers in the current resource.",
+    ),
+    (
+        "AtEndOfClass",
+        "Register tokens to execute before the current resource finishes.",
+    ),
+    (
+        "AtEndOfPackage",
+        "Register tokens to execute before the current resource finishes.",
+    ),
+    (
+        "PackageError",
+        "Stop compilation with a source-located package error.",
+    ),
+    (
+        "ClassError",
+        "Stop compilation with a source-located class error.",
+    ),
+];
+
+/// Prefix maxima preserve exact existential containment even for overlapping
+/// recovery nodes. A query visits logarithmically many spans, not the full CST.
+struct SpanIndex {
+    spans: Vec<Span>,
+}
+
+impl SpanIndex {
+    fn new(mut spans: Vec<Span>) -> Self {
+        spans.sort_unstable_by_key(|span| span.start);
+        let mut end = 0;
+        for span in &mut spans {
+            end = end.max(span.end);
+            span.end = end;
+        }
+        Self { spans }
+    }
+
+    fn covering_end(&self, start: usize) -> Option<usize> {
+        self.spans
+            .partition_point(|span| span.start <= start)
+            .checked_sub(1)
+            .map(|index| self.spans[index].end)
+    }
+
+    fn contains_offset(&self, offset: usize) -> bool {
+        self.covering_end(offset).is_some_and(|end| offset < end)
+    }
+
+    fn contains_span(&self, span: Span) -> bool {
+        self.covering_end(span.start)
+            .is_some_and(|end| span.end <= end)
+    }
+}
+
+struct SyntaxRegions {
+    suppressed: SpanIndex,
+    macro_bodies: SpanIndex,
+    dependency_arguments: SpanIndex,
+}
+
+impl SyntaxRegions {
+    fn new(syntax: &SyntaxTree) -> Self {
+        let mut suppressed = Vec::new();
+        let mut macro_bodies = Vec::new();
+        let mut dependency_arguments = Vec::new();
+        for node in &syntax.nodes {
+            match node.kind {
+                NodeKind::Comment | NodeKind::Verbatim => suppressed.push(node.span),
+                NodeKind::MacroBody => {
+                    macro_bodies.push(node.span);
+                    dependency_arguments.push(node.span);
+                }
+                NodeKind::Group | NodeKind::OptionalArgument => {
+                    dependency_arguments.push(node.span);
+                }
+                _ => {}
+            }
+        }
+        Self {
+            suppressed: SpanIndex::new(suppressed),
+            macro_bodies: SpanIndex::new(macro_bodies),
+            dependency_arguments: SpanIndex::new(dependency_arguments),
+        }
+    }
+}
+
+struct Document {
+    text: Arc<str>,
+    version: i32,
+    syntax: SyntaxTree,
+    regions: SyntaxRegions,
+    line_starts: Vec<usize>,
+    compiler_candidate: bool,
+}
+
+impl Document {
+    fn new(text: String, version: i32) -> Self {
+        let text: Arc<str> = text.into();
+        let syntax = parse(&text);
+        let regions = SyntaxRegions::new(&syntax);
+        let line_starts = line_starts(&text);
+        let compiler_candidate = project::literal_article_candidate(&text, &syntax);
+        Self {
+            text,
+            version,
+            syntax,
+            regions,
+            line_starts,
+            compiler_candidate,
+        }
+    }
+
+    /// Strict UTF-16 position conversion, including CRLF, lone CR and surrogate pairs.
+    fn offset(&self, position: Position) -> Option<usize> {
+        let start = *self.line_starts.get(usize::try_from(position.line).ok()?)?;
+        utf16_line_offset(&self.text, start, position.character)
+    }
+
+    fn range(&self, span: Span) -> Option<Range> {
+        let start = self.position(span.start)?;
+        let end = self.position(span.end)?;
+        Some(Range::new(
+            Position::new(start.line, start.character),
+            Position::new(end.line, end.character),
+        ))
+    }
+
+    fn position(&self, offset: usize) -> Option<Position> {
+        if offset > self.text.len() || !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        let line = self.line_starts.partition_point(|&start| start <= offset) - 1;
+        let character = self.text[self.line_starts[line]..offset]
+            .encode_utf16()
+            .count();
+        Some(Position::new(
+            u32::try_from(line).ok()?,
+            u32::try_from(character).ok()?,
+        ))
+    }
+
+    fn symbol_at(&self, offset: usize) -> Option<usize> {
+        self.syntax
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.span.start <= offset && offset < s.span.end)
+            .min_by_key(|(_, s)| (s.span.end - s.span.start, s.kind == SymbolKind::Section))
+            .map(|(index, _)| index)
+    }
+}
+
+fn utf16_offset(text: &str, position: Position) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let (mut line, mut start, mut cursor) = (0, 0, 0);
+    while cursor < bytes.len() && line < position.line {
+        match bytes[cursor] {
+            b'\r' => {
+                cursor += 1 + usize::from(bytes.get(cursor + 1) == Some(&b'\n'));
+                start = cursor;
+                line += 1;
+            }
+            b'\n' => {
+                cursor += 1;
+                start = cursor;
+                line += 1;
+            }
+            _ => cursor += 1,
+        }
+    }
+    if line != position.line {
+        return None;
+    }
+    utf16_line_offset(text, start, position.character)
+}
+
+fn utf16_line_offset(text: &str, start: usize, character: u32) -> Option<usize> {
+    let mut utf16 = 0u32;
+    for (relative, ch) in text[start..].char_indices() {
+        if matches!(ch, '\r' | '\n') {
+            return (utf16 == character).then_some(start + relative);
+        }
+        if utf16 == character {
+            return Some(start + relative);
+        }
+        utf16 = utf16.checked_add(ch.len_utf16() as u32)?;
+        if utf16 > character {
+            return None;
+        }
+    }
+    (utf16 == character).then_some(text.len())
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    let bytes = text.as_bytes();
+    for (offset, &byte) in bytes.iter().enumerate() {
+        if byte == b'\n' || (byte == b'\r' && bytes.get(offset + 1) != Some(&b'\n')) {
+            starts.push(offset + 1);
+        }
+    }
+    starts
+}
+
+fn is_definition(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::MacroDefinition
+            | SymbolKind::LabelDefinition
+            | SymbolKind::EnvironmentDefinition
+    )
+}
+
+fn uri_param(params: &Value) -> Option<&str> {
+    params.get("textDocument")?.get("uri")?.as_str()
+}
+
+fn position_param(params: &Value) -> Option<Position> {
+    let pos = params.get("position")?;
+    Some(Position::new(
+        u32::try_from(pos.get("line")?.as_u64()?).ok()?,
+        u32::try_from(pos.get("character")?.as_u64()?).ok()?,
+    ))
+}
+
+fn apply_changes(
+    document: &mut Document,
+    changes: &[TextDocumentContentChangeEvent],
+    max_bytes: usize,
+) -> bool {
+    // All changes in a notification are ordered; an invalid range rejects the
+    // entire batch so the document cannot be partially updated.
+    let mut candidate = document.text.to_string();
+    for change in changes {
+        if let Some(range) = change.range {
+            let (Some(start), Some(end)) = (
+                utf16_offset(&candidate, range.start),
+                utf16_offset(&candidate, range.end),
+            ) else {
+                return false;
+            };
+            if start > end
+                || change
+                    .range_length
+                    .is_some_and(|n| candidate[start..end].encode_utf16().count() != n as usize)
+            {
+                return false;
+            }
+            if change.text.len() > max_bytes.saturating_sub(candidate.len() - (end - start)) {
+                return false;
+            }
+            candidate.replace_range(start..end, &change.text);
+        } else {
+            if change.text.len() > max_bytes {
+                return false;
+            }
+            candidate = change.text.clone();
+        }
+    }
+    document.text = candidate.into();
+    document.syntax = parse(&document.text);
+    document.regions = SyntaxRegions::new(&document.syntax);
+    document.line_starts = line_starts(&document.text);
+    document.compiler_candidate =
+        project::literal_article_candidate(&document.text, &document.syntax);
+    true
+}
+
+#[derive(Default)]
+struct VersionState {
+    latest: HashMap<String, u64>,
+    next: u64,
+}
+
+type VersionMap = Arc<Mutex<VersionState>>;
+
+struct CompileJob {
+    uri: Uri,
+    text: Arc<str>,
+    version: i32,
+    generation: u64,
+    raw: Vec<Diagnostic>,
+    overlays: Vec<(PathBuf, Arc<str>)>,
+}
+
+fn raw_diagnostics(
+    document: &Document,
+    uri: &str,
+    documents: &HashMap<String, Document>,
+    project: &Project,
+) -> Vec<Diagnostic> {
+    document
+        .syntax
+        .diagnostics
+        .iter()
+        .filter(|item| item.code != "L0011" || !project.label_is_known(documents, uri, item.span))
+        .filter_map(|item| {
+            Some(Diagnostic {
+                range: document.range(item.span)?,
+                severity: Some(match item.severity {
+                    Severity::Error => DiagnosticSeverity::ERROR,
+                    Severity::Warning => DiagnosticSeverity::WARNING,
+                }),
+                code: Some(NumberOrString::String(item.code.to_string())),
+                source: Some("latech raw syntax".into()),
+                message: item.message.to_string(),
+                ..Diagnostic::default()
+            })
+        })
+        .collect()
+}
+
+fn publish(
+    output: &Output,
+    uri: Uri,
+    version: Option<i32>,
+    diagnostics: Vec<Diagnostic>,
+) -> Result<(), Box<dyn Error>> {
+    output.send(Message::Notification(Notification::new(
+        "textDocument/publishDiagnostics".into(),
+        PublishDiagnosticsParams::new(uri, diagnostics, version).to_json(),
+    )))?;
+    Ok(())
+}
+
+fn publish_document(
+    output: &Output,
+    uri: Uri,
+    document: &Document,
+    compiler: &CompileQueue,
+    versions: &VersionMap,
+    documents: &HashMap<String, Document>,
+    project: &Project,
+) -> Result<(), Box<dyn Error>> {
+    let raw = raw_diagnostics(document, uri.as_str(), documents, project);
+    let generation = {
+        let mut state = versions.lock().expect("version state lock");
+        state.next = state
+            .next
+            .checked_add(1)
+            .expect("revision counter exhausted");
+        let generation = state.next;
+        state.latest.insert(uri.as_str().to_owned(), generation);
+        generation
+    };
+    compiler.remove(uri.as_str());
+    publish(output, uri.clone(), Some(document.version), raw.clone())?;
+    // The compiler is intentionally separate from raw-source diagnostics. It
+    // executes TeX category codes and may do substantially more work than parse.
+    if document.compiler_candidate
+        && let Err(error) = compiler.submit(CompileJob {
+            uri,
+            text: Arc::clone(&document.text),
+            version: document.version,
+            generation,
+            raw,
+            overlays: documents
+                .iter()
+                .filter_map(|(uri, doc)| Some((file_uri_path(uri).ok()?, Arc::clone(&doc.text))))
+                .collect(),
+        })
+    {
+        eprintln!("latech-lsp: {error}");
+    }
+    Ok(())
+}
+
+fn indexed_range(index: &LineIndex<'_>, span: Span) -> Option<Range> {
+    let start = index.position(span.start)?;
+    let end = index.position(span.end)?;
+    Some(Range::new(
+        Position::new(start.line, start.character),
+        Position::new(end.line, end.character),
+    ))
+}
+
+fn execution_location(root: &Uri, map: &SourceMap, span: Span) -> Option<Location> {
+    let (file, local) = map.locate(span)?;
+    let uri = if map.is_main_source(file) {
+        root.clone()
+    } else if file.path.starts_with("latech:") {
+        // Embedded kernel sources have virtual URIs, not filesystem paths.
+        file.path.parse().ok()?
+    } else {
+        output_uri(Path::new(&file.path)).parse().ok()?
+    };
+    Some(Location::new(
+        uri,
+        indexed_range(&LineIndex::new(&file.text), local)?,
+    ))
+}
+
+fn execution_diagnostic(
+    root: &Uri,
+    map: &SourceMap,
+    error: &CompileError,
+    warning: bool,
+    anchor_root: bool,
+) -> (Uri, Diagnostic) {
+    let mut related: Vec<_> = error
+        .notes
+        .iter()
+        .filter_map(|note| {
+            Some(DiagnosticRelatedInformation {
+                location: execution_location(root, map, note.span)?,
+                message: note.message.clone(),
+            })
+        })
+        .collect();
+    let mut primary = error.span;
+    if anchor_root {
+        if let Some(location) = execution_location(root, map, primary)
+            && &location.uri != root
+        {
+            related.insert(
+                0,
+                DiagnosticRelatedInformation {
+                    location,
+                    message: if warning {
+                        "warning in included source".into()
+                    } else {
+                        "error in included source".into()
+                    },
+                },
+            );
+        }
+        for _ in 0..64 {
+            let Some((file, _)) = map.locate(primary) else {
+                break;
+            };
+            if map.is_main_source(file) {
+                break;
+            }
+            let Some(origin) = file.included_from else {
+                break;
+            };
+            primary = map.error(origin, "").span;
+        }
+    }
+    let location = execution_location(root, map, primary)
+        .filter(|location| !anchor_root || &location.uri == root)
+        .unwrap_or_else(|| {
+            Location::new(
+                root.clone(),
+                Range::new(Position::new(0, 0), Position::new(0, 0)),
+            )
+        });
+    (
+        location.uri,
+        Diagnostic {
+            range: location.range,
+            severity: Some(if warning {
+                DiagnosticSeverity::WARNING
+            } else {
+                DiagnosticSeverity::ERROR
+            }),
+            code: Some(NumberOrString::String(if warning {
+                "C0002".into()
+            } else {
+                "C0001".into()
+            })),
+            source: Some("latech compiler".into()),
+            message: error.message.clone(),
+            related_information: (!related.is_empty()).then_some(related),
+        },
+    )
+}
+
+fn compiler_diagnostics(job: &CompileJob, font: &Font<'_>) -> Vec<Diagnostic> {
+    let path = file_uri_path(job.uri.as_str()).ok();
+    let name = path.as_ref().map_or_else(
+        || job.uri.as_str().to_owned(),
+        |p| p.to_string_lossy().into_owned(),
+    );
+    let mut files = latech_host::LocalFiles::new(
+        path.as_ref()
+            .and_then(|p| p.parent())
+            .unwrap_or(Path::new(".")),
+    );
+    for (path, text) in &job.overlays {
+        let _ = files.overlay(path, text.to_string());
+    }
+    let (map, error) = match compile_with_provider(&job.text, &name, font, &mut files) {
+        Ok(document) => (document.source_map, None),
+        Err(failure) => (*failure.source_map, Some(failure.error)),
+    };
+    let mut diagnostics: Vec<_> = map
+        .warnings
+        .iter()
+        .map(|warning| execution_diagnostic(&job.uri, &map, warning, true, true).1)
+        .collect();
+    if let Some(error) = error {
+        diagnostics.push(execution_diagnostic(&job.uri, &map, &error, false, true).1);
+    }
+    diagnostics
+}
+
+fn refresh_roots(
+    output: &Output,
+    documents: &HashMap<String, Document>,
+    compiler: &CompileQueue,
+    versions: &VersionMap,
+    except: &str,
+    project: &Project,
+) -> Result<(), Box<dyn Error>> {
+    for (uri, document) in documents {
+        if uri != except && (except.is_empty() || project.connected(uri, except)) {
+            publish_document(
+                output,
+                uri.parse()?,
+                document,
+                compiler,
+                versions,
+                documents,
+                project,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn notification(
+    output: &Output,
+    documents: &mut HashMap<String, Document>,
+    message: Notification,
+    compiler: &CompileQueue,
+    versions: &VersionMap,
+    project: &mut Project,
+) -> Result<(), Box<dyn Error>> {
+    match message.method.as_str() {
+        "textDocument/didOpen" => {
+            let params = DidOpenTextDocumentParams::decode(message.params)?;
+            let doc = params.text_document;
+            let uri = doc.uri;
+            let previous = documents.get(uri.as_str()).map_or(0, |doc| doc.text.len());
+            let bytes: usize = documents.values().map(|doc| doc.text.len()).sum();
+            if (!documents.contains_key(uri.as_str()) && documents.len() >= MAX_OPEN_DOCUMENTS)
+                || doc.text.len() > MAX_DOCUMENT_BYTES
+                || doc.text.len() > MAX_OPEN_BYTES.saturating_sub(bytes - previous)
+            {
+                return Err("open document exceeds server source limits".into());
+            }
+            documents.insert(uri.as_str().into(), Document::new(doc.text, doc.version));
+            project.refresh(documents);
+            if let Some(document) = documents.get(uri.as_str()) {
+                publish_document(
+                    output,
+                    uri.clone(),
+                    document,
+                    compiler,
+                    versions,
+                    documents,
+                    project,
+                )?;
+                refresh_roots(output, documents, compiler, versions, uri.as_str(), project)?;
+            }
+        }
+        "textDocument/didChange" => {
+            let params = DidChangeTextDocumentParams::decode(message.params)?;
+            let uri = params.text_document.uri;
+            let bytes: usize = documents.values().map(|doc| doc.text.len()).sum();
+            let Some(doc) = documents.get_mut(uri.as_str()) else {
+                return Ok(());
+            };
+            if params.text_document.version <= doc.version {
+                return Ok(());
+            }
+            let max_bytes = MAX_DOCUMENT_BYTES.min(MAX_OPEN_BYTES - (bytes - doc.text.len()));
+            if !apply_changes(doc, &params.content_changes, max_bytes) {
+                eprintln!("latech-lsp: rejected invalid edit batch for {uri:?}");
+                return Ok(());
+            }
+            doc.version = params.text_document.version;
+            project.refresh(documents);
+            if let Some(document) = documents.get(uri.as_str()) {
+                publish_document(
+                    output,
+                    uri.clone(),
+                    document,
+                    compiler,
+                    versions,
+                    documents,
+                    project,
+                )?;
+                refresh_roots(output, documents, compiler, versions, uri.as_str(), project)?;
+            }
+        }
+        "textDocument/didClose" => {
+            let params = DidCloseTextDocumentParams::decode(message.params)?;
+            let uri = params.text_document.uri;
+            versions
+                .lock()
+                .expect("version state lock")
+                .latest
+                .remove(uri.as_str());
+            documents.remove(uri.as_str());
+            compiler.remove(uri.as_str());
+            project.refresh(documents);
+            publish(output, uri.clone(), None, Vec::new())?;
+            refresh_roots(output, documents, compiler, versions, uri.as_str(), project)?;
+        }
+        "workspace/didChangeWatchedFiles" => {
+            project.refresh(documents);
+            refresh_roots(output, documents, compiler, versions, "", project)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn location(document: &Document, uri: &str, index: usize) -> Option<Value> {
+    Some(json!({ "uri": uri, "range": document.range(document.syntax.symbols.get(index)?.span)? }))
+}
+
+fn command_docs(name: &str) -> Option<&'static str> {
+    BUILTINS.iter().find(|(builtin, _)| *builtin == name).map(|(_, docs)| *docs)
+        .or_else(|| latech_core::math_commands().any(|command| command == name)
+            .then_some("Native mathematical command. Geometry is shared by PDF and SVG; available glyphs and alphabet variants depend on the font."))
+}
+
+fn definition_category(document: &Document, span: Span) -> &'static str {
+    let before = document
+        .syntax
+        .tokens
+        .partition_point(|token| token.span.start < span.start);
+    let command = document.syntax.tokens[..before]
+        .iter()
+        .rfind(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment));
+    match command
+        .filter(|token| token.kind == TokenKind::Command)
+        .map(|token| &document.text[token.span.start..token.span.end])
+    {
+        Some("\\font") => "Font control sequence",
+        Some("\\newbox") => "Box register",
+        _ => "Control sequence",
+    }
+}
+
+fn hover(document: &Document, pos: Position) -> Value {
+    let Some(offset) = document.offset(pos) else {
+        return Value::Null;
+    };
+    if let Some(index) = document.symbol_at(offset) {
+        let s = &document.syntax.symbols[index];
+        let mut text = match s.kind {
+            SymbolKind::MacroDefinition => {
+                format!(
+                    "{} `\\{}` defined here (raw source)",
+                    definition_category(document, s.span),
+                    s.name.trim_start_matches('\\')
+                )
+            }
+            SymbolKind::MacroReference => {
+                let category = s
+                    .target
+                    .and_then(|target| document.syntax.symbols.get(target))
+                    .map_or("Control sequence", |definition| {
+                        definition_category(document, definition.span)
+                    });
+                format!("{category} `\\{}`", s.name.trim_start_matches('\\'))
+            }
+            SymbolKind::LabelDefinition => format!("Label `{}` defined here", s.name),
+            SymbolKind::LabelReference => format!("Reference to label `{}`", s.name),
+            SymbolKind::EnvironmentDefinition => format!("Environment `{}` defined here", s.name),
+            SymbolKind::EnvironmentReference => format!("Environment `{}`", s.name),
+            SymbolKind::Section => format!("Section: {}", s.name),
+        };
+        if let Some(target) = s.target
+            && let Some(range) = document.range(document.syntax.symbols[target].span)
+        {
+            text.push_str(&format!("\n\nDefined at line {}", range.start.line + 1));
+        }
+        if s.kind == SymbolKind::MacroReference
+            && s.target.is_none()
+            && let Some(docs) = command_docs(s.name.trim_start_matches('\\'))
+        {
+            text.push_str(&format!("\n\n{docs}"));
+        }
+        return json!({ "contents": {"kind": "markdown", "value": text}, "range": document.range(s.span) });
+    }
+    let token =
+        document.syntax.tokens.iter().find(|t| {
+            t.kind == TokenKind::Command && t.span.start <= offset && offset < t.span.end
+        });
+    let Some(token) = token else {
+        return Value::Null;
+    };
+    let name = &document.text[token.span.start + 1..token.span.end];
+    let Some(docs) = command_docs(name) else {
+        return Value::Null;
+    };
+    json!({ "contents": {"kind": "markdown", "value": format!("`\\{name}` — {docs}")}, "range": document.range(token.span) })
+}
+
+fn scope_at(document: &Document, offset: usize) -> usize {
+    document
+        .syntax
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.span.start <= offset && offset < node.span.end)
+        .min_by_key(|(_, node)| node.span.end - node.span.start)
+        .map_or(document.syntax.root, |(index, _)| index)
+}
+
+fn scope_contains(document: &Document, ancestor: usize, mut descendant: usize) -> bool {
+    loop {
+        if ancestor == descendant {
+            return true;
+        }
+        let Some(parent) = document.syntax.nodes[descendant].parent else {
+            return false;
+        };
+        descendant = parent;
+    }
+}
+
+fn suppressed_completion_region(document: &Document, offset: usize) -> bool {
+    document.regions.suppressed.contains_offset(offset)
+}
+
+fn completion(document: &Document, pos: Position) -> Value {
+    let Some(offset) = document.offset(pos) else {
+        return json!([]);
+    };
+    if suppressed_completion_region(document, offset) {
+        return json!([]);
+    }
+    let scope = scope_at(document, offset);
+    let command = document.syntax.tokens.iter().find_map(|t| {
+        (t.kind == TokenKind::Command && t.span.start < offset && offset <= t.span.end)
+            .then(|| (&document.text[t.span.start + 1..offset], t.span))
+    });
+    let mut items = Vec::new();
+    if let Some((prefix, span)) = command {
+        let Some(range) = document.range(span) else {
+            return json!([]);
+        };
+        for &(name, docs) in BUILTINS {
+            if name.starts_with(prefix) {
+                let label = format!("\\{name}");
+                items.push(json!({"label": label, "kind": 3, "detail": "TeX / LaTeX command", "documentation": docs,
+                    "textEdit": {"range": range, "newText": label}}));
+            }
+        }
+        for name in latech_core::math_commands() {
+            if name.starts_with(prefix) && !BUILTINS.iter().any(|(builtin, _)| *builtin == name) {
+                let label = format!("\\{name}");
+                items.push(json!({"label":label,"kind":3,"detail":"Native math command","textEdit":{"range":range,"newText":label}}));
+            }
+        }
+        for s in &document.syntax.symbols {
+            if s.kind == SymbolKind::MacroDefinition
+                && s.span.start < offset
+                && scope_contains(document, s.scope, scope)
+            {
+                let name = s.name.trim_start_matches('\\');
+                if name.starts_with(prefix) {
+                    let label = format!("\\{name}");
+                    items.push(
+                        json!({"label": label, "kind": 3, "detail": format!("Document {} (raw source)", definition_category(document, s.span).to_lowercase()),
+                        "textEdit": {"range": range, "newText": label}}),
+                    );
+                }
+            }
+        }
+    } else {
+        let head = &document.text[..offset];
+        let context = [
+            "\\begin{",
+            "\\end{",
+            "\\ref{",
+            "\\eqref{",
+            "\\pageref{",
+            "\\autoref{",
+            "\\cref{",
+            "\\Cref{",
+            "\\nameref{",
+            "\\vref{",
+        ]
+        .iter()
+        .filter_map(|marker| head.rfind(marker).map(|at| (at, *marker)))
+        .max_by_key(|(at, _)| *at);
+        if let Some((at, marker)) = context {
+            // A matching string in a comment, escaped command, or verbatim
+            // body is not an actual \ref or \begin command token.
+            let command_end = at + marker.len() - 1;
+            if !document.syntax.tokens.iter().any(|token| {
+                token.kind == TokenKind::Command
+                    && token.span.start == at
+                    && token.span.end == command_end
+            }) {
+                return json!([]);
+            }
+            let start = at + marker.len();
+            let prefix = &document.text[start..offset];
+            if !prefix.contains('}') && !prefix.contains('\r') && !prefix.contains('\n') {
+                let tail = &document.text[offset..];
+                let close = tail.find('}');
+                let line_end = tail.find(['\r', '\n']);
+                let end = match (close, line_end) {
+                    (Some(close), Some(line_end)) if close < line_end => offset + close,
+                    (Some(close), None) => offset + close,
+                    _ => offset,
+                };
+                if let Some(range) = document.range(Span { start, end }) {
+                    let environment = matches!(marker, "\\begin{" | "\\end{");
+                    if environment && "document".starts_with(prefix) {
+                        items.push(json!({"label": "document", "kind": 7,
+                            "textEdit": {"range": range, "newText": "document"}}));
+                    }
+                    for s in &document.syntax.symbols {
+                        if ((environment && s.kind == SymbolKind::EnvironmentDefinition)
+                            || (!environment && s.kind == SymbolKind::LabelDefinition))
+                            && s.name.starts_with(prefix)
+                            && (!environment
+                                || (s.span.start < offset
+                                    && scope_contains(document, s.scope, scope)))
+                        {
+                            items.push(json!({"label": s.name, "kind": if environment { 7 } else { 18 },
+                                "detail": if environment { "Document environment" } else { "Document label" },
+                                "textEdit": {"range": range, "newText": s.name}}));
+                        }
+                    }
+                    if marker == "\\end{" {
+                        for node in &document.syntax.nodes {
+                            if let NodeKind::Environment { name } = &node.kind
+                                && node.span.start < offset
+                                && offset <= node.span.end
+                                && name.starts_with(prefix)
+                            {
+                                items.push(json!({"label": name, "kind": 7,
+                                    "detail": "Open environment",
+                                    "textEdit": {"range": range, "newText": name}}));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    items.sort_by(|a, b| {
+        a.get("label")
+            .and_then(Value::as_str)
+            .cmp(&b.get("label").and_then(Value::as_str))
+    });
+    items.dedup_by(|a, b| a.get("label") == b.get("label"));
+    json!(items)
+}
+
+fn workspace_edit(uri: &str, edits: Value) -> Value {
+    let mut changes = Map::new();
+    changes
+        .insert(uri.to_owned(), edits)
+        .expect("workspace edit allocation");
+    json!({"changes": changes})
+}
+
+fn document_symbols(document: &Document) -> Value {
+    let symbols: Vec<_> = document
+        .syntax
+        .symbols
+        .iter()
+        .filter_map(|s| {
+            let kind = match s.kind {
+                SymbolKind::MacroDefinition => {
+                    if definition_category(document, s.span) == "Control sequence" {
+                        12
+                    } else {
+                        13
+                    }
+                }
+                SymbolKind::LabelDefinition => 20,
+                SymbolKind::EnvironmentDefinition => 5,
+                SymbolKind::Section => 2,
+                _ => return None,
+            };
+            let range = document.range(s.span)?;
+            Some(json!({"name": s.name, "kind": kind, "range": range, "selectionRange": range}))
+        })
+        .collect();
+    json!(symbols)
+}
+
+fn workspace_symbols(documents: &HashMap<String, Document>, query: &str) -> Value {
+    let query = query.to_lowercase();
+    let mut found = Vec::new();
+    for (uri, document) in documents {
+        for symbol in &document.syntax.symbols {
+            let kind = match symbol.kind {
+                SymbolKind::MacroDefinition => {
+                    if definition_category(document, symbol.span) == "Control sequence" {
+                        12
+                    } else {
+                        13
+                    }
+                }
+                SymbolKind::EnvironmentDefinition => 5,
+                SymbolKind::LabelDefinition => 20,
+                SymbolKind::Section => 2,
+                _ => continue,
+            };
+            if !symbol.name.to_lowercase().contains(&query) {
+                continue;
+            }
+            if let Some(range) = document.range(symbol.span) {
+                found.push((
+                    symbol.name.to_lowercase(),
+                    uri.clone(),
+                    range.start.line,
+                    json!({"name": symbol.name, "kind": kind,
+                        "location": {"uri": uri, "range": range}}),
+                ));
+            }
+        }
+    }
+    found.sort_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
+    json!(
+        found
+            .into_iter()
+            .take(256)
+            .map(|(_, _, _, value)| value)
+            .collect::<Vec<_>>()
+    )
+}
+
+fn selection_ranges(document: &Document, positions: &[Position]) -> Option<Value> {
+    const MAX_SELECTION_RANGES: usize = 64;
+    let mut selections = Vec::new();
+    for &position in positions {
+        let offset = document.offset(position)?;
+        let node = document
+            .syntax
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.span.start <= offset && offset < node.span.end)
+            .min_by_key(|(_, node)| node.span.end - node.span.start)
+            .map(|(index, _)| index)
+            .unwrap_or(document.syntax.root);
+        let mut ranges = Vec::new();
+        let mut current = Some(node);
+        while let Some(index) = current
+            && ranges.len() < MAX_SELECTION_RANGES
+        {
+            let node = document.syntax.nodes.get(index)?;
+            let range = document.range(node.span)?;
+            if ranges.last() != Some(&range) {
+                ranges.push(range);
+            }
+            current = node.parent;
+        }
+        // Keep the root as the final parent even when the CST is much deeper.
+        // Very deep recursive JSON values can exceed the native codec's limits
+        // or the stack used when dropping the response.
+        let root = document.range(document.syntax.nodes.get(document.syntax.root)?.span)?;
+        if ranges.last() != Some(&root) {
+            ranges.push(root);
+        }
+        let mut parent: Option<Value> = None;
+        for range in ranges.into_iter().rev() {
+            parent = Some(match parent {
+                Some(parent) => json!({"range": range, "parent": parent}),
+                None => json!({"range": range}),
+            });
+        }
+        selections.push(parent?);
+    }
+    Some(json!(selections))
+}
+
+fn folding_ranges(document: &Document) -> Value {
+    let mut folds = Vec::<(u32, u32, Option<&str>)>::new();
+    for node in &document.syntax.nodes {
+        let kind = match node.kind {
+            NodeKind::Group
+            | NodeKind::MacroBody
+            | NodeKind::OptionalArgument
+            | NodeKind::InlineMath
+            | NodeKind::DisplayMath => None,
+            NodeKind::Environment { .. } | NodeKind::Verbatim => Some("region"),
+            NodeKind::Comment => Some("comment"),
+            _ => continue,
+        };
+        let (Some(start), Some(end)) = (
+            document.position(node.span.start),
+            document.position(node.span.end),
+        ) else {
+            continue;
+        };
+        let last = if end.character == 0 {
+            end.line.saturating_sub(1)
+        } else {
+            end.line
+        };
+        if last > start.line {
+            folds.push((start.line, last, kind));
+        }
+    }
+    let sections: Vec<_> = document
+        .syntax
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::Section)
+        .collect();
+    let mut next_heading = Vec::new();
+    for section in sections.into_iter().rev() {
+        while next_heading
+            .last()
+            .is_some_and(|later: &&latech_core::SymbolOccurrence| later.level > section.level)
+        {
+            next_heading.pop();
+        }
+        let Some(start) = document.position(section.span.start) else {
+            continue;
+        };
+        let end = next_heading
+            .last()
+            .and_then(|later| document.position(later.span.start))
+            .map(|p| p.line.saturating_sub(1))
+            .unwrap_or_else(|| {
+                document
+                    .position(document.text.len())
+                    .map_or(start.line, |p| p.line.saturating_sub(1))
+            });
+        if end > start.line {
+            folds.push((start.line, end, Some("region")));
+        }
+        next_heading.push(section);
+    }
+    folds.sort_unstable();
+    folds.dedup();
+    json!(
+        folds
+            .into_iter()
+            .map(|(start, end, kind)| {
+                let mut value = json!({"startLine": start, "endLine": end});
+                if let Some(kind) = kind {
+                    value
+                        .as_object_mut()
+                        .expect("folding range object")
+                        .insert("kind".into(), json!(kind))
+                        .expect("folding range allocation");
+                }
+                value
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn semantic_tokens(document: &Document) -> Value {
+    let mut data = Vec::<u32>::new();
+    let (mut prior_line, mut prior_start) = (0, 0);
+    for token in &document.syntax.tokens {
+        let kind = match token.kind {
+            TokenKind::Command => 0,
+            TokenKind::Comment => 1,
+            TokenKind::OpenBrace
+            | TokenKind::CloseBrace
+            | TokenKind::MathShift
+            | TokenKind::Alignment
+            | TokenKind::Superscript
+            | TokenKind::Subscript
+            | TokenKind::Active => 2,
+            TokenKind::Parameter => 3,
+            TokenKind::Text | TokenKind::Whitespace => continue,
+        };
+        let (Some(start), Some(end)) = (
+            document.position(token.span.start),
+            document.position(token.span.end),
+        ) else {
+            continue;
+        };
+        if start.line != end.line || start.character == end.character {
+            continue;
+        }
+        let line_delta = start.line - prior_line;
+        let start_delta = if line_delta == 0 {
+            start.character - prior_start
+        } else {
+            start.character
+        };
+        data.extend([
+            line_delta,
+            start_delta,
+            end.character - start.character,
+            kind,
+            0,
+        ]);
+        prior_line = start.line;
+        prior_start = start.character;
+    }
+    json!({"data": data})
+}
+
+fn code_actions(document: &Document, uri: &str, requested: Range) -> Value {
+    let mut actions = Vec::new();
+    for diagnostic in &document.syntax.diagnostics {
+        if !matches!(
+            diagnostic.code,
+            "L0001" | "L0002" | "L0004" | "L0005" | "L0006" | "L0014"
+        ) {
+            continue;
+        }
+        let Some(range) = document.range(diagnostic.span) else {
+            continue;
+        };
+        if range.end.line < requested.start.line || range.start.line > requested.end.line {
+            continue;
+        }
+        let end = document.text.len();
+        let Some(eof) = document.range(Span { start: end, end }) else {
+            continue;
+        };
+        let (title, edit, text) = match diagnostic.code {
+            "L0001" => (
+                "Remove unmatched closing brace".to_owned(),
+                range,
+                String::new(),
+            ),
+            "L0002" => (
+                "Add closing brace at end of document".to_owned(),
+                eof,
+                "}".to_owned(),
+            ),
+            "L0005" => (
+                "Add closing bracket at end of document".to_owned(),
+                eof,
+                "]".to_owned(),
+            ),
+            "L0004" | "L0006" => {
+                let Some((name, full)) = environment_argument(document, diagnostic.span) else {
+                    continue;
+                };
+                if diagnostic.code == "L0004" {
+                    let Some(full_range) = document.range(full) else {
+                        continue;
+                    };
+                    (
+                        format!("Remove unmatched \\end{{{name}}}"),
+                        full_range,
+                        String::new(),
+                    )
+                } else {
+                    (
+                        format!("Add \\end{{{name}}} at end of document"),
+                        eof,
+                        format!("\n\\end{{{name}}}"),
+                    )
+                }
+            }
+            "L0014" => {
+                let name = document
+                    .syntax
+                    .nodes
+                    .iter()
+                    .filter_map(|node| {
+                        if let NodeKind::Environment { name } = &node.kind
+                            && node.span.start <= diagnostic.span.start
+                            && diagnostic.span.end <= node.span.end
+                        {
+                            Some((node.span.end - node.span.start, name.as_str()))
+                        } else {
+                            None
+                        }
+                    })
+                    .min_by_key(|(len, _)| *len)
+                    .map(|(_, name)| name);
+                let Some(name) = name else {
+                    continue;
+                };
+                (format!("Change to \\end{{{name}}}"), range, name.to_owned())
+            }
+            _ => continue,
+        };
+        actions.push(json!({"title": title, "kind": "quickfix", "edit": workspace_edit(uri, json!([{"range": edit, "newText": text}]))}));
+    }
+    json!(actions)
+}
+
+fn environment_argument(document: &Document, command: Span) -> Option<(&str, Span)> {
+    let rest = document.text.get(command.end..)?;
+    let spaces = rest.len() - rest.trim_start_matches(char::is_whitespace).len();
+    let opening = command.end + spaces;
+    let tail = document.text.get(opening..)?;
+    let content = tail.strip_prefix('{')?;
+    let close = content.find('}')?;
+    let name = &content[..close];
+    if name.is_empty() || name.contains('{') || name.contains('\n') || name.contains('\r') {
+        return None;
+    }
+    Some((
+        name,
+        Span {
+            start: command.start,
+            end: opening + close + 2,
+        },
+    ))
+}
+
+fn handle_request(
+    documents: &HashMap<String, Document>,
+    project: &Project,
+    request: Request,
+) -> Response {
+    if request.method == "workspace/symbol" {
+        return match request.params.get("query").and_then(Value::as_str) {
+            Some(query) => Response::new_ok(request.id, workspace_symbols(documents, query)),
+            None => Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                "missing query".into(),
+            ),
+        };
+    }
+    let Some(uri) = uri_param(&request.params) else {
+        return Response::new_err(
+            request.id,
+            ErrorCode::InvalidParams as i32,
+            "missing textDocument.uri".into(),
+        );
+    };
+    let Some(document) = project.document(documents, uri) else {
+        return Response::new_ok(request.id, Value::Null);
+    };
+    let params = &request.params;
+    let result = match request.method.as_str() {
+        "textDocument/hover" => position_param(params).map(|pos| hover(document, pos)),
+        "textDocument/completion" => {
+            position_param(params).map(|pos| project.completion(documents, uri, pos))
+        }
+        "textDocument/definition" => {
+            position_param(params).map(|pos| project.definition(documents, uri, pos))
+        }
+        "textDocument/references" => position_param(params).map(|pos| {
+            let include = params
+                .get("context")
+                .and_then(|context| context.get("includeDeclaration"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            project.references(documents, uri, pos, include)
+        }),
+        "textDocument/rename" => position_param(params).and_then(|pos| {
+            Some(project.rename(documents, uri, pos, params.get("newName")?.as_str()?))
+        }),
+        "textDocument/prepareRename" => {
+            position_param(params).map(|pos| project.prepare_rename(documents, uri, pos))
+        }
+        "textDocument/documentSymbol" => Some(document_symbols(document)),
+        "textDocument/selectionRange" => params
+            .get("positions")
+            .and_then(Value::as_array)
+            .and_then(|positions| {
+                positions
+                    .iter()
+                    .map(Position::decode)
+                    .collect::<Option<Vec<_>>>()
+            })
+            .and_then(|positions| selection_ranges(document, &positions)),
+        "textDocument/foldingRange" => Some(folding_ranges(document)),
+        "textDocument/semanticTokens/full" => Some(semantic_tokens(document)),
+        "textDocument/codeAction" => params
+            .get("range")
+            .and_then(Range::decode)
+            .map(|range| code_actions(document, uri, range)),
+        _ => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::MethodNotFound as i32,
+                format!("method not implemented: {}", request.method),
+            );
+        }
+    };
+    match result {
+        Some(value) => Response::new_ok(request.id, value),
+        None => Response::new_err(
+            request.id,
+            ErrorCode::InvalidParams as i32,
+            "invalid request parameters".into(),
+        ),
+    }
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    // Larger frames retain the established >16 MiB snapshot rejection/recovery
+    // path. Open documents, queued bodies, decoded ASTs and worker snapshots
+    // have separate quotas; none of these numbers is an RSS measurement.
+    let mut options = TransportOptions::default();
+    options.frames.max_body_bytes = MAX_OPEN_BYTES;
+    options.decode.json.max_input_bytes = MAX_OPEN_BYTES;
+    options.decode.json.max_string_bytes = MAX_OPEN_BYTES;
+    options.decode.json.max_allocation_bytes = 4 * MAX_OPEN_BYTES;
+    options.decode.allow_null_params = true;
+    let (connection, io_threads) = Connection::stdio(options)?;
+    let output = Output::new(connection.outgoing.clone());
+    let font = Arc::new(Font::parse(BUNDLED_FONT).map_err(std::io::Error::other)?);
+    let capabilities = json!({
+        "positionEncoding": "utf-16",
+        "textDocumentSync": {"openClose": true, "change": 2},
+        "hoverProvider": true,
+        "completionProvider": {"triggerCharacters": ["\\", "{"]},
+        "definitionProvider": true, "referencesProvider": true,
+        "renameProvider": {"prepareProvider": true},
+        "documentSymbolProvider": true,
+        "workspaceSymbolProvider": true,
+        "selectionRangeProvider": true,
+        "foldingRangeProvider": true,
+        "executeCommandProvider": {"commands": ["latech.compile"]},
+        "semanticTokensProvider": {"legend": {"tokenTypes": ["keyword", "comment", "operator", "parameter"], "tokenModifiers": []}, "full": true},
+        "codeActionProvider": true,
+    });
+    let mut documents = HashMap::new();
+    let mut project = Project::default();
+    let versions: VersionMap = Arc::new(Mutex::new(VersionState::default()));
+    let compiler_queue = CompileQueue::default();
+    let compiler_versions = Arc::clone(&versions);
+    let compiler_output = output.clone();
+    let compiler_font = Arc::clone(&font);
+    let worker_queue = compiler_queue.clone();
+    let compiler_thread = thread::spawn(move || {
+        compiler::run(
+            worker_queue,
+            compiler_versions,
+            compiler_output,
+            compiler_font,
+        );
+    });
+    let command_output = output.clone();
+    let commands = commands::Worker::new(Arc::clone(&font), move |response| {
+        command_output.respond(response).is_ok()
+    });
+    // All exits pass through cleanup, including initialization, framing errors,
+    // EOF and a writer failure while the peer keeps standard input open.
+    let result = (|| -> Result<latech_lsp_wire::NormalExit, Box<dyn Error>> {
+        let mut lifecycle = Lifecycle::default();
+        loop {
+            let message = match connection.incoming.recv()? {
+                Some(Inbound::Message(message)) => message,
+                Some(Inbound::Invalid(error)) => {
+                    if let Some(response) = error.into_response() {
+                        output.respond(response)?;
+                    }
+                    continue;
+                }
+                Some(Inbound::Framing(error)) => return Err(error.into()),
+                Some(Inbound::Eof) | None => {
+                    lifecycle.on_eof()?;
+                    return Err("client disconnected without shutdown and exit".into());
+                }
+            };
+            match lifecycle.on_message(&message) {
+                LifecycleAction::Initialize => {
+                    let Message::Request(request) = message else {
+                        unreachable!()
+                    };
+                    output.respond(Response::new_ok(
+                        request.id,
+                        json!({"capabilities": capabilities}),
+                    ))?;
+                    lifecycle.initialize_response_sent()?;
+                }
+                LifecycleAction::Reply(response) => output.respond(response)?,
+                LifecycleAction::Shutdown => {
+                    let Message::Request(request) = message else {
+                        unreachable!()
+                    };
+                    commands.cancel_all();
+                    versions.lock().expect("version state lock").latest.clear();
+                    compiler_queue.close();
+                    output.respond(Lifecycle::shutdown_result(request.id))?;
+                    lifecycle.shutdown_response_sent()?;
+                }
+                LifecycleAction::Exit {
+                    normal: Some(normal),
+                    ..
+                } => return Ok(normal),
+                LifecycleAction::Exit { .. } => return Err("client exited without shutdown".into()),
+                LifecycleAction::Ignore => {}
+                LifecycleAction::Dispatch => match message {
+                    Message::Request(request) => {
+                        if request.method == "workspace/executeCommand" {
+                            if let Err(response) = commands.submit(&documents, request) {
+                                output.respond(response)?;
+                            }
+                        } else {
+                            project.refresh(&documents);
+                            output.respond(handle_request(&documents, &project, request))?;
+                        }
+                    }
+                    Message::Notification(message) => {
+                        if message.method == "$/cancelRequest" {
+                            commands.cancel(&message.params);
+                        } else if let Err(error) = notification(
+                            &output,
+                            &mut documents,
+                            message,
+                            &compiler_queue,
+                            &versions,
+                            &mut project,
+                        ) {
+                            eprintln!("latech-lsp: {error}");
+                        }
+                    }
+                    Message::Response(_) => {}
+                },
+            }
+        }
+    })();
+    versions.lock().expect("version state lock").latest.clear();
+    compiler_queue.close();
+    if result.is_err() {
+        // Stop queue-space retries before joining application workers. The IO
+        // threads are detached on error because blocking peer IO is uncancellable.
+        output.abort();
+    }
+    let command_result = commands.stop();
+    let compiler_result = compiler_thread
+        .join()
+        .map_err(|_| std::io::Error::other("compiler worker panicked"));
+    drop(output);
+    drop(connection);
+    let transport_result = match result {
+        Ok(normal) => io_threads.join_after_exit(normal).map_err(Into::into),
+        Err(error) => {
+            io_threads.detach();
+            Err(error)
+        }
+    };
+    command_result?;
+    compiler_result?;
+    transport_result
+}

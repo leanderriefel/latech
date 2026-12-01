@@ -1,0 +1,903 @@
+# Executed source pages to PDF
+
+`source-pdf` executes actual TeX source, retains its shipped boxes and paints
+their positioned glyphs and rules into a deterministic PDF. It uses the native
+Rust tokenizer, expansion engine, TFM interpreter, Type1 reader and PDF writer.
+It never calls an external TeX engine or font library. No dependency was added.
+
+Source paragraphs now use optimal TeX line breaking and genuine horizontal and
+vertical mode transitions, with font-aware automatic hyphenation and captured
+paragraph language transitions. Inline source mathematics now uses actual TeX
+math lists and TFM family metrics. Outer displays integrate paragraph interruption,
+equation numbers and page output. Complete mathematics, document execution and
+backend specials remain open. The native `compile`
+article profile is a separate frontend.
+Successful editor scanning or semantic shipout does not establish PDF support.
+
+## Run the example
+
+The example uses real Computer Modern regular, bold and italic font programs,
+four font instances, ligatures, rules, two pages and captured page offsets.
+Supply the metric and program files explicitly. For a local TeX Live layout:
+
+```powershell
+cargo build --release --workspace --locked
+./target/release/latech source-pdf examples/source-pdf/main.tex `
+  -I D:/texlive/2026/texmf-dist/fonts/tfm/public/cm `
+  -I D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm `
+  --font-map cmr10=cmr10.pfb `
+  --font-map cmbx10=cmbx10.pfb `
+  --font-map cmti10=cmti10.pfb `
+  -o target/source-fonts.pdf
+```
+
+TeX Live is one source of font data, not a runtime requirement. Other directories
+or absolute file paths work. The engine does not guess that a similarly named
+PFB implements a TFM's character slots. It does not automatically download data.
+
+For an installed LaTeX tree, `--texmf-tree D:/texlive/2026/texmf-dist` reads
+its `ls-R` filename database once and shares the index between initialization
+and the document job. The document directory and explicit `-I` roots take
+precedence. Ordered trees search `tex/latex` before `tex/generic` for text and
+`fonts/tfm` for metrics. An equal-priority match to distinct files requires a
+more specific path or `-I` root. Supply PDF font programs, encodings and
+PostScript header capabilities explicitly as before.
+
+An installed configuration can select additional hyphenation languages. The
+exercised default TeX Live tree reaches its ancient Greek patterns, which
+currently fail on an unset lowercase code under the Unicode source profile.
+For an English-only format, supply an explicit English hyphenation configuration
+via `-I`. The tree lookup follows its directory database and the documented
+LaTeX search order.
+
+`--init init.tex` first executes unformatted initialization through `\dump`,
+captures a format in memory, then runs the job independently. Saved font IDs,
+metric data and dependency identities survive restoration. Without `--init` or `--format`,
+the job starts with INITEX catcodes and zeroed format parameters. The example
+therefore sets its grouping and macro-parameter catcodes explicitly.
+
+## Save initialization for later processes
+
+`make-format` executes initialization through `\dump` with the same provider
+policy as `source-pdf --init`, then saves a bounded native snapshot:
+
+```powershell
+./target/release/latech make-format init.tex -I tex-inputs -o saved.ltf
+./target/release/latech source-pdf job.tex --format saved.ltf -I tex-inputs `
+  --font-map cmr10=fonts/cmr10.pfb -o job.pdf
+```
+
+The default saved filename replaces the initialization filename's extension
+with `.ltf`. `--format` and `--init` are mutually exclusive. Loading a format
+does not execute initialization again or replay its staged outputs/messages.
+`make-format` publishes any successful initialization text outputs once, along
+with the snapshot. All destinations are validated before publication; replacing
+each file is atomic, while a group of files is not a filesystem transaction.
+The format file itself, current tree databases and retained initialization
+inputs remain protected against later job PDF or auxiliary output collisions.
+Fresh `--init` outputs retain their initialization-phase ownership while all
+combined destinations and current job dependencies are checked before writing.
+
+These are Latech native snapshots for the exact compiled core revision,
+separate from TeX Live `.fmt` files. Reads are capped at 256 MiB; invalid,
+truncated, corrupt, trailing or incompatible data fails before publication.
+The selected file contains frozen initialization sources, font metrics and
+definitions. It is not automatically refreshed when those dependencies change;
+run `make-format` again to adopt changed initialization inputs. Newly read job
+files still use the current command's provider.
+
+Search roots, file providers and output grants are supplied afresh for every
+job. `-I` remains ordered after parent-relative lookup. `--texmf-tree DIR`
+explicitly parses `DIR/ls-R`: text searches `tex/latex` then `tex/generic`,
+and binary TFM metrics search `fonts/tfm`, after ordinary roots. Names match
+the database exactly; equally ranked distinct existing files require an
+explicit directory or tree-relative filename. Missing listed files are skipped,
+unlisted files are not discovered, and selected canonical paths must remain
+inside the tree. This bounded policy does not read kpathsea configuration,
+expand environment paths, scan directories, or discover graphics/font programs.
+Both `make-format` and `source-pdf` support these explicit trees.
+
+`--input-mode classic-bytes` selects the classic TeX input boundary for both
+initialization and its restored job: each physical UTF-8 byte is a character
+0..255 before lazy `^^` decoding and category lookup. Use this with unchanged
+8-bit LaTeX kernels and their `inputenc`/UTF-8 macros. The default `unicode` mode
+continues to read Unicode scalar values for existing native and extended uses.
+Already scanned macro tokens retain their values and categories in both modes.
+Formats retain their selected mode and reject a conflicting override.
+
+Source snapshots, includes, virtual files and numbered read streams must still
+be valid UTF-8 at the host boundary. This option does not transcode, replace or
+accept raw non-UTF-8 files; `^^hh` can represent any individual TeX byte. Raw
+byte-backed source files require a separate host/source-map extension. Stored
+origins retain exact physical byte ranges, including individual UTF-8 bytes;
+Unicode diagnostic positions cover the enclosing source character.
+
+## Explicit dvips resources and native procedure transport
+
+By default every source special is rejected. Select `--backend dvips` to execute
+explicit PostScript resources and transport supported graphics into the native
+PDF writer. Supply the bootstrap with
+`--ps-header tex.pro=D:/texlive/2026/texmf-dist/dvips/base/tex.pro`; supply each
+discovered header separately, for example
+`--ps-header l3backend-dvips.pro=D:/texlive/2026/texmf-dist/dvips/l3backend/l3backend-dvips.pro`.
+These are exact, case-sensitive resource capabilities, not automatic filesystem
+lookup. File contents are parsed and executed; names and hashes do not grant
+compatibility. The PostScript VM has no filesystem, process or network access.
+
+Header specials are prescanned across all shipped pages in encounter order and
+deduplicated by exact requested name. Their optional `pre`/resource/`post` code
+executes before page one. The actual `tex.pro` procedures `@start`, `bop`, `a`,
+`p`, `v` and `eop` then execute, including supported start/page/end hooks. Glyphs
+use the caller's embedded Type1 program and actual program advances; positioning
+and graphics changes made by executed procedures affect the PDF. Rules pass
+through the actual rule procedures and image matrix. Save/restore covers local
+dictionary, procedure, array and string aliases, graphics state and clipping.
+The driver uses a scaled-point device grid, preserving native source precision.
+Each source glyph is positioned through `a` and painted through `p` separately.
+This native protocol does not reproduce dvips's string batching/compression;
+resources that depend on that driver protocol need additional implementation.
+
+The supported language includes bounded dictionaries, arrays, strings, procedures,
+stack/arithmetic operations, conditionals and iteration, affine matrices, paths,
+fill, native path strokes, clipping, device gray/RGB/CMYK colors and bounded string/procedure image
+masks whose data sources do not change graphics state. Restoring a font from a
+different source glyph capability is rejected. General PostScript font creation
+and selection, executable strings, external IO, systemdict enumeration, arbitrary
+page splitting and other special forms remain unsupported.
+Unknown operations fail when executed; an uncalled stored procedure may contain
+unresolved names. Successfully loading a resource is not evidence that every
+procedure it defines is implemented. This is a finite native backend, not general
+PostScript or complete dvips compatibility.
+
+Strokes retain cubic curves and the path's device coordinates. At stroke time,
+the backend maps that path into the current user space and emits a native PDF
+stroke under the full current affine matrix. This preserves the transformed pen
+under nonuniform scale, shear and reflection, including paths built under
+changing matrices. Line width (including zero-width hairlines), caps, joins,
+miter limits and dash patterns are saved graphics state; their corresponding
+queries are supported. `currentdash` returns the original array alias, while
+painting uses the numeric pattern captured by `setdash`. A nonempty stroke
+requires an invertible stroke-time matrix. `strokepath`, stroke adjustment,
+flatness setters and arbitrary PostScript font stroking remain unsupported.
+
+Page `ps:` programs position through the actual `a` procedure before and after
+execution. Quote specials execute the actual `special.pro` procedures
+`@beginspecial`, `@setspecial` and `@endspecial`; supply that program explicitly
+with `--ps-header special.pro=D:/texlive/2026/texmf-dist/dvips/base/special.pro`.
+It is loaded after explicit headers, matching dvips's prescan ordering. Raw
+programs may preserve save state across adjacent specials, as used by pict2e.
+Draws carry their VM page-submission index; painting after a page's `showpage`
+is rejected instead of being appended to that already submitted native page.
+The `ps::` positioning variants, `plotfile`, EPS file inclusion and other special
+protocols are rejected. A `papersize=width,height` declaration is accepted only
+when it matches the configured `--paper-sp` dimensions. Dimensions use dvips's
+integer unit conversion and decimal precision; a mismatch reports the required
+scaled-point pair. Changing PDF page geometry from a special is unsupported.
+
+Color specials execute through the supplied `color.pro`; authorize it with
+`--ps-header color.pro=D:/texlive/2026/texmf-dist/dvips/base/color.pro`. It follows
+explicit headers and `special.pro` in the prescan resource order. Numeric gray,
+RGB and CMYK commands and named colors execute that resource's actual
+procedures. `color push`, `color pop` and global color resets retain a separate
+stack of command strings. Pops reexecute the preceding command without
+restoring the path, current point, matrix or other graphics state. The stack
+persists across pages independently of PostScript save/restore; popping its
+baseline is a no-op. Each page reexecutes its prescanned entry color, except
+the literal default `Black`, after the actual `bop` procedure.
+
+Background declarations are prescanned: the last declaration on a page paints
+that whole page and persists to later pages. Background programs execute under
+`gsave`, followed by `clippath fill grestore`; `White` and an absent background
+require no paint. The native page rectangle and empty clip have exact
+`clippath` representations. Reconstructing other clip intersections as paths
+is explicitly unsupported. Ordinary intersected clipping still paints through
+PDF clipping operators. Colors affect glyphs, rules, fills, strokes and masks;
+`currentgray`, `currentrgbcolor` and `currentcmykcolor` expose the supported
+device-color conversions. HSB and custom color-space/transfer operators remain
+unsupported when executed. Color programs with comments, embedded line breaks
+or NUL bytes require unsupported driver stream/stack behavior and are rejected.
+
+Limits include 64 distinct resources, 4 MiB per resource, 16 MiB of resource
+bytes, 16 MiB of cumulative VM allocation, one million parser/execution steps,
+4,096 operands/dash entries and 128 execution/dictionary/graphics frames. The existing bounded
+display-list cache remains independent. Color plans have their own 16 MiB
+cumulative allocation budget, a 128-entry stack, 64 KiB command limit and
+120-byte background limit; multipart model commands also retain dvips's
+100-byte command-buffer check. Backend failure preserves existing PDF
+and managed auxiliary files, just like source execution failure.
+
+`examples/source-latex/main.tex` is a document for the actual upstream kernel
+and standard article class. Its initialization source inputs the supplied
+`latex.ltx`; the native engine executes the kernel, class, paragraphs, inline
+math, display and output routine. With a local TeX Live data directory, run:
+
+```powershell
+$texData = 'D:/texlive/2026/texmf-dist'
+$roots = @('tex/latex/base', 'tex/latex/l3kernel', 'tex/latex/firstaid',
+  'fonts/tfm/public/cm', 'fonts/tfm/public/latex-fonts', 'tex/generic/hyphen',
+  'tex/generic/unicode-data', 'tex/generic/iftex', 'tex/latex/amsmath',
+  'tex/latex/graphics', 'tex/latex/l3packages/xparse', 'tex/latex/l3backend')
+$inputArgs = @($roots | ForEach-Object { '-I'; "$texData/$_" })
+$fontNames = @('cmr10','cmr7','cmr5','cmmi10','cmmi7','cmmi5',
+  'cmsy10','cmsy7','cmsy5','cmex10','cmbx10','cmti10')
+$fontArgs = @($fontNames | ForEach-Object {
+  '--font-map'; "$_=$texData/fonts/type1/public/amsfonts/cm/$_.pfb"
+})
+./target/release/latech source-pdf examples/source-latex/main.tex `
+  --init examples/source-latex/init.tex @inputArgs @fontArgs `
+  --max-tokens 512000000 --backend dvips `
+  --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+  --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+  --managed-output main.aux -o target/upstream-article.pdf
+```
+
+The include directories supply data files; the compile does not invoke an
+external TeX or PostScript engine. This article uses the explicit larger token
+budget to run initialization with `--init`. To reuse that work, save the same
+initialization with `make-format` and pass its snapshot with `--format`.
+
+The actual class footnote example uses six additional small-size font bindings:
+
+```powershell
+$noteFontArgs = @($fontArgs) + @('cmr8','cmr6','cmmi8','cmmi6','cmsy8','cmsy6' |
+  ForEach-Object { '--font-map'; "$_=$texData/fonts/type1/public/amsfonts/cm/$_.pfb" })
+./target/release/latech source-pdf examples/source-latex/footnotes.tex `
+  --init examples/source-latex/init.tex @inputArgs @noteFontArgs `
+  --max-tokens 512000000 --backend dvips `
+  --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+  --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+  --managed-output footnotes.aux -o target/upstream-footnotes.pdf
+```
+
+This executes both standard footnote marks, real insertion material and the
+actual class output routine, including its rule, numbered display and footer.
+
+The article's default itemize bullet uses a TC font. The public itemize example
+therefore supplies its actual metric, CM-Super program and TS1 encoding:
+
+```powershell
+./target/release/latech source-pdf examples/source-latex/itemize.tex `
+  --init examples/source-latex/init.tex @inputArgs @fontArgs `
+  -I "$texData/fonts/tfm/jknappen/ec" `
+  --font-map "tcrm1000=$texData/fonts/type1/public/cm-super/sfrm1000.pfb" `
+  --encoding "tcrm1000=$texData/fonts/enc/dvips/cm-super/cm-super-ts1.enc" `
+  --max-tokens 512000000 --backend dvips `
+  --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+  --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+  --managed-output itemize.aux -o target/upstream-itemize.pdf
+```
+
+This is an explicit font/encoding capability, consistent with the installed
+driver's map. It does not assume that the metric's name identifies a matching
+program or that the program's built-in encoding supplies the TS1 slots.
+
+The unchanged upstream `pict2e` package can draw the public picture example.
+Add its input directories and the actual special procedure resource:
+
+```powershell
+$pictureRoots = @('tex/latex/pict2e', 'tex/latex/graphics-def',
+  'tex/latex/graphics-cfg')
+$pictureArgs = @($pictureRoots | ForEach-Object { '-I'; "$texData/$_" })
+./target/release/latech source-pdf examples/source-latex/pict2e.tex `
+  --init examples/source-latex/init.tex @inputArgs @pictureArgs @fontArgs `
+  --max-tokens 512000000 --backend dvips `
+  --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+  --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+  --ps-header "special.pro=$texData/dvips/base/special.pro" `
+  --paper-sp 40258437 52099151 --managed-output pict2e.aux `
+  -o target/upstream-pict2e.pdf
+```
+
+Those explicit dimensions match the letter-paper declaration emitted by the
+installed driver. A different declaration reports its required pair instead
+of silently changing the PDF geometry. The example exercises line, quadratic
+Bezier, polyline and polygon painting through the package's actual PostScript
+programs. It establishes this workload's support; other package graphics still
+need their own execution and rendering verification.
+
+The unchanged `color` and `xcolor` packages also have runnable three-page
+examples with nested text colors, colored rules, page backgrounds and background
+removal. Reuse `$texData`, `$inputArgs` and `$fontArgs` above:
+
+```powershell
+$colorRoots = @('tex/latex/graphics-def', 'tex/latex/graphics-cfg',
+  'tex/latex/xcolor')
+$colorArgs = @($colorRoots | ForEach-Object { '-I'; "$texData/$_" })
+foreach ($name in @('color', 'xcolor')) {
+  ./target/release/latech source-pdf "examples/source-latex/$name.tex" `
+    --init examples/source-latex/init.tex @inputArgs @colorArgs @fontArgs `
+    --max-tokens 512000000 --backend dvips `
+    --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+    --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+    --ps-header "special.pro=$texData/dvips/base/special.pro" `
+    --ps-header "color.pro=$texData/dvips/base/color.pro" `
+    --paper-sp 40258437 52099151 --managed-output "$name.aux" `
+    -o "target/upstream-$name.pdf"
+}
+```
+
+The package files and PostScript resources execute unchanged. The documented
+device-color and graphics limits still apply to other package workloads.
+
+## Ordinary paragraphs
+
+The paragraph example needs only the regular font data:
+
+```powershell
+./target/release/latech source-pdf examples/source-paragraphs/main.tex `
+  -I D:/texlive/2026/texmf-dist/fonts/tfm/public/cm `
+  -I D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm `
+  --font-map cmr10=cmr10.pfb -o target/source-paragraphs.pdf
+```
+
+Letters enter unrestricted horizontal mode. `\indent`, `\noindent`, `\par`,
+blank lines, paragraph-ending vertical operations, vertical-box closure and
+the source end primitive follow their actual mode boundaries. Paragraph hooks
+execute after the initial indentation box has been inserted. When starting an
+outer paragraph triggers page output, its horizontal state survives the output
+routine and resumes before the already queued `\everypar` tokens. Restricted
+hboxes remain a distinct mode and ignore paragraph endings.
+
+Line selection uses integer TeX badness, four fitness classes, demerits, forced
+and prohibited penalties, looseness and emergency stretch. It optimizes the
+whole paragraph. `\hsize`, hanging indentation and repeated `\parshape` entries
+participate in selection; glyph metrics, glue and initial indentation retain
+their construction-time values. `\prevgraf` addresses the nearest enclosing
+vertical nest. Lines become exact-width boxes with baseline/line-skip glue and
+club, widow, broken and interline penalties, then enter the page builder.
+
+Literal font hyphens and `\discretionary{pre}{post}{replace}` retain genuine
+discretionary nodes. `\-` uses the current font's hyphen slot. Untaken breaks
+paint replacement material; taken breaks paint pre/post fragments with their
+own metrics and glyph origins. Fragment scopes and restricted modes are real;
+the `\everyhbox` hook does not run for discretionary fragments.
+
+Pattern/exception tables supply automatic breaks on the hyphenating pass.
+Reconstitution advances the original and broken font programs until their
+original-character cursors synchronize, retaining actual ligatures, kerns,
+punctuation and implicit font boundaries. It preserves TeX's 63-letter word
+prefix and 127-node discretionary replacement boundaries. Missing hyphen
+glyphs still permit a discretionary break. Work and allocation limits fail
+explicitly; they never select an approximate layout. Remaining math noad
+families, vertical alignments, e-TeX penalty arrays, last-line fitting, protrusion and font expansion also remain open.
+This is not complete TeX paragraph compatibility. Token-inspection APIs retain
+their emitted-token contract; Rust callers select ordinary source layout with
+`TexEngine::enable_source_typesetting`. `source-pdf` selects it automatically.
+`paragraph_statistics` reports successful-pass work separately from scanner
+token counts; it is not a full-job or comparative speed measurement.
+
+`examples/source-hyphenation/main.tex` is another runnable source job using the
+same font bindings. It loads small, explicitly authored patterns and exceptions
+and exercises breaks through actual Computer Modern ligatures. It is not a
+complete English pattern distribution. The current pass prepares eligible word
+alternatives before optimal selection; exact TeX attempt/trace and resource-error
+timing remain separate compatibility work.
+
+Inside an ordinary paragraph, changing `\language` inserts a language whatsit
+lazily before the next source character. Its payload captures the current
+`\lefthyphenmin` and `\righthyphenmin`; changing minima alone does not insert a
+node. Group restoration can therefore create another transition at the next
+character. The hyphenating pass consumes those nodes while scanning for words;
+a transition within letters ends that candidate prefix.
+
+`\setlanguage<number>` explicitly appends a whatsit in either horizontal mode,
+even for the same normalized language, and captures the current minima. It leaves
+the `\language` parameter unchanged, so a later ordinary source character may
+restore that parameter's language. It is rejected in vertical mode. Language
+nodes survive box copying/unboxing and appear as nonpainting
+`ShippedItem::Language` entries, with captured source origins and positions.
+They consume no width and emit no PDF marks.
+
+## Vertical adjustments
+
+`\vadjust{...}` executes a scoped internal vertical list from horizontal or math
+mode. Its immediate vertical material migrates after its owning paragraph line
+or directly adjusted hbox. The body resets paragraph parameters locally and
+preserves source origins, marks and deferred operations. Nested stored boxes
+remain opaque; copying a stored box does not release its adjustment, while
+unboxing its horizontal contents into a subsequently adjusted list does.
+
+The pdfTeX-compatible optional `pre` keyword puts material before paragraph lines
+and direct adjusted hboxes, before their baseline glue is appended. Display
+formulas collect their adjustments independently: ordinary material follows the
+formula and equation number, followed by pre material. Migration does not change
+the enclosing list's saved previous depth. These are list operations rather than
+painted boxes.
+
+```powershell
+./target/release/latech source-pdf examples/source-adjustments/main.tex `
+  -I D:/texlive/2026/texmf-dist/fonts/tfm/public/cm `
+  -I D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm `
+  --font-map cmr10=cmr10.pfb -o target/source-adjustments.pdf
+```
+
+## Insertion classes
+
+`\insert<number>{...}` builds a scoped internal vertical list for classes
+0 through 254. Box 255 remains reserved for page output. Immediate insertion
+nodes migrate from paragraph lines, adjusted hboxes and display formulas;
+nested stored boxes remain opaque until unpacked into a migrating list.
+
+The page builder tracks each class's existing box, `\skip`, `\count` scaling
+and `\dimen` limit. It preserves per-class state at the winning page break,
+including when a later insertion caused the final break. Splitting shares the
+native `\vsplit` selector, using captured `\splitmaxdepth` and `\splittopskip`
+without changing split marks. Selected material enters the class box for the
+output routine to consume. Held insertions resume before output-routine
+material, followed by old contributions.
+
+Positive `\holdinginserts` keeps insertion nodes in box 255, where they do not
+paint. During output, `\insertpenalties` reports held insertion nodes; during
+page planning it accumulates split/float costs. The output routine decides
+where class boxes appear. The separate native article frontend's footnote
+commands remain an independent feature.
+
+`examples/source-insertions/main.tex` uses two insertion classes, three numbered
+footnotes with split continuations, an output routine, inline/display math and
+page numbers. Use the font bindings shown below, also adding
+`--font-map cmbx10=$cmPfb/cmbx10.pfb`, and select this source with `source-pdf`.
+
+## Source alignments
+
+Source `\halign` constructs real template-driven rows, including spans,
+`\omit`, periodic preambles, `\tabskip`, `to`/`spread`, `\everycr`, and
+`\noalign`. Nested boxes, mathematical cells, paragraph columns, running rules,
+source adjustments and deferred writes use the same execution and packing
+paths as ordinary source lists. Empty outer displays support alignment-specific
+placement and paragraph resumption. Copies, formats and shipouts retain
+immutable geometry and physical source origins, including TeX's shifted
+final-rule display tail behavior. Direct destructive unpacking of a still-live
+shifted rule wrapper fails explicitly.
+
+Source `\valign` uses the same template and span execution with vertical entries
+and shared resolved heights. It creates columns in the enclosing horizontal
+list, folds entry depth into height, and preserves running rules, paragraph
+entries and mode-specific `\noalign` behavior. Vertical mode starts a paragraph
+before executing the alignment, including its `\everypar` hook. Math mode
+rejects `\valign` as actual TeX does; a mathematical cell inside an ordinary
+vertical entry can use its own math list.
+
+[`examples/source-valign/main.tex`](../examples/source-valign/main.tex) is a
+standalone original TeX job showing columns, running rules, a fixed vertical
+target, paragraph entries and stored copies. It needs `cmr10.tfm`, `cmbx10.tfm`
+and explicit `cmr10`/`cmbx10` Type1 font bindings through the same `source-pdf`
+command; no LaTeX initialization is required.
+
+[`examples/source-latex/alignments.tex`](../examples/source-latex/alignments.tex)
+uses unchanged article title/authors, ruled and spanning tables, paragraph
+columns, stored table copies, mathematical arrays and a footnote. Use the
+upstream-kernel initialization, input roots and dvips header configuration for
+`examples/source-latex/main.tex`, adding all Computer Modern programs needed by
+the title and note:
+
+```powershell
+$alignmentFonts = @(Get-ChildItem "$texData/fonts/type1/public/amsfonts/cm/*.pfb" |
+  ForEach-Object { '--font-map'; "$($_.BaseName)=$($_.FullName)" })
+./target/release/latech source-pdf examples/source-latex/alignments.tex `
+  --init examples/source-latex/init.tex @inputArgs @alignmentFonts `
+  --max-tokens 512000000 --backend dvips `
+  --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+  --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+  --managed-output alignments.aux -o target/upstream-alignments.pdf
+```
+
+Both pages were manually viewed and matched actual pdfTeX at every glyph/rule
+position, every normalized 144 dpi pixel, normal/raw text extraction bytes and
+AUX bytes. This is a verified workload, not complete alignment or LaTeX coverage.
+
+## Source mathematics
+
+`examples/source-math/main.tex` is an unformatted source job with ordinary
+paragraphs, scripts, grouped nuclei, Greek letters and local style changes.
+Supply all ten real family fonts explicitly:
+
+```powershell
+$cmTfm = 'D:/texlive/2026/texmf-dist/fonts/tfm/public/cm'
+$cmPfb = 'D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm'
+$fontArgs = @()
+foreach ($face in @('cmr10','cmr7','cmr5','cmmi10','cmmi7','cmmi5','cmsy10','cmsy7','cmsy5','cmex10')) {
+  $fontArgs += @('--font-map', "$face=$cmPfb/$face.pfb")
+}
+./target/release/latech source-pdf examples/source-math/main.tex `
+  -I $cmTfm @fontArgs -o target/source-math.pdf
+```
+
+The three `\textfont`, `\scriptfont` and `\scriptscriptfont` tables each contain
+16 families. Assignments, queries and font-parameter access follow scope and
+global-prefix rules, and independent jobs restored from a format retain their
+own mutable state. Inline entry saves the enclosing mode, locally resets `\fam`
+and runs `\everymath` before expanding the first formula token. Math groups,
+math-active characters, encoded aliases and scoped assignments execute through
+the ordinary tokenizer and expander.
+
+The math list supports eight atom classes, contextual binary normalization,
+four styles and their cramped forms, nested fields, superscripts and subscripts,
+ordinary/mu glue and kerns, and the TFM math ligature/kern program. Operators use
+actual next-larger glyphs, axis and italic parameters, exact reboxing and the
+five extension-font limit spacings. `\limits`, `\nolimits` and `\displaylimits`
+modify the immediately preceding operator. Display style can be selected within
+inline math and is selected automatically by outer `$$` displays.
+
+Explicit control-space (`\ `) is an unexpandable TeX command, including through
+`\let` aliases. In source math it appends ordinary interword glue from the
+current text font or `\spaceskip`, without mu scaling or sentence-space
+adjustments; ordinary source spaces remain ignored in math. Its command identity
+survives aliasing and later rebinding of the original control sequence.
+
+The horizontal fixed skips `\hfil`, `\hfill`, `\hss` and `\hfilneg` also
+execute in source math lists. They retain ordinary-point glue specifications:
+zero width with one `fil`, one `fill`, one `fil` stretch and shrink, or negative
+one `fil` stretch, respectively. `\lastskip` retains the complete specification,
+and conversion preserves it across styles for normal box packing. Vertical
+skips remain invalid in a math list.
+
+Math boundaries retain `\mathsurround`, control eligible paragraph breaks and
+prevent automatic hyphenation inside formulas. Closing inline math restores
+scope and resets the enclosing space factor to 1000. Symbol/extension family
+parameter requirements and finite nesting/work limits are validated explicitly.
+Unimplemented math-list operations fail instead of disappearing.
+
+All six infix fraction forms execute: `\over`, `\atop`, `\above` and their
+`withdelims` variants. Each math list retains its own incomplete numerator while
+the denominator is collected; a second infix operation at the same level is an
+ambiguity error. `\above` accepts an explicit signed rule thickness. The rule,
+clearances, axis and numerator/denominator styles come from actual TFM parameters,
+including cramped styles and integer rounding.
+
+Variable delimiters search small and large fields through the configured font
+sizes and next-larger chains, retaining the largest available fallback. Real TFM
+recipes assemble top, repeat, middle and bottom pieces when needed. Missing
+candidates are skipped during this search; a null result retains
+`\nulldelimiterspace`. Each assembled delimiter contributes its initial logical
+slot once, with empty ownership on the other pieces. Explicit delimiter tokens
+retain their own physical origins, distinct from the fraction rule's origin.
+Outside a delimiter scanner, `\delimiter` uses its encoded small math character.
+
+`\hbox`, `\vbox`, `\vtop`, box registers and vertical splits can supply math
+nuclei. `\raise` and `\lower` retain actual shifts. Box packing specifications
+are scanned in the enclosing math mode; the body then enters its own restricted
+mode, runs the existing hooks and can contain ordinary text and nested inline
+math. The enclosing numerator/denominator state survives this transition.
+An unbraced script box still requires braces, as in TeX's math-field scanner.
+
+Horizontal `\unhbox` and `\unhcopy` scan their register in math mode and do
+nothing when it is void, preserving adjacent math ligatures. This permits the
+actual kernel's `\leavevmode` in footnote marks. A nonvoid register still fails,
+including an allocated box with no contents. Vertical unboxing remains invalid
+in math, and a void operation cannot bypass the unbraced script-field grammar.
+
+`\mathchoice` executes all four braced bodies in separate math-choice groups.
+Local assignments restore between bodies; global assignments and other immediate
+effects run even in bodies that will not be selected. Conversion selects the
+display, text, script or scriptscript list for the current style, including its
+cramped form, and splices that list into the surrounding conversion. Selected
+style changes, atom spacing and following TFM ligatures therefore retain their
+ordinary context. Deferred open/write/close nodes survive only in the selected
+list and expand their writes separately when each stored copy is shipped.
+
+`\vcenter` scans an optional `to` or `spread` specification and then constructs
+a real internal vertical list. It resets paragraph settings locally, runs
+`\everyvbox`, retains `\aftergroup` timing and packs with unconstrained final
+depth, as TeX's `vpack` does. Math conversion centers the completed box on the
+selected symbol font's axis with TeX's integer rounding; scripts attach to the
+resulting ordinary atom. Nested paragraphs, adjustments, insertions, stored
+boxes and inline mathematics use their existing execution paths. Selected
+material retains its physical source origins through both operations.
+
+`examples/source-math/constructions.tex` combines all four styles, immediate
+branch side effects, centered vertical lists with scripts and fractions,
+numbered displays and real insertion-class footnotes across three pages. Reuse
+the twelve Computer Modern font bindings from the upstream article command:
+
+```powershell
+./target/release/latech source-pdf examples/source-math/constructions.tex `
+  -I "$texData/fonts/tfm/public/cm" @fontArgs -o target/source-constructions.pdf
+```
+
+The companion `examples/source-math/fractions.tex` uses all six fraction forms
+through real source macros. Reuse the ten font bindings above and supply its
+explicit parenthesis Unicode map, resolved beside the job source:
+
+```powershell
+./target/release/latech source-pdf examples/source-math/fractions.tex `
+  -I $cmTfm @fontArgs --unicode-map cmex10=fraction-symbols.txt `
+  -o target/source-fractions.pdf
+```
+
+The mapping names actual CMEX Type1 variants; it does not alter their metrics,
+glyph selection or original font programs. No external format or macro package
+is needed for this example.
+
+`\radical` scans a numeric 27-bit delimiter code followed by one math field.
+Unlike a fraction delimiter scanner, this numeric operand does not consult
+`\delcode`. The nucleus uses the current cramped style; actual symbol/extension
+font parameters and the selected sign's metrics determine the overbar and
+clearance. Larger variants and extensible recipes use the same real TFM search
+as fraction delimiters. The sign contributes its initial logical slot once,
+including when many pieces paint it. The sign and rule retain the radical
+primitive's origin; radicand and script origins remain independent.
+
+Scripts after the scanned field attach to the radical: `\sqrt x^2` differs from
+`\sqrt{x^2}` when the source defines `\def\sqrt{\radical"270370 }`. Nesting
+radicals and fractions, scoped family changes and braced box nuclei use the
+ordinary source execution path. An unbraced radical used as a script or as
+another radical's direct field requires braces, following TeX's field scanner.
+
+The runnable `examples/source-math/radicals.tex` defines that macro from scratch
+and uses the same ten font bindings:
+
+```powershell
+./target/release/latech source-pdf examples/source-math/radicals.tex `
+  -I $cmTfm @fontArgs --unicode-map cmex10=radical-symbols.txt `
+  -o target/source-radicals.pdf
+```
+
+Its explicit mapping assigns the actual CMEX radical variants to U+221A.
+Metrics, variant selection and font programs remain unchanged.
+
+`\overline` is a source TeX primitive with its canonical `\meaning`, including
+through `\let` aliases. It scans one character or a scoped braced math field.
+The field is converted in the current cramped style, with a running rule and
+clearance of three times the selected extension font's rule thickness; an
+additional rule-thickness kern sits above the rule. Scripts following the field
+attach to the completed ordinary atom in the enclosing style. Nested overlines,
+fractions and box nuclei retain their existing source execution and origins;
+the new rule retains the overline token's physical origin. This does not add
+other missing primitives or establish complete `amsmath` compatibility.
+
+`\underline` is the corresponding source math primitive, retaining its canonical
+`\meaning` through aliases. Its nucleus uses the current style, including the
+current cramped state. A real vertical box contains the cleaned nucleus, a
+clearance of three extension-font rule thicknesses and a running rule. Its
+height stays equal to the nucleus height; its depth includes the rule and an
+additional thickness below it. Scripts attach to the completed ordinary atom.
+Rule metrics use the current size's actual extension font when the math list is
+converted, including changes made while scanning the formula. Nucleus, script
+and rule origins survive stored boxes and format restoration. Text-mode
+`\underline` requires a format-provided macro, as in LaTeX; the raw primitive is
+math-only.
+
+`\mathaccent` scans a 15-bit accent code and one math field. The encoded family
+is used unless a variable-family code selects an in-range current `\fam`.
+Accents measure the cramped bare nucleus, follow the chosen font's width-limited
+next-larger chain and apply actual skew-character kerns from the nucleus font.
+The accent keeps zero box width while the resulting atom retains its nucleus
+width and height. Selected variants contribute their initial logical accent
+slot once and retain the primitive's physical source origin.
+
+Scripts on a direct character nucleus move inside the accent. A single plain
+group such as `{x}` collapses to that character field; `{x_i}` stays a subformula.
+A lone accent group used as an ordinary nucleus is spliced into its parent, so
+later scripts still attach to the accent. Missing initial accent glyphs in an
+assigned TFM font retain the unaccented nucleus: tracing levels at most zero
+are quiet, levels 1/2 warn, and levels at least 3 fail before publication.
+Undefined families, non-TFM fonts and missing nucleus glyphs remain explicit
+errors; general math missing-character recovery is still unfinished.
+
+The runnable `examples/source-math/accents.tex` defines the accent macros from
+scratch. It uses the same ten font bindings, with explicit wide-accent and
+vector glyph mappings resolved beside the source:
+
+```powershell
+./target/release/latech source-pdf examples/source-math/accents.tex `
+  -I $cmTfm @fontArgs --unicode-map cmex10=accent-symbols.txt `
+  --unicode-map cmmi10=accent-symbols.txt `
+  --unicode-map cmmi7=accent-symbols.txt --unicode-map cmmi5=accent-symbols.txt `
+  -o target/source-accents.pdf
+```
+
+`\left` and `\right` form a scoped source-math inner atom, which can receive
+scripts. e-TeX `\middle` finishes the current segment, restores its assignments
+and starts a new fence scope before queued `\aftergroup` tokens run. Each segment
+can contain its own infix fraction. Delimiter operands expand in the current
+enclosing scope before those transitions. Undefined controls retain their
+undefined-command diagnostic and expansion trace; a frozen `\noexpand` control
+retains temporary-relax behavior while the scanner seeks its operand.
+
+All boundaries use the entire converted body's height and depth, excluding
+the fences themselves. The original containing style supplies the axis and
+resumes at middle/right boundaries; conversion retains separate style changes
+for glyph selection and inter-atom spacing. The target uses TeX's integer
+divide-before-multiply delimiter-factor calculation and shortfall, then the
+existing real TFM variant/recipe search. Null delimiters retain their configured
+width. Each painted delimiter contributes its initial logical character once,
+and its pieces retain the actual boundary token's source origin.
+
+The runnable `examples/source-math/fences.tex` combines nesting, scripts,
+segmented fractions, null and middle delimiters, style/family restoration and
+tall font recipes:
+
+```powershell
+./target/release/latech source-pdf examples/source-math/fences.tex `
+  -I $cmTfm @fontArgs --unicode-map cmex10=fence-symbols.txt `
+  -o target/source-fences.pdf
+```
+
+Its explicit Unicode map names actual CMEX variants and pieces. Missing,
+unmatched or unfinished delimiter groups fail before output publication.
+`\currentgrouptype` exposes modeled source group codes, including alignment/noalign 6/7, math field 9,
+vcenter 12, math choice 13, math shift 15 for inline/displays/equation numbers
+and fence group 16; it is independent of `\currentgrouplevel`.
+
+## Source displays and equation numbers
+
+`$$` in unrestricted horizontal mode ends the preceding paragraph line list
+without resetting its hanging indentation or `\parshape`. The visible final
+line and its active glue order determine `\predisplaysize`; the next shaped
+line determines `\displaywidth` and `\displayindent`. Entry locally resets
+`\fam`, establishes the math-shift group, and queues `\everydisplay`. If page
+output is needed first, the pending display survives the output routine,
+including nested math in that callback. A restricted hbox retains TeX's inline
+interpretation of adjacent math shifts.
+
+`\eqno` and `\leqno` start a separate text-style equation-number group and run
+`\everymath`. Formula and number scopes close in TeX's order; closing-shift
+expansion sees the correct semantic nest. Packing uses actual formula shrink
+orders, symbol-font quad, signed centering, number width and first-glue rules.
+Numbers that cannot fit, including zero-width numbers, occupy separate lines.
+The configured pre/post penalties and normal/short display skips enter the
+vertical list in order. Displays have no inline math-surround boundaries.
+
+The paragraph resumes without indentation, `\parskip` or another `\everypar`,
+retains its shape and advances `\prevgraf` by three. Closing skips at most one
+expanded spacer; a backed-up frozen token retains its temporary meaning and
+source origin. Formula, equation-number, boxed-field and included-source glyphs
+retain independent provenance through fresh and restored-format jobs.
+
+The runnable example combines centered formulas, both number sides, operator
+limits, segmented fences and hanging paragraph continuation:
+
+```powershell
+./target/release/latech source-pdf examples/source-math/displays.tex `
+  -I $cmTfm @fontArgs --unicode-map cmex10=display-symbols.txt `
+  -o target/source-displays.pdf
+```
+
+It uses the ten font bindings above. Its explicit map adds logical summation
+characters without changing the actual extension-font programs or geometry.
+Horizontal display alignments use the template execution described above.
+TeXXeT is not implemented. Adjustments and insertion
+classes use the source page builder described above. General backend PostScript
+specials and unrestricted standard-class PDF production remain compatibility work.
+
+## Font bindings and text
+
+`--font-map tex-name=program.pfb` binds the executed font to its visual program.
+The key can also be its exact canonical TFM input path or `@<font-id>`; font ID
+takes precedence, then metric path, then font name. The font's original program
+encoding is used unless `--encoding tex-name=font.enc` supplies another one.
+Supported encoding files are named literal vectors with exactly 256 PostScript
+glyph names, optionally `readonly`, followed by `def`. Computed encodings and
+additional executable PostScript are rejected.
+
+For common installed Type1 faces, `--dvips-map file.map` can supply program and
+encoding bindings together. It is opt-in and repeatable; no default map,
+`updmap.cfg`, environment search, directory scan, or kpathsea process is used.
+For example, the existing two-page example can use the installed CM map:
+
+```powershell
+./target/release/latech source-pdf examples/source-pdf/main.tex `
+  -I D:/texlive/2026/texmf-dist/fonts/tfm/public/cm `
+  -I D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm `
+  --dvips-map D:/texlive/2026/texmf-dist/fonts/map/dvips/amsfonts/cm.map `
+  -o target/source-fonts.pdf
+```
+
+Map selection uses the exact case-sensitive TFM name retained by execution.
+An explicit program binding still wins in the order `@id`, canonical metric
+path, then font name; for such a font its intrinsic/explicit encoding policy
+is retained and the map entry is not selected. Otherwise a map must provide
+one downloadable PFB with a matching internal `/FontName`, and optionally one
+literal encoding vector used by an exact `VectorName ReEncodeFont` operation.
+`--encoding` can override that vector independently; a map-supplied vector must
+declare the requested name and pass the existing 256-entry parser. The glyph
+name/Unicode policy is unchanged.
+
+The parser follows dvips first-column comments, case-sensitive names, quoted
+PostScript fields and `<`, `<<`, `<[` download prefixes, including whitespace
+after a prefix. Both font download forms retain the complete original PFB.
+The map, PFB and vector use the current job/`-I` binary-file search, dependency
+budget and output-collision protection. `--texmf-tree` supplies metrics and TeX
+text; it does not implicitly discover maps or font programs.
+
+Only selected records undergo semantic validation. Unselected transforms,
+resident fonts or other unsupported records do not prevent using a normal
+installed aggregate map. A selected duplicate key, missing entry/file, resident
+font, PFA/OpenType program, generic header, multiple program/vector downloads,
+synthetic transform, computed vector or other PostScript code fails explicitly.
+Map reads are bounded to 16 files, 16 MiB per file, 64 MiB total, and 262,144
+records. Selected records are limited to 65,535 bytes and names to 1024 bytes;
+selected names and filenames must be UTF-8. This data-level binding support
+does not execute arbitrary font-map PostScript or implement virtual fonts.
+
+The syntax comes from the [dvips manual, section 6.4](https://tug.ctan.org/systems/doc/dvips/dvips.html#psfonts_002emap).
+
+Adobe's pinned Glyph List algorithm supplies Unicode text from actual glyph
+names, including suffixes, composed names and `uni`/`u` names. Its strict variant
+requires every component to resolve. Zapf names are used only for the exact
+`ZapfDingbats` font context. Unknown names require an explicit Unicode mapping:
+
+```text
+customGlyph;0041 1F600
+anotherGlyph;0066 0069
+```
+
+Pass this UTF-8 file with `--unicode-map tex-name=glyphlist.txt`. Blank lines and
+whole-line `#` comments are allowed; duplicate names, empty text and invalid
+Unicode scalars fail. Mapping text cannot fabricate a missing font glyph.
+All three binding options share the same key precedence.
+
+The PDF embeds the original Type1 bytes. It preserves TFM glyph positions,
+sizes, kerning and glue independently of the program's PDF widths. ToUnicode
+maps retain logical ligature components: a composed `fi` extracts as `fi`, while
+a direct font slot may map to U+FB01. Different logical texts for one outline
+receive distinct PDF codes. More than 256 such keys use additional font banks
+sharing the program. Reused program bindings share decoding and embedding.
+
+The shipped glyph API preserves `None` for a direct slot and an explicit optional
+component list for ligature ownership, including every original character's
+physical source origin. An empty owned list means that the retained/insertion
+glyph paints without contributing another logical character. The PDF writer
+uses an empty `ActualText` marked-content sequence for that case; it does not
+emit an empty ToUnicode destination or guess text from the inserted glyph name.
+This follows the replacement-text mechanism in section 14.9.4 of the
+[PDF specification](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf).
+Poppler's extractor honors this override. The installed pypdf extractor ignores
+empty ActualText and still falls back to inserted glyph names; empty ownership
+therefore depends on reader support for replacement text. Nonempty original
+ligature sequences remain ordinary ToUnicode mappings.
+
+## Geometry, publication and limits
+
+The default paper is A4, with a one-TeX-inch driver origin. `--paper-sp width
+height` and `--offset-sp x y` take integer scaled points. Each page additionally
+uses its own `\hoffset` and `\voffset`, captured when it shipped. Display-list
+coordinates remain relative to the shipped box.
+
+The default backend rejects every source special before publication. With
+`--backend dvips`, explicit header capabilities execute their actual PostScript
+programs and supported paint procedures. This includes the real LaTeX backend's
+`header=l3backend-dvips.pro`; the request is never discarded to render an article.
+Page `ps:` and quote programs and matching explicit paper declarations use the
+bounded protocol described above. Other special forms remain unsupported.
+Rust backend authors can explicitly
+implement `SourceSpecialHandler`; a successful handler must implement the complete
+special and lifecycle it accepts.
+
+Only metric-backed Type1 source fonts are currently supported. Resident
+TrueType source bindings, stroked Type1 fonts, zero vertical FontMatrix scale,
+general PostScript and arbitrary package graphics remain unsupported. The
+native outline API has its own limits in [TYPE1.md](TYPE1.md). Fonts are embedded
+whole, without compression or subsetting; output size is not yet optimized.
+
+Missing required glyphs, Unicode, font bindings and unsupported document output fail.
+Finite limits cover source and resource bytes, tokens, pages, display items,
+Unicode sequences and PDF content. `--max-tokens` sets an explicit finite
+execution budget for each phase. `--managed-output path` declares a replaceable
+auxiliary file, relative to the job directory. Initial format sources, executed
+job inputs, metric/program/encoding/Unicode byte dependencies and the main PDF
+remain protected against collisions.
+Fresh `--init` can publish its own staged auxiliary files, including the
+kernel's `texsys.aux` probe. The CLI checks these outputs against dependencies
+from both phases. Document outputs cannot replace retained initialization inputs.
+
+Rendering and destination validation finish before publication. A failed render
+preserves the previous PDF and auxiliary files. Successful publication is atomic
+per file, rather than a transaction across all generated outputs. Diagnostic
+commands can finish and publish their completed job while returning a nonzero
+diagnostic status, consistently with the source execution commands.
+
+The reusable Rust APIs are `TexEngine::font_snapshot`, `ShippedPage::display_list`,
+and `latech_pdf::render_source`. They have no filesystem or process access.
+The snapshot retains actual font identity and shared metric/program data. See
+[verification evidence](VERIFICATION.md) for manual reference comparisons.
+
+`latech_pdf::SourcePdfPages` owns immutable shipouts and reuses their display
+lists across font discovery and rendering. `new`, `pages`, `display_list`,
+`render` and `render_with_specials` expose that path; the CLI uses it directly.
+The existing render functions keep their signatures and also reuse lists
+between their own passes. The cache retains at most 16 MiB of vector capacity,
+including cache slots and all glyph-component vectors. Pages that do not fit
+are traversed again without retaining or cloning their display lists. This
+trades bounded live memory for fewer traversals and allocations; it does not
+change item limits, source origins, special callbacks or output publication.

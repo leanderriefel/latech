@@ -1,0 +1,12 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{expansiondemo}[2026/10/13 Macro execution and generated sources]
+\def\ExecutionNote{an initial definition}
+\edef\SavedNote{\noexpand\ExecutionNote}
+\def\ExecutionNote{a later source definition}
+\def\DelimitedParagraph#1\par{#1}
+\def\ExpandedSpace{ }
+\edef\NumericText{\number`X\ExpandedSpace Y}
+\let\Negation=\unless
+\let\TrueCondition=\iftrue
+\def\NegatedCondition{\Negation\TrueCondition}
+\endinput

@@ -1,0 +1,1472 @@
+//! TeX measurements, kept in integral scaled points throughout execution.
+//!
+//! Dimension and glue scanners share the category-aware lazy expansion stream;
+//! units, expression intermediates, and register undo never pass through floats.
+
+use super::{
+    CatCode, InputFrame, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo,
+};
+use crate::{CompileError, Origin};
+use std::collections::HashMap;
+
+const UNITY: i64 = 65_536;
+pub(super) const MAX_DIMENSION: i64 = 1_073_741_823;
+const MAX_REGISTER: u16 = 32_767;
+const MAX_SCANNER_DEPTH: usize = 32;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) enum RegisterKind {
+    Dimen,
+    Skip,
+    Muskip,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Flex {
+    pub(crate) amount: i64,
+    /// Zero is finite; 1, 2, and 3 are fil, fill, and filll.
+    pub(crate) order: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Glue {
+    pub(crate) width: i64,
+    pub(crate) stretch: Flex,
+    pub(crate) shrink: Flex,
+}
+
+impl Glue {
+    pub(super) fn encode_format(
+        self,
+        e: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
+        e.i64(self.width)?;
+        for value in [self.stretch, self.shrink] {
+            e.i64(value.amount)?;
+            e.u8(value.order)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode_format(
+        d: &mut super::format_io::Decoder<'_>,
+    ) -> super::format_io::Result<Self> {
+        let width = decode_format_dimension(d)?;
+        let mut values = [Flex::default(); 2];
+        for value in &mut values {
+            value.amount = decode_format_dimension(d)?;
+            value.order = d.u8()?;
+            if value.order > 3 || (value.amount == 0 && value.order != 0) {
+                return d.fail("invalid glue order");
+            }
+        }
+        Ok(Self {
+            width,
+            stretch: values[0],
+            shrink: values[1],
+        })
+    }
+
+    pub(super) fn scalar(width: i64) -> Self {
+        Self {
+            width,
+            ..Self::default()
+        }
+    }
+
+    fn negated(self) -> Self {
+        Self {
+            width: -self.width,
+            stretch: Flex {
+                amount: -self.stretch.amount,
+                ..self.stretch
+            },
+            shrink: Flex {
+                amount: -self.shrink.amount,
+                ..self.shrink
+            },
+        }
+    }
+}
+
+pub(super) struct State {
+    dimen: HashMap<u16, i64>,
+    skip: HashMap<u16, Glue>,
+    muskip: HashMap<u16, Glue>,
+    next: [u16; 3],
+    scanner_depth: usize,
+    pub(super) em: i64,
+    pub(super) ex: i64,
+    pub(super) ex_known: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            dimen: HashMap::from([(40012, 0), (40013, MAX_DIMENSION)]),
+            skip: HashMap::from([
+                (
+                    40010,
+                    Glue {
+                        width: 12 * UNITY,
+                        ..Glue::default()
+                    },
+                ),
+                (
+                    40011,
+                    Glue {
+                        width: UNITY,
+                        ..Glue::default()
+                    },
+                ),
+            ]),
+            muskip: HashMap::new(),
+            next: [10; 3],
+            scanner_depth: 0,
+            em: 655_361,
+            // CMR10's TFM x-height; replaced by the active font's metrics.
+            ex: 282_168,
+            ex_known: true,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn encode_format(
+        &self,
+        e: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
+        if self.scanner_depth != 0 {
+            return Err("cannot encode a format during measurement scanning".into());
+        }
+        let mut entries: Vec<_> = self.dimen.iter().collect();
+        entries.sort_unstable_by_key(|&(index, _)| *index);
+        e.usize(entries.len())?;
+        for (&index, &value) in entries {
+            e.u16(index)?;
+            e.i64(value)?;
+        }
+        for values in [&self.skip, &self.muskip] {
+            let mut entries: Vec<_> = values.iter().collect();
+            entries.sort_unstable_by_key(|&(index, _)| *index);
+            e.usize(entries.len())?;
+            for (&index, &value) in entries {
+                e.u16(index)?;
+                value.encode_format(e)?;
+            }
+        }
+        for &next in &self.next {
+            e.u16(next)?;
+        }
+        e.i64(self.em)?;
+        e.i64(self.ex)?;
+        e.bool(self.ex_known)
+    }
+
+    pub(super) fn decode_format(
+        d: &mut super::format_io::Decoder<'_>,
+    ) -> super::format_io::Result<Self> {
+        let count = d.count(usize::from(MAX_REGISTER) + 22, 10)?;
+        let mut dimen = format_map(d, count)?;
+        for _ in 0..count {
+            let index = d.u16()?;
+            if !valid_format_register(RegisterKind::Dimen, index) {
+                return d.fail("invalid dimension register index");
+            }
+            if dimen.insert(index, decode_format_dimension(d)?).is_some() {
+                return d.fail("duplicate dimension register");
+            }
+        }
+        let mut tables = [HashMap::new(), HashMap::new()];
+        for (slot, table) in tables.iter_mut().enumerate() {
+            let kind = if slot == 0 {
+                RegisterKind::Skip
+            } else {
+                RegisterKind::Muskip
+            };
+            let maximum = usize::from(MAX_REGISTER) + if slot == 0 { 16 } else { 4 };
+            let count = d.count(maximum, 28)?;
+            *table = format_map(d, count)?;
+            for _ in 0..count {
+                let index = d.u16()?;
+                if !valid_format_register(kind, index) {
+                    return d.fail("invalid glue register index");
+                }
+                if table.insert(index, Glue::decode_format(d)?).is_some() {
+                    return d.fail("duplicate glue register");
+                }
+            }
+        }
+        let mut next = [0; 3];
+        for value in &mut next {
+            *value = d.u16()?;
+            if !(10..=MAX_REGISTER + 1).contains(value) {
+                return d.fail("invalid measurement allocation cursor");
+            }
+        }
+        let em = decode_format_dimension(d)?;
+        let ex = decode_format_dimension(d)?;
+        let ex_known = d.bool()?;
+        let [skip, muskip] = tables;
+        Ok(Self {
+            dimen,
+            skip,
+            muskip,
+            next,
+            scanner_depth: 0,
+            em,
+            ex,
+            ex_known,
+        })
+    }
+
+    /// Retain typed registers and active font units, without scanner recursion
+    /// belonging to the format-building input job.
+    pub(super) fn clone_for_format(&self) -> Self {
+        Self {
+            dimen: self.dimen.clone(),
+            skip: self.skip.clone(),
+            muskip: self.muskip.clone(),
+            next: self.next,
+            scanner_depth: 0,
+            em: self.em,
+            ex: self.ex,
+            ex_known: self.ex_known,
+        }
+    }
+
+    pub(super) fn format_boundary_error(&self) -> Option<&'static str> {
+        (self.scanner_depth != 0).then_some("cannot capture a format during measurement scanning")
+    }
+}
+
+pub(super) fn decode_format_dimension(
+    d: &mut super::format_io::Decoder<'_>,
+) -> super::format_io::Result<i64> {
+    // Internal measurements can copy natural box totals and font dimensions
+    // without scan_dimen's literal range check. Retain the full stored value.
+    d.i64()
+}
+
+fn valid_format_register(kind: RegisterKind, index: u16) -> bool {
+    index <= MAX_REGISTER
+        || match kind {
+            RegisterKind::Dimen => matches!(index, 40000..=40002 | 40012 | 40013 | 42000..=42015),
+            RegisterKind::Skip => matches!(index, 40010 | 40011 | 40014 | 40015 | 43000..=43010),
+            RegisterKind::Muskip => matches!(index, 44000..=44002),
+        }
+}
+
+fn format_map<V>(
+    d: &mut super::format_io::Decoder<'_>,
+    count: usize,
+) -> super::format_io::Result<HashMap<u16, V>> {
+    let buckets = if count == 0 {
+        0
+    } else {
+        (count * 8)
+            .div_ceil(7)
+            .checked_next_power_of_two()
+            .ok_or("measurement-map allocation overflow")?
+            .max(4)
+    };
+    d.claim(
+        buckets
+            .checked_mul(std::mem::size_of::<(u16, V)>() + 1)
+            .and_then(|bytes| bytes.checked_add(16))
+            .ok_or("measurement-map allocation overflow")?,
+    )?;
+    let mut values = HashMap::new();
+    values
+        .try_reserve(count)
+        .map_err(|_| "could not allocate measurement map")?;
+    Ok(values)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Command {
+    Vfuzz,
+    Hfuzz,
+    Overfullrule,
+    Baselineskip,
+    Lineskip,
+    Lineskiplimit,
+    Boxmaxdepth,
+    Spaceskip,
+    Xspaceskip,
+    Dimen,
+    Newdimen,
+    Dimendef,
+    Skip,
+    Newskip,
+    Skipdef,
+    Muskip,
+    Newmuskip,
+    Muskipdef,
+    Dimexpr,
+    Glueexpr,
+    Muexpr,
+    Ifdim,
+    Newlength,
+    Setlength,
+    Addtolength,
+    Gluestretch,
+    Glueshrink,
+    Gluestretchorder,
+    Glueshrinkorder,
+    Mutoglue,
+    Gluetomu,
+}
+
+impl Command {
+    fn parameter_index(self) -> Option<u16> {
+        match self {
+            Self::Vfuzz => Some(40000),
+            Self::Hfuzz => Some(40001),
+            Self::Overfullrule => Some(40002),
+            Self::Baselineskip => Some(40010),
+            Self::Lineskip => Some(40011),
+            Self::Lineskiplimit => Some(40012),
+            Self::Boxmaxdepth => Some(40013),
+            Self::Spaceskip => Some(40014),
+            Self::Xspaceskip => Some(40015),
+            _ => None,
+        }
+    }
+    fn parameter_kind(self) -> RegisterKind {
+        if matches!(
+            self,
+            Self::Baselineskip | Self::Lineskip | Self::Spaceskip | Self::Xspaceskip
+        ) {
+            RegisterKind::Skip
+        } else {
+            RegisterKind::Dimen
+        }
+    }
+    pub(super) fn assignment(self) -> bool {
+        if self.parameter_index().is_some() {
+            return true;
+        }
+        matches!(
+            self,
+            Self::Dimen
+                | Self::Dimendef
+                | Self::Skip
+                | Self::Skipdef
+                | Self::Muskip
+                | Self::Muskipdef
+        )
+    }
+
+    pub(super) fn executable(self) -> bool {
+        !matches!(
+            self,
+            Self::Dimexpr
+                | Self::Glueexpr
+                | Self::Muexpr
+                | Self::Ifdim
+                | Self::Gluestretch
+                | Self::Glueshrink
+                | Self::Gluestretchorder
+                | Self::Glueshrinkorder
+                | Self::Mutoglue
+                | Self::Gluetomu
+        )
+    }
+
+    pub(super) fn internal_integer(self) -> bool {
+        matches!(self, Self::Gluestretchorder | Self::Glueshrinkorder)
+    }
+}
+
+impl TexEngine<'_> {
+    pub(crate) fn named_measurement_width(&self, name: &str) -> Option<i64> {
+        let id = *self.name_ids.get(name)?;
+        let (kind, index) = self.measurement_meaning(TexTokenKind::Control(id))?;
+        (kind != RegisterKind::Muskip).then(|| self.measurement_value(kind, index).width)
+    }
+    pub(super) fn register_dimension_primitives(&mut self) {
+        for (name, command) in [
+            ("vfuzz", Command::Vfuzz),
+            ("hfuzz", Command::Hfuzz),
+            ("overfullrule", Command::Overfullrule),
+            ("baselineskip", Command::Baselineskip),
+            ("lineskip", Command::Lineskip),
+            ("lineskiplimit", Command::Lineskiplimit),
+            ("boxmaxdepth", Command::Boxmaxdepth),
+            ("spaceskip", Command::Spaceskip),
+            ("xspaceskip", Command::Xspaceskip),
+            ("dimen", Command::Dimen),
+            ("newdimen", Command::Newdimen),
+            ("dimendef", Command::Dimendef),
+            ("skip", Command::Skip),
+            ("newskip", Command::Newskip),
+            ("skipdef", Command::Skipdef),
+            ("muskip", Command::Muskip),
+            ("newmuskip", Command::Newmuskip),
+            ("muskipdef", Command::Muskipdef),
+            ("dimexpr", Command::Dimexpr),
+            ("glueexpr", Command::Glueexpr),
+            ("muexpr", Command::Muexpr),
+            ("ifdim", Command::Ifdim),
+            ("newlength", Command::Newlength),
+            ("setlength", Command::Setlength),
+            ("addtolength", Command::Addtolength),
+            ("gluestretch", Command::Gluestretch),
+            ("glueshrink", Command::Glueshrink),
+            ("gluestretchorder", Command::Gluestretchorder),
+            ("glueshrinkorder", Command::Glueshrinkorder),
+            ("mutoglue", Command::Mutoglue),
+            ("gluetomu", Command::Gluetomu),
+        ] {
+            let id = self.intern(name);
+            self.bindings.insert(
+                Key::Control(id),
+                Meaning::Primitive(Primitive::Dimension(command)),
+            );
+            let private = self.intern(&format!("latech@{name}"));
+            self.bindings.insert(
+                Key::Control(private),
+                Meaning::Primitive(Primitive::Dimension(command)),
+            );
+        }
+    }
+
+    /// The article frontend supplies the current font's em and x-height.
+    pub fn set_measurement_font(&mut self, em_sp: i64, ex_sp: i64) -> Result<(), CompileError> {
+        if !(0..=MAX_DIMENSION).contains(&em_sp) || !(0..=MAX_DIMENSION).contains(&ex_sp) {
+            return Err(self.source_map.error(
+                self.source_map.main_origin(),
+                "font dimensions are outside TeX's scaled-point range",
+            ));
+        }
+        self.measurements.em = em_sp;
+        self.measurements.ex = ex_sp;
+        self.measurements.ex_known = true;
+        Ok(())
+    }
+    pub fn set_measurement_font_optional(
+        &mut self,
+        em_sp: i64,
+        ex_sp: Option<i64>,
+    ) -> Result<(), CompileError> {
+        self.set_measurement_font(em_sp, ex_sp.unwrap_or(0))?;
+        self.measurements.ex_known = ex_sp.is_some();
+        Ok(())
+    }
+    /// Frontend selection is scoped with TeX execution, so an assignment read
+    /// immediately after a closing group sees the restored font dimensions.
+    pub(crate) fn select_measurement_font(
+        &mut self,
+        em_sp: i64,
+        ex_sp: Option<i64>,
+    ) -> Result<(), CompileError> {
+        if self.fonts.initialized {
+            if self.frontend_manages_font() {
+                self.resize_frontend_font(em_sp, self.source_map.main_origin())?;
+            }
+            self.sync_font_measurements();
+            return Ok(());
+        }
+        let previous = (
+            self.measurements.em,
+            self.measurements.ex,
+            self.measurements.ex_known,
+        );
+        self.set_measurement_font_optional(em_sp, ex_sp)?;
+        if self.effective_global(false) {
+            for undo in &mut self.undo {
+                if let Undo::MeasurementFont(em, ex, known) = undo {
+                    *em = em_sp;
+                    *ex = ex_sp.unwrap_or(0);
+                    *known = ex_sp.is_some();
+                }
+            }
+        } else if previous != (em_sp, ex_sp.unwrap_or(0), ex_sp.is_some())
+            && !self.groups.is_empty()
+        {
+            self.undo
+                .push(Undo::MeasurementFont(previous.0, previous.1, previous.2));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn globalize_frontend_font(&mut self) -> bool {
+        if !self.effective_global(false) {
+            return false;
+        }
+        for undo in &mut self.undo {
+            if let Undo::Font(previous) = undo {
+                *previous = self.fonts.current;
+            }
+            if let Undo::MeasurementFont(em, ex, known) = undo {
+                *em = self.measurements.em;
+                *ex = self.measurements.ex;
+                *known = self.measurements.ex_known;
+            }
+        }
+        true
+    }
+
+    pub(super) fn measurement_meaning(&self, kind: TexTokenKind) -> Option<(RegisterKind, u16)> {
+        let key = match kind {
+            TexTokenKind::Control(id) => Key::Control(id),
+            TexTokenKind::Active(ch) => Key::Active(ch),
+            _ => return None,
+        };
+        match self.bindings.get(&key) {
+            Some(Meaning::MeasurementRegister(kind, index)) => Some((*kind, *index)),
+            Some(Meaning::Primitive(Primitive::Dimension(command))) => command
+                .parameter_index()
+                .map(|index| (command.parameter_kind(), index)),
+            Some(Meaning::Primitive(Primitive::Parameter(command))) => {
+                command.measurement_reference()
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn measurement_value(&self, kind: RegisterKind, index: u16) -> Glue {
+        match kind {
+            RegisterKind::Dimen => {
+                Glue::scalar(self.measurements.dimen.get(&index).copied().unwrap_or(0))
+            }
+            RegisterKind::Skip => self
+                .measurements
+                .skip
+                .get(&index)
+                .copied()
+                .unwrap_or_default(),
+            RegisterKind::Muskip => self
+                .measurements
+                .muskip
+                .get(&index)
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn restore_measurement(&mut self, kind: RegisterKind, index: u16, value: Glue) {
+        match kind {
+            RegisterKind::Dimen => {
+                self.measurements.dimen.insert(index, value.width);
+            }
+            RegisterKind::Skip => {
+                self.measurements.skip.insert(index, value);
+            }
+            RegisterKind::Muskip => {
+                self.measurements.muskip.insert(index, value);
+            }
+        }
+    }
+
+    fn assign_measurement_value(
+        &mut self,
+        kind: RegisterKind,
+        index: u16,
+        value: Glue,
+        global: bool,
+    ) {
+        let global = self.effective_global(global);
+        if global {
+            for undo in &mut self.undo {
+                if let Undo::Measurement(saved_kind, saved_index, previous) = undo
+                    && *saved_kind == kind
+                    && *saved_index == index
+                {
+                    *previous = value;
+                }
+            }
+        } else if !self.groups.is_empty() {
+            self.undo.push(Undo::Measurement(
+                kind,
+                index,
+                self.measurement_value(kind, index),
+            ));
+        }
+        self.restore_measurement(kind, index, value);
+    }
+
+    pub(super) fn assign_measurement(
+        &mut self,
+        kind: RegisterKind,
+        index: u16,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.consume_optional_equals()?;
+        let value = self.read_measurement(kind, origin)?;
+        self.assign_measurement_value(kind, index, value, global);
+        Ok(())
+    }
+
+    fn read_measurement_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        u16::try_from(self.read_integer(origin)?)
+            .ok()
+            .filter(|index| *index <= MAX_REGISTER)
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "measurement register index must be 0..32767")
+            })
+    }
+
+    fn measurement_reference(
+        &mut self,
+        token: TexToken,
+    ) -> Result<Option<(RegisterKind, u16)>, CompileError> {
+        if let Some(reference) = self.measurement_meaning(token.kind) {
+            return Ok(Some(reference));
+        }
+        let kind = match self.primitive_meaning(token.kind) {
+            Some(Primitive::Dimension(Command::Dimen)) => RegisterKind::Dimen,
+            Some(Primitive::Dimension(Command::Skip)) => RegisterKind::Skip,
+            Some(Primitive::Dimension(Command::Muskip)) => RegisterKind::Muskip,
+            _ => return Ok(None),
+        };
+        Ok(Some((kind, self.read_measurement_index(token.origin)?)))
+    }
+
+    pub(super) fn internal_measurement(
+        &mut self,
+        token: TexToken,
+        origin: Origin,
+    ) -> Result<Option<(RegisterKind, Glue)>, CompileError> {
+        if let Some(value) = self.page_measurement(token) {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.font_internal_dimension(token)? {
+            return Ok(Some((RegisterKind::Dimen, Glue::scalar(value))));
+        }
+        if let Some(value) = self.box_internal_dimension(token)? {
+            return Ok(Some((RegisterKind::Dimen, Glue::scalar(value))));
+        }
+        if let Some((kind, index)) = self.measurement_reference(token)? {
+            return Ok(Some((kind, self.measurement_value(kind, index))));
+        }
+        match self.primitive_meaning(token.kind) {
+            Some(Primitive::Dimension(Command::Gluestretch | Command::Glueshrink)) => {
+                let value = self.read_measurement(RegisterKind::Skip, origin)?;
+                let flex = if self.primitive_meaning(token.kind)
+                    == Some(Primitive::Dimension(Command::Gluestretch))
+                {
+                    value.stretch
+                } else {
+                    value.shrink
+                };
+                return Ok(Some((RegisterKind::Dimen, Glue::scalar(flex.amount))));
+            }
+            Some(Primitive::Dimension(Command::Mutoglue)) => {
+                return Ok(Some((
+                    RegisterKind::Skip,
+                    self.read_measurement(RegisterKind::Muskip, origin)?,
+                )));
+            }
+            Some(Primitive::Dimension(Command::Gluetomu)) => {
+                return Ok(Some((
+                    RegisterKind::Muskip,
+                    self.read_measurement(RegisterKind::Skip, origin)?,
+                )));
+            }
+            _ => {}
+        }
+        let kind = match self.primitive_meaning(token.kind) {
+            Some(Primitive::Dimension(Command::Dimexpr)) => RegisterKind::Dimen,
+            Some(Primitive::Dimension(Command::Glueexpr)) => RegisterKind::Skip,
+            Some(Primitive::Dimension(Command::Muexpr)) => RegisterKind::Muskip,
+            _ => return Ok(None),
+        };
+        if self.measurements.scanner_depth >= MAX_SCANNER_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "measurement expression nesting depth exceeded"));
+        }
+        self.measurements.scanner_depth += 1;
+        let result = self.measurement_expression(kind, origin, 0);
+        self.measurements.scanner_depth -= 1;
+        let value = result?;
+        if let Some(token) = self.next_nonspace_expanded()?
+            && self.primitive_meaning(token.kind) != Some(Primitive::Relax)
+        {
+            self.unread(token);
+        }
+        Ok(Some((kind, value)))
+    }
+
+    pub(super) fn dimension_integer_value(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        let value = self.read_measurement(RegisterKind::Skip, origin)?;
+        match command {
+            Command::Gluestretchorder => Ok(i64::from(value.stretch.order)),
+            Command::Glueshrinkorder => Ok(i64::from(value.shrink.order)),
+            _ => Err(self
+                .source_map
+                .error(origin, "expected internal measurement integer")),
+        }
+    }
+
+    pub(super) fn execute_dimension(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        global: bool,
+    ) -> Result<(), CompileError> {
+        if let Some(index) = command.parameter_index() {
+            return self.assign_measurement(command.parameter_kind(), index, global, origin);
+        }
+        if global && !command.assignment() {
+            return Err(self.source_map.error(
+                origin,
+                "global prefix must precede a measurement assignment",
+            ));
+        }
+        let kind = match command {
+            Command::Dimen | Command::Newdimen | Command::Dimendef => RegisterKind::Dimen,
+            Command::Skip | Command::Newskip | Command::Skipdef | Command::Newlength => {
+                RegisterKind::Skip
+            }
+            Command::Muskip | Command::Newmuskip | Command::Muskipdef => RegisterKind::Muskip,
+            Command::Setlength | Command::Addtolength => return self.latex_length(command, origin),
+            _ => {
+                return Err(self
+                    .source_map
+                    .error(origin, "measurement expression used as an assignment"));
+            }
+        };
+        match command {
+            Command::Dimen | Command::Skip | Command::Muskip => {
+                let index = self.read_measurement_index(origin)?;
+                self.assign_measurement(kind, index, global, origin)
+            }
+            Command::Dimendef | Command::Skipdef | Command::Muskipdef => {
+                let token = self.next_nonspace_raw()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing measurement alias target")
+                })?;
+                let target = self.target_key(token, "measurement register definition")?;
+                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
+                self.consume_optional_equals()?;
+                let index = self.read_measurement_index(origin)?;
+                self.assign_meaning(target, Meaning::MeasurementRegister(kind, index), global);
+                Ok(())
+            }
+            _ => {
+                let target = if command == Command::Newlength {
+                    self.length_target(origin)?
+                } else {
+                    let token = self.next_nonspace_raw()?.ok_or_else(|| {
+                        self.source_map
+                            .error(origin, "missing measurement allocation target")
+                    })?;
+                    self.target_key(token, "measurement register allocation")?
+                };
+                if command == Command::Newlength
+                    && self.bindings.get(&target).is_some_and(|meaning| {
+                        !matches!(
+                            meaning,
+                            Meaning::Undefined | Meaning::Primitive(Primitive::Relax)
+                        )
+                    })
+                {
+                    return Err(self
+                        .source_map
+                        .error(origin, "length control sequence is already defined"));
+                }
+                let slot = match kind {
+                    RegisterKind::Dimen => 0,
+                    RegisterKind::Skip => 1,
+                    RegisterKind::Muskip => 2,
+                };
+                let index = self.measurements.next[slot];
+                if index > MAX_REGISTER {
+                    return Err(self
+                        .source_map
+                        .error(origin, "measurement register allocation exhausted"));
+                }
+                self.measurements.next[slot] += 1;
+                self.assign_meaning(target, Meaning::MeasurementRegister(kind, index), true);
+                self.assign_measurement_value(kind, index, Glue::default(), true);
+                Ok(())
+            }
+        }
+    }
+
+    fn length_target(&mut self, origin: Origin) -> Result<Key, CompileError> {
+        let tokens = self.scan_argument(origin, true)?;
+        if tokens.len() != 1 {
+            return Err(self
+                .source_map
+                .error(origin, "length target must be one control sequence"));
+        }
+        self.target_key(tokens[0], "length assignment")
+    }
+
+    fn latex_length(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
+        let key = self.length_target(origin)?;
+        let (kind, index) = match self.bindings.get(&key) {
+            Some(Meaning::MeasurementRegister(kind, index)) => (*kind, *index),
+            _ => return Err(self.source_map.error(origin, "undefined length register")),
+        };
+        let tokens = self.scan_argument(origin, true)?;
+        self.frames.push(InputFrame::Boundary);
+        self.push_replay(tokens.to_vec(), false, origin)?;
+        let mut value = self.read_measurement(kind, origin)?;
+        while let Some(token) = self.next_nonspace_expanded()? {
+            if self.primitive_meaning(token.kind) != Some(Primitive::Relax) {
+                return Err(self
+                    .source_map
+                    .error(token.origin, "unexpected token in length value"));
+            }
+        }
+        debug_assert!(matches!(self.frames.last(), Some(InputFrame::Boundary)));
+        self.frames.pop();
+        if command == Command::Addtolength {
+            value =
+                self.add_measurements(self.measurement_value(kind, index), value, false, origin)?;
+        }
+        self.assign_measurement_value(kind, index, value, false);
+        Ok(())
+    }
+
+    pub(super) fn read_dimension(&mut self, origin: Origin) -> Result<i64, CompileError> {
+        Ok(self.read_measurement(RegisterKind::Dimen, origin)?.width)
+    }
+
+    /// A mu dimension is not a mu glue: mkern must leave a following `plus`
+    /// or `minus` token untouched for ordinary math character processing.
+    pub(super) fn read_mu_dimension(&mut self, origin: Origin) -> Result<i64, CompileError> {
+        Ok(self
+            .read_dimension_component(RegisterKind::Muskip, false, origin)?
+            .amount)
+    }
+
+    pub(super) fn dimension_condition(&mut self, origin: Origin) -> Result<bool, CompileError> {
+        let left = self.read_dimension(origin)?;
+        let relation = self.next_nonspace_expanded()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing dimension comparison relation")
+        })?;
+        let right = self.read_dimension(origin)?;
+        match relation.kind {
+            TexTokenKind::Character('<', CatCode::Other) => Ok(left < right),
+            TexTokenKind::Character('=', CatCode::Other) => Ok(left == right),
+            TexTokenKind::Character('>', CatCode::Other) => Ok(left > right),
+            _ => Err(self
+                .source_map
+                .error(relation.origin, "dimension comparison requires <, =, or >")),
+        }
+    }
+
+    pub(super) fn read_measurement(
+        &mut self,
+        kind: RegisterKind,
+        origin: Origin,
+    ) -> Result<Glue, CompileError> {
+        if self.measurements.scanner_depth >= MAX_SCANNER_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "measurement scanning depth exceeded"));
+        }
+        self.measurements.scanner_depth += 1;
+        let result = self.read_measurement_inner(kind, origin);
+        self.measurements.scanner_depth -= 1;
+        result
+    }
+
+    fn read_measurement_inner(
+        &mut self,
+        kind: RegisterKind,
+        origin: Origin,
+    ) -> Result<Glue, CompileError> {
+        let (token, negative) = self.measurement_signs(origin)?;
+        if let Some((source_kind, mut value)) = self.internal_measurement(token, origin)? {
+            self.check_measurement_units(kind, source_kind, token.origin)?;
+            if negative {
+                value = value.negated();
+            }
+            if kind == RegisterKind::Dimen {
+                return Ok(Glue::scalar(value.width));
+            }
+            if source_kind != RegisterKind::Dimen {
+                return Ok(value);
+            }
+            return self.read_glue_flex(kind, value, origin);
+        }
+        self.unread(token);
+        let width = self.read_dimension_component(kind, false, origin)?.amount;
+        let mut value = Glue::scalar(if negative { -width } else { width });
+        if kind != RegisterKind::Dimen {
+            value = self.read_glue_flex(kind, value, origin)?;
+        }
+        Ok(value)
+    }
+
+    fn read_glue_flex(
+        &mut self,
+        kind: RegisterKind,
+        mut value: Glue,
+        origin: Origin,
+    ) -> Result<Glue, CompileError> {
+        if self.measurement_keyword("plus", origin)? {
+            value.stretch = self.read_dimension_component(kind, true, origin)?;
+        }
+        if self.measurement_keyword("minus", origin)? {
+            value.shrink = self.read_dimension_component(kind, true, origin)?;
+        }
+        Ok(value)
+    }
+
+    fn measurement_signs(&mut self, origin: Origin) -> Result<(TexToken, bool), CompileError> {
+        let mut negative = false;
+        loop {
+            let token = self
+                .next_nonspace_expanded()?
+                .ok_or_else(|| self.source_map.error(origin, "missing measurement value"))?;
+            match token.kind {
+                TexTokenKind::Character('+', CatCode::Other) => {}
+                TexTokenKind::Character('-', CatCode::Other) => negative = !negative,
+                _ => return Ok((token, negative)),
+            }
+        }
+    }
+
+    fn read_dimension_component(
+        &mut self,
+        kind: RegisterKind,
+        infinite: bool,
+        origin: Origin,
+    ) -> Result<Flex, CompileError> {
+        let (token, negative) = self.measurement_signs(origin)?;
+        if let Some((source_kind, value)) = self.internal_measurement(token, origin)? {
+            self.check_measurement_units(kind, source_kind, token.origin)?;
+            return Ok(Flex {
+                amount: if negative { -value.width } else { value.width },
+                order: 0,
+            });
+        }
+        self.unread(token);
+        let coefficient = self.measurement_coefficient(origin)?;
+        let mut order = 0;
+        let mut trailing_space = true;
+        let amount = if infinite && self.measurement_keyword("fil", origin)? {
+            order = 1;
+            while self.measurement_keyword("l", origin)? {
+                order += 1;
+                if order > 3 {
+                    return Err(self.source_map.error(origin, "glue order exceeds filll"));
+                }
+            }
+            coefficient
+        } else {
+            if self.measurement_keyword("true", origin)? {
+                return Err(self.source_map.error(
+                    origin,
+                    "true units require TeX magnification state, which is not implemented",
+                ));
+            }
+            let token = self
+                .next_nonspace_expanded()?
+                .ok_or_else(|| self.source_map.error(origin, "missing measurement unit"))?;
+            if let Some((source_kind, value)) = self.internal_measurement(token, origin)? {
+                self.check_measurement_units(kind, source_kind, token.origin)?;
+                // TeX's internal-unit path jumps directly to attach_sign. An
+                // optional-space probe here would expand the next command
+                // before the destination assignment has taken effect.
+                trailing_space = false;
+                self.measurement_range(
+                    coefficient
+                        .checked_mul(value.width)
+                        .map(|value| value / UNITY),
+                    origin,
+                )?
+            } else {
+                self.unread(token);
+                self.measurement_unit(kind, coefficient, origin)?
+            }
+        };
+        if trailing_space {
+            self.consume_measurement_space()?;
+        }
+        let amount =
+            self.measurement_range(Some(if negative { -amount } else { amount }), origin)?;
+        if amount == 0 {
+            order = 0;
+        }
+        Ok(Flex { amount, order })
+    }
+
+    fn measurement_coefficient(&mut self, origin: Origin) -> Result<i64, CompileError> {
+        let token = self
+            .next_nonspace_expanded()?
+            .ok_or_else(|| self.source_map.error(origin, "missing measurement number"))?;
+        let decimal = matches!(
+            token.kind,
+            TexTokenKind::Character('0'..='9' | '.' | ',', CatCode::Other)
+        );
+        self.unread(token);
+        if !decimal {
+            let integer = self.read_integer(origin)?;
+            return integer.checked_mul(UNITY).ok_or_else(|| {
+                self.source_map
+                    .error(origin, "measurement coefficient overflow")
+            });
+        }
+        let mut integer = 0_i64;
+        let mut digits = [0_i64; 17];
+        let mut digit_count = 0;
+        let mut found = false;
+        let mut fraction = false;
+        loop {
+            let Some((token, _)) = self.next_expanded_token()? else {
+                break;
+            };
+            match token.kind {
+                TexTokenKind::Character(ch @ '0'..='9', CatCode::Other) => {
+                    found = true;
+                    let digit = i64::from(ch as u8 - b'0');
+                    if fraction {
+                        if digit_count < digits.len() {
+                            digits[digit_count] = digit;
+                            digit_count += 1;
+                        }
+                    } else {
+                        integer = integer
+                            .checked_mul(10)
+                            .and_then(|value| value.checked_add(digit))
+                            .filter(|value| *value <= super::MAX_TEX_INTEGER)
+                            .ok_or_else(|| {
+                                self.source_map
+                                    .error(token.origin, "measurement number is too large")
+                            })?;
+                    }
+                }
+                TexTokenKind::Character('.' | ',', CatCode::Other) if !fraction => {
+                    fraction = true;
+                }
+                TexTokenKind::Space => break,
+                _ => {
+                    self.unread(token);
+                    break;
+                }
+            }
+        }
+        if !found && !fraction {
+            return Err(self.source_map.error(origin, "expected measurement digits"));
+        }
+        let mut rounded = 0;
+        for digit in digits[..digit_count].iter().rev() {
+            rounded = (rounded + digit * 2 * UNITY) / 10;
+        }
+        Ok(integer * UNITY + (rounded + 1) / 2)
+    }
+
+    fn measurement_unit(
+        &mut self,
+        kind: RegisterKind,
+        coefficient: i64,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        // All finite TeX units have exactly two characters. Decode once;
+        // trying each keyword separately would replay and allocate for every
+        // failed candidate, multiplying work on the common pt/cm/em paths.
+        let first = self.next_nonspace_expanded()?;
+        let second = self.next_expanded_token()?.map(|(token, _)| token);
+        let character = |token: Option<TexToken>| match token.map(|token| token.kind) {
+            Some(TexTokenKind::Character(ch, CatCode::Letter | CatCode::Other))
+                if ch.is_ascii() =>
+            {
+                Some(ch.to_ascii_lowercase())
+            }
+            _ => None,
+        };
+        let unit = (character(first), character(second));
+        if kind == RegisterKind::Muskip {
+            if unit != (Some('m'), Some('u')) {
+                return Err(self.source_map.error(origin, "math glue requires mu units"));
+            }
+            return self.measurement_range(Some(coefficient), origin);
+        }
+        let (numerator, denominator) = match unit {
+            (Some('p'), Some('t')) => (1, 1),
+            (Some('p'), Some('c')) => (12, 1),
+            (Some('i'), Some('n')) => (7227, 100),
+            (Some('b'), Some('p')) => (7227, 7200),
+            (Some('c'), Some('m')) => (7227, 254),
+            (Some('m'), Some('m')) => (7227, 2540),
+            (Some('d'), Some('d')) => (1238, 1157),
+            (Some('c'), Some('c')) => (14856, 1157),
+            (Some('s'), Some('p')) => (1, UNITY),
+            (Some('e'), Some('m')) => (self.measurements.em, UNITY),
+            (Some('e'), Some('x')) => {
+                if !self.measurements.ex_known { return Err(self.source_map.error(origin, "active font has no known x-height for ex units")); }
+                (self.measurements.ex, UNITY)
+            },
+            _ => return Err(self.source_map.error(origin, "illegal or missing dimension unit (expected pt, pc, in, bp, cm, mm, dd, cc, sp, em, or ex)")),
+        };
+        self.measurement_range(
+            coefficient
+                .checked_mul(numerator)
+                .map(|value| value / denominator),
+            origin,
+        )
+    }
+
+    pub(super) fn measurement_keyword(
+        &mut self,
+        keyword: &str,
+        origin: Origin,
+    ) -> Result<bool, CompileError> {
+        let mut consumed = Vec::with_capacity(keyword.len());
+        for expected in keyword.chars() {
+            let token = if consumed.is_empty() {
+                self.next_nonspace_expanded()?
+            } else {
+                self.next_expanded_token()?.map(|(token, _)| token)
+            };
+            let Some(token) = token else {
+                if !consumed.is_empty() {
+                    self.back_replay(consumed, false, origin)?;
+                }
+                return Ok(false);
+            };
+            let matches = matches!(token.kind, TexTokenKind::Character(ch, CatCode::Letter | CatCode::Other) if ch.eq_ignore_ascii_case(&expected));
+            consumed.push(token);
+            if !matches {
+                self.back_replay(consumed, false, origin)?;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn consume_measurement_space(&mut self) -> Result<(), CompileError> {
+        if let Some((token, _)) = self.next_expanded_token()?
+            && token.kind != TexTokenKind::Space
+        {
+            self.unread(token);
+        }
+        Ok(())
+    }
+
+    fn check_measurement_units(
+        &self,
+        requested: RegisterKind,
+        source: RegisterKind,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if (requested == RegisterKind::Muskip) != (source == RegisterKind::Muskip) {
+            return Err(self
+                .source_map
+                .error(origin, "incompatible normal and math glue units"));
+        }
+        Ok(())
+    }
+
+    fn measurement_range(&self, value: Option<i64>, origin: Origin) -> Result<i64, CompileError> {
+        value
+            .filter(|value| (-MAX_DIMENSION..=MAX_DIMENSION).contains(value))
+            .ok_or_else(|| {
+                self.source_map.error(
+                    origin,
+                    "dimension overflow (allowed magnitude is 1073741823sp)",
+                )
+            })
+    }
+
+    pub(super) fn measurement_arithmetic(
+        &mut self,
+        primitive: Primitive,
+        global: bool,
+        origin: Origin,
+        first: TexToken,
+    ) -> Result<bool, CompileError> {
+        let Some((kind, index)) = self.measurement_reference(first)? else {
+            self.unread(first);
+            return Ok(false);
+        };
+        self.measurement_keyword("by", origin)?;
+        let current = self.measurement_value(kind, index);
+        let value = if primitive == Primitive::Advance {
+            let operand = self.read_measurement(kind, origin)?;
+            self.add_measurements(current, operand, false, origin)?
+        } else {
+            let operand = self.read_integer(origin)?;
+            self.scale_measurement(
+                current,
+                if primitive == Primitive::Multiply {
+                    operand
+                } else {
+                    1
+                },
+                if primitive == Primitive::Divide {
+                    operand
+                } else {
+                    1
+                },
+                false,
+                origin,
+            )?
+        };
+        self.assign_measurement_value(kind, index, value, global);
+        Ok(true)
+    }
+
+    fn add_measurements(
+        &self,
+        lhs: Glue,
+        rhs: Glue,
+        subtract: bool,
+        origin: Origin,
+    ) -> Result<Glue, CompileError> {
+        let rhs = if subtract { rhs.negated() } else { rhs };
+        let combine = |lhs: Flex, rhs: Flex| -> Result<Flex, CompileError> {
+            if lhs.amount == 0 {
+                return Ok(rhs);
+            }
+            if rhs.amount == 0 {
+                return Ok(lhs);
+            }
+            if lhs.order == rhs.order {
+                let amount = self.measurement_range(lhs.amount.checked_add(rhs.amount), origin)?;
+                Ok(Flex {
+                    amount,
+                    order: if amount == 0 { 0 } else { lhs.order },
+                })
+            } else if lhs.order > rhs.order {
+                Ok(lhs)
+            } else {
+                Ok(rhs)
+            }
+        };
+        Ok(Glue {
+            width: self.measurement_range(lhs.width.checked_add(rhs.width), origin)?,
+            stretch: combine(lhs.stretch, rhs.stretch)?,
+            shrink: combine(lhs.shrink, rhs.shrink)?,
+        })
+    }
+
+    fn scale_measurement(
+        &self,
+        value: Glue,
+        numerator: i64,
+        denominator: i64,
+        rounded: bool,
+        origin: Origin,
+    ) -> Result<Glue, CompileError> {
+        if denominator == 0 {
+            return Err(self
+                .source_map
+                .error(origin, "division by zero in measurement arithmetic"));
+        }
+        let scale = |amount: i64| -> Result<i64, CompileError> {
+            let product = amount.checked_mul(numerator).ok_or_else(|| {
+                self.source_map
+                    .error(origin, "measurement arithmetic overflow")
+            })?;
+            let mut result = product / denominator;
+            if rounded && (product % denominator).unsigned_abs() * 2 >= denominator.unsigned_abs() {
+                result += if (product < 0) == (denominator < 0) {
+                    1
+                } else {
+                    -1
+                };
+            }
+            self.measurement_range(Some(result), origin)
+        };
+        let stretch = scale(value.stretch.amount)?;
+        let shrink = scale(value.shrink.amount)?;
+        Ok(Glue {
+            width: scale(value.width)?,
+            stretch: Flex {
+                amount: stretch,
+                order: if stretch == 0 { 0 } else { value.stretch.order },
+            },
+            shrink: Flex {
+                amount: shrink,
+                order: if shrink == 0 { 0 } else { value.shrink.order },
+            },
+        })
+    }
+
+    fn measurement_expression(
+        &mut self,
+        kind: RegisterKind,
+        origin: Origin,
+        depth: usize,
+    ) -> Result<Glue, CompileError> {
+        let mut result = self.measurement_term(kind, origin, depth)?;
+        loop {
+            let Some(token) = self.next_nonspace_expanded()? else {
+                return Ok(result);
+            };
+            let subtract = match token.kind {
+                TexTokenKind::Character('+', CatCode::Other) => false,
+                TexTokenKind::Character('-', CatCode::Other) => true,
+                _ => {
+                    self.unread(token);
+                    return Ok(result);
+                }
+            };
+            let rhs = self.measurement_term(kind, origin, depth)?;
+            result = self.add_measurements(result, rhs, subtract, token.origin)?;
+        }
+    }
+
+    fn measurement_term(
+        &mut self,
+        kind: RegisterKind,
+        origin: Origin,
+        depth: usize,
+    ) -> Result<Glue, CompileError> {
+        let mut value = self.measurement_factor(kind, origin, depth)?;
+        loop {
+            let Some(token) = self.next_nonspace_expanded()? else {
+                return Ok(value);
+            };
+            match token.kind {
+                TexTokenKind::Character('*', CatCode::Other) => {
+                    let numerator = self.measurement_integer_factor(origin, depth)?;
+                    let next = self.next_nonspace_expanded()?;
+                    let denominator = if next.is_some_and(|token| {
+                        token.kind == TexTokenKind::Character('/', CatCode::Other)
+                    }) {
+                        self.measurement_integer_factor(origin, depth)?
+                    } else {
+                        if let Some(next) = next {
+                            self.unread(next);
+                        }
+                        1
+                    };
+                    value =
+                        self.scale_measurement(value, numerator, denominator, true, token.origin)?;
+                }
+                TexTokenKind::Character('/', CatCode::Other) => {
+                    let denominator = self.measurement_integer_factor(origin, depth)?;
+                    value = self.scale_measurement(value, 1, denominator, true, token.origin)?;
+                }
+                _ => {
+                    self.unread(token);
+                    return Ok(value);
+                }
+            }
+        }
+    }
+
+    fn measurement_factor(
+        &mut self,
+        kind: RegisterKind,
+        origin: Origin,
+        depth: usize,
+    ) -> Result<Glue, CompileError> {
+        if depth >= MAX_SCANNER_DEPTH || self.measurements.scanner_depth >= MAX_SCANNER_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "measurement expression nesting depth exceeded"));
+        }
+        let (token, negative) = self.measurement_signs(origin)?;
+        let value = if token.kind == TexTokenKind::Character('(', CatCode::Other) {
+            self.measurements.scanner_depth += 1;
+            let result = self.measurement_expression(kind, origin, depth + 1);
+            self.measurements.scanner_depth -= 1;
+            let value = result?;
+            let close = self.next_nonspace_expanded()?.ok_or_else(|| {
+                self.source_map
+                    .error(token.origin, "unclosed measurement expression parenthesis")
+            })?;
+            if close.kind != TexTokenKind::Character(')', CatCode::Other) {
+                return Err(self.source_map.error(
+                    close.origin,
+                    "expected closing measurement expression parenthesis",
+                ));
+            }
+            value
+        } else {
+            self.unread(token);
+            self.read_measurement(kind, origin)?
+        };
+        Ok(if negative { value.negated() } else { value })
+    }
+
+    fn measurement_integer_factor(
+        &mut self,
+        origin: Origin,
+        depth: usize,
+    ) -> Result<i64, CompileError> {
+        self.extra_factor(origin, depth)
+    }
+
+    pub(super) fn push_measurement(
+        &mut self,
+        kind: RegisterKind,
+        value: Glue,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let text = measurement_text(kind, value);
+        self.push_replay(
+            text.chars()
+                .map(|ch| TexToken {
+                    kind: if ch == ' ' {
+                        TexTokenKind::Space
+                    } else {
+                        TexTokenKind::Character(ch, CatCode::Other)
+                    },
+                    origin,
+                })
+                .collect(),
+            false,
+            origin,
+        )
+    }
+}
+
+pub(super) fn measurement_text(kind: RegisterKind, value: Glue) -> String {
+    let mut text = print_scaled(value.width);
+    text.push_str(if kind == RegisterKind::Muskip {
+        "mu"
+    } else {
+        "pt"
+    });
+    if kind != RegisterKind::Dimen {
+        for (keyword, flex) in [(" plus ", value.stretch), (" minus ", value.shrink)] {
+            if flex.amount == 0 {
+                continue;
+            }
+            text.push_str(keyword);
+            text.push_str(&print_scaled(flex.amount));
+            text.push_str(match flex.order {
+                0 if kind == RegisterKind::Muskip => "mu",
+                0 => "pt",
+                1 => "fil",
+                2 => "fill",
+                _ => "filll",
+            });
+        }
+    }
+    text
+}
+
+pub(super) fn print_scaled(value: i64) -> String {
+    let mut result = String::new();
+    if value < 0 {
+        result.push('-');
+    }
+    let value = value.abs();
+    result.push_str(&(value / UNITY).to_string());
+    result.push('.');
+    let mut remainder = 10 * (value % UNITY) + 5;
+    let mut delta = 10;
+    loop {
+        if delta > UNITY {
+            remainder += UNITY / 2 - 50_000;
+        }
+        result.push(char::from(b'0' + (remainder / UNITY) as u8));
+        remainder = 10 * (remainder % UNITY);
+        delta *= 10;
+        if remainder <= delta {
+            break;
+        }
+    }
+    result
+}

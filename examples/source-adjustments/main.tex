@@ -1,0 +1,37 @@
+% Unformatted TeX job. Supply explicit Computer Modern TFM/PFB bindings.
+\catcode123=1 \catcode125=2 \catcode35=6 \catcode36=3
+\font\roman=cmr10 \font\heading=cmr10 at16pt
+\font\symbols=cmsy10 \font\extensions=cmex10
+\textfont0=\roman \scriptfont0=\roman \scriptscriptfont0=\roman
+\textfont1=\roman \scriptfont1=\roman \scriptscriptfont1=\roman
+\textfont2=\symbols \scriptfont2=\symbols \scriptscriptfont2=\symbols
+\textfont3=\extensions \scriptfont3=\extensions \scriptscriptfont3=\extensions
+\roman \hsize=320pt \vsize=600pt \maxdepth=4pt \topskip=16pt
+\baselineskip=20pt \lineskip=3pt \lineskiplimit=0pt
+\parindent=12pt \parskip=12pt \parfillskip=0pt plus1fil
+\pretolerance=10000 \tolerance=10000 \linepenalty=10
+\def\note#1{\kern6pt\hbox{\kern18pt #1}\kern6pt}
+
+\hbox{\heading Source TeX adjustments}
+This paragraph places an annotation immediately below its first line.
+\vadjust{\kern4pt\note{An ordinary adjustment follows its owning line.}}
+The remaining text continues with the usual line spacing and paragraph shape.
+The annotation is a real vertical list, with its own paragraph parameters.
+\par
+
+\noindent
+This paragraph has material which migrates before its line.
+\vadjust pre{\note{A pre-adjustment precedes the line and its baseline glue.}}
+The material keeps its source origins and does not contribute horizontal width.
+\par
+
+\hbox{A directly constructed box\vadjust{\note{Its adjustment follows the box.}}}
+
+\setbox0=\hbox{A stored box\vadjust{\note{Unboxing releases this adjustment into the new line.}}}
+\hbox{\copy0\kern12pt (the copy keeps its adjustment inside)}
+\hbox{\unhcopy0}
+
+\noindent Inline math can also carry an adjustment:
+$a+b\vadjust{\note{The math adjustment follows the paragraph line.}}=c$.
+\par
+\end

@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "diagnostic-contexts",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/contexts.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/contexts.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-macros",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/macros.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/macros.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-meanings",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/meanings.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/meanings.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-noexpand",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/noexpand.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/noexpand.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-outer",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/outer.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/outer.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-printing",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/printing.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/printing.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-spaces",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/spaces.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/spaces.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-tokens",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/tokens.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/tokens.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-values",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/values.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/values.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    }
+  ]
+}

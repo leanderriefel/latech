@@ -1,0 +1,5110 @@
+//! A deliberately bounded, lazy TeX tokenizer and macro executor.
+//!
+//! Source characters are tokenized only when requested. Macro definitions and
+//! arguments retain their already-tokenized category codes. Unsupported
+//! execution syntax is reported explicitly rather than silently discarded.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::{CompileError, InputProvider, Origin, SourceFile, SourceMap, Span};
+
+mod alignment_tails;
+mod alignments;
+mod bindings;
+pub(crate) mod boxes;
+mod callbacks;
+mod characters;
+mod conditionals;
+mod diagnostics;
+mod end_of_file;
+mod error_help;
+pub(crate) use characters::NativeMathCapture;
+pub(crate) mod dimensions;
+mod expansion;
+mod fonts;
+pub use fonts::{TexFontSnapshot, TexFontSource};
+mod format;
+pub use format::TexFormat;
+pub(crate) mod format_io;
+pub use format_io::MAX_NATIVE_FORMAT_BYTES;
+mod frozen;
+mod generated_input;
+mod hyphenation;
+pub use hyphenation::HyphenationPoint;
+mod display_math;
+mod insertions;
+mod latex;
+mod line_break;
+mod marks;
+mod math_execution;
+mod math_list;
+mod outer;
+mod page;
+mod page_break;
+mod paragraph;
+mod paragraph_hyphenation;
+pub use page::ShippedPage;
+pub use paragraph::ParagraphStatistics;
+pub use specials::ShippedSpecial;
+mod parameters;
+mod primitives;
+mod provenance;
+mod reconstitution;
+mod runtime;
+mod scoping;
+mod shipout;
+pub use shipout::{ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
+mod specials;
+mod streams;
+mod token_lists;
+mod utilities;
+mod vertical_break;
+
+/// Maximum nested replacement/argument frames. Tail expansion is separately
+/// bounded by `MAX_UNPRODUCTIVE_EXPANSIONS`.
+pub const MAX_EXPANSION_DEPTH: usize = 128;
+/// Maximum raw tokens consumed during one engine run.
+pub const MAX_TOKEN_BUDGET: usize = 2_000_000;
+/// Initialization constructs a format through millions of ordinary macro
+/// expansions before any document token can be delivered. Keep that work
+/// bounded independently of the interactive document execution profile.
+pub const MAX_INITIALIZATION_TOKEN_BUDGET: usize = 64_000_000;
+/// Maximum explicit job budget; the normal document/initialization defaults
+/// remain separate. Other memory, input and recursion bounds still apply.
+pub const MAX_EXECUTION_TOKEN_BUDGET: usize = 1_024_000_000;
+/// Stop expansion cycles which never deliver a token to an execution scanner.
+pub const MAX_UNPRODUCTIVE_EXPANSIONS: usize = 4_096;
+const MAX_TEX_INTEGER: i64 = 2_147_483_647;
+pub const MAX_INPUT_DEPTH: usize = 32;
+pub const MAX_INPUT_FILES: usize = 256;
+pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// How immutable UTF-8 source snapshots enter the execution tokenizer.
+/// This affects physical input, not already-tokenized macro bodies or `char`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TexInputMode {
+    /// Read Unicode scalar values, as used by the native article frontend.
+    #[default]
+    Unicode,
+    /// Read each physical UTF-8 byte as a classic TeX character 0..255.
+    /// Hosts still validate source snapshots as UTF-8 before execution.
+    ClassicBytes,
+}
+
+impl TexInputMode {
+    fn characters(self, text: &str) -> impl Iterator<Item = char> {
+        let unicode = (self == Self::Unicode).then(|| text.chars());
+        let bytes = (self == Self::ClassicBytes).then(|| text.bytes());
+        unicode
+            .into_iter()
+            .flatten()
+            .chain(bytes.into_iter().flatten().map(char::from))
+    }
+}
+
+/// TeX's category numbers, including categories this article profile rejects.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CatCode {
+    Escape = 0,
+    BeginGroup = 1,
+    EndGroup = 2,
+    MathShift = 3,
+    AlignmentTab = 4,
+    EndOfLine = 5,
+    Parameter = 6,
+    Superscript = 7,
+    Subscript = 8,
+    Ignored = 9,
+    Space = 10,
+    Letter = 11,
+    Other = 12,
+    Active = 13,
+    Comment = 14,
+    Invalid = 15,
+}
+
+impl CatCode {
+    fn from_number(value: u32) -> Option<Self> {
+        Some(match value {
+            0 => Self::Escape,
+            1 => Self::BeginGroup,
+            2 => Self::EndGroup,
+            3 => Self::MathShift,
+            4 => Self::AlignmentTab,
+            5 => Self::EndOfLine,
+            6 => Self::Parameter,
+            7 => Self::Superscript,
+            8 => Self::Subscript,
+            9 => Self::Ignored,
+            10 => Self::Space,
+            11 => Self::Letter,
+            12 => Self::Other,
+            13 => Self::Active,
+            14 => Self::Comment,
+            15 => Self::Invalid,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TexTokenKind {
+    Character(char, CatCode),
+    Space,
+    Control(u32),
+    Active(char),
+    /// An internal font identifier, stable if its source alias is redefined.
+    Font(u16),
+    MathCharacter(u16),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TexToken {
+    pub kind: TexTokenKind,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum Key {
+    Control(u32),
+    Active(char),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Primitive {
+    Callback(callbacks::Command),
+    Utility(utilities::Command),
+    Parameter(parameters::Command),
+    Runtime(runtime::Command),
+    Character(characters::Command),
+    Stream(streams::Command),
+    Font(fonts::Command),
+    Math(math_execution::Command),
+    Box(boxes::Command),
+    Page(page::Command),
+    Mark(marks::Command),
+    Insertion(insertions::Command),
+    Alignment(alignments::Command),
+    Hyphenation(hyphenation::Command),
+    Expansion(expansion::Command),
+    Protected,
+    Dimension(dimensions::Command),
+    Latex(latex::Command),
+    Extra(primitives::Command),
+    Def,
+    Gdef,
+    Edef,
+    Xdef,
+    Long,
+    Outer,
+    Newcommand,
+    Renewcommand,
+    Providecommand,
+    Newenvironment,
+    Renewenvironment,
+    Let,
+    Catcode,
+    Global,
+    Begingroup,
+    Endgroup,
+    Relax,
+    ExplicitSpace,
+    /// Private let-snapshotted relax with TeX's no_expand_flag=257.
+    NoexpandRelax,
+    Noexpand,
+    Expandafter,
+    Csname,
+    Endcsname,
+    Iftrue,
+    Unless,
+    Iffalse,
+    Ifdefined,
+    Ifcsname,
+    Iffontchar,
+    Ifincsname,
+    Ifx,
+    Ifnum,
+    If,
+    Ifcat,
+    Ifodd,
+    Ifcase,
+    Or,
+    Else,
+    Fi,
+    Count,
+    Newcount,
+    The,
+    Number,
+    Advance,
+    Multiply,
+    Divide,
+    Input,
+    Endinput,
+    Include,
+    Makeatletter,
+    Makeatother,
+}
+
+#[derive(Clone)]
+enum Meaning {
+    MathCharacter(u16),
+    Font(u16),
+    Primitive(Primitive),
+    Macro(Rc<Macro>),
+    /// A `\let` value, or an article builtin. Returned without a second
+    /// meaning lookup, so it snapshots its source even after redefinition.
+    Token(TexTokenKind),
+    CountRegister(u16),
+    CharacterCode(u32),
+    TokenRegister(u16),
+    MeasurementRegister(dimensions::RegisterKind, u16),
+    Undefined,
+}
+
+struct Macro {
+    protected: bool,
+    outer: bool,
+    parameter_chars: [char; 9],
+    params: u8,
+    used_parameters: u16,
+    optional_default: Option<Rc<[TexToken]>>,
+    prefix: Rc<[TexTokenKind]>,
+    delimiters: Vec<Rc<[TexTokenKind]>>,
+    long: bool,
+    body: Rc<[BodyItem]>,
+    definition: Origin,
+}
+
+impl Macro {
+    fn parameter_usage(body: &[BodyItem]) -> u16 {
+        body.iter().fold(0, |used, item| match item {
+            BodyItem::Parameter(parameter) => used | (1 << parameter),
+            BodyItem::Token(_) => used,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BodyItem {
+    Token(TexToken),
+    Parameter(u8),
+}
+
+enum InputFrame {
+    LatexReturn {
+        resource: usize,
+        origin: Origin,
+    },
+    File {
+        source: Rc<str>,
+        cursor: usize,
+        limit: usize,
+        base: usize,
+        source_index: usize,
+        line_state: LineState,
+        restore_at_catcode: Option<CatCode>,
+        synthetic_endline_consumed: bool,
+        input_line: Option<InputLine>,
+    },
+    Body {
+        definition: Rc<Macro>,
+        index: usize,
+        args: Vec<Rc<[TexToken]>>,
+        trace: u32,
+    },
+    Argument {
+        tokens: Rc<[TexToken]>,
+        index: usize,
+        trace: u32,
+        parent: Option<ArgumentParent>,
+    },
+    Replay {
+        tokens: Rc<[TexToken]>,
+        index: usize,
+        frozen: bool,
+    },
+    AlignmentTemplate {
+        alignment: u64,
+        tokens: Rc<[TexToken]>,
+        index: usize,
+        prefix: bool,
+        trace: u32,
+        end: u32,
+        emitted_end: bool,
+        origin: Origin,
+    },
+    Noexpand {
+        token: TexToken,
+    },
+    /// A constructed control token reinserted by TeX's back_input operation.
+    BackedUp {
+        token: TexToken,
+    },
+    Boundary,
+    CloseFrontendGroup {
+        origin: Origin,
+        expected_depth: usize,
+    },
+    OutputEnd {
+        origin: Origin,
+    },
+}
+
+enum FrameStep {
+    Token(TexToken, bool),
+    Argument(Rc<[TexToken]>, u32, Option<ArgumentParent>),
+    Pop,
+    AlignmentPrefixEnd(u64, Origin),
+}
+
+struct ArgumentParent {
+    definition: Rc<Macro>,
+    trace: u32,
+}
+
+#[derive(Clone, Copy)]
+enum LineState {
+    NewLine,
+    MidLine,
+    SkipBlanks,
+}
+
+#[derive(Clone, Copy)]
+struct InputLine {
+    end: usize,
+    raw_end: usize,
+    next: usize,
+    endline: Option<char>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum GroupKind {
+    Brace,
+    Explicit,
+    Frontend,
+    Output,
+    MathShift,
+    MathGroup,
+    MathLeft,
+    Insert,
+    MathChoice,
+    Alignment,
+    NoAlign,
+}
+
+struct Conditional {
+    origin: Origin,
+    /// e-TeX's one-based conditional code, negated for `\unless`.
+    type_code: i8,
+    /// TeX's if_code limit: operands are still being scanned.
+    pending: bool,
+    in_else: bool,
+    case: bool,
+}
+
+struct Group {
+    kind: GroupKind,
+    // TeX's currentgrouptype code is independent of our closure dispatch:
+    // constructed boxes and discretionary fragments still close with `}`.
+    source_type: u8,
+    origin: Origin,
+    undo_start: usize,
+    saved: HashSet<scoping::SavedKey>,
+    after: Vec<TexToken>,
+}
+
+enum Undo {
+    Character(characters::Table, char, i64),
+    Sfcode(char, i64),
+    Parshape(Rc<[(i64, i64)]>),
+    Font(u16),
+    Box(u16, Option<Rc<boxes::TexBox>>),
+    MathFamilyFont(u8, fonts::MathFontSize, u16),
+    IntegerParameter(usize, i64),
+    Meaning(Key, Option<Meaning>),
+    Catcode(char, CatCode),
+    Count(u16, i64),
+    Toks(u16, Rc<[TexToken]>),
+    Measurement(dimensions::RegisterKind, u16, dimensions::Glue),
+    MeasurementFont(i64, i64, bool),
+}
+
+/// Lazy source snapshots and scoped execution state. File access is supplied by
+/// the caller, so the same engine works with disk and browser project files.
+pub struct TexEngine<'a> {
+    alignments: alignments::State,
+    alignment_tails: alignment_tails::State,
+    math: math_execution::State,
+    callbacks: callbacks::State,
+    end_of_file: end_of_file::State,
+    provenance: provenance::State,
+    runtime: runtime::State,
+    characters: characters::State,
+    streams: streams::State,
+    fonts: fonts::State,
+    boxes: boxes::State,
+    marks: marks::State,
+    page: page::State,
+    hyphenation: hyphenation::State,
+    integer_parameters: [i64; 6],
+    primitive_labels: Vec<(Primitive, u32)>,
+    scanner_context: Option<outer::ScannerContext>,
+    definition_scanner_depth: usize,
+    literal_collection: bool,
+    measurements: dimensions::State,
+    latex: latex::State,
+    source: Rc<str>,
+    input_mode: TexInputMode,
+    input_mode_locked: bool,
+    provider: Option<&'a mut dyn InputProvider>,
+    source_index: usize,
+    source_base: usize,
+    source_limit: usize,
+    synthetic_endline_consumed: bool,
+    input_line: Option<InputLine>,
+    input_bytes: usize,
+    scanning_input_name: bool,
+    scanning_csname: bool,
+    cursor: usize,
+    line_state: LineState,
+    ascii_catcodes: [CatCode; 128],
+    unicode_catcodes: HashMap<char, CatCode>,
+    source_map: SourceMap,
+    name_ids: HashMap<String, u32>,
+    bindings: bindings::Bindings,
+    counts: HashMap<u16, i64>,
+    next_count: u16,
+    toks: HashMap<u16, Rc<[TexToken]>>,
+    next_toks: u16,
+    definition_depth: usize,
+    expanded_token_depth: usize,
+    frames: Vec<InputFrame>,
+    empty_argument: Rc<[TexToken]>,
+    lookahead: Option<TexToken>,
+    lookahead_frozen: bool,
+    raw_frozen: bool,
+    raw_noexpand: bool,
+    /// Last completed token frame, retained only until the next raw read for
+    /// diagnostic context. It is not pending execution or saved format state.
+    diagnostic_frame: Option<InputFrame>,
+    diagnostic_backup: Option<TexToken>,
+    diagnostic_reports: usize,
+    diagnostic_bytes: usize,
+    expand_after_depth: usize,
+    number_depth: usize,
+    groups: Vec<Group>,
+    conditionals: Vec<Conditional>,
+    conditional_relax: Option<u32>,
+    undo: Vec<Undo>,
+    raw_tokens: usize,
+    token_budget: usize,
+    unproductive_expansions: usize,
+}
+
+impl<'a> TexEngine<'a> {
+    pub fn new(source: &'a str) -> Self {
+        let source: Rc<str> = Rc::from(source);
+        let mut engine = Self {
+            alignments: alignments::State::default(),
+            alignment_tails: alignment_tails::State::default(),
+            math: math_execution::State::default(),
+            callbacks: callbacks::State::default(),
+            end_of_file: end_of_file::State::default(),
+            provenance: provenance::State::default(),
+            runtime: runtime::State::default(),
+            characters: characters::State::default(),
+            streams: streams::State::default(),
+            fonts: fonts::State::default(),
+            boxes: boxes::State::default(),
+            marks: marks::State::default(),
+            page: page::State::default(),
+            hyphenation: hyphenation::State::default(),
+            integer_parameters: [92, 0, 13, 45, -1, 0],
+            primitive_labels: Vec::new(),
+            scanner_context: None,
+            definition_scanner_depth: 0,
+            literal_collection: false,
+            measurements: dimensions::State::default(),
+            latex: latex::State::default(),
+            source: Rc::clone(&source),
+            input_mode: TexInputMode::Unicode,
+            input_mode_locked: false,
+            provider: None,
+            source_index: 0,
+            source_base: 0,
+            source_limit: source.len(),
+            synthetic_endline_consumed: false,
+            input_line: None,
+            input_bytes: source.len(),
+            scanning_input_name: false,
+            scanning_csname: false,
+            cursor: 0,
+            line_state: LineState::NewLine,
+            ascii_catcodes: default_ascii_catcodes(),
+            unicode_catcodes: HashMap::new(),
+            source_map: SourceMap {
+                main_source: 0,
+                stream_sources: Vec::new(),
+                generated_sources: Vec::new(),
+                managed_sources: Vec::new(),
+                generated_files: Vec::new(),
+                binary_sources: Vec::new(),
+                binary_main: 0,
+                metadata_sources: Vec::new(),
+                managed_metadata_sources: Vec::new(),
+                sources: vec![SourceFile {
+                    path: "<memory>".to_owned(),
+                    text: Rc::clone(&source),
+                    included_from: None,
+                    span: Span {
+                        start: 0,
+                        end: source.len(),
+                    },
+                }],
+                names: Vec::new(),
+                expansions: Vec::new(),
+                warnings: Vec::new(),
+            },
+            name_ids: HashMap::new(),
+            bindings: bindings::Bindings::default(),
+            counts: HashMap::new(),
+            next_count: 10,
+            toks: HashMap::new(),
+            next_toks: 10,
+            definition_depth: 0,
+            expanded_token_depth: 0,
+            frames: Vec::new(),
+            empty_argument: Rc::from([]),
+            lookahead: None,
+            lookahead_frozen: false,
+            raw_frozen: false,
+            raw_noexpand: false,
+            diagnostic_frame: None,
+            diagnostic_backup: None,
+            diagnostic_reports: 0,
+            diagnostic_bytes: 0,
+            expand_after_depth: 0,
+            number_depth: 0,
+            groups: Vec::new(),
+            conditionals: Vec::new(),
+            conditional_relax: None,
+            undo: Vec::new(),
+            raw_tokens: 0,
+            token_budget: MAX_TOKEN_BUDGET,
+            unproductive_expansions: 0,
+        };
+        for (name, primitive) in [
+            ("def", Primitive::Def),
+            ("gdef", Primitive::Gdef),
+            ("edef", Primitive::Edef),
+            ("xdef", Primitive::Xdef),
+            ("long", Primitive::Long),
+            ("outer", Primitive::Outer),
+            ("protected", Primitive::Protected),
+            ("newcommand", Primitive::Newcommand),
+            ("renewcommand", Primitive::Renewcommand),
+            ("providecommand", Primitive::Providecommand),
+            ("newenvironment", Primitive::Newenvironment),
+            ("renewenvironment", Primitive::Renewenvironment),
+            ("let", Primitive::Let),
+            ("catcode", Primitive::Catcode),
+            ("global", Primitive::Global),
+            ("begingroup", Primitive::Begingroup),
+            ("endgroup", Primitive::Endgroup),
+            ("relax", Primitive::Relax),
+            (" ", Primitive::ExplicitSpace),
+            ("noexpand", Primitive::Noexpand),
+            ("expandafter", Primitive::Expandafter),
+            ("csname", Primitive::Csname),
+            ("endcsname", Primitive::Endcsname),
+            ("iftrue", Primitive::Iftrue),
+            ("unless", Primitive::Unless),
+            ("iffalse", Primitive::Iffalse),
+            ("ifdefined", Primitive::Ifdefined),
+            ("ifcsname", Primitive::Ifcsname),
+            ("iffontchar", Primitive::Iffontchar),
+            ("ifincsname", Primitive::Ifincsname),
+            ("ifx", Primitive::Ifx),
+            ("ifnum", Primitive::Ifnum),
+            ("if", Primitive::If),
+            ("ifcat", Primitive::Ifcat),
+            ("ifodd", Primitive::Ifodd),
+            ("ifcase", Primitive::Ifcase),
+            ("or", Primitive::Or),
+            ("else", Primitive::Else),
+            ("fi", Primitive::Fi),
+            ("count", Primitive::Count),
+            ("newcount", Primitive::Newcount),
+            ("the", Primitive::The),
+            ("number", Primitive::Number),
+            ("advance", Primitive::Advance),
+            ("multiply", Primitive::Multiply),
+            ("divide", Primitive::Divide),
+            ("input", Primitive::Input),
+            ("endinput", Primitive::Endinput),
+            ("include", Primitive::Include),
+            ("makeatletter", Primitive::Makeatletter),
+            ("makeatother", Primitive::Makeatother),
+        ] {
+            let id = engine.intern(name);
+            engine
+                .bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+        }
+        for name in [
+            "documentclass",
+            "begin",
+            "end",
+            "par",
+            "newpage",
+            "smallskip",
+            "medskip",
+            "bigskip",
+            "%",
+            "$",
+            "#",
+            "&",
+            "_",
+            "{",
+            "}",
+            "textbackslash",
+            "textasciitilde",
+            "textasciicircum",
+            "title",
+            "author",
+            "date",
+            "maketitle",
+            "section",
+            "subsection",
+            "subsubsection",
+            "paragraph",
+            "textbf",
+            "textit",
+            "emph",
+            "textrm",
+            "texttt",
+            "textsf",
+            "textnormal",
+            "centering",
+            "noindent",
+            "label",
+            "ref",
+            "eqref",
+            "pageref",
+            "item",
+            "hline",
+            "multicolumn",
+            "frac",
+            "sqrt",
+            "quad",
+            "qquad",
+            "cdot",
+            "times",
+            "leq",
+            "geq",
+            "neq",
+            "alpha",
+            "beta",
+            "gamma",
+            "delta",
+            "epsilon",
+            "theta",
+            "lambda",
+            "mu",
+            "pi",
+            "sigma",
+            "phi",
+            "omega",
+            "sum",
+            "int",
+            "left",
+            "right",
+            "(",
+            ")",
+            "[",
+            "]",
+            "includegraphics",
+            "usepackage",
+            "RequirePackage",
+            "ProvidesPackage",
+            "NeedsTeXFormat",
+            "bibliography",
+            "cite",
+            "tableofcontents",
+            "bfseries",
+            "itshape",
+            "normalfont",
+            "normalsize",
+            "tiny",
+            "small",
+            "large",
+            "Large",
+            "huge",
+            "today",
+            "vspace",
+            "hspace",
+            "linebreak",
+            "newline",
+            "\\",
+            "mathrm",
+            "mathit",
+            "text",
+            "operatorname",
+            "Gamma",
+            "Delta",
+            "Theta",
+            "Lambda",
+            "Pi",
+            "Sigma",
+            "Phi",
+            "Omega",
+            "approx",
+            "infty",
+            "pm",
+            "mp",
+            "to",
+            "rightarrow",
+            "leftarrow",
+            "in",
+            "notin",
+            "subset",
+            "cup",
+            "cap",
+            "prod",
+            "partial",
+            "nabla",
+            "ldots",
+            "dots",
+            "le",
+            "ge",
+            "ne",
+            ",",
+            ":",
+            ";",
+            "!",
+            "|",
+        ] {
+            let id = engine.intern(name);
+            engine
+                .bindings
+                .insert(Key::Control(id), Meaning::Token(TexTokenKind::Control(id)));
+        }
+        // TeX tokenizes an escape followed by a physical endline as \^^M.
+        for name in crate::math::command_names() {
+            let id = engine.intern(name);
+            if engine.bindings.get(&Key::Control(id)).is_none() {
+                engine
+                    .bindings
+                    .insert(Key::Control(id), Meaning::Token(TexTokenKind::Control(id)));
+            }
+        }
+        // The plain/article bootstrap gives that control symbol a space meaning.
+        let endline_id = engine.intern("\r");
+        engine.bindings.insert(
+            Key::Control(endline_id),
+            Meaning::Primitive(Primitive::ExplicitSpace),
+        );
+        engine
+            .bindings
+            .insert(Key::Active('~'), Meaning::Token(TexTokenKind::Active('~')));
+        // Native rendering operations live below the source-executed kernel and
+        // classes. Public definitions may wrap or replace them without recursion.
+        for name in [
+            "title",
+            "author",
+            "date",
+            "maketitle",
+            "section",
+            "subsection",
+            "subsubsection",
+            "textbf",
+            "textit",
+            "emph",
+            "textrm",
+            "textnormal",
+            "bfseries",
+            "itshape",
+            "normalfont",
+            "normalsize",
+            "tiny",
+            "small",
+            "large",
+            "Large",
+            "huge",
+            "centering",
+            "noindent",
+            "label",
+            "ref",
+            "eqref",
+            "begin",
+            "end",
+        ] {
+            let target = engine.intern(name);
+            let alias = engine.intern(&format!("latech@native@{name}"));
+            engine.bindings.insert(
+                Key::Control(alias),
+                Meaning::Token(TexTokenKind::Control(target)),
+            );
+        }
+        engine.register_latex_primitives();
+        engine.register_extra_primitives();
+        engine.register_dimension_primitives();
+        engine.register_expansion_primitives();
+        engine.register_font_primitives();
+        engine.register_math_primitives();
+        engine.register_box_primitives();
+        engine.register_mark_primitives();
+        engine.register_insertion_primitives();
+        engine.register_alignment_primitives();
+        engine.register_box_split_parameters();
+        engine.register_character_primitives();
+        engine.register_stream_primitives();
+        engine.register_runtime_primitives();
+        engine.register_utility_primitives();
+        engine.register_callback_primitives();
+        engine.register_end_of_file_parameter();
+        engine.register_error_help_parameter();
+        let space_token = engine.intern("latech@spacetoken");
+        engine.bindings.insert(
+            Key::Control(space_token),
+            Meaning::Token(TexTokenKind::Space),
+        );
+        for name in [
+            "newcommand",
+            "renewcommand",
+            "providecommand",
+            "newenvironment",
+            "renewenvironment",
+        ] {
+            let id = engine.intern(name);
+            let alias = engine.intern(&format!("latech@{name}"));
+            let meaning = engine.bindings[&Key::Control(id)].clone();
+            engine.bindings.insert(Key::Control(alias), meaning);
+        }
+        for (id, name) in engine.source_map.names.iter().enumerate() {
+            if !name.starts_with("latech@")
+                && let Some(Meaning::Primitive(primitive)) =
+                    engine.bindings.get(&Key::Control(id as u32))
+                && !engine.primitive_labels.iter().any(|(p, _)| p == primitive)
+            {
+                engine.primitive_labels.push((*primitive, id as u32));
+            }
+        }
+        engine
+    }
+
+    pub fn with_provider(source: &'a str, path: &str, provider: &'a mut dyn InputProvider) -> Self {
+        let mut engine = Self::new(source);
+        if let Some(clock) = provider.job_clock() {
+            engine.set_job_clock(clock);
+        }
+        engine.source_map.sources[engine.source_map.main_source].path = path.to_owned();
+        engine.provider = Some(provider);
+        engine
+    }
+
+    pub fn name(&self, id: u32) -> &str {
+        &self.source_map.names[id as usize]
+    }
+
+    pub fn input_mode(&self) -> TexInputMode {
+        self.input_mode
+    }
+
+    /// Select physical input decoding before execution. Restored formats fix
+    /// this mode for their jobs, including inputs and numbered read streams.
+    pub fn set_input_mode(&mut self, mode: TexInputMode) -> Result<(), &'static str> {
+        if mode == self.input_mode {
+            return Ok(());
+        }
+        if self.input_mode_locked {
+            return Err("input mode is fixed by the restored format");
+        }
+        if self.raw_tokens != 0
+            || self.cursor != 0
+            || !self.frames.is_empty()
+            || self.lookahead.is_some()
+            || self.runtime.finished
+        {
+            return Err("input mode must be selected before executing source");
+        }
+        self.input_mode = mode;
+        Ok(())
+    }
+
+    /// Start without a preloaded article/plain format. Syntax categories must be assigned by source.
+    pub fn new_initialization(source: &'a str) -> Self {
+        let mut engine = Self::new(source);
+        engine.configure_initialization();
+        engine
+    }
+    pub fn initialization_with_provider(
+        source: &'a str,
+        path: &str,
+        provider: &'a mut dyn InputProvider,
+    ) -> Self {
+        let mut engine = Self::with_provider(source, path, provider);
+        engine.configure_initialization();
+        engine
+    }
+
+    pub fn source_map(&self) -> &SourceMap {
+        &self.source_map
+    }
+
+    /// Raw execution steps consumed so far, including replayed macro tokens.
+    pub fn execution_token_count(&self) -> usize {
+        self.raw_tokens
+    }
+
+    /// The finite execution budget of this engine's selected profile.
+    pub fn execution_token_budget(&self) -> usize {
+        self.token_budget
+    }
+
+    /// Set a finite job budget without weakening input/storage/depth guards.
+    /// This supports explicitly requested large format construction workloads.
+    pub fn set_execution_token_budget(&mut self, tokens: usize) -> Result<(), &'static str> {
+        if tokens == 0 || tokens > MAX_EXECUTION_TOKEN_BUDGET {
+            return Err("execution token budget must be 1..1024000000");
+        }
+        if tokens < self.raw_tokens {
+            return Err("execution token budget is below already consumed work");
+        }
+        self.token_budget = tokens;
+        Ok(())
+    }
+
+    pub fn into_source_map(self) -> SourceMap {
+        let mut engine = self;
+        engine.take_source_map()
+    }
+
+    pub fn take_source_map(&mut self) -> SourceMap {
+        let generated = self.drain_stream_outputs();
+        self.source_map.generated_files.extend(generated);
+        for (origin, message) in self.take_latex_warnings() {
+            let warning = self.source_map.error(origin, message);
+            self.source_map.warnings.push(warning);
+        }
+        self.provenance = provenance::State::default();
+        std::mem::take(&mut self.source_map)
+    }
+
+    pub fn group_origin(&self) -> Option<Origin> {
+        self.groups.last().map(|group| group.origin)
+    }
+
+    pub fn group_depth(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub(crate) fn queue_frontend_token(
+        &mut self,
+        name: &str,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let id = self.intern(name);
+        self.push_replay(
+            vec![TexToken {
+                kind: TexTokenKind::Control(id),
+                origin,
+            }],
+            false,
+            origin,
+        )
+    }
+
+    /// Open a scope owned by a frontend environment. This shares TeX's undo
+    /// stack with brace groups and `\begingroup`, while requiring its own close.
+    pub fn begin_frontend_group(&mut self, origin: Origin) {
+        self.begin_group(GroupKind::Frontend, origin);
+    }
+
+    pub fn end_frontend_group(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.end_group(GroupKind::Frontend, origin)
+    }
+
+    /// Queue a named macro before the unread TeX input. Native frontend
+    /// environments use this for their optional user-defined opening code.
+    pub fn invoke_frontend_macro(
+        &mut self,
+        name: &str,
+        origin: Origin,
+    ) -> Result<bool, CompileError> {
+        let Some(&id) = self.name_ids.get(name) else {
+            return Ok(false);
+        };
+        if !matches!(
+            self.bindings.get(&Key::Control(id)),
+            Some(Meaning::Macro(_))
+        ) {
+            return Ok(false);
+        }
+        self.push_replay(
+            vec![TexToken {
+                kind: TexTokenKind::Control(id),
+                origin,
+            }],
+            false,
+            origin,
+        )?;
+        Ok(true)
+    }
+
+    /// Queue an environment's end macro, then close its frontend scope only
+    /// after all replacement tokens and nested expansions have been consumed.
+    pub fn end_frontend_environment(
+        &mut self,
+        name: &str,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.end_frontend_environment_at(name, origin, self.group_depth())
+    }
+
+    /// Queue an environment's end macro and close its frontend scope after its
+    /// replacement has restored the group's original depth. This permits an
+    /// end body to close nested native environments.
+    pub fn end_frontend_environment_at(
+        &mut self,
+        name: &str,
+        origin: Origin,
+        expected_depth: usize,
+    ) -> Result<(), CompileError> {
+        let end_name = format!("end{name}");
+        let Some(&id) = self.name_ids.get(&end_name) else {
+            return Err(self.source_map.error(
+                origin,
+                format!("undefined environment end macro \\{end_name}"),
+            ));
+        };
+        if !matches!(
+            self.bindings.get(&Key::Control(id)),
+            Some(Meaning::Macro(_))
+        ) {
+            return Err(self.source_map.error(
+                origin,
+                format!("environment end macro \\{end_name} is not a macro"),
+            ));
+        }
+        let needed = 2 + usize::from(self.lookahead.is_some());
+        if self.frames.len() + needed > MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "macro expansion depth exceeded"));
+        }
+        if let Some(pending) = self.lookahead.take() {
+            self.frames.push(InputFrame::Replay {
+                tokens: Rc::from([pending]),
+                index: 0,
+                frozen: self.lookahead_frozen,
+            });
+        }
+        self.frames.push(InputFrame::CloseFrontendGroup {
+            origin,
+            expected_depth,
+        });
+        self.frames.push(InputFrame::Replay {
+            tokens: Rc::from([TexToken {
+                kind: TexTokenKind::Control(id),
+                origin,
+            }]),
+            index: 0,
+            frozen: false,
+        });
+        Ok(())
+    }
+
+    /// Read and execute until an article-facing token or EOF is reached.
+    #[allow(clippy::should_implement_trait)] // The fallible API is part of the frontend contract.
+    pub fn next(&mut self) -> Result<Option<TexToken>, CompileError> {
+        loop {
+            if self.runtime.finished {
+                return Ok(None);
+            }
+            self.run_page_builder()?;
+            let Some((token, frozen)) = self.next_expanded_token()? else {
+                if let Some(group) = self.groups.last() {
+                    return Err(self.source_map.error(group.origin, "unclosed TeX group"));
+                }
+                if let Some(conditional) = self.conditionals.last() {
+                    return Err(self
+                        .source_map
+                        .error(conditional.origin, "unclosed TeX conditional"));
+                }
+                if self.source_pages_pending() {
+                    return Err(self.source_map.error(self.source_map.main_origin(),"source job ended with pending page material; terminate through the TeX end primitive"));
+                }
+                if self.in_source_paragraph() {
+                    return Err(self.source_map.error(self.source_map.main_origin(), "source job ended during a paragraph; terminate through the TeX end primitive"));
+                }
+                return Ok(None);
+            };
+            if self.raw_noexpand {
+                // The token's temporary command is relax257. Its original
+                // control identity is retained for scanners and saved lists.
+                continue;
+            }
+            if self.prepare_alignment_display_token(token, frozen)? {
+                continue;
+            }
+            if !frozen
+                && let Some(Primitive::Alignment(command)) = self.primitive_meaning(token.kind)
+            {
+                if command == alignments::Command::Halign && self.in_source_paragraph() {
+                    self.back_replay(vec![token], false, token.origin)?;
+                    self.execute_paragraph_command(boxes::Command::Par, token.origin, false)?;
+                    continue;
+                }
+                if command == alignments::Command::Valign
+                    && !self.in_source_math()
+                    && self.boxes.paragraphs.enabled
+                    && self
+                        .boxes
+                        .active
+                        .last()
+                        .is_none_or(|builder| builder.kind != boxes::BoxKind::Horizontal)
+                {
+                    // WEB's vertical-mode valign case backs up the primitive
+                    // and runs new_graf(true), including everypar, first.
+                    self.back_replay(vec![token], false, token.origin)?;
+                    self.execute_paragraph_command(boxes::Command::Indent, token.origin, false)?;
+                    continue;
+                }
+                self.execute_alignment_command(command, token.origin)?;
+                continue;
+            }
+            if self.prepare_source_math_token(token, frozen)? {
+                continue;
+            }
+            if self.prepare_source_paragraph_token(token, frozen)? {
+                continue;
+            }
+            if !frozen {
+                if let Some(primitive) = self.primitive_meaning(token.kind) {
+                    self.check_native_primitive_callback(primitive, token.origin)?;
+                }
+                if self.primitive_meaning(token.kind) == Some(Primitive::ExplicitSpace) {
+                    // This is TeX's unexpandable ex_space command, including
+                    // let aliases. The existing text/box consumers take its
+                    // canonical token; source math consumes it above.
+                    let id = self.intern(" ");
+                    if let Some(token) = self.emit_token(TexToken {
+                        kind: TexTokenKind::Control(id),
+                        origin: token.origin,
+                    })? {
+                        return Ok(Some(token));
+                    }
+                    continue;
+                }
+                if let Some(Primitive::Callback(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_callback(command, token.origin)?;
+                    continue;
+                }
+                if let Some(Primitive::Parameter(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_parameter(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Parameter(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Runtime(command)) = self.primitive_meaning(token.kind) {
+                    if matches!(command, runtime::Command::End | runtime::Command::Dump) {
+                        self.runtime.stop_token = Some(token);
+                    }
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_runtime(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Runtime(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Page(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_page(command, token.origin)?;
+                    self.complete_primitive_assignment(Primitive::Page(command))?;
+                    continue;
+                }
+                if let Some(value) = self.math_character_meaning(token.kind) {
+                    if let Some(token) = self.emit_token(TexToken {
+                        kind: TexTokenKind::MathCharacter(value),
+                        origin: token.origin,
+                    })? {
+                        return Ok(Some(token));
+                    }
+                    continue;
+                }
+                if let Some(Primitive::Character(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_character(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Character(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Stream(command)) = self.primitive_meaning(token.kind)
+                    && command.executable()
+                {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_stream(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Stream(command))?;
+                    continue;
+                }
+                if let Some(id) = self.font_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.select_font(id, false, token.origin)?;
+                    self.complete_font_assignment()?;
+                    continue;
+                }
+                if let Some(Primitive::Font(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_font(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Font(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind)
+                    && command.executable()
+                    && self.execute_paragraph_primitive_here(command)
+                {
+                    self.execute_box(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Box(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Insertion(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_insertion(command, token.origin)?;
+                    continue;
+                }
+                if let Some(Primitive::Mark(command)) = self.primitive_meaning(token.kind)
+                    && !command.expandable()
+                {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_mark(command, token.origin)?;
+                    continue;
+                }
+                if let Some(Primitive::Hyphenation(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_hyphenation(command, token.origin)?;
+                    self.complete_primitive_assignment(Primitive::Hyphenation(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Expansion(command)) = self.primitive_meaning(token.kind)
+                    && command.internal_integer()
+                {
+                    self.box_execution_boundary(token.origin)?;
+                    self.assign_expansion_parameter(command, false, token.origin)?;
+                    self.complete_primitive_assignment(Primitive::Expansion(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Dimension(command)) = self.primitive_meaning(token.kind)
+                    && command.executable()
+                {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_dimension(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Dimension(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Latex(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_latex(command, token.origin)?;
+                    continue;
+                }
+                if let Some(Primitive::Extra(command)) = self.primitive_meaning(token.kind)
+                    && command.executable()
+                {
+                    if command != primitives::Command::Char {
+                        self.box_execution_boundary(token.origin)?;
+                    }
+                    self.execute_extra(command, token.origin, false)?;
+                    self.complete_primitive_assignment(Primitive::Extra(command))?;
+                    continue;
+                }
+                if let Some(value) = self.character_code(token.kind) {
+                    if let Some(token) = self.emit_token(TexToken {
+                        kind: TexTokenKind::Character(
+                            char::from_u32(value).expect("validated character code"),
+                            CatCode::Other,
+                        ),
+                        origin: token.origin,
+                    })? {
+                        return Ok(Some(token));
+                    }
+                    continue;
+                }
+                if let Some(
+                    Primitive::Def
+                    | Primitive::Gdef
+                    | Primitive::Edef
+                    | Primitive::Xdef
+                    | Primitive::Long
+                    | Primitive::Outer
+                    | Primitive::Protected
+                    | Primitive::Newcommand
+                    | Primitive::Renewcommand
+                    | Primitive::Providecommand
+                    | Primitive::Newenvironment
+                    | Primitive::Renewenvironment
+                    | Primitive::Let
+                    | Primitive::Catcode
+                    | Primitive::Global
+                    | Primitive::Begingroup
+                    | Primitive::Endgroup
+                    | Primitive::Relax
+                    | Primitive::NoexpandRelax
+                    | Primitive::Count
+                    | Primitive::Newcount
+                    | Primitive::Advance
+                    | Primitive::Multiply
+                    | Primitive::Divide
+                    | Primitive::Include
+                    | Primitive::Makeatletter
+                    | Primitive::Makeatother,
+                ) = self.primitive_meaning(token.kind)
+                {
+                    let primitive = self
+                        .primitive_meaning(token.kind)
+                        .expect("matched primitive");
+                    self.execute_primitive(primitive, token.origin, false)?;
+                    continue;
+                }
+                if let Some(index) = self.count_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.assign_count(index, false, token.origin)?;
+                    self.complete_assignment()?;
+                    continue;
+                }
+                if let Some(index) = self.tok_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.assign_toks(index, false, token.origin)?;
+                    self.complete_assignment()?;
+                    continue;
+                }
+                if let Some((kind, index)) = self.measurement_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.assign_measurement(kind, index, false, token.origin)?;
+                    self.complete_assignment()?;
+                    continue;
+                }
+                if self.primitive_meaning(token.kind) == Some(Primitive::Endcsname) {
+                    return Err(self
+                        .source_map
+                        .error(token.origin, "unexpected \\endcsname"));
+                }
+                if let TexTokenKind::Control(id) = token.kind {
+                    let name = self.name(id);
+                    if matches!(name, "protected" | "unless") || name.starts_with("if") {
+                        return Err(self
+                            .source_map
+                            .error(token.origin, format!("unsupported TeX primitive \\{name}")));
+                    }
+                }
+            }
+            if let Some(token) = self.emit_token(token)? {
+                return Ok(Some(token));
+            }
+        }
+    }
+
+    /// Validate the unread tail after `\end{document}` without executing it.
+    /// A physical blank line may already have become a `\par` token.
+    pub fn finish_document(&mut self) -> Result<(), CompileError> {
+        self.disable_end_of_file_hooks();
+        while let Some(token) = self.next_raw()? {
+            match token.kind {
+                TexTokenKind::Space => {}
+                TexTokenKind::Control(id)
+                    if self.name(id) == "par"
+                        && token.origin.expansion.is_none()
+                        && (token.origin.span.start == token.origin.span.end
+                            || self.source_map.source_slice(token.origin.span).is_some_and(
+                                |tail| tail.starts_with('\n') || tail.starts_with('\r'),
+                            )) => {}
+                _ => {
+                    return Err(self
+                        .source_map
+                        .error(token.origin, "unexpected content after \\end{document}"));
+                }
+            }
+        }
+        if let Some(conditional) = self.conditionals.last() {
+            return Err(self
+                .source_map
+                .error(conditional.origin, "unclosed TeX conditional"));
+        }
+        if let Some(group) = self.groups.last() {
+            return Err(self.source_map.error(group.origin, "unclosed TeX group"));
+        }
+        Ok(())
+    }
+
+    fn emit_token(&mut self, token: TexToken) -> Result<Option<TexToken>, CompileError> {
+        if self.in_source_math() && self.prepare_source_math_token(token, false)? {
+            return Ok(None);
+        }
+        self.check_native_frontend_callback(token)?;
+        if self.consume_alignment_group_close(token)? {
+            return Ok(None);
+        }
+        self.finish_paragraph_before_group_close(token)?;
+        if matches!(token.kind, TexTokenKind::Control(id) if self.name(id)=="par") {
+            self.request_page_build();
+        }
+        match token.kind {
+            TexTokenKind::Character(_, CatCode::BeginGroup) => {
+                self.begin_group(GroupKind::Brace, token.origin);
+            }
+            TexTokenKind::Character(_, CatCode::EndGroup) => {
+                let kind = if self
+                    .groups
+                    .last()
+                    .is_some_and(|group| group.kind == GroupKind::Insert)
+                {
+                    GroupKind::Insert
+                } else {
+                    GroupKind::Brace
+                };
+                self.end_group(kind, token.origin)?;
+            }
+            _ => {}
+        }
+        self.unproductive_expansions = 0;
+        if self.consume_source_paragraph_token(token)? {
+            return Ok(None);
+        }
+        if self.alignment_active()
+            && !matches!(
+                token.kind,
+                TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup)
+            )
+        {
+            self.consume_restricted_list_token(token)?;
+            return Ok(None);
+        }
+        Ok(Some(token))
+    }
+
+    fn execute_primitive(
+        &mut self,
+        primitive: Primitive,
+        origin: Origin,
+        global: bool,
+    ) -> Result<(), CompileError> {
+        self.check_native_primitive_callback(primitive, origin)?;
+        self.box_execution_boundary(origin)?;
+        let result = match primitive {
+            Primitive::Callback(command) => self.execute_callback(command, origin),
+            Primitive::Parameter(command) => self.execute_parameter(command, origin, global),
+            Primitive::Runtime(command) => self.execute_runtime(command, origin, global),
+            Primitive::Character(command) => self.execute_character(command, origin, global),
+            Primitive::Stream(command) => self.execute_stream(command, origin, global),
+            Primitive::Font(command) => self.execute_font(command, origin, global),
+            Primitive::Box(command) => self.execute_box(command, origin, global),
+            Primitive::Page(command) => self.execute_page(command, origin),
+            Primitive::Mark(command) => self.execute_mark(command, origin),
+            Primitive::Insertion(command) => self.execute_insertion(command, origin),
+            Primitive::Alignment(command) => self.execute_alignment_command(command, origin),
+            Primitive::Hyphenation(command) => self.execute_hyphenation(command, origin),
+            Primitive::Expansion(command) => {
+                self.assign_expansion_parameter(command, global, origin)
+            }
+            Primitive::Protected => {
+                self.prefixed_assignment_flags(global, false, true, false, origin)
+            }
+            Primitive::Dimension(command) => self.execute_dimension(command, origin, global),
+            Primitive::Latex(command) => {
+                if global {
+                    return Err(self.source_map.error(
+                        origin,
+                        "global prefix is not valid for a class/package command",
+                    ));
+                }
+                self.execute_latex(command, origin)
+            }
+            Primitive::Extra(command) => self.execute_extra(command, origin, global),
+            Primitive::Def | Primitive::Gdef | Primitive::Edef | Primitive::Xdef => self.define(
+                global || matches!(primitive, Primitive::Gdef | Primitive::Xdef),
+                matches!(primitive, Primitive::Edef | Primitive::Xdef),
+                false,
+                false,
+                false,
+                origin,
+            ),
+            Primitive::Long => self.prefixed_assignment(global, true, origin),
+            Primitive::Outer => self.prefixed_assignment_flags(global, false, false, true, origin),
+            Primitive::Newcommand | Primitive::Renewcommand | Primitive::Providecommand => {
+                self.latex_define(primitive, origin)
+            }
+            Primitive::Newenvironment | Primitive::Renewenvironment => {
+                self.latex_environment(primitive, origin)
+            }
+            Primitive::Let => self.assign_let(global, origin),
+            Primitive::Catcode => self.assign_catcode(global, origin),
+            Primitive::Count => {
+                let index = self.read_count_index(origin)?;
+                self.assign_count(index, global, origin)
+            }
+            Primitive::Newcount => self.new_count(origin),
+            Primitive::Advance | Primitive::Multiply | Primitive::Divide => {
+                self.arithmetic(primitive, global, origin)
+            }
+            Primitive::Global => self.prefixed_assignment(true, false, origin),
+            Primitive::Begingroup => {
+                self.begin_group(GroupKind::Explicit, origin);
+                Ok(())
+            }
+            Primitive::Endgroup => self.end_group(GroupKind::Explicit, origin),
+            Primitive::Relax | Primitive::NoexpandRelax => Ok(()),
+            Primitive::Include => self.execute_input(origin, true),
+            Primitive::Makeatletter | Primitive::Makeatother => {
+                self.assign_catcode_value(
+                    '@',
+                    if primitive == Primitive::Makeatletter {
+                        CatCode::Letter
+                    } else {
+                        CatCode::Other
+                    },
+                    false,
+                );
+                Ok(())
+            }
+            _ => Err(self
+                .source_map
+                .error(origin, "expansion primitive used as an assignment")),
+        };
+        result?;
+        self.complete_primitive_assignment(primitive)
+    }
+
+    fn scan_input_name(&mut self, origin: Origin) -> Result<String, CompileError> {
+        let first = self
+            .next_nonspace_expanded()?
+            .ok_or_else(|| self.source_map.error(origin, "missing input filename"))?;
+        let braced = matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup));
+        let mut quoted = false;
+        let mut depth = 0_usize;
+        let mut name = String::new();
+        let mut current = if braced {
+            self.next_expanded_token()?.map(|(token, _)| token)
+        } else {
+            Some(first)
+        };
+        loop {
+            let Some(token) = current else {
+                if braced || quoted {
+                    return Err(self.source_map.error(origin, "unclosed input filename"));
+                }
+                break;
+            };
+            match token.kind {
+                TexTokenKind::Character(ch, CatCode::BeginGroup) if braced => {
+                    depth += 1;
+                    name.push(ch);
+                }
+                TexTokenKind::Character(_, CatCode::EndGroup) if braced && depth == 0 => break,
+                TexTokenKind::Character(ch, CatCode::EndGroup) if braced => {
+                    depth -= 1;
+                    name.push(ch);
+                }
+                TexTokenKind::Character('"', CatCode::Other | CatCode::Letter) => {
+                    quoted = !quoted;
+                }
+                TexTokenKind::Space if !braced && !quoted => break,
+                TexTokenKind::Space => name.push(' '),
+                TexTokenKind::Character(ch, _) if ch != '\0' => name.push(ch),
+                _ if !braced => {
+                    self.unread(token);
+                    break;
+                }
+                _ => {
+                    return Err(self.source_map.error(
+                        token.origin,
+                        "input filename must expand to plain characters",
+                    ));
+                }
+            }
+            if name.len() > 4096 {
+                return Err(self
+                    .source_map
+                    .error(origin, "input filename exceeds 4096 bytes"));
+            }
+            current = self.next_expanded_token()?.map(|(token, _)| token);
+        }
+        if name.is_empty() {
+            return Err(self.source_map.error(origin, "empty input filename"));
+        }
+        self.host_filename(name, origin)
+    }
+
+    fn host_filename(&self, name: String, origin: Origin) -> Result<String, CompileError> {
+        if self.input_mode == TexInputMode::Unicode {
+            return Ok(name);
+        }
+        let bytes = name
+            .chars()
+            .map(|ch| u8::try_from(ch as u32))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                self.source_map.error(
+                    origin,
+                    "classic byte filename contains a non-byte character",
+                )
+            })?;
+        String::from_utf8(bytes).map_err(|_| {
+            self.source_map.error(
+                origin,
+                "classic byte filename is not valid UTF-8 for this host",
+            )
+        })
+    }
+
+    fn execute_input(&mut self, origin: Origin, include: bool) -> Result<(), CompileError> {
+        if self.scanning_input_name {
+            return Err(self
+                .source_map
+                .error(origin, "nested input while scanning an input filename"));
+        }
+        self.scanning_input_name = true;
+        let name = self.scan_input_name(origin);
+        self.scanning_input_name = false;
+        let name = name?;
+        self.open_input(&name, origin, include)
+    }
+
+    /// Load a host-selected file at the current execution position, preserving
+    /// the lazy tokenizer and scoped state. Used by the frontend package loader.
+    pub fn input_file(&mut self, name: &str, origin: Origin) -> Result<(), CompileError> {
+        self.open_input(name, origin, false)
+    }
+
+    /// Package source is scanned with `@` as a letter; the caller's category is
+    /// restored when that source closes, without grouping package definitions.
+    pub fn input_package(&mut self, name: &str, origin: Origin) -> Result<(), CompileError> {
+        self.open_input(name, origin, false)?;
+        let saved = self.catcode('@');
+        let Some(InputFrame::File {
+            restore_at_catcode, ..
+        }) = self.frames.last_mut()
+        else {
+            unreachable!("package input adds a file frame")
+        };
+        *restore_at_catcode = Some(saved);
+        self.set_catcode('@', CatCode::Letter);
+        Ok(())
+    }
+
+    /// Defer additional package requests until the current file has finished.
+    /// The frontend calls this before opening the first package in a list.
+    pub fn queue_packages(&mut self, names: &[&str], origin: Origin) -> Result<(), CompileError> {
+        let command = self.intern("RequirePackage");
+        let mut tokens = Vec::new();
+        for name in names {
+            if name.is_empty() || name.len() > 4096 {
+                return Err(self
+                    .source_map
+                    .error(origin, "package name must contain 1..4096 bytes"));
+            }
+            tokens.push(TexToken {
+                kind: TexTokenKind::Control(command),
+                origin,
+            });
+            tokens.push(TexToken {
+                kind: TexTokenKind::Character('{', CatCode::BeginGroup),
+                origin,
+            });
+            tokens.extend(name.chars().map(|ch| TexToken {
+                kind: TexTokenKind::Character(ch, CatCode::Other),
+                origin,
+            }));
+            tokens.push(TexToken {
+                kind: TexTokenKind::Character('}', CatCode::EndGroup),
+                origin,
+            });
+        }
+        self.push_replay(tokens, false, origin)
+    }
+
+    fn open_input(
+        &mut self,
+        name: &str,
+        origin: Origin,
+        include: bool,
+    ) -> Result<(), CompileError> {
+        if self
+            .frames
+            .iter()
+            .filter(|frame| matches!(frame, InputFrame::File { .. }))
+            .count()
+            >= MAX_INPUT_DEPTH
+        {
+            return Err(self
+                .source_map
+                .error(origin, "input nesting depth exceeded"));
+        }
+        if self.source_map.sources.len() >= MAX_INPUT_FILES {
+            return Err(self.source_map.error(origin, "input file count exceeded"));
+        }
+        let staged = if name == "latech-kernel.ltx" && self.runtime.native_bootstrap {
+            None
+        } else {
+            self.load_generated_input(name, origin)?
+        };
+        let generated = staged.is_some();
+        let current_path = &self.source_map.sources[self.source_index].path;
+        // Embedded runtime sources have no host directory. Their dependencies
+        // resolve against the root project rather than an invented local path.
+        let parent = if current_path.starts_with("latech:") {
+            &self.source_map.sources[self.source_map.main_source].path
+        } else {
+            current_path
+        };
+        let native = self
+            .runtime
+            .native_bootstrap
+            .then(|| builtin_input(name))
+            .flatten();
+        let loaded = match (name, native, staged) {
+            (_, _, Some(source)) => source,
+            // The native article profile deliberately pins its own bootstrap.
+            ("latech-kernel.ltx", Some(source), None) => source,
+            (_, native, None) => {
+                match self
+                    .provider
+                    .as_mut()
+                    .map(|provider| provider.try_load(parent, name))
+                {
+                    Some(Ok(Some(source))) => source,
+                    Some(Err(message)) => return Err(self.source_map.error(origin, message)),
+                    Some(Ok(None)) | None => native.ok_or_else(|| {
+                        self.source_map.error(
+                            origin,
+                            format!("input {name:?} was not found in the configured project"),
+                        )
+                    })?,
+                }
+            }
+        };
+        if loaded.path == *current_path || self.frames.iter().any(|frame| {
+            matches!(frame, InputFrame::File { source_index, .. } if self.source_map.sources[*source_index].path == loaded.path)
+        }) {
+            return Err(self.source_map.error(origin, format!("input cycle involving '{}'", loaded.path)));
+        }
+        if loaded.text.len() > MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
+            return Err(self
+                .source_map
+                .error(origin, "input source byte budget exceeded"));
+        }
+        // A pending parent token must remain behind the file frame, including
+        // when a filename terminator was scanned from a macro replacement.
+        if let Some(pending) = self.lookahead.take() {
+            self.frames.push(InputFrame::Replay {
+                tokens: Rc::from([pending]),
+                index: 0,
+                frozen: self.lookahead_frozen,
+            });
+        }
+        let page_break = if include {
+            Some(TexToken {
+                kind: TexTokenKind::Control(self.intern("newpage")),
+                origin,
+            })
+        } else {
+            None
+        };
+        if let Some(token) = page_break {
+            self.push_replay(vec![token], false, origin)?;
+        }
+        if self.frames.len() >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "input expansion depth exceeded"));
+        }
+        self.frames.push(InputFrame::File {
+            source: Rc::clone(&self.source),
+            cursor: self.cursor,
+            limit: self.source_limit,
+            base: self.source_base,
+            source_index: self.source_index,
+            line_state: self.line_state,
+            restore_at_catcode: None,
+            synthetic_endline_consumed: self.synthetic_endline_consumed,
+            input_line: self.input_line,
+        });
+        self.input_bytes += loaded.text.len();
+        self.source_base = self
+            .source_map
+            .sources
+            .last()
+            .map_or(0, |file| file.span.end + 1);
+        self.source_index = self.source_map.sources.len();
+        self.source_limit = loaded.text.len();
+        self.synthetic_endline_consumed = false;
+        self.input_line = None;
+        self.source_map.sources.push(SourceFile {
+            path: loaded.path,
+            text: Rc::clone(&loaded.text),
+            included_from: Some(origin),
+            span: Span {
+                start: self.source_base,
+                end: self.source_base + loaded.text.len(),
+            },
+        });
+        if generated {
+            self.source_map.generated_sources.push(self.source_index);
+        }
+        self.source = loaded.text;
+        self.cursor = 0;
+        self.line_state = LineState::NewLine;
+        if let Some(token) = page_break {
+            self.push_replay(vec![token], false, origin)?;
+        }
+        Ok(())
+    }
+
+    fn end_input(&mut self) {
+        self.request_end_input();
+    }
+
+    fn prefixed_assignment(
+        &mut self,
+        global: bool,
+        long: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.prefixed_assignment_flags(global, long, false, false, origin)
+    }
+    fn prefixed_assignment_flags(
+        &mut self,
+        mut global: bool,
+        mut long: bool,
+        mut protected: bool,
+        mut outer: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        loop {
+            let next = self.next_nonspace_expanded()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "expected assignment after prefix")
+            })?;
+            // TeX's prefixed_command seeks a non-blank, non-relax command.
+            // A noexpanded prefix or outer macro is currently relax257; its
+            // saved control identity must not contribute definition flags.
+            if self.raw_noexpand
+                || matches!(
+                    self.primitive_meaning(next.kind),
+                    Some(Primitive::Relax | Primitive::NoexpandRelax)
+                )
+            {
+                continue;
+            }
+            let Some(primitive) = self.primitive_meaning(next.kind) else {
+                if !long
+                    && !protected
+                    && !outer
+                    && let Some(id) = self.font_meaning(next.kind)
+                {
+                    self.select_font(id, global, next.origin)?;
+                    return self.complete_font_assignment();
+                }
+                if !long
+                    && !protected
+                    && !outer
+                    && let Some((kind, index)) = self.measurement_meaning(next.kind)
+                {
+                    self.assign_measurement(kind, index, global, next.origin)?;
+                    return self.complete_assignment();
+                }
+                if !long
+                    && !protected
+                    && !outer
+                    && let Some(index) = self.count_meaning(next.kind)
+                {
+                    self.assign_count(index, global, next.origin)?;
+                    return self.complete_assignment();
+                }
+                if !long
+                    && !protected
+                    && !outer
+                    && let Some(index) = self.tok_meaning(next.kind)
+                {
+                    self.assign_toks(index, global, next.origin)?;
+                    return self.complete_assignment();
+                }
+                return Err(self
+                    .source_map
+                    .error(next.origin, "prefix must precede an assignment"));
+            };
+            match primitive {
+                Primitive::Parameter(command) if !long && !protected && !outer => {
+                    return self.execute_primitive(
+                        Primitive::Parameter(command),
+                        next.origin,
+                        global,
+                    );
+                }
+                Primitive::Runtime(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(
+                        Primitive::Runtime(command),
+                        next.origin,
+                        global,
+                    );
+                }
+                Primitive::Character(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(
+                        Primitive::Character(command),
+                        next.origin,
+                        global,
+                    );
+                }
+                Primitive::Stream(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(Primitive::Stream(command), next.origin, global);
+                }
+                Primitive::Hyphenation(command) if !long && !protected && !outer => {
+                    return self.execute_primitive(
+                        Primitive::Hyphenation(command),
+                        next.origin,
+                        global,
+                    );
+                }
+                Primitive::Global => global = true,
+                Primitive::Long => long = true,
+                Primitive::Outer => outer = true,
+                Primitive::Protected => protected = true,
+                Primitive::Def | Primitive::Gdef | Primitive::Edef | Primitive::Xdef => {
+                    self.define(
+                        global || matches!(primitive, Primitive::Gdef | Primitive::Xdef),
+                        matches!(primitive, Primitive::Edef | Primitive::Xdef),
+                        long,
+                        protected,
+                        outer,
+                        next.origin,
+                    )?;
+                    return self.complete_assignment();
+                }
+                Primitive::Let
+                | Primitive::Catcode
+                | Primitive::Count
+                | Primitive::Advance
+                | Primitive::Multiply
+                | Primitive::Divide
+                    if !long && !protected && !outer =>
+                {
+                    return self.execute_primitive(primitive, next.origin, global);
+                }
+                Primitive::Font(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(Primitive::Font(command), next.origin, global);
+                }
+                Primitive::Box(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(Primitive::Box(command), next.origin, global);
+                }
+                Primitive::Page(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(Primitive::Page(command), next.origin, global);
+                }
+                Primitive::Extra(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(Primitive::Extra(command), next.origin, global);
+                }
+                Primitive::Dimension(command)
+                    if !long && !protected && !outer && command.assignment() =>
+                {
+                    return self.execute_primitive(
+                        Primitive::Dimension(command),
+                        next.origin,
+                        global,
+                    );
+                }
+                Primitive::Expansion(command)
+                    if !long && !protected && !outer && command.internal_integer() =>
+                {
+                    return self.execute_primitive(
+                        Primitive::Expansion(command),
+                        next.origin,
+                        global,
+                    );
+                }
+                _ => {
+                    return Err(self.source_map.error(
+                        next.origin,
+                        "prefix must precede a supported definition or assignment",
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(super) fn collecting_definition_tokens(&self) -> bool {
+        self.definition_depth != 0
+            && self.expanded_token_depth == self.definition_scanner_depth
+            && self.expand_after_depth == 0
+    }
+    fn next_expanded_token(&mut self) -> Result<Option<(TexToken, bool)>, CompileError> {
+        if self.expanded_token_depth >= MAX_EXPANSION_DEPTH {
+            let at = self.source_base + self.cursor;
+            return Err(self.source_map.error(
+                Origin {
+                    span: Span { start: at, end: at },
+                    expansion: None,
+                },
+                "nested expansion scanner depth exceeded",
+            ));
+        }
+        self.expanded_token_depth += 1;
+        let result = self.next_expanded_token_inner();
+        self.expanded_token_depth -= 1;
+        if matches!(result, Ok(Some(_))) {
+            // An assignment or internal-value scanner consumes these tokens
+            // too. Useful execution need not emit document text (INITEX builds
+            // large tables entirely through assignments). Pure expansion
+            // cycles remain bounded, as does total job work.
+            self.unproductive_expansions = 0;
+        }
+        result
+    }
+
+    fn next_expanded_token_inner(&mut self) -> Result<Option<(TexToken, bool)>, CompileError> {
+        loop {
+            let Some(token) = self.next_raw()? else {
+                return Ok(None);
+            };
+            if self.raw_frozen || self.raw_noexpand {
+                return Ok(Some((token, true)));
+            }
+            let key = match token.kind {
+                TexTokenKind::Control(id) => Some(Key::Control(id)),
+                TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+                _ => None,
+            };
+            let Some(key) = key else {
+                return Ok(Some((token, false)));
+            };
+            match self.bindings.get(&key).cloned() {
+                Some(Meaning::Macro(definition)) => {
+                    if definition.protected && self.collecting_definition_tokens() {
+                        return Ok(Some((token, true)));
+                    }
+                    self.expand(key, token.origin, definition)?;
+                }
+                Some(Meaning::Token(kind)) => {
+                    if !self.collecting_definition_tokens() {
+                        self.alignment_record_alias(token, kind);
+                    }
+                    return Ok(Some((
+                        TexToken {
+                            // A saved token list retains the control token,
+                            // even when its current unexpandable meaning is a
+                            // character. Later rebinding must remain visible.
+                            kind: if self.collecting_definition_tokens() {
+                                token.kind
+                            } else {
+                                kind
+                            },
+                            origin: token.origin,
+                        },
+                        true,
+                    )));
+                }
+                Some(Meaning::Primitive(Primitive::Noexpand)) => {
+                    self.push_noexpand(token.origin)?;
+                }
+                Some(Meaning::Primitive(Primitive::Expandafter)) => {
+                    self.expand_after(token.origin)?
+                }
+                Some(Meaning::Primitive(Primitive::Csname)) => {
+                    let result = self.scan_csname(token.origin)?;
+                    self.push_backed_token(result)?;
+                }
+                Some(Meaning::Primitive(Primitive::Unless)) => {
+                    self.start_unless_conditional(token.origin)?
+                }
+                Some(Meaning::Primitive(Primitive::Runtime(command))) if command.expandable() => {
+                    self.expand_runtime(command, token.origin)?
+                }
+                Some(Meaning::Primitive(Primitive::Utility(command))) => {
+                    self.expand_utility(command, token.origin)?
+                }
+                Some(Meaning::Primitive(Primitive::Mark(command))) if command.expandable() => {
+                    self.expand_mark(command, token.origin)?
+                }
+                Some(Meaning::Primitive(Primitive::The)) => {
+                    self.expand_the(token.origin)?;
+                }
+                Some(Meaning::Primitive(Primitive::Latex(command))) if command.expandable() => {
+                    self.execute_latex(command, token.origin)?;
+                }
+                Some(Meaning::Primitive(Primitive::Extra(command))) if command.expandable() => {
+                    self.expand_extra(command, token.origin)?;
+                }
+                Some(Meaning::Primitive(Primitive::Expansion(command))) if command.expandable() => {
+                    self.expand_conversion(command, token.origin)?
+                }
+                Some(Meaning::Primitive(Primitive::Font(command))) if command.expandable() => {
+                    self.expand_fontname(token.origin)?
+                }
+                Some(Meaning::Primitive(Primitive::Number)) => {
+                    let value = self.read_integer(token.origin)?;
+                    self.push_decimal(value, token.origin)?;
+                }
+                Some(Meaning::Primitive(Primitive::Input)) => {
+                    self.execute_input(token.origin, false)?
+                }
+                Some(Meaning::Primitive(Primitive::Endinput)) => self.end_input(),
+                Some(Meaning::Primitive(
+                    primitive @ (Primitive::Iftrue
+                    | Primitive::Iffalse
+                    | Primitive::Ifdefined
+                    | Primitive::Ifcsname
+                    | Primitive::Iffontchar
+                    | Primitive::Ifincsname
+                    | Primitive::Ifx
+                    | Primitive::Ifnum
+                    | Primitive::If
+                    | Primitive::Ifcat
+                    | Primitive::Ifodd
+                    | Primitive::Dimension(dimensions::Command::Ifdim)
+                    | Primitive::Box(
+                        boxes::Command::Ifvoid
+                        | boxes::Command::Ifhbox
+                        | boxes::Command::Ifvbox
+                        | boxes::Command::Ifhmode
+                        | boxes::Command::Ifvmode
+                        | boxes::Command::Ifmmode
+                        | boxes::Command::Ifinner,
+                    )
+                    | Primitive::Stream(streams::Command::Ifeof)),
+                )) => self.start_conditional(primitive, token.origin)?,
+                Some(Meaning::Primitive(Primitive::Else | Primitive::Or | Primitive::Fi))
+                    if self
+                        .conditionals
+                        .last()
+                        .is_some_and(|conditional| conditional.pending) =>
+                {
+                    let relax = self.delay_conditional_delimiter(token)?;
+                    return Ok(Some((relax, false)));
+                }
+                Some(Meaning::Primitive(Primitive::Else)) => self.handle_else(token.origin)?,
+                Some(Meaning::Primitive(Primitive::Ifcase)) => self.start_case(token.origin)?,
+                Some(Meaning::Primitive(Primitive::Or)) => self.handle_or(token.origin)?,
+                Some(Meaning::Primitive(Primitive::Fi)) => {
+                    if self.conditionals.pop().is_none() {
+                        return Err(self.source_map.error(token.origin, "unexpected \\fi"));
+                    }
+                }
+                Some(Meaning::Primitive(Primitive::Endcsname)) => return Ok(Some((token, false))),
+                _ => return Ok(Some((token, false))),
+            }
+        }
+    }
+
+    fn push_replay(
+        &mut self,
+        tokens: Vec<TexToken>,
+        frozen: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let needed = 1 + usize::from(self.lookahead.is_some());
+        if self.frames.len() + needed > MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "macro expansion depth exceeded"));
+        }
+        if let Some(pending) = self.lookahead.take() {
+            self.frames.push(InputFrame::Replay {
+                tokens: Rc::from([pending]),
+                index: 0,
+                frozen: self.lookahead_frozen,
+            });
+        }
+        self.frames.push(InputFrame::Replay {
+            tokens: tokens.into(),
+            index: 0,
+            frozen,
+        });
+        Ok(())
+    }
+
+    fn expand_after(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if self.expand_after_depth >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "\\expandafter nesting depth exceeded"));
+        }
+        self.expand_after_depth += 1;
+        let result = self.expand_after_inner(origin);
+        self.expand_after_depth -= 1;
+        result
+    }
+
+    fn expand_after_inner(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let first = self.next_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing first token after \\expandafter")
+        })?;
+        let second = self.next_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing second token after \\expandafter")
+        })?;
+        if self.raw_noexpand {
+            // TeX's back_input stores cur_tok, not the consumed dont_expand
+            // marker. The backed-up control is looked up afresh next time.
+            self.back_replay(vec![second], false, second.origin)?;
+            return self.back_replay(vec![first], false, origin);
+        }
+        let key = match second.kind {
+            TexTokenKind::Control(id) => Some(Key::Control(id)),
+            TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+            _ => None,
+        };
+        match key.and_then(|key| {
+            self.bindings
+                .get(&key)
+                .cloned()
+                .map(|meaning| (key, meaning))
+        }) {
+            Some((key, Meaning::Macro(definition))) => {
+                self.expand(key, second.origin, definition)?
+            }
+            Some((_, Meaning::Primitive(Primitive::Noexpand))) => {
+                self.push_noexpand(second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Csname))) => {
+                let result = self.scan_csname(second.origin)?;
+                self.push_backed_token(result)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Unless))) => {
+                self.start_unless_conditional(second.origin)?
+            }
+            Some((_, Meaning::Primitive(Primitive::The))) => {
+                self.expand_the(second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Utility(command)))) => {
+                self.expand_utility(command, second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Mark(command)))) if command.expandable() => {
+                self.expand_mark(command, second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Runtime(command)))) if command.expandable() => {
+                self.expand_runtime(command, second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Font(command)))) if command.expandable() => {
+                self.expand_fontname(second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Latex(command)))) if command.expandable() => {
+                self.execute_latex(command, second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Extra(command)))) if command.expandable() => {
+                self.expand_extra(command, second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Expansion(command))))
+                if command.expandable() =>
+            {
+                self.expand_conversion(command, second.origin)?
+            }
+            Some((_, Meaning::Primitive(Primitive::Number))) => {
+                let value = self.read_integer(second.origin)?;
+                self.push_decimal(value, second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Expandafter))) => {
+                self.expand_after(second.origin)?
+            }
+            Some((_, Meaning::Primitive(Primitive::Input))) => {
+                self.execute_input(second.origin, false)?
+            }
+            Some((_, Meaning::Primitive(Primitive::Endinput))) => self.end_input(),
+            Some((_, Meaning::Primitive(Primitive::Ifcase))) => self.start_case(second.origin)?,
+            Some((_, Meaning::Primitive(Primitive::Else | Primitive::Or | Primitive::Fi)))
+                if self
+                    .conditionals
+                    .last()
+                    .is_some_and(|conditional| conditional.pending) =>
+            {
+                let relax = self.delay_conditional_delimiter(second)?;
+                self.push_replay(vec![relax], false, second.origin)?;
+            }
+            Some((_, Meaning::Primitive(Primitive::Or))) => self.handle_or(second.origin)?,
+            Some((_, Meaning::Primitive(Primitive::Else))) => self.handle_else(second.origin)?,
+            Some((_, Meaning::Primitive(Primitive::Fi))) => {
+                if self.conditionals.pop().is_none() {
+                    return Err(self.source_map.error(second.origin, "unexpected \\fi"));
+                }
+            }
+            Some((
+                _,
+                Meaning::Primitive(
+                    primitive @ (Primitive::Iftrue
+                    | Primitive::Iffalse
+                    | Primitive::Ifdefined
+                    | Primitive::Ifcsname
+                    | Primitive::Iffontchar
+                    | Primitive::Ifincsname
+                    | Primitive::Ifx
+                    | Primitive::Ifnum
+                    | Primitive::If
+                    | Primitive::Ifcat
+                    | Primitive::Ifodd
+                    | Primitive::Dimension(dimensions::Command::Ifdim)
+                    | Primitive::Box(
+                        boxes::Command::Ifvoid
+                        | boxes::Command::Ifhbox
+                        | boxes::Command::Ifvbox
+                        | boxes::Command::Ifhmode
+                        | boxes::Command::Ifvmode
+                        | boxes::Command::Ifmmode
+                        | boxes::Command::Ifinner,
+                    )
+                    | Primitive::Stream(streams::Command::Ifeof)),
+                ),
+            )) => self.start_conditional(primitive, second.origin)?,
+            _ => self.back_replay(vec![second], false, second.origin)?,
+        }
+        self.back_replay(vec![first], false, origin)
+    }
+
+    fn scan_csname(&mut self, origin: Origin) -> Result<TexToken, CompileError> {
+        let name = self.scan_csname_text(origin)?;
+        let id = self.intern(&name);
+        let key = Key::Control(id);
+        if matches!(self.bindings.get(&key), None | Some(Meaning::Undefined)) {
+            self.assign_meaning(key, Meaning::Primitive(Primitive::Relax), false);
+        }
+        Ok(TexToken {
+            kind: TexTokenKind::Control(id),
+            origin,
+        })
+    }
+
+    fn push_backed_token(&mut self, token: TexToken) -> Result<(), CompileError> {
+        if self.frames.len() >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(token.origin, "macro expansion depth exceeded"));
+        }
+        self.frames.push(InputFrame::BackedUp { token });
+        Ok(())
+    }
+
+    fn scan_csname_text(&mut self, origin: Origin) -> Result<String, CompileError> {
+        let previous = self.scanning_csname;
+        self.scanning_csname = true;
+        let result = self.scan_csname_contents(origin);
+        self.scanning_csname = previous;
+        result
+    }
+
+    fn scan_csname_contents(&mut self, origin: Origin) -> Result<String, CompileError> {
+        let mut name = String::new();
+        loop {
+            let (token, frozen) = self
+                .next_expanded_token()?
+                .ok_or_else(|| self.source_map.error(origin, "missing \\endcsname"))?;
+            if !frozen && self.primitive_meaning(token.kind) == Some(Primitive::Endcsname) {
+                break;
+            }
+            match token.kind {
+                TexTokenKind::Character(ch, _) => name.push(ch),
+                TexTokenKind::Space => name.push(' '),
+                TexTokenKind::Control(_)
+                | TexTokenKind::Active(_)
+                | TexTokenKind::Font(_)
+                | TexTokenKind::MathCharacter(_) => {
+                    return Err(self.source_map.error(
+                        token.origin,
+                        format!(
+                            "{} cannot form a \\csname name",
+                            self.converted_token(token.kind, false, false)
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(name)
+    }
+
+    fn start_conditional(
+        &mut self,
+        primitive: Primitive,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.start_conditional_reversed(primitive, origin, false)
+    }
+
+    fn start_conditional_reversed(
+        &mut self,
+        primitive: Primitive,
+        origin: Origin,
+        reversed: bool,
+    ) -> Result<(), CompileError> {
+        if self.conditionals.len() >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "conditional nesting depth exceeded"));
+        }
+        // A comparison operand can start another conditional and leave its
+        // branch open. Save this node before expanding those operands, just
+        // as TeX saves cond_ptr before evaluating a test.
+        let saved = self.conditionals.len();
+        self.conditionals.push(Conditional {
+            origin,
+            type_code: conditionals::conditional_type_code(primitive, reversed),
+            pending: true,
+            in_else: false,
+            case: false,
+        });
+        let result = match primitive {
+            Primitive::Iftrue => true,
+            Primitive::Iffalse => false,
+            Primitive::Ifincsname => self.scanning_csname,
+            Primitive::Iffontchar => self.font_character_condition(origin)?,
+            Primitive::Ifcsname => {
+                let name = self.scan_csname_text(origin)?;
+                self.name_ids
+                    .get(&name)
+                    .and_then(|id| self.bindings.get(&Key::Control(*id)))
+                    .is_some_and(|meaning| !matches!(meaning, Meaning::Undefined))
+            }
+            Primitive::Ifdefined => {
+                let token = self.next_raw_normal()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing token after \\ifdefined")
+                })?;
+                let binding = match token.kind {
+                    TexTokenKind::Control(id) => self.bindings.get(&Key::Control(id)),
+                    TexTokenKind::Active(ch) => self.bindings.get(&Key::Active(ch)),
+                    _ => None,
+                };
+                self.raw_noexpand
+                    || binding.map_or(
+                        !matches!(
+                            token.kind,
+                            TexTokenKind::Control(_) | TexTokenKind::Active(_)
+                        ),
+                        |meaning| !matches!(meaning, Meaning::Undefined),
+                    )
+            }
+            Primitive::Ifx => {
+                let first = self.next_raw_normal()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing first token after \\ifx")
+                })?;
+                let first_noexpand = self.raw_noexpand;
+                let second = self.next_raw_normal()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing second token after \\ifx")
+                })?;
+                self.ifx_equal(first.kind, first_noexpand, second.kind, self.raw_noexpand)
+            }
+            Primitive::If | Primitive::Ifcat => {
+                let first = self.next_expanded_token()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing first conditional token")
+                })?;
+                let first_noexpand = self.raw_noexpand;
+                let second = self.next_expanded_token()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing second conditional token")
+                })?;
+                let second_noexpand = self.raw_noexpand;
+                // Character commands compare their character/category; other
+                // unexpandable controls share TeX's non-character sentinel.
+                let value = |(token, frozen): (TexToken, bool), noexpand: bool| {
+                    let key = match token.kind {
+                        TexTokenKind::Control(id) => Some(Key::Control(id)),
+                        TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+                        _ => None,
+                    };
+                    if !frozen
+                        && key.is_some_and(|key| {
+                            matches!(self.bindings.get(&key), None | Some(Meaning::Undefined))
+                        })
+                    {
+                        return Err(self.source_map.error(
+                            token.origin,
+                            "undefined control sequence in character conditional",
+                        ));
+                    }
+                    Ok(match token.kind {
+                        TexTokenKind::Character(ch, category) => (Some(ch), Some(category)),
+                        TexTokenKind::Active(ch) if noexpand => (Some(ch), Some(CatCode::Active)),
+                        TexTokenKind::Space => (Some(' '), Some(CatCode::Space)),
+                        _ => (None, None),
+                    })
+                };
+                let (left, left_category) = value(first, first_noexpand)?;
+                let (right, right_category) = value(second, second_noexpand)?;
+                if primitive == Primitive::If {
+                    left == right
+                } else {
+                    left_category == right_category
+                }
+            }
+            Primitive::Ifodd => self.read_integer(origin)? % 2 != 0,
+            Primitive::Dimension(dimensions::Command::Ifdim) => self.dimension_condition(origin)?,
+            Primitive::Stream(streams::Command::Ifeof) => self.stream_condition(origin)?,
+            Primitive::Box(command) if command.conditional() => {
+                self.box_condition(command, origin)?
+            }
+            Primitive::Ifnum => {
+                let left = self.read_integer(origin)?;
+                let comparator = self.next_nonspace_expanded()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing \\ifnum comparison operator")
+                })?;
+                let right = self.read_integer(origin)?;
+                match comparator.kind {
+                    TexTokenKind::Character('<', CatCode::Other) => left < right,
+                    TexTokenKind::Character('=', CatCode::Other) => left == right,
+                    TexTokenKind::Character('>', CatCode::Other) => left > right,
+                    _ => {
+                        return Err(self
+                            .source_map
+                            .error(comparator.origin, "\\ifnum requires <, =, or >"));
+                    }
+                }
+            }
+            _ => unreachable!(),
+        };
+        self.finish_conditional_comparison(saved, origin)?;
+        if result == reversed {
+            loop {
+                let delimiter = self.pass_conditional_text(origin)?;
+                if self.conditionals.len() == saved + 1 {
+                    match delimiter {
+                        Primitive::Else => self.conditionals[saved].in_else = true,
+                        Primitive::Fi => {
+                            self.conditionals.pop();
+                        }
+                        Primitive::Or => {
+                            return Err(self
+                                .source_map
+                                .error(origin, "unexpected \\or in a boolean conditional"));
+                        }
+                        _ => unreachable!("conditional delimiter"),
+                    }
+                    break;
+                } else if delimiter == Primitive::Fi {
+                    // This is a child left open by operand expansion. Its
+                    // else/or delimiters do not belong to the saved parent.
+                    self.conditionals.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn start_case(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if self.conditionals.len() >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "conditional nesting depth exceeded"));
+        }
+        let saved = self.conditionals.len();
+        self.conditionals.push(Conditional {
+            origin,
+            type_code: conditionals::conditional_type_code(Primitive::Ifcase, false),
+            pending: true,
+            in_else: false,
+            case: true,
+        });
+        let mut selected = self.read_integer(origin)?;
+        self.finish_conditional_comparison(saved, origin)?;
+        if selected == 0 {
+            return Ok(());
+        }
+        loop {
+            let delimiter = self.pass_conditional_text(origin)?;
+            if self.conditionals.len() != saved + 1 {
+                if delimiter == Primitive::Fi {
+                    self.conditionals.pop();
+                }
+                continue;
+            }
+            match delimiter {
+                Primitive::Fi => {
+                    self.conditionals.pop();
+                    return Ok(());
+                }
+                Primitive::Else => {
+                    self.conditionals[saved].in_else = true;
+                    return Ok(());
+                }
+                Primitive::Or => {
+                    if selected > 0 {
+                        selected -= 1;
+                    }
+                    if selected == 0 {
+                        return Ok(());
+                    }
+                }
+                _ => unreachable!("conditional delimiter"),
+            }
+        }
+    }
+
+    fn finish_conditional_comparison(
+        &mut self,
+        saved: usize,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let conditional = self
+            .conditionals
+            .get_mut(saved)
+            .filter(|conditional| conditional.origin == origin && conditional.pending)
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "conditional comparison lost its saved stack node")
+            })?;
+        conditional.pending = false;
+        Ok(())
+    }
+
+    fn delay_conditional_delimiter(&mut self, token: TexToken) -> Result<TexToken, CompileError> {
+        let id = if let Some(id) = self.conditional_relax {
+            id
+        } else {
+            // TeX's frozen_relax has an ordinary printed name but cannot be
+            // found/redefined through the public control-sequence namespace.
+            let id = u32::try_from(self.source_map.names.len()).map_err(|_| {
+                self.source_map
+                    .error(token.origin, "control sequence name limit exceeded")
+            })?;
+            self.source_map.names.push("relax".to_owned());
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(Primitive::Relax));
+            self.conditional_relax = Some(id);
+            id
+        };
+        self.push_replay(vec![token], false, token.origin)?;
+        Ok(TexToken {
+            kind: TexTokenKind::Control(id),
+            origin: token.origin,
+        })
+    }
+
+    /// TeX pass_text: skip syntactic children without expansion and return
+    /// each delimiter at the current raw nesting level. Already-live children
+    /// are handled separately by the caller's saved stack index.
+    fn pass_conditional_text(&mut self, origin: Origin) -> Result<Primitive, CompileError> {
+        self.scan_restricted(outer::ScannerStatus::Skipping, origin, |engine| {
+            engine.pass_conditional_text_inner(origin)
+        })
+    }
+
+    fn pass_conditional_text_inner(&mut self, origin: Origin) -> Result<Primitive, CompileError> {
+        let mut depth = 0_usize;
+        loop {
+            let token = self
+                .next_raw()?
+                .ok_or_else(|| self.source_map.error(origin, "unclosed TeX conditional"))?;
+            match self.primitive_meaning(token.kind) {
+                Some(
+                    Primitive::Iftrue
+                    | Primitive::Iffalse
+                    | Primitive::Ifdefined
+                    | Primitive::Ifcsname
+                    | Primitive::Iffontchar
+                    | Primitive::Ifincsname
+                    | Primitive::Ifx
+                    | Primitive::Ifnum
+                    | Primitive::If
+                    | Primitive::Ifcat
+                    | Primitive::Ifodd
+                    | Primitive::Ifcase
+                    | Primitive::Dimension(dimensions::Command::Ifdim)
+                    | Primitive::Stream(streams::Command::Ifeof)
+                    | Primitive::Box(
+                        boxes::Command::Ifvoid
+                        | boxes::Command::Ifhbox
+                        | boxes::Command::Ifvbox
+                        | boxes::Command::Ifhmode
+                        | boxes::Command::Ifvmode
+                        | boxes::Command::Ifmmode
+                        | boxes::Command::Ifinner,
+                    ),
+                ) => {
+                    depth += 1;
+                    if depth > MAX_EXPANSION_DEPTH {
+                        return Err(self
+                            .source_map
+                            .error(token.origin, "conditional nesting depth exceeded"));
+                    }
+                }
+                Some(delimiter @ (Primitive::Else | Primitive::Or | Primitive::Fi))
+                    if depth == 0 =>
+                {
+                    return Ok(delimiter);
+                }
+                Some(Primitive::Fi) => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_or(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if !self
+            .conditionals
+            .last()
+            .is_some_and(|conditional| conditional.case && !conditional.in_else)
+        {
+            return Err(self
+                .source_map
+                .error(origin, "unexpected \\or outside an active \\ifcase branch"));
+        }
+        self.skip_conditional(false, origin)?;
+        self.conditionals.pop();
+        Ok(())
+    }
+
+    fn handle_else(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let current = self
+            .conditionals
+            .last()
+            .ok_or_else(|| self.source_map.error(origin, "unexpected \\else"))?;
+        if current.in_else {
+            return Err(self.source_map.error(origin, "duplicate \\else"));
+        }
+        self.skip_conditional(false, origin)?;
+        self.conditionals.pop();
+        Ok(())
+    }
+
+    /// Skip raw tokens, recognizing only already-bound conditional primitives.
+    /// Returns Some at an outer \else and None at an outer \fi.
+    fn skip_conditional(
+        &mut self,
+        accept_else: bool,
+        origin: Origin,
+    ) -> Result<Option<()>, CompileError> {
+        loop {
+            match self.pass_conditional_text(origin)? {
+                Primitive::Fi => return Ok(None),
+                Primitive::Else if accept_else => return Ok(Some(())),
+                _ => {}
+            }
+        }
+    }
+
+    fn ifx_equal(
+        &self,
+        first: TexTokenKind,
+        first_noexpand: bool,
+        second: TexTokenKind,
+        second_noexpand: bool,
+    ) -> bool {
+        let first_special = self.current_noexpand_relax(first, first_noexpand);
+        let second_special = self.current_noexpand_relax(second, second_noexpand);
+        if first_special || second_special {
+            return first_special && second_special;
+        }
+        if let (Some(a), Some(b)) = (
+            self.math_character_meaning(first),
+            self.math_character_meaning(second),
+        ) {
+            return a == b;
+        }
+        if let (Some(a), Some(b)) = (self.font_meaning(first), self.font_meaning(second)) {
+            return a == b;
+        }
+        let character_alias = |kind| {
+            let key = match kind {
+                TexTokenKind::Control(id) => Some(Key::Control(id)),
+                TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+                _ => None,
+            };
+            match key.and_then(|key| self.bindings.get(&key)) {
+                Some(Meaning::Token(
+                    value @ (TexTokenKind::Character(_, _) | TexTokenKind::Space),
+                )) => *value,
+                _ => kind,
+            }
+        };
+        let first = character_alias(first);
+        let second = character_alias(second);
+        let is_key = |kind| matches!(kind, TexTokenKind::Control(_) | TexTokenKind::Active(_));
+        if !is_key(first) || !is_key(second) {
+            return first == second;
+        }
+        let meaning = |kind| match kind {
+            TexTokenKind::Control(id) => self.bindings.get(&Key::Control(id)),
+            TexTokenKind::Active(ch) => self.bindings.get(&Key::Active(ch)),
+            _ => None,
+        };
+        let first_meaning = meaning(first);
+        let second_meaning = meaning(second);
+        match (first_meaning, second_meaning) {
+            (Some(Meaning::Primitive(a)), Some(Meaning::Primitive(b))) => a == b,
+            (Some(Meaning::Macro(a)), Some(Meaning::Macro(b))) => {
+                a.params == b.params
+                    && a.parameter_chars[..usize::from(a.params)]
+                        == b.parameter_chars[..usize::from(b.params)]
+                    && match (&a.optional_default, &b.optional_default) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => {
+                            a.len() == b.len()
+                                && a.iter().zip(b.iter()).all(|(a, b)| a.kind == b.kind)
+                        }
+                        _ => false,
+                    }
+                    && a.long == b.long
+                    && a.outer == b.outer
+                    && a.protected == b.protected
+                    && a.prefix == b.prefix
+                    && a.delimiters == b.delimiters
+                    && a.body.len() == b.body.len()
+                    && a.body.iter().zip(b.body.iter()).all(|(a, b)| match (a, b) {
+                        (BodyItem::Token(a), BodyItem::Token(b)) => a.kind == b.kind,
+                        (BodyItem::Parameter(a), BodyItem::Parameter(b)) => a == b,
+                        _ => false,
+                    })
+            }
+            (Some(Meaning::Token(a)), Some(Meaning::Token(b))) => a == b,
+            (Some(Meaning::CountRegister(a)), Some(Meaning::CountRegister(b))) => a == b,
+            (Some(Meaning::CharacterCode(a)), Some(Meaning::CharacterCode(b))) => a == b,
+            (Some(Meaning::TokenRegister(a)), Some(Meaning::TokenRegister(b))) => a == b,
+            (
+                Some(Meaning::MeasurementRegister(ak, a)),
+                Some(Meaning::MeasurementRegister(bk, b)),
+            ) => ak == bk && a == b,
+            (None | Some(Meaning::Undefined), None | Some(Meaning::Undefined)) => true,
+            (None | Some(Meaning::Undefined), _) | (_, None | Some(Meaning::Undefined)) => false,
+            _ => false,
+        }
+    }
+
+    fn next_nonspace_expanded(&mut self) -> Result<Option<TexToken>, CompileError> {
+        loop {
+            match self.next_expanded_token()? {
+                Some((
+                    TexToken {
+                        kind: TexTokenKind::Space,
+                        ..
+                    },
+                    _,
+                )) => {}
+                other => return Ok(other.map(|(token, _)| token)),
+            }
+        }
+    }
+
+    fn read_integer(&mut self, origin: Origin) -> Result<i64, CompileError> {
+        if self.number_depth >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "integer scanning depth exceeded"));
+        }
+        self.number_depth += 1;
+        let result = self.read_integer_inner(origin);
+        self.number_depth -= 1;
+        result.and_then(|value| {
+            if (-MAX_TEX_INTEGER..=MAX_TEX_INTEGER).contains(&value) {
+                Ok(value)
+            } else {
+                Err(self
+                    .source_map
+                    .error(origin, "integer overflow (allowed magnitude is 2147483647)"))
+            }
+        })
+    }
+
+    fn read_integer_inner(&mut self, origin: Origin) -> Result<i64, CompileError> {
+        let mut token = self
+            .next_nonspace_expanded()?
+            .ok_or_else(|| self.source_map.error(origin, "missing integer"))?;
+        let mut negative = false;
+        loop {
+            match token.kind {
+                TexTokenKind::Character('-', CatCode::Other) => negative = !negative,
+                TexTokenKind::Character('+', CatCode::Other) => {}
+                _ => break,
+            }
+            token = self
+                .next_nonspace_expanded()?
+                .ok_or_else(|| self.source_map.error(origin, "missing integer digits"))?;
+        }
+        if self.raw_noexpand {
+            return Err(self.source_map.error(
+                token.origin,
+                "noexpanded control sequence is not an integer",
+            ));
+        }
+        if let Some((_, value)) = self.internal_measurement(token, origin)? {
+            return Ok(if negative { -value.width } else { value.width });
+        }
+        if let Some(value) = self.math_character_meaning(token.kind) {
+            return Ok(if negative {
+                -i64::from(value)
+            } else {
+                i64::from(value)
+            });
+        }
+        if let Some(Primitive::Runtime(command)) = self.primitive_meaning(token.kind)
+            && let Some(value) = self.runtime_integer(command)
+        {
+            return Ok(if negative { -value } else { value });
+        }
+        if let Some(Primitive::Character(command)) = self.primitive_meaning(token.kind)
+            && command.internal_integer()
+        {
+            let value = self.character_internal_integer(command, token.origin)?;
+            return Ok(if negative { -value } else { value });
+        }
+        if let Some(Primitive::Stream(command)) = self.primitive_meaning(token.kind)
+            && let Some(value) = self.stream_internal_integer(command)
+        {
+            return Ok(if negative { -value } else { value });
+        }
+        if let Some(Primitive::Font(command)) = self.primitive_meaning(token.kind)
+            && command.internal_integer()
+        {
+            let value = self.font_internal_integer(command, token.origin)?;
+            return Ok(if negative { -value } else { value });
+        }
+        if let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind)
+            && command.internal_integer()
+        {
+            let value = self.box_internal_integer(command, token.origin)?;
+            return Ok(if negative { -value } else { value });
+        }
+        if let Some(Primitive::Page(command)) = self.primitive_meaning(token.kind)
+            && command.integer()
+        {
+            let value = self.page_integer(command);
+            return Ok(if negative { -value } else { value });
+        }
+        if let Some(index) = self.count_meaning(token.kind) {
+            let value = self.count_value(index);
+            return if negative {
+                value
+                    .checked_neg()
+                    .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))
+            } else {
+                Ok(value)
+            };
+        }
+        if self.primitive_meaning(token.kind) == Some(Primitive::Count) {
+            let index = self.read_count_index(token.origin)?;
+            let value = self.count_value(index);
+            return if negative {
+                value
+                    .checked_neg()
+                    .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))
+            } else {
+                Ok(value)
+            };
+        }
+        let internal = if let Some(value) = self.character_code(token.kind) {
+            Some(i64::from(value))
+        } else if self.primitive_meaning(token.kind) == Some(Primitive::Catcode) {
+            let scalar = self.read_integer(token.origin)?;
+            let ch = u32::try_from(scalar)
+                .ok()
+                .and_then(char::from_u32)
+                .ok_or_else(|| {
+                    self.source_map
+                        .error(token.origin, "invalid category-code character")
+                })?;
+            Some(self.catcode(ch) as i64)
+        } else if let Some(Primitive::Extra(command)) = self.primitive_meaning(token.kind) {
+            if command.internal_integer() {
+                Some(self.extra_integer_value(command, token.origin)?)
+            } else {
+                None
+            }
+        } else if let Some(Primitive::Expansion(command)) = self.primitive_meaning(token.kind) {
+            if command.internal_integer() {
+                Some(self.expansion_integer(command))
+            } else {
+                None
+            }
+        } else if let Some(Primitive::Dimension(command)) = self.primitive_meaning(token.kind) {
+            if command.internal_integer() {
+                Some(self.dimension_integer_value(command, token.origin)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(value) = internal {
+            return if negative {
+                value
+                    .checked_neg()
+                    .ok_or_else(|| self.source_map.error(origin, "integer too large"))
+            } else {
+                Ok(value)
+            };
+        }
+        if matches!(token.kind, TexTokenKind::Character('`', CatCode::Other)) {
+            let code = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing character after backtick")
+            })?;
+            let ch = match code.kind {
+                TexTokenKind::Character(ch, _) | TexTokenKind::Active(ch) => ch,
+                TexTokenKind::Space => ' ',
+                TexTokenKind::Control(id) if self.name(id).chars().count() == 1 => {
+                    self.name(id).chars().next().expect("one character")
+                }
+                _ => {
+                    return Err(self.source_map.error(
+                        code.origin,
+                        "backtick requires one character or control symbol",
+                    ));
+                }
+            };
+            self.alignment_back_token(code);
+            if let Some((next, _)) = self.next_expanded_token()?
+                && next.kind != TexTokenKind::Space
+            {
+                self.unread(next);
+            }
+            let value = i64::from(ch as u32);
+            return Ok(if negative { -value } else { value });
+        }
+        let radix = match token.kind {
+            TexTokenKind::Character('\'', CatCode::Other) => 8,
+            TexTokenKind::Character('"', CatCode::Other) => 16,
+            _ => 10,
+        };
+        if radix != 10 {
+            token = self
+                .next_expanded_token()?
+                .ok_or_else(|| self.source_map.error(origin, "missing integer digits"))?
+                .0;
+        }
+        let mut value = 0_i64;
+        let mut found = false;
+        loop {
+            match token.kind {
+                TexTokenKind::Character(ch, CatCode::Other | CatCode::Letter)
+                    if (ch.is_ascii_digit() || (radix == 16 && matches!(ch, 'A'..='F')))
+                        && ch.is_digit(radix) =>
+                {
+                    found = true;
+                    value = value
+                        .checked_mul(i64::from(radix))
+                        .and_then(|v| {
+                            v.checked_add(i64::from(ch.to_digit(radix).expect("validated digit")))
+                        })
+                        .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))?;
+                }
+                TexTokenKind::Space if found => break,
+                _ => {
+                    self.unread(token);
+                    break;
+                }
+            }
+            let Some((next, _)) = self.next_expanded_token()? else {
+                break;
+            };
+            token = next;
+        }
+        if !found {
+            return Err(self.source_map.error(origin, "expected integer digits"));
+        }
+        Ok(if negative { -value } else { value })
+    }
+
+    fn character_code(&self, kind: TexTokenKind) -> Option<u32> {
+        let key = match kind {
+            TexTokenKind::Control(id) => Key::Control(id),
+            TexTokenKind::Active(ch) => Key::Active(ch),
+            _ => return None,
+        };
+        match self.bindings.get(&key) {
+            Some(Meaning::CharacterCode(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn read_internal_integer(&mut self, origin: Origin) -> Result<i64, CompileError> {
+        let token = self.next_nonspace_expanded()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing internal integer after \\the")
+        })?;
+        if self.raw_noexpand {
+            return Err(self.source_map.error(
+                token.origin,
+                "noexpanded control sequence is not an internal integer",
+            ));
+        }
+        if self.count_meaning(token.kind).is_some()
+            || self.math_character_meaning(token.kind).is_some()
+            || matches!(self.primitive_meaning(token.kind),Some(Primitive::Runtime(command)) if self.runtime_integer(command).is_some())
+            || self.character_code(token.kind).is_some()
+            || matches!(
+                self.primitive_meaning(token.kind),
+                Some(Primitive::Count | Primitive::Catcode)
+            )
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Extra(command)) if command.internal_integer())
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Dimension(command)) if command.internal_integer())
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Expansion(command)) if command.internal_integer())
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Font(command)) if command.internal_integer())
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Box(command)) if command.internal_integer())
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Page(command)) if command.integer())
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Character(command)) if command.internal_integer())
+            || matches!(self.primitive_meaning(token.kind), Some(Primitive::Stream(command)) if command.internal_integer())
+        {
+            self.unread(token);
+            self.read_integer(origin)
+        } else {
+            Err(self
+                .source_map
+                .error(token.origin, "\\the requires a supported internal integer"))
+        }
+    }
+
+    fn count_meaning(&self, kind: TexTokenKind) -> Option<u16> {
+        let key = match kind {
+            TexTokenKind::Control(id) => Key::Control(id),
+            TexTokenKind::Active(ch) => Key::Active(ch),
+            _ => return None,
+        };
+        match self.bindings.get(&key) {
+            Some(Meaning::CountRegister(index)) => Some(*index),
+            Some(Meaning::Primitive(Primitive::Parameter(command))) => command.integer_index(),
+            Some(Meaning::Primitive(Primitive::Runtime(command))) => command.parameter(),
+            _ => None,
+        }
+    }
+
+    fn count_value(&self, index: u16) -> i64 {
+        self.counts.get(&index).copied().unwrap_or(0)
+    }
+
+    fn read_count_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        let number = self.read_integer(origin)?;
+        u16::try_from(number)
+            .ok()
+            .filter(|index| *index <= 32767)
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "\\count register index must be 0..32767")
+            })
+    }
+
+    fn read_count_reference(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        let token = self
+            .next_nonspace_expanded()?
+            .ok_or_else(|| self.source_map.error(origin, "missing count register"))?;
+        if self.primitive_meaning(token.kind) == Some(Primitive::Count) {
+            self.read_count_index(token.origin)
+        } else {
+            self.count_meaning(token.kind).ok_or_else(|| {
+                self.source_map
+                    .error(token.origin, "expected count register")
+            })
+        }
+    }
+
+    fn assign_count(
+        &mut self,
+        index: u16,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.consume_optional_equals()?;
+        let value = self.read_integer(origin)?;
+        self.assign_count_value(index, value, global);
+        Ok(())
+    }
+
+    fn assign_count_value(&mut self, index: u16, value: i64, global: bool) {
+        let global = self.effective_global(global);
+        if global {
+            for undo in &mut self.undo {
+                if let Undo::Count(saved_index, previous) = undo
+                    && *saved_index == index
+                {
+                    *previous = value;
+                }
+            }
+        } else if self.save_local_once(scoping::SavedKey::Count(index)) {
+            self.undo.push(Undo::Count(index, self.count_value(index)));
+        }
+        self.counts.insert(index, value);
+    }
+
+    fn new_count(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let target = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing target after \\newcount")
+        })?;
+        let key = self.target_key(target, "\\newcount")?;
+        if self.next_count > 32767 {
+            return Err(self
+                .source_map
+                .error(origin, "count register allocation exhausted"));
+        }
+        let index = self.next_count;
+        self.next_count += 1;
+        self.assign_meaning(key, Meaning::CountRegister(index), true);
+        self.counts.insert(index, 0);
+        Ok(())
+    }
+
+    fn arithmetic(
+        &mut self,
+        primitive: Primitive,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let first = self
+            .next_nonspace_expanded()?
+            .ok_or_else(|| self.source_map.error(origin, "missing arithmetic register"))?;
+        if self.measurement_arithmetic(primitive, global, origin, first)? {
+            return Ok(());
+        }
+        let index = self.read_count_reference(origin)?;
+        self.measurement_keyword("by", origin)?;
+        let operand = self.read_integer(origin)?;
+        let current = self.count_value(index);
+        let value = match primitive {
+            Primitive::Advance => current.checked_add(operand),
+            Primitive::Multiply => current.checked_mul(operand),
+            Primitive::Divide if operand != 0 => current.checked_div(operand),
+            Primitive::Divide => {
+                return Err(self
+                    .source_map
+                    .error(origin, "division by zero in count arithmetic"));
+            }
+            _ => unreachable!(),
+        }
+        .filter(|value| (-MAX_TEX_INTEGER..=MAX_TEX_INTEGER).contains(value))
+        .ok_or_else(|| self.source_map.error(origin, "count arithmetic overflow"))?;
+        self.assign_count_value(index, value, global);
+        Ok(())
+    }
+
+    fn push_decimal(&mut self, value: i64, origin: Origin) -> Result<(), CompileError> {
+        let tokens = value
+            .to_string()
+            .chars()
+            .map(|ch| TexToken {
+                kind: TexTokenKind::Character(ch, CatCode::Other),
+                origin,
+            })
+            .collect();
+        self.push_replay(tokens, false, origin)
+    }
+
+    fn primitive_meaning(&self, kind: TexTokenKind) -> Option<Primitive> {
+        let key = match kind {
+            TexTokenKind::Control(id) => Key::Control(id),
+            TexTokenKind::Active(ch) => Key::Active(ch),
+            _ => return None,
+        };
+        match self.bindings.get(&key) {
+            Some(Meaning::Primitive(primitive)) => Some(*primitive),
+            _ => None,
+        }
+    }
+
+    fn define(
+        &mut self,
+        global: bool,
+        expanded: bool,
+        long: bool,
+        protected: bool,
+        outer: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let target = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "expected control sequence after \\def")
+        })?;
+        let key = self.target_key(target, "\\def")?;
+        self.scan_restricted(outer::ScannerStatus::Defining, target.origin, |engine| {
+            engine.define_replacement(
+                key,
+                target.origin,
+                global,
+                expanded,
+                long,
+                protected,
+                outer,
+                origin,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn define_replacement(
+        &mut self,
+        key: Key,
+        definition: Origin,
+        global: bool,
+        expanded: bool,
+        long: bool,
+        protected: bool,
+        outer: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let mut params = 0_u8;
+        let mut parameter_chars = ['#'; 9];
+        let mut prefix = Vec::new();
+        let mut delimiter = Vec::new();
+        let mut delimiters = Vec::new();
+        let mut brace_delimiter = None;
+        loop {
+            let token = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing replacement body for \\def")
+            })?;
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => {
+                    if params > 0 {
+                        delimiters.push(Rc::from(delimiter));
+                    }
+                    break;
+                }
+                TexTokenKind::Character(parameter_char, CatCode::Parameter) => {
+                    let digit = self.next_raw()?.ok_or_else(|| {
+                        self.source_map
+                            .error(token.origin, "expected sequential parameter number")
+                    })?;
+                    match digit.kind {
+                        TexTokenKind::Character(_, CatCode::BeginGroup) => {
+                            // A final # followed by the body's opening brace
+                            // makes that brace a parameter delimiter. TeX
+                            // restores it at the end of the replacement text.
+                            if params == 0 {
+                                prefix.push(digit.kind);
+                            } else {
+                                delimiter.push(digit.kind);
+                                delimiters.push(Rc::from(delimiter));
+                            }
+                            brace_delimiter = Some(digit);
+                            break;
+                        }
+                        TexTokenKind::Character(ch @ '1'..='9', CatCode::Other)
+                            if ch as u8 - b'0' == params + 1 =>
+                        {
+                            if params > 0 {
+                                delimiters.push(Rc::from(std::mem::take(&mut delimiter)));
+                            }
+                            parameter_chars[usize::from(params)] = parameter_char;
+                            params += 1;
+                        }
+                        _ => {
+                            return Err(self.source_map.error(
+                                digit.origin,
+                                "macro parameters must be sequential #1..#9",
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    let destination = if params == 0 {
+                        &mut prefix
+                    } else {
+                        &mut delimiter
+                    };
+                    destination.push(token.kind);
+                }
+            }
+        }
+        let mut raw_body = if expanded {
+            self.collect_live_expanded_list(origin, false, "expanded definition")?
+        } else {
+            self.read_body(origin)?
+        };
+        if let Some(brace) = brace_delimiter {
+            raw_body.push(brace);
+        }
+        let body = self.parse_body(raw_body, params)?;
+        self.assign_meaning(
+            key,
+            Meaning::Macro(Rc::new(Macro {
+                protected,
+                outer,
+                parameter_chars,
+                params,
+                optional_default: None,
+                prefix: prefix.into(),
+                delimiters,
+                long,
+                used_parameters: Macro::parameter_usage(&body),
+                body: body.into(),
+                definition,
+            })),
+            global,
+        );
+        Ok(())
+    }
+
+    fn read_body(&mut self, origin: Origin) -> Result<Vec<TexToken>, CompileError> {
+        self.read_body_with_close(origin).map(|(body, _)| body)
+    }
+
+    fn read_body_with_close(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(Vec<TexToken>, TexToken), CompileError> {
+        self.scan_balanced(origin, |engine| engine.read_body_with_close_inner(origin))
+    }
+
+    fn read_body_with_close_inner(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(Vec<TexToken>, TexToken), CompileError> {
+        let mut body = Vec::new();
+        let mut depth = 0_usize;
+        loop {
+            let token = self
+                .next_raw()?
+                .ok_or_else(|| self.source_map.error(origin, "unclosed replacement body"))?;
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
+                    return Ok((body, token));
+                }
+                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                _ => {}
+            }
+            body.push(token);
+        }
+    }
+
+    fn parse_body(&self, raw: Vec<TexToken>, params: u8) -> Result<Vec<BodyItem>, CompileError> {
+        let mut body = Vec::new();
+        let mut tokens = raw.into_iter();
+        while let Some(token) = tokens.next() {
+            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::Parameter)) {
+                body.push(BodyItem::Token(token));
+                continue;
+            }
+            let following = tokens.next().ok_or_else(|| {
+                self.source_map
+                    .error(token.origin, "incomplete parameter in replacement body")
+            })?;
+            match following.kind {
+                TexTokenKind::Character(_, CatCode::Parameter) => body.push(BodyItem::Token(token)),
+                TexTokenKind::Character(ch @ '1'..='9', CatCode::Other)
+                    if ch as u8 - b'0' <= params =>
+                {
+                    body.push(BodyItem::Parameter(ch as u8 - b'1'))
+                }
+                _ => {
+                    return Err(self.source_map.error(
+                        following.origin,
+                        "invalid or out-of-range replacement parameter",
+                    ));
+                }
+            }
+        }
+        Ok(body)
+    }
+
+    pub(super) fn collect_expanded_list(
+        &mut self,
+        raw: Vec<TexToken>,
+        origin: Origin,
+        literal: bool,
+        context: &str,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        self.expand_token_list(raw, origin, literal, true, context)
+    }
+
+    fn expand_definition(
+        &mut self,
+        raw: Vec<TexToken>,
+        origin: Origin,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        self.expand_token_list(raw, origin, true, false, "token-list expansion")
+    }
+
+    fn expand_token_list(
+        &mut self,
+        mut raw: Vec<TexToken>,
+        origin: Origin,
+        literal: bool,
+        protect: bool,
+        context: &str,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        let frame_depth = self.frames.len();
+        let pending = self.lookahead.take();
+        let pending_frozen = self.lookahead_frozen;
+        let previous_scanner = self.definition_scanner_depth;
+        let previous_literal = self.literal_collection;
+        let previous_after = self.expand_after_depth;
+        self.expand_after_depth = 0;
+        self.definition_depth += 1;
+        self.definition_scanner_depth = if protect {
+            self.expanded_token_depth + 1
+        } else {
+            0
+        };
+        self.literal_collection = literal;
+        let alignment_state = self.alignment_begin_rescan();
+        self.frames.push(InputFrame::Boundary);
+        // TeX's expanded-list scanner still sees the argument's closing group.
+        // In particular, an EOF hook or a trailing noexpand may consume that
+        // token. Keep a closing sentinel behind the precollected raw body.
+        raw.push(TexToken {
+            kind: TexTokenKind::Character('}', CatCode::EndGroup),
+            origin,
+        });
+        let result = self.scan_restricted(outer::ScannerStatus::Absorbing, origin, |engine| {
+            engine.push_replay(raw, false, origin)?;
+            engine.scan_expanded_list_tokens(origin, context)
+        });
+        if result.is_ok() {
+            // An expansion can close the group early. Its remaining tokens
+            // belong to ordinary input, ahead of the original lookahead.
+            self.frames.remove(frame_depth);
+            if let Some(token) = pending {
+                self.frames.insert(
+                    frame_depth,
+                    InputFrame::Replay {
+                        tokens: Rc::from([token]),
+                        index: 0,
+                        frozen: pending_frozen,
+                    },
+                );
+            }
+        } else {
+            self.alignment_restore_rescan(alignment_state);
+            self.frames.truncate(frame_depth);
+            self.lookahead = pending;
+            self.lookahead_frozen = pending_frozen;
+        }
+        self.definition_scanner_depth = previous_scanner;
+        self.literal_collection = previous_literal;
+        self.expand_after_depth = previous_after;
+        self.definition_depth -= 1;
+        result
+    }
+
+    fn latex_define(&mut self, primitive: Primitive, origin: Origin) -> Result<(), CompileError> {
+        let command = match primitive {
+            Primitive::Newcommand => "\\newcommand",
+            Primitive::Renewcommand => "\\renewcommand",
+            Primitive::Providecommand => "\\providecommand",
+            _ => unreachable!(),
+        };
+        let mut first = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, format!("expected target after {command}"))
+        })?;
+        let starred = matches!(first.kind, TexTokenKind::Character('*', CatCode::Other));
+        if starred {
+            first = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, format!("expected target after {command}*"))
+            })?;
+        }
+        let target = if matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+            let token = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(first.origin, "empty command name group")
+            })?;
+            let close = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(first.origin, "unclosed command name group")
+            })?;
+            if !matches!(close.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
+                return Err(self.source_map.error(
+                    close.origin,
+                    "command name group must contain one control sequence",
+                ));
+            }
+            token
+        } else {
+            first
+        };
+        let key = self.target_key(target, command)?;
+        let mut count = 0_u8;
+        let mut optional_default = None;
+        let mut next = self
+            .next_nonspace_raw()?
+            .ok_or_else(|| self.source_map.error(origin, "missing replacement body"))?;
+        if matches!(next.kind, TexTokenKind::Character('[', CatCode::Other)) {
+            let number = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(next.origin, "missing command parameter count")
+            })?;
+            if let TexTokenKind::Character(ch @ '0'..='9', CatCode::Other) = number.kind {
+                count = ch as u8 - b'0';
+            } else {
+                return Err(self
+                    .source_map
+                    .error(number.origin, "command parameter count must be 0..9"));
+            }
+            let close = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(number.origin, "unclosed parameter count")
+            })?;
+            if !matches!(close.kind, TexTokenKind::Character(']', CatCode::Other)) {
+                return Err(self
+                    .source_map
+                    .error(close.origin, "command parameter count must be 0..9"));
+            }
+            next = self
+                .next_nonspace_raw()?
+                .ok_or_else(|| self.source_map.error(origin, "missing replacement body"))?;
+            if matches!(next.kind, TexTokenKind::Character('[', CatCode::Other)) {
+                if count == 0 {
+                    return Err(self.source_map.error(
+                        next.origin,
+                        "an optional default requires at least one parameter",
+                    ));
+                }
+                optional_default = Some(self.scan_delimited_argument(
+                    origin,
+                    &[TexTokenKind::Character(']', CatCode::Other)],
+                    true,
+                )?);
+                next = self
+                    .next_nonspace_raw()?
+                    .ok_or_else(|| self.source_map.error(origin, "missing replacement body"))?;
+            }
+        }
+        if !matches!(next.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+            return Err(self
+                .source_map
+                .error(next.origin, "expected braced replacement body"));
+        }
+        let raw = self.read_body(origin)?;
+        let body = self.parse_body(raw, count)?;
+        let defined = self.bindings.get(&key).is_some_and(|meaning| {
+            !matches!(
+                meaning,
+                Meaning::Undefined | Meaning::Primitive(Primitive::Relax)
+            )
+        });
+        if primitive == Primitive::Newcommand && defined {
+            return Err(self
+                .source_map
+                .error(target.origin, "\\newcommand target is already defined"));
+        }
+        if primitive == Primitive::Renewcommand && !defined {
+            return Err(self
+                .source_map
+                .error(target.origin, "\\renewcommand target is undefined"));
+        }
+        if primitive == Primitive::Providecommand && defined {
+            return Ok(());
+        }
+        self.assign_meaning(
+            key,
+            Meaning::Macro(Rc::new(Macro {
+                protected: false,
+                outer: false,
+                params: count,
+                parameter_chars: ['#'; 9],
+                optional_default,
+                prefix: Rc::from([]),
+                delimiters: vec![Rc::from([]); count as usize],
+                long: !starred,
+                used_parameters: Macro::parameter_usage(&body),
+                body: body.into(),
+                definition: target.origin,
+            })),
+            false,
+        );
+        Ok(())
+    }
+
+    fn latex_environment(
+        &mut self,
+        primitive: Primitive,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let command = if primitive == Primitive::Newenvironment {
+            "\\newenvironment"
+        } else {
+            "\\renewenvironment"
+        };
+        let mut start = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, format!("missing name after {command}"))
+        })?;
+        let starred = matches!(start.kind, TexTokenKind::Character('*', CatCode::Other));
+        if starred {
+            start = self
+                .next_nonspace_raw()?
+                .ok_or_else(|| self.source_map.error(origin, "missing environment name"))?;
+        }
+        if !matches!(start.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+            return Err(self
+                .source_map
+                .error(start.origin, "expected braced environment name"));
+        }
+        let mut name = String::new();
+        let mut name_origin = None;
+        loop {
+            let token = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(start.origin, "unclosed environment name")
+            })?;
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::EndGroup) => break,
+                TexTokenKind::Character(ch, CatCode::Letter | CatCode::Other) => {
+                    name_origin.get_or_insert(token.origin);
+                    name.push(ch);
+                }
+                _ => {
+                    return Err(self.source_map.error(
+                        token.origin,
+                        "environment name must contain ordinary characters",
+                    ));
+                }
+            }
+        }
+        if name.is_empty() {
+            return Err(self
+                .source_map
+                .error(start.origin, "environment name cannot be empty"));
+        }
+        let definition = name_origin.expect("nonempty name has an origin");
+        if name == "document" {
+            return Err(self.source_map.error(
+                definition,
+                "document environment is reserved by the native frontend",
+            ));
+        }
+        let mut count = 0_u8;
+        let mut optional_default = None;
+        let mut next = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing environment opening body")
+        })?;
+        if matches!(next.kind, TexTokenKind::Character('[', CatCode::Other)) {
+            let number = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(next.origin, "missing environment parameter count")
+            })?;
+            if let TexTokenKind::Character(ch @ '0'..='9', CatCode::Other) = number.kind {
+                count = ch as u8 - b'0';
+            } else {
+                return Err(self
+                    .source_map
+                    .error(number.origin, "environment parameter count must be 0..9"));
+            }
+            let close = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(number.origin, "unclosed environment parameter count")
+            })?;
+            if !matches!(close.kind, TexTokenKind::Character(']', CatCode::Other)) {
+                return Err(self
+                    .source_map
+                    .error(close.origin, "environment parameter count must be 0..9"));
+            }
+            next = self.next_nonspace_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing environment opening body")
+            })?;
+            if matches!(next.kind, TexTokenKind::Character('[', CatCode::Other)) {
+                if count == 0 {
+                    return Err(self.source_map.error(
+                        next.origin,
+                        "an optional default requires at least one parameter",
+                    ));
+                }
+                optional_default = Some(self.scan_delimited_argument(
+                    origin,
+                    &[TexTokenKind::Character(']', CatCode::Other)],
+                    true,
+                )?);
+                next = self.next_nonspace_raw()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing environment opening body")
+                })?;
+            }
+        }
+        if !matches!(next.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+            return Err(self
+                .source_map
+                .error(next.origin, "expected braced environment opening body"));
+        }
+        let opening_raw = self.read_body(origin)?;
+        let opening = self.parse_body(opening_raw, count)?;
+        let end_start = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing environment closing body")
+        })?;
+        if !matches!(
+            end_start.kind,
+            TexTokenKind::Character(_, CatCode::BeginGroup)
+        ) {
+            return Err(self
+                .source_map
+                .error(end_start.origin, "expected braced environment closing body"));
+        }
+        let closing_raw = self.read_body(origin)?;
+        let closing = self.parse_body(closing_raw, 0)?;
+        let start_id = self.intern(&name);
+        let end_name = format!("end{name}");
+        let end_id = self.intern(&end_name);
+        let start_key = Key::Control(start_id);
+        let end_key = Key::Control(end_id);
+        let is_defined = |meaning: Option<&Meaning>| {
+            meaning.is_some_and(|meaning| !matches!(meaning, Meaning::Undefined))
+        };
+        let start_defined = is_defined(self.bindings.get(&start_key));
+        let end_defined = is_defined(self.bindings.get(&end_key));
+        if primitive == Primitive::Newenvironment && (start_defined || end_defined) {
+            return Err(self
+                .source_map
+                .error(definition, "\\newenvironment target is already defined"));
+        }
+        if primitive == Primitive::Renewenvironment && (!start_defined || !end_defined) {
+            return Err(self
+                .source_map
+                .error(definition, "\\renewenvironment target is undefined"));
+        }
+        self.assign_meaning(
+            start_key,
+            Meaning::Macro(Rc::new(Macro {
+                protected: false,
+                outer: false,
+                params: count,
+                parameter_chars: ['#'; 9],
+                optional_default,
+                prefix: Rc::from([]),
+                delimiters: vec![Rc::from([]); count as usize],
+                long: !starred,
+                used_parameters: Macro::parameter_usage(&opening),
+                body: opening.into(),
+                definition,
+            })),
+            false,
+        );
+        self.assign_meaning(
+            end_key,
+            Meaning::Macro(Rc::new(Macro {
+                protected: false,
+                outer: false,
+                params: 0,
+                parameter_chars: ['#'; 9],
+                optional_default: None,
+                prefix: Rc::from([]),
+                delimiters: Vec::new(),
+                long: false,
+                used_parameters: Macro::parameter_usage(&closing),
+                body: closing.into(),
+                definition,
+            })),
+            false,
+        );
+        Ok(())
+    }
+
+    fn assign_let(&mut self, global: bool, origin: Origin) -> Result<(), CompileError> {
+        let target = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "expected control sequence after \\let")
+        })?;
+        let key = self.target_key(target, "\\let")?;
+        let mut value = self
+            .next_nonspace_raw()?
+            .ok_or_else(|| self.source_map.error(origin, "expected value for \\let"))?;
+        if matches!(value.kind, TexTokenKind::Character('=', CatCode::Other)) {
+            value = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "expected value after = in \\let")
+            })?;
+            if value.kind == TexTokenKind::Space {
+                value = self.next_raw()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "expected value after = in \\let")
+                })?;
+            }
+        }
+        let meaning = self.current_raw_meaning(value.kind);
+        self.assign_meaning(key, meaning, global);
+        Ok(())
+    }
+
+    fn assign_catcode(&mut self, global: bool, origin: Origin) -> Result<(), CompileError> {
+        let code = self.read_integer(origin)?;
+        let character = u32::try_from(code)
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "character code is outside Unicode scalar range")
+            })?;
+        self.consume_optional_equals()?;
+        let value = self.read_integer(origin)?;
+        let catcode = u32::try_from(value)
+            .ok()
+            .and_then(CatCode::from_number)
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "category number must be 0..15")
+            })?;
+        self.assign_catcode_value(character, catcode, global);
+        Ok(())
+    }
+
+    fn consume_optional_equals(&mut self) -> Result<(), CompileError> {
+        if let Some(token) = self.next_nonspace_expanded()?
+            && !matches!(token.kind, TexTokenKind::Character('=', CatCode::Other))
+        {
+            self.unread(token);
+        }
+        Ok(())
+    }
+
+    fn expand(
+        &mut self,
+        key: Key,
+        call: Origin,
+        definition: Rc<Macro>,
+    ) -> Result<(), CompileError> {
+        self.unproductive_expansions += 1;
+        if self.unproductive_expansions > MAX_UNPRODUCTIVE_EXPANSIONS {
+            return Err(self
+                .source_map
+                .error(call, "macro expansion did not produce output"));
+        }
+        if self.frames.len() >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(call, "macro expansion depth exceeded"));
+        }
+        let name = match key {
+            Key::Control(id) => id,
+            Key::Active(ch) => self.intern(&ch.to_string()),
+        };
+        let args = self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
+            for expected in definition.prefix.iter() {
+                let actual = engine.next_raw()?.ok_or_else(|| {
+                    engine
+                        .source_map
+                        .error(call, "missing macro parameter-text prefix")
+                })?;
+                if actual.kind != *expected {
+                    return Err(engine
+                        .source_map
+                        .error(actual.origin, "macro parameter-text prefix does not match"));
+                }
+            }
+            // A body without parameter references cannot observe saved arguments.
+            // Keep scanning every operand; omit only its retained token storage.
+            let discard_all =
+                definition.used_parameters == 0 && definition.optional_default.is_none();
+            let mut args = Vec::with_capacity(if discard_all {
+                0
+            } else {
+                definition.params as usize
+            });
+            if let Some(default) = &definition.optional_default {
+                match engine.next_nonspace_raw()? {
+                    Some(TexToken {
+                        kind: TexTokenKind::Character('[', CatCode::Other),
+                        ..
+                    }) => {
+                        args.push(engine.scan_delimited_argument(
+                            call,
+                            &[TexTokenKind::Character(']', CatCode::Other)],
+                            definition.long,
+                        )?);
+                    }
+                    pending => {
+                        if let Some(token) = pending {
+                            engine.unread(token);
+                        }
+                        args.push(Rc::clone(default));
+                    }
+                }
+            }
+            for (parameter, delimiter) in definition.delimiters.iter().enumerate().skip(args.len())
+            {
+                if delimiter.is_empty() && definition.used_parameters & (1 << parameter) == 0 {
+                    engine.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
+                        engine.scan_argument_inner::<false>(call, definition.long)
+                    })?;
+                    if !discard_all {
+                        args.push(Rc::clone(&engine.empty_argument));
+                    }
+                } else {
+                    let argument = if delimiter.is_empty() {
+                        engine.scan_argument(call, definition.long)?
+                    } else {
+                        // Delimiter matching retains its existing lookbehind storage.
+                        engine.scan_delimited_argument(call, delimiter, definition.long)?
+                    };
+                    if !discard_all {
+                        args.push(argument);
+                    }
+                }
+            }
+            Ok(args)
+        })?;
+        let trace = self.macro_expansion_trace(call, definition.definition, name)?;
+        // Optional-argument probing can leave the first following token unread.
+        // Resume it after the replacement, never before the macro body.
+        if self.frames.len() + 1 + usize::from(self.lookahead.is_some()) > MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(call, "macro expansion depth exceeded"));
+        }
+        if let Some(pending) = self.lookahead.take() {
+            self.frames.push(InputFrame::Replay {
+                tokens: Rc::from([pending]),
+                index: 0,
+                frozen: self.lookahead_frozen,
+            });
+        }
+        self.frames.push(InputFrame::Body {
+            definition,
+            index: 0,
+            args,
+            trace,
+        });
+        Ok(())
+    }
+
+    fn scan_argument(&mut self, call: Origin, long: bool) -> Result<Rc<[TexToken]>, CompileError> {
+        self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
+            engine
+                .scan_argument_inner::<true>(call, long)
+                .map(|tokens| tokens.expect("captured macro argument"))
+        })
+    }
+
+    fn scan_argument_inner<const CAPTURE: bool>(
+        &mut self,
+        call: Origin,
+        long: bool,
+    ) -> Result<Option<Rc<[TexToken]>>, CompileError> {
+        let first = self.next_nonspace_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(call, "missing undelimited macro argument")
+        })?;
+        self.check_argument_token(first, long)?;
+        if !matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+            if matches!(first.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
+                return Err(self
+                    .source_map
+                    .error(first.origin, "unexpected closing group in macro argument"));
+            }
+            return Ok(CAPTURE.then(|| Rc::from([first])));
+        }
+        let mut depth = 0_usize;
+        let mut tokens = Vec::new();
+        loop {
+            let token = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(first.origin, "unclosed macro argument")
+            })?;
+            self.check_argument_token(token, long)?;
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => {
+                    depth += 1;
+                }
+                TexTokenKind::Character(_, CatCode::EndGroup) => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            if CAPTURE {
+                tokens.push(token);
+            }
+        }
+        Ok(CAPTURE.then(|| tokens.into()))
+    }
+
+    fn scan_delimited_argument(
+        &mut self,
+        call: Origin,
+        delimiter: &[TexTokenKind],
+        long: bool,
+    ) -> Result<Rc<[TexToken]>, CompileError> {
+        self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
+            engine.scan_delimited_argument_inner(call, delimiter, long)
+        })
+    }
+
+    fn scan_delimited_argument_inner(
+        &mut self,
+        call: Origin,
+        delimiter: &[TexTokenKind],
+        long: bool,
+    ) -> Result<Rc<[TexToken]>, CompileError> {
+        // Only unmatched input belongs to the argument. In particular, TeX
+        // permits \par in a non-long macro's delimiter, and it also permits
+        // a formerly matched \par when a partial delimiter is abandoned.
+        // Keep a prefix length rather than rechecking every accumulated
+        // suffix: repeated prefixes then take linear time, without storing
+        // a second per-token top-level flag array.
+        debug_assert!(!delimiter.is_empty());
+        let mut prefixes = Vec::new();
+        if delimiter.len() > 1 {
+            prefixes.resize(delimiter.len(), 0_usize);
+            let mut prefix = 0;
+            for index in 1..delimiter.len() {
+                while prefix > 0 && delimiter[index] != delimiter[prefix] {
+                    prefix = prefixes[prefix - 1];
+                }
+                if delimiter[index] == delimiter[prefix] {
+                    prefix += 1;
+                }
+                prefixes[index] = prefix;
+            }
+        }
+        let mut tokens = Vec::new();
+        let mut matched = 0_usize;
+        let mut depth = 0_usize;
+        loop {
+            let token = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(call, "runaway delimited macro argument")
+            })?;
+            if depth == 0 {
+                while matched > 0 && token.kind != delimiter[matched] {
+                    matched = prefixes[matched - 1];
+                }
+                if token.kind == delimiter[matched] {
+                    tokens.push(token);
+                    matched += 1;
+                    if matched == delimiter.len() {
+                        tokens.truncate(tokens.len() - delimiter.len());
+                        break;
+                    }
+                    continue;
+                }
+            }
+            self.check_argument_token(token, long)?;
+            if depth == 0 && matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
+                return Err(self.source_map.error(
+                    token.origin,
+                    "unexpected closing group in delimited macro argument",
+                ));
+            }
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                _ => {}
+            }
+            tokens.push(token);
+        }
+        if tokens.len() >= 2
+            && matches!(
+                tokens[0].kind,
+                TexTokenKind::Character(_, CatCode::BeginGroup)
+            )
+            && matches!(
+                tokens[tokens.len() - 1].kind,
+                TexTokenKind::Character(_, CatCode::EndGroup)
+            )
+        {
+            let mut depth = 0_usize;
+            let mut all_one_group = true;
+            for (index, token) in tokens.iter().enumerate() {
+                match token.kind {
+                    TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                    TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 && index + 1 < tokens.len() {
+                    all_one_group = false;
+                    break;
+                }
+            }
+            if all_one_group {
+                tokens.remove(0);
+                tokens.pop();
+            }
+        }
+        Ok(tokens.into())
+    }
+
+    fn check_argument_token(&self, token: TexToken, long: bool) -> Result<(), CompileError> {
+        // TeX's runaway check compares par_token itself, not its meaning.
+        // An alias to \par is legal here; a redefined \par still is not.
+        let is_par = matches!(token.kind, TexTokenKind::Control(id) if self.name(id) == "par");
+        if !long && is_par {
+            return Err(self
+                .source_map
+                .error(token.origin, "paragraph token in a non-long macro argument"));
+        }
+        Ok(())
+    }
+
+    fn target_key(&self, token: TexToken, command: &str) -> Result<Key, CompileError> {
+        match token.kind {
+            TexTokenKind::Control(id) if Some(id) == self.conditional_relax => Err(self
+                .source_map
+                .error(token.origin, "cannot redefine TeX's frozen relax token")),
+            TexTokenKind::Control(id) => Ok(Key::Control(id)),
+            TexTokenKind::Active(ch) => Ok(Key::Active(ch)),
+            _ => Err(self.source_map.error(
+                token.origin,
+                format!("{command} target must be a control sequence or active character"),
+            )),
+        }
+    }
+
+    fn begin_group(&mut self, kind: GroupKind, origin: Origin) {
+        self.groups.push(Group {
+            kind,
+            source_type: match kind {
+                // Frontend scopes are synthetic native-article scopes; expose
+                // them as simple groups, not as a claimed TeX source construct.
+                GroupKind::Brace | GroupKind::Frontend => 1,
+                GroupKind::Output => 8,
+                GroupKind::MathGroup => 9,
+                GroupKind::Explicit => 14,
+                GroupKind::MathShift => 15,
+                GroupKind::MathLeft => 16,
+                GroupKind::Insert => 11,
+                GroupKind::MathChoice => 13,
+                GroupKind::Alignment => 6,
+                GroupKind::NoAlign => 7,
+            },
+            origin,
+            undo_start: self.undo.len(),
+            saved: HashSet::new(),
+            after: Vec::new(),
+        });
+    }
+
+    fn end_group(&mut self, kind: GroupKind, origin: Origin) -> Result<(), CompileError> {
+        let Some(group) = self.groups.last() else {
+            return Err(self.source_map.error(origin, "unmatched closing TeX group"));
+        };
+        let output = group.kind == GroupKind::Output && kind == GroupKind::Brace;
+        if group.kind != kind && !output {
+            return Err(self
+                .source_map
+                .error(origin, "mismatched TeX group closing token"));
+        }
+        let insertion = group.kind == GroupKind::Insert;
+        let start = group.undo_start;
+        if output {
+            self.check_output_group_end(origin)?;
+        }
+        if insertion {
+            self.capture_insertion_group_settings();
+        }
+        self.box_before_group_close();
+        let group = self.groups.pop().expect("group presence checked");
+        while self.undo.len() > start {
+            match self.undo.pop().expect("undo length was checked") {
+                Undo::Character(table, character, previous) => {
+                    self.restore_character_table(table, character, previous)
+                }
+                Undo::Meaning(key, previous) => match previous {
+                    Some(meaning) => {
+                        self.bindings.insert(key, meaning);
+                    }
+                    None => {
+                        self.bindings.remove(&key);
+                    }
+                },
+                Undo::Font(previous) => {
+                    self.fonts.current = previous;
+                    self.sync_font_measurements();
+                }
+                Undo::MathFamilyFont(family, size, previous) => {
+                    self.restore_math_family_font(family, size, previous)
+                }
+                Undo::Sfcode(character, previous) => self.restore_sfcode(character, previous),
+                Undo::Parshape(previous) => self.boxes.paragraphs.shape = previous,
+                Undo::Box(index, previous) => self.restore_box(index, previous),
+                Undo::IntegerParameter(index, previous) => {
+                    self.integer_parameters[index] = previous
+                }
+                Undo::Catcode(ch, previous) => self.set_catcode(ch, previous),
+                Undo::Count(index, previous) => {
+                    self.counts.insert(index, previous);
+                }
+                Undo::Toks(index, previous) => {
+                    self.toks.insert(index, previous);
+                }
+                Undo::Measurement(kind, index, previous) => {
+                    self.restore_measurement(kind, index, previous)
+                }
+                Undo::MeasurementFont(em, ex, known) => {
+                    self.measurements.em = em;
+                    self.measurements.ex = ex;
+                    self.measurements.ex_known = known;
+                }
+            }
+        }
+        if self.fonts.initialized {
+            self.sync_font_measurements();
+        }
+        self.replay_after_group(group.after, origin)?;
+        if output {
+            self.finish_output_routine(origin)?;
+        }
+        Ok(())
+    }
+
+    fn assign_meaning(&mut self, key: Key, meaning: Meaning, global: bool) {
+        let global = self.effective_global(global);
+        if global {
+            for undo in &mut self.undo {
+                if let Undo::Meaning(saved_key, previous) = undo
+                    && *saved_key == key
+                {
+                    *previous = Some(meaning.clone());
+                }
+            }
+        } else if self.save_local_once(scoping::SavedKey::Meaning(key)) {
+            self.undo
+                .push(Undo::Meaning(key, self.bindings.get(&key).cloned()));
+        }
+        self.bindings.insert(key, meaning);
+    }
+
+    fn assign_catcode_value(&mut self, ch: char, value: CatCode, global: bool) {
+        let global = self.effective_global(global);
+        if global {
+            for undo in &mut self.undo {
+                if let Undo::Catcode(saved, previous) = undo
+                    && *saved == ch
+                {
+                    *previous = value;
+                }
+            }
+        } else if self.save_local_once(scoping::SavedKey::Catcode(ch)) {
+            self.undo.push(Undo::Catcode(ch, self.catcode(ch)));
+        }
+        self.set_catcode(ch, value);
+    }
+
+    fn set_catcode(&mut self, ch: char, value: CatCode) {
+        if ch.is_ascii() {
+            self.ascii_catcodes[ch as usize] = value;
+        } else if value
+            == if self.runtime.native_bootstrap && self.input_mode == TexInputMode::Unicode {
+                default_unicode_catcode(ch)
+            } else {
+                CatCode::Other
+            }
+        {
+            self.unicode_catcodes.remove(&ch);
+        } else {
+            self.unicode_catcodes.insert(ch, value);
+        }
+    }
+
+    fn catcode(&self, ch: char) -> CatCode {
+        if ch.is_ascii() {
+            self.ascii_catcodes[ch as usize]
+        } else {
+            self.unicode_catcodes.get(&ch).copied().unwrap_or_else(|| {
+                if self.runtime.native_bootstrap && self.input_mode == TexInputMode::Unicode {
+                    default_unicode_catcode(ch)
+                } else {
+                    CatCode::Other
+                }
+            })
+        }
+    }
+
+    fn intern(&mut self, name: &str) -> u32 {
+        if let Some(&id) = self.name_ids.get(name) {
+            return id;
+        }
+        let id = u32::try_from(self.source_map.names.len()).expect("name limit exceeds u32");
+        self.source_map.names.push(name.to_owned());
+        self.name_ids.insert(name.to_owned(), id);
+        id
+    }
+
+    fn unread(&mut self, token: TexToken) {
+        debug_assert!(self.lookahead.is_none());
+        let token = self.alignment_back_token(token);
+        self.lookahead = Some(token);
+        self.lookahead_frozen = self.raw_frozen;
+        // This is TeX back_input: the original token is saved, while its
+        // already consumed dont_expand marker is not restored.
+        self.raw_noexpand = false;
+    }
+
+    fn next_nonspace_raw(&mut self) -> Result<Option<TexToken>, CompileError> {
+        loop {
+            match self.next_raw()? {
+                Some(TexToken {
+                    kind: TexTokenKind::Space,
+                    ..
+                }) => {}
+                other => return Ok(other),
+            }
+        }
+    }
+
+    fn next_raw(&mut self) -> Result<Option<TexToken>, CompileError> {
+        loop {
+            self.alignment_clear_alias();
+            let Some(token) = self.next_raw_inner()? else {
+                return Ok(None);
+            };
+            if !self.alignment_raw_token(token)? {
+                return Ok(Some(token));
+            }
+        }
+    }
+
+    fn next_raw_inner(&mut self) -> Result<Option<TexToken>, CompileError> {
+        self.raw_noexpand = false;
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
+        if let Some(token) = self.lookahead.take() {
+            self.diagnostic_backup = Some(token);
+            self.raw_frozen = self.lookahead_frozen;
+            self.check_outer_validity(token)?;
+            return Ok(Some(token));
+        }
+        let token = {
+            loop {
+                if let Some(InputFrame::Noexpand { token }) = self.frames.last() {
+                    let token = *token;
+                    self.diagnostic_frame = self.frames.pop();
+                    self.raw_frozen = false;
+                    self.raw_noexpand = self.token_command_expandable(token.kind);
+                    break Some(token);
+                }
+                if let Some(InputFrame::BackedUp { token }) = self.frames.last() {
+                    let token = *token;
+                    self.diagnostic_frame = self.frames.pop();
+                    self.raw_frozen = false;
+                    break Some(token);
+                }
+                if matches!(self.frames.last(), Some(InputFrame::Boundary)) {
+                    return Ok(None);
+                }
+                if let Some(InputFrame::LatexReturn { resource, origin }) = self.frames.last() {
+                    let (resource, origin) = (*resource, *origin);
+                    if self.latex_callback_deferred() {
+                        return Ok(None);
+                    }
+                    self.frames.pop();
+                    self.finish_latex(resource, origin)?;
+                    continue;
+                }
+                if matches!(self.frames.last(), Some(InputFrame::File { .. })) {
+                    self.raw_frozen = false;
+                    if let Some(token) = self.scan_source()? {
+                        break Some(token);
+                    }
+                    if self.replay_end_of_file_hook()? {
+                        continue;
+                    }
+                    self.check_scanner_file_end()?;
+                    let Some(InputFrame::File {
+                        source,
+                        cursor,
+                        limit,
+                        base,
+                        source_index,
+                        line_state,
+                        restore_at_catcode,
+                        synthetic_endline_consumed,
+                        input_line,
+                    }) = self.frames.pop()
+                    else {
+                        unreachable!()
+                    };
+                    self.source = source;
+                    self.cursor = cursor;
+                    self.source_limit = limit;
+                    self.source_base = base;
+                    self.source_index = source_index;
+                    self.line_state = line_state;
+                    self.synthetic_endline_consumed = synthetic_endline_consumed;
+                    self.input_line = input_line;
+                    if let Some(category) = restore_at_catcode {
+                        self.set_catcode('@', category);
+                    }
+                    continue;
+                }
+                if let Some(InputFrame::CloseFrontendGroup {
+                    origin,
+                    expected_depth,
+                }) = self.frames.last()
+                {
+                    let origin = *origin;
+                    let expected_depth = *expected_depth;
+                    self.frames.pop();
+                    if self.group_depth() != expected_depth {
+                        return Err(self.source_map.error(
+                            origin,
+                            "environment end body did not restore its group depth",
+                        ));
+                    }
+                    self.end_group(GroupKind::Frontend, origin)?;
+                    continue;
+                }
+                let step = match self.frames.last_mut() {
+                    Some(InputFrame::OutputEnd { origin }) => {
+                        return Err(self
+                            .source_map
+                            .error(*origin, "output routine ended without closing its group"));
+                    }
+                    Some(InputFrame::Body {
+                        definition,
+                        index,
+                        args,
+                        trace,
+                    }) => match definition.body.get(*index).copied() {
+                        Some(BodyItem::Token(mut token)) => {
+                            *index += 1;
+                            token.origin.expansion = Some(*trace);
+                            FrameStep::Token(token, false)
+                        }
+                        Some(BodyItem::Parameter(parameter)) => {
+                            *index += 1;
+                            FrameStep::Argument(
+                                Rc::clone(&args[parameter as usize]),
+                                *trace,
+                                (*index == definition.body.len()).then(|| ArgumentParent {
+                                    definition: Rc::clone(definition),
+                                    trace: *trace,
+                                }),
+                            )
+                        }
+                        None => FrameStep::Pop,
+                    },
+                    Some(InputFrame::Argument {
+                        tokens,
+                        index,
+                        trace,
+                        ..
+                    }) => match tokens.get(*index).copied() {
+                        Some(mut token) => {
+                            *index += 1;
+                            token.origin.expansion = Some(*trace);
+                            FrameStep::Token(token, false)
+                        }
+                        None => FrameStep::Pop,
+                    },
+                    Some(InputFrame::Replay {
+                        tokens,
+                        index,
+                        frozen,
+                    }) => match tokens.get(*index).copied() {
+                        Some(token) => {
+                            *index += 1;
+                            FrameStep::Token(token, *frozen)
+                        }
+                        None => FrameStep::Pop,
+                    },
+                    Some(InputFrame::AlignmentTemplate {
+                        alignment,
+                        tokens,
+                        index,
+                        prefix,
+                        trace,
+                        end,
+                        emitted_end,
+                        origin,
+                    }) => match tokens.get(*index).copied() {
+                        Some(mut token) => {
+                            *index += 1;
+                            token.origin.expansion = Some(*trace);
+                            FrameStep::Token(token, false)
+                        }
+                        None if *prefix => FrameStep::AlignmentPrefixEnd(*alignment, *origin),
+                        None if !*emitted_end => {
+                            *emitted_end = true;
+                            let mut origin = *origin;
+                            origin.expansion = Some(*trace);
+                            FrameStep::Token(
+                                TexToken {
+                                    kind: TexTokenKind::Control(*end),
+                                    origin,
+                                },
+                                false,
+                            )
+                        }
+                        None => {
+                            return Err(self.source_map.error(
+                                *origin,
+                                "alignment end-template token was absorbed by another scanner",
+                            ));
+                        }
+                    },
+                    Some(InputFrame::Boundary) => unreachable!(),
+                    Some(InputFrame::File { .. }) => unreachable!(),
+                    Some(InputFrame::CloseFrontendGroup { .. }) => unreachable!(),
+                    Some(InputFrame::LatexReturn { .. }) => unreachable!(),
+                    Some(InputFrame::Noexpand { .. }) => unreachable!(),
+                    Some(InputFrame::BackedUp { .. }) => unreachable!(),
+                    None => {
+                        self.raw_frozen = false;
+                        if let Some(token) = self.scan_source()? {
+                            break Some(token);
+                        }
+                        if self.replay_end_of_file_hook()? {
+                            continue;
+                        }
+                        self.check_scanner_file_end()?;
+                        break None;
+                    }
+                };
+                match step {
+                    FrameStep::Token(token, frozen) => {
+                        if self.frame_is_finished() {
+                            self.diagnostic_frame = self.frames.pop();
+                        }
+                        self.raw_frozen = frozen;
+                        break Some(token);
+                    }
+                    FrameStep::Argument(tokens, trace, parent) => {
+                        if self.frame_is_finished() {
+                            self.frames.pop();
+                        }
+                        if !tokens.is_empty() {
+                            if self.frames.len() >= MAX_EXPANSION_DEPTH {
+                                return Err(self.source_map.error(
+                                    Origin {
+                                        span: Span {
+                                            start: self.source_base + self.cursor,
+                                            end: self.source_base + self.cursor,
+                                        },
+                                        expansion: Some(trace),
+                                    },
+                                    "macro expansion depth exceeded",
+                                ));
+                            }
+                            self.frames.push(InputFrame::Argument {
+                                tokens,
+                                index: 0,
+                                trace,
+                                parent,
+                            });
+                        }
+                    }
+                    FrameStep::Pop => {
+                        self.frames.pop();
+                    }
+                    FrameStep::AlignmentPrefixEnd(id, origin) => {
+                        self.frames.pop();
+                        self.finish_alignment_prefix(id, origin)?;
+                    }
+                }
+            }
+        };
+        if let Some(token) = token {
+            self.check_outer_validity(token)?;
+            self.raw_tokens += 1;
+            if self.raw_tokens > self.execution_token_budget() {
+                return Err(self
+                    .source_map
+                    .error(token.origin, "TeX token budget exceeded"));
+            }
+        }
+        Ok(token)
+    }
+
+    fn frame_is_finished(&self) -> bool {
+        match self.frames.last() {
+            Some(InputFrame::Body {
+                definition, index, ..
+            }) => *index == definition.body.len(),
+            Some(InputFrame::Argument { tokens, index, .. }) => *index == tokens.len(),
+            Some(InputFrame::Replay { tokens, index, .. }) => *index == tokens.len(),
+            Some(InputFrame::AlignmentTemplate { .. }) => false,
+            Some(InputFrame::Boundary) => false,
+            Some(InputFrame::File { .. }) => false,
+            Some(InputFrame::CloseFrontendGroup { .. }) => false,
+            Some(InputFrame::OutputEnd { .. }) => false,
+            Some(InputFrame::LatexReturn { .. }) => false,
+            Some(InputFrame::Noexpand { .. }) => false,
+            Some(InputFrame::BackedUp { .. }) => false,
+            None => false,
+        }
+    }
+
+    fn scan_source(&mut self) -> Result<Option<TexToken>, CompileError> {
+        loop {
+            let Some((ch, span)) = self.take_input_char() else {
+                return Ok(None);
+            };
+            let origin = Origin {
+                span,
+                expansion: None,
+            };
+            let cat = self.catcode(ch);
+            let physical_endline = self.physical_endline_span(span);
+            match cat {
+                CatCode::Ignored => {
+                    if physical_endline {
+                        self.line_state = LineState::NewLine;
+                    }
+                }
+                CatCode::Invalid => {
+                    return Err(self.source_map.error(origin, "invalid TeX character"));
+                }
+                CatCode::Comment => {
+                    if !physical_endline {
+                        self.discard_physical_line_tail();
+                    }
+                    self.line_state = LineState::NewLine;
+                }
+                CatCode::Space => {
+                    let previous = self.line_state;
+                    self.line_state = if physical_endline || matches!(previous, LineState::NewLine)
+                    {
+                        LineState::NewLine
+                    } else {
+                        LineState::SkipBlanks
+                    };
+                    if matches!(previous, LineState::MidLine) {
+                        return Ok(Some(TexToken {
+                            kind: TexTokenKind::Space,
+                            origin,
+                        }));
+                    }
+                }
+                CatCode::EndOfLine => {
+                    if !physical_endline {
+                        // TeX's car_ret handler finishes the current physical
+                        // input line, even when an ordinary character was
+                        // assigned category 5.
+                        self.discard_physical_line_tail();
+                    }
+                    let previous = self.line_state;
+                    self.line_state = LineState::NewLine;
+                    match previous {
+                        LineState::NewLine => {
+                            let id = self.intern("par");
+                            return Ok(Some(TexToken {
+                                kind: TexTokenKind::Control(id),
+                                origin,
+                            }));
+                        }
+                        LineState::MidLine => {
+                            return Ok(Some(TexToken {
+                                kind: TexTokenKind::Space,
+                                origin,
+                            }));
+                        }
+                        LineState::SkipBlanks => {}
+                    }
+                }
+                CatCode::Escape => return self.scan_control(origin).map(Some),
+                CatCode::Active => {
+                    self.line_state = if physical_endline {
+                        LineState::NewLine
+                    } else {
+                        LineState::MidLine
+                    };
+                    return Ok(Some(TexToken {
+                        kind: TexTokenKind::Active(ch),
+                        origin,
+                    }));
+                }
+                _ => {
+                    self.line_state = if physical_endline {
+                        LineState::NewLine
+                    } else {
+                        LineState::MidLine
+                    };
+                    return Ok(Some(TexToken {
+                        kind: TexTokenKind::Character(ch, cat),
+                        origin,
+                    }));
+                }
+            }
+        }
+    }
+
+    fn scan_control(&mut self, escape: Origin) -> Result<TexToken, CompileError> {
+        let Some((first, first_span)) = self.take_char() else {
+            let id = self.intern("");
+            return Ok(TexToken {
+                kind: TexTokenKind::Control(id),
+                origin: escape,
+            });
+        };
+        let first_cat = self.catcode(first);
+        // After an escape, every nonletter names a control symbol, including
+        // ignored, comment and invalid characters. Only an unescaped invalid
+        // character is rejected by TeX's ordinary input scanner.
+        let mut name = String::new();
+        // A category-10 character skips following blanks, but the escaped
+        // symbol retains that character's identity (\~ is not control-space
+        // when expl3 gives tilde the space category).
+        name.push(first);
+        let mut end = first_span.end;
+        let mut crossed_line = self.physical_endline_span(first_span);
+        if first_cat == CatCode::Letter {
+            while !crossed_line {
+                let Some((ch, _)) = self.peek_char() else {
+                    break;
+                };
+                if self.catcode(ch) != CatCode::Letter {
+                    break;
+                }
+                let (_, span) = self.take_char().expect("peeked character exists");
+                name.push(ch);
+                end = span.end;
+                crossed_line = self.physical_endline_span(span);
+            }
+            self.line_state = if crossed_line {
+                LineState::NewLine
+            } else {
+                LineState::SkipBlanks
+            };
+        } else if first_cat == CatCode::Space {
+            self.line_state = if crossed_line {
+                LineState::NewLine
+            } else {
+                LineState::SkipBlanks
+            };
+        } else if crossed_line {
+            self.line_state = LineState::NewLine;
+        } else {
+            self.line_state = LineState::MidLine;
+        }
+        let id = self.intern(&name);
+        Ok(TexToken {
+            kind: TexTokenKind::Control(id),
+            origin: Origin {
+                span: Span {
+                    start: escape.span.start,
+                    end,
+                },
+                expansion: None,
+            },
+        })
+    }
+
+    /// Read a physical input character without category-aware rewriting.
+    fn physical_char_at(
+        &self,
+        cursor: usize,
+        synthetic_consumed: bool,
+    ) -> Option<(char, Span, bool)> {
+        let line = self.input_line?;
+        if cursor >= line.end {
+            if cursor != line.end || synthetic_consumed {
+                return None;
+            }
+            return Some((
+                line.endline?,
+                Span {
+                    start: self.source_base + line.raw_end,
+                    end: self.source_base + line.next,
+                },
+                true,
+            ));
+        }
+        let (ch, end) = match self.input_mode {
+            TexInputMode::Unicode => {
+                let ch = self.source.get(cursor..line.end)?.chars().next()?;
+                (ch, cursor + ch.len_utf8())
+            }
+            TexInputMode::ClassicBytes => {
+                (char::from(*self.source.as_bytes().get(cursor)?), cursor + 1)
+            }
+        };
+        Some((
+            ch,
+            Span {
+                start: self.source_base + cursor,
+                end: self.source_base + end,
+            },
+            false,
+        ))
+    }
+
+    /// Classic TeX ^^ decoding happens lazily, before assigning the resulting
+    /// character's category. It also applies inside control sequence names.
+    /// Repeated decoding consumes source bytes rather than rewriting a buffer.
+    fn decoded_char(&self) -> Option<(char, Span, bool)> {
+        fn hex(c: char) -> Option<u32> {
+            match c {
+                '0'..='9' => Some(c as u32 - '0' as u32),
+                'a'..='f' => Some(c as u32 - 'a' as u32 + 10),
+                _ => None,
+            }
+        }
+        let (mut ch, mut span, mut synthetic) =
+            self.physical_char_at(self.cursor, self.synthetic_endline_consumed)?;
+        while self.catcode(ch) == CatCode::Superscript && !synthetic {
+            let at = span.end - self.source_base;
+            let Some((second, second_span, second_synthetic)) = self.physical_char_at(at, false)
+            else {
+                break;
+            };
+            if second != ch || second_synthetic {
+                break;
+            }
+            let Some((third, third_span, third_synthetic)) =
+                self.physical_char_at(second_span.end - self.source_base, false)
+            else {
+                break;
+            };
+            if !third.is_ascii() {
+                break;
+            }
+            let fourth = if !third_synthetic && !self.physical_endline_span(third_span) {
+                self.physical_char_at(third_span.end - self.source_base, false)
+            } else {
+                None
+            };
+            if let (Some(high), Some((fourth, fourth_span, fourth_synthetic))) =
+                (hex(third), fourth)
+                && let Some(low) = hex(fourth)
+            {
+                ch = char::from_u32(high * 16 + low).expect("byte character is a Unicode scalar");
+                span.end = fourth_span.end;
+                synthetic |= fourth_synthetic;
+            } else {
+                ch = char::from_u32((third as u32) ^ 64).expect("ASCII transformation is a scalar");
+                span.end = third_span.end;
+                synthetic |= third_synthetic;
+            }
+        }
+        Some((ch, span, synthetic))
+    }
+
+    fn peek_char(&self) -> Option<(char, Span)> {
+        self.decoded_char().map(|(ch, span, _)| (ch, span))
+    }
+
+    fn take_input_char(&mut self) -> Option<(char, Span)> {
+        loop {
+            if self.input_line.is_none() && !self.prepare_input_line() {
+                return None;
+            }
+            if let Some(character) = self.take_char() {
+                return Some(character);
+            }
+            self.cursor = self.input_line.take().expect("input line exists").next;
+            self.synthetic_endline_consumed = false;
+            self.line_state = LineState::NewLine;
+        }
+    }
+
+    /// Read the next physical line without tokenizing or consuming characters.
+    /// Format restoration needs the first file line's fixed endlinechar before
+    /// everyjob executes, just as ordinary input fixes it before main_control.
+    fn prepare_input_line(&mut self) -> bool {
+        if self.consume_forced_input_end() {
+            self.source_limit = self.cursor;
+            return false;
+        }
+        if self.cursor >= self.source_limit {
+            return false;
+        }
+        let bytes = &self.source.as_bytes()[self.cursor..self.source_limit];
+        let raw_end = self.cursor
+            + bytes
+                .iter()
+                .position(|b| matches!(b, b'\r' | b'\n'))
+                .unwrap_or(bytes.len());
+        let next = raw_end
+            + if raw_end == self.source_limit {
+                0
+            } else if self.source.as_bytes()[raw_end] == b'\r'
+                && self.source.as_bytes().get(raw_end + 1) == Some(&b'\n')
+            {
+                2
+            } else {
+                1
+            };
+        let mut end = raw_end;
+        while end > self.cursor && self.source.as_bytes()[end - 1] == b' ' {
+            end -= 1;
+        }
+        // TeX fixes endlinechar when this physical line is read. A
+        // same-line assignment changes subsequent lines, not this one.
+        let endline = u8::try_from(self.integer_parameters[2])
+            .ok()
+            .map(char::from);
+        self.input_line = Some(InputLine {
+            end,
+            raw_end,
+            next,
+            endline,
+        });
+        self.synthetic_endline_consumed = false;
+        true
+    }
+
+    fn take_char(&mut self) -> Option<(char, Span)> {
+        let (ch, span, synthetic) = self.decoded_char()?;
+        self.synthetic_endline_consumed |= synthetic;
+        self.cursor = span.end - self.source_base;
+        Some((ch, span))
+    }
+
+    fn physical_endline_span(&self, span: Span) -> bool {
+        span.start == span.end
+            || self
+                .source
+                .as_bytes()
+                .get(span.start - self.source_base..span.end - self.source_base)
+                .is_some_and(|text| matches!(text.last(), Some(b'\r' | b'\n')))
+    }
+
+    fn discard_physical_line_tail(&mut self) {
+        if let Some(line) = self.input_line {
+            self.cursor = line.next;
+            self.synthetic_endline_consumed = true;
+        }
+    }
+}
+
+fn default_unicode_catcode(ch: char) -> CatCode {
+    if ch.is_alphabetic() {
+        CatCode::Letter
+    } else {
+        CatCode::Other
+    }
+}
+
+/// A pinned, independently authored native runtime source, separate from
+/// host file lookup and upstream LaTeX distribution sources.
+pub fn builtin_input(name: &str) -> Option<crate::InputSource> {
+    let text = match name {
+        "latech-kernel.ltx" => include_str!("../../../../assets/latex/latech-kernel.ltx"),
+        "article.cls" => include_str!("../../../../assets/latex/article.cls"),
+        _ => return None,
+    };
+    Some(crate::InputSource {
+        path: format!("latech:{name}"),
+        text: Rc::from(text),
+    })
+}
+
+fn default_ascii_catcodes() -> [CatCode; 128] {
+    let mut codes = [CatCode::Other; 128];
+    for ch in b'A'..=b'Z' {
+        codes[ch as usize] = CatCode::Letter;
+    }
+    for ch in b'a'..=b'z' {
+        codes[ch as usize] = CatCode::Letter;
+    }
+    codes[b'\\' as usize] = CatCode::Escape;
+    codes[b'{' as usize] = CatCode::BeginGroup;
+    codes[b'}' as usize] = CatCode::EndGroup;
+    codes[b'$' as usize] = CatCode::MathShift;
+    codes[b'&' as usize] = CatCode::AlignmentTab;
+    codes[b'\r' as usize] = CatCode::EndOfLine;
+    codes[b'#' as usize] = CatCode::Parameter;
+    codes[b'^' as usize] = CatCode::Superscript;
+    codes[b'_' as usize] = CatCode::Subscript;
+    codes[0] = CatCode::Ignored;
+    codes[b' ' as usize] = CatCode::Space;
+    codes[b'\t' as usize] = CatCode::Space;
+    codes[b'~' as usize] = CatCode::Active;
+    codes[b'%' as usize] = CatCode::Comment;
+    codes[127] = CatCode::Invalid;
+    codes
+}

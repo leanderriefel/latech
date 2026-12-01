@@ -1,0 +1,17 @@
+START
+> \outermacro=\outer macro:
+->outer.
+l.5 \outer\def\outermacro{outer}\show\outermacro
+                                                
+
+> \both=\long\outer macro:
+->both.
+l.6 \long\outer\def\both{both}\show\both
+                                        
+
+> \all=\protected\long\outer macro:
+->all.
+l.7 \protected\long\outer\def\all{all}\show\all
+                                               
+
+END

@@ -1,0 +1,832 @@
+//! Checked native format encoding. This is independent of TeX Live's `.fmt`
+//! memory image and never reads process pointers or Rust object layouts.
+
+use super::{
+    BodyItem, CatCode, Key, Macro, Meaning, Origin, Primitive, SourceMap, Span, TexEngine,
+    TexToken, TexTokenKind,
+};
+use std::{collections::HashMap, hash::Hash, mem::size_of, rc::Rc};
+
+pub(crate) type Result<T> = std::result::Result<T, String>;
+
+/// A bounded on-disk input, separate from the decoded allocation budget.
+pub const MAX_NATIVE_FORMAT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_DECODE_ALLOCATION: usize = 512 * 1024 * 1024;
+const MAX_SHARED_OBJECTS: usize = 2_000_000;
+pub(crate) const MAX_COLLECTION: usize = 16_000_000;
+// Even the widest validated TFM fix_word at the maximum font size is below
+// 2^39 SP. Multiplying that by the existing two-million-node work allowance
+// stays below this conservative storage envelope. Literal scanner limits are
+// deliberately not used for saved internal values. In particular MIN cannot
+// enter later sign/absolute-value operations through a hostile format file.
+const MAX_STORED_INTEGER: i64 = 1 << 60;
+
+/// Different Rust allocations with equal contents retain different graph IDs.
+/// The tags are internal to this version's wire format, never pointer values.
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+pub(crate) enum SharedKind {
+    Tokens,
+    TokenKinds,
+    Macro,
+    Body,
+    Text,
+    Box,
+    BoxNodes,
+    Glyphs,
+    Bytes,
+    Tfm,
+    Shape,
+}
+
+pub(crate) struct Encoder {
+    bytes: Vec<u8>,
+    objects: HashMap<(SharedKind, usize), u32>,
+    object_counts: HashMap<SharedKind, u32>,
+    primitives: Vec<Primitive>,
+}
+
+impl Encoder {
+    pub(crate) fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            objects: HashMap::new(),
+            object_counts: HashMap::new(),
+            primitives: primitive_catalog(),
+        }
+    }
+
+    pub(crate) fn finish(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    pub(crate) fn raw(&mut self, value: &[u8]) -> Result<()> {
+        if value.len() > MAX_NATIVE_FORMAT_BYTES.saturating_sub(self.bytes.len()) {
+            return Err("native format exceeds 256 MiB".into());
+        }
+        self.bytes
+            .try_reserve(value.len())
+            .map_err(|_| "could not allocate native format")?;
+        self.bytes.extend_from_slice(value);
+        Ok(())
+    }
+    pub(crate) fn u8(&mut self, value: u8) -> Result<()> {
+        self.raw(&[value])
+    }
+    pub(crate) fn u16(&mut self, value: u16) -> Result<()> {
+        self.raw(&value.to_le_bytes())
+    }
+    pub(crate) fn u32(&mut self, value: u32) -> Result<()> {
+        self.raw(&value.to_le_bytes())
+    }
+    pub(crate) fn u64(&mut self, value: u64) -> Result<()> {
+        self.raw(&value.to_le_bytes())
+    }
+    pub(crate) fn i64(&mut self, value: i64) -> Result<()> {
+        if !(-MAX_STORED_INTEGER..=MAX_STORED_INTEGER).contains(&value) {
+            return Err("native format integer exceeds the supported storage envelope".into());
+        }
+        self.raw(&value.to_le_bytes())
+    }
+    pub(crate) fn usize(&mut self, value: usize) -> Result<()> {
+        self.u64(value as u64)
+    }
+    pub(crate) fn bool(&mut self, value: bool) -> Result<()> {
+        self.u8(u8::from(value))
+    }
+    pub(crate) fn char(&mut self, value: char) -> Result<()> {
+        self.u32(value as u32)
+    }
+    pub(crate) fn bytes(&mut self, value: &[u8]) -> Result<()> {
+        self.usize(value.len())?;
+        self.raw(value)
+    }
+    pub(crate) fn string(&mut self, value: &str) -> Result<()> {
+        self.bytes(value.as_bytes())
+    }
+    pub(crate) fn origin(&mut self, value: Origin) -> Result<()> {
+        self.usize(value.span.start)?;
+        self.usize(value.span.end)?;
+        self.u32(value.expansion.unwrap_or(u32::MAX))
+    }
+
+    /// Emit one identity reference. New objects must be encoded immediately.
+    /// Decoders reserve their slot before children and reject references to an
+    /// unfinished slot, making even a hostile cyclic graph fail closed.
+    pub(crate) fn shared(&mut self, kind: SharedKind, address: usize) -> Result<bool> {
+        if let Some(&id) = self.objects.get(&(kind, address)) {
+            self.u32(id << 1)?;
+            return Ok(false);
+        }
+        if self.objects.len() >= MAX_SHARED_OBJECTS {
+            return Err("native format shared-object limit exceeded".into());
+        }
+        let id = self.object_counts.get(&kind).copied().unwrap_or(0);
+        self.objects
+            .try_reserve(1)
+            .map_err(|_| "could not allocate format identities")?;
+        self.object_counts
+            .try_reserve(1)
+            .map_err(|_| "could not allocate format identity counts")?;
+        self.objects.insert((kind, address), id);
+        self.object_counts.insert(kind, id + 1);
+        self.u32((id << 1) | 1)?;
+        Ok(true)
+    }
+
+    pub(crate) fn token_kind(&mut self, value: TexTokenKind) -> Result<()> {
+        match value {
+            TexTokenKind::Character(ch, code) => {
+                self.u8(0)?;
+                self.char(ch)?;
+                self.u8(code as u8)
+            }
+            TexTokenKind::Space => self.u8(1),
+            TexTokenKind::Control(id) => {
+                self.u8(2)?;
+                self.u32(id)
+            }
+            TexTokenKind::Active(ch) => {
+                self.u8(3)?;
+                self.char(ch)
+            }
+            TexTokenKind::Font(id) => {
+                self.u8(4)?;
+                self.u16(id)
+            }
+            TexTokenKind::MathCharacter(code) => {
+                self.u8(5)?;
+                self.u16(code)
+            }
+        }
+    }
+    pub(crate) fn token(&mut self, value: TexToken) -> Result<()> {
+        self.token_kind(value.kind)?;
+        self.origin(value.origin)
+    }
+    pub(crate) fn tokens(&mut self, value: &Rc<[TexToken]>) -> Result<()> {
+        if self.shared(SharedKind::Tokens, Rc::as_ptr(value) as *const () as usize)? {
+            self.usize(value.len())?;
+            for &token in value.iter() {
+                self.token(token)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn key(&mut self, value: Key) -> Result<()> {
+        match value {
+            Key::Control(id) => {
+                self.u8(0)?;
+                self.u32(id)
+            }
+            Key::Active(ch) => {
+                self.u8(1)?;
+                self.char(ch)
+            }
+        }
+    }
+
+    pub(super) fn primitive(&mut self, value: Primitive) -> Result<()> {
+        let id = self
+            .primitives
+            .iter()
+            .position(|&entry| entry == value)
+            .ok_or("native format contains an unregistered primitive")?;
+        self.u32(id as u32)
+    }
+
+    pub(super) fn meaning(&mut self, value: &Meaning) -> Result<()> {
+        match value {
+            Meaning::MathCharacter(code) => {
+                self.u8(0)?;
+                self.u16(*code)
+            }
+            Meaning::Font(id) => {
+                self.u8(1)?;
+                self.u16(*id)
+            }
+            Meaning::Primitive(value) => {
+                self.u8(2)?;
+                self.primitive(*value)
+            }
+            Meaning::Macro(value) => {
+                self.u8(3)?;
+                self.macro_definition(value)
+            }
+            Meaning::Token(value) => {
+                self.u8(4)?;
+                self.token_kind(*value)
+            }
+            Meaning::CountRegister(id) => {
+                self.u8(5)?;
+                self.u16(*id)
+            }
+            Meaning::CharacterCode(code) => {
+                self.u8(6)?;
+                self.u32(*code)
+            }
+            Meaning::TokenRegister(id) => {
+                self.u8(7)?;
+                self.u16(*id)
+            }
+            Meaning::MeasurementRegister(kind, id) => {
+                self.u8(8)?;
+                self.u8(match kind {
+                    super::dimensions::RegisterKind::Dimen => 0,
+                    super::dimensions::RegisterKind::Skip => 1,
+                    super::dimensions::RegisterKind::Muskip => 2,
+                })?;
+                self.u16(*id)
+            }
+            Meaning::Undefined => self.u8(9),
+        }
+    }
+
+    fn token_kinds(&mut self, value: &Rc<[TexTokenKind]>) -> Result<()> {
+        if self.shared(
+            SharedKind::TokenKinds,
+            Rc::as_ptr(value) as *const () as usize,
+        )? {
+            self.usize(value.len())?;
+            for &token in value.iter() {
+                self.token_kind(token)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, value: &Rc<[BodyItem]>) -> Result<()> {
+        if self.shared(SharedKind::Body, Rc::as_ptr(value) as *const () as usize)? {
+            self.usize(value.len())?;
+            for item in value.iter() {
+                match item {
+                    BodyItem::Token(token) => {
+                        self.u8(0)?;
+                        self.token(*token)?;
+                    }
+                    BodyItem::Parameter(parameter) => {
+                        self.u8(1)?;
+                        self.u8(*parameter)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn macro_definition(&mut self, value: &Rc<Macro>) -> Result<()> {
+        if self.shared(SharedKind::Macro, Rc::as_ptr(value) as usize)? {
+            self.bool(value.protected)?;
+            self.bool(value.outer)?;
+            for &ch in &value.parameter_chars {
+                self.char(ch)?;
+            }
+            self.u8(value.params)?;
+            self.u16(value.used_parameters)?;
+            self.bool(value.optional_default.is_some())?;
+            if let Some(tokens) = &value.optional_default {
+                self.tokens(tokens)?;
+            }
+            self.token_kinds(&value.prefix)?;
+            self.usize(value.delimiters.len())?;
+            for delimiter in &value.delimiters {
+                self.token_kinds(delimiter)?;
+            }
+            self.bool(value.long)?;
+            self.body(&value.body)?;
+            self.origin(value.definition)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn text(&mut self, value: &Rc<str>) -> Result<()> {
+        if self.shared(SharedKind::Text, Rc::as_ptr(value) as *const () as usize)? {
+            self.string(value)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Decoder<'a> {
+    bytes: &'a [u8],
+    cursor: usize,
+    allocation: usize,
+    shared_objects: usize,
+    pub(crate) source_map: SourceMap,
+    font_count: usize,
+    tokens: Vec<Option<Rc<[TexToken]>>>,
+    token_kinds: Vec<Option<Rc<[TexTokenKind]>>>,
+    bodies: Vec<Option<Rc<[BodyItem]>>>,
+    macros: Vec<Option<Rc<Macro>>>,
+    texts: Vec<Option<Rc<str>>>,
+    primitives: Vec<Primitive>,
+}
+
+impl<'a> Decoder<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            cursor: 0,
+            allocation: 0,
+            shared_objects: 0,
+            source_map: SourceMap::default(),
+            font_count: 0,
+            tokens: Vec::new(),
+            token_kinds: Vec::new(),
+            bodies: Vec::new(),
+            macros: Vec::new(),
+            texts: Vec::new(),
+            primitives: primitive_catalog(),
+        }
+    }
+    pub(crate) fn finish(&self) -> Result<()> {
+        if self.cursor != self.bytes.len() {
+            return self.fail("trailing native format bytes");
+        }
+        Ok(())
+    }
+    pub(crate) fn fail<T>(&self, message: &str) -> Result<T> {
+        Err(format!("native format at byte {}: {message}", self.cursor))
+    }
+    pub(crate) fn raw(&mut self, count: usize) -> Result<&'a [u8]> {
+        let end = self
+            .cursor
+            .checked_add(count)
+            .ok_or("native format byte offset overflow")?;
+        let value = self
+            .bytes
+            .get(self.cursor..end)
+            .ok_or_else(|| format!("native format at byte {}: truncated data", self.cursor))?;
+        self.cursor = end;
+        Ok(value)
+    }
+    pub(crate) fn u8(&mut self) -> Result<u8> {
+        Ok(self.raw(1)?[0])
+    }
+    pub(crate) fn u16(&mut self) -> Result<u16> {
+        Ok(u16::from_le_bytes(
+            self.raw(2)?.try_into().expect("fixed length"),
+        ))
+    }
+    pub(crate) fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(
+            self.raw(4)?.try_into().expect("fixed length"),
+        ))
+    }
+    pub(crate) fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(
+            self.raw(8)?.try_into().expect("fixed length"),
+        ))
+    }
+    pub(crate) fn i64(&mut self) -> Result<i64> {
+        let value = i64::from_le_bytes(self.raw(8)?.try_into().expect("fixed length"));
+        if !(-MAX_STORED_INTEGER..=MAX_STORED_INTEGER).contains(&value) {
+            return self.fail("integer exceeds the supported storage envelope");
+        }
+        Ok(value)
+    }
+    pub(crate) fn usize(&mut self) -> Result<usize> {
+        usize::try_from(self.u64()?)
+            .map_err(|_| "native format integer exceeds address space".into())
+    }
+    pub(crate) fn bool(&mut self) -> Result<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => self.fail("invalid boolean"),
+        }
+    }
+    pub(crate) fn char(&mut self) -> Result<char> {
+        char::from_u32(self.u32()?)
+            .ok_or_else(|| "native format contains an invalid Unicode scalar".into())
+    }
+    pub(crate) fn count(&mut self, max: usize, minimum_encoded_size: usize) -> Result<usize> {
+        let count = self.usize()?;
+        if count > max || count > self.remaining() / minimum_encoded_size.max(1) {
+            return self.fail("invalid or excessive collection length");
+        }
+        Ok(count)
+    }
+    pub(crate) fn remaining(&self) -> usize {
+        self.bytes.len() - self.cursor
+    }
+    pub(crate) fn claim(&mut self, bytes: usize) -> Result<()> {
+        self.allocation = self
+            .allocation
+            .checked_add(bytes)
+            .ok_or("native format allocation overflow")?;
+        if self.allocation > MAX_DECODE_ALLOCATION {
+            return self.fail("decoded allocation budget exceeds 512 MiB");
+        }
+        Ok(())
+    }
+    pub(crate) fn vector<T>(&mut self, count: usize) -> Result<Vec<T>> {
+        self.claim(
+            count
+                .checked_mul(size_of::<T>().max(1))
+                .ok_or("native format vector allocation overflow")?,
+        )?;
+        let mut value = Vec::new();
+        value
+            .try_reserve_exact(count)
+            .map_err(|_| "could not allocate decoded native format vector")?;
+        Ok(value)
+    }
+    pub(crate) fn map<K: Eq + Hash, V>(&mut self, count: usize) -> Result<HashMap<K, V>> {
+        let entry = size_of::<K>()
+            .checked_add(size_of::<V>())
+            .and_then(|n| n.checked_add(2 * size_of::<usize>()))
+            .ok_or("native format map allocation overflow")?;
+        self.claim(
+            count
+                .checked_add(if count == 0 { 0 } else { 3 })
+                .and_then(|count| count.checked_mul(entry))
+                .and_then(|n| n.checked_mul(2))
+                .ok_or("native format map allocation overflow")?,
+        )?;
+        let mut map = HashMap::new();
+        map.try_reserve(count)
+            .map_err(|_| "could not allocate native format map")?;
+        Ok(map)
+    }
+    pub(crate) fn bytes(&mut self, max: usize) -> Result<&'a [u8]> {
+        let count = self.count(max, 1)?;
+        self.raw(count)
+    }
+    pub(crate) fn string(&mut self) -> Result<String> {
+        let bytes = self.bytes(MAX_NATIVE_FORMAT_BYTES)?;
+        let value =
+            std::str::from_utf8(bytes).map_err(|_| "native format contains invalid UTF-8")?;
+        self.claim(value.len())?;
+        let mut string = String::new();
+        string
+            .try_reserve_exact(value.len())
+            .map_err(|_| "could not allocate native format string")?;
+        string.push_str(value);
+        Ok(string)
+    }
+    pub(crate) fn raw_origin(&mut self) -> Result<Origin> {
+        let span = Span {
+            start: self.usize()?,
+            end: self.usize()?,
+        };
+        let expansion = match self.u32()? {
+            u32::MAX => None,
+            id => Some(id),
+        };
+        Ok(Origin { span, expansion })
+    }
+    pub(crate) fn validate_origin(&self, value: Origin) -> Result<()> {
+        let index = self
+            .source_map
+            .sources
+            .partition_point(|source| source.span.start <= value.span.start);
+        let source = index
+            .checked_sub(1)
+            .and_then(|index| self.source_map.sources.get(index));
+        if value.span.start > value.span.end
+            || !source.is_some_and(|source| {
+                source.span.start <= value.span.start && value.span.end <= source.span.end
+            })
+            || value
+                .expansion
+                .is_some_and(|id| id as usize >= self.source_map.expansions.len())
+        {
+            return self.fail("invalid source origin");
+        }
+        Ok(())
+    }
+    pub(crate) fn origin(&mut self) -> Result<Origin> {
+        let value = self.raw_origin()?;
+        self.validate_origin(value)?;
+        Ok(value)
+    }
+    pub(crate) fn name_id(&mut self) -> Result<u32> {
+        let value = self.u32()?;
+        if value as usize >= self.source_map.names.len() {
+            return self.fail("invalid control-sequence ID");
+        }
+        Ok(value)
+    }
+    pub(crate) fn set_font_count(&mut self, count: usize) {
+        self.font_count = count;
+    }
+    pub(crate) fn font_id(&mut self) -> Result<u16> {
+        let value = self.u16()?;
+        if value as usize >= self.font_count {
+            return self.fail("invalid font ID");
+        }
+        Ok(value)
+    }
+    pub(crate) fn shared_header(&mut self) -> Result<(usize, bool)> {
+        let value = self.u32()?;
+        let new = value & 1 != 0;
+        if new {
+            self.shared_objects += 1;
+            if self.shared_objects > MAX_SHARED_OBJECTS {
+                return self.fail("shared-object limit exceeded");
+            }
+            // Cover the Rc control block plus a fat-pointer pool entry and
+            // geometric pool spare capacity, including zero-length objects.
+            self.claim(64)?;
+        }
+        Ok(((value >> 1) as usize, new))
+    }
+    pub(crate) fn token_kind(&mut self) -> Result<TexTokenKind> {
+        Ok(match self.u8()? {
+            0 => {
+                let ch = self.char()?;
+                let code = CatCode::from_number(u32::from(self.u8()?))
+                    .ok_or("native format contains an invalid category code")?;
+                TexTokenKind::Character(ch, code)
+            }
+            1 => TexTokenKind::Space,
+            2 => TexTokenKind::Control(self.name_id()?),
+            3 => TexTokenKind::Active(self.char()?),
+            4 => TexTokenKind::Font(self.font_id()?),
+            5 => {
+                let value = self.u16()?;
+                if value > 0x7fff {
+                    return self.fail("invalid math character");
+                }
+                TexTokenKind::MathCharacter(value)
+            }
+            _ => return self.fail("invalid token kind"),
+        })
+    }
+    pub(crate) fn token(&mut self) -> Result<TexToken> {
+        Ok(TexToken {
+            kind: self.token_kind()?,
+            origin: self.origin()?,
+        })
+    }
+    pub(crate) fn tokens(&mut self) -> Result<Rc<[TexToken]>> {
+        let (id, new) = self.shared_header()?;
+        if !new {
+            return self
+                .tokens
+                .get(id)
+                .and_then(Option::as_ref)
+                .cloned()
+                .ok_or_else(|| "native format has a forward or cyclic token reference".into());
+        }
+        if id != self.tokens.len() {
+            return self.fail("invalid token-object ID");
+        }
+        self.tokens
+            .try_reserve(1)
+            .map_err(|_| "could not allocate format token identities")?;
+        self.tokens.push(None);
+        let count = self.count(MAX_COLLECTION, 21)?;
+        let mut tokens = self.vector(count)?;
+        for _ in 0..count {
+            tokens.push(self.token()?);
+        }
+        self.claim(
+            count
+                .checked_mul(size_of::<TexToken>())
+                .ok_or("native format token allocation overflow")?,
+        )?;
+        let tokens: Rc<[TexToken]> = tokens.into();
+        self.tokens[id] = Some(Rc::clone(&tokens));
+        Ok(tokens)
+    }
+
+    pub(super) fn key(&mut self) -> Result<Key> {
+        match self.u8()? {
+            0 => Ok(Key::Control(self.name_id()?)),
+            1 => Ok(Key::Active(self.char()?)),
+            _ => self.fail("invalid meaning key"),
+        }
+    }
+
+    pub(super) fn primitive(&mut self) -> Result<Primitive> {
+        let id = self.u32()? as usize;
+        self.primitives
+            .get(id)
+            .copied()
+            .ok_or_else(|| "native format contains an unknown primitive opcode".into())
+    }
+
+    pub(super) fn validate_primitive_labels(&self, labels: &[(Primitive, u32)]) -> Result<()> {
+        for &primitive in &self.primitives {
+            if primitive != Primitive::NoexpandRelax
+                && !labels.iter().any(|&(value, _)| value == primitive)
+            {
+                return self.fail("primitive has no registered diagnostic label");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn meaning(&mut self) -> Result<Meaning> {
+        Ok(match self.u8()? {
+            0 => {
+                let value = self.u16()?;
+                if value > 0x7fff {
+                    return self.fail("invalid math-character meaning");
+                }
+                Meaning::MathCharacter(value)
+            }
+            1 => Meaning::Font(self.font_id()?),
+            2 => Meaning::Primitive(self.primitive()?),
+            3 => Meaning::Macro(self.macro_definition()?),
+            4 => Meaning::Token(self.token_kind()?),
+            5 => Meaning::CountRegister(self.register_id()?),
+            6 => {
+                let value = self.u32()?;
+                if char::from_u32(value).is_none() {
+                    return self.fail("invalid character-code meaning");
+                }
+                Meaning::CharacterCode(value)
+            }
+            7 => Meaning::TokenRegister(self.register_id()?),
+            8 => {
+                let kind = match self.u8()? {
+                    0 => super::dimensions::RegisterKind::Dimen,
+                    1 => super::dimensions::RegisterKind::Skip,
+                    2 => super::dimensions::RegisterKind::Muskip,
+                    _ => return self.fail("invalid measurement-register kind"),
+                };
+                Meaning::MeasurementRegister(kind, self.register_id()?)
+            }
+            9 => Meaning::Undefined,
+            _ => return self.fail("invalid meaning tag"),
+        })
+    }
+
+    fn register_id(&mut self) -> Result<u16> {
+        let value = self.u16()?;
+        if value > 32_767 {
+            return self.fail("invalid user register ID");
+        }
+        Ok(value)
+    }
+
+    fn token_kinds(&mut self) -> Result<Rc<[TexTokenKind]>> {
+        let (id, new) = self.shared_header()?;
+        if !new {
+            return shared_get(&self.token_kinds, id);
+        }
+        shared_start(&mut self.token_kinds, id)?;
+        let count = self.count(MAX_COLLECTION, 1)?;
+        let mut tokens = self.vector(count)?;
+        for _ in 0..count {
+            tokens.push(self.token_kind()?);
+        }
+        self.claim(
+            count
+                .checked_mul(size_of::<TexTokenKind>())
+                .ok_or("native format token allocation overflow")?,
+        )?;
+        let tokens: Rc<[TexTokenKind]> = tokens.into();
+        self.token_kinds[id] = Some(Rc::clone(&tokens));
+        Ok(tokens)
+    }
+
+    fn body(&mut self) -> Result<Rc<[BodyItem]>> {
+        let (id, new) = self.shared_header()?;
+        if !new {
+            return shared_get(&self.bodies, id);
+        }
+        shared_start(&mut self.bodies, id)?;
+        let count = self.count(MAX_COLLECTION, 2)?;
+        let mut body = self.vector(count)?;
+        for _ in 0..count {
+            body.push(match self.u8()? {
+                0 => BodyItem::Token(self.token()?),
+                1 => {
+                    let parameter = self.u8()?;
+                    if parameter >= 9 {
+                        return self.fail("invalid macro body parameter");
+                    }
+                    BodyItem::Parameter(parameter)
+                }
+                _ => return self.fail("invalid macro body tag"),
+            });
+        }
+        self.claim(
+            count
+                .checked_mul(size_of::<BodyItem>())
+                .ok_or("native format body allocation overflow")?,
+        )?;
+        let body: Rc<[BodyItem]> = body.into();
+        self.bodies[id] = Some(Rc::clone(&body));
+        Ok(body)
+    }
+
+    fn macro_definition(&mut self) -> Result<Rc<Macro>> {
+        let (id, new) = self.shared_header()?;
+        if !new {
+            return shared_get(&self.macros, id);
+        }
+        shared_start(&mut self.macros, id)?;
+        self.claim(size_of::<Macro>() + 16)?;
+        let protected = self.bool()?;
+        let outer = self.bool()?;
+        let mut parameter_chars = ['#'; 9];
+        for ch in &mut parameter_chars {
+            *ch = self.char()?;
+        }
+        let params = self.u8()?;
+        if params > 9 {
+            return self.fail("invalid macro parameter count");
+        }
+        let used_parameters = self.u16()?;
+        let optional_default = if self.bool()? {
+            Some(self.tokens()?)
+        } else {
+            None
+        };
+        if params == 0 && optional_default.is_some() {
+            return self.fail("optional default without a macro parameter");
+        }
+        let prefix = self.token_kinds()?;
+        let count = self.count(9, 4)?;
+        if count != usize::from(params) {
+            return self.fail("macro delimiter count differs from parameter count");
+        }
+        let mut delimiters = self.vector(count)?;
+        for _ in 0..count {
+            delimiters.push(self.token_kinds()?);
+        }
+        let long = self.bool()?;
+        let body = self.body()?;
+        if used_parameters != Macro::parameter_usage(&body)
+            || body
+                .iter()
+                .any(|item| matches!(item, BodyItem::Parameter(parameter) if *parameter >= params))
+        {
+            return self.fail("inconsistent macro body parameter usage");
+        }
+        let definition = self.origin()?;
+        let value = Rc::new(Macro {
+            protected,
+            outer,
+            parameter_chars,
+            params,
+            used_parameters,
+            optional_default,
+            prefix,
+            delimiters,
+            long,
+            body,
+            definition,
+        });
+        self.macros[id] = Some(Rc::clone(&value));
+        Ok(value)
+    }
+
+    pub(super) fn text(&mut self) -> Result<Rc<str>> {
+        let (id, new) = self.shared_header()?;
+        if !new {
+            return shared_get(&self.texts, id);
+        }
+        shared_start(&mut self.texts, id)?;
+        let bytes = self.bytes(super::MAX_INPUT_BYTES)?;
+        let value = std::str::from_utf8(bytes).map_err(|_| "native format source is not UTF-8")?;
+        self.claim(value.len() + 16)?;
+        let text: Rc<str> = Rc::from(value);
+        self.texts[id] = Some(Rc::clone(&text));
+        Ok(text)
+    }
+}
+
+fn shared_get<T: ?Sized>(pool: &[Option<Rc<T>>], id: usize) -> Result<Rc<T>> {
+    pool.get(id)
+        .and_then(Option::as_ref)
+        .cloned()
+        .ok_or_else(|| "native format has a forward or cyclic object reference".into())
+}
+
+fn shared_start<T: ?Sized>(pool: &mut Vec<Option<Rc<T>>>, id: usize) -> Result<()> {
+    if id != pool.len() {
+        return Err("native format has a nonsequential object ID".into());
+    }
+    pool.try_reserve(1)
+        .map_err(|_| "could not allocate native format identity table")?;
+    pool.push(None);
+    Ok(())
+}
+
+/// Canonical command registration supplies stable opcodes for this exact
+/// engine revision, including source-only primitives and private relax257.
+/// The envelope fingerprints the implementation before any opcode is read.
+fn primitive_catalog() -> Vec<Primitive> {
+    let native = TexEngine::new("");
+    let source = TexEngine::new_initialization("");
+    let mut values = Vec::new();
+    for (primitive, _) in native
+        .primitive_labels
+        .iter()
+        .chain(&source.primitive_labels)
+    {
+        if !values.contains(primitive) {
+            values.push(*primitive);
+        }
+    }
+    if !values.contains(&Primitive::NoexpandRelax) {
+        values.push(Primitive::NoexpandRelax);
+    }
+    values
+}

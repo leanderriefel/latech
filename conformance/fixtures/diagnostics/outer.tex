@@ -1,0 +1,9 @@
+% Project-authored reference fixture; outer remains an explicit capability gap.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\immediate\write-1{START}
+\outer\def\outermacro{outer}\show\outermacro
+\long\outer\def\both{both}\show\both
+\protected\long\outer\def\all{all}\show\all
+\immediate\write-1{END}
+\end

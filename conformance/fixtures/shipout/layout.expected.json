@@ -1,0 +1,78 @@
+{
+  "reference": "pdfTeX 1.40.29 extended DVI; no production dependency",
+  "source": "conformance/fixtures/shipout/layout.tex",
+  "origin": "first special, before driver page offsets",
+  "items": [
+    {
+      "kind": "special",
+      "payload": "origin",
+      "x_sp": 0,
+      "y_sp": 0
+    },
+    {
+      "kind": "rule",
+      "x_sp": 0,
+      "y_sp": 65536,
+      "width_sp": 196608,
+      "height_sp": 327680
+    },
+    {
+      "kind": "special",
+      "payload": "a",
+      "x_sp": 327680,
+      "y_sp": 327680
+    },
+    {
+      "kind": "rule",
+      "x_sp": 327680,
+      "y_sp": 0,
+      "width_sp": 327680,
+      "height_sp": 262144
+    },
+    {
+      "kind": "special",
+      "payload": "b",
+      "x_sp": 655360,
+      "y_sp": 196608
+    },
+    {
+      "kind": "rule",
+      "x_sp": 1835008,
+      "y_sp": 262144,
+      "width_sp": 131072,
+      "height_sp": 65536
+    },
+    {
+      "kind": "special",
+      "payload": "c",
+      "x_sp": 1966080,
+      "y_sp": 327680
+    },
+    {
+      "kind": "rule",
+      "x_sp": 0,
+      "y_sp": 589824,
+      "width_sp": 458752,
+      "height_sp": 196608
+    },
+    {
+      "kind": "special",
+      "payload": "d",
+      "x_sp": 458752,
+      "y_sp": 720896
+    },
+    {
+      "kind": "rule",
+      "x_sp": 0,
+      "y_sp": 1376256,
+      "width_sp": 1114112,
+      "height_sp": 196608
+    },
+    {
+      "kind": "special",
+      "payload": "e",
+      "x_sp": 0,
+      "y_sp": 1572864
+    }
+  ]
+}

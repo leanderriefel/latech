@@ -1,0 +1,16 @@
+% Project-authored reference fixture; temporary relax meaning must be preserved.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\immediate\write-1{START}
+\def\foo{A}
+\show\foo
+\expandafter\show\noexpand\foo
+\show\foo
+\expandafter\show\noexpand\undefined
+\expandafter\show\noexpand\relax
+\expandafter\show\noexpand\show
+\let\letterA=A\expandafter\show\noexpand\letterA
+\showtokens{\noexpand\foo}
+\expandafter\showtokens\expandafter{\noexpand\foo}
+\immediate\write-1{END}
+\end

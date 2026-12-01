@@ -1,0 +1,34 @@
+\documentclass[a4paper,12pt]{article}
+\def\engine{Latech}
+\def\pair#1#2{#1 and #2}
+\def\repeat#1{#1, #1}
+\def\sentence#1{\engine{} expands #1 while preserving source locations.}
+\let\snapshot=\engine
+\begin{document}
+\sentence{ordinary macros} Arguments can be braced or single tokens:
+\pair{coffee}{tea}; \pair AB. Repeated arguments: \repeat{café}.
+
+{\def\engine{Local engine}\sentence{a scoped definition}}
+The outer definition returns: \engine. A let snapshot still says \snapshot.
+
+\def\version{one}
+{\def\version{two}{\global\def\version{three}\def\version{four}
+Inside the nested group: \version.} After the inner group: \version.}
+After both groups: \version.
+
+\catcode`\@=11 \def\private@word{catcode-aware control words}
+Lazy input enables \private@word. \catcode`\@=12
+{\catcode`\!=13 \def!{active character expansion}An ! works here.}
+The restored exclamation mark is literal: !
+
+\def\install#1{\def\installed##1{#1 and ##1}}
+\install{outer argument}\installed{inner argument}.
+Joined% comment consumes the newline and indentation
+    word; Dr.~Smith; ``quotes'' and dashes -- or --- remain mapped.
+\newpage
+\def\paragraph#1{#1\par}
+\paragraph{A macro can produce a paragraph break. Its text maps to the argument,
+while the paragraph command maps to the macro definition.}
+\paragraph{Definitions and arguments store tokens with their original category
+codes. Later category assignments affect only newly read source characters.}
+\end{document}

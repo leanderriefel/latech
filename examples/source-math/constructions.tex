@@ -1,0 +1,41 @@
+\catcode123=1 \catcode125=2 \catcode35=6 \catcode36=3 \catcode94=7 \catcode95=8
+\font\ra=cmr10 \font\rb=cmr7 \font\rc=cmr5
+\font\ia=cmmi10 \font\ib=cmmi7 \font\ic=cmmi5
+\font\sa=cmsy10 \font\sb=cmsy7 \font\sc=cmsy5 \font\ex=cmex10
+\font\bold=cmbx10 \font\ital=cmti10
+\textfont0=\ra \scriptfont0=\rb \scriptscriptfont0=\rc
+\textfont1=\ia \scriptfont1=\ib \scriptscriptfont1=\ic
+\textfont2=\sa \scriptfont2=\sb \scriptscriptfont2=\sc
+\textfont3=\ex \scriptfont3=\ex \scriptscriptfont3=\ex
+\textfont4=\bold \scriptfont4=\rb \scriptscriptfont4=\rc
+\textfont5=\ital \scriptfont5=\ib \scriptscriptfont5=\ic
+\thinmuskip=3mu \medmuskip=4mu plus2mu minus4mu \thickmuskip=5mu plus5mu
+\scriptspace=.5pt \mathsurround=0pt \ra
+\hsize=70pt \vsize=500pt \maxdepth=4pt \topskip=10pt
+\baselineskip=12pt \lineskip=1pt \lineskiplimit=0pt \parindent=0pt
+\parfillskip=0pt plus1fil \pretolerance=10000 \tolerance=10000
+\linepenalty=10 \binoppenalty=700 \relpenalty=500 \fam=-1
+\mathcode65="7141 \mathcode66="7142 \mathcode67="7143 \mathcode68="7144 \mathcode69="7145 \mathcode70="7146 \mathcode71="7147 \mathcode72="7148 \mathcode73="7149 \mathcode74="714A \mathcode75="714B \mathcode76="714C \mathcode77="714D \mathcode78="714E \mathcode79="714F \mathcode80="7150 \mathcode81="7151 \mathcode82="7152 \mathcode83="7153 \mathcode84="7154 \mathcode85="7155 \mathcode86="7156 \mathcode87="7157 \mathcode88="7158 \mathcode89="7159 \mathcode90="715A \mathcode97="7161 \mathcode98="7162 \mathcode99="7163 \mathcode100="7164 \mathcode101="7165 \mathcode102="7166 \mathcode103="7167 \mathcode104="7168 \mathcode105="7169 \mathcode106="716A \mathcode107="716B \mathcode108="716C \mathcode109="716D \mathcode110="716E \mathcode111="716F \mathcode112="7170 \mathcode113="7171 \mathcode114="7172 \mathcode115="7173 \mathcode116="7174 \mathcode117="7175 \mathcode118="7176 \mathcode119="7177 \mathcode120="7178 \mathcode121="7179 \mathcode122="717A
+\mathcode48="7030 \mathcode49="7031 \mathcode50="7032 \mathcode51="7033 \mathcode52="7034 \mathcode53="7035 \mathcode54="7036 \mathcode55="7037 \mathcode56="7038 \mathcode57="7039
+\mathcode43="202B \mathcode45="2200 \mathcode42="2203 \mathcode61="303D
+\mathcode40="4028 \mathcode41="5029 \mathcode44="613B \mathcode59="603B
+\mathcode60="313C \mathcode62="313E \mathcode46="013A
+\mathchardef\alpha="010B \mathchardef\beta="010C \mathchardef\times="2202
+\def\probe#1{\message{AUD/#1=\ifhmode H\else0\fi\ifvmode V\else0\fi\ifmmode M\else0\fi\ifinner I\else0\fi,\the\currentgrouptype,\the\currentgrouplevel,\the\fam,\number\lastnodetype;}}
+
+\hsize=220pt \vsize=170pt \topskip=10pt \maxdepth=4pt
+\delcode40="028300 \delcode41="029301
+\count5=1000 \dimen5=45pt \skip5=5.4pt plus1pt minus1pt
+\splittopskip=8pt \splitmaxdepth=4pt \floatingpenalty=100 \count30=0 \count0=0
+\def\Choose{\mathchoice{\global\advance\count0 by1 D}{\global\advance\count0 by1 T}{\global\advance\count0 by1 S}{\global\advance\count0 by1 Q}}
+\def\Note#1{\insert5{\hsize=220pt\noindent#1\par}}
+\output{\global\advance\count30 by1\message{MCV/page=\number\count30,\number\insertpenalties,\number\count0;}\shipout\vbox{\unvbox255\ifvoid5\else\vskip3pt\hrule width220pt height.4pt\vskip2pt\unvbox5\fi}}
+\hbox{\bold Native math choices and vertical centers}\vskip8pt
+\noindent Every choice executes all four bodies. Its selected list then follows the surrounding math style: $\Choose$, $x_{\Choose}$ and $x_{y_{\Choose}}$. Global effects from the other bodies remain visible. The selected branch also keeps its physical source origins.\par
+\hbox{Four styles: $\displaystyle\Choose\mkern15mu\textstyle\Choose\mkern15mu\scriptstyle\Choose\mkern15mu\scriptscriptstyle\Choose$}\vskip6pt
+\noindent A centered vertical box is built before conversion and uses the selected symbol-font axis. In this displayed formula, the box has a genuine fixed height and a flexible vertical gap.\par
+$$\mathchoice{a\over b}{c\over d}{e\over f}{g\over h}+\vcenter to30pt{\hbox{Top}\vfil\hbox{bottom}}=y\eqno1$$
+\noindent The next formula combines a centered box with scripts and a choice in a denominator.\par
+$$({\vcenter{\hbox{A}\kern3pt\hbox{gj}}^2_3\over\mathchoice{D}{T}{S}{Q}})\eqno2$$
+\noindent The same operations compose with paragraph breaking and insertion material.[1]\Note{[1] This real footnote contains $x_{\mathchoice{D}{T}{S}{Q}}$ and $\vcenter{\hbox{a}\hbox{b}}$. It keeps its own internal lists until the output routine extracts its insertion class.} Stored boxes retain their chosen geometry when copied later. The final paragraph continues after the display and the footnote is consumed by the output routine.\par
+\message{MCV/branches=\number\count0;}\end

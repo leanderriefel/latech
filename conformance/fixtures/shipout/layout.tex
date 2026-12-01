@@ -1,0 +1,15 @@
+% Golden positions are captured from reference e-TeX DVI, relative to origin.
+\catcode123=1 \catcode125=2 \catcode35=6
+\shipout\vbox to24pt{
+  \special{origin}
+  \hbox to30pt{
+    \vrule width3pt height4pt depth1pt
+    \kern2pt\special{a}
+    \raise2pt\hbox{\vrule width5pt height3pt depth1pt\special{b}}
+    \hskip0pt plus1fil
+    \vrule width2pt height1pt depth0pt\special{c}}
+  \kern3pt\prevdepth=-1000pt
+  \hbox{\lower1pt\hbox{\vrule width7pt height2pt depth1pt\special{d}}}
+  \vskip0pt plus1fil
+  \hrule width17pt height2pt depth1pt\special{e}}
+\end

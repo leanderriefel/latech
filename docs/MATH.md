@@ -1,0 +1,104 @@
+# Shared native mathematics
+
+The native PDF compiler and Rust WASM/TypeScript package use the same executed
+TeX tokens, source map, and mathematical boxes. SVG uses natively decoded
+TrueType glyph paths and attaches source-origin attributes to positioned glyphs.
+No browser font loading or text shaping is required. MathML preserves fractions,
+roots, scripts, operator limits, matrices, and alignments, with a TeX annotation.
+This is an experimental compatibility profile, not full KaTeX or TeX typography.
+
+```powershell
+cargo run -p latech-cli --release -- math examples/math.tex -o target/math.svg --display
+cargo run -p latech-cli --release -- math examples/math.tex -o target/math.mathml --display
+cargo run -p latech-cli --release -- math examples/math.tex -o target/math.png --display --size 96
+cargo run -p latech-cli --release -- glyph é -o target/eacute.png --size 96
+cargo run -p latech-cli --release -- compile examples/project/main.tex -o target/project.pdf
+./scripts/build-wasm.ps1 -InstallTarget
+node packages/latech-math/demo/serve.mjs
+```
+
+Math input is a bare expression; omit `$` delimiters in `math`, `renderMath`, and
+`renderToString`. Native macro definitions can precede it. Article formulas use
+normal inline/display delimiters. `displayMode` selects fraction sizing and
+operator limit placement. The browser API additionally accepts per-call string
+macro definitions; see [its API documentation](../packages/latech-math/README.md).
+
+| Family | Implemented behavior |
+| --- | --- |
+| Atoms and scripts | Measured glyphs, groups, single-token arguments, sub/superscripts, style-dependent scaling, atom-class spacing |
+| Fractions | `frac`, `dfrac`, `tfrac`, `cfrac` (its optional alignment is unsupported); `binom`, `dbinom`, `tbinom` |
+| Radicals | `sqrt`, optional root index, stretched radical and native overbar |
+| Delimiters | `left`/`right`, `middle`, invisible dot, `big`/`Big`/`bigg`/`Bigg` and l/r/m variants; native scaling |
+| Operators | Named functions, `operatorname` and starred form; sum/product/integral and other symbols, `limits`/`nolimits`/`displaylimits` |
+| Accents | Hats/tildes, bars, vectors, dots, breve/check/acute/grave, over/underlines, arrows, braces, `overset`/`underset`/`stackrel` |
+| Tables | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `gathered`, `substack`; `array` with literal l/c/r column alignment |
+| Layout helpers | Explicit math spacing, bounded dimensions in `hspace`/`kern`/`mkern`/`mskip`, `phantom`/`hphantom`/`vphantom`, `smash` with optional t/b selection, `boxed`/`fbox`, negation and atom-class overrides |
+| Styles and text | Display/text/script/scriptscript styles; `mathrm`, `mathit`, `mathbf`, `boldsymbol`, `mathnormal`; literal `text`/`mbox` |
+| Symbols | Greek, relations, binary operators, arrows, delimiters, logic, set symbols, dots, and native composites for common missing glyphs |
+
+`latech_core::math_commands()` exposes the registry for tooling. Registration does
+not guarantee font coverage. The bundled regular text font has limited double-struck
+and Fraktur alphabets: double-struck C/H/N/P/Q/R/Z and Fraktur H/I/R are
+covered. Unsupported alphabet glyphs report an explicit error. Script,
+sans, and mono math variants are largely unavailable. Bold/italic use synthetic
+stroke/shear, not separate faces. Long arrows and several symbols use native
+compositions. Scalable glyphs are transformed rather than assembled using OpenType
+MATH variants. These approximations need further typography work.
+
+Duplicate scripts, unmatched delimiters/environments, missing arguments, invalid
+dimensions, unsupported commands/glyphs, and resource limits return source errors.
+MathML/SVG text is XML-escaped. Macro errors retain invocation and definition notes. Native composed symbols
+extract as constituent glyphs/rules in PDF; semantic MathML retains the intended
+operator. Phantom content reserves geometry without painting its source text.
+`smash{...}` keeps its content and horizontal advance while setting logical
+height and depth to zero. `smash[t]{...}` clears height only, and
+`smash[b]{...}` clears depth only; the optional literal may combine t/b, or
+be empty to retain both extents. Other option tokens fail explicitly. A smashed
+body is an ordinary atom, retains the surrounding math style, and emits semantic
+MathML `mpadded`. SVG/RGBA canvas bounds still include its actual ink, so logical
+suppression does not clip the glyphs or rules. Bare `smash` in text mode remains
+outside the native math profile.
+Parsing permits 32 atom frames; matrices permit up to 256 rows, 128 columns,
+and 4096 cells. Resource work is bounded, and article layout rejects boxes
+that exceed the printable line width or page height.
+Math `array` reserves declared columns and aligns each cell. Extra cells, empty
+column specifications, optional vertical positioning, rule/insertion syntax and
+paragraph columns fail explicitly. Its cell spacing/struts use the native profile,
+rather than upstream `arraycolsep`/box machinery.
+
+Missing feature families include arbitrary package-defined math, full styled text
+inside math, tags/numbered alignment rows, colors, images, links/HTML extensions,
+complete Unicode shaping, OpenType MATH metrics, exact TeX glue and line breaking,
+and persistent KaTeX-style macro state. Unsupported options are rejected. The
+TypeScript `html` output aliases use SVG visuals; the renderer does not reproduce
+KaTeX's HTML/CSS tree. No comparative performance claim is made. SVG caches each
+used glyph path once per expression and references it at explicit native advances.
+
+Rust APIs: `render_math(source, MathOptions)` or `render_math_with_font(source,
+options, &font)` return SVG, MathML, dimensions in ems, and a source map. Reusing
+a parsed font avoids reparsing font tables in persistent callers. The default
+renderers share `Font::bundled()`, which validates and retains one immutable
+bundled face per process or WASM instance. Caller-supplied faces remain independent.
+PDF geometry uses the same box dimensions and source runs.
+
+`render_math_raster` and `render_math_raster_with_font` return whole-expression
+top-down straight-alpha RGBA pixels, baseline/origin pixel coordinates, logical
+em dimensions, MathML, and a source map. Glyph contours receive their complete
+affine placement before antialiasing; stretched delimiters, synthetic italic/bold,
+fraction/radical/box rules and phantoms share the existing math boxes. Quadratic
+outlines and nonzero winding coverage are implemented in Rust. Rasterization is
+unhinted: TrueType instruction bytecode is validated for bounds but not executed.
+
+`Font::outline` decodes simple/composite TrueType contours, implied quadratic
+points, affine/point attachments and inherited composite metrics. `Font::rasterize`
+exposes individual glyph RGBA images. `encode_png_rgba` supplies native CRC,
+Adler and stored-DEFLATE PNG serialization without image or compression libraries.
+PNG output is deliberately uncompressed beyond the DEFLATE framing.
+
+Glyph rasters allow 4096 pixels per side/four million pixels. Whole expressions
+allow 16,384 per side/16 million pixels, 16,384 glyphs/rules, two million retained
+points/edges, 262,144 collected tokens and an aggregate 256-million work budget.
+The PNG encoder currently limits output to 4096 per side/four million pixels;
+larger raw images require a host encoder. WASM binary outputs additionally have
+the bridge's 32 MiB limit. Options and limits fail explicitly. These are stability
+bounds, not claims of full typography or compatibility.

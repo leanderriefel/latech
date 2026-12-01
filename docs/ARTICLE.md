@@ -1,0 +1,265 @@
+# Native article compiler profile
+
+This is an explicit, expanding native interpretation of LaTeX source. It does
+not execute upstream `latex.ltx` or reproduce TeX's exact typography. Compilation
+executes an independently authored source bootstrap and native `article.cls`;
+custom `.cls`/`.sty` files execute against the documented primitives.
+[Kernel coverage](KERNEL.md) distinguishes the native bootstrap from upstream
+compatibility. Unsupported syntax is an error. `examples/document.tex`
+exercises the structured document features; `examples/macros.tex` exercises the
+execution and source-tracking foundations.
+
+```powershell
+cargo run -p latech-cli --release -- compile examples/document.tex -o target/document.pdf
+cargo run -p latech-cli -- trace examples/document.tex
+```
+
+Without `-o`, the input extension becomes `.pdf`. Timings distinguish execution /
+layout from PDF serialization; total includes input reading, font parsing, and
+writing, but excludes process launch. Compilation and rendering finish before
+writing an existing output. Errors preserve it, and an output resolving to any input dependency is rejected.
+Native writes use a complete, synchronized sibling temporary file before rename.
+This protects replacement from partial writes, but is not a crash-durability
+guarantee for directory metadata or a coordination mechanism for concurrent writers.
+
+## Documents and text
+
+Exactly one `\documentclass{article}` or a custom class, followed by `\begin{document}` and matching
+`\end{document}`. Definitions may occur before or between wrapper commands.
+Wrapper names/options may expand to literal text. Trailing non-comment source is
+rejected without execution. The bundled article declares `10pt`, `11pt`, `12pt`,
+`a4paper`, `a5paper`, `b5paper`, `letterpaper`, `legalpaper`, `executivepaper`, and
+`landscape`; defaults are 10 TeX points and US Letter. Options execute in declaration
+order, following the unstarred LaTeX option model. Unknown class options remain
+global options for packages; unused ones produce a visible warning at document
+start. See [option routing](KERNEL.md). TeX points convert to PDF points by `72/72.27`.
+Paper options assign actual source dimension registers. Positive `\paperwidth`
+and `\paperheight` values are read after begin-document hooks, so package/hook
+assignments determine the native PDF media box. `em`/`ex` scans use the current
+resident font size and x-height and restore at group boundaries.
+
+`examples/boxes` executes a source package that builds native frames from rules
+and nested boxes. It demonstrates `to` glue, vertical/top lists, shifts, empty
+boxes, scoped font sizes, register copies/extraction and box hooks. Font metrics
+and restricted TeX lists are described in [KERNEL.md](KERNEL.md). Resident-font
+boxes paint in PDF; TFM metrics alone cannot provide the corresponding visual
+glyphs and are rejected when painting is requested.
+
+- Ordinary spaces, tabs, and single newlines normalize to spaces; blank lines and
+  `\par` end paragraphs. LF, CRLF, and bare CR preserve physical byte spans.
+- `%` discards its entire physical line tail, including the newline, so
+  `joined% comment` followed by `word` prints `joinedword`.
+- Balanced braces and `\begingroup`/`\endgroup` scope definitions, catcodes,
+  and style declarations. Group kinds must match. Native and custom environments
+  have distinct scopes; an unfinished inner group cannot be closed by `\end`.
+- `\%`, `\$`, `\#`, `\&`, `\_`, `\{`, `\}` print literals;
+  `\textbackslash`, `\textasciitilde`, `\textasciicircum`, `\dots`/`\ldots`
+  print their symbols. `\ ` supplies a normalized ordinary space.
+- `~` and category-11/12 literal spaces become nonbreaking spaces. Source `--`,
+  `---`, two backticks, and two apostrophes become en/em dashes and double quotes.
+- Text is accepted when the embedded font contains its glyph, except control
+  characters, U+0300–036F combining marks, and U+0590–08FF text requiring missing
+  shaping support. Use precomposed accents. This is a glyph renderer, not a Unicode
+  shaper; unsupported glyphs and combining sequences fail explicitly.
+- `\textbf`, `\textit`, `\emph`, `\textrm`, `\textnormal` take braced inline
+  arguments. Nested emphasis toggles italic. Declarations `\bfseries`, `\itshape`,
+  `\normalfont`, `\normalsize`, `\tiny`, `\small`, `\large`, `\Large`, `\huge` are scoped.
+  Bold uses a light text stroke and italic a shear of the regular embedded font;
+  these are synthetic styles, not separate font faces. `\texttt`/`\textsf` fail.
+- `\noindent` changes the next paragraph. `\centering` changes scoped alignment.
+  `\\`, `\newline`, `\linebreak` force a line break; `\newpage`/`\clearpage` ends a paragraph
+  and advances if the page has content. Terminal/consecutive breaks add no blank
+  pages. `\smallskip`, `\medskip`, `\bigskip` add fixed native spacing.
+
+## Structured content
+
+| Feature | Accepted behavior |
+| --- | --- |
+| Title | `\title`, `\author`, `\date`, followed by `\maketitle`; centered styled blocks |
+| Headings | `\section`, `\subsection`, `\subsubsection`, numbered or starred, with braced titles; optional short titles fail |
+| Alignment | `center`, `flushleft`, `flushright` environments |
+| Quotation | `quote`, `quotation`; native inset paragraph layout |
+| Abstract | `abstract`; centered heading and smaller inset text |
+| Lists | Nested `itemize`, `enumerate`, `description`; `\item` and optional `[label]`; descriptions require labels |
+| References | `\label` after numbered headings/items or inside numbered equations; `\ref`/`\eqref`, including forward references |
+| Tables | `tabular` with `l`, `c`, `r`, literal vertical separators in the column specification, `&`, row `\\`, `\hline`; styled cells and inline `$...$` math |
+| Custom environments | `\newenvironment`/`\renewenvironment` with braced start/end bodies and optional `[arity][default]` and starred forms; end body executes before scope closes |
+
+Tables use natural column widths and padding, with no wrapping cells. A table
+must fit on one page; over-wide/tall tables and wrong column counts fail. Native
+list counters are simple decimal numbers, including nested enumerations. References
+resolve before layout, so no external auxiliary file is needed for `\ref`.
+Duplicate labels and undefined references fail. Custom environments can override
+native names; `document` is reserved. Their end bodies may close environments
+opened by their start bodies, but must restore the declared group depth.
+`\pageref`, TOCs, footnotes,
+figures, graphics, bibliography, and arbitrary kernel-dependent rendering packages are not implemented.
+Captured inline arguments (titles, headings, description labels, table cells) accept
+nested style groups, literals, `$...$`, and deferred `\ref`; other unsupported
+commands inside them fail.
+
+## Mathematical boxes
+
+Inline `$...$` and `\(...\)`; displayed `$$...$$`, `\[...\]`, `displaymath`,
+`equation*`, numbered `equation`, `align*`, and `gather*`. Equations can contain
+nested matrix/cases environments and `\label`. Numbered `align`/`gather`, tags,
+per-row labels, and `\notag` are not implemented. `\eqref` renders parentheses.
+
+The shared engine includes atom spacing, scripts, fractions/binomials, indexed
+radicals, scalable paired delimiters, accents, operator limits, native matrices,
+alignment, and semantic MathML/SVG output. See [the precise math profile](MATH.md).
+Formulas are indivisible inline boxes; oversized width or page height fails
+explicitly. PDF and browser use the same boxes and embedded regular font.
+
+## TeX execution profile
+
+Source characters are read only when another token is requested, using an ASCII
+category table and sparse Unicode overrides. Control names are interned; active
+characters have separate bindings. Defaults follow ordinary article categories,
+with alphabetic Unicode characters treated as letters. Stored tokens retain their
+original character/category pair after subsequent category changes. Expansion uses
+shared immutable bodies and iterative frames, never a reparsed expanded string.
+
+- `\def`/`\gdef`, `\edef`/`\xdef`; consecutive `#1`…`#9` parameters may use
+  literal prefixes and delimited argument endings. Delimiters compare complete
+  token meanings and match outside balanced argument groups. `##` retains a
+  parameter marker for a later nested definition. Active characters can be targets.
+- Undelimited arguments skip spaces and take one token or a balanced group with
+  outer braces removed. `\long` permits paragraph tokens in arguments; ordinary
+  non-long macros reject them.
+- `\newcommand`, `\renewcommand`, `\providecommand`, control or braced targets,
+  and optional `[arity]`. An optional `[default]` supplies argument 1; callers may override it with `[value]`.
+  Starred forms reject paragraph arguments; unstarred forms permit them. Defaults
+  retain their captured catcodes and execute with the macro invocation.
+- `\let` snapshots current meanings; optional `=`; global variants. Redefining
+  the original does not change the copied meaning. `\relax` has no output.
+- `\noexpand`, `\expandafter`, `\csname`/`\endcsname`, expanded definitions.
+  Noexpand preserves control-token identity while temporarily giving expandable
+  commands TeX's distinct relax257 meaning for comparisons and assignments.
+- Nested `\iftrue`, `\iffalse`, `\ifdefined`, `\ifcsname`, `\ifx`, `\ifnum`, `\if`, `\ifcat`,
+  `\ifodd`, `\ifcase`/`\or`, `\else`, `\fi`; boolean flags via `\newif`.
+  Skipped branches do not execute definitions or assignments.
+  `\unless` reverses an immediately following unexpanded boolean conditional.
+- `\count0`…`\count32767`, `\newcount`, `\countdef`, `\the`, `\number`,
+  `\advance`, `\multiply`, `\divide`; checked integer arithmetic and local/global
+  restoration with maximum magnitude 2,147,483,647. Decimal, octal, uppercase hex,
+  backtick character, chardef, and catcode operands; `\numexpr` internal expressions.
+  Token registers, character/string primitives, lookahead, and independent counters
+  are described in [KERNEL.md](KERNEL.md), along with typed dimension/glue registers
+  and their arithmetic. Unrestricted TeX paragraph/page layout remains unfinished.
+- Local/global `\catcode` accepts decimal scalar/category, or a backtick literal /
+  one-character control operand. Categories 0–15. Numeric scans may expand values.
+  A terminating space is consumed; non-space lookahead retains its old category.
+- Global definitions/register/category assignments survive all enclosing undo
+  scopes, including later local overwrites. Environment groups scope them too.
+
+Category-9 input is ignored; category-14 removes the physical line tail;
+category-15 fails. Category-5 input terminates its physical line, including a
+non-newline character assigned that category. LF/CRLF/CR correspond to logical
+character 13 while retaining original spans. Explicit category/group semantics
+can differ from the editor's raw source assumptions.
+
+Per-run limits: 128 pending expansion frames, 2,000,000 consumed raw/replayed
+tokens, 4,096 expansions without delivering a token to an execution scanner.
+Assignments count as useful execution even when no paragraph text is emitted. Tail reuse remains
+bounded by the token/expansion budgets. The execution scanner performs TeX's
+byte `^^` rewriting and trims physical-line ASCII spaces. Classic raw 8-bit input,
+format dumps, complete upstream initialization, and output routines remain
+unfinished. The native source bootstrap and class/package loader execute within
+these bounds.
+
+## Input files and native packages
+
+`InputProvider` separates execution from file access. `MemoryFiles` handles browser
+and in-memory projects with normalized slash paths and virtual-root traversal checks.
+`latech-host::LocalFiles` resolves relative to the current file and configured project
+roots, tries `.tex` for extensionless input, caches immutable contents per build, and
+accepts unsaved editor overlays. It does not search a system TeX distribution or fetch
+packages. File access policy belongs to the host; the CLI can read explicit local paths.
+
+- `\input{path}` and unbraced `\input path` execute lazily; filenames may expand.
+  Definitions and category changes are shared across files. Relative nested inputs
+  resolve from the including file. Macro replacement tokens keep their original catcodes.
+- `\endinput` requests forced EOF at the next physical-line read. If the remainder
+  of the current line opens another input, that input can consume the request,
+  following TeX's global forced-EOF behavior. Files missing a terminal newline
+  receive TeX's synthetic endline; EOF comments suppress it. Physical locations stay
+  within the unchanged source, using a zero-width EOF span for synthetic input.
+- Scoped `\everyeof` tokens run once before a file's natural EOF, with definition
+  and invocation origins. Forced EOF and document termination suppress them.
+  Numbered text streams do not run this hook.
+- Immediate `\openout`/`\write`/`\closeout` output is staged; numbered input streams
+  support `\openin`, `\read`, `\readline`, `\closein`, and `\ifeof`. Deferred
+  output still requires output routines and fails explicitly.
+  Closed staged text files may be executed with `\input` and rewritten later;
+  each execution snapshot preserves its original bytes and source origins.
+  Input of a still-open output file is explicitly unsupported.
+- `\include{path}` inserts page boundaries. `\includeonly`, auxiliary checkpoints,
+  and TeX's exact include bookkeeping are not implemented.
+- Classes and packages execute lazy ordinary TeX source, including nested loads,
+  once-only registration, options, metadata/version requests, and lifecycle hooks.
+  `@` becomes a letter for resource execution and restores afterward; definitions
+  remain visible. `\makeatletter`/`\makeatother` are scoped category assignments.
+  The source bootstrap and fallback article have `latech:` source paths. Host files
+  override the bundled article; missing packages fail. No TeX installation or automatic
+  network lookup is used. Details and limits are in [KERNEL.md](KERNEL.md).
+- Limits: 16 MiB accumulated source, 256 source entries, 32 simultaneously active files;
+  include cycles and nested input during filename scanning fail with source diagnostics.
+
+`SourceMap::locate` resolves global spans into immutable file snapshots and file-local
+byte spans. `ProjectError` retains the map for errors. Included-file compiler diagnostics
+anchor to the root input call and retain the physical child location as related information.
+
+## Source tracking and APIs
+
+`tokens` uses the independent raw editor scanner. `syntax` prints its recoverable
+CST and resolved symbols. `expand` prints executed token categories, physical UTF-8
+spans and invocation IDs; `--latex` enables the source bootstrap. `trace` compiles and prints invocation records and each
+layout line's display-to-source runs without writing PDF.
+
+Core exposes `Font::parse(BUNDLED_FONT)`, `compile(source, &font)`,
+`compile_with_provider(source, path, &font, &mut provider)`, `TexEngine`,
+`SourceMap`, `parse(source) -> SyntaxTree`, and `lint(source)`. `Document` contains
+pages and the expansion map. `Line` contains displayed text, source runs, positioned
+`TextRun`s, and rules; `Page` also contains rules for tables. The backend exposes
+`latech_pdf::render(&document, &font)`. Persistent callers can reuse a parsed font.
+
+`Line::origin_at(byte_offset)` maps a displayed scalar to physical source and an
+expansion link, rejecting mid-scalar offsets and EOF. Repeated arguments retain
+physical argument spans. Contiguous linear runs merge; generated numbers, math,
+escapes, normalized spaces, NBSP, and punctuation use nonlinear origins. Contiguous
+punctuation contributors merge; mixed origins map to the first contributor.
+Errors point at the outer macro call, with bounded related physical/definition/call
+locations. The CLI and LSP use UTF-16 positions. Provenance stays in the display IR;
+Multi-file origins include file paths, local spans, and include invocation origins.
+SyncTeX and PDF click navigation remain future work.
+
+## Layout, fonts, and performance
+
+One-inch page margins; first paragraph line normally indents 1.5 em; paragraph
+spacing 0.5 em. Styles, headings, lists, and math change spacing. Baseline distance
+is at least 1.35 em and reserves incoming math height and previous descenders.
+Headings try to stay with following text. Pagination and word wrapping are greedy,
+not TeX's paragraph/page optimizers. Nonfinal lines stretch ordinary glue by at
+most two extra natural space widths; final lines remain natural. No hyphenation,
+mid-word splitting, kerning, shaping, or font ligature substitution.
+
+PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
+advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,
+CIDFontType2 and a CID-to-glyph map. The unmodified 603,444-byte pinned Libertinus
+Serif Regular font is embedded once. `compile --font <font.ttf|font.otf>` selects
+another static face. CFF1 uses CIDFontType0 and its actual name-keyed/CID-keyed
+mapping; see [CFF embedding and limits](CFF.md#pdf-embedding).
+Styles and mathematical rules use positioned native drawing commands. Empty bodies
+produce a valid blank page. Font provenance and OFL license are in `assets/fonts/`.
+
+The shared font reader borrows table views, caches ASCII metrics, supports
+static `glyf`/CFF1 Unicode `cmap` format 4/12, and checks bounds and embedding
+flags. It provides exact outlines and unhinted native rasterization; general
+shaping and full font sanitization remain separate work.
+Compiler/core/PDF/CLI have zero external dependencies and no external TeX process.
+Styled/math boxes, source trees, and invocation traces allocate; ordinary text
+uses merged spans and a single-style PDF fast path. Whole-buffer compiler execution
+and layout are rebuilt on each request. Font subsetting/compression, allocation
+profiling, reusable execution checkpoints, and comparative engine benchmarks remain
+work items. See [verification](VERIFICATION.md) and [the editor](EDITOR.md).

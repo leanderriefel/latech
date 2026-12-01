@@ -1,0 +1,253 @@
+//! Typed, scoped format parameters for the unformatted initialization profile.
+//!
+//! These are genuine storage locations, distinct from user registers. They are
+//! exposed during initialization and in restored source formats. Their page
+//! builder consumes page settings; native article layout cannot consume arbitrary
+//! TeX paragraph/page/math parameters. Token-list
+//! hooks and output-machine counters are registered by their execution owners.
+//!
+//! Defaults follow TeX82 WEB's INITEX equivalence-table initialization:
+//! zero everywhere except tolerance=10000, mag=1000, hangafter=1, and
+//! maxdeadcycles=25. Clock/escape/endline values have their own owners.
+//! Reference: https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/tex.web
+
+use super::dimensions::{Glue, RegisterKind};
+use super::{Key, Meaning, Primitive, TexEngine};
+use crate::{CompileError, Origin};
+
+const INTEGER_BASE: u16 = 41000;
+const DIMENSION_BASE: u16 = 42000;
+const GLUE_BASE: u16 = 43000;
+const MUGLUE_BASE: u16 = 44000;
+pub(super) const OUTPUT_ROUTINE: u16 = 45007;
+pub(super) const SPLIT_MAX_DEPTH: u16 = DIMENSION_BASE + 5;
+pub(super) const SPLIT_TOP_SKIP: u16 = GLUE_BASE + 8;
+pub(super) const LANGUAGE: u16 = INTEGER_BASE + 30;
+pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
+pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
+pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Command {
+    Integer(u16),
+    Measurement(RegisterKind, u16),
+    Tokens(u16),
+}
+
+impl Command {
+    pub(super) fn integer_index(self) -> Option<u16> {
+        match self {
+            Self::Integer(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    pub(super) fn measurement_reference(self) -> Option<(RegisterKind, u16)> {
+        match self {
+            Self::Measurement(kind, index) => Some((kind, index)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn token_index(self) -> Option<u16> {
+        match self {
+            Self::Tokens(index) => Some(index),
+            _ => None,
+        }
+    }
+}
+
+const INTEGER_NAMES: &[&str] = &[
+    "pretolerance",
+    "tolerance",
+    "linepenalty",
+    "hyphenpenalty",
+    "exhyphenpenalty",
+    "clubpenalty",
+    "widowpenalty",
+    "displaywidowpenalty",
+    "brokenpenalty",
+    "binoppenalty",
+    "relpenalty",
+    "predisplaypenalty",
+    "postdisplaypenalty",
+    "interlinepenalty",
+    "doublehyphendemerits",
+    "finalhyphendemerits",
+    "adjdemerits",
+    "mag",
+    "delimiterfactor",
+    "looseness",
+    "pausing",
+    "tracingonline",
+    "tracingmacros",
+    "tracingstats",
+    "tracingparagraphs",
+    "tracingpages",
+    "tracingoutput",
+    "tracinglostchars",
+    "tracingcommands",
+    "tracingrestores",
+    "language",
+    "uchyph",
+    "lefthyphenmin",
+    "righthyphenmin",
+    "holdinginserts",
+    "errorcontextlines",
+    "hangafter",
+    "floatingpenalty",
+    "outputpenalty",
+    "maxdeadcycles",
+    "fam",
+    "showboxbreadth",
+    "showboxdepth",
+    "hbadness",
+    "vbadness",
+    "tracingassigns",
+    "tracinggroups",
+    "tracingifs",
+    "tracingscantokens",
+    "tracingnesting",
+];
+
+// The first five existing parameters keep their established indices because
+// restricted list packing already consumes these locations directly.
+const DIMENSION_SPECS: &[(&str, u16)] = &[
+    ("lineskiplimit", 40012),
+    ("boxmaxdepth", 40013),
+    ("hfuzz", 40001),
+    ("vfuzz", 40000),
+    ("overfullrule", 40002),
+    ("parindent", DIMENSION_BASE),
+    ("mathsurround", DIMENSION_BASE + 1),
+    ("hsize", DIMENSION_BASE + 2),
+    ("vsize", DIMENSION_BASE + 3),
+    ("maxdepth", DIMENSION_BASE + 4),
+    ("splitmaxdepth", SPLIT_MAX_DEPTH),
+    ("delimitershortfall", DIMENSION_BASE + 6),
+    ("nulldelimiterspace", DIMENSION_BASE + 7),
+    ("scriptspace", DIMENSION_BASE + 8),
+    ("predisplaysize", DIMENSION_BASE + 9),
+    ("displaywidth", DIMENSION_BASE + 10),
+    ("displayindent", DIMENSION_BASE + 11),
+    ("hangindent", DIMENSION_BASE + 12),
+    ("hoffset", DIMENSION_BASE + 13),
+    ("voffset", DIMENSION_BASE + 14),
+    ("emergencystretch", DIMENSION_BASE + 15),
+];
+
+const GLUE_SPECS: &[(&str, u16)] = &[
+    ("lineskip", 40011),
+    ("baselineskip", 40010),
+    ("spaceskip", 40014),
+    ("xspaceskip", 40015),
+    ("parskip", GLUE_BASE),
+    ("abovedisplayskip", GLUE_BASE + 1),
+    ("belowdisplayskip", GLUE_BASE + 2),
+    ("abovedisplayshortskip", GLUE_BASE + 3),
+    ("belowdisplayshortskip", GLUE_BASE + 4),
+    ("leftskip", GLUE_BASE + 5),
+    ("rightskip", GLUE_BASE + 6),
+    ("topskip", GLUE_BASE + 7),
+    ("splittopskip", SPLIT_TOP_SKIP),
+    ("tabskip", GLUE_BASE + 9),
+    ("parfillskip", GLUE_BASE + 10),
+];
+
+const MUGLUE_NAMES: &[&str] = &["thinmuskip", "medmuskip", "thickmuskip"];
+
+impl TexEngine<'_> {
+    /// Restricted vertical splitting consumes these parameters in both
+    /// profiles. Their unformatted values are zero; the native source format
+    /// establishes its own defaults through ordinary assignments.
+    pub(super) fn register_box_split_parameters(&mut self) {
+        for (name, kind, index) in [
+            ("splitmaxdepth", RegisterKind::Dimen, SPLIT_MAX_DEPTH),
+            ("splittopskip", RegisterKind::Skip, SPLIT_TOP_SKIP),
+        ] {
+            self.initialization_parameter_binding(name, Command::Measurement(kind, index));
+        }
+    }
+
+    pub(super) fn register_initialization_parameters(&mut self) {
+        for (offset, &name) in INTEGER_NAMES.iter().enumerate() {
+            let index = INTEGER_BASE + offset as u16;
+            let value = match name {
+                "tolerance" => 10000,
+                "mag" => 1000,
+                "hangafter" => 1,
+                "maxdeadcycles" => 25,
+                _ => 0,
+            };
+            self.counts.insert(index, value);
+            self.initialization_parameter_binding(name, Command::Integer(index));
+        }
+        for (kind, specs) in [
+            (RegisterKind::Dimen, DIMENSION_SPECS),
+            (RegisterKind::Skip, GLUE_SPECS),
+        ] {
+            for &(name, index) in specs {
+                self.restore_measurement(kind, index, Glue::default());
+                if index >= DIMENSION_BASE {
+                    self.initialization_parameter_binding(name, Command::Measurement(kind, index));
+                }
+            }
+        }
+        for (offset, &name) in MUGLUE_NAMES.iter().enumerate() {
+            let index = MUGLUE_BASE + offset as u16;
+            self.restore_measurement(RegisterKind::Muskip, index, Glue::default());
+            self.initialization_parameter_binding(
+                name,
+                Command::Measurement(RegisterKind::Muskip, index),
+            );
+        }
+        // These values are zero in INITEX; a format such as plain/LaTeX later
+        // establishes 45, -1, and a preferred printing newline character.
+        self.integer_parameters[3] = 0;
+        self.integer_parameters[4] = 0;
+        self.integer_parameters[5] = 0;
+        // INITEX saves these lists rather than entering their associated modes.
+        // Assignment/copy/\the use the ordinary scoped token-register machinery.
+        // The document renderer must implement each consuming mode before
+        // exposing its hook; storing a format list does not execute it.
+        for (name, index) in [
+            ("everyjob", 45000),
+            ("everypar", 45003),
+            ("everymath", 45004),
+            ("everydisplay", 45005),
+            ("everycr", 45006),
+            ("output", OUTPUT_ROUTINE),
+        ] {
+            self.initialization_parameter_binding(name, Command::Tokens(index));
+        }
+    }
+
+    fn initialization_parameter_binding(&mut self, name: &str, command: Command) {
+        let id = self.intern(name);
+        let primitive = Primitive::Parameter(command);
+        self.bindings
+            .insert(Key::Control(id), Meaning::Primitive(primitive));
+        if !self
+            .primitive_labels
+            .iter()
+            .any(|(value, _)| *value == primitive)
+        {
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+
+    pub(super) fn execute_parameter(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        global: bool,
+    ) -> Result<(), CompileError> {
+        match command {
+            Command::Integer(index) => self.assign_count(index, global, origin),
+            Command::Measurement(kind, index) => {
+                self.assign_measurement(kind, index, global, origin)
+            }
+            Command::Tokens(index) => self.assign_toks(index, global, origin),
+        }
+    }
+}

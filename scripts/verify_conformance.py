@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Checks for false compatibility passes and owned-process termination."""
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+spec = importlib.util.spec_from_file_location("conformance", Path(__file__).with_name("conformance.py"))
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+class RunnerContracts(unittest.TestCase):
+    def source_case(self):
+        return {"id": "source-case", "adapted": True, "profile": "source-initex", "path": "conformance/fixtures/scopes.tex", "workspace": "conformance/fixtures", "expect": {"messages": ["observed-semantic-event"]}}
+
+    def arguments(self, reference=False):
+        return argparse.Namespace(binary=Path(sys.executable), include_dir=[], timeout=1, reference=reference, reference_bin=None, renderer=None)
+
+    def assert_owned_child_stopped(self, pid):
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            api = ctypes.WinDLL("kernel32", use_last_error=True)
+            api.OpenProcess.argtypes, api.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+            api.WaitForSingleObject.argtypes, api.WaitForSingleObject.restype = [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD
+            api.CloseHandle.argtypes, api.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
+            handle = api.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+            try:
+                live = bool(handle) and api.WaitForSingleObject(handle, 0) == 258
+            finally:
+                if handle:
+                    api.CloseHandle(handle)
+        else:
+            try:
+                os.kill(pid, 0)
+                state = Path(f"/proc/{pid}/stat")
+                live = not (state.exists() and state.read_text().rsplit(")", 1)[1].split()[0] in {"Z", "X"})
+            except ProcessLookupError:
+                live = False
+        if live:
+            # A failing ownership regression must not itself leave a sleeper.
+            if os.name == "nt":
+                subprocess.run(["taskkill.exe", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        self.assertFalse(live, f"owned descendant {pid} remained alive")
+
+    def test_document_tokens_cannot_be_semantic_pass(self):
+        allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'
+        residual = 'Character(\'A\', Letter) 4..5 expansion=None\nControl("unknown") 5..6 expansion=None\n'
+        self.assertEqual(runner.residual_tokens(allowed), [])
+        self.assertEqual(len(runner.residual_tokens(allowed + residual)), 2)
+
+    def test_catalog_inventory_never_runs_or_passes(self):
+        result = runner.execute_case({"id": "catalog-only", "adapted": False}, None, None)
+        self.assertEqual(result["status"], "UNADAPTED")
+        self.assertFalse(result["compatibilityPass"])
+
+    def test_full_and_upstream_cannot_silently_run_without_the_requested_catalog(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            manifest, missing = directory / "local.json", directory / "missing-upstream.json"
+            manifest.write_text(json.dumps({"version": 1, "cases": [{"id": "local-keep", "suite": ["smoke"]}]}))
+            for suite in ("full", "upstream"):
+                argv = ["--suite", suite, "--filter", "local-keep", "--limit", "1", "--binary", sys.executable,
+                        "--manifest", str(manifest), "--catalog", str(missing), "--run-id", suite + "-missing"]
+                with self.subTest(suite=suite), patch.object(runner, "ROOT", directory), patch.object(runner, "execute_case") as execute, contextlib.redirect_stderr(io.StringIO()) as diagnostic:
+                    code = runner.main(argv)
+                self.assertEqual(code, 2)
+                execute.assert_not_called()
+                self.assertIn("requires an upstream catalog file", diagnostic.getvalue())
+                artifacts = directory / "target/conformance/runs" / (suite + "-missing")
+                report = json.loads((artifacts / "report.json").read_text())
+                self.assertFalse(report["complete"])
+                self.assertFalse(report["scope"]["catalogPresent"])
+                self.assertTrue(report["scope"]["catalogRequired"])
+                self.assertEqual(report["scope"]["catalogPath"], str(missing.resolve()))
+                self.assertEqual(report["scope"]["inventory"], {"local": 1, "upstream": 0, "total": 1})
+                self.assertIsNone(report["scope"]["selected"])
+                self.assertIn("Catalog: absent, required:", (artifacts / "summary.txt").read_text())
+
+    def test_smoke_remains_usable_without_catalog_or_upstream_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            manifest, missing = directory / "local.json", directory / "missing-upstream.json"
+            manifest.write_text(json.dumps({"version": 1, "cases": [{"id": "local-smoke", "suite": ["smoke"]}]}))
+            argv = ["--suite", "smoke", "--quiet", "--binary", sys.executable, "--manifest", str(manifest),
+                    "--catalog", str(missing), "--run-id", "offline-smoke"]
+            result = {"id": "local-smoke", "status": "PASS", "compatibilityPass": True, "robustnessPassed": False}
+            with patch.object(runner, "ROOT", directory), patch.object(runner, "execute_case", return_value=result) as execute, contextlib.redirect_stdout(io.StringIO()):
+                code = runner.main(argv)
+            self.assertEqual(code, 0)
+            execute.assert_called_once()
+            report = json.loads((directory / "target/conformance/runs/offline-smoke/report.json").read_text())
+            self.assertFalse(report["scope"]["catalogPresent"])
+            self.assertFalse(report["scope"]["catalogRequired"])
+            self.assertFalse(report["scope"]["allInventorySelected"])
+            self.assertEqual(report["scope"]["selected"], {"local": 1, "upstream": 0, "total": 1})
+            self.assertFalse((directory / "target/conformance/upstream").exists())
+
+    def test_scope_reports_full_inventory_separately_from_filters_and_limits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            manifest, catalog = directory / "local.json", directory / "upstream.json"
+            manifest.write_text(json.dumps({"version": 1, "cases": [{"id": "local-keep"}, {"id": "local-drop"}]}))
+            catalog.write_text(json.dumps({"version": 1, "cases": [{"id": "upstream-keep"}, {"id": "upstream-drop"}]}))
+            argv = ["--suite", "full", "--quiet", "--filter", "keep", "--limit", "1", "--binary", sys.executable,
+                    "--manifest", str(manifest), "--catalog", str(catalog), "--run-id", "limited-selection"]
+            result = {"id": "local-keep", "status": "PASS", "compatibilityPass": True, "robustnessPassed": False}
+            with patch.object(runner, "ROOT", directory), patch.object(runner, "execute_case", return_value=result) as execute, contextlib.redirect_stdout(io.StringIO()) as output:
+                code = runner.main(argv)
+            self.assertEqual(code, 0)
+            execute.assert_called_once()
+            report = json.loads((directory / "target/conformance/runs/limited-selection/report.json").read_text())
+            scope = report["scope"]
+            self.assertTrue(scope["catalogPresent"])
+            self.assertEqual(scope["inventory"], {"local": 2, "upstream": 2, "total": 4})
+            self.assertEqual(scope["suiteEligible"], scope["inventory"])
+            self.assertEqual(scope["filtered"], {"local": 1, "upstream": 1, "total": 2})
+            self.assertEqual(scope["selected"], {"local": 1, "upstream": 0, "total": 1})
+            self.assertFalse(scope["allInventorySelected"])
+            self.assertFalse(scope["entireSuiteSelected"])
+            self.assertEqual(scope["filter"], "keep")
+            self.assertEqual(scope["limit"], 1)
+            self.assertIn("Inventory: 2 local + 2 upstream (4 total)", output.getvalue())
+            self.assertIn("selected: 1 local + 0 upstream (1 total)", output.getvalue())
+
+    def test_empty_source_contract_is_not_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            errors, observations = runner.matches_contract({"profile": "source-initex", "expect": {"messages": ["must exist"]}}, {"exit": 0, "stdout": "", "stderr": ""}, Path(directory))
+            self.assertTrue(errors)
+            self.assertEqual(observations["files"], {})
+
+    def test_source_identity_mismatch_prevents_execution(self):
+        case = {"path": "conformance/fixtures/scopes.tex", "workspace": "conformance/fixtures", "catalogEntry": True, "sha256": "0" * 64}
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(runner.ContractError, "source hash"):
+                runner.copy_workspace(case, Path(directory) / "copy")
+
+    def test_workspace_path_cannot_escape(self):
+        with self.assertRaises(runner.ContractError):
+            runner.within(runner.ROOT, "../outside")
+
+    def test_log_payloads_do_not_bloat_json_report(self):
+        value = runner.report_value({"process": {"pid": 1, "stdout": "private log", "stderr": "diagnostic"}})
+        self.assertEqual(value, {"process": {"pid": 1}})
+
+    def test_adapter_cannot_overwrite_catalog_provenance(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            local, catalog = directory / "local.json", directory / "upstream.json"
+            local.write_text(json.dumps({"version": 1, "cases": []}))
+            for field, value in [("id", "replacement"), ("catalogEntry", False), ("adapted", True), ("sha256", "0" * 64), ("path", "different.tex"), ("expectedfile", "different.tlg")]:
+                case = {"id": "upstream-original", "sha256": "1" * 64, "adapter": {"profile": "source-initex", field: value}}
+                catalog.write_text(json.dumps({"version": 1, "cases": [case]}))
+                with self.subTest(field=field), self.assertRaisesRegex(runner.ContractError, "catalog identity or provenance"):
+                    runner.load_cases(local, catalog)
+            catalog.write_text(json.dumps({"version": 1, "cases": [{"id": "upstream-original", "sha256": "1" * 64, "adapter": {"profile": "source-initex", "expect": {"messages": ["actual event"]}}}]}))
+            adapted = runner.load_cases(local, catalog)[0]
+            self.assertTrue(adapted["catalogEntry"])
+            self.assertEqual(adapted["sha256"], "1" * 64)
+
+    def test_unknown_purpose_cannot_become_a_compatibility_pass(self):
+        case = self.source_case()
+        case["purpose"] = "reject "
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "run_process") as run:
+            result = runner.execute_case(case, self.arguments(), Path(temporary) / "case")
+        run.assert_not_called()
+        self.assertEqual(result["status"], "ERROR")
+        self.assertFalse(result["compatibilityPass"])
+
+    def test_extra_staged_inputs_are_contained_and_cannot_replace_workspace(self):
+        case = self.source_case()
+        case["extra_files"] = {"assets/fonts/LibertinusSerif-Regular.ttf": "nested/guard.ttf"}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            runner.copy_workspace(case, directory / "copied")
+            self.assertEqual((directory / "copied/nested/guard.ttf").read_bytes(), (runner.ROOT / "assets/fonts/LibertinusSerif-Regular.ttf").read_bytes())
+            for name in ("scopes.tex", "../outside.ttf"):
+                case["extra_files"] = {"assets/fonts/LibertinusSerif-Regular.ttf": name}
+                with self.subTest(destination=name), self.assertRaises(runner.ContractError):
+                    runner.copy_workspace(case, directory / ("existing" if name == "scopes.tex" else "escaping"))
+
+    def test_malformed_pdf_is_a_case_error_and_does_not_abort_the_suite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            malformed = directory / "malformed.pdf"
+            malformed.write_bytes(b"%PDF-1.7\nstartxref\n999999999\n%%EOF\n")
+            with self.assertRaisesRegex(runner.ContractError, "xref pointer"):
+                runner.native_pdf_observations(malformed)
+            process = {"exit": 0, "stdout": "observed-semantic-event", "stderr": ""}
+            case = self.source_case()
+            case["profile"] = "native-pdf"
+            with patch.object(runner, "run_process", return_value=process), patch.object(runner, "native_pdf_observations", side_effect=IndexError("truncated PDF")):
+                broken = runner.execute_case(case, self.arguments(), directory / "broken")
+            self.assertEqual(broken["status"], "ERROR")
+            self.assertFalse(broken["compatibilityPass"])
+            with patch.object(runner, "run_process", return_value=process):
+                succeeding = runner.execute_case(self.source_case(), self.arguments(), directory / "next")
+            self.assertEqual(succeeding["status"], "PASS")
+
+    def test_reference_or_renderer_limits_cannot_pass_even_after_exit_zero(self):
+        native = {"exit": 0, "stdout": "observed-semantic-event", "stderr": ""}
+        for flag, expected in [("timedOut", "TIMEOUT"), ("logLimit", "LIMIT")]:
+            limited = dict(native, **{flag: True})
+            with self.subTest(stage="reference", flag=flag), tempfile.TemporaryDirectory() as temporary:
+                case = self.source_case()
+                case["reference"] = {"engine": "pdftex", "events": ["observed-semantic-event"]}
+                with patch.object(runner, "run_process", return_value=native), patch.object(runner, "run_reference", return_value=([], {"processes": [limited]})):
+                    result = runner.execute_case(case, self.arguments(reference=True), Path(temporary) / "case")
+                self.assertEqual(result["status"], expected)
+                self.assertFalse(result["compatibilityPass"])
+            with self.subTest(stage="renderer", flag=flag), tempfile.TemporaryDirectory() as temporary:
+                case = self.source_case()
+                case["expect"]["render"] = {"min_nonwhite_pixels": 1}
+                args = self.arguments()
+                args.renderer = sys.executable
+                with patch.object(runner, "run_process", side_effect=[native, limited]):
+                    result = runner.execute_case(case, args, Path(temporary) / "case")
+                self.assertEqual(result["status"], expected)
+                self.assertFalse(result["compatibilityPass"])
+
+    def test_reference_execution_requires_explicit_opt_in(self):
+        case = self.source_case()
+        case["reference"] = {"engine": "pdftex", "events": ["observed-semantic-event"]}
+        process = {"exit": 0, "stdout": "observed-semantic-event", "stderr": ""}
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "run_process", return_value=process), patch.object(runner, "run_reference") as external:
+            result = runner.execute_case(case, self.arguments(reference=False), Path(temporary) / "case")
+        external.assert_not_called()
+        self.assertEqual(result["status"], "PASS")
+
+    def test_catalog_cannot_select_arbitrary_reference_executables(self):
+        for engine in ("python", "../../other-program", "/absolute/program"):
+            case = self.source_case()
+            case["reference"] = {"engine": engine}
+            with self.subTest(engine=engine), patch.object(runner.shutil, "which") as lookup, self.assertRaisesRegex(runner.ContractError, "oracle profile"):
+                runner.reference_program(case, self.arguments(reference=True))
+            lookup.assert_not_called()
+
+    def test_nonfinite_timeout_cannot_disable_the_execution_bound(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for bound in (float("nan"), float("inf"), float("-inf"), 0, -1):
+                with self.subTest(timeout=bound), patch.object(runner.subprocess, "Popen") as launch, self.assertRaisesRegex(runner.ContractError, "finite and positive"):
+                    runner.run_process([sys.executable, "-c", "pass"], directory, directory, "invalid-bound", bound)
+                launch.assert_not_called()
+
+    def test_posix_group_cleanup_does_not_depend_on_parent_liveness(self):
+        proc = Mock(pid=12345)
+        proc.poll.return_value = 0
+        metadata = {}
+        with patch.object(runner, "posix_group_live", side_effect=[True, False]), patch.object(runner.os, "killpg", create=True) as kill, patch.object(runner.signal, "SIGKILL", 9, create=True):
+            runner.terminate_owned(proc, metadata)
+        kill.assert_called_once_with(12345, 9)
+        self.assertTrue(metadata["ownedTreeStopped"])
+
+    def test_capability_failure_precedes_transcript_marker_validation(self):
+        case = {"id": "unsupported-show", "adapted": True, "profile": "source-initex", "path": "conformance/fixtures/scopes.tex", "workspace": "conformance/fixtures", "expect": {"transcript": {"path": "missing.txt", "start": "START", "end": "END"}}}
+        args = argparse.Namespace(binary=Path(sys.executable), include_dir=[], timeout=1)
+        process = {"exit": 1, "stdout": "", "stderr": "unsupported document output: control sequence \\show"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner, "run_process", return_value=process):
+            result = runner.execute_case(case, args, Path(directory) / "case")
+        self.assertEqual(result["status"], "UNSUPPORTED")
+        self.assertFalse(result["compatibilityPass"])
+
+    def test_nonzero_diagnostic_exit_still_requires_complete_transcript(self):
+        with tempfile.TemporaryDirectory(dir=runner.ROOT / "target") as temporary:
+            directory = Path(temporary)
+            expected = directory / "expected.txt"
+            expected.write_text("START\nrequired semantic diagnostic\nEND\n")
+            case = {"profile": "source-initex", "expect": {"exit": "nonzero", "transcript": {"path": str(expected.relative_to(runner.ROOT)), "start": "START", "end": "END"}}}
+            with self.assertRaisesRegex(runner.ContractError, "start marker"):
+                runner.matches_contract(case, {"exit": 1, "stdout": "", "stderr": ""}, directory)
+            errors, _ = runner.matches_contract(case, {"exit": 1, "stdout": "", "stderr": "warning: TeX message: START\nwarning: TeX message: wrong diagnostic\nwarning: TeX message: END\n"}, directory)
+            self.assertIn("native TeX event transcript differs from pinned expected transcript", errors)
+
+    def test_empty_semantic_expectations_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            process = {"exit": 0, "stdout": "", "stderr": ""}
+            with self.assertRaisesRegex(runner.ContractError, "nonempty"):
+                runner.matches_contract({"profile": "source-initex", "expect": {"messages": [""]}}, process, Path(temporary))
+            with self.assertRaisesRegex(runner.ContractError, "empty input"):
+                runner.matches_contract({"profile": "source-initex", "expect": {"patterns": [".*"]}}, process, Path(temporary))
+
+    def test_multiline_diagnostics_preserve_complete_context_and_whitespace(self):
+        with tempfile.TemporaryDirectory(dir=runner.ROOT / "target") as temporary:
+            directory = Path(temporary)
+            expected = directory / "expected.txt"
+            body = "> \\foo=macro:\n->error: warning: note: .\nl.7 \\show\\foo\n              \n\n"
+            expected.write_text("START\n" + body + "END\n", encoding="utf-8")
+            case = {"profile": "source-initex", "expect": {"exit": "nonzero", "transcript": {"path": str(expected.relative_to(runner.ROOT)), "start": "START", "end": "END"}}}
+            stderr = ("job.tex:1:1: warning: TeX write (log): START\n"
+                      "job.tex:7:1: warning: TeX diagnostic: " + body +
+                      "job.tex:2:1: note: macro defined here\n"
+                      "job.tex:8:1: warning: TeX message: END\n")
+            errors, observations = runner.matches_contract(case, {"exit": 1, "stdout": "", "stderr": stderr}, directory)
+            self.assertEqual(errors, [])
+            self.assertEqual(observations["transcript"]["actual"], observations["transcript"]["expected"])
+            self.assertIn("              ", observations["transcript"]["actual"])
+            for incomplete in (stderr.replace("l.7 \\show\\foo\n", ""), stderr.replace("              \n", "\n"), stderr.replace("->error: warning: note: .\n", "")):
+                with self.subTest(incomplete=incomplete):
+                    errors, _ = runner.matches_contract(case, {"exit": 1, "stdout": "", "stderr": incomplete}, directory)
+                    self.assertIn("native TeX event transcript differs from pinned expected transcript", errors)
+
+    def test_transcript_markers_and_blank_diagnostics_are_not_a_semantic_body(self):
+        with tempfile.TemporaryDirectory(dir=runner.ROOT / "target") as temporary:
+            directory = Path(temporary)
+            expected = directory / "expected.txt"
+            expected.write_text("START\n\n   \nEND\n", encoding="utf-8")
+            case = {"profile": "source-initex", "expect": {"exit": "nonzero", "transcript": {"path": str(expected.relative_to(runner.ROOT)), "start": "START", "end": "END"}}}
+            stderr = "warning: TeX message: START\nwarning: TeX diagnostic: \n   \nwarning: TeX message: END\n"
+            with self.assertRaisesRegex(runner.ContractError, "nonempty semantic body"):
+                runner.matches_contract(case, {"exit": 1, "stdout": "", "stderr": stderr}, directory)
+            expected.write_text("START\n> real diagnostic.\nEND\n", encoding="utf-8")
+            for missing in ("warning: TeX message: START\nwarning: TeX message: END\n", "warning: TeX message: START\nwarning: TeX diagnostic: > real diagnostic.\n"):
+                with self.subTest(stderr=missing), self.assertRaises(runner.ContractError):
+                    runner.matches_contract(case, {"exit": 1, "stdout": "", "stderr": missing}, directory)
+
+    def test_timeout_stops_owned_process_tree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            code = "import subprocess,sys,time; child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); print(child.pid,flush=True); time.sleep(60)"
+            result = runner.run_process([sys.executable, "-c", code], directory, directory, "owned", .5)
+            self.assertTrue(result["timedOut"])
+            self.assertTrue(result["stopped"])
+            self.assertNotEqual(result["exit"], 0)
+            self.assertTrue(result["ownedTreeStopped"])
+            self.assert_owned_child_stopped(int(result["stdout"].strip()))
+            record = json.loads((directory / "owned.process.json").read_text())
+            self.assertEqual(record["pid"], result["pid"])
+            if os.name == "nt":
+                self.assertEqual(record["ownedJob"]["activeAfterCleanup"], 0)
+                self.assertGreater(record["commandPid"], 0)
+
+    def test_successful_parent_exit_still_stops_owned_descendants(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            code = "import subprocess,sys;child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);print(child.pid,flush=True)"
+            result = runner.run_process([sys.executable, "-c", code], directory, directory, "parent-exit", 5)
+            self.assertEqual(result["exit"], 0)
+            self.assertTrue(result["stopped"])
+            self.assertTrue(result["ownedTreeStopped"])
+            self.assert_owned_child_stopped(int(result["stdout"].strip()))
+
+    @unittest.skipUnless(os.name == "nt", "Windows job assignment is a platform-specific ownership boundary")
+    def test_failed_windows_job_assignment_cannot_start_the_command(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            marker = directory / "started"
+            code = "from pathlib import Path;Path('started').write_text('unowned command ran')"
+            with patch.object(runner.WindowsOwnedJob, "assign", side_effect=runner.ContractError("assignment failed")), self.assertRaisesRegex(runner.ContractError, "assignment failed"):
+                runner.run_process([sys.executable, "-c", code], directory, directory, "gated", 5)
+            self.assertFalse(marker.exists())
+            record = json.loads((directory / "gated.process.json").read_text())
+            self.assertTrue(record["gatedStartupStopped"])
+            self.assertTrue(record["stopped"])
+
+
+if __name__ == "__main__":
+    unittest.main()

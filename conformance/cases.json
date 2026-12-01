@@ -1,0 +1,492 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "native-hello",
+      "suite": [
+        "smoke",
+        "native"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/hello.tex",
+      "workspace": "examples",
+      "expect": {
+        "pdf": {
+          "pages": 1,
+          "embedded_font": true,
+          "text": [
+            "Hello from Latech.",
+            "embedded serif font."
+          ]
+        }
+      }
+    },
+    {
+      "id": "native-two-page-article",
+      "suite": [
+        "smoke",
+        "native"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/article.tex",
+      "workspace": "examples",
+      "expect": {
+        "pdf": {
+          "pages": 2,
+          "embedded_font": true,
+          "text": [
+            "Latech now compiles",
+            "Western Latin text: café, naïve, Straße, Ångström, Łódź, œuvre.",
+            "The explicit page break starts a new page."
+          ]
+        }
+      }
+    },
+    {
+      "id": "source-scoped-register-and-write",
+      "suite": [
+        "smoke",
+        "source"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/scopes.tex",
+      "workspace": "conformance/fixtures",
+      "expect": {
+        "messages": [
+          "CONFORMANCE:LOCAL=42",
+          "CONFORMANCE:GLOBAL=40"
+        ],
+        "files": {
+          "scope.aux": "scope=40\n"
+        }
+      },
+      "reference": {
+        "engine": "pdftex",
+        "events": [
+          "CONFORMANCE:(?:LOCAL|GLOBAL)=([0-9]+)"
+        ],
+        "files": [
+          "scope.aux"
+        ]
+      }
+    },
+    {
+      "id": "source-format-semantic-pages",
+      "suite": [
+        "smoke",
+        "source"
+      ],
+      "profile": "source-format",
+      "path": "examples/format/pages.tex",
+      "workspace": "examples/format",
+      "init": "examples/format/init.tex",
+      "expect": {
+        "messages": [
+          "Page: penalty=0",
+          "Page: penalty=-10000",
+          "After output: deadcycles=0",
+          "2 shipped semantic page(s)"
+        ]
+      },
+      "reference": {
+        "engine": "pdftex",
+        "events": [
+          "Page: penalty=(-?[0-9]+);",
+          "After output: deadcycles=([0-9]+)"
+        ]
+      }
+    },
+    {
+      "id": "reject-undefined-command",
+      "suite": [
+        "smoke",
+        "robustness"
+      ],
+      "purpose": "reject",
+      "profile": "native-pdf",
+      "path": "conformance/fixtures/undefined.tex",
+      "workspace": "conformance/fixtures",
+      "expect": {
+        "exit": "nonzero",
+        "patterns": [
+          "undefined control sequence|unsupported command|unknown command"
+        ]
+      }
+    },
+    {
+      "id": "source-format-residual-text-is-unsupported",
+      "suite": [
+        "source",
+        "gaps"
+      ],
+      "purpose": "unsupported",
+      "profile": "source-format",
+      "path": "conformance/fixtures/residual.tex",
+      "workspace": "conformance/fixtures",
+      "init": "conformance/fixtures/init.tex",
+      "expect": {
+        "messages": [
+          "CONFORMANCE:RESIDUAL"
+        ]
+      }
+    },
+    {
+      "id": "native-kernel-classes-packages",
+      "suite": [
+        "native"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/kernel/main.tex",
+      "workspace": "examples/kernel",
+      "expect": {
+        "pdf": {
+          "embedded_font": true,
+          "text": [
+            "Source-Executed Classes and Packages"
+          ]
+        }
+      }
+    },
+    {
+      "id": "native-mathematics",
+      "suite": [
+        "native"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/mathematics.tex",
+      "workspace": "examples",
+      "expect": {
+        "pdf": {
+          "embedded_font": true,
+          "text": [
+            "Native mathematics"
+          ]
+        }
+      }
+    },
+    {
+      "id": "native-project-inputs",
+      "suite": [
+        "native"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/project/main.tex",
+      "workspace": "examples/project",
+      "expect": {
+        "pdf": {
+          "embedded_font": true,
+          "text": [
+            "Native Rust Typesetting"
+          ]
+        }
+      }
+    },
+    {
+      "id": "native-exact-measurements",
+      "suite": [
+        "native"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/measurements/main.tex",
+      "workspace": "examples/measurements",
+      "expect": {
+        "pdf": {
+          "embedded_font": true,
+          "text": [
+            "Source execution with exact measurements"
+          ]
+        }
+      }
+    },
+    {
+      "id": "native-vertical-splitting",
+      "suite": [
+        "native"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/splitting/main.tex",
+      "workspace": "examples/splitting",
+      "expect": {
+        "pdf": {
+          "embedded_font": true,
+          "text": [
+            "Vertical Lists and Delayed Tokens"
+          ]
+        }
+      }
+    },
+    {
+      "id": "native-render-visible-hello",
+      "suite": [
+        "native",
+        "render"
+      ],
+      "profile": "native-pdf",
+      "path": "examples/hello.tex",
+      "workspace": "examples",
+      "expect": {
+        "pdf": {
+          "pages": 1,
+          "embedded_font": true,
+          "text": [
+            "Hello from Latech."
+          ]
+        },
+        "render": {
+          "dpi": 72,
+          "min_nonwhite_pixels": 100
+        }
+      }
+    },
+    {
+      "id": "source-format-managed-auxiliary",
+      "suite": [
+        "source"
+      ],
+      "profile": "source-format",
+      "path": "conformance/fixtures/managed.tex",
+      "workspace": "conformance/fixtures",
+      "init": "conformance/fixtures/init.tex",
+      "managed_outputs": [
+        "state.aux"
+      ],
+      "expect": {
+        "messages": [
+          "CONFORMANCE:OLD=old",
+          "CONFORMANCE:NEW=new"
+        ],
+        "files": {
+          "state.aux": "\\def\\State{new}\n"
+        },
+        "patterns": [
+          "CONFORMANCE:SIZE=[1-9][0-9]*"
+        ]
+      },
+      "reference": {
+        "engine": "pdftex",
+        "events": [
+          "CONFORMANCE:SIZE=([0-9]+)",
+          "CONFORMANCE:(?:OLD|NEW)=([a-z]+)"
+        ],
+        "files": [
+          "state.aux"
+        ]
+      }
+    },
+    {
+      "id": "reject-unapproved-auxiliary-rewrite",
+      "suite": [
+        "source"
+      ],
+      "profile": "source-format",
+      "path": "conformance/fixtures/managed.tex",
+      "workspace": "conformance/fixtures",
+      "init": "conformance/fixtures/init.tex",
+      "managed_outputs": [],
+      "expect": {
+        "exit": "nonzero",
+        "messages": [
+          "would overwrite a compiler input"
+        ],
+        "files": {
+          "state.aux": {
+            "same_as": "conformance/fixtures/state.aux"
+          }
+        }
+      },
+      "reference": null,
+      "purpose": "reject"
+    },
+    {
+      "id": "reject-managed-byte-loaded-font-overwrite",
+      "suite": [
+        "source",
+        "robustness"
+      ],
+      "purpose": "reject",
+      "profile": "source-format",
+      "path": "conformance/fixtures/fontguard.tex",
+      "workspace": "conformance/fixtures",
+      "init": "conformance/fixtures/init.tex",
+      "managed_outputs": [
+        "guard.ttf"
+      ],
+      "extra_files": {
+        "assets/fonts/LibertinusSerif-Regular.ttf": "guard.ttf"
+      },
+      "expect": {
+        "exit": "nonzero",
+        "messages": [
+          "would overwrite a compiler input"
+        ],
+        "files": {
+          "guard.ttf": {
+            "same_as": "assets/fonts/LibertinusSerif-Regular.ttf"
+          }
+        }
+      }
+    },
+    {
+      "id": "diagnostic-contexts",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/contexts.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/contexts.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-macros",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/macros.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/macros.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-meanings",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/meanings.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/meanings.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-noexpand",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/noexpand.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/noexpand.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-outer",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/outer.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/outer.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-printing",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/printing.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/printing.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-spaces",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/spaces.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/spaces.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-tokens",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/tokens.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/tokens.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    },
+    {
+      "id": "diagnostic-values",
+      "suite": [
+        "diagnostics"
+      ],
+      "profile": "source-initex",
+      "path": "conformance/fixtures/diagnostics/values.tex",
+      "workspace": "conformance/fixtures/diagnostics",
+      "expect": {
+        "exit": "nonzero",
+        "transcript": {
+          "path": "conformance/fixtures/diagnostics/values.expected.txt",
+          "channel": "tex-events",
+          "start": "START",
+          "end": "END"
+        }
+      }
+    }
+  ]
+}

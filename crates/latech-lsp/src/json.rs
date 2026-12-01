@@ -1,0 +1,134 @@
+//! Small builders for the server's owned protocol surface.
+//!
+//! This is deliberately not a general serialization framework. Checked input
+//! decoding lives in `protocol`; these builders only construct known outputs.
+use latech_json::{Object, Value};
+use std::collections::BTreeMap;
+
+pub(super) trait ToJson {
+    fn to_json(&self) -> Value;
+}
+
+impl ToJson for Value {
+    fn to_json(&self) -> Value {
+        self.clone()
+    }
+}
+impl ToJson for Object {
+    fn to_json(&self) -> Value {
+        self.clone().into()
+    }
+}
+impl ToJson for str {
+    fn to_json(&self) -> Value {
+        self.into()
+    }
+}
+impl ToJson for String {
+    fn to_json(&self) -> Value {
+        self.as_str().into()
+    }
+}
+impl<T: ToJson + ?Sized> ToJson for &T {
+    fn to_json(&self) -> Value {
+        (*self).to_json()
+    }
+}
+macro_rules! primitive {
+    ($($ty:ty),*) => {$(
+        impl ToJson for $ty {
+            fn to_json(&self) -> Value { (*self).into() }
+        }
+    )*};
+}
+primitive!(bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+impl<T: ToJson> ToJson for Option<T> {
+    fn to_json(&self) -> Value {
+        self.as_ref().map_or(Value::Null, ToJson::to_json)
+    }
+}
+impl<T: ToJson> ToJson for [T] {
+    fn to_json(&self) -> Value {
+        Value::Array(self.iter().map(ToJson::to_json).collect())
+    }
+}
+impl<T: ToJson> ToJson for Vec<T> {
+    fn to_json(&self) -> Value {
+        self.as_slice().to_json()
+    }
+}
+impl<T: ToJson, const N: usize> ToJson for [T; N] {
+    fn to_json(&self) -> Value {
+        self.as_slice().to_json()
+    }
+}
+impl<T: ToJson> ToJson for BTreeMap<String, T> {
+    fn to_json(&self) -> Value {
+        Value::object(
+            self.iter()
+                .map(|(key, value)| (key.clone(), value.to_json())),
+        )
+        .expect("protocol object allocation")
+    }
+}
+
+macro_rules! json {
+    (@object $object:ident;) => {};
+    (@object $object:ident; $key:literal : { $($body:tt)* }, $($rest:tt)*) => {
+        $object.insert($key.into(), json!({ $($body)* })).expect("protocol object allocation");
+        json!(@object $object; $($rest)*);
+    };
+    (@object $object:ident; $key:literal : { $($body:tt)* }) => {
+        json!(@object $object; $key: { $($body)* },);
+    };
+    (@object $object:ident; $key:literal : [ $($body:tt)* ], $($rest:tt)*) => {
+        $object.insert($key.into(), json!([ $($body)* ])).expect("protocol object allocation");
+        json!(@object $object; $($rest)*);
+    };
+    (@object $object:ident; $key:literal : [ $($body:tt)* ]) => {
+        json!(@object $object; $key: [ $($body)* ],);
+    };
+    (@object $object:ident; $key:literal : null, $($rest:tt)*) => {
+        $object.insert($key.into(), latech_json::Value::Null).expect("protocol object allocation");
+        json!(@object $object; $($rest)*);
+    };
+    (@object $object:ident; $key:literal : null) => {
+        json!(@object $object; $key: null,);
+    };
+    (@object $object:ident; $key:literal : $value:expr, $($rest:tt)*) => {
+        $object.insert($key.into(), crate::json::ToJson::to_json(&$value)).expect("protocol object allocation");
+        json!(@object $object; $($rest)*);
+    };
+    (@object $object:ident; $key:literal : $value:expr) => {
+        json!(@object $object; $key: $value,);
+    };
+    (@array [$($values:expr,)*];) => { vec![$($values,)*] };
+    (@array [$($values:expr,)*]; { $($body:tt)* }, $($rest:tt)*) => {
+        json!(@array [$($values,)* json!({ $($body)* }),]; $($rest)*)
+    };
+    (@array [$($values:expr,)*]; { $($body:tt)* }) => {
+        json!(@array [$($values,)*]; { $($body)* },)
+    };
+    (@array [$($values:expr,)*]; [ $($body:tt)* ], $($rest:tt)*) => {
+        json!(@array [$($values,)* json!([ $($body)* ]),]; $($rest)*)
+    };
+    (@array [$($values:expr,)*]; [ $($body:tt)* ]) => {
+        json!(@array [$($values,)*]; [ $($body)* ],)
+    };
+    (@array [$($values:expr,)*]; null, $($rest:tt)*) => {
+        json!(@array [$($values,)* latech_json::Value::Null,]; $($rest)*)
+    };
+    (@array [$($values:expr,)*]; null) => { json!(@array [$($values,)*]; null,) };
+    (@array [$($values:expr,)*]; $value:expr, $($rest:tt)*) => {
+        json!(@array [$($values,)* crate::json::ToJson::to_json(&$value),]; $($rest)*)
+    };
+    (@array [$($values:expr,)*]; $value:expr) => { json!(@array [$($values,)*]; $value,) };
+    (null) => { latech_json::Value::Null };
+    ({ $($body:tt)* }) => {{
+        let mut object = latech_json::Object::new();
+        json!(@object object; $($body)*);
+        latech_json::Value::Object(object)
+    }};
+    ([ $($body:tt)* ]) => { latech_json::Value::Array(json!(@array []; $($body)*)) };
+    ($value:expr) => { crate::json::ToJson::to_json(&$value) };
+}

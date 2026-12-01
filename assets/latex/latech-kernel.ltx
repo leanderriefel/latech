@@ -1,0 +1,139 @@
+% Latech source-executed LaTeX2e bootstrap, written for the native Rust engine.
+% This is an independent, incomplete implementation, not upstream latex.ltx.
+% Public entry points are macros; their runtime services are native Rust commands.
+\def\fmtname{LaTeX2e}
+\def\fmtversion{2026/10/13}
+\def\latechversion{0.1.0}
+\def\@empty{}
+\def\empty{}
+\def\space{ }
+\long\def\typeout#1{\message{#1}}
+\chardef\active=13
+\chardef\@ne=1
+\chardef\tw@=2
+\newdimen\z@ \z@=0pt
+\newdimen\p@ \p@=1pt
+\newdimen\maxdimen \maxdimen=16383.99999pt
+\splitmaxdepth=\maxdimen
+\splittopskip=10pt
+\newdimen\dimen@
+\newdimen\@tempdima
+\newdimen\@tempdimb
+\newskip\z@skip
+\newskip\@tempskipa
+\newdimen\paperwidth \paperwidth=8.5in
+\newdimen\paperheight \paperheight=11in
+\chardef\@m=1000
+\def\m@ne{-1}
+\let\bgroup={
+\let\egroup=}
+\let\protect\relax
+\newtoks\toks@
+\newtoks\every@size
+\let\every@math@size\every@size
+\long\def\addto@hook#1#2{#1\expandafter{\the#1#2}}
+\def\setlength#1#2{#1 #2\relax}
+\def\addtolength#1#2{\advance#1 #2\relax}
+\def\f@size{10}
+\newif\if@compatibility
+\newif\if@twoside
+\newif\if@mparswitch
+\newif\if@twocolumn
+\long\def\@firstoftwo#1#2{#1}
+\long\def\@secondoftwo#1#2{#2}
+\long\def\@firstofone#1{#1}
+\long\def\@gobble#1{}
+\long\def\@gobbletwo#1#2{}
+\long\def\@gobblethree#1#2#3{}
+\def\@namedef#1{\expandafter\def\csname#1\endcsname}
+\def\@nameuse#1{\csname#1\endcsname}
+\def\documentclass{\latech@documentclass}
+\def\LoadClass{\latech@LoadClass}
+\def\LoadClassWithOptions{\latech@LoadClassWithOptions}
+\def\usepackage{\latech@usepackage}
+\def\RequirePackage{\latech@RequirePackage}
+\def\RequirePackageWithOptions{\latech@RequirePackageWithOptions}
+\def\ProvidesClass{\latech@ProvidesClass}
+\def\ProvidesPackage{\latech@ProvidesPackage}
+\def\ProvidesFile{\latech@ProvidesFile}
+\def\NeedsTeXFormat{\latech@NeedsTeXFormat}
+\def\PassOptionsToClass{\latech@PassOptionsToClass}
+\def\PassOptionsToPackage{\latech@PassOptionsToPackage}
+\def\DeclareOption{\latech@DeclareOption}
+\def\ExecuteOptions{\latech@ExecuteOptions}
+\def\ProcessOptions{\latech@ProcessOptions}
+\def\OptionNotUsed{\latech@OptionNotUsed}
+\def\CurrentOption{}
+\def\AtEndOfClass{\latech@AtEndOfClass}
+\def\AtEndOfPackage{\latech@AtEndOfPackage}
+\def\AtBeginDocument{\latech@AtBeginDocument}
+\def\AtEndDocument{\latech@AtEndDocument}
+\def\@ifclassloaded{\latech@@ifclassloaded}
+\def\@ifpackageloaded{\latech@@ifpackageloaded}
+\def\@ifclasswith{\latech@@ifclasswith}
+\def\@ifpackagewith{\latech@@ifpackagewith}
+\def\@ifclasslater{\latech@@ifclasslater}
+\def\@ifpackagelater{\latech@@ifpackagelater}
+\def\@ptionlist{\latech@@ptionlist}
+\def\PackageError{\latech@PackageError}
+\def\ClassError{\latech@ClassError}
+\def\GenericError{\latech@GenericError}
+\def\PackageWarning{\latech@PackageWarning}
+\def\ClassWarning{\latech@ClassWarning}
+\def\GenericWarning{\latech@GenericWarning}
+\def\PackageInfo{\latech@PackageInfo}
+\def\ClassInfo{\latech@ClassInfo}
+\def\GenericInfo{\latech@GenericInfo}
+\def\newcommand{\latech@newcommand}
+\def\renewcommand{\latech@renewcommand}
+\def\providecommand{\latech@providecommand}
+\def\newenvironment{\latech@newenvironment}
+\def\renewenvironment{\latech@renewenvironment}
+\def\newif{\latech@newif}
+\def\newcounter{\latech@newcounter}
+\def\setcounter{\latech@setcounter}
+\def\addtocounter{\latech@addtocounter}
+\def\stepcounter{\latech@stepcounter}
+\def\value{\latech@value}
+\def\arabic{\latech@arabic}
+\def\roman{\latech@roman}
+\def\Roman{\latech@Roman}
+\def\alph{\latech@alph}
+\def\Alph{\latech@Alph}
+\long\def\@ifundefined#1{\expandafter\ifx\csname#1\endcsname\relax
+  \expandafter\@firstoftwo\else\expandafter\@secondoftwo\fi}
+\let\@sptoken\latech@spacetoken
+\long\def\@ifnextchar#1#2#3{\let\reserved@d=#1%
+  \def\reserved@a{#2}\def\reserved@b{#3}%
+  \futurelet\@let@token\@ifnch}
+\def\@ifnch{\ifx\@let@token\@sptoken
+  \let\reserved@c\@xifnch\else
+  \ifx\@let@token\reserved@d\let\reserved@c\reserved@a
+  \else\let\reserved@c\reserved@b\fi\fi\reserved@c}
+\def\:{\@xifnch}
+\expandafter\def\: {\futurelet\@let@token\@ifnch}
+\let\title\latech@native@title
+\let\author\latech@native@author
+\let\date\latech@native@date
+\let\textbf\latech@native@textbf
+\let\textit\latech@native@textit
+\let\emph\latech@native@emph
+\let\textrm\latech@native@textrm
+\let\textnormal\latech@native@textnormal
+\let\bfseries\latech@native@bfseries
+\let\itshape\latech@native@itshape
+\let\normalfont\latech@native@normalfont
+\let\normalsize\latech@native@normalsize
+\let\tiny\latech@native@tiny
+\let\small\latech@native@small
+\let\large\latech@native@large
+\let\Large\latech@native@Large
+\let\huge\latech@native@huge
+\let\centering\latech@native@centering
+\let\noindent\latech@native@noindent
+\let\label\latech@native@label
+\let\ref\latech@native@ref
+\let\eqref\latech@native@eqref
+\let\begin\latech@native@begin
+\let\end\latech@native@end
+\endinput

@@ -1,0 +1,13 @@
+% Project-authored reference fixture; nested source and inserted token contexts.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\errorcontextlines=8
+\immediate\write-1{START}
+\def\foo#1{\show#1}
+\def\bar{\foo\relax}\bar
+\def\readarg#1{\showtokens{#1}}\readarg{abc\relax}
+\showtokens\expanded{{\relax}}
+\showtokens{abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789}
+\showtokens{short}\count0=9 \relax\relax\relax
+\immediate\write-1{END}
+\end

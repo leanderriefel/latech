@@ -1,0 +1,13 @@
+\section{Results}\label{sec:results}
+\observation A counter allocated by the package advances across paragraphs.
+
+\observation Nested package definitions supply the energy and norm notation:
+\begin{equation}\label{eq:energy}
+\energy{n} = \frac{1}{2}\norm{x_n}^{2} + \sqrt{1+n^2}.
+\end{equation}
+Equation~(\ref{eq:energy}) is resolved in memory before layout.
+\begin{itemize}
+\item Option processing selects handlers in the documented order.
+\item File-local spans retain class, package, and included-source origins.
+\item Scoped definitions restore their previous meanings when a group closes.
+\end{itemize}

@@ -1,0 +1,228 @@
+//! Explicit native format files. The engine owns the codec; this host owns
+//! bounded reads, input capabilities, initialization and atomic publication.
+use latech_core::{
+    BinarySource, MAX_NATIVE_FORMAT_BYTES, SourceMap, TexEngine, TexFormat, TexInputMode,
+};
+use latech_host::{LocalFiles, TexLiveTree};
+use std::{
+    error::Error,
+    ffi::OsString,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    rc::Rc,
+};
+
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/SOURCE-PDF.md.\n";
+
+pub(super) struct Captured {
+    pub format: TexFormat,
+    pub map: SourceMap,
+    pub diagnostics: usize,
+}
+
+pub(super) fn read_source(path: &Path) -> Result<String, Box<dyn Error>> {
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let mut source = String::new();
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut source)?;
+    if source.len() as u64 > LIMIT {
+        return Err(format!("source input exceeds 16 MiB: {}", path.display()).into());
+    }
+    Ok(source)
+}
+
+pub(super) fn capture(
+    init: &Path,
+    roots: &[PathBuf],
+    trees: &[Rc<TexLiveTree>],
+    budget: Option<usize>,
+    mode: Option<TexInputMode>,
+) -> Result<Captured, Box<dyn Error>> {
+    let source = read_source(init)?;
+    let mut files = LocalFiles::new(init.parent().ok_or("initialization has no parent")?);
+    for root in roots {
+        files.add_root(root.clone());
+    }
+    for tree in trees {
+        files.add_texmf_tree(Rc::clone(tree));
+    }
+    let mut engine =
+        TexEngine::initialization_with_provider(&source, &init.to_string_lossy(), &mut files);
+    if let Some(mode) = mode {
+        engine.set_input_mode(mode)?;
+    }
+    engine.enable_format_capture()?;
+    if let Some(budget) = budget {
+        engine.set_execution_token_budget(budget)?;
+    }
+    loop {
+        let error = match engine.next() {
+            Ok(Some(token)) if super::initialization_output_allowed(&engine, token.kind) => {
+                continue;
+            }
+            Ok(Some(token)) => engine.source_map().error(
+                token.origin,
+                "format initialization produced document output",
+            ),
+            Ok(None) => break,
+            Err(error) => error,
+        };
+        super::report_project_diagnostics(engine.source_map(), Some(&error));
+        return Err("source format initialization failed".into());
+    }
+    let format = engine.capture_format().map_err(|error| {
+        super::report_project_diagnostics(engine.source_map(), Some(&error));
+        "source format capture failed"
+    })?;
+    Ok(Captured {
+        format,
+        diagnostics: engine.diagnostic_count(),
+        map: engine.take_source_map(),
+    })
+}
+
+pub(super) fn load(path: &Path) -> Result<(TexFormat, usize), Box<dyn Error>> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err("native format input is not a regular file".into());
+    }
+    if metadata.len() > MAX_NATIVE_FORMAT_BYTES as u64 {
+        return Err("native format exceeds 256 MiB".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_NATIVE_FORMAT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_NATIVE_FORMAT_BYTES {
+        return Err("native format exceeds 256 MiB".into());
+    }
+    let format = TexFormat::from_bytes(&bytes)?;
+    Ok((format, bytes.len()))
+}
+
+/// ls-R is a host configuration input, not a TeX resource or a saved lookup
+/// capability. Protect it without charging it to the engine's binary budget.
+pub(super) fn validate_outputs(
+    map: &SourceMap,
+    primary: &Path,
+    trees: &[Rc<TexLiveTree>],
+    initialization: Option<(&SourceMap, usize)>,
+) -> Result<(), Box<dyn Error>> {
+    if let Some((initialization, first_output)) = initialization {
+        latech_host::validate_outputs_with_initialization(
+            map,
+            Some(primary),
+            initialization,
+            first_output,
+        )?;
+    } else {
+        latech_host::validate_outputs(map, Some(primary))?;
+    }
+    if !trees.is_empty() {
+        let configuration = SourceMap {
+            binary_sources: trees
+                .iter()
+                .map(|tree| BinarySource {
+                    path: tree.root().join("ls-R").to_string_lossy().into_owned(),
+                    byte_len: tree.statistics().database_bytes,
+                    loaded_from: map.main_origin(),
+                })
+                .collect(),
+            generated_files: map.generated_files.clone(),
+            ..SourceMap::default()
+        };
+        latech_host::validate_outputs(&configuration, Some(primary))?;
+    }
+    Ok(())
+}
+
+pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
+    let input = args.next().ok_or(HELP)?;
+    if input == "--help" || input == "-h" {
+        print!("{HELP}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let input = PathBuf::from(input);
+    let mut output = input.with_extension("ltf");
+    let mut output_seen = false;
+    let mut roots = Vec::new();
+    let mut trees = Vec::<Rc<TexLiveTree>>::new();
+    let mut budget = None;
+    let mut mode = None;
+    while let Some(option) = args.next() {
+        match option.to_str() {
+            Some("-o") if !output_seen => {
+                output = PathBuf::from(args.next().ok_or("-o requires an output path")?);
+                output_seen = true;
+            }
+            Some("-I" | "--include-directory") if roots.len() < 64 => {
+                let path = fs::canonicalize(args.next().ok_or("-I requires a directory")?)?;
+                if !path.is_dir() {
+                    return Err("-I requires a directory".into());
+                }
+                roots.push(path);
+            }
+            Some("--texmf-tree") if trees.len() < 16 => {
+                let directory = fs::canonicalize(
+                    args.next()
+                        .ok_or("--texmf-tree requires a directory containing ls-R")?,
+                )?;
+                if !trees.iter().any(|tree| tree.root() == directory) {
+                    trees.push(Rc::new(TexLiveTree::from_directory(&directory)?));
+                }
+            }
+            Some("--max-tokens") if budget.is_none() => {
+                let value = args.next().ok_or("--max-tokens requires a count")?;
+                budget = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
+            }
+            Some("--input-mode") if mode.is_none() => {
+                mode = Some(
+                    match args.next().as_deref().and_then(|mode| mode.to_str()) {
+                        Some("unicode") => TexInputMode::Unicode,
+                        Some("classic-bytes") => TexInputMode::ClassicBytes,
+                        _ => return Err("--input-mode requires unicode or classic-bytes".into()),
+                    },
+                );
+            }
+            _ => {
+                return Err(format!(
+                    "unknown, repeated, or excessive make-format option: {option:?}\n{HELP}"
+                )
+                .into());
+            }
+        }
+    }
+    let input = fs::canonicalize(input)?;
+    let captured = capture(&input, &roots, &trees, budget, mode)?;
+    let bytes = captured.format.to_bytes()?;
+    // Saving a format may publish its initialization's staged files once.
+    // The primary snapshot must also protect every input retained by that
+    // snapshot, including stream/generated snapshots and metadata probes.
+    let mut protected = captured.format.source_map().clone();
+    protected.stream_sources.clear();
+    protected.generated_sources.clear();
+    protected.managed_sources.clear();
+    protected.managed_metadata_sources.clear();
+    validate_outputs(&protected, &output, &trees, None)?;
+    validate_outputs(&captured.map, &output, &trees, None)?;
+    latech_host::write_generated_files(&captured.map)?;
+    latech_host::write_output(&output, &bytes)?;
+    super::report_project_diagnostics(&captured.map, None);
+    println!(
+        "Saved native format to {} ({} bytes; {} initialization tokens, {} source snapshots, {} generated file(s)); input mode {:?}",
+        output.display(),
+        bytes.len(),
+        captured.format.initialization_token_count(),
+        captured.format.source_map().sources.len(),
+        captured.map.generated_files.len(),
+        captured.format.input_mode()
+    );
+    Ok(if captured.diagnostics == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}

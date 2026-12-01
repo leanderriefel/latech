@@ -1,0 +1,1471 @@
+//! Bounded, synchronous WASM bridge over the native shared engine.
+//!
+//! The host writes only into the initialized allocation returned by `input_ptr`.
+//! `execute` reads the owned buffer, never a pointer or length supplied by a caller.
+//! Input/output pointers remain valid until `input_begin` or `reset`; copy output
+//! before starting another request. Do not mutate memory while executing Rust.
+//! The optional font upload has a separate initialized buffer. Font mutations
+//! also invalidate output; stop writing upload bytes before `font_commit`.
+//!
+//! The only unsafe-code lint exceptions are the individual export-name attributes.
+//! There are no unsafe blocks, external imports, filesystem calls, or network calls.
+
+#![deny(unsafe_code)]
+
+use std::cell::RefCell;
+
+use latech_core::{
+    CompileError, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex, MathOptions,
+    MemoryFiles, NodeKind, Origin, RasterMathOptions, RasterOptions, Severity, SourceMap,
+    SourceRun, Span, TokenKind, compile_with_provider, math_commands, parse, render_math,
+    render_math_raster, render_math_raster_with_font, render_math_with_font,
+};
+use latech_json::{JsonError, JsonErrorKind, Limits, Number, Object, OutputLimit, Value};
+
+mod wire_number;
+
+const MAX_INPUT: usize = 1_048_576;
+const MAX_OUTPUT: usize = 33_554_432;
+const MAX_MACROS: usize = 1_024;
+const MAX_FILES: usize = 1_024;
+const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FONTS: usize = 8;
+
+struct StoredFont {
+    id: u32,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct State {
+    input: Vec<u8>,
+    ready: bool,
+    output: Vec<u8>,
+    binary: Vec<u8>,
+    font_input: Vec<u8>,
+    font_ready: bool,
+    fonts: Vec<StoredFont>,
+    // The last issued identifier survives reset, so stale handles are never reused.
+    last_font_id: u32,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+type JsonResult<T> = Result<T, JsonError>;
+
+enum BridgeError {
+    Response(Value),
+    Encoding(JsonError),
+}
+
+impl From<JsonError> for BridgeError {
+    fn from(value: JsonError) -> Self {
+        Self::Encoding(value)
+    }
+}
+
+impl BridgeError {
+    fn into_value(self) -> JsonResult<Value> {
+        match self {
+            Self::Response(value) => Ok(value),
+            Self::Encoding(error) => Err(error),
+        }
+    }
+}
+
+fn allocation_error() -> JsonError {
+    JsonError {
+        kind: JsonErrorKind::AllocationFailed,
+        offset: 0,
+    }
+}
+
+fn owned_string(text: &str) -> JsonResult<String> {
+    let mut value = String::new();
+    value
+        .try_reserve_exact(text.len())
+        .map_err(|_| allocation_error())?;
+    value.push_str(text);
+    Ok(value)
+}
+
+fn string(text: &str) -> JsonResult<Value> {
+    owned_string(text).map(Value::String)
+}
+
+fn fields<const N: usize>(members: [(&str, Value); N]) -> JsonResult<Object> {
+    let mut object = Object::new();
+    for (name, value) in members {
+        object.insert(owned_string(name)?, value)?;
+    }
+    Ok(object)
+}
+
+fn record<const N: usize>(members: [(&str, Value); N]) -> JsonResult<Value> {
+    fields(members).map(Value::Object)
+}
+
+fn array(items: impl IntoIterator<Item = JsonResult<Value>>) -> JsonResult<Value> {
+    let mut values = Vec::new();
+    for value in items {
+        let value = value?;
+        values.try_reserve(1).map_err(|_| allocation_error())?;
+        values.push(value);
+    }
+    Ok(Value::Array(values))
+}
+
+fn float(value: f32) -> JsonResult<Value> {
+    Number::from_f64(f64::from(value)).map(Value::Number)
+}
+
+fn failure(code: &str, message: impl Into<String>) -> BridgeError {
+    let value = (|| {
+        record([
+            ("ok", Value::Bool(false)),
+            (
+                "error",
+                record([
+                    ("code", string(code)?),
+                    ("message", Value::String(message.into())),
+                    ("notes", Value::Array(Vec::new())),
+                ])?,
+            ),
+        ])
+    })();
+    match value {
+        Ok(value) => BridgeError::Response(value),
+        Err(error) => BridgeError::Encoding(error),
+    }
+}
+
+const SERIALIZATION_ERROR: &[u8] = br#"{"ok":false,"error":{"code":"serialization","message":"Could not serialize engine output","notes":[]}}"#;
+const OUTPUT_LIMIT_ERROR: &[u8] = br#"{"ok":false,"error":{"code":"outputLimit","message":"Output exceeds the 32 MiB bridge limit","notes":[]}}"#;
+
+fn fixed_error(state: &mut State, bytes: &[u8]) -> bool {
+    state.binary.clear();
+    state.output.clear();
+    if state.output.try_reserve_exact(bytes.len()).is_ok() {
+        state.output.extend_from_slice(bytes);
+    }
+    false
+}
+
+fn save_output(state: &mut State, value: JsonResult<Value>) -> bool {
+    let Ok(value) = value else {
+        return fixed_error(state, SERIALIZATION_ERROR);
+    };
+    if state.binary.len() > MAX_OUTPUT {
+        return fixed_error(state, OUTPUT_LIMIT_ERROR);
+    }
+    let ok = value.get("ok").and_then(Value::as_bool) == Some(true);
+    match latech_json::serialize(
+        &value,
+        OutputLimit {
+            max_bytes: MAX_OUTPUT,
+            max_nodes: MAX_OUTPUT,
+            ..OutputLimit::default()
+        },
+    ) {
+        Ok(bytes) => {
+            state.output = bytes;
+            ok
+        }
+        Err(error) if error.kind == JsonErrorKind::OutputLimit => {
+            fixed_error(state, OUTPUT_LIMIT_ERROR)
+        }
+        Err(_) => fixed_error(state, SERIALIZATION_ERROR),
+    }
+}
+
+fn parse_request(input: &str) -> Result<Value, BridgeError> {
+    let value = latech_json::parse(
+        input.as_bytes(),
+        Limits {
+            max_input_bytes: MAX_INPUT,
+            // The preceding codec decremented its 128-container recursion counter
+            // before testing it, admitting at most 127 nested containers.
+            max_depth: 127,
+            max_nodes: MAX_INPUT,
+            max_string_bytes: MAX_INPUT,
+            max_object_members: MAX_INPUT,
+            max_array_elements: MAX_INPUT,
+            max_allocation_bytes: 128 * MAX_INPUT,
+        },
+    )
+    .map_err(|error| failure("json", error.to_string()))?;
+    // The bridge has always rejected overflowing binary64 numbers, including
+    // in duplicate members discarded by the last-value-wins object policy.
+    // Parsing first establishes valid syntax; this pass only visits original
+    // number lexemes outside strings, without constructing another JSON tree.
+    let bytes = input.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        if bytes[cursor] == b'"' {
+            cursor += 1;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'\\' => cursor += 2,
+                    b'"' => {
+                        cursor += 1;
+                        break;
+                    }
+                    _ => cursor += 1,
+                }
+            }
+        } else if bytes[cursor] == b'-' || bytes[cursor].is_ascii_digit() {
+            let start = cursor;
+            cursor += 1;
+            while cursor < bytes.len()
+                && matches!(
+                    bytes[cursor],
+                    b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
+                )
+            {
+                cursor += 1;
+            }
+            if input
+                .get(start..cursor)
+                .and_then(wire_number::parse_validated)
+                .is_none_or(|number| !number.is_finite())
+            {
+                return Err(failure(
+                    "json",
+                    format!("number out of range at byte {start}"),
+                ));
+            }
+        } else {
+            cursor += 1;
+        }
+    }
+    Ok(value)
+}
+
+fn integer(value: &Value) -> Option<i64> {
+    value
+        .as_number()
+        .filter(|number| number.as_str() != "-0")
+        .and_then(Number::as_i64)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_max_input_len() -> u32 {
+    MAX_INPUT as u32
+}
+
+/// Allocate a zero-initialized request of exactly `length` bytes. Returns 1 on
+/// success or 0 with error JSON available through the output exports.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_input_begin(length: u32) -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.ready = false;
+        state.input.clear();
+        state.output.clear();
+        state.binary.clear();
+        state.font_input = Vec::new();
+        state.font_ready = false;
+        if length as usize > MAX_INPUT {
+            save_output(
+                &mut state,
+                failure("inputLimit", "Request exceeds the 1 MiB bridge limit").into_value(),
+            );
+            return 0;
+        }
+        if state.input.try_reserve_exact(length as usize).is_err() {
+            save_output(
+                &mut state,
+                failure("allocation", "Could not allocate request buffer").into_value(),
+            );
+            return 0;
+        }
+        state.input.resize(length as usize, 0);
+        state.ready = true;
+        1
+    })
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_input_ptr() -> usize {
+    STATE.with(|state| state.borrow().input.as_ptr() as usize)
+}
+
+/// Scalar fallback for hosts that do not expose direct linear-memory views.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_input_byte(index: u32, byte: u32) -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if !state.ready || byte > 255 {
+            return 0;
+        }
+        let Some(target) = state.input.get_mut(index as usize) else {
+            return 0;
+        };
+        *target = byte as u8;
+        1
+    })
+}
+
+/// Execute one UTF-8 JSON request. Returns 1 for success, 0 for an explicit error.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute() -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.binary.clear();
+        if !state.ready {
+            save_output(
+                &mut state,
+                failure("protocol", "Call latech_input_begin before execute").into_value(),
+            );
+            return 0;
+        }
+        state.ready = false;
+        let request = match std::str::from_utf8(&state.input) {
+            Ok(input) => match parse_request(input) {
+                Ok(value) => value,
+                Err(error) => {
+                    save_output(&mut state, error.into_value());
+                    return 0;
+                }
+            },
+            Err(error) => {
+                save_output(&mut state, failure("utf8", error.to_string()).into_value());
+                return 0;
+            }
+        };
+        let response = match dispatch(&request, &state.fonts) {
+            Ok((response, binary)) => {
+                state.binary = binary;
+                Ok(response)
+            }
+            Err(error) => error.into_value(),
+        };
+        u32::from(save_output(&mut state, response))
+    })
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_output_ptr() -> usize {
+    STATE.with(|state| state.borrow().output.as_ptr() as usize)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_output_len() -> u32 {
+    STATE.with(|state| state.borrow().output.len() as u32)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_binary_ptr() -> usize {
+    STATE.with(|state| state.borrow().binary.as_ptr() as usize)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_binary_len() -> u32 {
+    STATE.with(|state| state.borrow().binary.len() as u32)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_output_byte(index: u32) -> i32 {
+    STATE.with(|state| {
+        state
+            .borrow()
+            .output
+            .get(index as usize)
+            .map_or(-1, |byte| i32::from(*byte))
+    })
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_reset() {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let last_font_id = state.last_font_id;
+        *state = State {
+            last_font_id,
+            ..State::default()
+        };
+    });
+}
+
+/// Optional binary-font extension to ABI 1. Existing JSON requests are unchanged.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_font_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_max_font_bytes() -> u32 {
+    MAX_FONT_BYTES as u32
+}
+
+/// Start one initialized binary upload. Pending uploads and request/results are
+/// invalidated, while previously loaded fonts survive failures. Stored fonts and
+/// this upload together may contain at most 16 MiB, with at most eight handles.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_font_begin(length: u32) -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.input.clear();
+        state.ready = false;
+        state.output.clear();
+        state.binary.clear();
+        state.font_input = Vec::new();
+        state.font_ready = false;
+        let stored_bytes: usize = state.fonts.iter().map(|font| font.bytes.len()).sum();
+        let error = if state.fonts.len() >= MAX_FONTS || state.last_font_id == u32::MAX {
+            Some(failure("fontLimit", "Loaded font handle limit exceeded"))
+        } else if length as usize > MAX_FONT_BYTES - stored_bytes {
+            Some(failure(
+                "fontLimit",
+                "Loaded fonts exceed the 16 MiB byte limit",
+            ))
+        } else if state.font_input.try_reserve_exact(length as usize).is_err() {
+            Some(failure(
+                "allocation",
+                "Could not allocate font upload buffer",
+            ))
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            save_output(&mut state, error.into_value());
+            return 0;
+        }
+        state.font_input.resize(length as usize, 0);
+        state.font_ready = true;
+        1
+    })
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_font_input_ptr() -> usize {
+    STATE.with(|state| state.borrow().font_input.as_ptr() as usize)
+}
+
+/// Scalar alternative to writing the initialized font upload buffer directly.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_font_input_byte(index: u32, byte: u32) -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if !state.font_ready || byte > 255 {
+            return 0;
+        }
+        let Some(target) = state.font_input.get_mut(index as usize) else {
+            return 0;
+        };
+        *target = byte as u8;
+        1
+    })
+}
+
+/// Validate and retain one immutable supplied font. On success, the JSON result
+/// includes its nonzero handle and metadata. No caller pointer is accepted.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_font_commit() -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.output.clear();
+        state.binary.clear();
+        if !state.font_ready {
+            save_output(
+                &mut state,
+                failure("protocol", "Call latech_font_begin before font commit").into_value(),
+            );
+            return 0;
+        }
+        state.font_ready = false;
+        let bytes = std::mem::take(&mut state.font_input);
+        let response: Result<(u32, Value), BridgeError> = (|| {
+            let font = Font::parse(&bytes).map_err(|message| failure("font", message))?;
+            let id = state.last_font_id + 1;
+            let response = record([
+                ("ok", Value::Bool(true)),
+                (
+                    "result",
+                    record([
+                        ("id", id.into()),
+                        ("byteLength", bytes.len().into()),
+                        ("postscriptName", string(font.postscript_name())?),
+                        ("glyphCount", font.glyph_count().into()),
+                        ("unitsPerEm", font.units_per_em().into()),
+                        (
+                            "outlineFormat",
+                            string(match font.outline_format() {
+                                FontOutlineFormat::TrueType => "truetype",
+                                FontOutlineFormat::Cff1 => "cff1",
+                            })?,
+                        ),
+                    ])?,
+                ),
+            ])?;
+            state.fonts.try_reserve(1).map_err(|_| allocation_error())?;
+            Ok((id, response))
+        })();
+        match response {
+            Ok((id, response)) => {
+                // Publish only after successful JSON serialization. An allocation
+                // or output failure must not retain an unreachable font handle.
+                if save_output(&mut state, Ok(response)) {
+                    state.fonts.push(StoredFont { id, bytes });
+                    state.last_font_id = id;
+                    1
+                } else {
+                    0
+                }
+            }
+            Err(error) => {
+                save_output(&mut state, error.into_value());
+                0
+            }
+        }
+    })
+}
+
+/// Release a loaded handle. Unknown/stale handles return explicit error JSON.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_font_release(id: u32) -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.output.clear();
+        state.binary.clear();
+        if let Some(index) = state.fonts.iter().position(|font| font.id == id) {
+            state.fonts.swap_remove(index);
+            u32::from(save_output(
+                &mut state,
+                record([("ok", Value::Bool(true)), ("result", Value::Null)]),
+            ))
+        } else {
+            save_output(
+                &mut state,
+                failure("fontHandle", "Unknown or released font handle").into_value(),
+            );
+            0
+        }
+    })
+}
+
+fn supplied_font<'a>(
+    value: Option<&Value>,
+    fonts: &'a [StoredFont],
+) -> Result<Option<Font<'a>>, BridgeError> {
+    let Some(value) = value else { return Ok(None) };
+    let id = integer(value)
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| *id != 0)
+        .ok_or_else(|| failure("fontHandle", "font must be a positive integer handle"))?;
+    let stored = fonts
+        .iter()
+        .find(|font| font.id == id)
+        .ok_or_else(|| failure("fontHandle", "Unknown or released font handle"))?;
+    // Font borrows immutable bytes only for this request. Parsing is repeated,
+    // but no font upload/copy or per-glyph parse occurs within an expression.
+    Font::parse(&stored.bytes)
+        .map(Some)
+        .map_err(|message| failure("font", message))
+}
+
+fn known_fields(object: &Object, fields: &[&str]) -> Result<(), BridgeError> {
+    for key in object.keys() {
+        if !fields.contains(&key.as_str()) {
+            return Err(failure("options", format!("Unsupported field {key:?}")));
+        }
+    }
+    Ok(())
+}
+
+fn bool_field(object: &Object, field: &str, default: bool) -> Result<bool, BridgeError> {
+    match object.get(field) {
+        None => Ok(default),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(failure("options", format!("{field} must be a boolean"))),
+    }
+}
+
+fn dispatch(request: &Value, fonts: &[StoredFont]) -> Result<(Value, Vec<u8>), BridgeError> {
+    let object = request
+        .as_object()
+        .ok_or_else(|| failure("request", "Request must be an object"))?;
+    let operation = object
+        .get("operation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failure("request", "operation must be a string"))?;
+    let source = object
+        .get("source")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failure("request", "source must be a string"))?;
+    match operation {
+        "rasterizeGlyph" => {
+            known_fields(
+                object,
+                &[
+                    "operation",
+                    "source",
+                    "pixelsPerEm",
+                    "color",
+                    "subpixelRows",
+                    "font",
+                ],
+            )?;
+            let mut chars = source.chars();
+            let c = chars.next().ok_or_else(|| {
+                failure("options", "Glyph source must contain one Unicode scalar")
+            })?;
+            if chars.next().is_some() {
+                return Err(failure(
+                    "options",
+                    "Glyph source must contain one Unicode scalar",
+                ));
+            }
+            let mut options = RasterOptions::default();
+            if let Some(value) = object.get("pixelsPerEm") {
+                options.pixels_per_em = wire_number::as_f64(value)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| failure("options", "pixelsPerEm must be a finite number"))?
+                    as f32;
+            }
+            if let Some(value) = object.get("subpixelRows") {
+                options.subpixel_rows = value
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .ok_or_else(|| {
+                        failure("options", "subpixelRows must be an integer in 1..16")
+                    })?;
+            }
+            if let Some(value) = object.get("color") {
+                let color = value
+                    .as_array()
+                    .filter(|v| v.len() == 4)
+                    .ok_or_else(|| failure("options", "color must contain four byte channels"))?;
+                for (output, input) in options.color.iter_mut().zip(color) {
+                    *output = input
+                        .as_u64()
+                        .and_then(|v| u8::try_from(v).ok())
+                        .ok_or_else(|| {
+                            failure("options", "color channels must be integers in 0..255")
+                        })?;
+                }
+            }
+            let supplied = supplied_font(object.get("font"), fonts)?;
+            let font = match supplied.as_ref() {
+                Some(font) => font,
+                None => Font::bundled().map_err(|message| failure("font", message))?,
+            };
+            let glyph = font
+                .glyph(c)
+                .ok_or_else(|| failure("font", "Font has no glyph for the character"))?;
+            let image = font
+                .rasterize(glyph.id, options)
+                .map_err(|message| failure("raster", message))?;
+            Ok((
+                record([
+                    ("ok", Value::Bool(true)),
+                    (
+                        "result",
+                        record([
+                            ("width", image.width.into()),
+                            ("height", image.height.into()),
+                            ("left", image.left.into()),
+                            ("top", image.top.into()),
+                            ("advance", float(image.advance)?),
+                        ])?,
+                    ),
+                ])?,
+                image.rgba,
+            ))
+        }
+        "renderMath" => {
+            known_fields(object, &["operation", "source", "options"])?;
+            render_request(source, object.get("options"), fonts).map(|value| (value, Vec::new()))
+        }
+        "rasterizeMath" => {
+            known_fields(object, &["operation", "source", "options"])?;
+            raster_request(source, object.get("options"), fonts)
+        }
+        "compilePdf" => {
+            known_fields(
+                object,
+                &[
+                    "operation",
+                    "source",
+                    "path",
+                    "files",
+                    "binaryFiles",
+                    "clock",
+                    "includeLayout",
+                ],
+            )?;
+            compile_request(source, object)
+        }
+        "analyze" => {
+            known_fields(object, &["operation", "source", "includeTokens"])?;
+            Ok((
+                analyze_request(source, bool_field(object, "includeTokens", false)?)?,
+                Vec::new(),
+            ))
+        }
+        _ => Err(failure(
+            "operation",
+            format!("Unsupported operation {operation:?}"),
+        )),
+    }
+}
+
+fn span_json(span: Span) -> JsonResult<Value> {
+    record([("start", span.start.into()), ("end", span.end.into())])
+}
+
+fn location_json(map: &SourceMap, span: Span) -> JsonResult<Object> {
+    let mut value = fields([("span", span_json(span)?)])?;
+    if let Some((file, local)) = map.locate(span) {
+        value.insert("path".into(), string(&file.path)?)?;
+        value.insert("localSpan".into(), span_json(local)?)?;
+    }
+    Ok(value)
+}
+
+fn origin_json(map: &SourceMap, origin: Origin) -> JsonResult<Value> {
+    let mut value = location_json(map, origin.span)?;
+    value.insert("expansion".into(), origin.expansion.into())?;
+    Ok(Value::Object(value))
+}
+
+fn ranged_location_json(map: &SourceMap, span: Span) -> JsonResult<Object> {
+    let mut value = location_json(map, span)?;
+    if let Some((file, local)) = map.locate(span) {
+        value.insert(
+            "range".into(),
+            range_json(&LineIndex::new(&file.text), local)?,
+        )?;
+    }
+    Ok(value)
+}
+
+fn map_json(map: &SourceMap) -> JsonResult<Object> {
+    fields([
+        ("names", array(map.names.iter().map(|name| string(name)))?),
+        ("mainSource", map.main_source.into()),
+        ("binaryMain", map.binary_main.into()),
+        (
+            "sources",
+            array(map.sources.iter().enumerate().map(|(index, file)| {
+                record([
+                    ("path", string(&file.path)?),
+                    ("span", span_json(file.span)?),
+                    (
+                        "role",
+                        string(if map.stream_sources.contains(&index) {
+                            "stream"
+                        } else if map.generated_sources.contains(&index) {
+                            "generated"
+                        } else {
+                            "executed"
+                        })?,
+                    ),
+                    ("managed", map.managed_sources.contains(&index).into()),
+                    (
+                        "includedFrom",
+                        match file.included_from {
+                            Some(origin) => origin_json(map, origin)?,
+                            None => Value::Null,
+                        },
+                    ),
+                ])
+            }))?,
+        ),
+        (
+            "binarySources",
+            array(map.binary_sources.iter().enumerate().map(|(index, file)| {
+                record([
+                    ("path", string(&file.path)?),
+                    ("byteLength", file.byte_len.into()),
+                    ("loadedFrom", origin_json(map, file.loaded_from)?),
+                    ("metadataOnly", map.metadata_sources.contains(&index).into()),
+                    (
+                        "managed",
+                        map.managed_metadata_sources.contains(&index).into(),
+                    ),
+                ])
+            }))?,
+        ),
+        (
+            "generatedFiles",
+            array(map.generated_files.iter().map(|file| {
+                record([
+                    ("path", string(&file.path)?),
+                    ("text", string(&file.text)?),
+                    ("origin", origin_json(map, file.origin)?),
+                ])
+            }))?,
+        ),
+        (
+            "expansions",
+            array(map.expansions.iter().map(|trace| {
+                record([
+                    ("call", origin_json(map, trace.call)?),
+                    ("definition", origin_json(map, trace.definition)?),
+                    ("name", trace.name.into()),
+                ])
+            }))?,
+        ),
+        (
+            "warnings",
+            array(map.warnings.iter().map(|warning| {
+                let mut value = ranged_location_json(map, warning.span)?;
+                value.insert("message".into(), string(&warning.message)?)?;
+                value.insert(
+                    "notes".into(),
+                    array(warning.notes.iter().map(|note| {
+                        let mut value = ranged_location_json(map, note.span)?;
+                        value.insert("message".into(), string(&note.message)?)?;
+                        Ok(Value::Object(value))
+                    }))?,
+                )?;
+                Ok(Value::Object(value))
+            }))?,
+        ),
+    ])
+}
+
+fn range_json(index: &LineIndex<'_>, span: Span) -> JsonResult<Value> {
+    match (index.position(span.start), index.position(span.end)) {
+        (Some(start), Some(end)) => record([
+            (
+                "start",
+                record([
+                    ("line", start.line.into()),
+                    ("character", start.character.into()),
+                ])?,
+            ),
+            (
+                "end",
+                record([
+                    ("line", end.line.into()),
+                    ("character", end.character.into()),
+                ])?,
+            ),
+        ]),
+        _ => Ok(Value::Null),
+    }
+}
+
+fn response_error(value: JsonResult<Value>) -> BridgeError {
+    match value {
+        Ok(value) => BridgeError::Response(value),
+        Err(error) => BridgeError::Encoding(error),
+    }
+}
+
+fn compile_error(source: &str, error: CompileError, input_offset: usize) -> BridgeError {
+    let index = LineIndex::new(source);
+    response_error((|| {
+        record([
+            ("ok", Value::Bool(false)),
+            (
+                "error",
+                record([
+                    ("code", string("compile")?),
+                    ("message", Value::String(error.message)),
+                    ("span", span_json(error.span)?),
+                    ("range", range_json(&index, error.span)?),
+                    ("inputOffset", input_offset.into()),
+                    (
+                        "notes",
+                        array(error.notes.iter().map(|note| {
+                            record([
+                                ("span", span_json(note.span)?),
+                                ("range", range_json(&index, note.span)?),
+                                ("message", string(&note.message)?),
+                            ])
+                        }))?,
+                    ),
+                ])?,
+            ),
+        ])
+    })())
+}
+
+fn macro_preamble(macros: Option<&Value>) -> Result<(String, Vec<Value>), BridgeError> {
+    let Some(macros) = macros else {
+        return Ok((String::new(), Vec::new()));
+    };
+    let macros = macros.as_object().ok_or_else(|| {
+        failure(
+            "options",
+            "macros must be an object of TeX string definitions",
+        )
+    })?;
+    if macros.len() > MAX_MACROS {
+        return Err(failure(
+            "options",
+            "macros exceeds the 1024 definition limit",
+        ));
+    }
+    let mut preamble = String::new();
+    let mut definitions = Vec::new();
+    for (name, value) in macros.iter() {
+        let name_body = name
+            .strip_prefix('\\')
+            .ok_or_else(|| failure("options", "Macro names must begin with a backslash"))?;
+        if name_body.is_empty()
+            || !(name_body.chars().all(|ch| ch.is_ascii_alphabetic())
+                || (name_body.chars().count() == 1
+                    && !name_body
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_ascii_alphabetic())))
+        {
+            return Err(failure("options", format!("Invalid macro name {name:?}")));
+        }
+        let body = value
+            .as_str()
+            .ok_or_else(|| failure("options", format!("Macro {name:?} must be a TeX string")))?;
+        let mut arity = 0;
+        let mut depth = 0usize;
+        let mut trailing_comment = false;
+        let mut tokens = Lexer::new(body).peekable();
+        while let Some(token) = tokens.next() {
+            match token.kind {
+                TokenKind::OpenBrace => depth += 1,
+                TokenKind::CloseBrace => {
+                    depth = depth.checked_sub(1).ok_or_else(|| {
+                        failure(
+                            "options",
+                            format!("Macro {name:?} has an unmatched closing brace"),
+                        )
+                    })?;
+                }
+                TokenKind::Parameter => {
+                    if tokens.peek().is_some_and(|next| {
+                        next.kind == TokenKind::Parameter && next.span.start == token.span.end
+                    }) {
+                        tokens.next();
+                    } else if let Some(next) = body.as_bytes().get(token.span.end)
+                        && (b'1'..=b'9').contains(next)
+                    {
+                        arity = arity.max(*next - b'0');
+                    }
+                }
+                TokenKind::Comment => trailing_comment = token.span.end == body.len(),
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return Err(failure(
+                "options",
+                format!("Macro {name:?} has an unmatched opening brace"),
+            ));
+        }
+        let start = preamble.len();
+        preamble.push_str("\\def");
+        preamble.push_str(name);
+        for parameter in 1..=arity {
+            preamble.push('#');
+            preamble.push(char::from(b'0' + parameter));
+        }
+        preamble.push('{');
+        let body_start = preamble.len();
+        preamble.push_str(body);
+        let body_end = preamble.len();
+        if trailing_comment {
+            preamble.push('\n');
+        }
+        preamble.push_str("}\n");
+        definitions.try_reserve(1).map_err(|_| allocation_error())?;
+        definitions.push(record([
+            ("name", string(name)?),
+            (
+                "span",
+                record([("start", start.into()), ("end", preamble.len().into())])?,
+            ),
+            (
+                "body",
+                record([("start", body_start.into()), ("end", body_end.into())])?,
+            ),
+        ])?);
+        if preamble.len() > MAX_INPUT {
+            return Err(failure(
+                "inputLimit",
+                "Macro preamble exceeds the 1 MiB source limit",
+            ));
+        }
+    }
+    Ok((preamble, definitions))
+}
+
+fn render_request(
+    source: &str,
+    options: Option<&Value>,
+    fonts: &[StoredFont],
+) -> Result<Value, BridgeError> {
+    let empty = Object::new();
+    let options = match options {
+        None => &empty,
+        Some(value) => value
+            .as_object()
+            .ok_or_else(|| failure("options", "options must be an object"))?,
+    };
+    known_fields(options, &["displayMode", "macros", "font"])?;
+    let display_mode = bool_field(options, "displayMode", false)?;
+    let (mut effective_source, definitions) = macro_preamble(options.get("macros"))?;
+    let input_offset = effective_source.len();
+    if input_offset + source.len() > MAX_INPUT {
+        return Err(failure(
+            "inputLimit",
+            "Source with macros exceeds the 1 MiB source limit",
+        ));
+    }
+    effective_source.push_str(source);
+    let font = supplied_font(options.get("font"), fonts)?;
+    let options = MathOptions { display_mode };
+    let output = match font.as_ref() {
+        Some(font) => render_math_with_font(&effective_source, options, font),
+        None => render_math(&effective_source, options),
+    }
+    .map_err(|error| compile_error(&effective_source, error, input_offset))?;
+    let mut source_map = map_json(&output.source_map)?;
+    source_map.insert("inputOffset".into(), input_offset.into())?;
+    source_map.insert("macroDefinitions".into(), Value::Array(definitions))?;
+    Ok(record([
+        ("ok", Value::Bool(true)),
+        (
+            "result",
+            record([
+                ("svg", Value::String(output.svg)),
+                ("mathml", Value::String(output.mathml)),
+                ("width", float(output.width)?),
+                ("height", float(output.height)?),
+                ("depth", float(output.depth)?),
+                ("sourceMap", Value::Object(source_map)),
+            ])?,
+        ),
+    ])?)
+}
+
+fn raster_request(
+    source: &str,
+    options: Option<&Value>,
+    fonts: &[StoredFont],
+) -> Result<(Value, Vec<u8>), BridgeError> {
+    let empty = Object::new();
+    let options = match options {
+        None => &empty,
+        Some(value) => value
+            .as_object()
+            .ok_or_else(|| failure("options", "options must be an object"))?,
+    };
+    known_fields(
+        options,
+        &[
+            "displayMode",
+            "macros",
+            "pixelsPerEm",
+            "color",
+            "subpixelRows",
+            "font",
+        ],
+    )?;
+    let display_mode = bool_field(options, "displayMode", false)?;
+    let mut raster = RasterMathOptions {
+        display_mode,
+        ..RasterMathOptions::default()
+    };
+    if let Some(value) = options.get("pixelsPerEm") {
+        raster.pixels_per_em = wire_number::as_f64(value)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| failure("options", "pixelsPerEm must be a finite number"))?
+            as f32;
+    }
+    if let Some(value) = options.get("subpixelRows") {
+        raster.subpixel_rows = value
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| failure("options", "subpixelRows must be an integer in 1..16"))?;
+    }
+    if let Some(value) = options.get("color") {
+        let color = value
+            .as_array()
+            .filter(|v| v.len() == 4)
+            .ok_or_else(|| failure("options", "color must contain four byte channels"))?;
+        for (output, input) in raster.color.iter_mut().zip(color) {
+            *output = input
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| failure("options", "color channels must be integers in 0..255"))?;
+        }
+    }
+    let (mut effective_source, definitions) = macro_preamble(options.get("macros"))?;
+    let input_offset = effective_source.len();
+    if input_offset + source.len() > MAX_INPUT {
+        return Err(failure(
+            "inputLimit",
+            "Source with macros exceeds the 1 MiB source limit",
+        ));
+    }
+    effective_source.push_str(source);
+    let font = supplied_font(options.get("font"), fonts)?;
+    let output = match font.as_ref() {
+        Some(font) => render_math_raster_with_font(&effective_source, raster, font),
+        None => render_math_raster(&effective_source, raster),
+    }
+    .map_err(|error| compile_error(&effective_source, error, input_offset))?;
+    let mut source_map = map_json(&output.source_map)?;
+    source_map.insert("inputOffset".into(), input_offset.into())?;
+    source_map.insert("macroDefinitions".into(), Value::Array(definitions))?;
+    Ok((
+        record([
+            ("ok", Value::Bool(true)),
+            (
+                "result",
+                record([
+                    ("width", output.width.into()),
+                    ("height", output.height.into()),
+                    ("baseline", float(output.baseline)?),
+                    ("originX", float(output.origin_x)?),
+                    ("logicalWidth", float(output.logical_width)?),
+                    ("logicalHeight", float(output.logical_height)?),
+                    ("logicalDepth", float(output.logical_depth)?),
+                    ("mathml", Value::String(output.mathml)),
+                    ("sourceMap", Value::Object(source_map)),
+                ])?,
+            ),
+        ])?,
+        output.rgba,
+    ))
+}
+
+fn source_run_json(map: &SourceMap, run: &SourceRun) -> JsonResult<Value> {
+    record([
+        ("output", span_json(run.output)?),
+        ("origin", origin_json(map, run.origin)?),
+        ("linear", run.linear.into()),
+    ])
+}
+
+fn project_error(error: CompileError, map: &SourceMap) -> BridgeError {
+    response_error((|| {
+        let mut value = ranged_location_json(map, error.span)?;
+        value.insert("code".into(), string("compile")?)?;
+        value.insert("message".into(), Value::String(error.message))?;
+        value.insert(
+            "notes".into(),
+            array(error.notes.iter().map(|note| {
+                let mut value = ranged_location_json(map, note.span)?;
+                value.insert("message".into(), string(&note.message)?)?;
+                Ok(Value::Object(value))
+            }))?,
+        )?;
+        value.insert("sourceMap".into(), Value::Object(map_json(map)?))?;
+        record([("ok", Value::Bool(false)), ("error", Value::Object(value))])
+    })())
+}
+
+fn compile_request(source: &str, options: &Object) -> Result<(Value, Vec<u8>), BridgeError> {
+    let include_layout = bool_field(options, "includeLayout", false)?;
+    let path = MemoryFiles::normalize_path(match options.get("path") {
+        None => "main.tex",
+        Some(Value::String(path)) => path,
+        Some(_) => return Err(failure("options", "path must be a string")),
+    })
+    .map_err(|error| failure("files", error))?;
+    let mut files = MemoryFiles::new();
+    if let Some(clock) = options.get("clock") {
+        let clock = clock
+            .as_object()
+            .ok_or_else(|| failure("options", "clock must be an object"))?;
+        known_fields(clock, &["year", "month", "day", "time"])?;
+        let field = |name: &str| {
+            clock
+                .get(name)
+                .and_then(integer)
+                .ok_or_else(|| failure("options", format!("clock.{name} must be an integer")))
+        };
+        files.set_job_clock(
+            JobClock::new(
+                field("year")?,
+                field("month")?,
+                field("day")?,
+                field("time")?,
+            )
+            .map_err(|message| failure("options", message))?,
+        );
+    }
+    let mut file_count = 0;
+    if let Some(file_values) = options.get("files") {
+        let file_values = file_values
+            .as_object()
+            .ok_or_else(|| failure("options", "files must be an object of UTF-8 file contents"))?;
+        if file_values.len() > MAX_FILES {
+            return Err(failure("options", "files exceeds the 1024 file limit"));
+        }
+        file_count = file_values.len();
+        for (name, value) in file_values.iter() {
+            let text = value
+                .as_str()
+                .ok_or_else(|| failure("options", format!("File {name:?} must be a string")))?;
+            files
+                .insert(name, text)
+                .map_err(|error| failure("files", error))?;
+        }
+    }
+    if let Some(file_values) = options.get("binaryFiles") {
+        let file_values = file_values
+            .as_object()
+            .ok_or_else(|| failure("options", "binaryFiles must be an object of byte arrays"))?;
+        if file_values.len() > MAX_FILES - file_count {
+            return Err(failure(
+                "options",
+                "files and binaryFiles exceed the combined 1024 file limit",
+            ));
+        }
+        let mut remaining = MAX_INPUT;
+        for (name, value) in file_values.iter() {
+            let values = value.as_array().ok_or_else(|| {
+                failure(
+                    "options",
+                    format!("Binary file {name:?} must be a byte array"),
+                )
+            })?;
+            if values.len() > remaining {
+                return Err(failure(
+                    "inputLimit",
+                    "Binary files exceed the 1 MiB decoded input limit",
+                ));
+            }
+            remaining -= values.len();
+            let mut data = Vec::new();
+            data.try_reserve_exact(values.len())
+                .map_err(|_| allocation_error())?;
+            for value in values {
+                let byte = value
+                    .as_u64()
+                    .and_then(|value| u8::try_from(value).ok())
+                    .ok_or_else(|| {
+                        failure(
+                            "options",
+                            format!("Binary file {name:?} must contain integer bytes in 0..255"),
+                        )
+                    })?;
+                data.push(byte);
+            }
+            files
+                .insert_binary(name, data)
+                .map_err(|error| failure("files", error))?;
+        }
+    }
+    files
+        .insert(&path, source)
+        .map_err(|error| failure("files", error))?;
+    let font = Font::bundled().map_err(|error| failure("font", error))?;
+    let document = compile_with_provider(source, &path, font, &mut files)
+        .map_err(|failure| project_error(failure.error, &failure.source_map))?;
+    for file in &document.source_map.generated_files {
+        if document
+            .source_map
+            .sources
+            .iter()
+            .enumerate()
+            .any(|(index, source)| {
+                source.path == file.path
+                    && !document.source_map.stream_sources.contains(&index)
+                    && !document.source_map.generated_sources.contains(&index)
+            })
+            || document
+                .source_map
+                .binary_sources
+                .iter()
+                .any(|source| source.path == file.path)
+        {
+            return Err(project_error(
+                document.source_map.error(
+                    file.origin,
+                    "generated output path refers to an input dependency",
+                ),
+                &document.source_map,
+            ));
+        }
+    }
+    let binary = latech_pdf::render(&document, font).map_err(|error| failure("pdf", error))?;
+    let mut result = fields([
+        ("pageCount", document.pages.len().into()),
+        ("pageWidth", float(document.page_width)?),
+        ("pageHeight", float(document.page_height)?),
+        ("fontSize", float(document.font_size)?),
+        ("sourceMap", Value::Object(map_json(&document.source_map)?)),
+    ])?;
+    if include_layout {
+        result.insert(
+            "pages".into(),
+            array(document.pages.iter().map(|page| {
+                record([
+                    (
+                        "lines",
+                        array(page.lines.iter().map(|line| {
+                            record([
+                                ("x", float(line.x)?),
+                                ("y", float(line.y)?),
+                                ("text", string(&line.text)?),
+                                ("height", float(line.height)?),
+                                ("depth", float(line.depth)?),
+                                ("extraSpace", float(line.extra_space)?),
+                                ("positioned", line.positioned.into()),
+                                (
+                                    "sources",
+                                    array(
+                                        line.sources
+                                            .iter()
+                                            .map(|run| source_run_json(&document.source_map, run)),
+                                    )?,
+                                ),
+                                (
+                                    "runs",
+                                    array(line.runs.iter().map(|run| {
+                                        record([
+                                            ("range", span_json(run.range)?),
+                                            ("x", float(run.x)?),
+                                            ("y", float(run.y)?),
+                                            ("size", float(run.size)?),
+                                            ("bold", run.bold.into()),
+                                            ("italic", run.italic.into()),
+                                            ("xScale", float(run.x_scale)?),
+                                            ("yScale", float(run.y_scale)?),
+                                        ])
+                                    }))?,
+                                ),
+                                ("rules", array(line.rules.iter().map(rule_json))?),
+                            ])
+                        }))?,
+                    ),
+                    ("rules", array(page.rules.iter().map(rule_json))?),
+                ])
+            }))?,
+        )?;
+    }
+    Ok((
+        record([("ok", Value::Bool(true)), ("result", Value::Object(result))])?,
+        binary,
+    ))
+}
+
+fn rule_json(rule: &latech_core::Rule) -> JsonResult<Value> {
+    record([
+        ("x", float(rule.x)?),
+        ("y", float(rule.y)?),
+        ("width", float(rule.width)?),
+        ("height", float(rule.height)?),
+    ])
+}
+
+fn diagnostic_json(index: &LineIndex<'_>, diagnostic: &Diagnostic) -> JsonResult<Value> {
+    record([
+        ("span", span_json(diagnostic.span)?),
+        ("range", range_json(index, diagnostic.span)?),
+        (
+            "severity",
+            string(match diagnostic.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            })?,
+        ),
+        ("code", string(diagnostic.code)?),
+        ("message", string(&diagnostic.message)?),
+    ])
+}
+
+fn analyze_request(source: &str, include_tokens: bool) -> JsonResult<Value> {
+    let index = LineIndex::new(source);
+    let tree = parse(source);
+    let mut result = fields([
+        ("mode", string("raw-source")?),
+        ("root", tree.root.into()),
+        ("mathCommands", array(math_commands().map(string))?),
+        (
+            "nodes",
+            array(tree.nodes.iter().map(|node| {
+                let (kind, name) = match &node.kind {
+                    NodeKind::Environment { name } => ("Environment".into(), Some(name.as_str())),
+                    NodeKind::Token(kind) => (format!("Token({kind:?})"), None),
+                    kind => (format!("{kind:?}"), None),
+                };
+                let mut value = fields([
+                    ("kind", Value::String(kind)),
+                    ("span", span_json(node.span)?),
+                    ("parent", node.parent.into()),
+                    (
+                        "children",
+                        array(node.children.iter().map(|child| Ok((*child).into())))?,
+                    ),
+                    (
+                        "tokenRange",
+                        record([
+                            ("start", node.token_range.start.into()),
+                            ("end", node.token_range.end.into()),
+                        ])?,
+                    ),
+                ])?;
+                if let Some(name) = name {
+                    value.insert("name".into(), string(name)?)?;
+                }
+                Ok(Value::Object(value))
+            }))?,
+        ),
+        (
+            "diagnostics",
+            array(
+                tree.diagnostics
+                    .iter()
+                    .map(|diagnostic| diagnostic_json(&index, diagnostic)),
+            )?,
+        ),
+        (
+            "symbols",
+            array(tree.symbols.iter().map(|symbol| {
+                record([
+                    ("kind", Value::String(format!("{:?}", symbol.kind))),
+                    ("name", string(&symbol.name)?),
+                    ("span", span_json(symbol.span)?),
+                    ("range", range_json(&index, symbol.span)?),
+                    ("scope", symbol.scope.into()),
+                    ("target", symbol.target.into()),
+                    ("level", symbol.level.into()),
+                ])
+            }))?,
+        ),
+    ])?;
+    if include_tokens {
+        result.insert(
+            "tokens".into(),
+            array(tree.tokens.iter().map(|token| {
+                record([
+                    ("kind", Value::String(format!("{:?}", token.kind))),
+                    ("span", span_json(token.span)?),
+                ])
+            }))?,
+        )?;
+    }
+    record([("ok", Value::Bool(true)), ("result", Value::Object(result))])
+}

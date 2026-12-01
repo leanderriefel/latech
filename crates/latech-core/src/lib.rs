@@ -1,0 +1,68 @@
+//! Source analysis and the explicit article bootstrap compiler, without dependencies.
+
+mod article;
+mod article_parse;
+mod bundled_font;
+mod cff;
+mod content;
+mod font;
+mod font_outline;
+mod glyph_names;
+mod lexer;
+mod lint;
+mod math;
+mod math_raster;
+mod math_render;
+mod project;
+mod raster_png;
+mod source;
+mod syntax;
+mod tex;
+mod tex_box_render;
+mod tfm;
+mod type1;
+
+pub use article::{Document, Line, Page, Rule, TextRun, compile, compile_with_provider};
+pub use font::{Cff1Charset, Cff1FontInfo, Font, FontOutlineFormat, Glyph};
+pub use font_outline::{
+    CubicPathCommand, GlyphContour, GlyphOutline, GlyphPoint, RasterGlyph, RasterOptions,
+};
+pub use glyph_names::{
+    glyph_name_to_unicode, glyph_name_to_unicode_strict, glyph_name_to_unicode_zapf,
+    glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
+};
+pub use lexer::{Lexer, Token, TokenKind};
+pub use lint::{Diagnostic, Severity, lint};
+pub use math_raster::{
+    RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
+};
+pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
+pub use project::{
+    BinaryFileInfo, BinaryInputSource, InputProvider, InputSource, JobClock, MemoryFiles,
+    ProjectError,
+};
+pub use raster_png::encode_png_rgba;
+pub use source::{
+    BinarySource, CompileError, ExpansionTrace, GeneratedFile, LineIndex, Origin, Position,
+    SourceFile, SourceMap, SourceRun, Span, TraceNote,
+};
+pub use syntax::{Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse};
+pub use tex::{
+    CatCode, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET, MAX_EXPANSION_DEPTH,
+    MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES, MAX_TOKEN_BUDGET,
+    MAX_UNPRODUCTIVE_EXPANSIONS, ParagraphStatistics, ShippedGlyphComponent, ShippedItem,
+    ShippedLayoutError, ShippedPage, ShippedSpecial, TexEngine, TexFontSnapshot, TexFontSource,
+    TexFormat, TexInputMode, TexToken, TexTokenKind, builtin_input,
+};
+pub use tfm::{
+    ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,
+    TfmLigKernOperation, TfmLigKernStep,
+};
+
+pub const BUNDLED_FONT: &[u8] = include_bytes!("../../../assets/fonts/LibertinusSerif-Regular.ttf");
+pub use type1::{Type1Encoding, Type1Font, Type1Outline, Type1PathCommand, Type1Program};
+
+/// Native mathematical command names. Glyph availability still depends on the font.
+pub fn math_commands() -> impl Iterator<Item = &'static str> {
+    math::command_names()
+}

@@ -1,0 +1,21 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{lengths}[2026/10/13 v0.1 Executed measurement example]
+\newdimen\MeasuredWidth
+\newskip\MeasuredGlue
+\newmuskip\MeasuredMathGlue
+\MeasuredWidth=\dimexpr 2cm + 3pt * 2 / 3\relax
+\MeasuredGlue=\glueexpr 4pt plus 2fil + 2pt plus 3fill minus 1pt\relax
+\MeasuredMathGlue=\muexpr 3mu plus 2fil + 6mu\relax
+\protected\long\def\StableNotation#1{\textbf{#1}}
+\edef\SavedNotation{\StableNotation{Protected replacement}}
+\newtoks\SourceHook
+\addto@hook\SourceHook{first}
+\addto@hook\SourceHook{ second}
+\newcommand\MeasurementSummary{%
+  Dimension: \the\MeasuredWidth.
+  Glue: \the\MeasuredGlue.
+  Math glue: \the\MeasuredMathGlue.}
+\AtBeginDocument{\ifdim\MeasuredWidth>2cm\relax
+  \typeout{lengths: dimension condition selected correctly}\else
+  \PackageError{lengths}{Dimension condition failed}{}\fi}
+\endinput

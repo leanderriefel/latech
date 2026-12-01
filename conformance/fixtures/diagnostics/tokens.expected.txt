@@ -1,0 +1,36 @@
+START
+> .
+l.6 \showtokens{}
+                 
+
+> ##\foo \noexpand \foo {nested}.
+l.7 \showtokens{#\foo\noexpand\foo{nested}}
+                                           
+
+> raw\foo .
+l.8 \showtokens\relax\space{raw\foo}
+                                    
+
+> shielded.
+l.9 \showtokens\noexpand\foo{shielded}
+                                      
+
+> \foo .
+l.10 \def\opener{\bgroup}\showtokens\opener\foo}
+                                                
+
+> \foo .
+l.11 \showtokens\bgroup\foo}
+                            
+
+> EXPANDED.
+l.12 \expandafter\showtokens\expandafter{\foo}
+                                              
+
+> EXPANDED\foo .
+<inserted text> {EXPANDED\foo }
+                               
+l.13 \showtokens\expanded{{\foo\noexpand\foo}}
+                                              
+
+END

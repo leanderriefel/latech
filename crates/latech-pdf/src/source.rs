@@ -1,0 +1,1027 @@
+//! PDF painting of executed TeX shipouts. Font selection and Unicode semantics
+//! are explicit caller inputs; source character slots are never Unicode guesses.
+
+use super::{MAX_PAGE_POINTS, Pdf, hex_u16, pdf_name};
+use latech_core::{
+    Origin, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, Type1Font,
+    Type1Program,
+};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+
+const SP_TO_BP: f64 = 7200.0 / (7227.0 * 65_536.0);
+const MAX_ITEMS: usize = 2_000_000;
+const MAX_FONTS: usize = 65_536;
+const MAX_CONTENT: usize = 256 * 1024 * 1024;
+const MAX_FONT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_MAPPING_BYTES: usize = 16 * 1024 * 1024;
+const MAX_UNICODE_UNITS: usize = 256;
+const MAX_RETAINED_DISPLAY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RETAINED_CONTENT_BYTES: usize = 1024 * 1024;
+
+/// Immutable shipouts with reusable display lists for font discovery and PDF painting.
+///
+/// Lists are built lazily, retaining at most 16 MiB of vector storage, including
+/// cache slots and all glyph-component capacities. Shared special payloads are
+/// already owned by the shipouts and are not charged again. Pages that do not fit
+/// are traversed on demand without retaining or cloning their lists. This trades
+/// bounded live memory for fewer traversals and allocations across passes.
+pub struct SourcePdfPages {
+    pages: Vec<ShippedPage>,
+    cache: DisplayLists,
+}
+
+impl SourcePdfPages {
+    pub fn new(pages: Vec<ShippedPage>) -> Self {
+        Self {
+            pages,
+            cache: DisplayLists::default(),
+        }
+    }
+
+    pub fn pages(&self) -> &[ShippedPage] {
+        &self.pages
+    }
+
+    /// Obtain the original positioned items, preserving component ownership and origins.
+    /// Panics if `page_index` is outside `pages()`.
+    pub fn display_list(
+        &mut self,
+        page_index: usize,
+    ) -> Result<Cow<'_, [ShippedItem]>, ShippedLayoutError> {
+        self.cache.items(&self.pages, page_index)
+    }
+
+    /// Paint with the same validation and unsupported-special policy as `render_source`.
+    pub fn render(
+        &mut self,
+        fonts: &[SourceType1Font<'_>],
+        options: SourcePdfOptions,
+    ) -> Result<Vec<u8>, String> {
+        self.render_with_specials(fonts, options, &mut RejectSpecials)
+    }
+
+    /// Paint with an explicit document, page and special interpreter.
+    pub fn render_with_specials(
+        &mut self,
+        fonts: &[SourceType1Font<'_>],
+        options: SourcePdfOptions,
+        special_handler: &mut dyn SourceSpecialHandler,
+    ) -> Result<Vec<u8>, String> {
+        render_cached(
+            &self.pages,
+            &mut self.cache,
+            fonts,
+            options,
+            special_handler,
+        )
+    }
+}
+
+#[derive(Default)]
+struct DisplayLists {
+    slots: Vec<Option<Vec<ShippedItem>>>,
+    retained_bytes: usize,
+}
+
+impl DisplayLists {
+    fn items(
+        &mut self,
+        pages: &[ShippedPage],
+        page_index: usize,
+    ) -> Result<Cow<'_, [ShippedItem]>, ShippedLayoutError> {
+        if self.slots.get(page_index).is_some_and(Option::is_some) {
+            return Ok(Cow::Borrowed(self.slots[page_index].as_deref().unwrap()));
+        }
+        // Preserve the caller's traversal/error timing. Optional retention happens
+        // only after a complete successful walk, never as another validation pass.
+        let items = pages[page_index].display_list()?;
+        if let Some(bytes) = display_list_bytes(&items)
+            && self.reserve_slots(pages.len(), bytes)
+        {
+            self.retained_bytes += bytes;
+            self.slots[page_index] = Some(items);
+            return Ok(Cow::Borrowed(self.slots[page_index].as_deref().unwrap()));
+        }
+        Ok(Cow::Owned(items))
+    }
+
+    fn reserve_slots(&mut self, page_count: usize, item_bytes: usize) -> bool {
+        let available = MAX_RETAINED_DISPLAY_BYTES - self.retained_bytes;
+        if item_bytes > available {
+            return false;
+        }
+        if self.slots.is_empty() {
+            let slot_size = size_of::<Option<Vec<ShippedItem>>>();
+            if page_count > (available - item_bytes) / slot_size {
+                return false;
+            }
+            let mut slots = Vec::new();
+            if slots.try_reserve_exact(page_count).is_err() {
+                return false;
+            }
+            let Some(bytes) = slots.capacity().checked_mul(slot_size) else {
+                return false;
+            };
+            if bytes > available - item_bytes {
+                return false;
+            }
+            slots.resize_with(page_count, || None);
+            self.slots = slots;
+            self.retained_bytes += bytes;
+        }
+        true
+    }
+}
+
+fn display_list_bytes(items: &Vec<ShippedItem>) -> Option<usize> {
+    let mut bytes = items.capacity().checked_mul(size_of::<ShippedItem>())?;
+    for item in items {
+        if let ShippedItem::Glyph {
+            components: Some(parts),
+            ..
+        } = item
+        {
+            bytes = bytes.checked_add(
+                parts
+                    .capacity()
+                    .checked_mul(size_of::<ShippedGlyphComponent>())?,
+            )?;
+        }
+    }
+    Some(bytes)
+}
+
+/// One font-local TeX slot's actual Type 1 name and logical Unicode text.
+/// Ligatures may map to several Unicode scalars. Empty or guessed mappings are
+/// not accepted. The caller is responsible for the mapping's provenance.
+#[derive(Clone, Debug)]
+pub struct SourceGlyphMapping {
+    pub glyph_name: String,
+    pub unicode: String,
+}
+
+/// An explicit font-ID binding. The original PFB program is embedded without
+/// rewriting its encrypted bytes. Only used mappings are decoded and embedded.
+/// PaintType 2 and zero vertical FontMatrix scale require a separate outline
+/// painting backend and are rejected rather than delegated to viewer fallback.
+pub struct SourceType1Font<'a> {
+    pub id: u16,
+    pub font: &'a Type1Font,
+    pub glyphs: &'a BTreeMap<char, SourceGlyphMapping>,
+}
+
+/// Paper and driver offsets, in TeX scaled points (72.27 pt per inch).
+/// Coordinates in a shipout's display list start at its top-left corner. Each
+/// page's captured TeX hoffset/voffset are added to these driver origin offsets.
+#[derive(Clone, Copy, Debug)]
+pub struct SourcePdfOptions {
+    pub page_width_sp: i64,
+    pub page_height_sp: i64,
+    pub offset_x_sp: i64,
+    pub offset_y_sp: i64,
+}
+
+impl Default for SourcePdfOptions {
+    fn default() -> Self {
+        Self {
+            page_width_sp: 39_158_276,
+            page_height_sp: 55_380_990,
+            offset_x_sp: 4_736_287,
+            offset_y_sp: 4_736_287,
+        }
+    }
+}
+
+/// A special at its shipout position. PDF positions are in big points, from the
+/// bottom-left of the selected paper. Payload bytes have not been interpreted.
+pub struct SourceSpecial<'a> {
+    pub payload: &'a [u8],
+    pub page_index: usize,
+    pub x_bp: f64,
+    pub y_bp: f64,
+    pub origin: Origin,
+}
+
+/// Validated page geometry available to an explicitly selected paint backend.
+#[derive(Clone, Copy)]
+pub struct SourcePaintPage {
+    pub page_index: usize,
+    pub width_bp: f64,
+    pub height_bp: f64,
+}
+
+/// One explicitly bound glyph. `pdf` paints it at the validated PDF position;
+/// `advance_bp` is its actual embedded program width, independent of TeX's TFM.
+pub struct SourcePaintGlyph<'a> {
+    pub character: char,
+    pub x_bp: f64,
+    pub y_bp: f64,
+    pub advance_bp: f64,
+    pub advance_y_bp: f64,
+    pub pdf: &'a [u8],
+    pub origin: Origin,
+}
+
+pub struct SourcePaintRule<'a> {
+    pub x_bp: f64,
+    pub y_bp: f64,
+    pub width_bp: f64,
+    pub height_bp: f64,
+    pub pdf: &'a [u8],
+    pub origin: Origin,
+}
+
+/// An explicit backend extension. A successful call means that this handler has
+/// implemented the entire special. It may append PDF graphics operators in the
+/// current page's coordinate space, outside any text object. It must preserve
+/// balanced graphics/text/marked-content state and must not write PDF objects.
+/// No handler is installed by default; unsupported specials are errors.
+pub trait SourceSpecialHandler {
+    fn configure_document(&mut self, _options: SourcePdfOptions) -> Result<(), String> {
+        Ok(())
+    }
+    /// Start a fresh document. Default hooks preserve existing handler behavior.
+    fn begin_document(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Visit specials in page/display-list order before preparing PDF objects.
+    /// Use this for document-wide resources that must precede every page.
+    fn preflight(&mut self, _special: SourceSpecial<'_>) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_preflight(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn begin_page(&mut self, _page: SourcePaintPage, _content: &mut Vec<u8>) -> Result<(), String> {
+        Ok(())
+    }
+    fn paint_glyph(
+        &mut self,
+        glyph: SourcePaintGlyph<'_>,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        content.extend_from_slice(glyph.pdf);
+        Ok(())
+    }
+    fn paint_rule(
+        &mut self,
+        rule: SourcePaintRule<'_>,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        content.extend_from_slice(rule.pdf);
+        Ok(())
+    }
+    fn end_page(&mut self, _page: SourcePaintPage, _content: &mut Vec<u8>) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_document(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String>;
+}
+
+/// Serialize executed pages with explicit Type 1 bindings. Every special is an
+/// error; use the extension API only when a real backend implements its meaning.
+pub fn render_source(
+    pages: &[ShippedPage],
+    fonts: &[SourceType1Font<'_>],
+    options: SourcePdfOptions,
+) -> Result<Vec<u8>, String> {
+    render_source_with_specials(pages, fonts, options, &mut RejectSpecials)
+}
+
+struct RejectSpecials;
+impl SourceSpecialHandler for RejectSpecials {
+    fn render(&mut self, special: SourceSpecial<'_>, _: &mut Vec<u8>) -> Result<(), String> {
+        let preview = special
+            .payload
+            .iter()
+            .take(80)
+            .flat_map(|byte| std::ascii::escape_default(*byte))
+            .map(char::from)
+            .collect::<String>();
+        Err(format!(
+            "unsupported source-page special on page {}: {preview}",
+            special.page_index + 1
+        ))
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct GlyphKey<'a> {
+    name: &'a str,
+    unicode: Cow<'a, str>,
+}
+
+struct PreparedFont<'a> {
+    binding: &'a SourceType1Font<'a>,
+    keys: Vec<GlyphKey<'a>>,
+    lookup: BTreeMap<GlyphKey<'a>, usize>,
+    widths: Vec<f64>,
+    vertical_advances: Vec<f64>,
+    bbox: [f64; 4],
+    cap_height: Option<f64>,
+    file_id: u32,
+    descriptor_id: u32,
+    write_program: bool,
+    banks: Vec<(u32, u32)>,
+}
+
+struct CachedProgram {
+    program: Type1Program,
+    widths: BTreeMap<String, [f64; 2]>,
+    bbox: [f64; 4],
+    cap_height: Option<f64>,
+    file_id: u32,
+    descriptor_id: u32,
+}
+
+/// Serialize executed pages with an explicitly supplied special interpreter.
+/// Glyphs are absolutely positioned, preserving TeX's TFM advance/kern/glue
+/// results independently of PDF font metrics. Font /Widths still describe the
+/// actual embedded program, as required by PDF, rather than forged TFM widths.
+pub fn render_source_with_specials(
+    pages: &[ShippedPage],
+    fonts: &[SourceType1Font<'_>],
+    options: SourcePdfOptions,
+    special_handler: &mut dyn SourceSpecialHandler,
+) -> Result<Vec<u8>, String> {
+    render_cached(
+        pages,
+        &mut DisplayLists::default(),
+        fonts,
+        options,
+        special_handler,
+    )
+}
+
+fn render_cached(
+    pages: &[ShippedPage],
+    cache: &mut DisplayLists,
+    fonts: &[SourceType1Font<'_>],
+    options: SourcePdfOptions,
+    special_handler: &mut dyn SourceSpecialHandler,
+) -> Result<Vec<u8>, String> {
+    let geometry = Geometry::new(options)?;
+    if pages.is_empty() {
+        return Err("source PDF requires at least one shipped page".into());
+    }
+    if pages.len() > 10_000 {
+        return Err("source PDF exceeds the 10000-page limit".into());
+    }
+    if fonts.len() > MAX_FONTS {
+        return Err("source PDF exceeds the font binding limit".into());
+    }
+    let mut bindings = BTreeMap::new();
+    for font in fonts {
+        if bindings.insert(font.id, font).is_some() {
+            return Err(format!("duplicate source PDF font binding {}", font.id));
+        }
+    }
+    let mut used: BTreeMap<u16, BTreeSet<GlyphKey<'_>>> = BTreeMap::new();
+    special_handler.configure_document(options)?;
+    special_handler.begin_document()?;
+    let mut item_count = 0usize;
+    let mut mapping_bytes = 0usize;
+    for page_index in 0..pages.len() {
+        let items = cache
+            .items(pages, page_index)
+            .map_err(|error| error.to_string())?;
+        item_count = item_count
+            .checked_add(items.len())
+            .ok_or("source PDF display-list size overflow")?;
+        if item_count > MAX_ITEMS {
+            return Err("source PDF exceeds the 2000000-item limit".into());
+        }
+        for item in items.iter() {
+            if let ShippedItem::Special {
+                payload,
+                x_sp,
+                y_sp,
+                origin,
+            } = item
+            {
+                let page_geometry = geometry.for_page(&pages[page_index])?;
+                let (x_bp, y_bp) = page_geometry.position(*x_sp, *y_sp)?;
+                special_handler.preflight(SourceSpecial {
+                    payload,
+                    page_index,
+                    x_bp,
+                    y_bp,
+                    origin: *origin,
+                })?;
+            }
+            if let ShippedItem::Glyph {
+                font,
+                character,
+                components,
+                ..
+            } = item
+            {
+                let binding = bindings.get(font).ok_or_else(|| {
+                    format!(
+                        "no explicit PDF font binding for source font {font} on page {}",
+                        page_index + 1
+                    )
+                })?;
+                let key = glyph_key(binding, *character, components.as_deref())?;
+                let keys = used.entry(*font).or_default();
+                if !keys.contains(&key) {
+                    mapping_bytes = mapping_bytes
+                        .checked_add(key.name.len())
+                        .and_then(|bytes| bytes.checked_add(key.unicode.len()))
+                        .ok_or("source PDF font mapping size overflow")?;
+                    if mapping_bytes > MAX_MAPPING_BYTES {
+                        return Err("source PDF font mappings exceed 16 MiB".into());
+                    }
+                    keys.insert(key);
+                }
+            }
+        }
+    }
+
+    special_handler.end_preflight()?;
+    // Assign all objects before writing them; each 256-code bank gets its own
+    // Encoding/ToUnicode while sharing the complete original font program.
+    let mut next_id = 3u32;
+    let mut prepared = BTreeMap::new();
+    let mut font_bytes = 0usize;
+    let mut programs = BTreeMap::new();
+    for (id, keys) in used {
+        let binding = bindings[&id];
+        let matrix = binding.font.font_matrix();
+        // Identity is the immutable font object, never its PostScript name.
+        // One PFB can serve many TeX sizes and reencodings without decrypting
+        // or embedding its program repeatedly. Equal separate objects remain
+        // valid separate resources; callers may intern their font objects.
+        let identity = std::ptr::from_ref(binding.font) as usize;
+        let write_program = !programs.contains_key(&identity);
+        if write_program {
+            font_bytes = font_bytes
+                .checked_add(binding.font.program_bytes().len())
+                .ok_or("source PDF embedded font size overflow")?;
+            if font_bytes > MAX_FONT_BYTES {
+                return Err("source PDF embedded font programs exceed 256 MiB".into());
+            }
+            if binding.font.paint_type() != 0 {
+                return Err(format!(
+                    "Type 1 PaintType {} font {} requires a stroke backend",
+                    binding.font.paint_type(),
+                    binding.font.postscript_name()
+                ));
+            }
+            let program = binding.font.decode_program().map_err(|error| {
+                format!(
+                    "source font {id} ({}): {error}",
+                    binding.font.postscript_name()
+                )
+            })?;
+            if matrix.iter().any(|value| !value.is_finite())
+                || matrix[0] * matrix[3] - matrix[1] * matrix[2] == 0.0
+            {
+                return Err(format!("source font {id} has an invalid FontMatrix"));
+            }
+            if matrix[3] == 0.0 {
+                return Err(format!(
+                    "source font {id} has unsupported zero vertical FontMatrix scale; a native outline PDF backend is required"
+                ));
+            }
+            let bbox = transformed_bbox(binding.font.font_bbox(), matrix)?;
+            // A cap-height bound is optional for symbolic fonts. Observe /H's
+            // enclosing control bounds; never substitute an unrelated glyph.
+            let cap_height = program.outline("H").ok().and_then(|outline| {
+                transformed_bbox(outline.bounds, matrix)
+                    .ok()
+                    .map(|bounds| bounds[3])
+            });
+            programs.insert(
+                identity,
+                CachedProgram {
+                    program,
+                    widths: BTreeMap::new(),
+                    bbox,
+                    cap_height,
+                    file_id: allocate_id(&mut next_id)?,
+                    descriptor_id: allocate_id(&mut next_id)?,
+                },
+            );
+        }
+        let cached = programs.get_mut(&identity).expect("inserted font identity");
+        let keys = keys.into_iter().collect::<Vec<_>>();
+        let mut widths = Vec::with_capacity(keys.len());
+        let mut vertical_advances = Vec::with_capacity(keys.len());
+        for key in &keys {
+            let width = if let Some(width) = cached.widths.get(key.name) {
+                *width
+            } else {
+                let glyph = cached
+                    .program
+                    .outline(key.name)
+                    .map_err(|error| format!("source font {id} glyph /{}: {error}", key.name))?;
+                let width = [
+                    (matrix[0] * glyph.advance[0] + matrix[2] * glyph.advance[1]) * 1000.0,
+                    (matrix[1] * glyph.advance[0] + matrix[3] * glyph.advance[1]) * 1000.0,
+                ];
+                if width
+                    .iter()
+                    .any(|v| !v.is_finite() || v.abs() > 1_000_000_000.0)
+                {
+                    return Err(format!(
+                        "source font {id} glyph /{} has invalid width",
+                        key.name
+                    ));
+                }
+                cached.widths.insert(key.name.to_owned(), width);
+                width
+            };
+            widths.push(width[0]);
+            vertical_advances.push(width[1]);
+        }
+        let mut banks = Vec::new();
+        for _ in keys.chunks(256) {
+            banks.push((allocate_id(&mut next_id)?, allocate_id(&mut next_id)?));
+        }
+        let lookup = keys
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, key)| (key, index))
+            .collect();
+        prepared.insert(
+            id,
+            PreparedFont {
+                binding,
+                keys,
+                lookup,
+                widths,
+                vertical_advances,
+                bbox: cached.bbox,
+                cap_height: cached.cap_height,
+                file_id: cached.file_id,
+                descriptor_id: cached.descriptor_id,
+                write_program,
+                banks,
+            },
+        );
+    }
+    let mut page_objects = Vec::with_capacity(pages.len());
+    for _ in pages {
+        page_objects.push((allocate_id(&mut next_id)?, allocate_id(&mut next_id)?));
+    }
+    let mut pdf = Pdf::new();
+    pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
+    let mut tree = Vec::new();
+    put!(tree, "<< /Type /Pages /Count {} /Kids [", pages.len());
+    for (page, _) in &page_objects {
+        put!(tree, " {page} 0 R");
+    }
+    tree.extend_from_slice(b" ] >>\n");
+    pdf.object(2, &tree);
+    for font in prepared.values() {
+        embed_font(&mut pdf, font)?;
+    }
+    let mut content_bytes = 0usize;
+    let mut content = Vec::new();
+    let mut native_pdf = Vec::new();
+    let mut text_font = None;
+    let mut text_prefix = Vec::new();
+    let mut text_baseline = None;
+    let mut text_baseline_pdf = Vec::new();
+    for (page_index, (page, (page_id, content_id))) in pages.iter().zip(page_objects).enumerate() {
+        let geometry = geometry.for_page(page)?;
+        let items = cache
+            .items(pages, page_index)
+            .map_err(|error| error.to_string())?;
+        let mut resources = BTreeSet::new();
+        content.clear();
+        let paint_page = SourcePaintPage {
+            page_index,
+            width_bp: geometry.width,
+            height_bp: geometry.height,
+        };
+        special_handler.begin_page(paint_page, &mut content)?;
+        for item in items.iter() {
+            match item {
+                ShippedItem::Glyph {
+                    font,
+                    character,
+                    x_sp,
+                    baseline_sp,
+                    size_sp,
+                    components,
+                    origin,
+                    ..
+                } => {
+                    let face = &prepared[font];
+                    let key = glyph_key(face.binding, *character, components.as_deref())?;
+                    let index = face.lookup[&key];
+                    let (bank, code) = (index / 256, index % 256);
+                    let font_id = face.banks[bank].0;
+                    resources.insert(font_id);
+                    let size = *size_sp as f64 * SP_TO_BP;
+                    if !size.is_finite() || size <= 0.0 || size > f64::from(MAX_PAGE_POINTS) {
+                        return Err(format!(
+                            "invalid source font size on page {}",
+                            page_index + 1
+                        ));
+                    }
+                    let (x, y) = geometry.position(*x_sp, *baseline_sp)?;
+                    // A retained ligature insertion can paint without owning
+                    // source text. ActualText prevents glyph-name fallback from
+                    // inventing another logical character during extraction.
+                    native_pdf.clear();
+                    if key.unicode.is_empty() {
+                        native_pdf.extend_from_slice(b"/Span << /ActualText () >> BDC\n");
+                    }
+                    // Reuse only exact command fragments within this render.
+                    // Position validation and the backend callback still run for
+                    // every glyph; signed zero keeps its original PDF spelling.
+                    if text_font != Some((font_id, *size_sp)) {
+                        text_prefix.clear();
+                        put!(text_prefix, "BT /F{font_id} {size:.10} Tf 1 0 0 1 ");
+                        text_font = Some((font_id, *size_sp));
+                    }
+                    if text_baseline != Some(y.to_bits()) {
+                        text_baseline_pdf.clear();
+                        put!(text_baseline_pdf, "{y:.10}");
+                        text_baseline = Some(y.to_bits());
+                    }
+                    native_pdf.extend_from_slice(&text_prefix);
+                    put!(native_pdf, "{x:.10} ");
+                    native_pdf.extend_from_slice(&text_baseline_pdf);
+                    put!(native_pdf, " Tm <{code:02X}> Tj ET\n");
+                    if key.unicode.is_empty() {
+                        native_pdf.extend_from_slice(b"EMC\n");
+                    }
+                    special_handler.paint_glyph(
+                        SourcePaintGlyph {
+                            character: *character,
+                            x_bp: x,
+                            y_bp: y,
+                            advance_bp: face.widths[index] * size / 1000.,
+                            advance_y_bp: face.vertical_advances[index] * size / 1000.,
+                            pdf: &native_pdf,
+                            origin: *origin,
+                        },
+                        &mut content,
+                    )?;
+                }
+                ShippedItem::Rule {
+                    x_sp,
+                    y_sp,
+                    width_sp,
+                    height_sp,
+                    origin,
+                } => {
+                    let bottom = y_sp
+                        .checked_add(*height_sp)
+                        .ok_or("source rule coordinate overflow")?;
+                    let (x, y) = geometry.position(*x_sp, bottom)?;
+                    let width = *width_sp as f64 * SP_TO_BP;
+                    let height = *height_sp as f64 * SP_TO_BP;
+                    if width <= 0.0
+                        || height <= 0.0
+                        || width > f64::from(MAX_PAGE_POINTS) * 2.0
+                        || height > f64::from(MAX_PAGE_POINTS) * 2.0
+                    {
+                        return Err("invalid source rule dimensions".into());
+                    }
+                    native_pdf.clear();
+                    put!(
+                        native_pdf,
+                        "{x:.10} {y:.10} {width:.10} {height:.10} re f\n"
+                    );
+                    special_handler.paint_rule(
+                        SourcePaintRule {
+                            x_bp: x,
+                            y_bp: y,
+                            width_bp: width,
+                            height_bp: height,
+                            pdf: &native_pdf,
+                            origin: *origin,
+                        },
+                        &mut content,
+                    )?;
+                }
+                ShippedItem::Language { .. } | ShippedItem::MathBoundary { .. } => {}
+                ShippedItem::Special {
+                    payload,
+                    x_sp,
+                    y_sp,
+                    origin,
+                } => {
+                    let (x_bp, y_bp) = geometry.position(*x_sp, *y_sp)?;
+                    special_handler.render(
+                        SourceSpecial {
+                            payload,
+                            page_index,
+                            x_bp,
+                            y_bp,
+                            origin: *origin,
+                        },
+                        &mut content,
+                    )?;
+                }
+            }
+            if content.len() > MAX_CONTENT {
+                return Err("source PDF page content exceeds 256 MiB".into());
+            }
+        }
+        special_handler.end_page(paint_page, &mut content)?;
+        if content.len() > MAX_CONTENT {
+            return Err("source PDF page content exceeds 256 MiB".into());
+        }
+        let mut body = Vec::new();
+        content_bytes = content_bytes
+            .checked_add(content.len())
+            .ok_or("source PDF content size overflow")?;
+        if content_bytes > MAX_CONTENT {
+            return Err("source PDF content exceeds 256 MiB".into());
+        }
+        put!(
+            body,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.10} {:.10}] /Resources << /Font <<",
+            geometry.width,
+            geometry.height
+        );
+        for id in resources {
+            put!(body, " /F{id} {id} 0 R");
+        }
+        put!(body, " >> >> /Contents {content_id} 0 R >>\n");
+        pdf.object(page_id, &body);
+        pdf.stream(content_id, &content, None);
+        // Avoid retaining an unusually large page while painting later pages.
+        if content.capacity() > MAX_RETAINED_CONTENT_BYTES {
+            content = Vec::new();
+        }
+    }
+    special_handler.end_document()?;
+    pdf.finish()
+}
+
+fn allocate_id(next: &mut u32) -> Result<u32, String> {
+    let result = *next;
+    *next = next
+        .checked_add(1)
+        .ok_or("source PDF object numbering overflow")?;
+    Ok(result)
+}
+
+fn glyph_key<'a>(
+    font: &'a SourceType1Font<'_>,
+    character: char,
+    components: Option<&[ShippedGlyphComponent]>,
+) -> Result<GlyphKey<'a>, String> {
+    let mapping = font.glyphs.get(&character).ok_or_else(|| {
+        format!(
+            "source font {} has no explicit glyph/Unicode mapping for slot U+{:04X}",
+            font.id, character as u32
+        )
+    })?;
+    if mapping.glyph_name.is_empty() || mapping.glyph_name == ".notdef" {
+        return Err(format!(
+            "source font {} slot U+{:04X} maps to a missing glyph",
+            font.id, character as u32
+        ));
+    }
+    let unicode = if let Some(parts) = components {
+        let mut text = String::new();
+        let mut units = 0usize;
+        for component in parts {
+            let part = font.glyphs.get(&component.character).ok_or_else(|| {
+                format!(
+                    "source font {} lacks Unicode for ligature component U+{:04X}",
+                    font.id, component.character as u32
+                )
+            })?;
+            let count = unicode_units(&part.unicode).ok_or_else(|| {
+                format!("source font {} needs 1..256 UTF-16 units of explicit ligature-component Unicode", font.id)
+            })?;
+            units += count;
+            if units > MAX_UNICODE_UNITS {
+                return Err("source PDF logical glyph text exceeds 256 UTF-16 units".into());
+            }
+            text.push_str(&part.unicode);
+        }
+        Cow::Owned(text)
+    } else {
+        if unicode_units(&mapping.unicode).is_none() {
+            return Err(format!(
+                "source font {} glyph /{} needs 1..256 UTF-16 units of explicit Unicode",
+                font.id, mapping.glyph_name
+            ));
+        }
+        // Bindings remain immutable throughout rendering. Ordinary glyphs can
+        // borrow their explicit mappings during both collection and painting.
+        Cow::Borrowed(mapping.unicode.as_str())
+    };
+    if unicode.encode_utf16().count() > MAX_UNICODE_UNITS {
+        return Err(format!(
+            "source font {} glyph /{} needs 1..256 UTF-16 units of explicit Unicode",
+            font.id, mapping.glyph_name
+        ));
+    }
+    if mapping.glyph_name.len() > 65_535 {
+        return Err("source PDF glyph name exceeds 65535 bytes".into());
+    }
+    Ok(GlyphKey {
+        name: &mapping.glyph_name,
+        unicode,
+    })
+}
+
+fn unicode_units(text: &str) -> Option<usize> {
+    // Check before cloning caller strings or appending a ligature component.
+    // Four UTF-8 bytes per UTF-16 unit is a conservative allocation bound.
+    if text.is_empty() || text.len() > MAX_UNICODE_UNITS * 4 {
+        return None;
+    }
+    let count = text.encode_utf16().take(MAX_UNICODE_UNITS + 1).count();
+    (count <= MAX_UNICODE_UNITS).then_some(count)
+}
+
+fn transformed_bbox(bbox: [f64; 4], matrix: [f64; 6]) -> Result<[f64; 4], String> {
+    let mut result = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for x in [bbox[0], bbox[2]] {
+        for y in [bbox[1], bbox[3]] {
+            let p = [
+                (matrix[0] * x + matrix[2] * y + matrix[4]) * 1000.0,
+                (matrix[1] * x + matrix[3] * y + matrix[5]) * 1000.0,
+            ];
+            if p.iter()
+                .any(|value| !value.is_finite() || value.abs() > 1_000_000_000.0)
+            {
+                return Err("Type 1 transformed FontBBox exceeds PDF geometry limits".into());
+            }
+            result[0] = result[0].min(p[0]);
+            result[1] = result[1].min(p[1]);
+            result[2] = result[2].max(p[0]);
+            result[3] = result[3].max(p[1]);
+        }
+    }
+    Ok(result)
+}
+
+fn embed_font(pdf: &mut Pdf, font: &PreparedFont<'_>) -> Result<(), String> {
+    let face = font.binding.font;
+    let name = pdf_name(face.postscript_name());
+    if font.write_program {
+        let bytes = face.program_bytes();
+        let mut stream = Vec::new();
+        put!(
+            stream,
+            "<< /Length {} /Length1 {} /Length2 {} /Length3 {} >>\nstream\n",
+            bytes.len(),
+            face.clear_len(),
+            face.encrypted_len(),
+            face.trailer_len()
+        );
+        stream.extend_from_slice(bytes);
+        stream.extend_from_slice(b"\nendstream\n");
+        pdf.object(font.file_id, &stream);
+        let italic = face.italic_angle().unwrap_or(0.0);
+        if !italic.is_finite() {
+            return Err("Type 1 font has nonfinite ItalicAngle".into());
+        }
+        // Explicit reencoding may include symbols outside Adobe Standard Latin.
+        let flags =
+            4 | u32::from(face.is_fixed_pitch() == Some(true)) | if italic != 0.0 { 64 } else { 0 };
+        let mut descriptor = Vec::new();
+        put!(
+            descriptor,
+            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{:.8} {:.8} {:.8} {:.8}] /ItalicAngle {italic:.8} /Ascent {:.8} /Descent {:.8} /StemV 0 /FontFile {} 0 R",
+            font.bbox[0],
+            font.bbox[1],
+            font.bbox[2],
+            font.bbox[3],
+            font.bbox[3],
+            font.bbox[1],
+            font.file_id
+        );
+        if let Some(height) = font.cap_height {
+            put!(descriptor, " /CapHeight {height:.8}");
+        }
+        descriptor.extend_from_slice(b" >>\n");
+        pdf.object(font.descriptor_id, &descriptor);
+    }
+    for (bank, ((font_id, unicode_id), keys)) in
+        font.banks.iter().zip(font.keys.chunks(256)).enumerate()
+    {
+        let mut body = Vec::new();
+        put!(
+            body,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar 0 /LastChar {} /Widths [",
+            keys.len() - 1
+        );
+        for width in &font.widths[bank * 256..bank * 256 + keys.len()] {
+            put!(body, " {width:.8}");
+        }
+        put!(
+            body,
+            " ] /FontDescriptor {} 0 R /Encoding << /Type /Encoding /Differences [0",
+            font.descriptor_id
+        );
+        for key in keys {
+            put!(body, " /{}", pdf_name(key.name));
+        }
+        put!(body, " ] >> /ToUnicode {unicode_id} 0 R >>\n");
+        pdf.object(*font_id, &body);
+        pdf.stream(*unicode_id, &unicode_cmap(keys), None);
+    }
+    Ok(())
+}
+
+fn unicode_cmap(keys: &[GlyphKey<'_>]) -> Vec<u8> {
+    let mut out = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechSourceUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n".to_vec();
+    for (chunk, entries) in keys.chunks(100).enumerate() {
+        let count = entries.iter().filter(|key| !key.unicode.is_empty()).count();
+        if count == 0 {
+            continue;
+        }
+        put!(out, "{count} beginbfchar\n");
+        for (index, key) in entries.iter().enumerate() {
+            // Empty ownership is represented by an ActualText marked-content
+            // sequence at paint time, never an invalid empty CMap destination.
+            if key.unicode.is_empty() {
+                continue;
+            }
+            put!(out, "<{:02X}> <", chunk * 100 + index);
+            for unit in key.unicode.encode_utf16() {
+                hex_u16(&mut out, unit);
+            }
+            out.extend_from_slice(b">\n");
+        }
+        out.extend_from_slice(b"endbfchar\n");
+    }
+    out.extend_from_slice(b"endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    out
+}
+
+struct Geometry {
+    width: f64,
+    height: f64,
+    x_offset: i64,
+    y_offset: i64,
+}
+impl Geometry {
+    fn for_page(&self, page: &ShippedPage) -> Result<Self, String> {
+        let value = Self {
+            width: self.width,
+            height: self.height,
+            x_offset: self
+                .x_offset
+                .checked_add(page.hoffset_sp)
+                .ok_or("source PDF hoffset overflow")?,
+            y_offset: self
+                .y_offset
+                .checked_add(page.voffset_sp)
+                .ok_or("source PDF voffset overflow")?,
+        };
+        value.position(0, 0)?;
+        Ok(value)
+    }
+    fn new(options: SourcePdfOptions) -> Result<Self, String> {
+        let width = options.page_width_sp as f64 * SP_TO_BP;
+        let height = options.page_height_sp as f64 * SP_TO_BP;
+        if width <= 0.0
+            || height <= 0.0
+            || width > f64::from(MAX_PAGE_POINTS)
+            || height > f64::from(MAX_PAGE_POINTS)
+        {
+            return Err("source PDF paper must be within 0..14400 big points".into());
+        }
+        let value = Self {
+            width,
+            height,
+            x_offset: options.offset_x_sp,
+            y_offset: options.offset_y_sp,
+        };
+        value.position(0, 0)?;
+        Ok(value)
+    }
+    fn position(&self, x: i64, y: i64) -> Result<(f64, f64), String> {
+        let x = self
+            .x_offset
+            .checked_add(x)
+            .ok_or("source PDF x coordinate overflow")? as f64
+            * SP_TO_BP;
+        let y = self.height
+            - self
+                .y_offset
+                .checked_add(y)
+                .ok_or("source PDF y coordinate overflow")? as f64
+                * SP_TO_BP;
+        if x.abs() > f64::from(MAX_PAGE_POINTS) * 2.0 || y.abs() > f64::from(MAX_PAGE_POINTS) * 2.0
+        {
+            return Err("source PDF coordinate exceeds PDF geometry limits".into());
+        }
+        Ok((x, y))
+    }
+}

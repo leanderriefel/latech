@@ -1,0 +1,20 @@
+\documentclass[11pt]{article}
+\usepackage{probe}
+\message{Frontend background reached compiler}
+\immediate\openout0=generated.tex
+\immediate\write0{\string\def\string\Generated{first snapshot}}
+\immediate\closeout0
+\input{generated.tex}
+\let\SavedSnapshot=\Generated
+\immediate\openout0=generated.tex
+\immediate\write0{\string\def\string\Generated{second snapshot \ProbeText}}
+\immediate\closeout0
+\input{generated.tex}
+\begin{document}
+Portable café has a package value: \ProbeText.
+The saved definition says \SavedSnapshot.
+The current definition says \Generated.
+\[
+\frac{a_1+b^2}{\sqrt{x}} = \sum_{k=1}^{n} k.
+\]
+\end{document}

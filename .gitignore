@@ -1,0 +1,4 @@
+/target/
+/output/
+*.pdf
+__pycache__/

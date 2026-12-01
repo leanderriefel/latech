@@ -1,0 +1,55 @@
+% Original unformatted TeX job; supply explicit Computer Modern TFM/PFB files.
+\catcode123=1 \catcode125=2 \catcode35=6
+\catcode36=3 \catcode94=7 \catcode95=8
+\font\roman=cmr10 \font\smallroman=cmr7 \font\tinyroman=cmr5
+\font\italic=cmmi10 \font\smallitalic=cmmi7 \font\tinyitalic=cmmi5
+\font\symbols=cmsy10 \font\smallsymbols=cmsy7 \font\tinysymbols=cmsy5
+\font\extensions=cmex10 \font\bold=cmbx10
+\textfont0=\roman \scriptfont0=\smallroman \scriptscriptfont0=\tinyroman
+\textfont1=\italic \scriptfont1=\smallitalic \scriptscriptfont1=\tinyitalic
+\textfont2=\symbols \scriptfont2=\smallsymbols \scriptscriptfont2=\tinysymbols
+\textfont3=\extensions \scriptfont3=\extensions \scriptscriptfont3=\extensions
+\mathcode43="202B \mathcode45="2200 \mathcode61="303D
+\thinmuskip=3mu \medmuskip=4mu plus2mu minus4mu \thickmuskip=5mu plus5mu
+\scriptspace=.5pt \mathsurround=0pt \roman
+\hsize=180pt \vsize=150pt \maxdepth=4pt \topskip=10pt
+\baselineskip=12pt \lineskip=1pt \lineskiplimit=0pt \parindent=0pt
+\parfillskip=0pt plus1fil \pretolerance=10000 \tolerance=10000
+\linepenalty=10 \binoppenalty=700 \relpenalty=500
+\count5=1000 \dimen5=55pt \skip5=5.4pt plus1pt minus1pt
+\count6=500 \dimen6=20pt \skip6=3pt \count30=0
+\splittopskip=8pt \splitmaxdepth=4pt \floatingpenalty=100
+\def\Note#1{\insert5{\hsize=180pt\noindent#1\par}}
+\output{\global\advance\count30 by1
+  \shipout\vbox{\unvbox255
+    \ifvoid5\else
+      \vskip3pt\hrule width180pt height.4pt\vskip2pt\unvbox5
+    \fi
+    \unvbox6
+    \vskip8pt\hbox to180pt{\hfil Page \number\count30\hfil}}}
+
+\hbox{\bold Native insertion pages}
+\vskip6pt
+\noindent Alpha [1]\Note{[1] This footnote is real insertion material.
+Its paragraph keeps the original source origins and splits at native vertical
+breakpoints when the class reaches its page limit.} introduces the page builder.
+Body lines and footnote lines use the same font metrics, while their lists are
+selected and packaged separately. The body continues with inline math $x+y$
+and a second sentence that gives the paragraph enough material to reach a real
+page break.\par
+
+\noindent Beta [2]\Note{[2] The second note contains several sentences.
+It follows the first note within the same insertion class. Held material moves
+before output routine material and before the old contribution list.}
+demonstrates a later insertion. The compiler captures split settings when the
+insertion group closes and preserves the output order. Two classes remain
+independent.\insert6{\hbox{Class six: a second queue.}} More ordinary text follows
+the second queue and continues through the next line.\par
+
+\noindent Gamma adds a displayed formula before the final paragraph.\par
+$$x+y=7\eqno1$$
+\noindent Delta [3]\Note{[3] The final footnote verifies that output extraction
+consumes the selected class box and retains any split remainder.} closes the
+example. The final page ships through the same output routine and retains its
+own dimensions, marks, text and font programs.\par
+\end

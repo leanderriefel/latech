@@ -1,0 +1,235 @@
+# Local TeX and LaTeX conformance
+
+The suite is the compatibility work list. It records exact inputs, expected
+observables and results; it does not redefine unsupported behavior as success.
+No finite suite proves that every possible TeX program works. The target remains
+full compiler, parser, linter, LSP and WASM compatibility, with actual rendering
+and stability checks as well as source execution.
+
+## Short local loop
+
+Python 3.10+ runs the harness using only its standard library. Rust and the
+local Latech crates build the native tools. Neither a TeX
+distribution nor Git is needed for the default offline smoke cases.
+
+```powershell
+cargo build --workspace --locked
+cargo test --workspace --locked
+python scripts/conformance.py --suite smoke --strict
+python scripts/verify_conformance.py
+```
+
+The Rust checks include independently captured e-TeX DVI positions, frozen
+shipout bytes, source-file ownership and unchanged licensed Type1 font data.
+They are regression checks for those contracts, not proof of a complete engine.
+
+`scripts/check-frontends.py` exercises actual stdio LSP sessions and the public
+WASM/TypeScript API after the workspace and browser package have been built.
+It checks unsaved edits, native/WASM output parity, source locations and failed
+compile preservation. See its `--help` for explicit Node and artifact paths.
+
+`scripts/inspect_source_pdf.py native.pdf reference.dvi` is a separate, read-only
+manual geometry inspector. It compares ordered glyph names, actual TFM integer
+advances, scaled-point positions, sizes and rules against a real classic TeX DVI.
+Supply `--tfm-root` and `--pfb-root` for the explicit reference fonts. Existing
+local pypdf tooling is required only by this inspection command, never by the
+Rust engine or the standard-library conformance runner. Unsupported DVI units,
+specials and PDF graphics operations fail explicitly. A geometry match alone
+does not establish text extraction, font-program, color or raster equivalence.
+
+```powershell
+./scripts/build-wasm.ps1
+python scripts/check-frontends.py
+```
+
+## Pinned upstream inputs
+
+The default full manifest contains 24 local contracts and inventories 1,961
+upstream entries from four primary repositories: 1,985 entries in total.
+The nine local diagnostic contracts also have a focused manifest,
+`conformance/diagnostics.json`; all nine currently match complete independent
+reference transcripts, including scoped `\outer` meanings.
+
+| Repository | Entries | Purpose |
+| --- | ---: | --- |
+| TeX Live source | 5 | TRIP, e-TRIP and selected pdfTeX protocols |
+| LaTeX2e | 1,702 | Core format and required bundles |
+| LaTeX3 | 242 | expl3, package and backend cases |
+| l3build | 12 | Regression framework examples/cases |
+
+This is an input inventory. Entries without reviewed execution adapters are
+`UNADAPTED`, never passed. The original `expanded.tex` now passes its complete,
+unchanged 61-line reference transcript, including source and expansion contexts.
+The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
+its complete 17-line `.tlg`, including its configuration-file check and both
+intentional diagnostic contexts. The LaTeX2e base cases `tlb1498.lvt` and
+`github-0795.lvt` have a separate reviewed two-pass adapter for their complete
+original logs. The other 1,957 upstream entries still await
+execution adapters. TRIP and e-TRIP remain
+whole protocols: initialization, special fonts, restored runs, intentional
+errors, generated files and normalized DVI results all matter. Compiling one
+input is not a TRIP pass. The primary protocols are documented by
+[Web2c](https://www.tug.org/texinfohtml/web2c.html#Triptrap) and the
+[LaTeX regression framework](https://github.com/latex3/l3build).
+
+Fetch the pinned, unchanged source data once with Git:
+
+```powershell
+python scripts/conformance-corpus.py fetch
+python scripts/conformance-corpus.py verify
+python scripts/conformance.py --suite upstream --filter texlive-source.expanded --strict
+```
+
+The plain-format l3build adapter needs an explicitly supplied local TeX
+installation. It extracts `regression-test.tex` using the pinned, unchanged
+`l3build.ins` and `l3build.dtx`, stages the original `regression-test.cfg`, and
+loads the same installed `plain.tex` and TFM roots into fresh native and pdfTeX
+formats. It follows the reviewed `config-plain.lua` one-run pdfTeX log protocol:
+nonstop interaction, ASCII translation, upstream line-width settings and the
+pinned `l3build-check.lua` `rewrite_log` normalizer. Both complete normalized
+transcripts must equal the original `.tlg`; a live oracle mismatch blocks a pass
+even if native execution appears successful. Intentional `\show` diagnostics
+must produce the expected nonzero status, while actual native errors,
+incomplete/duplicate frames and unexecuted document tokens cannot pass.
+
+```powershell
+python scripts/conformance.py --suite upstream --filter upstream.l3build.plain-pdftex --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist
+```
+
+This is source execution and full upstream log compatibility. It does not
+establish PDF/raster compatibility or implement arbitrary l3build configurations.
+The adapter records the installed plain, hyphenation, docstrip and TFM hashes;
+its upstream runtime and support hashes are pinned in the catalog. Without the
+explicit reference/input options it reports `SKIP`, leaving offline smoke usable.
+
+Two substantial LaTeX2e base contracts are also explicitly opt-in. The adapter
+unpacks the pinned base and firstaid sources, uses that repository's pinned expl3,
+Unicode data and unchanged `test2e` support, and builds the real source format.
+It executes the actual two-pass protocol, comparing both native and live pdfTeX
+passes with the entire original `.tlg` through the pinned upstream normalizer.
+Every pass must exit zero with one complete log frame; native passes also require
+no residual document tokens. `tlb1498` checks a paragraph token in an option
+definition; `github-0795` checks command after-hooks when the original command
+closes a conditional. Source membership/bytes, licenses and configuration inputs
+are fingerprinted before extraction and retained in each run's runtime manifest.
+
+```powershell
+python scripts/conformance.py --suite upstream --filter upstream.latex2e.tlb1498 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+python scripts/conformance.py --suite upstream --filter upstream.latex2e.github-0795 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+```
+
+These are local source/log contracts. Fresh native initialization uses an explicit
+512-million-token budget per pass and can take around a minute per pass; it does
+not use an external engine's format as native output. Normal smoke and upstream
+runs without the explicit reference/input options do not start these jobs.
+This bounded adapter does not evaluate arbitrary Lua build configurations or
+establish PDF compatibility. Keep these jobs local, without scheduled Actions.
+
+Only `fetch` accesses the network. Sources stay in the ignored
+`target/conformance/upstream` cache. The lock records full commits; the catalog
+records source/baseline/configuration hashes and notices. Fetching never executes
+upstream build scripts. Dirty or unexpected checkouts are rejected instead of
+being reset. See [UPSTREAMS.md](../conformance/UPSTREAMS.md) for exact roots and
+license handling. Additional CTAN package suites can be pinned through the same
+mechanism; this initial snapshot is not the entire package ecosystem.
+
+## Execution levels and results
+
+| Result | Meaning |
+| --- | --- |
+| `PASS` | Declared semantic or PDF contract matched; its profile defines the scope |
+| `REJECTED` | Deliberately invalid input was rejected and preservation checks matched |
+| `UNSUPPORTED` | Execution, rendering or a deliberately tracked feature is incomplete |
+| `UNADAPTED` | Upstream input exists, but its real protocol is not yet executable |
+| `SKIP` | An explicitly requested oracle or rendering tool is unavailable |
+| `FAIL` / `ERROR` | Contract mismatch or harness/input error |
+| `TIMEOUT` / `LIMIT` | Bounded execution could not finish |
+
+Deliberately rejected invalid input and unsupported cases do not increment
+compiler compatibility passes. Complete intentional-diagnostic transcripts can
+pass with a nonzero process exit only when their full expected contents match.
+Scanning source, CLI exit zero and an empty log cannot establish success.
+A source-format job leaving unexecuted document tokens is unsupported. Semantic
+shipout does not prove PDF painting. Native PDF contracts check actual structure,
+embedded fonts and extracted text; opt-in raster contracts inspect decoded
+pixels. Several initial example contracts only require their heading text and
+font embedding; those do not establish mathematical placement or complete page
+content. The current optional raster check observes the first page's ink unless
+a decoded pixel hash is explicitly supplied. Expand these contracts with
+reviewed full-page references before treating them as layout compatibility.
+Exact transcript contracts require the complete frame and body, even
+when reference TeX intentionally exits nonzero.
+The source execution commands `\show`, `\showthe`, and `\showtokens` continue
+execution after reporting; the source CLI returns a nonzero status when the
+completed job contains those diagnostic reports. See the
+[diagnostic protocol](../conformance/fixtures/diagnostics/README.md) for exact
+reference settings and transcript handling.
+
+Reports and logs are written under `target/conformance/runs/<run-id>`, including
+PIDs, exit codes, timings, contract observations and reference comparisons.
+Every test gets an isolated workspace; input caches and expected results are
+preserved. Process trees are owned and cleaned up, with time and output bounds.
+
+## Longer local runs
+
+```powershell
+python scripts/conformance.py --suite full --strict
+python scripts/conformance.py --suite full --filter diagnostic- --strict
+python scripts/conformance.py --suite smoke --reference --reference-bin D:/texlive/2026/bin/windows --strict
+```
+
+`--filter`, `--limit`, `--timeout`, `--binary` and `--run-id` select and bound work.
+The full suite currently reports compatibility gaps; its strict nonzero status
+is intentional evidence of incomplete coverage. Do not update upstream expected
+results to make it green. Add the missing adapter or compiler behavior, then
+compare the actual output again.
+The CLI's explicit `paragraph_end` token metadata identifies primitive aliases;
+the reader checks its structured position, rather than guessing alias names or
+reading markers from quoted source text. Ordinary emitted document text remains
+an unsupported execution result in the token-inspection profile.
+Both full and upstream selections require their catalog file; a missing catalog
+is an error before any execution. Reports record the complete inventory and the
+eligible, filtered and selected counts so a filtered run cannot imply full-suite
+coverage. Smoke remains usable without the catalog or upstream cache.
+
+A real-kernel article with a preexisting auxiliary file is separately opt-in:
+
+```powershell
+cargo build --release --workspace --locked
+python scripts/check-kernel.py --texmf-root D:/texlive/2026/texmf-dist
+```
+
+It permits an explicit 512-million-token initialization budget and a 150-second
+per-process timeout, uses the supplied kernel/font metric files, and verifies
+semantic shipout and auxiliary bytes. It is not part of smoke. Add
+`--reference-bin D:/texlive/2026/bin/windows` to run the installed oracle as well.
+External engines are verification tools and never provide native compiler output.
+
+## GitHub Actions allowance
+
+All substantial conformance, rendering, kernel and performance runs stay local.
+There is no automatic full-suite workflow, cron schedule or remote run in this
+change. Occasional explicitly selected GitHub checks can be added when needed;
+keep those small and bounded. Local corpus fetching does not consume Actions
+minutes. A reduced test subset cannot justify a compiler speed claim.
+
+## Compatibility work order
+
+1. Adapt the complete TRIP/e-TRIP protocols, including intentional diagnostics,
+   special fonts, format restoration and DVI normalization. Extend diagnostics
+   and recoverable error handling required by those protocols.
+2. Execute unchanged LaTeX2e and expl3 cases with their actual test support files,
+   engine-specific baselines and normalization rules. Keep package configuration
+   and required assets attached to each case.
+3. Connect semantic shipout to actual source-driven PDFs; verify every page,
+   font face, rule and special with geometry, text and reviewed rendered images.
+   Add multipass references, package graphics and representative real documents.
+4. Extend recoverable parser/linter and framed LSP cases alongside each compiler
+   family, including malformed sources, unsaved dependency edits and navigation.
+5. Broaden the public WASM/TypeScript math suite with independently checked
+   formula structure, metrics and visuals, plus native parity and buffer safety.
+6. Add bounded generated-input and mutation campaigns for hangs, crashes and
+   resource use, then measure representative supported workloads locally.
+
+These are cumulative gates. Passing a reduced profile cannot replace the
+remaining source, rendering, editor or math work.

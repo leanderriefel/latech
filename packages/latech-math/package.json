@@ -1,0 +1,18 @@
+{
+  "name": "@latech/math",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Native Rust math, PDF compilation, and source analysis through WebAssembly",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./wasm": "./latech_wasm.wasm"
+  },
+  "files": ["dist", "latech_wasm.wasm", "README.md", "FONT-LICENSE.txt"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/build-wasm.ps1",
+    "demo": "node demo/serve.mjs"
+  },
+  "devDependencies": { "typescript": "^5.1.6" }
+}

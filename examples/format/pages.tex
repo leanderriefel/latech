@@ -1,0 +1,16 @@
+% Source-profile page execution; the CLI reports semantic pages, not painted PDF.
+% Run with: latech run-format examples/format/init.tex examples/format/pages.tex
+\hsize=40pt \vsize=10pt \maxdepth=1pt \topskip=3pt
+\output{\message{Page: penalty=\the\outputpenalty;
+  height=\the\ht255; depth=\the\dp255;
+  first=\firstmark; bottom=\botmark; empty-list=\the\lastnodetype}
+  \shipout\box255}
+\mark{first}
+\hrule width 20pt height 2pt depth 1pt
+\penalty0
+\vskip3pt
+\write16{Deferred page write: bottom=\botmark}
+\hrule width 30pt height 4pt depth 2pt
+\penalty-10000
+\message{After output: deadcycles=\the\deadcycles}
+\end

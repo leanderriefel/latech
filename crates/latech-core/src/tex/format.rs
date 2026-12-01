@@ -1,0 +1,273 @@
+//! Reusable, immutable source formats. No external TeX process or native article
+//! bootstrap participates in restoration. Native persisted bytes are versioned
+//! separately from host filesystem lookup and publication policy.
+
+use super::*;
+
+mod persist;
+
+const EVERY_JOB_INDEX: u16 = 45000;
+
+/// A source-executed INITEX snapshot captured at an explicitly enabled `dump`.
+///
+/// Each job owns mutable registers, meanings and execution stacks. Immutable
+/// macro bodies, source bytes and stored box trees are shared through `Rc`.
+/// Saved origins retain their original offsets; new job files are appended.
+/// This type is an in-process format, not a TeX Live `.fmt` file codec.
+pub struct TexFormat {
+    input_mode: TexInputMode,
+    characters: characters::State,
+    fonts: fonts::State,
+    boxes: boxes::State,
+    hyphenation: hyphenation::State,
+    integer_parameters: [i64; 6],
+    primitive_labels: Vec<(Primitive, u32)>,
+    measurements: dimensions::State,
+    latex: latex::State,
+    ascii_catcodes: [CatCode; 128],
+    unicode_catcodes: HashMap<char, CatCode>,
+    source_map: SourceMap,
+    name_ids: HashMap<String, u32>,
+    bindings: bindings::Bindings,
+    counts: HashMap<u16, i64>,
+    next_count: u16,
+    toks: HashMap<u16, Rc<[TexToken]>>,
+    next_toks: u16,
+    conditional_relax: Option<u32>,
+    runtime: runtime::State,
+    dump_origin: Origin,
+    initialization_tokens: usize,
+    input_bytes: usize,
+}
+
+impl TexFormat {
+    pub fn input_mode(&self) -> TexInputMode {
+        self.input_mode
+    }
+
+    pub fn source_map(&self) -> &SourceMap {
+        &self.source_map
+    }
+
+    pub fn dump_origin(&self) -> Origin {
+        self.dump_origin
+    }
+
+    pub fn initialization_token_count(&self) -> usize {
+        self.initialization_tokens
+    }
+
+    /// Restore a new, independent job, including its one-time `everyjob` hook.
+    /// Date/time is refreshed by the normal host clock rather than inherited
+    /// from initialization. A provider can override that clock below.
+    pub fn start_job<'a>(
+        &self,
+        source: &'a str,
+        path: &str,
+    ) -> Result<TexEngine<'a>, CompileError> {
+        if self.source_map.sources.len() >= MAX_INPUT_FILES {
+            return Err(self.source_map.error(
+                self.dump_origin,
+                "format source count leaves no room for a new job",
+            ));
+        }
+        if source.len() > MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
+            return Err(self.source_map.error(
+                self.dump_origin,
+                "format and new job exceed the source byte budget",
+            ));
+        }
+        let base = self
+            .source_map
+            .sources
+            .last()
+            .map_or(Some(0), |file| file.span.end.checked_add(1))
+            .and_then(|base| base.checked_add(source.len()).map(|end| (base, end)))
+            .ok_or_else(|| {
+                self.source_map
+                    .error(self.dump_origin, "format source address space overflow")
+            })?;
+        // Construction refreshes the clock and gives every transient subsystem
+        // its normal empty state. No bootstrap source is executed here.
+        let mut engine = TexEngine::new(source);
+        engine.input_mode = self.input_mode;
+        engine.input_mode_locked = true;
+        engine.runtime = self.runtime.format_job();
+        let clock = engine.runtime.job_clock_values();
+        engine.characters = self.characters.clone();
+        engine.fonts = self.fonts.clone_for_format();
+        engine.boxes = self.boxes.clone_for_format();
+        engine.hyphenation = self.hyphenation.clone();
+        engine.integer_parameters = self.integer_parameters;
+        engine.primitive_labels = self.primitive_labels.clone();
+        engine.measurements = self.measurements.clone_for_format();
+        engine.latex = self.latex.clone_for_format();
+        engine.ascii_catcodes = self.ascii_catcodes;
+        engine.unicode_catcodes = self.unicode_catcodes.clone();
+        engine.source_map = self.source_map.clone();
+        engine.source_map.binary_main = engine.source_map.binary_sources.len();
+        engine.source_index = engine.source_map.sources.len();
+        engine.source_map.main_source = engine.source_index;
+        engine.source_base = base.0;
+        engine.source_map.sources.push(SourceFile {
+            path: path.to_owned(),
+            text: Rc::clone(&engine.source),
+            span: Span {
+                start: base.0,
+                end: base.1,
+            },
+            included_from: None,
+        });
+        engine.input_bytes = self.input_bytes + source.len();
+        engine.name_ids = self.name_ids.clone();
+        engine.bindings = self.bindings.clone();
+        engine.counts = self.counts.clone();
+        engine.counts.extend(clock);
+        engine.next_count = self.next_count;
+        engine.toks = self.toks.clone();
+        engine.next_toks = self.next_toks;
+        engine.conditional_relax = self.conditional_relax;
+        engine.prepare_input_line();
+        engine.replay_every_job()?;
+        Ok(engine)
+    }
+
+    pub fn start_job_with_provider<'a>(
+        &self,
+        source: &'a str,
+        path: &str,
+        provider: &'a mut dyn InputProvider,
+    ) -> Result<TexEngine<'a>, CompileError> {
+        let clock = provider.job_clock();
+        let mut engine = self.start_job(source, path)?;
+        if let Some(clock) = clock {
+            engine.set_job_clock(clock);
+        }
+        engine.provider = Some(provider);
+        Ok(engine)
+    }
+}
+
+impl TexEngine<'_> {
+    /// Opt in to terminating INITEX at `dump` and capturing an in-memory format.
+    /// Ordinary INITEX still rejects unsupported persistent format output.
+    pub fn enable_format_capture(&mut self) -> Result<(), &'static str> {
+        if !self.runtime.initialization || self.raw_tokens != 0 || self.runtime.finished {
+            return Err("format capture must be enabled before executing initialization source");
+        }
+        self.runtime.capture_format = true;
+        Ok(())
+    }
+
+    /// Capture only after the actual primitive `dump` completed successfully.
+    /// Staged outputs/messages are job results and never replay in later jobs.
+    pub fn capture_format(&self) -> Result<TexFormat, CompileError> {
+        if self.source_map.main_source().is_none() {
+            return Err(self.source_map.error(
+                self.source_map.main_origin(),
+                "format provenance was already drained; capture before taking the source map",
+            ));
+        }
+        let origin = self.runtime.dump_origin.ok_or_else(|| {
+            self.source_map.error(
+                self.source_map.main_origin(),
+                "initialization did not finish with an enabled \\dump",
+            )
+        })?;
+        self.check_format_boundary(origin)?;
+        let mut source_map = self.source_map.clone();
+        source_map.generated_files.clear();
+        source_map.warnings.clear();
+        Ok(TexFormat {
+            input_mode: self.input_mode,
+            characters: self.characters.clone(),
+            fonts: self.fonts.clone_for_format(),
+            boxes: self.snapshot_alignment_registers()?,
+            hyphenation: self.hyphenation.clone(),
+            integer_parameters: self.integer_parameters,
+            primitive_labels: self.primitive_labels.clone(),
+            measurements: self.measurements.clone_for_format(),
+            latex: self.latex.clone_for_format(),
+            ascii_catcodes: self.ascii_catcodes,
+            unicode_catcodes: self.unicode_catcodes.clone(),
+            source_map,
+            name_ids: self.name_ids.clone(),
+            bindings: self.bindings.clone(),
+            counts: self.counts.clone(),
+            next_count: self.next_count,
+            toks: self.toks.clone(),
+            next_toks: self.next_toks,
+            conditional_relax: self.conditional_relax,
+            runtime: self.runtime.format_job(),
+            dump_origin: origin,
+            initialization_tokens: self.raw_tokens,
+            input_bytes: self.input_bytes,
+        })
+    }
+
+    pub(super) fn check_format_boundary(&self, origin: Origin) -> Result<(), CompileError> {
+        if let Some(message) = self.page.format_boundary_error() {
+            return Err(self.source_map.error(origin, message));
+        }
+        if !self.groups.is_empty() || !self.conditionals.is_empty() || !self.undo.is_empty() {
+            return Err(self.source_map.error(
+                origin,
+                "cannot capture a format inside an unfinished group or conditional",
+            ));
+        }
+        if self.definition_scanner_depth != 0
+            || self.definition_depth != 0
+            || self.expanded_token_depth != 0
+            || self.literal_collection
+            || self.number_depth != 0
+            || self.scanning_input_name
+        {
+            return Err(self.source_map.error(
+                origin,
+                "cannot capture a format during token or operand scanning",
+            ));
+        }
+        if let Some(message) = [
+            self.fonts.format_boundary_error(),
+            self.boxes.format_boundary_error(),
+            self.measurements.format_boundary_error(),
+            self.latex.format_boundary_error(),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+        {
+            return Err(self.source_map.error(origin, message));
+        }
+        Ok(())
+    }
+
+    fn replay_every_job(&mut self) -> Result<(), CompileError> {
+        let hook = self.tok_value(EVERY_JOB_INDEX);
+        let Some(first) = hook.first() else {
+            return Ok(());
+        };
+        let call = self.source_map.main_origin();
+        self.check_trace_capacity(call)?;
+        let name = self.intern("everyjob");
+        let trace = self.source_map.expansions.len() as u32;
+        self.source_map.expansions.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(call, "could not allocate everyjob provenance")
+        })?;
+        self.source_map.expansions.push(crate::ExpansionTrace {
+            call,
+            definition: first.origin,
+            name,
+        });
+        let tokens = hook
+            .iter()
+            .copied()
+            .map(|mut token| {
+                token.origin.expansion = Some(trace);
+                token
+            })
+            .collect();
+        self.push_replay(tokens, false, call)
+    }
+}

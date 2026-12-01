@@ -1,0 +1,406 @@
+//! Job metadata and an explicit, unformatted initialization profile.
+use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
+use crate::{CompileError, Origin};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Command {
+    Year,
+    Month,
+    Day,
+    Time,
+    Jobname,
+    Creationdate,
+    Shellescape,
+    Etexversion,
+    Etexrevision,
+    Currentgrouplevel,
+    Currentgrouptype,
+    Currentiflevel,
+    Currentiftype,
+    Currentifbranch,
+    Interactionmode,
+    Batchmode,
+    Nonstopmode,
+    Scrollmode,
+    Errorstopmode,
+    End,
+    Dump,
+}
+impl Command {
+    pub(super) fn parameter(self) -> Option<u16> {
+        match self {
+            Self::Year => Some(40020),
+            Self::Month => Some(40021),
+            Self::Day => Some(40022),
+            Self::Time => Some(40023),
+            _ => None,
+        }
+    }
+    pub(super) fn expandable(self) -> bool {
+        matches!(
+            self,
+            Self::Jobname | Self::Creationdate | Self::Etexrevision
+        )
+    }
+    pub(super) fn assignment(self) -> bool {
+        self.parameter().is_some()
+            || self == Self::Interactionmode
+            || self.selected_interaction().is_some()
+    }
+    fn selected_interaction(self) -> Option<u8> {
+        match self {
+            Self::Batchmode => Some(0),
+            Self::Nonstopmode => Some(1),
+            Self::Scrollmode => Some(2),
+            Self::Errorstopmode => Some(3),
+            _ => None,
+        }
+    }
+}
+pub(super) struct State {
+    pub(super) initialization: bool,
+    pub(super) finished: bool,
+    /// The explicit article bootstrap has Unicode character conveniences and
+    /// bundled input fallbacks which must never leak into a source format.
+    pub(super) native_bootstrap: bool,
+    pub(super) capture_format: bool,
+    pub(super) dump_origin: Option<Origin>,
+    pub(super) stop_token: Option<TexToken>,
+    // TeX keeps this state outside eqtb: neither groups nor globaldefs restore
+    // it. The headless host retains structured diagnostics and fails on errors
+    // in every mode; terminal prompting, recovery and print-selector control
+    // are not provided by this execution profile.
+    interaction_mode: u8,
+    // This timestamp is job metadata, independent from mutable TeX registers.
+    // A provider supplies civil minute precision without a known time zone.
+    creation_date: String,
+    clock_values: [i64; 4],
+}
+impl Default for State {
+    fn default() -> Self {
+        let (clock_values, creation_date) = native_job_time();
+        Self {
+            initialization: false,
+            finished: false,
+            native_bootstrap: true,
+            capture_format: false,
+            dump_origin: None,
+            stop_token: None,
+            interaction_mode: 3,
+            creation_date,
+            clock_values,
+        }
+    }
+}
+impl State {
+    pub(super) fn format_interaction_mode(&self) -> u8 {
+        self.interaction_mode
+    }
+
+    pub(super) fn from_format_interaction_mode(interaction_mode: u8) -> Option<Self> {
+        (interaction_mode <= 3).then(|| Self {
+            native_bootstrap: false,
+            interaction_mode,
+            ..Self::default()
+        })
+    }
+
+    pub(super) fn job_clock_values(&self) -> [(u16, i64); 4] {
+        std::array::from_fn(|offset| (40020 + offset as u16, self.clock_values[offset]))
+    }
+
+    pub(super) fn format_job(&self) -> Self {
+        Self {
+            native_bootstrap: false,
+            interaction_mode: self.interaction_mode,
+            ..Self::default()
+        }
+    }
+}
+impl TexEngine<'_> {
+    pub fn set_job_clock(&mut self, clock: crate::JobClock) {
+        self.runtime.clock_values = [clock.year(), clock.month(), clock.day(), clock.time()];
+        self.runtime.creation_date = format!(
+            "D:{:04}{:02}{:02}{:02}{:02}",
+            clock.year(),
+            clock.month(),
+            clock.day(),
+            clock.time() / 60,
+            clock.time() % 60,
+        );
+        for (index, value) in self.runtime.job_clock_values() {
+            self.assign_count_value(index, value, true);
+        }
+    }
+    pub(super) fn register_runtime_primitives(&mut self) {
+        for (name, command) in [
+            ("year", Command::Year),
+            ("month", Command::Month),
+            ("day", Command::Day),
+            ("time", Command::Time),
+            ("jobname", Command::Jobname),
+            ("creationdate", Command::Creationdate),
+            ("pdfcreationdate", Command::Creationdate),
+            ("shellescape", Command::Shellescape),
+            ("pdfshellescape", Command::Shellescape),
+            ("eTeXversion", Command::Etexversion),
+            ("eTeXrevision", Command::Etexrevision),
+            ("currentgrouplevel", Command::Currentgrouplevel),
+            ("currentgrouptype", Command::Currentgrouptype),
+            ("currentiflevel", Command::Currentiflevel),
+            ("currentiftype", Command::Currentiftype),
+            ("currentifbranch", Command::Currentifbranch),
+            ("interactionmode", Command::Interactionmode),
+            ("batchmode", Command::Batchmode),
+            ("nonstopmode", Command::Nonstopmode),
+            ("scrollmode", Command::Scrollmode),
+            ("errorstopmode", Command::Errorstopmode),
+        ] {
+            let id = self.intern(name);
+            self.bindings.insert(
+                Key::Control(id),
+                Meaning::Primitive(Primitive::Runtime(command)),
+            );
+        }
+        self.counts.extend(self.runtime.job_clock_values());
+    }
+    pub(super) fn configure_initialization(&mut self) {
+        self.runtime.initialization = true;
+        self.runtime.native_bootstrap = false;
+        self.token_budget = super::MAX_INITIALIZATION_TOKEN_BUDGET;
+        self.ascii_catcodes = [CatCode::Other; 128];
+        for c in b'A'..=b'Z' {
+            self.ascii_catcodes[c as usize] = CatCode::Letter;
+        }
+        for c in b'a'..=b'z' {
+            self.ascii_catcodes[c as usize] = CatCode::Letter;
+        }
+        for (c, cat) in [
+            (b'\\', CatCode::Escape),
+            (b'%', CatCode::Comment),
+            (b'\r', CatCode::EndOfLine),
+            (b' ', CatCode::Space),
+            (0, CatCode::Ignored),
+            (127, CatCode::Invalid),
+        ] {
+            self.ascii_catcodes[c as usize] = cat;
+        }
+        self.measurements.em = 0;
+        self.measurements.ex = 0;
+        self.measurements.ex_known = true;
+        let names = &self.source_map.names;
+        self.bindings.retain(|key, meaning| {
+            let Key::Control(id) = key else {
+                return false;
+            };
+            let name = &names[*id as usize];
+            if name.starts_with("latech@")
+                || matches!(
+                    name.as_str(),
+                    "newcount"
+                        | "newif"
+                        | "newtoks"
+                        | "newdimen"
+                        | "newskip"
+                        | "newmuskip"
+                        | "newlength"
+                        | "newbox"
+                        | "newcounter"
+                        | "setcounter"
+                        | "addtocounter"
+                        | "stepcounter"
+                        | "value"
+                        | "arabic"
+                        | "roman"
+                        | "Roman"
+                        | "alph"
+                        | "Alph"
+                )
+            {
+                return false;
+            }
+            match meaning {
+                Meaning::Token(_) => matches!(name.as_str(), "par" | " "),
+                Meaning::Primitive(
+                    Primitive::Latex(_)
+                    | Primitive::Newcommand
+                    | Primitive::Renewcommand
+                    | Primitive::Providecommand
+                    | Primitive::Newenvironment
+                    | Primitive::Renewenvironment
+                    | Primitive::Newcount
+                    | Primitive::Include
+                    | Primitive::Makeatletter
+                    | Primitive::Makeatother,
+                ) => false,
+                _ => true,
+            }
+        });
+        self.register_initialization_parameters();
+        self.register_hyphenation_primitives();
+        self.register_initialization_mode_primitives();
+        self.register_page_primitives();
+        self.register_paragraph_primitives();
+        self.register_discretionary_primitives();
+        for (name, command) in [("end", Command::End), ("dump", Command::Dump)] {
+            let id = self.intern(name);
+            let primitive = Primitive::Runtime(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+    pub(super) fn runtime_integer(&self, command: Command) -> Option<i64> {
+        match command {
+            Command::Etexversion => Some(2),
+            Command::Currentgrouplevel => Some(self.group_depth() as i64),
+            Command::Currentgrouptype => Some(
+                self.groups
+                    .last()
+                    .map_or(0, |group| i64::from(group.source_type)),
+            ),
+            Command::Currentiflevel => Some(self.conditionals.len() as i64),
+            Command::Currentiftype => Some(
+                self.conditionals
+                    .last()
+                    .map_or(0, |conditional| i64::from(conditional.type_code)),
+            ),
+            Command::Currentifbranch => Some(self.conditionals.last().map_or(0, |conditional| {
+                if conditional.pending {
+                    0
+                } else if conditional.in_else {
+                    -1
+                } else {
+                    1
+                }
+            })),
+            Command::Interactionmode => Some(i64::from(self.runtime.interaction_mode)),
+            Command::Shellescape => Some(0),
+            _ => command.parameter().map(|index| self.count_value(index)),
+        }
+    }
+    pub(super) fn execute_runtime(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        global: bool,
+    ) -> Result<(), CompileError> {
+        if let Some(index) = command.parameter() {
+            return self.assign_count(index, global, origin);
+        }
+        if let Some(mode) = command.selected_interaction() {
+            self.runtime.interaction_mode = mode;
+            return Ok(());
+        }
+        match command {
+            Command::Interactionmode => {
+                self.consume_optional_equals()?;
+                let value = self.read_integer(origin)?;
+                if !(0..=3).contains(&value) {
+                    return Err(self.source_map.error(
+                        origin,
+                        "interaction mode must be 0=batch, 1=nonstop, 2=scroll, or 3=errorstop",
+                    ));
+                }
+                self.runtime.interaction_mode = value as u8;
+                Ok(())
+            }
+            Command::End => {
+                if self.in_box_builder() || !self.groups.is_empty() || !self.conditionals.is_empty()
+                {
+                    return Err(self.source_map.error(
+                        origin,
+                        "job end inside an unfinished group, conditional or box",
+                    ));
+                }
+                if !self.end_source_pages(origin)? {
+                    return Ok(());
+                }
+                self.runtime.finished = true;
+                Ok(())
+            }
+            Command::Dump => {
+                if !self.end_source_pages(origin)? {
+                    return Ok(());
+                }
+                if !self.runtime.initialization || !self.runtime.capture_format {
+                    return Err(self.source_map.error(
+                        origin,
+                        "\\dump requires explicitly enabled format capture and host-selected format output",
+                    ));
+                }
+                self.check_format_boundary(origin)?;
+                self.runtime.dump_origin = Some(origin);
+                self.runtime.finished = true;
+                Ok(())
+            }
+            _ => Err(self.source_map.error(
+                origin,
+                "job metadata value requires an integer or expansion context",
+            )),
+        }
+    }
+    pub(super) fn expand_runtime(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let text = if command == Command::Creationdate {
+            self.runtime.creation_date.clone()
+        } else if command == Command::Etexrevision {
+            ".0".to_owned()
+        } else {
+            let path = self.source_map.sources[self.source_map.main_source]
+                .path
+                .replace('\\', "/");
+            let file = path.rsplit('/').next().unwrap_or("texput");
+            file.rsplit_once('.')
+                .map_or(file, |(stem, _)| stem)
+                .to_owned()
+        };
+        self.push_replay(
+            self.input_mode
+                .characters(&text)
+                .map(|c| TexToken {
+                    kind: if c == ' ' {
+                        TexTokenKind::Space
+                    } else {
+                        TexTokenKind::Character(c, CatCode::Other)
+                    },
+                    origin,
+                })
+                .collect(),
+            false,
+            origin,
+        )
+    }
+}
+
+/// Capture the actual native UTC instant once. WASM has no implicit clock import,
+/// so its fallback is the Unix epoch until a host supplies a civil job clock.
+fn native_job_time() -> ([i64; 4], String) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    #[cfg(target_arch = "wasm32")]
+    let seconds = 0_u64;
+    let days = (seconds / 86400) as i64 + 719468;
+    let era = days.div_euclid(146097);
+    let doe = days - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    let time = (seconds % 86400 / 60) as i64;
+    let creation_date = format!(
+        "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
+        time / 60,
+        time % 60,
+        seconds % 60,
+    );
+    ([year, month, day, time], creation_date)
+}

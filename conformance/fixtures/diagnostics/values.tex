@@ -1,0 +1,19 @@
+% Project-authored reference fixture; showthe expands the internal quantity only.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\immediate\write-1{START}
+\count9=-2147483647 \showthe\count9
+\dimen7=-1.25pt \showthe\dimen7
+\skip8=1pt plus2fil minus3fill \showthe\skip8
+\muskip2=3.5mu plus4mu minus5mu \showthe\muskip2
+\def\foo{expanded}\toks4={#\foo\noexpand\foo{nested}}\showthe\toks4
+\countdef\counter9 \showthe\counter
+\def\reg{\count9}\showthe\reg
+\showthe\catcode`A
+\showthe\font
+\showthe\lastpenalty
+\showthe\numexpr100+20+3\relax
+\showthe\dimexpr1pt+2pt\relax
+\showthe\glueexpr1pt plus2fil+3pt plus4fil\relax
+\immediate\write-1{END}
+\end

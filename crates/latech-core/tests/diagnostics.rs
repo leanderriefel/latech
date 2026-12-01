@@ -1,0 +1,129 @@
+use latech_core::{CatCode, TexEngine, TexTokenKind};
+
+fn messages(source: &str) -> (usize, Vec<String>) {
+    let mut engine = TexEngine::new_initialization(source);
+    while let Some(token) = engine.next().unwrap() {
+        assert!(
+            matches!(
+                token.kind,
+                TexTokenKind::Space
+                    | TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup)
+            ) || matches!(token.kind, TexTokenKind::Control(id) if engine.name(id) == "par"),
+            "unexecuted token: {:?}",
+            token.kind
+        );
+    }
+    (
+        engine.diagnostic_count(),
+        engine
+            .take_source_map()
+            .warnings
+            .into_iter()
+            .map(|warning| warning.message)
+            .collect(),
+    )
+}
+
+#[test]
+fn csname_context_is_live_nested_and_restored_after_both_name_scanners() {
+    let (_, actual) = messages(
+        r"\catcode123=1 \catcode125=2 \catcode35=6
+\def\Context{\ifincsname name\else outside\fi}
+\message{\Context}
+\expandafter\def\csname\Context\endcsname{found}
+\message{\name}
+\message{\ifcsname\Context\endcsname yes\else no\fi}
+\message{\Context}
+\let\Alias\ifincsname
+\message{\unless\Alias out\else bad\fi}
+\iftrue\else\ifincsname bad\fi\fi
+\message{finished}\end",
+    );
+    assert_eq!(
+        actual,
+        [
+            "TeX message: outside",
+            "TeX message: found",
+            "TeX message: yes",
+            "TeX message: outside",
+            "TeX message: out",
+            "TeX message: finished",
+        ]
+    );
+}
+
+#[test]
+fn conversion_brace_seek_expands_and_skips_temporary_relax_commands() {
+    let (_, actual) = messages(
+        r"\catcode123=1 \catcode125=2 \catcode35=6
+\def\Gap{ }\def\Bad{bad}
+\message{\expanded\relax\Gap\noexpand\Bad{\ifincsname bad\else good\fi}}
+\message{\detokenize\relax{\Bad}}
+\message{\unexpanded\relax{literal}}
+\end",
+    );
+    assert_eq!(
+        actual,
+        [
+            "TeX message: good",
+            r"TeX message: \Bad ",
+            "TeX message: literal",
+        ]
+    );
+}
+
+#[test]
+fn parameter_characters_survive_meaning_and_macro_equality() {
+    let (_, actual) = messages(
+        r"\catcode123=1 \catcode125=2 \catcode35=6
+\def\Hash#1{#1}\catcode33=6 \def\Bang!1{!1}
+\message{\ifx\Hash\Bang bad\else distinct\fi}
+\message{\meaning\Bang}
+\catcode33=12 \show\Bang
+\message{continued}\end",
+    );
+    assert_eq!(actual[0], "TeX message: distinct");
+    assert_eq!(actual[1], "TeX message: macro:!1->!1");
+    assert!(actual[2].starts_with("TeX diagnostic: > \\Bang=macro:\n!1->!1.\n"));
+    assert_eq!(actual[3], "TeX message: continued");
+}
+
+#[test]
+fn shows_keep_raw_tokens_and_continue_without_the_error_count_limit() {
+    let source = format!(
+        "\\catcode123=1 \\catcode125=2 \\catcode35=6 \\def\\Target{{expanded}}\n{}\\showtokens{{\\Target#}}\n\\message{{completed}}\\end",
+        "\\show\\Target\n".repeat(120)
+    );
+    let (count, actual) = messages(&source);
+    assert_eq!(count, 121);
+    assert!(actual[120].starts_with("TeX diagnostic: > \\Target ##.\n"));
+    assert_eq!(actual.last().unwrap(), "TeX message: completed");
+}
+
+#[test]
+fn meaning_retains_raw_characters_while_building_an_internal_string() {
+    let source = "\\catcode123=1 \\catcode125=2 \\catcode0=12 \\def\\Raw{\0}\\edef\\Saved{\\meaning\\Raw}\\Saved\\end";
+    let mut engine = TexEngine::new_initialization(source);
+    let mut actual = String::new();
+    while let Some(token) = engine.next().unwrap() {
+        match token.kind {
+            TexTokenKind::Character(ch, _) => actual.push(ch),
+            TexTokenKind::Space => actual.push(' '),
+            other => panic!("unexpected token: {other:?}"),
+        }
+    }
+    assert_eq!(actual.trim_matches(' '), "macro:->\0");
+}
+
+#[test]
+fn literal_lf_tokens_are_distinct_from_the_diagnostic_printers_line_breaks() {
+    let (count, actual) = messages(
+        r"\catcode123=1 \catcode125=2 \catcode94=7 \catcode10=12
+\newlinechar=-1 \showtokens{L^^JR}
+\newlinechar=10 \showtokens{L^^JR}
+\end",
+    );
+    assert_eq!(count, 2);
+    assert!(actual[0].starts_with("TeX diagnostic: > L^^JR.\n"));
+    assert!(actual[1].starts_with("TeX diagnostic: > L\nR.\n"));
+}

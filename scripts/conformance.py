@@ -1,0 +1,1193 @@
+#!/usr/bin/env python3
+"""Local, dependency-free execution contracts; never equate scanning with compilation."""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", "l3build-latex2e-base"}
+BAD = {"FAIL", "ERROR", "TIMEOUT", "LIMIT"}
+MAX_LOG = 32 * 1024 * 1024
+ADAPTER_FIELDS = {"profile", "workspace", "init", "expect", "reference", "purpose", "managed_outputs", "include_dirs", "max_tokens", "extra_files", "l3build"}
+
+
+class ContractError(Exception):
+    pass
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def report_value(value):
+    if isinstance(value, dict):
+        return {key: report_value(item) for key, item in value.items() if key not in {"stdout", "stderr"}}
+    if isinstance(value, list):
+        return [report_value(item) for item in value]
+    return value
+
+
+def within(root, relative):
+    relative = Path(relative)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ContractError(f"expected a contained relative path: {relative}")
+    result = (root / relative).resolve()
+    if not result.is_relative_to(root.resolve()):
+        raise ContractError(f"path escapes its workspace: {relative}")
+    return result
+
+
+def load_cases(manifest, catalog):
+    value = json.loads(manifest.read_text(encoding="utf-8"))
+    if value.get("version") != 1 or not isinstance(value.get("cases"), list):
+        raise ContractError("manifest requires version:1 and a cases array")
+    cases = [(case, False) for case in value["cases"]]
+    if catalog.exists():
+        value = json.loads(catalog.read_text(encoding="utf-8"))
+        if value.get("version") != 1 or not isinstance(value.get("cases"), list):
+            raise ContractError("upstream catalog requires version:1 and a cases array")
+        cases.extend((case, True) for case in value["cases"])
+    seen = set()
+    result = []
+    for original, upstream in cases:
+        if not isinstance(original, dict):
+            raise ContractError("each case must be an object")
+        case = dict(original)
+        identity = case.get("id")
+        if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", identity):
+            raise ContractError(f"invalid case id: {identity!r}")
+        if identity in seen:
+            raise ContractError(f"duplicate case id: {identity}")
+        seen.add(identity)
+        case["catalogEntry"] = upstream
+        case["adapted"] = not upstream or isinstance(case.get("adapter"), dict)
+        if upstream and case["adapted"]:
+            adapter = case["adapter"]
+            unexpected = set(adapter) - ADAPTER_FIELDS
+            if unexpected:
+                raise ContractError(f"adapter cannot replace catalog identity or provenance fields: {sorted(unexpected)}")
+            case.update(adapter)
+        if case.get("purpose", "compatibility") not in {"compatibility", "reject", "unsupported"}:
+            raise ContractError(f"unknown case purpose for {identity}: {case['purpose']!r}")
+        result.append(case)
+    return result
+
+
+def case_counts(cases):
+    upstream = sum(bool(case["catalogEntry"]) for case in cases)
+    return {"local": len(cases) - upstream, "upstream": upstream, "total": len(cases)}
+
+
+def scope_summary(scope):
+    def counts(name):
+        value = scope.get(name)
+        return "not selected" if value is None else f"{value['local']} local + {value['upstream']} upstream ({value['total']} total)"
+    presence = "present" if scope["catalogPresent"] else "absent"
+    requirement = "required" if scope["catalogRequired"] else "optional for smoke"
+    return (f"Inventory: {counts('inventory')}\n"
+            f"Suite-eligible: {counts('suiteEligible')}; after filter: {counts('filtered')}; selected: {counts('selected')}\n"
+            f"Selection: suite={scope['suite']}; filter={scope['filter']!r}; limit={scope['limit']}\n"
+            f"Catalog: {presence}, {requirement}: {scope['catalogPath']}\n")
+
+
+class WindowsOwnedJob:
+    """A private kernel-owned process tree; closing the handle kills its members.
+
+    The child is a gated Python wrapper, so assignment happens before it can
+    create the requested executable. PID reuse and a parent exiting before its
+    descendants cannot detach those descendants from this ownership boundary.
+    """
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [("processTime", ctypes.c_longlong), ("jobTime", ctypes.c_longlong),
+                        ("flags", wintypes.DWORD), ("minimumWorkingSet", ctypes.c_size_t),
+                        ("maximumWorkingSet", ctypes.c_size_t), ("activeProcessLimit", wintypes.DWORD),
+                        ("affinity", ctypes.c_size_t), ("priorityClass", wintypes.DWORD),
+                        ("schedulingClass", wintypes.DWORD)]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in ("readOperations", "writeOperations", "otherOperations", "readBytes", "writeBytes", "otherBytes")]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [("basic", BasicLimits), ("io", IoCounters),
+                        ("processMemoryLimit", ctypes.c_size_t), ("jobMemoryLimit", ctypes.c_size_t),
+                        ("peakProcessMemoryUsed", ctypes.c_size_t), ("peakJobMemoryUsed", ctypes.c_size_t)]
+
+        class Accounting(ctypes.Structure):
+            _fields_ = [("totalUserTime", ctypes.c_longlong), ("totalKernelTime", ctypes.c_longlong),
+                        ("periodUserTime", ctypes.c_longlong), ("periodKernelTime", ctypes.c_longlong),
+                        ("pageFaults", wintypes.DWORD), ("totalProcesses", wintypes.DWORD),
+                        ("activeProcesses", wintypes.DWORD), ("terminatedProcesses", wintypes.DWORD)]
+
+        self.ctypes, self.accounting = ctypes, Accounting
+        self.api = ctypes.WinDLL("kernel32", use_last_error=True)
+        signatures = {
+            "CreateJobObjectW": ([ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
+            "SetInformationJobObject": ([wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL),
+            "AssignProcessToJobObject": ([wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+            "QueryInformationJobObject": ([wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p], wintypes.BOOL),
+            "TerminateJobObject": ([wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+            "CloseHandle": ([wintypes.HANDLE], wintypes.BOOL),
+        }
+        for name, (arguments, result) in signatures.items():
+            function = getattr(self.api, name)
+            function.argtypes, function.restype = arguments, result
+        self.handle = self.api.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ContractError(f"cannot create owned Windows job: {ctypes.WinError(ctypes.get_last_error())}")
+        limits = ExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not self.api.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            self.close()
+            raise ContractError(f"cannot configure owned Windows job: {error}")
+
+    def assign(self, proc):
+        if not self.api.AssignProcessToJobObject(self.handle, int(proc._handle)):
+            raise ContractError(f"cannot assign gated process to owned Windows job: {self.ctypes.WinError(self.ctypes.get_last_error())}")
+
+    def active(self):
+        counters = self.accounting()
+        if not self.api.QueryInformationJobObject(self.handle, 1, self.ctypes.byref(counters), self.ctypes.sizeof(counters), None):
+            raise ContractError(f"cannot inspect owned Windows job: {self.ctypes.WinError(self.ctypes.get_last_error())}")
+        return counters.activeProcesses
+
+    def terminate(self):
+        if not self.api.TerminateJobObject(self.handle, 125):
+            raise ContractError(f"cannot terminate owned Windows job: {self.ctypes.WinError(self.ctypes.get_last_error())}")
+
+    def close(self):
+        if self.handle:
+            self.api.CloseHandle(self.handle)
+            self.handle = None
+
+
+WINDOWS_GATE = """import os, sys
+if os.read(0, 1) != b'G':
+    sys.exit(125)
+import subprocess
+child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+with open(sys.argv[1], 'w', encoding='ascii') as record:
+    record.write(str(child.pid))
+sys.exit(child.wait())
+"""
+
+
+def posix_group_live(group):
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    # An orphan killed in a container can remain a zombie until PID 1 reaps it.
+    # Zombies hold no executable work or inherited log files and are stopped.
+    procfs = Path("/proc")
+    if sys.platform.startswith("linux") and procfs.is_dir():
+        found = False
+        for member in procfs.iterdir():
+            if not member.name.isdigit():
+                continue
+            try:
+                fields = (member / "stat").read_text().rsplit(")", 1)[1].split()
+                if int(fields[2]) == group:
+                    found = True
+                    if fields[0] not in {"Z", "X"}:
+                        return True
+            except (OSError, IndexError, ValueError):
+                continue
+        if found:
+            return False
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def terminate_owned(proc, metadata, job=None):
+    """Stop only this run's assigned job or newly created POSIX session group."""
+    if job is not None:
+        active = job.active()
+        metadata["ownedJob"] = {"activeBeforeCleanup": active}
+        if active:
+            job.terminate()
+        deadline = time.monotonic() + 10
+        while job.active():
+            if time.monotonic() >= deadline:
+                raise ContractError("owned Windows job still has active processes after termination")
+            time.sleep(.01)
+        metadata["ownedJob"]["activeAfterCleanup"] = 0
+    else:
+        live = posix_group_live(proc.pid)
+        metadata["ownedProcessGroup"] = {"id": proc.pid, "liveBeforeCleanup": live}
+        if live:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 10
+        while posix_group_live(proc.pid):
+            if time.monotonic() >= deadline:
+                raise ContractError("owned POSIX process group still has live processes after termination")
+            time.sleep(.01)
+        metadata["ownedProcessGroup"]["liveAfterCleanup"] = False
+    proc.wait(timeout=10)
+    metadata["ownedTreeStopped"] = True
+
+
+def run_process(args, cwd, artifacts, label, timeout, environment=None):
+    if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise ContractError("process timeout must be finite and positive")
+    metadata = {"argv": [str(arg) for arg in args], "cwd": str(cwd), "startedUtc": dt.datetime.now(dt.timezone.utc).isoformat()}
+    stdout_path, stderr_path = artifacts / (label + ".stdout.log"), artifacts / (label + ".stderr.log")
+    metadata.update(stdoutPath=str(stdout_path), stderrPath=str(stderr_path))
+    record = artifacts / (label + ".process.json")
+    child_record = (artifacts / (label + ".command-pid")).resolve()
+    started = time.perf_counter()
+    env = dict(os.environ, MKTEXPK="0", MKTEXTFM="0", MKTEXMF="0", TEXMFOUTPUT=str(cwd))
+    if environment:
+        env.update(environment)
+        metadata["environment"] = environment
+    job = None
+    assigned = False
+    proc = None
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        try:
+            job = WindowsOwnedJob() if os.name == "nt" else None
+            command = [sys.executable, "-I", "-S", "-c", WINDOWS_GATE, str(child_record), *metadata["argv"]] if job else metadata["argv"]
+            proc = subprocess.Popen(
+                command, cwd=cwd, stdin=subprocess.PIPE if job else subprocess.DEVNULL,
+                stdout=stdout, stderr=stderr, env=env,
+                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if job else 0,
+                start_new_session=not bool(job),
+            )
+            metadata["pid"] = proc.pid
+            if job:
+                job.assign(proc)
+                assigned = True
+                metadata["ownership"] = "Windows job; child execution gated until assignment"
+            else:
+                metadata["ownership"] = "new POSIX session and process group"
+            write_json(record, metadata)
+            if job:
+                proc.stdin.write(b"G")
+                proc.stdin.flush()
+                proc.stdin.close()
+            while proc.poll() is None:
+                if time.perf_counter() - started > timeout:
+                    metadata["timedOut"] = True
+                    break
+                if stdout_path.stat().st_size > MAX_LOG or stderr_path.stat().st_size > MAX_LOG:
+                    metadata["logLimit"] = True
+                    break
+                time.sleep(0.025)
+        finally:
+            try:
+                if proc is not None:
+                    # Always clean the ownership boundary, even if the original
+                    # parent has already exited and only descendants remain.
+                    if job and not assigned:
+                        proc.kill()
+                        proc.wait(timeout=10)
+                        metadata["gatedStartupStopped"] = True
+                        metadata["ownedTreeStopped"] = True
+                    else:
+                        terminate_owned(proc, metadata, job)
+            finally:
+                if job:
+                    job.close()
+                if proc is not None:
+                    if proc.poll() is None:
+                        # Assignment failures occur while the wrapper is gated;
+                        # it cannot have spawned an unowned command or child.
+                        proc.kill()
+                        proc.wait(timeout=10)
+                    if proc.stdin and not proc.stdin.closed:
+                        proc.stdin.close()
+                    metadata.update(exit=proc.returncode, stopped=proc.poll() is not None,
+                                    wallMs=(time.perf_counter() - started) * 1000)
+                    if child_record.exists():
+                        metadata["commandPid"] = int(child_record.read_text(encoding="ascii"))
+                    write_json(record, metadata)
+    if stdout_path.stat().st_size > MAX_LOG or stderr_path.stat().st_size > MAX_LOG:
+        metadata["logLimit"] = True
+    write_json(record, metadata)
+    with stdout_path.open("rb") as output, stderr_path.open("rb") as diagnostic:
+        metadata["stdout"] = output.read(MAX_LOG).decode("utf-8", errors="replace")
+        metadata["stderr"] = diagnostic.read(MAX_LOG).decode("utf-8", errors="replace")
+    return metadata
+
+
+def stream_bytes(obj):
+    match = re.search(rb"\bstream\r?\n", obj)
+    length = re.search(rb"/Length\s+(\d+)\b", obj[:match.start()] if match else obj)
+    if not match or not length or b"/Filter" in obj[:match.start()]:
+        raise ContractError("native PDF extractor requires a direct-length uncompressed stream")
+    result = obj[match.end():match.end() + int(length[1])]
+    if len(result) != int(length[1]):
+        raise ContractError("truncated PDF stream")
+    return result
+
+
+def native_pdf_observations(path):
+    """Read our writer's xref/CID format, not a general-purpose PDF parser."""
+    data = path.read_bytes()
+    if not data.startswith(b"%PDF-") or not data.rstrip().endswith(b"%%EOF"):
+        raise ContractError("invalid PDF header or EOF")
+    pointer = re.search(rb"startxref\s+(\d+)\s+%%EOF\s*$", data)
+    if not pointer:
+        raise ContractError("missing PDF xref pointer")
+    xref = int(pointer[1])
+    if not 0 <= xref < len(data):
+        raise ContractError("PDF xref pointer is outside the file")
+    lines = data[xref:].splitlines()
+    if len(lines) < 2 or lines[0] != b"xref" or not re.fullmatch(rb"0 \d+", lines[1]):
+        raise ContractError("native PDF extractor requires one classic xref section")
+    count = int(lines[1].split()[1])
+    if count < 1 or count > len(lines) - 2:
+        raise ContractError("native PDF xref entry count exceeds the available rows")
+    offsets = {}
+    for number, line in enumerate(lines[2:count + 2]):
+        if not re.fullmatch(rb"\d{10} \d{5} [nf] ?", line):
+            raise ContractError("malformed native PDF xref row")
+        if line.endswith(b"n ") or line.endswith(b"n"):
+            offset = int(line[:10])
+            if not 0 <= offset < xref or not data[offset:].startswith(f"{number} 0 obj".encode()):
+                raise ContractError("native PDF xref row does not identify its declared object")
+            offsets[number] = offset
+    if len(set(offsets.values())) != len(offsets):
+        raise ContractError("native PDF xref rows alias the same object")
+    ordered = sorted(offsets.items(), key=lambda entry: entry[1])
+    objects = {number: data[offset:(ordered[i + 1][1] if i + 1 < len(ordered) else int(pointer[1]))]
+               for i, (number, offset) in enumerate(ordered)}
+    cmap = {}
+    for obj in objects.values():
+        if b"begincmap" not in obj:
+            continue
+        for block in re.findall(rb"beginbfchar\s+(.*?)\s+endbfchar", stream_bytes(obj), re.S):
+            for source, target in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
+                cmap[int(source, 16)] = bytes.fromhex(target.decode()).decode("utf-16-be")
+    if not cmap:
+        raise ContractError("native PDF has no readable ToUnicode map")
+    pages = [obj for obj in objects.values() if re.search(rb"/Type\s*/Page\b", obj)]
+    text = []
+    rule_count = 0
+    for page in pages:
+        content = re.search(rb"/Contents\s+(\d+)\s+0\s+R", page)
+        if not content:
+            raise ContractError("page has no direct contents reference")
+        contents = stream_bytes(objects[int(content[1])])
+        rule_count += len(re.findall(rb"\bre\s+f\b", contents))
+        for block in re.findall(rb"\bBT\b(.*?)\bET\b", contents, re.S):
+            line = []
+            for encoded in re.findall(rb"<([0-9A-Fa-f]*)>", block):
+                if len(encoded) % 4:
+                    raise ContractError("invalid two-byte CID text")
+                for offset in range(0, len(encoded), 4):
+                    cid = int(encoded[offset:offset + 4], 16)
+                    if cid not in cmap:
+                        raise ContractError(f"CID {cid} has no ToUnicode entry")
+                    line.append(cmap[cid])
+            text.append("".join(line))
+    return {"pages": len(pages), "text": " ".join(" ".join(text).split()),
+            "embedded_font": any(b"/FontFile2" in obj for obj in objects.values()),
+            "rules": rule_count, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def process_limit(process):
+    if process.get("timedOut"):
+        return "TIMEOUT"
+    if process.get("logLimit"):
+        return "LIMIT"
+    return None
+
+
+def png_ink(path):
+    """Count nonwhite pixels in noninterlaced 8-bit renderer PNGs using stdlib."""
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ContractError("renderer output is not PNG")
+    at, packed, dimensions = 8, bytearray(), None
+    while at + 12 <= len(data):
+        size = struct.unpack_from(">I", data, at)[0]
+        kind, payload = data[at + 4:at + 8], data[at + 8:at + 8 + size]
+        if kind == b"IHDR":
+            dimensions = struct.unpack(">IIBBBBB", payload)
+        elif kind == b"IDAT":
+            packed.extend(payload)
+        at += size + 12
+    if not dimensions:
+        raise ContractError("PNG has no dimensions")
+    width, height, bits, color, compression, filtering, interlace = dimensions
+    if width == 0 or height == 0 or width * height > 25_000_000:
+        raise ContractError("renderer PNG exceeds 25 million pixels or has empty dimensions")
+    if bits != 8 or color not in (0, 2, 6) or compression or filtering or interlace:
+        raise ContractError("renderer PNG must use noninterlaced 8-bit gray/RGB/RGBA")
+    channels = {0: 1, 2: 3, 6: 4}[color]
+    stride = width * channels
+    maximum = height * (stride + 1)
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(packed, maximum + 1)
+    if not decoder.eof or decoder.unconsumed_tail:
+        raise ContractError("PNG compressed data exceeds expected pixel budget")
+    if len(raw) != height * (stride + 1):
+        raise ContractError("PNG pixel byte count mismatch")
+    previous, ink, digest = bytearray(stride), 0, hashlib.sha256(struct.pack(">III", width, height, channels))
+    for row in range(height):
+        method = raw[row * (stride + 1)]
+        scan = bytearray(raw[row * (stride + 1) + 1:(row + 1) * (stride + 1)])
+        for i in range(stride):
+            left, up, upper_left = (scan[i - channels] if i >= channels else 0), previous[i], (previous[i - channels] if i >= channels else 0)
+            if method == 1:
+                predictor = left
+            elif method == 2:
+                predictor = up
+            elif method == 3:
+                predictor = (left + up) // 2
+            elif method == 4:
+                p = left + up - upper_left
+                distances = [abs(p - left), abs(p - up), abs(p - upper_left)]
+                predictor = [left, up, upper_left][distances.index(min(distances))]
+            elif method == 0:
+                predictor = 0
+            else:
+                raise ContractError("unknown PNG filter")
+            scan[i] = (scan[i] + predictor) & 255
+        ink += sum(any(channel < 250 for channel in scan[i:i + min(3, channels)]) for i in range(0, stride, channels))
+        digest.update(scan)
+        previous = scan
+    return {"width": width, "height": height, "nonwhite_pixels": ink, "pixel_sha256": digest.hexdigest()}
+
+
+def residual_tokens(stdout):
+    residual = []
+    for line in stdout.splitlines():
+        if not re.search(r" \d+\.\.\d+ expansion=", line):
+            continue
+        if line.startswith("Space "):
+            continue
+        # Current CLI records actual primitive meaning separately from the
+        # retained control spelling. Parse only the metadata position, never a
+        # marker inside a quoted control name or source text. Older CLI traces
+        # lack this field and retain their literal-par compatibility contract.
+        paragraph = re.match(
+            r'''^(?:Control\("(?:\\.|[^"\\])*"\)|Active\('(?:\\.|[^'\\])+'\)) \d+\.\.\d+ expansion=(?:None|Some\(\d+\)) paragraph_end=(true|false)(?: |$)''',
+            line,
+        )
+        if paragraph is not None:
+            if paragraph[1] == "true":
+                continue
+        elif line.startswith('Control("par") '):
+            continue
+        if re.match(r"^Character\('(?:\\.|[^'\\])+', (?:BeginGroup|EndGroup)\) \d+\.\.\d+ expansion=", line):
+            continue
+        residual.append(line)
+    return residual
+
+
+def tex_event_transcript(stderr):
+    """Remove CLI diagnostic envelopes without changing TeX event contents."""
+    lines = []
+    active = False
+    for line in stderr.splitlines():
+        match = re.fullmatch(r"(?:.+:[0-9]+:[0-9]+: )?warning: TeX (?:message|write(?: \(log\))?|diagnostic): (.*)", line)
+        if match:
+            lines.append(match[1])
+            active = True
+        elif active and not re.search(r"^(?:(?:.+:[0-9]+:[0-9]+: )?(?:error|warning|note):|Expanded source-format|Executed initialization|Initialization execution|Shipped source page)", line):
+            lines.append(line)
+        else:
+            active = False
+    return "\n".join(lines)
+
+
+def matches_contract(case, process, workspace):
+    expected = case.get("expect", {})
+    text = process["stdout"] + "\n" + process["stderr"]
+    errors, observations = [], {}
+    exit_expected = expected.get("exit", 0)
+    if exit_expected not in (0, "nonzero"):
+        raise ContractError("expected exit must be 0 or 'nonzero'")
+    if (process["exit"] == 0) != (exit_expected != "nonzero"):
+        errors.append(f"expected exit {exit_expected}, got {process['exit']}")
+    for message in expected.get("messages", []):
+        if not isinstance(message, str) or not message.strip():
+            raise ContractError("semantic messages must be nonempty strings")
+        if message not in text:
+            errors.append(f"missing message: {message}")
+    for pattern in expected.get("patterns", []):
+        if re.search(pattern, ""):
+            raise ContractError("semantic patterns must not match empty input")
+        if not re.search(pattern, text, re.M):
+            errors.append(f"missing pattern: {pattern}")
+    transcript = expected.get("transcript")
+    if transcript:
+        wanted = within(ROOT, transcript["path"]).read_text(encoding="utf-8").replace("\r\n", "\n")
+        if transcript.get("channel", "tex-events") != "tex-events":
+            raise ContractError("transcript channel must be tex-events")
+        actual = tex_event_transcript(process["stderr"])
+        def select(value):
+            lines = value.splitlines()
+            if transcript.get("start"):
+                try:
+                    lines = lines[lines.index(transcript["start"]) + 1:]
+                except ValueError as error:
+                    raise ContractError("transcript start marker is missing") from error
+            if transcript.get("end"):
+                try:
+                    lines = lines[:lines.index(transcript["end"])]
+                except ValueError as error:
+                    raise ContractError("transcript end marker is missing") from error
+            return [line for line in lines if not any(re.fullmatch(pattern, line) for pattern in transcript.get("ignore_lines", []))]
+        selected_actual, selected_wanted = select(actual), select(wanted)
+        if not any(line.strip() for line in selected_wanted) or not any(line.strip() for line in selected_actual):
+            raise ContractError("transcript contract requires a nonempty semantic body")
+        observations["transcript"] = {"actual": selected_actual, "expected": selected_wanted}
+        if selected_actual != selected_wanted:
+            errors.append("native TeX event transcript differs from pinned expected transcript")
+    observations["files"] = {}
+    for name, content in expected.get("files", {}).items():
+        path = within(workspace, name)
+        actual = path.read_bytes() if path.is_file() else None
+        observations["files"][name] = {"bytes": len(actual) if actual is not None else None,
+                                      "sha256": hashlib.sha256(actual).hexdigest() if actual is not None else None}
+        if isinstance(content, str):
+            same = actual == content.encode("utf-8")
+        elif isinstance(content, dict) and any(key in content for key in ("hex", "sha256", "same_as")):
+            same = actual is not None
+            if "hex" in content:
+                same = same and actual == bytes.fromhex(content["hex"])
+            if "sha256" in content:
+                same = same and hashlib.sha256(actual).hexdigest() == content["sha256"]
+            if "same_as" in content:
+                same = same and actual == within(ROOT, content["same_as"]).read_bytes()
+        else:
+            raise ContractError("file expectation requires UTF-8 text or {hex,sha256,same_as}")
+        if not same:
+            errors.append(f"generated file bytes differ: {name}")
+    if case.get("profile") == "native-pdf" and process["exit"] == 0:
+        observed = native_pdf_observations(workspace / "result.pdf")
+        observations["pdf"] = observed
+        pdf = expected.get("pdf", {})
+        if not pdf or not pdf.get("text"):
+            raise ContractError("native-pdf compatibility contracts require expected PDF text")
+        for key in ("pages", "embedded_font", "rules", "sha256"):
+            if key in pdf and observed[key] != pdf[key]:
+                errors.append(f"PDF {key}: expected {pdf[key]!r}, got {observed[key]!r}")
+        for fragment in pdf.get("text", []):
+            if not isinstance(fragment, str) or not fragment.strip():
+                raise ContractError("PDF text expectations must be nonempty strings")
+            if " ".join(fragment.split()) not in observed["text"]:
+                errors.append(f"missing PDF text: {fragment}")
+    if case.get("profile") == "source-format" and process["exit"] == 0:
+        observations["residualTokens"] = residual_tokens(process["stdout"])
+        pages = []
+        pattern = r"Shipped source page (\d+): (-?\d+)sp wide, (-?\d+)sp high, (-?\d+)sp deep, (\d+) top-level nodes"
+        for match in re.finditer(pattern, process["stderr"]):
+            pages.append(dict(zip(("width_sp", "height_sp", "depth_sp", "nodes"), map(int, match.groups()[1:]))))
+        observations["semantic_pages"] = pages
+        if "semantic_pages" in expected and pages != expected["semantic_pages"]:
+            errors.append(f"semantic pages differ: expected {expected['semantic_pages']!r}, got {pages!r}")
+    return errors, observations
+
+
+def copy_workspace(case, destination):
+    source = within(ROOT, case["path"])
+    workspace = within(ROOT, case.get("workspace", str(Path(case["path"]).parent)))
+    if not source.is_relative_to(workspace) or not source.is_file():
+        raise ContractError("case source must be an existing file within its workspace")
+    if case.get("catalogEntry"):
+        if not case.get("sha256"):
+            raise ContractError("adapted upstream case requires a pinned source sha256")
+        if hashlib.sha256(source.read_bytes()).hexdigest() != case["sha256"]:
+            raise ContractError("upstream source hash differs from its pinned catalog")
+        if case.get("expectedfile") and case.get("expectedSha256"):
+            expected = within(ROOT, case["expectedfile"])
+            if hashlib.sha256(expected.read_bytes()).hexdigest() != case["expectedSha256"]:
+                raise ContractError("upstream expected transcript hash differs from its pinned catalog")
+    for path in workspace.rglob("*"):
+        if path.is_symlink():
+            raise ContractError(f"workspace contains a symlink; adapt explicitly: {path}")
+    shutil.copytree(workspace, destination)
+    for original, name in case.get("extra_files", {}).items():
+        extra = within(ROOT, original)
+        staged = within(destination, name)
+        if not extra.is_file():
+            raise ContractError(f"extra staged input is not a file: {original}")
+        if staged.exists():
+            raise ContractError(f"extra staged input would overwrite workspace contents: {name}")
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(extra, staged)
+    return destination / source.relative_to(workspace), workspace
+
+
+def reference_program(case, args):
+    engine = (case.get("reference") or {}).get("engine", "pdflatex" if case["profile"] == "native-pdf" else "pdftex")
+    if engine not in {"pdftex", "pdflatex"}:
+        raise ContractError("reference engine must be the supported pdftex or pdflatex oracle profile")
+    if args.reference_bin:
+        path = Path(args.reference_bin)
+        return str(path / (engine + (".exe" if os.name == "nt" else ""))) if path.is_dir() else str(path)
+    return shutil.which(engine)
+
+
+def run_reference(case, args, artifacts, source_root):
+    program = reference_program(case, args)
+    if not program or not Path(program).is_file():
+        return ["requested reference engine is unavailable"], {"unavailable": True}
+    workspace = artifacts / "reference"
+    source, _ = copy_workspace(case, workspace)
+    options = [program, "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape"]
+    reference = case.get("reference", {})
+    processes = []
+    if case["profile"] == "source-format":
+        init = within(ROOT, case["init"])
+        if not init.is_relative_to(source_root):
+            raise ContractError("format initialization must be inside the copied workspace")
+        init_result = run_process(options + ["-ini", "-etex", "-jobname=reference-format", str(workspace / init.relative_to(source_root))], workspace, artifacts, "reference-init", args.timeout)
+        processes.append(init_result)
+        if process_limit(init_result):
+            return ["reference initialization exceeded its process resource bound"], {"processes": processes}
+        if init_result["exit"] != 0:
+            return ["reference format initialization failed"], {"processes": processes}
+        options += ["-fmt=" + str(workspace / "reference-format.fmt")]
+    elif case["profile"] == "source-initex":
+        options += ["-ini", "-etex"]
+    process = run_process(options + ["-jobname=" + source.stem, str(source)], workspace, artifacts, "reference", args.timeout)
+    processes.append(process)
+    if process_limit(process):
+        return ["reference execution exceeded its process resource bound"], {"processes": processes}
+    errors = []
+    if process["exit"] != 0:
+        errors.append(f"reference execution failed with {process['exit']}")
+    native_text = (artifacts / "native.stdout.log").read_text(encoding="utf-8", errors="replace") + (artifacts / "native.stderr.log").read_text(encoding="utf-8", errors="replace")
+    reference_text = process["stdout"] + process["stderr"]
+    comparisons = []
+    for pattern in reference.get("events", []):
+        actual, expected = re.findall(pattern, native_text, re.M), re.findall(pattern, reference_text, re.M)
+        same = actual == expected and bool(actual)
+        comparisons.append({"pattern": pattern, "native": actual, "reference": expected, "equal": same})
+        if not same:
+            errors.append(f"reference events differ or are empty: {pattern}")
+    for name in reference.get("files", []):
+        native, external = within(artifacts / "native", name), within(workspace, name)
+        same = native.is_file() and external.is_file() and native.read_bytes() == external.read_bytes()
+        comparisons.append({"file": name, "equal": same})
+        if not same:
+            errors.append(f"reference generated bytes differ: {name}")
+    if not comparisons:
+        raise ContractError("reference adapter requires explicit event or file comparisons")
+    return errors, {"processes": processes, "comparisons": comparisons}
+
+
+def stage_pinned_trees(trees, destination):
+    """Verify exact source membership/bytes before running copied upstream code."""
+    manifest = []
+    for tree in trees:
+        source = within(ROOT, tree["path"])
+        files = set()
+        for pattern in tree["patterns"]:
+            if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+                raise ContractError("upstream tree patterns must stay contained")
+            files.update(path for path in source.glob(pattern) if path.is_file())
+        if any(path.is_symlink() for path in files):
+            raise ContractError("upstream runtime tree contains a symlink")
+        members = [(path.relative_to(source).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
+                   for path in sorted(files, key=lambda path: path.relative_to(source).as_posix())]
+        encoded = json.dumps(members, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        if len(members) != tree["files"] or hashlib.sha256(encoded).hexdigest() != tree["sha256"]:
+            raise ContractError(f"upstream runtime file set differs from pinned catalog: {tree['path']}")
+        for name, digest in members:
+            output = within(destination, tree["stage"] + "/" + name)
+            if output.exists():
+                raise ContractError(f"upstream runtime stages collide: {output}")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(within(source, name), output)
+            if hashlib.sha256(output.read_bytes()).hexdigest() != digest:
+                raise ContractError("upstream runtime bytes changed while staging")
+            manifest.append({"source": str(within(source, name)), "staged": str(output), "sha256": digest})
+    write_json(destination / "inputs.json", manifest)
+
+
+def execute_l3build_latex2e_base(case, args, directory, result):
+    """Two unchanged base tests under the pinned, freshly unpacked real kernel.
+
+    This substantial local protocol is opt-in. It runs both passes, uses the
+    original upstream log normalizer and never invokes arbitrary build hooks.
+    It verifies source/log compatibility, with no PDF compatibility claim.
+    """
+    if not args.reference or not args.texmf_root:
+        return dict(result, status="SKIP", reason="l3build-latex2e-base requires --reference and --texmf-root; select explicitly and allow --timeout 150")
+    if args.include_dir or case.get("include_dirs"):
+        raise ContractError("reviewed LaTeX2e upstream context does not accept additional native include roots")
+    config = case["l3build"]
+    if (case.get("sourcePath") not in {"base/testfiles/tlb1498.lvt", "base/testfiles/github-0795.lvt"}
+            or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != 2):
+        raise ContractError("l3build-latex2e-base supports only the reviewed two-pass base cases")
+    pdftex = reference_program(case, args)
+    programs = {"pdftex": pdftex}
+    for name in ("tex", "texlua"):
+        programs[name] = str(Path(pdftex).parent / (name + (".exe" if os.name == "nt" else ""))) if pdftex else None
+    if not all(path and Path(path).is_file() for path in programs.values()):
+        return dict(result, status="SKIP", reason="requested pdftex, tex and texlua companion programs are unavailable")
+    metrics = [args.texmf_root.resolve() / suffix for suffix in ("fonts/tfm/public/cm", "fonts/tfm/public/latex-fonts", "fonts/tfm/public/knuth-lib")]
+    if not all(path.is_dir() for path in metrics):
+        return dict(result, status="SKIP", reason="explicit texmf root lacks the required CM/LaTeX/Knuth TFM directories")
+    source = within(ROOT, case["path"])
+    baseline = within(ROOT, case["expectedfile"])
+    if (hashlib.sha256(source.read_bytes()).hexdigest() != case["sha256"]
+            or hashlib.sha256(baseline.read_bytes()).hexdigest() != case["expectedSha256"]):
+        raise ContractError("upstream source or baseline differs from its pinned catalog")
+    expected = baseline.read_text(encoding="utf-8")
+    if len([line for line in expected.splitlines() if line.strip()]) <= 2:
+        raise ContractError("upstream log contract requires a body beyond its header")
+    runtime = directory / "runtime"
+    runtime.mkdir()
+    stage_pinned_trees(config["runtime_trees"], runtime)
+    roots = [runtime / name for name in ("base", "firstaid", "expl3", "unicode")]
+    if not all(path.is_dir() for path in roots):
+        raise ContractError("pinned LaTeX2e runtime is incomplete")
+    result["context"] = {"configuration": config["configuration"], "checkruns": 2,
+                         "scope": "complete normalized source-event transcript under pinned real kernel; no PDF contract",
+                         "sourceSha256": case["sha256"], "baselineSha256": case["expectedSha256"],
+                         "runtimeManifest": str(runtime / "inputs.json"),
+                         "installedMetricInputs": [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                                                   for root in metrics for path in sorted(root.glob("*.tfm"))]}
+    environment = {"max_print_line": "9999", "error_line": "79", "half_error_line": "50",
+                   "SOURCE_DATE_EPOCH": "1463734800", "FORCE_SOURCE_DATE": "1"}
+    processes = []
+    result["upstreamRuntime"] = {"processes": processes}
+    def run(command, cwd, label, env=None):
+        process = run_process(command, cwd, directory, label, args.timeout, env)
+        processes.append(process)
+        return process
+    for stage, driver, inputs in (("base", "unpack.ins", [runtime / "base"]),
+                                   ("firstaid", "firstaid.ins", [runtime / "firstaid", runtime / "base"])):
+        process = run([programs["tex"], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver],
+                      runtime / stage, stage + "-unpack", dict(environment, TEXINPUTS=os.pathsep.join(map(str, inputs))))
+        if process_limit(process):
+            return dict(result, status=process_limit(process), reason="upstream extraction exceeded its process bound")
+        if process["exit"] != 0:
+            return dict(result, status="FAIL", reason=f"pinned {stage} extraction failed")
+    normalizer = directory / "normalize.lua"
+    normalizer.write_text('''maxprintline=9999
+stdengine="pdftex"
+asciiengines={"pdftex"}
+recordstatus=false
+checkruns=2
+os_newline="\\n"
+package.path=arg[1] .. "/?.lua;" .. package.path
+dofile(arg[1] .. "/l3build-check.lua")
+rewrite_log(arg[2],arg[3],"pdftex",{tonumber(arg[4]),tonumber(arg[5])})
+''', encoding="ascii")
+    def complete(value):
+        lines = value.splitlines()
+        return lines.count("START-TEST-LOG") == lines.count("END-TEST-LOG") == 1 and lines.index("START-TEST-LOG") < lines.index("END-TEST-LOG")
+    def normalize(raw, label, exits):
+        output = directory / (label + ".tlg")
+        process = run([programs["texlua"], str(normalizer), str(runtime / "normalizer"), str(raw), str(output), *map(str, (exits + [0, 0])[:2])], directory, label + "-normalize")
+        return process, output.read_text(encoding="utf-8") if process["exit"] == 0 and output.is_file() else None
+    observations = {"referencePasses": [], "nativePasses": []}
+    result["observations"] = observations
+    for role in ("reference", "native"):
+        workspace = directory / role
+        shutil.copytree(runtime / "job-support", workspace)
+        staged = workspace / source.name
+        shutil.copyfile(source, staged)
+        (workspace / "ascii.tcx").write_text("\n", encoding="ascii")
+        tex_environment = dict(environment, TEXINPUTS="." + os.pathsep + os.pathsep.join(map(str, roots)),
+                               TFMFONTS=os.pathsep.join(map(str, metrics)))
+        if role == "reference":
+            (workspace / "init.tex").write_text("\\input latex.ltx\n", encoding="ascii")
+            process = run([pdftex, "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "-jobname=latex-reference", "init.tex"], workspace, "reference-init", tex_environment)
+            if process_limit(process):
+                return dict(result, status=process_limit(process), reason="reference kernel initialization exceeded its process bound")
+            if process["exit"] != 0:
+                return dict(result, status="FAIL", reason="pinned reference kernel initialization failed")
+        exits = []
+        for iteration in (1, 2):
+            label = f"{role}-{iteration}"
+            if role == "reference":
+                command = [pdftex, "-fmt=latex-reference.fmt", "-translate-file", "./ascii.tcx", "-interaction=nonstopmode", "-no-shell-escape", "-jobname=" + source.stem, "\\input " + source.name]
+            else:
+                # Each run restores a fresh format. Separate initialization
+                # wrappers isolate texsys.aux while preserving job-pass files.
+                init = directory / ("native-init-" + str(iteration))
+                init.mkdir()
+                (init / "init.tex").write_text("\\input latex.ltx\n", encoding="ascii")
+                command = [str(args.binary), "run-format", str(init / "init.tex"), str(staged), "--max-tokens", str(case["max_tokens"])]
+                for root in roots + metrics:
+                    command += ["-I", str(root)]
+            process = run(command, workspace, label, tex_environment if role == "reference" else None)
+            exits.append(process["exit"])
+            if process_limit(process):
+                return dict(result, status=process_limit(process), reason=f"{role} pass {iteration} exceeded its process bound")
+            raw = workspace / (source.stem + ".log") if role == "reference" else directory / (label + ".events.log")
+            if role == "native":
+                raw.write_text(tex_event_transcript(process["stderr"]) + "\n", encoding="utf-8")
+            text = raw.read_text(encoding="utf-8", errors="replace") if raw.is_file() else ""
+            if process["exit"] != 0 or not complete(text):
+                gap = role == "native" and re.search(r"unsupported|not (?:yet )?implemented|unavailable", process["stderr"], re.I)
+                return dict(result, status="UNSUPPORTED" if gap else "FAIL", reason=f"{role} pass {iteration} failed or did not complete its exact upstream frame")
+            normalizer_process, actual = normalize(raw, label, exits)
+            if process_limit(normalizer_process):
+                return dict(result, status=process_limit(normalizer_process), reason="upstream normalization exceeded its process bound")
+            observed = {"iteration": iteration, "exit": process["exit"], "pinnedBaselineMatched": actual == expected,
+                        "normalizedTranscript": actual.splitlines() if actual is not None else None}
+            observations[role + "Passes"].append(observed)
+            if actual != expected:
+                return dict(result, status="FAIL", reason=f"{role} pass {iteration} complete transcript differs from the original upstream .tlg")
+            if role == "native":
+                observed["residualTokens"] = residual_tokens(process["stdout"])
+                if observed["residualTokens"]:
+                    return dict(result, status="UNSUPPORTED", reason="native upstream execution left unexecuted document tokens")
+    return dict(result, status="PASS", compatibilityPass=True)
+
+
+def execute_l3build_plain(case, args, directory, result):
+    """The reviewed config-plain/pdftex log protocol, with upstream normalization.
+
+    The .lvt, .tlg, .cfg, docstrip source and Lua implementation are unchanged.
+    A generated initialization wrapper loads the same real plain.tex for both
+    engines. This checks source execution and the complete framed log, not PDF
+    output or all l3build configurations.
+    """
+    if not args.reference or not args.texmf_root:
+        return dict(result, status="SKIP", reason="l3build-plain requires --reference and --texmf-root for its actual plain format and upstream runtime")
+    config = case["l3build"]
+    if (case.get("sourcePath") != "testfiles-plain/plain-pdftex.lvt"
+            or case.get("purpose", "compatibility") != "compatibility"
+            or config.get("configuration") != "config-plain.lua" or config.get("checkruns") != 1):
+        raise ContractError("l3build-plain supports only the reviewed config-plain/plain-pdftex protocol")
+    pdftex = reference_program(case, args)
+    programs = {"pdftex": pdftex}
+    for engine in ("tex", "texlua"):
+        programs[engine] = str(Path(pdftex).parent / (engine + (".exe" if os.name == "nt" else ""))) if pdftex else None
+    if not all(program and Path(program).is_file() for program in programs.values()):
+        return dict(result, status="SKIP", reason="l3build-plain requires the installed pdftex, tex and texlua companion programs")
+    texmf = args.texmf_root.resolve()
+    roots = [texmf / suffix for suffix in ("tex/plain/base", "tex/generic/hyphen", "fonts/tfm/public/cm", "fonts/tfm/public/knuth-lib")]
+    plain, hyphen, docstrip = roots[0] / "plain.tex", roots[1] / "hyphen.tex", texmf / "tex/latex/base/docstrip.tex"
+    if not all(path.is_dir() for path in roots) or not all(path.is_file() for path in (plain, hyphen, docstrip)):
+        return dict(result, status="SKIP", reason="explicit texmf root lacks plain.tex, hyphen.tex, docstrip.tex, or CM/Knuth TFM roots")
+    result["context"] = {"format": "real plain.tex with e-TeX extensions; fresh format for each engine",
+                         "configuration": config["configuration"], "checkruns": 1,
+                         "scope": "complete upstream normalized source-event transcript; no PDF or raster contract",
+                         "installedInputs": [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                                             for path in [plain, hyphen, docstrip, *sorted(roots[2].glob("*.tfm")), *sorted(roots[3].glob("*.tfm"))]]}
+    # Pin every piece of external code executed by the bounded unpack/normalize
+    # stages. Do not copy a repository's .git or run its arbitrary build hooks.
+    runtime = directory / "runtime"
+    runtime.mkdir()
+    for role in ("runtime_files", "support_files"):
+        for item in config.get(role, []):
+            original = within(ROOT, item["path"])
+            if hashlib.sha256(original.read_bytes()).hexdigest() != item["sha256"]:
+                raise ContractError(f"upstream {role} hash differs from pinned catalog: {item['path']}")
+            if role == "runtime_files":
+                staged = within(runtime, item["sourcePath"])
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(original, staged)
+    required = {"l3build.ins", "l3build.dtx", "l3build-check.lua", "l3build-async.lua", "config-plain.lua", "l3build-variables.lua"}
+    if not all((runtime / name).is_file() for name in required):
+        raise ContractError("pinned l3build runtime is incomplete")
+    environment = {"max_print_line": "9999", "error_line": "79", "half_error_line": "50",
+                   "SOURCE_DATE_EPOCH": "1463734800", "FORCE_SOURCE_DATE": "1"}
+    unpack = run_process([programs["tex"], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "l3build.ins"],
+                         runtime, directory, "l3build-unpack", args.timeout,
+                         dict(environment, TEXINPUTS=str(docstrip.parent) + os.pathsep))
+    result["upstreamRuntime"] = {"unpack": unpack, "normalizer": "pinned l3build-check.lua rewrite_log", "normalizationProcesses": []}
+    if process_limit(unpack):
+        return dict(result, status=process_limit(unpack), reason="upstream docstrip unpack exceeded its process bound")
+    if unpack["exit"] != 0 or not (runtime / "regression-test.tex").is_file():
+        return dict(result, status="FAIL", reason="upstream l3build.ins/docstrip support extraction failed")
+    expected = within(ROOT, case["expectedfile"]).read_text(encoding="utf-8")
+    if len([line for line in expected.splitlines() if line.strip()]) <= 2:
+        raise ContractError("l3build transcript requires a semantic body beyond its two-line header")
+    native_source, _ = copy_workspace(case, directory / "native")
+    reference_source, _ = copy_workspace(case, directory / "reference")
+    for source in (native_source, reference_source):
+        workspace = source.parent
+        shutil.copyfile(runtime / "regression-test.tex", workspace / "regression-test.tex")
+        # Context construction, never a replacement upstream test or baseline.
+        (workspace / "plain-init.tex").write_text("\\input plain\n\\dump\n", encoding="ascii")
+        (workspace / "ascii.tcx").write_text("\n", encoding="ascii")
+    normalizer = directory / "normalize.lua"
+    normalizer.write_text('''-- Call the pinned upstream normalizer, with its reviewed pdftex defaults.
+maxprintline = 9999
+stdengine = "pdftex"
+asciiengines = {"pdftex"}
+recordstatus = false
+checkruns = 1
+os_newline = "\\n"
+package.path = arg[1] .. "/?.lua;" .. package.path
+dofile(arg[1] .. "/l3build-check.lua")
+rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
+''', encoding="ascii")
+    processes = []
+    def normalize(source, label, exit_code):
+        output = directory / (label + ".tlg")
+        process = run_process([programs["texlua"], str(normalizer), str(runtime), str(source), str(output), str(exit_code)],
+                              directory, directory, label + "-normalize", args.timeout)
+        result["upstreamRuntime"]["normalizationProcesses"].append(process)
+        return output.read_text(encoding="utf-8") if process["exit"] == 0 and output.is_file() else None
+    reference_workspace = reference_source.parent
+    tex_environment = dict(environment,
+                           TEXINPUTS="." + os.pathsep + os.pathsep.join(str(path) for path in roots[:2]) + os.pathsep,
+                           TFMFONTS=os.pathsep.join(str(path) for path in roots[2:]) + os.pathsep)
+    init = run_process([pdftex, "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape",
+                        "-jobname=plain-reference", "plain-init.tex"], reference_workspace, directory, "reference-init", args.timeout, tex_environment)
+    processes.append(init)
+    result["reference"] = {"processes": processes, "pinnedBaselineMatched": False}
+    if process_limit(init):
+        return dict(result, status=process_limit(init), reason="reference plain initialization exceeded its process bound")
+    if init["exit"] != 0:
+        return dict(result, status="FAIL", reason="reference plain format initialization failed")
+    reference = run_process([pdftex, "-fmt=plain-reference.fmt", "-translate-file", "./ascii.tcx", "-interaction=nonstopmode",
+                            "-no-shell-escape", "-jobname=" + reference_source.stem, "\\input " + reference_source.name],
+                           reference_workspace, directory, "reference", args.timeout, tex_environment)
+    processes.append(reference)
+    if process_limit(reference):
+        return dict(result, status=process_limit(reference), reason="reference upstream test exceeded its process bound")
+    reference_log = reference_workspace / (reference_source.stem + ".log")
+    if not reference_log.is_file():
+        return dict(result, status="FAIL", reason="reference upstream test did not produce its runtime log")
+    # A missing frame is never legitimized by l3build dropping the preamble.
+    def complete_frame(value):
+        lines = value.splitlines()
+        return lines.count("START-TEST-LOG") == lines.count("END-TEST-LOG") == 1 and lines.index("START-TEST-LOG") < lines.index("END-TEST-LOG")
+    if not complete_frame(reference_log.read_text(encoding="utf-8", errors="replace")):
+        return dict(result, status="FAIL", reason="reference upstream transcript is incomplete or ambiguously framed")
+    reference_normalized = normalize(reference_log, "reference", reference["exit"])
+    limits = [process_limit(process) for process in result["upstreamRuntime"]["normalizationProcesses"]]
+    if any(limits):
+        return dict(result, status="TIMEOUT" if "TIMEOUT" in limits else "LIMIT", reason="upstream normalization exceeded its process bound")
+    result["reference"]["pinnedBaselineMatched"] = reference_normalized == expected
+    if reference["exit"] == 0 or reference_normalized != expected:
+        return dict(result, status="FAIL", reason="live pdftex complete transcript/intentional-diagnostic exit differs from the original upstream .tlg")
+    command = [str(args.binary), "run-format", str(native_source.parent / "plain-init.tex"), str(native_source)]
+    for path in roots + [Path(path).resolve() for path in args.include_dir]:
+        command += ["-I", str(path)]
+    if case.get("max_tokens"):
+        command += ["--max-tokens", str(case["max_tokens"])]
+    native = run_process(command, native_source.parent, directory, "native", args.timeout)
+    result["process"] = native
+    if process_limit(native):
+        return dict(result, status=process_limit(native), reason="native upstream test exceeded its process bound")
+    raw = tex_event_transcript(native["stderr"])
+    (directory / "native.events.log").write_text(raw + "\n", encoding="utf-8")
+    observations = {"transcriptComplete": complete_frame(raw), "residualTokens": residual_tokens(native["stdout"])}
+    result["observations"] = observations
+    if re.search(r"(?:^|\n)(?:.+:[0-9]+:[0-9]+: )?error:", native["stderr"]):
+        return dict(result, status="FAIL", reason="native execution reported an actual error; live reference matched")
+    if not observations["transcriptComplete"]:
+        gap = re.search(r"unsupported|not (?:yet )?implemented|unavailable", native["stderr"], re.I)
+        return dict(result, status="UNSUPPORTED" if gap else "FAIL", reason="native execution did not complete the unchanged upstream transcript; live reference matched")
+    native_normalized = normalize(directory / "native.events.log", "native", native["exit"])
+    if process_limit(result["upstreamRuntime"]["normalizationProcesses"][-1]):
+        return dict(result, status=process_limit(result["upstreamRuntime"]["normalizationProcesses"][-1]), reason="native transcript normalization exceeded its process bound")
+    observations["transcript"] = {"actual": native_normalized.splitlines() if native_normalized is not None else None,
+                                   "expected": expected.splitlines()}
+    observations["pinnedBaselineMatched"] = native_normalized == expected
+    if native["exit"] == 0 or native_normalized != expected:
+        return dict(result, status="FAIL", reason="native complete transcript/intentional-diagnostic exit differs from the original upstream .tlg")
+    if observations["residualTokens"]:
+        return dict(result, status="UNSUPPORTED", reason="native execution left unexecuted upstream document tokens")
+    return dict(result, status="PASS", compatibilityPass=True)
+
+
+def execute_case(case, args, directory):
+    result = {"id": case["id"], "profile": case.get("profile", case.get("targetprofile")),
+              "upstream": case.get("upstream"), "compatibilityPass": False, "robustnessPassed": False}
+    if not case["adapted"]:
+        return dict(result, status="UNADAPTED", reason="catalog entry has no execution adapter")
+    if case.get("profile") not in PROFILES:
+        return dict(result, status="ERROR", reason="adapter has no recognized execution profile")
+    directory.mkdir(parents=True)
+    try:
+        if case["profile"] == "l3build-latex2e-base":
+            return execute_l3build_latex2e_base(case, args, directory, result)
+        if case["profile"] == "l3build-plain":
+            return execute_l3build_plain(case, args, directory, result)
+        if case.get("purpose", "compatibility") not in {"compatibility", "reject", "unsupported"}:
+            raise ContractError("case purpose must be compatibility, reject or unsupported")
+        source, source_root = copy_workspace(case, directory / "native")
+        command = [str(args.binary)]
+        if case["profile"] == "native-pdf":
+            command += ["compile", str(source), "-o", str(directory / "native/result.pdf")]
+        elif case["profile"] == "source-initex":
+            command += ["initex", str(source)]
+        else:
+            init = within(ROOT, case["init"])
+            if not init.is_relative_to(source_root):
+                raise ContractError("format initialization must be inside the copied workspace")
+            command += ["run-format", str(directory / "native" / init.relative_to(source_root)), str(source)]
+            for path in case.get("managed_outputs", []):
+                within(source.parent, path)
+                command += ["--managed-output", path]
+        for path in case.get("include_dirs", []) + args.include_dir:
+            command += ["-I", str((ROOT / path).resolve())]
+        if case["profile"] != "native-pdf" and case.get("max_tokens"):
+            command += ["--max-tokens", str(case["max_tokens"])]
+        process = run_process(command, directory / "native", directory, "native", args.timeout)
+        result["process"] = process
+        if process_limit(process):
+            return dict(result, status=process_limit(process), reason="owned process stopped after resource bound")
+        purpose = case.get("purpose", "compatibility")
+        if purpose == "compatibility" and process["exit"] != 0 and re.search(r"unsupported|not (?:yet )?implemented|unavailable|source-profile PDF serialization", process["stderr"], re.I):
+            return dict(result, status="UNSUPPORTED", expected=False, reason="engine reported an execution capability gap")
+        if purpose == "compatibility" and process["exit"] != 0 and not case.get("expect", {}).get("transcript"):
+            return dict(result, status="FAIL", reason="a compatibility contract requires successful execution or a complete intentional-diagnostic transcript")
+        if purpose != "reject" and case["profile"] == "source-format" and process["exit"] == 0 and residual_tokens(process["stdout"]):
+            return dict(result, status="UNSUPPORTED", expected=purpose == "unsupported", reason="source-format left unexecuted document tokens", observations={"residualTokens": residual_tokens(process["stdout"])})
+        errors, observations = matches_contract(case, process, directory / "native")
+        result["observations"] = observations
+        if purpose == "unsupported":
+            if process["exit"] != 0 or observations.get("residualTokens"):
+                return dict(result, status="UNSUPPORTED", expected=not errors, reason="declared compatibility gap", contractErrors=errors)
+            return dict(result, status="FAIL", reason="expected unsupported feature unexpectedly appeared to succeed; add a positive semantic contract")
+        if purpose == "reject":
+            if process["exit"] == 0 or errors:
+                return dict(result, status="FAIL", reason="rejection contract failed", contractErrors=errors)
+            return dict(result, status="REJECTED", robustnessPassed=True)
+        if observations.get("residualTokens"):
+            return dict(result, status="UNSUPPORTED", reason="source-format left unexecuted document tokens", contractErrors=errors)
+        if process["exit"] != 0 and re.search(r"unsupported|not (?:yet )?implemented|unavailable|source-profile PDF serialization", process["stderr"], re.I):
+            return dict(result, status="UNSUPPORTED", expected=False, reason="engine reported an execution capability gap", contractErrors=errors)
+        if errors:
+            return dict(result, status="FAIL", contractErrors=errors)
+        expected = case.get("expect", {})
+        if case["profile"] != "native-pdf" and not any(expected.get(key) for key in ("messages", "patterns", "files", "semantic_pages", "transcript")):
+            raise ContractError("source compatibility requires semantic observations; exit zero alone is insufficient")
+        if args.reference and case.get("reference"):
+            errors, reference = run_reference(case, args, directory, source_root)
+            result["reference"] = reference
+            limits = [process_limit(process) for process in reference.get("processes", [])]
+            if "TIMEOUT" in limits or "LIMIT" in limits:
+                return dict(result, status="TIMEOUT" if "TIMEOUT" in limits else "LIMIT", contractErrors=errors,
+                            reason="reference process exceeded its resource bound")
+            if errors:
+                return dict(result, status="SKIP" if reference.get("unavailable") else "FAIL", contractErrors=errors)
+        render = expected.get("render")
+        if render:
+            renderer = args.renderer or shutil.which("pdftoppm")
+            if not renderer:
+                return dict(result, status="SKIP", reason="render contract requires --renderer <pdftoppm>")
+            process = run_process([renderer, "-r", str(render.get("dpi", 72)), "-png", "-singlefile", str(directory / "native/result.pdf"), str(directory / "render")], directory, directory, "render", args.timeout)
+            result["renderProcess"] = process
+            if process_limit(process):
+                return dict(result, status=process_limit(process), reason="PDF renderer exceeded its resource bound")
+            if process["exit"] != 0:
+                return dict(result, status="FAIL", reason="PDF renderer failed")
+            image = png_ink(directory / "render.png")
+            result["observations"]["render"] = image
+            if image["nonwhite_pixels"] < render.get("min_nonwhite_pixels", 1):
+                return dict(result, status="FAIL", reason="rendered page has insufficient visible ink")
+            if render.get("pixel_sha256") and image["pixel_sha256"] != render["pixel_sha256"]:
+                return dict(result, status="FAIL", reason="rendered pixel snapshot differs")
+        return dict(result, status="PASS", compatibilityPass=True)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, struct.error, zlib.error, ContractError, subprocess.SubprocessError) as error:
+        return dict(result, status="ERROR", reason=f"{type(error).__name__}: {error}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=("smoke", "full", "upstream"), default="smoke")
+    parser.add_argument("--filter", default="", help="case-id substring")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--strict", action="store_true", help="fail also for unsupported, unadapted or skipped contracts")
+    parser.add_argument("--quiet", action="store_true", help="print only the final summary")
+    parser.add_argument("--reference", action="store_true", help="explicitly enable installed external TeX oracle comparisons")
+    parser.add_argument("--reference-bin", help="reference engine executable or bin directory; requires --reference")
+    parser.add_argument("--texmf-root", type=Path, help="explicit installed texmf-dist input root for opt-in upstream plain-format execution")
+    parser.add_argument("--renderer", help="optional pdftoppm executable for render contracts")
+    parser.add_argument("--include-dir", action="append", default=[], help="extra native input root, repeatable")
+    parser.add_argument("--binary", type=Path, default=ROOT / "target" / "debug" / ("latech.exe" if os.name == "nt" else "latech"))
+    parser.add_argument("--manifest", type=Path, default=ROOT / "conformance/cases.json")
+    parser.add_argument("--catalog", type=Path, default=ROOT / "conformance/upstream.json")
+    parser.add_argument("--run-id", help="optional artifact directory name (must not exist)")
+    args = parser.parse_args(argv)
+    if not math.isfinite(args.timeout) or args.timeout <= 0 or (args.limit is not None and args.limit <= 0):
+        parser.error("timeout must be finite and positive, and limit must be positive")
+    if args.reference_bin and not args.reference:
+        parser.error("--reference-bin requires --reference")
+    if not args.binary.is_file():
+        parser.error(f"compiler binary is missing; run cargo build -p latech-cli: {args.binary}")
+    args.binary = args.binary.resolve()
+    run_id = args.run_id or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", run_id):
+        parser.error("invalid run id")
+    directory = ROOT / "target/conformance/runs" / run_id
+    directory.mkdir(parents=True, exist_ok=False)
+    scope = {"manifestPath": str(args.manifest.resolve()), "catalogPath": str(args.catalog.resolve()),
+             "catalogPresent": args.catalog.is_file(), "catalogRequired": args.suite in {"full", "upstream"},
+             "suite": args.suite, "filter": args.filter, "limit": args.limit,
+             "inventory": None, "suiteEligible": None, "filtered": None, "selected": None,
+             "allInventorySelected": False, "entireSuiteSelected": False}
+    try:
+        inventory = load_cases(args.manifest, args.catalog)
+        scope["inventory"] = case_counts(inventory)
+        if scope["catalogRequired"] and not scope["catalogPresent"]:
+            raise ContractError(f"suite '{args.suite}' requires an upstream catalog file: {args.catalog.resolve()}; generate it explicitly with scripts/conformance-corpus.py catalog")
+        eligible = [case for case in inventory if (
+            args.suite == "full" or (args.suite == "upstream" and case["catalogEntry"]) or (
+                args.suite == "smoke" and "smoke" in case.get("suite", []) and not case["catalogEntry"]))]
+        scope["suiteEligible"] = case_counts(eligible)
+        cases = [case for case in eligible if args.filter in case["id"]]
+        scope["filtered"] = case_counts(cases)
+        if args.limit:
+            cases = cases[:args.limit]
+        scope["selected"] = case_counts(cases)
+        scope["allInventorySelected"] = scope["catalogPresent"] and len(cases) == len(inventory)
+        scope["entireSuiteSelected"] = len(cases) == len(eligible)
+        if not cases:
+            raise ContractError("selection contains no cases")
+        results = []
+        with (directory / "results.jsonl").open("w", encoding="utf-8") as progress:
+            for case in cases:
+                result = report_value(execute_case(case, args, directory / case["id"]))
+                results.append(result)
+                progress.write(json.dumps(result, ensure_ascii=False) + "\n")
+                progress.flush()
+                if not args.quiet:
+                    print(f"{result['status']:10} {case['id']}", flush=True)
+                if len(results) == 1 or len(results) % 100 == 0:
+                    write_json(directory / "report.json", {"complete": False, "runId": run_id, "casesCompleted": len(results), "resultsLog": "results.jsonl", "scope": scope})
+        counts = {status: sum(result["status"] == status for result in results) for status in sorted({result["status"] for result in results})}
+        compatibility = sum(result["compatibilityPass"] for result in results)
+        robustness = sum(result["robustnessPassed"] for result in results)
+        report = {"version": 1, "complete": True, "runId": run_id, "suite": args.suite,
+                  "referenceEnabled": args.reference, "binary": str(args.binary), "counts": counts,
+                  "compatibilityPassed": compatibility, "robustnessPassed": robustness, "scope": scope, "cases": results}
+        write_json(directory / "report.json", report)
+        summary = scope_summary(scope) + f"{len(results)} selected; compatibility passed {compatibility}; rejection contracts passed {robustness}\n" + ", ".join(f"{status}={count}" for status, count in counts.items()) + f"\nArtifacts: {directory}\n"
+        (directory / "summary.txt").write_text(summary, encoding="utf-8")
+        print(summary, end="")
+        return 1 if any(result["status"] in BAD or (args.strict and result["status"] not in {"PASS", "REJECTED"}) for result in results) else 0
+    except (OSError, ValueError, ContractError) as error:
+        write_json(directory / "report.json", {"version": 1, "complete": False, "runId": run_id, "suite": args.suite, "scope": scope, "error": str(error)})
+        (directory / "summary.txt").write_text(scope_summary(scope) + f"ERROR: {error}\nArtifacts: {directory}\n", encoding="utf-8")
+        print(f"conformance: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

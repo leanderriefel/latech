@@ -1,0 +1,41 @@
+% Real source paragraphs. Supply cmr10.tfm and cmr10.pfb explicitly.
+\catcode123=1 \catcode125=2 \catcode35=6
+\font\regular=cmr10
+\hyphenchar\regular=45
+\font\heading=cmr10 at16pt
+\regular
+\hsize=300pt \vsize=600pt \maxdepth=4pt \topskip=16pt
+\baselineskip=14pt \lineskip=1pt \lineskiplimit=0pt
+\parindent=15pt \parskip=6pt
+\parfillskip=0pt plus1fil
+\pretolerance=100 \tolerance=1000 \emergencystretch=10pt
+\linepenalty=10 \hyphenpenalty=50 \exhyphenpenalty=50
+\adjdemerits=10000 \doublehyphendemerits=10000
+\finalhyphendemerits=5000 \clubpenalty=150 \widowpenalty=150
+\hbox{\heading Paragraphs from source TeX}
+
+This paragraph uses the real source execution engine and Computer Modern
+metrics. The optimizer considers all possible lines together, with finite
+stretch and shrink, fitness classes, penalties and demerits. Ordinary
+office and ffi sequences retain their font ligatures and logical text.
+
+\noindent This paragraph starts without an indentation box. Source groups
+can {\heading change the font size} inside a paragraph while earlier glyphs
+keep their original metrics. The following line breaks use the current
+paragraph width and the actual heights of their contents.
+
+\hangindent=30pt \hangafter=1
+This paragraph has a hanging indentation after its first line. Later lines
+are narrower and shift their left edge. The shape participates in the
+optimization instead of being added after line selection. An explicit
+dis\-cretionary break can add a hyphen when that break is selected.
+
+\parshape=3 0pt 300pt 15pt 270pt 30pt 240pt
+This paragraph uses an explicit three-line shape. The third pair repeats
+for all subsequent lines. Paragraph-ending parameters reset normally,
+so the next paragraph returns to the full width without that shape.
+
+\noindent The final paragraph uses the full width again. The source end
+primitive finishes it and sends all remaining vertical material through
+the page builder and its output path.
+\end

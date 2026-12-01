@@ -1,0 +1,1237 @@
+//! Genuine source paragraph mode and its bridge to optimal line breaking.
+//! Native article parsing and token inspection retain their separate contracts.
+use super::boxes::{BoxKind, BoxNode, Builder, Command, Packing};
+use super::dimensions::{Glue, RegisterKind};
+use super::*;
+
+const IGNORE_DEPTH: i64 = -65_536_000;
+const EVERY_PAR: u16 = 45003;
+const PAR_INDENT: u16 = 42000;
+const PAR_SKIP: u16 = 43000;
+const MAX_PAR_SHAPE: usize = 32_767;
+const MAX_RECONSTITUTION_WORK: usize = 16_000_000;
+
+/// TeX's language whatsit payload and initial paragraph hyphenation state.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Language {
+    pub(crate) language: u8,
+    pub(crate) left_min: u8,
+    pub(crate) right_min: u8,
+}
+
+impl Language {
+    fn new(language: i64, left: i64, right: i64) -> Self {
+        Self {
+            language: super::hyphenation::language(language),
+            left_min: left.clamp(1, 63) as u8,
+            right_min: right.clamp(1, 63) as u8,
+        }
+    }
+}
+
+/// Measurements of selected successful paragraph passes, separate from scanner
+/// work. Failed preliminary passes are not included in these solver counters.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ParagraphStatistics {
+    pub paragraphs: usize,
+    pub lines: usize,
+    pub evaluations: usize,
+    pub peak_active: usize,
+    pub passive_states: usize,
+    pub artificial_lines: usize,
+    pub maximum_badness: u16,
+    pub maximum_shortfall_sp: u64,
+    pub total_demerits: i64,
+    pub last_line_demerits: i64,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) enabled: bool,
+    pub(super) shape: Rc<[(i64, i64)]>,
+    pub(super) suspended: Option<Builder>,
+    languages: Vec<Language>,
+    statistics: ParagraphStatistics,
+}
+impl State {
+    pub(super) fn clone_for_format(&self) -> Self {
+        Self {
+            enabled: false,
+            shape: Rc::clone(&self.shape),
+            suspended: None,
+            languages: Vec::new(),
+            statistics: ParagraphStatistics::default(),
+        }
+    }
+
+    pub(super) fn encode_format(
+        &self,
+        encoder: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
+        use super::format_io::SharedKind;
+        if self.shape.len() > MAX_PAR_SHAPE {
+            return Err("native format paragraph shape exceeds 32767 lines".into());
+        }
+        // The persistent state contains exactly one paragraph shape. Shape
+        // identities have their own namespace and cannot refer to other data.
+        if !encoder.shared(
+            SharedKind::Shape,
+            Rc::as_ptr(&self.shape) as *const () as usize,
+        )? {
+            return Err("native format paragraph shape was encoded more than once".into());
+        }
+        encoder.usize(self.shape.len())?;
+        for &(indent, width) in self.shape.iter() {
+            encoder.i64(indent)?;
+            encoder.i64(width)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode_format(
+        decoder: &mut super::format_io::Decoder<'_>,
+    ) -> super::format_io::Result<Self> {
+        type Shape = Rc<[(i64, i64)]>;
+        let (id, new) = decoder.shared_header()?;
+        let mut shapes: Vec<Option<Shape>> = decoder.vector(1)?;
+        if !new || id != shapes.len() {
+            return decoder.fail("forward, cyclic, or invalid paragraph-shape identity");
+        }
+        shapes.push(None);
+        let count = decoder.count(MAX_PAR_SHAPE, 16)?;
+        let mut values = decoder.vector(count)?;
+        for _ in 0..count {
+            let indent = decoder.i64()?;
+            let width = decoder.i64()?;
+            values.push((indent, width));
+        }
+        decoder.claim(
+            count
+                .checked_mul(std::mem::size_of::<(i64, i64)>())
+                .and_then(|bytes| bytes.checked_add(2 * std::mem::size_of::<usize>()))
+                .ok_or("native format paragraph-shape allocation overflow")?,
+        )?;
+        let shape: Rc<[(i64, i64)]> = values.into();
+        shapes[id] = Some(Rc::clone(&shape));
+        Ok(Self {
+            enabled: false,
+            shape,
+            suspended: None,
+            languages: Vec::new(),
+            statistics: ParagraphStatistics::default(),
+        })
+    }
+}
+
+impl TexEngine<'_> {
+    fn source_language(&self, language: i64) -> Language {
+        Language::new(language, self.count_value(41032), self.count_value(41033))
+    }
+
+    /// TeX WEB fix_language runs before character/boundary processing, only in
+    /// unrestricted horizontal mode. Minima alone do not trigger a whatsit.
+    pub(super) fn fix_source_language(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if !self.in_source_paragraph() {
+            return Ok(());
+        }
+        let language = super::hyphenation::language(self.count_value(super::parameters::LANGUAGE));
+        let builder = self.boxes.active.last().expect("source paragraph checked");
+        if builder.language == language {
+            return Ok(());
+        }
+        let value = self.source_language(i64::from(language));
+        if !builder.word.is_empty() {
+            self.flush_box_word(origin)?;
+        }
+        // Avoid resetting an empty word's pending noboundary state: WEB emits
+        // this whatsit before it consumes cancel_boundary for the next glyph.
+        self.append_box_node_raw(BoxNode::Language { value, origin }, origin)?;
+        self.boxes
+            .active
+            .last_mut()
+            .expect("source paragraph checked")
+            .language = value.language;
+        Ok(())
+    }
+
+    pub(super) fn set_source_language(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if self
+            .boxes
+            .active
+            .last()
+            .is_none_or(|builder| builder.kind != BoxKind::Horizontal)
+        {
+            return Err(self
+                .source_map
+                .error(origin, "setlanguage requires horizontal TeX mode"));
+        }
+        // WEB appends the whatsit before scan_int; expandable tail queries in
+        // that scanner must already see a whatsit, even for the same language.
+        let index = self
+            .boxes
+            .active
+            .last()
+            .expect("horizontal builder checked")
+            .nodes
+            .len();
+        let value = self.source_language(0);
+        self.append_box_node_raw(BoxNode::Language { value, origin }, origin)?;
+        let language = self.read_integer(origin)?;
+        let value = self.source_language(language);
+        let builder = self
+            .boxes
+            .active
+            .last_mut()
+            .expect("horizontal builder checked");
+        let BoxNode::Language { value: saved, .. } = &mut builder.nodes[index] else {
+            unreachable!("integer scanning preserves the language node")
+        };
+        *saved = value;
+        builder.language = value.language;
+        Ok(())
+    }
+
+    /// Resolve the current meaning of an emitted paragraph-end primitive,
+    /// including aliases. Macro argument runaway checks deliberately compare
+    /// the literal paragraph token instead and must not use this predicate.
+    pub fn is_paragraph_end_primitive(&self, kind: TexTokenKind) -> bool {
+        matches!(
+            self.primitive_meaning(kind),
+            Some(Primitive::Box(Command::Par))
+        )
+    }
+
+    pub fn paragraph_statistics(&self) -> ParagraphStatistics {
+        self.boxes.paragraphs.statistics
+    }
+    /// Enable ordinary source typesetting in this job. The native article
+    /// frontend and expansion inspectors deliberately consume emitted tokens;
+    /// callers select this execution contract explicitly before reading tokens.
+    pub fn enable_source_typesetting(&mut self) -> Result<(), CompileError> {
+        if self.runtime.native_bootstrap || self.in_box_builder() || self.runtime.finished {
+            return Err(self.source_map.error(
+                self.source_map.main_origin(),
+                "source typesetting must be enabled before source document execution",
+            ));
+        }
+        self.boxes.paragraphs.enabled = true;
+        Ok(())
+    }
+
+    pub(super) fn register_paragraph_primitives(&mut self) {
+        for (name, command) in [
+            ("par", Command::Par),
+            ("indent", Command::Indent),
+            ("noindent", Command::Noindent),
+            ("parshape", Command::Parshape),
+            ("prevgraf", Command::Prevgraf),
+        ] {
+            let id = self.intern(name);
+            let primitive = Primitive::Box(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+
+    pub(super) fn in_source_paragraph(&self) -> bool {
+        self.boxes
+            .active
+            .last()
+            .is_some_and(|builder| builder.paragraph)
+    }
+
+    pub(super) fn execute_paragraph_primitive_here(&self, command: Command) -> bool {
+        !matches!(command, Command::Par | Command::Indent | Command::Noindent)
+            || self.boxes.paragraphs.enabled
+            || (command == Command::Par && self.in_box_builder())
+    }
+
+    pub(super) fn paragraph_prev_graf(&self) -> i64 {
+        if self.in_write_expansion() {
+            return 0;
+        }
+        self.boxes
+            .active
+            .iter()
+            .rev()
+            .find(|builder| builder.kind != BoxKind::Horizontal)
+            .map_or(
+                if self.page.output_active {
+                    self.page.output_prev_graf
+                } else {
+                    self.page.prev_graf
+                },
+                |builder| builder.prev_graf,
+            )
+    }
+
+    pub(super) fn set_paragraph_prev_graf(&mut self, value: i64) {
+        if let Some(builder) = self
+            .boxes
+            .active
+            .iter_mut()
+            .rev()
+            .find(|builder| builder.kind != BoxKind::Horizontal)
+        {
+            builder.prev_graf = value;
+        } else if self.page.output_active {
+            self.page.output_prev_graf = value;
+        } else {
+            self.page.prev_graf = value;
+        }
+    }
+
+    fn set_paragraph_shape(&mut self, value: Rc<[(i64, i64)]>, global: bool) {
+        if global {
+            for undo in &mut self.undo {
+                if let Undo::Parshape(previous) = undo {
+                    *previous = Rc::clone(&value);
+                }
+            }
+        } else if !self.groups.is_empty() {
+            self.undo
+                .push(Undo::Parshape(Rc::clone(&self.boxes.paragraphs.shape)));
+        }
+        self.boxes.paragraphs.shape = value;
+    }
+
+    pub(super) fn normal_source_paragraph(&mut self) {
+        for (index, value) in [(41019, 0), (41036, 1)] {
+            if self.count_value(index) != value {
+                if self.save_local_once(super::scoping::SavedKey::Count(index)) {
+                    self.undo.push(Undo::Count(index, self.count_value(index)));
+                }
+                self.counts.insert(index, value);
+            }
+        }
+        if self.measurement_value(RegisterKind::Dimen, 42012).width != 0 {
+            if !self.groups.is_empty() {
+                self.undo.push(Undo::Measurement(
+                    RegisterKind::Dimen,
+                    42012,
+                    self.measurement_value(RegisterKind::Dimen, 42012),
+                ));
+            }
+            self.restore_measurement(RegisterKind::Dimen, 42012, Glue::default());
+        }
+        if !self.boxes.paragraphs.shape.is_empty() {
+            self.set_paragraph_shape(Rc::from([]), false);
+        }
+    }
+
+    pub(super) fn execute_paragraph_command(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        global: bool,
+    ) -> Result<(), CompileError> {
+        match command {
+            Command::Parshape => {
+                self.flush_box_word(origin)?;
+                self.consume_optional_equals()?;
+                let count = self.read_integer(origin)?;
+                let count = if count <= 0 {
+                    0
+                } else {
+                    usize::try_from(count).map_err(|_| {
+                        self.source_map
+                            .error(origin, "paragraph shape count is too large")
+                    })?
+                };
+                if count > MAX_PAR_SHAPE {
+                    return Err(self
+                        .source_map
+                        .error(origin, "paragraph shape exceeds 32767 lines"));
+                }
+                let mut shape = Vec::new();
+                shape.try_reserve_exact(count).map_err(|_| {
+                    self.source_map
+                        .error(origin, "unable to allocate paragraph shape")
+                })?;
+                for _ in 0..count {
+                    shape.push((self.read_dimension(origin)?, self.read_dimension(origin)?));
+                }
+                self.set_paragraph_shape(shape.into(), self.effective_global(global));
+                Ok(())
+            }
+            Command::Prevgraf => {
+                self.flush_box_word(origin)?;
+                self.consume_optional_equals()?;
+                let value = self.read_integer(origin)?;
+                if value < 0 {
+                    return Err(self.source_map.error(origin, "prevgraf cannot be negative"));
+                }
+                self.set_paragraph_prev_graf(value);
+                Ok(())
+            }
+            Command::Par => {
+                if global {
+                    return Err(self
+                        .source_map
+                        .error(origin, "global prefix cannot precede paragraph end"));
+                }
+                if self.in_source_paragraph() {
+                    self.finish_source_paragraph(origin)?;
+                } else if self
+                    .boxes
+                    .active
+                    .last()
+                    .is_none_or(|builder| builder.kind != BoxKind::Horizontal)
+                {
+                    self.normal_source_paragraph();
+                    self.request_page_build();
+                }
+                Ok(())
+            }
+            Command::Indent | Command::Noindent => {
+                if global {
+                    return Err(self
+                        .source_map
+                        .error(origin, "global prefix cannot precede paragraph start"));
+                }
+                if self
+                    .boxes
+                    .active
+                    .last()
+                    .is_some_and(|builder| builder.kind == BoxKind::Horizontal)
+                {
+                    if command == Command::Indent {
+                        self.flush_box_word(origin)?;
+                        self.append_paragraph_indent(origin)?;
+                    }
+                } else {
+                    self.start_source_paragraph(command == Command::Indent, origin)?;
+                }
+                Ok(())
+            }
+            _ => unreachable!("paragraph command"),
+        }
+    }
+
+    fn append_paragraph_indent(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let value = self.pack_box(
+            Builder {
+                kind: BoxKind::Horizontal,
+                paragraph: false,
+                adjusted_marks: false,
+                nodes: Vec::new(),
+                word: Vec::new(),
+                word_left_boundary: true,
+                language: 0,
+                prevdepth: IGNORE_DEPTH,
+                prev_graf: 0,
+                spacefactor: 1_000,
+                body_depth: 0,
+                packing_max_depth: 0,
+            },
+            Packing::To(
+                self.measurement_value(RegisterKind::Dimen, PAR_INDENT)
+                    .width,
+            ),
+            0,
+            origin,
+        )?;
+        self.emit_box(Rc::new(value), 0, origin)
+    }
+
+    fn start_source_paragraph(&mut self, indent: bool, origin: Origin) -> Result<(), CompileError> {
+        if self.boxes.active.len() >= 32 {
+            return Err(self
+                .source_map
+                .error(origin, "paragraph/box nesting limit exceeded"));
+        }
+        self.set_paragraph_prev_graf(0);
+        let insert_skip = self.boxes.active.last().map_or(
+            !self.page.output_active || !self.page.output_nodes.is_empty(),
+            |builder| !builder.nodes.is_empty(),
+        );
+        if insert_skip {
+            self.append_box_node(
+                BoxNode::Glue {
+                    spec: self.measurement_value(RegisterKind::Skip, PAR_SKIP),
+                    origin,
+                },
+                origin,
+            )?;
+        }
+        self.request_page_build();
+        let language = self.source_language(self.count_value(super::parameters::LANGUAGE));
+        self.boxes.active.push(Builder {
+            kind: BoxKind::Horizontal,
+            paragraph: true,
+            adjusted_marks: false,
+            nodes: Vec::new(),
+            word: Vec::new(),
+            word_left_boundary: true,
+            language: language.language,
+            prevdepth: IGNORE_DEPTH,
+            prev_graf: 0,
+            spacefactor: 1_000,
+            body_depth: self.group_depth(),
+            packing_max_depth: 0,
+        });
+        self.boxes.paragraphs.languages.push(language);
+        if indent {
+            self.append_paragraph_indent(origin)?;
+        }
+        self.extra_replay_shared(self.tok_value(EVERY_PAR), false, origin)
+    }
+
+    pub(super) fn prepare_source_paragraph_token(
+        &mut self,
+        token: TexToken,
+        frozen: bool,
+    ) -> Result<bool, CompileError> {
+        if !self.boxes.paragraphs.enabled || frozen {
+            return Ok(false);
+        }
+        let primitive = self.primitive_meaning(token.kind);
+        if self.in_source_paragraph()
+            && matches!(
+                primitive,
+                Some(Primitive::Runtime(
+                    super::runtime::Command::End | super::runtime::Command::Dump
+                )) | Some(Primitive::Box(
+                    Command::Vskip
+                        | Command::Vfil
+                        | Command::Vfill
+                        | Command::Vss
+                        | Command::Vfilneg
+                        | Command::Hrule
+                        | Command::Unvbox
+                        | Command::Unvcopy
+                ))
+            )
+        {
+            self.back_replay(vec![token], false, token.origin)?;
+            self.finish_source_paragraph(token.origin)?;
+            return Ok(true);
+        }
+        // A display's active math nest has no horizontal paragraph builder,
+        // but is not vertical mode. In particular, void unhbox/unhcopy must
+        // reach unpackage_box before any paragraph/everypar transition.
+        let vertical = !self.in_source_math()
+            && self
+                .boxes
+                .active
+                .last()
+                .is_none_or(|builder| builder.kind != BoxKind::Horizontal);
+        if vertical
+            && (self.character_code(token.kind).is_some()
+                || self.math_character_meaning(token.kind).is_some()
+                || matches!(
+                    primitive,
+                    Some(Primitive::Extra(super::primitives::Command::Char))
+                        | Some(Primitive::Box(
+                            Command::Hskip
+                                | Command::Hfil
+                                | Command::Hfill
+                                | Command::Hss
+                                | Command::Hfilneg
+                                | Command::Unhbox
+                                | Command::Unhcopy
+                                | Command::Vrule
+                                | Command::Noboundary
+                                | Command::Discretionary
+                                | Command::DiscretionaryHyphen
+                        ))
+                ))
+        {
+            self.back_replay(vec![token], false, token.origin)?;
+            self.start_source_paragraph(true, token.origin)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn finish_paragraph_before_group_close(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        if !self.in_source_paragraph()
+            || !matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
+        {
+            return Ok(());
+        }
+        let closes_vertical_box = self
+            .boxes
+            .active
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|builder| {
+                builder.kind != BoxKind::Horizontal && builder.body_depth == self.group_depth()
+            });
+        let closes_output = self.boxes.active.len() == 1
+            && self
+                .groups
+                .last()
+                .is_some_and(|group| group.kind == GroupKind::Output);
+        if closes_vertical_box || closes_output {
+            self.finish_source_paragraph(token.origin)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn consume_source_paragraph_token(
+        &mut self,
+        token: TexToken,
+    ) -> Result<bool, CompileError> {
+        if !self.boxes.paragraphs.enabled {
+            return Ok(false);
+        }
+        let vertical = self
+            .boxes
+            .active
+            .last()
+            .is_none_or(|builder| builder.kind != BoxKind::Horizontal);
+        let character = matches!(
+            token.kind,
+            TexTokenKind::Character(_, CatCode::Letter | CatCode::Other)
+        );
+        let control_space = matches!(token.kind, TexTokenKind::Control(id) if self.name(id) == " ");
+        if vertical
+            && (character
+                || control_space
+                || matches!(
+                    token.kind,
+                    TexTokenKind::Character(_, CatCode::MathShift) | TexTokenKind::MathCharacter(_)
+                ))
+        {
+            self.back_replay(vec![token], false, token.origin)?;
+            self.start_source_paragraph(true, token.origin)?;
+            return Ok(true);
+        }
+        if vertical && token.kind == TexTokenKind::Space {
+            return Ok(true);
+        }
+        if !self.in_source_paragraph() {
+            return Ok(false);
+        }
+        match token.kind {
+            TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => {
+                self.append_text_character(character, token.origin)?;
+                Ok(true)
+            }
+            TexTokenKind::Space => {
+                let factor = self
+                    .boxes
+                    .active
+                    .last()
+                    .expect("paragraph checked")
+                    .spacefactor;
+                let spec = self.box_space_glue(factor, token.origin)?;
+                self.append_box_node(
+                    BoxNode::Glue {
+                        spec,
+                        origin: token.origin,
+                    },
+                    token.origin,
+                )?;
+                Ok(true)
+            }
+            _ if control_space => {
+                let spec = self.box_space_glue(1_000, token.origin)?;
+                self.append_box_node(
+                    BoxNode::Glue {
+                        spec,
+                        origin: token.origin,
+                    },
+                    token.origin,
+                )?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn finish_source_paragraph(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.flush_box_word(origin)?;
+        let builder = self.boxes.active.pop().expect("active paragraph checked");
+        let language = self
+            .boxes
+            .paragraphs
+            .languages
+            .pop()
+            .expect("paragraph language captured");
+        if !builder.nodes.is_empty() {
+            self.break_source_paragraph(builder.nodes, language, false, origin)?;
+        }
+        self.normal_source_paragraph();
+        self.request_page_build();
+        Ok(())
+    }
+
+    /// WEB init_math interrupts a paragraph without normal_paragraph. Keep the
+    /// final packed line alive for the glue-order-sensitive predisplay scan.
+    pub(super) fn interrupt_source_paragraph(
+        &mut self,
+        origin: Origin,
+    ) -> Result<Option<(Rc<super::boxes::TexBox>, i64)>, CompileError> {
+        self.flush_box_word(origin)?;
+        let builder = self.boxes.active.pop().expect("display in paragraph");
+        let language = self
+            .boxes
+            .paragraphs
+            .languages
+            .pop()
+            .expect("paragraph language");
+        if builder.nodes.is_empty() {
+            Ok(None)
+        } else {
+            self.break_source_paragraph(builder.nodes, language, true, origin)
+        }
+    }
+
+    pub(super) fn source_display_geometry(&self) -> (i64, i64) {
+        let line = self.paragraph_prev_graf() + 2;
+        if !self.boxes.paragraphs.shape.is_empty() {
+            let index = (line as usize).min(self.boxes.paragraphs.shape.len()) - 1;
+            let (indent, width) = self.boxes.paragraphs.shape[index];
+            return (width, indent);
+        }
+        let width = self.measurement_value(RegisterKind::Dimen, 42002).width;
+        let hang = self.measurement_value(RegisterKind::Dimen, 42012).width;
+        let after = self.count_value(41036);
+        if hang != 0 && ((after >= 0 && line > after) || line - 1 < -after) {
+            (width - hang.abs(), hang.max(0))
+        } else {
+            (width, 0)
+        }
+    }
+
+    pub(super) fn resume_display_paragraph(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if self.boxes.active.len() >= 32 {
+            return Err(self
+                .source_map
+                .error(origin, "paragraph/box nesting limit exceeded"));
+        }
+        let previous = self.paragraph_prev_graf().checked_add(3).ok_or_else(|| {
+            self.source_map
+                .error(origin, "paragraph line count overflow")
+        })?;
+        self.set_paragraph_prev_graf(previous);
+        let language = self.source_language(self.count_value(super::parameters::LANGUAGE));
+        self.boxes.active.push(Builder {
+            kind: BoxKind::Horizontal,
+            paragraph: true,
+            adjusted_marks: false,
+            nodes: Vec::new(),
+            word: Vec::new(),
+            word_left_boundary: true,
+            language: language.language,
+            prevdepth: IGNORE_DEPTH,
+            prev_graf: 0,
+            spacefactor: 1_000,
+            body_depth: self.group_depth(),
+            packing_max_depth: 0,
+        });
+        self.boxes.paragraphs.languages.push(language);
+        // get_x_token occurs in the resumed horizontal nest, after unsave.
+        if let Some((token, frozen)) = self.next_expanded_token()?
+            && (token.kind != TexTokenKind::Space || self.raw_noexpand)
+        {
+            // back_input retains the token, not noexpand's temporary relax
+            // command; a noexpanded macro is expandable when read again.
+            self.back_replay(vec![token], frozen && !self.raw_noexpand, token.origin)?;
+        }
+        self.request_page_build();
+        Ok(())
+    }
+
+    fn paragraph_glue_metrics(
+        &self,
+        spec: Glue,
+        origin: Origin,
+    ) -> Result<super::line_break::Widths, CompileError> {
+        if spec.shrink.order != 0 && spec.shrink.amount != 0 {
+            return Err(self.source_map.error(
+                origin,
+                "infinite glue shrinkage in paragraph; interactive TeX recovery is unavailable",
+            ));
+        }
+        let mut value = super::line_break::Widths {
+            width: spec.width,
+            shrink: spec.shrink.amount,
+            ..Default::default()
+        };
+        value.stretch[usize::from(spec.stretch.order)] = spec.stretch.amount;
+        Ok(value)
+    }
+
+    fn source_paragraph_candidates(
+        &self,
+        nodes: &[BoxNode],
+        origin: Origin,
+    ) -> Result<
+        (
+            Vec<super::line_break::Widths>,
+            Vec<super::line_break::Breakpoint>,
+        ),
+        CompileError,
+    > {
+        use super::line_break::{Breakpoint, Widths};
+        let mut widths = Vec::new();
+        widths.try_reserve_exact(nodes.len()).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate paragraph metrics")
+        })?;
+        for node in nodes {
+            widths.push(match node {
+                BoxNode::Glyph(glyph) => Widths {
+                    width: glyph.width,
+                    ..Default::default()
+                },
+                BoxNode::Box { value, .. } => Widths {
+                    width: value.width,
+                    ..Default::default()
+                },
+                BoxNode::Rule { width, .. } => Widths {
+                    width: width.unwrap_or(0),
+                    ..Default::default()
+                },
+                BoxNode::Kern { width, .. } | BoxNode::MathBoundary { width, .. } => Widths {
+                    width: *width,
+                    ..Default::default()
+                },
+                BoxNode::Glue { spec, origin } => self.paragraph_glue_metrics(*spec, *origin)?,
+                BoxNode::Discretionary {
+                    replace, origin, ..
+                } => Widths {
+                    width: self.discretionary_dimensions(replace, *origin)?.0,
+                    ..Default::default()
+                },
+                _ => Widths::ZERO,
+            });
+        }
+        let discardable = |node: &BoxNode| {
+            matches!(
+                node,
+                BoxNode::Glue { .. }
+                    | BoxNode::Penalty { .. }
+                    | BoxNode::Kern { explicit: true, .. }
+                    | BoxNode::MathBoundary { .. }
+            )
+        };
+        let mut next_start = vec![nodes.len(); nodes.len() + 1];
+        for index in (0..nodes.len()).rev() {
+            next_start[index] = if discardable(&nodes[index]) {
+                next_start[index + 1]
+            } else {
+                index
+            };
+        }
+        let mut breaks = Vec::new();
+        let precedes_break = |node: &BoxNode| {
+            !matches!(
+                node,
+                BoxNode::Glue { .. }
+                    | BoxNode::Penalty { .. }
+                    | BoxNode::Kern { explicit: true, .. }
+                    | BoxNode::MathBoundary { .. }
+            )
+        };
+        let mut auto_breaking = true;
+        for (index, node) in nodes.iter().enumerate() {
+            if let BoxNode::MathBoundary { after, .. } = node {
+                auto_breaking = *after;
+            }
+            if let BoxNode::Discretionary {
+                pre, post, origin, ..
+            } = node
+            {
+                breaks.push(Breakpoint {
+                    at: index,
+                    next: if post.is_empty() {
+                        next_start[index + 1]
+                    } else {
+                        index + 1
+                    },
+                    pre: Widths {
+                        width: self.discretionary_dimensions(pre, *origin)?.0,
+                        ..Default::default()
+                    },
+                    post: Widths {
+                        width: self.discretionary_dimensions(post, *origin)?.0,
+                        ..Default::default()
+                    },
+                    penalty: self.count_value(if pre.is_empty() { 41004 } else { 41003 }),
+                    hyphenated: true,
+                    final_break: false,
+                });
+                continue;
+            }
+            let previous_can_break = index > 0 && precedes_break(&nodes[index - 1]);
+            let penalty = match node {
+                BoxNode::Glue { .. } if auto_breaking && previous_can_break => Some(0),
+                BoxNode::Kern { explicit: true, .. }
+                    if auto_breaking
+                        && matches!(nodes.get(index + 1), Some(BoxNode::Glue { .. })) =>
+                {
+                    Some(0)
+                }
+                BoxNode::MathBoundary { .. }
+                    if auto_breaking
+                        && matches!(nodes.get(index + 1), Some(BoxNode::Glue { .. })) =>
+                {
+                    Some(0)
+                }
+                BoxNode::Penalty { value, .. } if *value < 10_000 => Some(*value),
+                _ => None,
+            };
+            if let Some(penalty) = penalty {
+                breaks.push(Breakpoint {
+                    at: index,
+                    next: next_start[index + 1],
+                    pre: Widths::ZERO,
+                    post: Widths::ZERO,
+                    penalty,
+                    hyphenated: false,
+                    final_break: false,
+                });
+            }
+        }
+        breaks.push(Breakpoint {
+            at: nodes.len(),
+            next: nodes.len(),
+            pre: Widths::ZERO,
+            post: Widths::ZERO,
+            penalty: -10_000,
+            hyphenated: true,
+            final_break: true,
+        });
+        Ok((widths, breaks))
+    }
+
+    fn break_source_paragraph(
+        &mut self,
+        mut nodes: Vec<BoxNode>,
+        language: Language,
+        display: bool,
+        origin: Origin,
+    ) -> Result<Option<(Rc<super::boxes::TexBox>, i64)>, CompileError> {
+        use super::line_break::{LineBreakError, LineGeometry, LineShape, Parameters};
+        let protected_end = BoxNode::Penalty {
+            value: 10_000,
+            origin,
+        };
+        if matches!(nodes.last(), Some(BoxNode::Glue { .. })) {
+            *nodes.last_mut().expect("tail checked") = protected_end;
+        } else {
+            nodes.push(protected_end);
+        }
+        nodes.push(BoxNode::Glue {
+            spec: self.measurement_value(RegisterKind::Skip, 43010),
+            origin,
+        });
+        let (mut widths, mut breaks) = self.source_paragraph_candidates(&nodes, origin)?;
+        let left = self.measurement_value(RegisterKind::Skip, 43005);
+        let right = self.measurement_value(RegisterKind::Skip, 43006);
+        let background = self
+            .paragraph_glue_metrics(left, origin)?
+            .checked_add(self.paragraph_glue_metrics(right, origin)?)
+            .map_err(|error| self.source_map.error(origin, error.to_string()))?;
+        let hsize = self.measurement_value(RegisterKind::Dimen, 42002).width;
+        let hangindent = self.measurement_value(RegisterKind::Dimen, 42012).width;
+        let shape = if !self.boxes.paragraphs.shape.is_empty() {
+            LineShape::Explicit(
+                self.boxes
+                    .paragraphs
+                    .shape
+                    .iter()
+                    .map(|&(indent, width)| LineGeometry { indent, width })
+                    .collect(),
+            )
+        } else if hangindent != 0 {
+            LineShape::Hanging {
+                width: hsize,
+                indent: hangindent,
+                after: self.count_value(41036),
+            }
+        } else {
+            LineShape::Constant { width: hsize }
+        };
+        let previous = self.paragraph_prev_graf();
+        let initial_line = usize::try_from(previous)
+            .ok()
+            .and_then(|value| value.checked_add(1))
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "paragraph initial line overflow")
+            })?;
+        let pretolerance = self.count_value(41000);
+        let mut parameters = Parameters {
+            shape,
+            background,
+            threshold: pretolerance,
+            final_pass: false,
+            line_penalty: self.count_value(41002),
+            double_hyphen_demerits: self.count_value(41014),
+            final_hyphen_demerits: self.count_value(41015),
+            adjacent_fitness_demerits: self.count_value(41016),
+            looseness: self.count_value(41019),
+            initial_line,
+            ..Default::default()
+        };
+        let first = if pretolerance >= 0 {
+            super::line_break::solve(&widths, &breaks, &parameters)
+        } else {
+            Err(LineBreakError::NoFeasibleSolution)
+        };
+        let result = match first {
+            Ok(result)
+                if parameters.looseness == 0 || result.actual_looseness == parameters.looseness =>
+            {
+                result
+            }
+            Ok(_) | Err(LineBreakError::NoFeasibleSolution) => {
+                if self.hyphenate_source_paragraph(&mut nodes, language, origin)? {
+                    (widths, breaks) = self.source_paragraph_candidates(&nodes, origin)?;
+                }
+                parameters.threshold = self.count_value(41001);
+                let emergency = self.measurement_value(RegisterKind::Dimen, 42015).width;
+                parameters.final_pass = emergency <= 0;
+                let second = super::line_break::solve(&widths, &breaks, &parameters);
+                match second {
+                    Ok(result)
+                        if emergency <= 0
+                            || parameters.looseness == 0
+                            || result.actual_looseness == parameters.looseness =>
+                    {
+                        result
+                    }
+                    Ok(_) | Err(LineBreakError::NoFeasibleSolution) if emergency > 0 => {
+                        parameters.background.stretch[0] = parameters.background.stretch[0]
+                            .checked_add(emergency)
+                            .ok_or_else(|| {
+                                self.source_map.error(origin, "emergency stretch overflow")
+                            })?;
+                        parameters.final_pass = true;
+                        super::line_break::solve(&widths, &breaks, &parameters)
+                            .map_err(|error| self.source_map.error(origin, error.to_string()))?
+                    }
+                    Err(error) => return Err(self.source_map.error(origin, error.to_string())),
+                    Ok(result) => result,
+                }
+            }
+            Err(error) => return Err(self.source_map.error(origin, error.to_string())),
+        };
+        let count = result.lines.len();
+        let statistics = &mut self.boxes.paragraphs.statistics;
+        statistics.paragraphs += 1;
+        statistics.lines += count;
+        statistics.evaluations += result.statistics.evaluations;
+        statistics.peak_active = statistics.peak_active.max(result.statistics.peak_active);
+        statistics.passive_states += result.statistics.passive_states;
+        statistics.total_demerits += result.total_demerits;
+        let mut start = 0;
+        let mut previous_break = None;
+        let mut last_line = None;
+        for (index, line) in result.lines.iter().enumerate() {
+            let statistics = &mut self.boxes.paragraphs.statistics;
+            statistics.artificial_lines += usize::from(line.artificial);
+            statistics.maximum_badness = statistics.maximum_badness.max(line.badness);
+            statistics.maximum_shortfall_sp = statistics
+                .maximum_shortfall_sp
+                .max(line.shortfall.unsigned_abs());
+            statistics.last_line_demerits = line.demerits;
+            let breakpoint = breaks[line.breakpoint];
+            let mut content = Vec::new();
+            let post = match previous_break.and_then(|at| nodes.get(at)) {
+                Some(BoxNode::Discretionary { post, .. }) => post.as_ref(),
+                _ => &[],
+            };
+            let pre = match nodes.get(breakpoint.at) {
+                Some(BoxNode::Discretionary { pre, .. }) => pre.as_ref(),
+                _ => &[],
+            };
+            // Consecutive forced breaks can occur inside the leading
+            // discardables skipped by an earlier breakpoint. Such a selected
+            // line has no unbroken source material, rather than a reversed
+            // source range. Its discretionary pre/post text still applies.
+            let body = &nodes[start..breakpoint.at.max(start)];
+            content
+                .try_reserve(body.len() + 2 + pre.len() + post.len())
+                .map_err(|_| {
+                    self.source_map
+                        .error(origin, "unable to allocate paragraph line")
+                })?;
+            if left != Glue::default() {
+                content.push(BoxNode::Glue { spec: left, origin });
+            }
+            content.extend(post.iter().cloned());
+            content.extend(body.iter().cloned());
+            if let Some(BoxNode::MathBoundary { after, origin, .. }) = nodes.get(breakpoint.at) {
+                content.push(BoxNode::MathBoundary {
+                    width: 0,
+                    after: *after,
+                    origin: *origin,
+                });
+            }
+            content.extend(pre.iter().cloned());
+            content.push(BoxNode::Glue {
+                spec: right,
+                origin,
+            });
+            let value = self.pack_box(
+                Builder {
+                    kind: BoxKind::Horizontal,
+                    paragraph: false,
+                    adjusted_marks: true,
+                    nodes: content,
+                    word: Vec::new(),
+                    word_left_boundary: true,
+                    language: 0,
+                    prevdepth: IGNORE_DEPTH,
+                    prev_graf: 0,
+                    spacefactor: 1_000,
+                    body_depth: 0,
+                    packing_max_depth: 0,
+                },
+                Packing::To(line.geometry.width),
+                0,
+                origin,
+            )?;
+            let value = Rc::new(value);
+            if index + 1 == count {
+                last_line = Some((Rc::clone(&value), line.geometry.indent));
+            }
+            self.emit_box(value, line.geometry.indent, origin)?;
+            if index + 1 < count {
+                let mut penalty = self.count_value(41013);
+                if index == 0 {
+                    penalty += self.count_value(41005);
+                }
+                if index + 2 == count {
+                    penalty += self.count_value(if display { 41007 } else { 41006 });
+                }
+                if breakpoint.hyphenated {
+                    penalty += self.count_value(41008);
+                }
+                if penalty != 0 {
+                    self.append_box_node(
+                        BoxNode::Penalty {
+                            value: penalty,
+                            origin,
+                        },
+                        origin,
+                    )?;
+                }
+            }
+            start = breakpoint.next;
+            previous_break = Some(breakpoint.at);
+        }
+        self.set_paragraph_prev_graf(previous.checked_add(count as i64).ok_or_else(|| {
+            self.source_map
+                .error(origin, "paragraph line count overflow")
+        })?);
+        Ok(last_line)
+    }
+
+    fn hyphenate_source_paragraph(
+        &mut self,
+        nodes: &mut Vec<BoxNode>,
+        language: Language,
+        origin: Origin,
+    ) -> Result<bool, CompileError> {
+        let (patterns, _, exceptions) = self.hyphenation_statistics();
+        if patterns == 0 && exceptions == 0 {
+            return Ok(false);
+        }
+        let mut replacements = Vec::new();
+        let mut final_length = nodes.len();
+        let mut previous_end = 0;
+        let mut remaining_work = MAX_RECONSTITUTION_WORK;
+        for word in self.source_hyphenation_words(nodes, language)? {
+            if word.points.is_empty() {
+                continue;
+            }
+            if word.start < previous_end || word.start >= word.end || word.end > nodes.len() {
+                return Err(self
+                    .source_map
+                    .error(word.origin, "invalid overlapping hyphenation source ranges"));
+            }
+            let mut breaks = [false; 64];
+            for point in &word.points {
+                let index = word
+                    .text
+                    .get(..point.offset)
+                    .map(str::chars)
+                    .map(Iterator::count)
+                    .filter(|index| *index > 0 && *index < word.letters.len())
+                    .ok_or_else(|| {
+                        self.source_map.error(
+                            point.origin,
+                            "invalid original-character hyphenation boundary",
+                        )
+                    })?;
+                breaks[index] = true;
+            }
+            let reconstructed = self
+                .source_reconstitute_word(super::reconstitution::Request {
+                    font: word.font,
+                    letters: &word.letters,
+                    breaks: &breaks[..=word.letters.len()],
+                    initial: word.initial.as_ref(),
+                    left_boundary: word.left_boundary,
+                    right_boundary: word.right_boundary,
+                    origin: word.origin,
+                    work_limit: remaining_work,
+                })
+                .map_err(|mut error| {
+                    error.notes.push(crate::TraceNote {
+                        span: word.points[0].origin.span,
+                        message: "hyphenation candidate defined here".into(),
+                    });
+                    error
+                })?;
+            remaining_work = remaining_work
+                .checked_sub(reconstructed.work)
+                .ok_or_else(|| {
+                    self.source_map
+                        .error(word.origin, "paragraph reconstruction work overflow")
+                })?;
+            final_length = final_length
+                .checked_sub(word.end - word.start)
+                .and_then(|length| length.checked_add(reconstructed.nodes.len()))
+                .filter(|length| *length <= super::line_break::Limits::default().max_nodes)
+                .ok_or_else(|| {
+                    self.source_map
+                        .error(word.origin, "hyphenated paragraph node limit exceeded")
+                })?;
+            replacements.try_reserve(1).map_err(|_| {
+                self.source_map.error(
+                    word.origin,
+                    "unable to allocate paragraph reconstruction ranges",
+                )
+            })?;
+            replacements.push((word.start, word.end, reconstructed.nodes));
+            previous_end = word.end;
+        }
+        if replacements.is_empty() {
+            return Ok(false);
+        }
+        let mut rebuilt = Vec::new();
+        rebuilt.try_reserve_exact(final_length).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate hyphenated paragraph")
+        })?;
+        // All fallible work finishes before moving the original list. Each
+        // retained node is moved once; rebuilding many words does not splice
+        // and shift the whole paragraph once per hyphenation attempt.
+        let mut original = std::mem::take(nodes).into_iter();
+        let mut cursor = 0;
+        for (start, end, replacement) in replacements {
+            rebuilt.extend(original.by_ref().take(start - cursor));
+            for _ in start..end {
+                original.next();
+            }
+            rebuilt.extend(replacement);
+            cursor = end;
+        }
+        rebuilt.extend(original);
+        *nodes = rebuilt;
+        Ok(true)
+    }
+}

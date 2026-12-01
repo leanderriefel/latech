@@ -1,0 +1,35 @@
+\documentclass[11pt,a4paper,compact]{research}
+\PassOptionsToPackage{formal}{presentation}
+\usepackage{presentation}[2026/10/12]
+\title{Source-Executed Classes and Packages}
+\author{Latech native Rust engine}
+\date{12 October 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+This article executes a custom class, two nested packages, option handlers,
+and lifecycle hooks. Their ordinary TeX definitions remain available to the
+document, its included chapter, and the shared editor compiler.
+\end{abstract}
+\section{A reusable document setup}
+\classstatus. \packagestatus. \notationstatus.
+The begin-document hook selected \audience. The compact class option changes
+the body size, while forwarded options select eleven-point A4 article settings.
+\begin{finding}[Lifecycle]
+Package end hooks define commands before loading returns. The document end
+hook appends a final acknowledgement after the last body paragraph.
+\end{finding}
+\input{chapters/results}
+\section{Shared native output}
+The findings in Section~\ref{sec:results} use the same parser and execution
+runtime in the command-line compiler, language server, and WebAssembly library.
+\begin{tabular}{|l|c|}
+\hline
+Resource & Execution \\
+\hline
+Custom class & Options and inheritance \\
+Nested packages & Definitions and hooks \\
+Included chapter & Shared counters and notation \\
+\hline
+\end{tabular}
+\end{document}

@@ -1,0 +1,50 @@
+% Original unformatted TeX job. Supply the actual Computer Modern font data.
+\catcode123=1 \catcode125=2 \catcode35=6 \catcode38=4
+\font\roman=cmr10 \font\bold=cmbx10 \font\heading=cmbx10 at16pt
+\roman \hsize=340pt \vsize=650pt \maxdepth=4pt \topskip=16pt
+\baselineskip=14pt \lineskip=1pt \lineskiplimit=0pt
+\parindent=0pt \parskip=10pt \parfillskip=0pt plus1fil
+\pretolerance=10000 \tolerance=10000 \linepenalty=10
+
+\hbox{\heading Vertical source alignments}
+
+Each source row below builds one vertical column. The entries share their
+resolved heights, while ordinary horizontal material separates the columns.
+
+\setbox0=\hbox{\tabskip=4pt
+  \valign{#&#\cr
+    \hbox{\bold North}&\hbox{South}\cr
+    \noalign{\kern24pt\vrule width.5pt\kern24pt}
+    \hbox{\bold East}&\hbox{West}\cr}}
+\copy0
+
+\hbox{\bold A fixed vertical target}
+
+The flexible vertical gaps use the same target in both columns. The running
+rule takes its height from the completed alignment.
+
+\hbox{\tabskip=0pt plus1fil
+  \valign to70pt{#&#\cr
+    \hbox{First}&\hbox{Second}\cr
+    \noalign{\kern24pt\vrule width.5pt\kern24pt}
+    \hbox{Third}&\hbox{Fourth}\cr}}
+
+\hbox{\bold Paragraph entries and stored copies}
+
+Each entry starts an internal vertical list. Its ordinary text becomes a
+paragraph before the closing template packages the entry.
+
+\setbox1=\hbox{\tabskip=3pt
+  \valign{#&#\cr
+    \hsize=135pt A short paragraph fills the first entry in the left column.
+      &\hsize=135pt Another paragraph follows beneath it.\cr
+    \noalign{\kern24pt}
+    \hsize=135pt The right column keeps its own text width and line breaks.
+      &\hsize=135pt Both columns share the resolved entry heights.\cr}}
+\copy1
+
+The small alignment above remains an ordinary horizontal box and can be
+copied without rebuilding its entries:
+
+\hbox{\copy0\kern30pt\copy0}
+\end

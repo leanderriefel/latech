@@ -1,0 +1,35 @@
+% Project-authored reference fixture; live catcodes/escapechar/newlinechar.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\def\foo{\a\!\foo}\let\a=\relax
+\immediate\write-1{START}
+\show\foo
+\def\changea{\catcode`a=12 \show\foo \catcode`a=11\relax}\changea
+\catcode`\!=11 \show\foo
+\escapechar=33 \show\foo
+\escapechar=-1 \show\foo
+\escapechar=300 \show\foo
+\escapechar=0 \newlinechar=-1 \show\foo
+\escapechar=92 \newlinechar=65 \def\line{AABAC}\show\line
+\newlinechar=-1 \showtokens{^^@^^I^^?^^ff}
+\catcode94=7
+\catcode0=12 \catcode9=12 \catcode10=12 \catcode127=12 \catcode255=12
+\immediate\write-1{RAW-CODES=\number`^^@,\number`^^I,\number`^^J,\number`^^?,\number`^^ff}
+\newlinechar=0 \showtokens{X^^@Y}
+\def\raw{X^^@Y^^IZ^^?Q^^ff^^J\foo}\show\raw
+\escapechar=0 \show\raw
+\edef\saved{\meaning\raw}\show\saved
+\escapechar=92 \newlinechar=-1 \showtokens\expandafter{\saved}
+\newlinechar=0 \showtokens\expandafter{\saved}
+\toks0\expandafter{\saved}\showthe\toks0
+\edef\savedstring{\string^^@}\show\savedstring
+\newlinechar=-1 \showtokens\expandafter{\savedstring}
+\newlinechar=9 \showtokens{L^^IR}
+\newlinechar=127 \showtokens{L^^?R}
+\newlinechar=255 \showtokens{L^^ffR}
+\newlinechar=-1 \showtokens{L^^JR}
+\newlinechar=10 \showtokens{L^^JR}
+\newlinechar=-1 \edef\savedlf{\string^^J}\show\savedlf
+\showtokens\expandafter{\savedlf}
+\immediate\write-1{END}
+\end

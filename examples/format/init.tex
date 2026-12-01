@@ -1,0 +1,10 @@
+% Ordinary INITEX source: no preloaded native article or plain format.
+\catcode123=1 \catcode125=2 \catcode35=6
+\def\banner#1{Saved format: #1.}
+\let\originalbanner\banner
+\count20=41
+\dimen20=12.5pt
+\setbox4=\vbox{\hrule width 20pt height 2pt depth 0pt}
+\everyjob{\advance\count20 by1
+  \message{Startup: \jobname; count=\the\count20}}
+\dump

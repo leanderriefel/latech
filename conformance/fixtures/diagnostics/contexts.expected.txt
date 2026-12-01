@@ -1,0 +1,31 @@
+START
+> \relax=\relax.
+<argument> \relax 
+                  
+\foo #1->\show #1
+                 
+l.7 \def\bar{\foo\relax}\bar
+                            
+
+> abc\relax .
+\readarg #1->\showtokens {#1}
+                             
+l.8 ...adarg#1{\showtokens{#1}}\readarg{abc\relax}
+                                                  
+
+> \relax .
+<inserted text> {\relax }
+                         
+l.9 \showtokens\expanded{{\relax}}
+                                  
+
+> abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmno
+pqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.
+l.10 ...vwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789}
+                                                  
+
+> short.
+l.11 \showtokens{short}
+                       \count0=9 \relax\relax\relax
+
+END

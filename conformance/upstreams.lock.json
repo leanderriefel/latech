@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "upstreams": [
+    {
+      "id": "texlive-source",
+      "remote": "https://github.com/TeX-Live/texlive-source.git",
+      "revision": "544286103e6eaf1d161ebd40524a972d20b2b726",
+      "sparse": ["texk/web2c/triptrap", "texk/web2c/etexdir/etrip", "texk/web2c/pdftexdir/tests", "texk/web2c/tests"],
+      "license": "Mixed Knuth-style, public-domain and per-file permissive notices; pdfTeX GPL-2.0-or-later and inherited notices",
+      "notices": ["README", "texk/web2c/triptrap/README", "texk/web2c/etexdir/etex.ch", "texk/web2c/pdftexdir/README", "texk/web2c/pdftexdir/COPYINGv2"]
+    },
+    {
+      "id": "latex2e",
+      "remote": "https://github.com/latex3/latex2e.git",
+      "revision": "04688cfadaddae62cdaf0530e4ffa7ec5a19cc82",
+      "sparse": ["base", "required", "support", "texmf"],
+      "license": "LPPL-1.3c and individual source notices",
+      "notices": ["LICENSE", "README.md", "base/legal.txt", "base/lppl.txt"]
+    },
+    {
+      "id": "latex3",
+      "remote": "https://github.com/latex3/latex3.git",
+      "revision": "519a404a45a9898ff9873959b517794794da5e91",
+      "sparse": ["l3kernel", "l3packages", "l3experimental", "support", "texmf"],
+      "license": "LPPL-1.3c and individual source notices",
+      "notices": ["LICENSE", "README.md"]
+    },
+    {
+      "id": "l3build",
+      "remote": "https://github.com/latex3/l3build.git",
+      "revision": "2f161fa774fea7e1c3b31ae0ca14200741ef407f",
+      "sparse": ["examples", "testfiles", "testfiles-context", "testfiles-pdf", "testfiles-plain", "testfiles-tagging", "testfiles-versions"],
+      "license": "LPPL-1.3c-or-later and individual source notices",
+      "notices": ["LICENSE", "README.md", "l3build.ins"]
+    }
+  ]
+}

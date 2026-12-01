@@ -1,0 +1,8 @@
+# Explicit Unicode values for actual CMEX width variants and CMMI vector names.
+hatwide;0302
+hatwider;0302
+hatwidest;0302
+tildewide;0303
+tildewider;0303
+tildewidest;0303
+vector;20D7

@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+// Portable checks over the public TypeScript bridge, using Node built-ins only.
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { resolve, join, basename } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
+
+const args = process.argv.slice(2);
+if (args.length !== 5) {
+  console.error('Usage: node conformance/check-wasm.mjs <wasm> <bridge.js> <fixtures> <native.pdf> <artifacts>');
+  process.exit(2);
+}
+const [wasmPath, bridgePath, fixtures, nativePath, artifacts] = args.map(value => resolve(value));
+const hash = value => createHash('sha256').update(value).digest('hex');
+const cases = [];
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const record = async (id, action) => {
+  try { cases.push({ id, status: 'PASS', observations: await action() }); }
+  catch (error) { cases.push({ id, status: 'FAIL', reason: error.stack ?? String(error) }); }
+};
+const expectedJournal = '\\def\\Generated{second snapshot DiskProbe}\n';
+const snapshotText = ['\\def\\Generated{first snapshot}\n', expectedJournal];
+let engine;
+try {
+  await mkdir(artifacts, { recursive: true });
+  const wasm = await readFile(wasmPath);
+  const module = await WebAssembly.compile(wasm);
+  const { createLatechMath } = await import(pathToFileURL(bridgePath).href);
+  engine = await createLatechMath(module);
+  const names = ['main.tex', 'probe.sty', 'generated.tex'];
+  const originals = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(join(fixtures, name), 'utf8')])));
+  const files = { 'probe.sty': originals['probe.sty'], 'generated.tex': originals['generated.tex'] };
+  const options = { path: 'main.tex', files, includeLayout: true, clock: { year: 2026, month: 10, day: 15, time: 600 } };
+  let document;
+  const native = await readFile(nativePath);
+  await record('wasm-pdf-and-journal-parity', async () => {
+    document = engine.compilePdf(originals['main.tex'], options);
+    await writeFile(join(artifacts, 'wasm.pdf'), document.pdf);
+    await writeFile(join(artifacts, 'wasm-source-map.json'), JSON.stringify(document.sourceMap, null, 2));
+    check(hash(native) === hash(document.pdf), 'native and WASM PDF bytes differ');
+    check(document.pageCount === 1 && document.pages?.length === 1, 'expected a real single-page article');
+    const bytes = Buffer.from(document.pdf);
+    check(bytes.subarray(0, 5).toString() === '%PDF-', 'missing PDF header');
+    check(bytes.includes(Buffer.from('/FontFile2')) && bytes.includes(Buffer.from('/ToUnicode')), 'PDF must embed its text font and Unicode map');
+    const text = document.pages.flatMap(page => page.lines.map(line => line.text)).join('\n').replace(/\s+/g, ' ');
+    for (const phrase of ['Portable café', 'DiskProbe', 'first snapshot', 'second snapshot DiskProbe']) {
+      check(text.includes(phrase), `missing expected laid-out text: ${phrase}`);
+    }
+    check(document.sourceMap.generatedFiles.length === 1 && document.sourceMap.generatedFiles[0].text === expectedJournal, 'WASM journal does not contain the final staged rewrite');
+    check(WebAssembly.Module.imports(module).length === 0, 'WASM unexpectedly requires host imports');
+    return { sha256: hash(document.pdf), bytes: document.pdf.length, pages: document.pageCount, journal: expectedJournal, imports: [] };
+  });
+  await record('wasm-physical-origins-and-snapshots', async () => {
+    check(document, 'PDF setup failed');
+    const map = document.sourceMap;
+    check(map.mainSource === 0 && map.sources[map.mainSource]?.path === 'main.tex', 'wrong mainSource identity');
+    check(map.sources.every(source => source.managed === false), 'ordinary compiler inputs were declared managed');
+    const generated = map.sources.filter(source => source.role === 'generated');
+    check(generated.length === 2 && generated.every(source => basename(source.path) === 'generated.tex'), 'expected two immutable generated snapshots');
+    const known = new Map(map.sources.map(source => [source, source.role === 'generated' ? snapshotText[generated.indexOf(source)] : originals[basename(source.path)]]));
+    const validate = origin => {
+      check(origin?.span && Number.isInteger(origin.span.start) && Number.isInteger(origin.span.end), 'origin lacks integral byte offsets');
+      const source = map.sources.find(file => origin.span.start >= file.span.start && origin.span.end <= file.span.end);
+      check(source && origin.span.start <= origin.span.end, 'origin leaves every immutable source snapshot');
+      check(origin.expansion === null || (Number.isInteger(origin.expansion) && origin.expansion >= 0 && origin.expansion < map.expansions.length), 'origin expansion index is invalid');
+      if (origin.localSpan) {
+        check(origin.localSpan.start === origin.span.start - source.span.start && origin.localSpan.end === origin.span.end - source.span.start, 'localSpan disagrees with global source bytes');
+      }
+      return source;
+    };
+    for (const entry of map.expansions) {
+      check(Number.isInteger(entry.name) && typeof map.names[entry.name] === 'string', 'macro trace has no interned name');
+      validate(entry.call); validate(entry.definition);
+    }
+    let literalRuns = 0, unicodeRun = false;
+    const seenSnapshots = new Set();
+    for (const page of document.pages) for (const line of page.lines) for (const run of line.sources) {
+      const source = validate(run.origin);
+      if (source.role === 'generated') seenSnapshots.add(generated.indexOf(source));
+      const text = known.get(source);
+      if (!run.linear || text === undefined) continue;
+      const local = { start: run.origin.span.start - source.span.start, end: run.origin.span.end - source.span.start };
+      const physical = Buffer.from(text).subarray(local.start, local.end);
+      const output = Buffer.from(line.text).subarray(run.output.start, run.output.end);
+      check(physical.equals(output), 'linear layout run differs from its physical UTF-8 bytes');
+      if (physical.length > 1) literalRuns++;
+      if (physical.includes(Buffer.from('café'))) unicodeRun = true;
+    }
+    check(literalRuns >= 5 && unicodeRun, 'did not verify substantial literal runs including multibyte UTF-8');
+    check(seenSnapshots.has(0) && seenSnapshots.has(1), 'saved and current macro output did not retain distinct generated snapshots');
+    return { mainSource: map.mainSource, sourceCount: map.sources.length, generatedSnapshots: generated.length, literalRuns, unicodeRun, snapshotIndices: [...seenSnapshots].sort() };
+  });
+  await record('wasm-errors-and-buffer-ownership', async () => {
+    check(document, 'PDF setup failed');
+    const before = hash(document.pdf);
+    const failingSource = originals['main.tex'].replace('\\begin{document}', '\\errmessage{Frontend intentional failure}\n\\begin{document}');
+    let failure;
+    try { engine.compilePdf(failingSource, options); }
+    catch (error) { failure = error; }
+    check(failure?.code && failure.message.includes('Frontend intentional failure'), 'compiler did not return a structured execution error');
+    check(failure.path === 'main.tex' && failure.localSpan && failure.sourceMap?.mainSource === 0, 'failure lost the actual main source span');
+    const physicalStart = Buffer.byteLength(failingSource.slice(0, failingSource.indexOf('\\errmessage')));
+    check(failure.localSpan.start === physicalStart, 'execution error does not start at its physical command bytes');
+    check(failure.sourceMap.generatedFiles[0]?.text === expectedJournal, 'failed WASM job lost its staged journal evidence');
+    const second = engine.compilePdf(originals['main.tex'].replace('Portable café', 'A different article'), options);
+    check(hash(second.pdf) !== before && hash(document.pdf) === before, 'a later engine call mutated an earlier returned PDF');
+    check(Object.keys(files).every(name => files[name] === originals[name]), 'WASM mutated a supplied virtual input');
+    return { code: failure.code, errorPath: failure.path, localSpan: failure.localSpan, previousPdfPreserved: true };
+  });
+  await record('wasm-native-special-boundary', async () => {
+    let failure;
+    try { engine.compilePdf(originals['main.tex'].replace('\\begin{document}', '\\special{unsupported-backend}\n\\begin{document}'), options); }
+    catch (error) { failure = error; }
+    check(failure?.code && /special/i.test(failure.message), 'native PDF compilation silently accepted an uninterpreted backend special');
+    return { code: failure.code, message: failure.message };
+  });
+  await record('wasm-math-and-raw-editor-analysis', async () => {
+    const math = engine.renderMath('\\frac{a_1+b^2}{\\sqrt{x}}');
+    check(math.width > 0 && math.height > 0 && /<path\b/.test(math.svg), 'math renderer returned no painted paths');
+    check(math.mathml.includes('<mfrac>') && math.mathml.includes('<msqrt>'), 'accessible math structure lost its fraction or radical');
+    const raw = engine.analyze('\\documentclass{article}\\def\\Saved{\\special{literal}}\\begin{document}Valid.\\end{document}', { includeTokens: true });
+    check(raw.mode === 'raw-source' && raw.tokens?.length > 0 && !raw.diagnostics.some(diagnostic => diagnostic.severity === 'error'), 'raw editor analysis failed for a dormant macro body');
+    return { width: math.width, height: math.height, rawMode: raw.mode, rawTokens: raw.tokens.length };
+  });
+} catch (error) {
+  cases.push({ id: 'wasm-availability-or-setup', status: 'ERROR', reason: error.stack ?? String(error) });
+} finally {
+  engine?.dispose();
+}
+const report = { version: 1, complete: true, wasm: wasmPath, bridge: bridgePath, cases, passed: cases.length === 5 && cases.every(item => item.status === 'PASS') };
+await writeFile(join(artifacts, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+console.log(JSON.stringify(report));
+process.exitCode = report.passed ? 0 : 1;

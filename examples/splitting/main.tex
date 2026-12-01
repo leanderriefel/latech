@@ -1,0 +1,33 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{splittingdemo}
+\title{Vertical Lists and Delayed Tokens}
+\author{Latech native Rust engine}
+\date{13 October 2026}
+
+\begin{document}
+\maketitle
+\section{Source-executed package}
+The package constructs a vertical list, preserves an independent copy, and
+splits two parts at explicit penalties. The callback sees the destination
+register after its assignment: \SplitAssignmentNote.
+
+\section{The split parts}
+\noindent\hbox{\copy\SplitFirst\kern18pt\copy\SplitSecond\kern18pt\copy\SplitSource}
+
+The source register now contains the third part. Its remaining height is
+\the\ht\SplitSource. Repacking preserved the box-construction hook count at
+\the\SplitHookCount.
+
+\section{The preserved copy}
+The original copy still contains all three rows:
+
+\noindent\copy\SplitOriginal
+
+\section{Restored group state}
+The delayed group token observes \SplitGroupNote. The current group level is
+\the\currentgrouplevel. These lists use the same embedded font and source map
+as ordinary paragraphs and mathematical expressions:
+\[
+  \sum_{k=1}^{n} k=\frac{n(n+1)}{2}.
+\]
+\end{document}

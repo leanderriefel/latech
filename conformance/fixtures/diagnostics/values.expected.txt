@@ -1,0 +1,64 @@
+START
+> -2147483647.
+l.5 \count9=-2147483647 \showthe\count9
+                                       
+
+> -1.25pt.
+l.6 \dimen7=-1.25pt \showthe\dimen7
+                                   
+
+> 1.0pt plus 2.0fil minus 3.0fill.
+l.7 \skip8=1pt plus2fil minus3fill \showthe\skip8
+                                                 
+
+> 3.5mu plus 4.0mu minus 5.0mu.
+l.8 ...ip2=3.5mu plus4mu minus5mu \showthe\muskip2
+                                                  
+
+> ##\foo \noexpand \foo {nested}.
+l.9 ...={#\foo\noexpand\foo{nested}}\showthe\toks4
+                                                  
+
+> -2147483647.
+l.10 \countdef\counter9 \showthe\counter
+                                        
+
+> -2147483647.
+<to be read again> 
+                   \showthe 
+l.12 \showthe
+             \catcode`A
+
+> 11.
+l.12 \showthe\catcode`A
+                       
+
+> \nullfont .
+<recently read> \font 
+                      
+l.13 \showthe\font
+                  
+
+> 0.
+l.14 \showthe\lastpenalty
+                         
+
+> 123.
+<recently read> \relax 
+                       
+l.15 \showthe\numexpr100+20+3\relax
+                                   
+
+> 3.0pt.
+<recently read> \relax 
+                       
+l.16 \showthe\dimexpr1pt+2pt\relax
+                                  
+
+> 4.0pt plus 6.0fil.
+<recently read> \relax 
+                       
+l.17 ...he\glueexpr1pt plus2fil+3pt plus4fil\relax
+                                                  
+
+END

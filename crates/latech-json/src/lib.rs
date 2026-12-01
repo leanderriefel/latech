@@ -1,0 +1,1131 @@
+//! Dependency-free, owned JSON values and a bounded UTF-8 wire codec.
+//!
+//! The syntax follows RFC 8259. Strings contain Unicode scalar values: invalid
+//! UTF-8, unescaped controls, and unpaired UTF-16 surrogate escapes are rejected.
+//! The last rule is an explicit interoperability restriction on the escape
+//! grammar discussed in RFC 8259 section 8.2. A leading BOM is rejected.
+//!
+//! Number text is preserved, including large integers, exponents, and negative
+//! zero. Integer accessors accept only integer *lexemes* and check their range;
+//! they never convert through floating point. `as_f64` is explicitly approximate
+//! and returns `None` on overflow to infinity. Object names are compared after
+//! unescaping, with the last occurrence winning. Objects iterate in name order.
+//! Duplicate fields still consume all parsing limits before consolidation.
+//!
+//! Parsing bounds input bytes, container nesting, value/name nodes, aggregate
+//! decoded string bytes, fields/elements per container, and requested backing
+//! storage. Limits are checked before the corresponding allocations. Storage
+//! accounting conservatively accumulates every requested buffer capacity during
+//! growth, without refunding replaced buffers or discarded duplicate members.
+//! It does not measure allocator
+//! metadata, allocator rounding, the caller's input, stack space, or process
+//! RSS. Allocator refusal is reported where Rust's fallible reservation API
+//! permits it. Serialization first measures the complete output under its
+//! limits without allocating, then reserves once. These bounds apply to the
+//! codec, not to caller-owned strings/vectors or general-purpose AST builders.
+//!
+//! Both codec operations enforce a hard container nesting ceiling of 128 even
+//! when callers configure limits. This keeps their recursive traversal and the
+//! destruction of parsed values bounded. Programmatically built ASTs remain
+//! the caller's responsibility; in particular, building arbitrarily deep owned
+//! trees can exceed Rust's recursive clone/drop stack budget.
+
+use std::fmt::{self, Write};
+use std::mem::size_of;
+
+/// The implementation's hard ceiling for nested arrays and objects.
+pub const MAX_DEPTH: usize = 128;
+
+/// Limits for one parse operation. All byte counts are bytes, not characters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Limits {
+    pub max_input_bytes: usize,
+    /// A root scalar has depth zero; a root array or object has depth one.
+    pub max_depth: usize,
+    /// Each value and each object name counts as one node, including duplicates.
+    pub max_nodes: usize,
+    /// Aggregate decoded UTF-8 bytes of object names and string values.
+    pub max_string_bytes: usize,
+    /// Maximum fields in each object, before duplicate consolidation.
+    pub max_object_members: usize,
+    pub max_array_elements: usize,
+    /// Requested backing storage, with conservative buffer growth accounting.
+    pub max_allocation_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_input_bytes: 16 * 1024 * 1024,
+            max_depth: MAX_DEPTH,
+            max_nodes: 262_144,
+            max_string_bytes: 16 * 1024 * 1024,
+            max_object_members: 65_536,
+            max_array_elements: 262_144,
+            max_allocation_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+/// Limits checked before serialization allocates its output buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputLimit {
+    pub max_bytes: usize,
+    pub max_depth: usize,
+    /// Values and object names count exactly as for [`Limits::max_nodes`].
+    pub max_nodes: usize,
+}
+
+impl Default for OutputLimit {
+    fn default() -> Self {
+        Self {
+            max_bytes: 64 * 1024 * 1024,
+            max_depth: MAX_DEPTH,
+            max_nodes: 262_144,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JsonErrorKind {
+    UnexpectedEnd,
+    UnexpectedToken,
+    TrailingCharacters,
+    InvalidUtf8,
+    InvalidEscape,
+    InvalidUnicodeEscape,
+    UnpairedSurrogate,
+    UnescapedControl,
+    InvalidNumber,
+    NonFiniteNumber,
+    InputLimit,
+    DepthLimit,
+    NodeLimit,
+    StringLimit,
+    ObjectLimit,
+    ArrayLimit,
+    AllocationLimit,
+    OutputLimit,
+    AllocationFailed,
+    InvalidLimit,
+}
+
+/// An allocation-free error. Parse and number-lexeme validation offsets are
+/// zero-based UTF-8 byte offsets into their inputs. Other construction and
+/// serialization errors have offset zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JsonError {
+    pub kind: JsonErrorKind,
+    pub offset: usize,
+}
+
+impl JsonError {
+    const fn new(kind: JsonErrorKind, offset: usize) -> Self {
+        Self { kind, offset }
+    }
+
+    /// Resource/configuration policy failures, as distinct from syntax errors.
+    /// Unicode scalar restrictions are exposed by their own error kinds.
+    pub fn is_limit(self) -> bool {
+        matches!(
+            self.kind,
+            JsonErrorKind::InputLimit
+                | JsonErrorKind::DepthLimit
+                | JsonErrorKind::NodeLimit
+                | JsonErrorKind::StringLimit
+                | JsonErrorKind::ObjectLimit
+                | JsonErrorKind::ArrayLimit
+                | JsonErrorKind::AllocationLimit
+                | JsonErrorKind::OutputLimit
+                | JsonErrorKind::InvalidLimit
+        )
+    }
+}
+
+impl fmt::Display for JsonError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self.kind {
+            JsonErrorKind::UnexpectedEnd => "unexpected end of JSON input",
+            JsonErrorKind::UnexpectedToken => "unexpected JSON token",
+            JsonErrorKind::TrailingCharacters => "characters after the JSON value",
+            JsonErrorKind::InvalidUtf8 => "JSON input is not UTF-8",
+            JsonErrorKind::InvalidEscape => "invalid JSON string escape",
+            JsonErrorKind::InvalidUnicodeEscape => "invalid JSON Unicode escape",
+            JsonErrorKind::UnpairedSurrogate => "unpaired JSON surrogate escape",
+            JsonErrorKind::UnescapedControl => "unescaped JSON string control character",
+            JsonErrorKind::InvalidNumber => "invalid JSON number",
+            JsonErrorKind::NonFiniteNumber => "non-finite numbers are not JSON numbers",
+            JsonErrorKind::InputLimit => "JSON input byte limit exceeded",
+            JsonErrorKind::DepthLimit => "JSON nesting limit exceeded",
+            JsonErrorKind::NodeLimit => "JSON node limit exceeded",
+            JsonErrorKind::StringLimit => "JSON decoded string byte limit exceeded",
+            JsonErrorKind::ObjectLimit => "JSON object field limit exceeded",
+            JsonErrorKind::ArrayLimit => "JSON array element limit exceeded",
+            JsonErrorKind::AllocationLimit => "JSON backing storage limit exceeded",
+            JsonErrorKind::OutputLimit => "JSON output byte limit exceeded",
+            JsonErrorKind::AllocationFailed => "could not allocate JSON backing storage",
+            JsonErrorKind::InvalidLimit => "JSON depth limit exceeds implementation ceiling",
+        };
+        write!(out, "{message} at byte {}", self.offset)
+    }
+}
+
+impl std::error::Error for JsonError {}
+
+/// A validated, exact JSON number lexeme. Equality compares lexemes, not their
+/// mathematical values: `1`, `1.0`, and `1e0` are distinct representations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Number(String);
+
+impl Number {
+    /// Accepts exactly one number, with no surrounding whitespace.
+    pub fn from_lexeme(text: &str) -> Result<Self, JsonError> {
+        let end = number_end(text.as_bytes(), 0)?;
+        if end != text.len() {
+            return Err(JsonError::new(JsonErrorKind::InvalidNumber, end));
+        }
+        Ok(Self(copy_string(text, 0)?))
+    }
+
+    /// Formats a finite binary64 value using Rust's round-trippable number
+    /// formatting. Non-finite input is an explicit error, never JSON null.
+    pub fn from_f64(value: f64) -> Result<Self, JsonError> {
+        if !value.is_finite() {
+            return Err(JsonError::new(JsonErrorKind::NonFiniteNumber, 0));
+        }
+        let mut text = NumberText::default();
+        write!(text, "{value:?}").map_err(|_| JsonError::new(JsonErrorKind::InvalidNumber, 0))?;
+        let text = std::str::from_utf8(&text.bytes[..text.len])
+            .map_err(|_| JsonError::new(JsonErrorKind::InvalidNumber, 0))?;
+        Self::from_lexeme(text)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        self.0.parse().ok()
+    }
+
+    /// A minus sign, including the lexeme `-0`, is rejected for unsigned access.
+    pub fn as_u64(&self) -> Option<u64> {
+        self.0.parse().ok()
+    }
+
+    pub fn as_i32(&self) -> Option<i32> {
+        self.as_i64().and_then(|value| i32::try_from(value).ok())
+    }
+
+    pub fn as_u32(&self) -> Option<u32> {
+        self.as_u64().and_then(|value| u32::try_from(value).ok())
+    }
+
+    /// Approximate binary64 conversion; may round or underflow. Integral IDs
+    /// should use the checked integer accessors instead.
+    pub fn as_f64(&self) -> Option<f64> {
+        self.0.parse::<f64>().ok().filter(|value| value.is_finite())
+    }
+}
+
+// A bounded stack sink keeps floating-point formatting allocation-free until
+// its complete, validated lexeme can be reserved through the fallible API.
+#[derive(Default)]
+struct NumberText {
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl Write for NumberText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.len.checked_add(text.len()).ok_or(fmt::Error)?;
+        let target = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
+        target.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+impl fmt::Display for Number {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone)]
+struct Member {
+    name: String,
+    value: Value,
+    // Input offsets increase with source order. Builders use insertion order.
+    order: usize,
+}
+
+impl PartialEq for Member {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.value == other.value
+    }
+}
+
+impl Eq for Member {}
+
+/// Sorted, unique object members. Lookups are logarithmic; parser duplicate
+/// handling sorts once, avoiding quadratic scans of adversarial object names.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct Object {
+    members: Vec<Member>,
+}
+
+impl Object {
+    pub const fn new() -> Self {
+        Self {
+            members: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.index(name)
+            .ok()
+            .map(|index| &self.members[index].value)
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
+        self.index(name)
+            .ok()
+            .map(|index| &mut self.members[index].value)
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.index(name).is_ok()
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&String, &Value)> {
+        self.members
+            .iter()
+            .map(|member| (&member.name, &member.value))
+    }
+
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &String> {
+        self.members.iter().map(|member| &member.name)
+    }
+
+    /// Inserts or replaces one field. This builder has no codec byte budget;
+    /// callers already own the supplied name and value. Reservation is fallible.
+    pub fn insert(&mut self, name: String, value: Value) -> Result<Option<Value>, JsonError> {
+        match self.index(&name) {
+            Ok(index) => Ok(Some(std::mem::replace(
+                &mut self.members[index].value,
+                value,
+            ))),
+            Err(index) => {
+                self.members
+                    .try_reserve(1)
+                    .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, 0))?;
+                self.members.insert(
+                    index,
+                    Member {
+                        name,
+                        value,
+                        order: 0,
+                    },
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    /// Collects fields, sorts once, and applies last-value-wins semantics.
+    pub fn try_from_iter(
+        fields: impl IntoIterator<Item = (String, Value)>,
+    ) -> Result<Self, JsonError> {
+        let mut object = Self::new();
+        for (name, value) in fields {
+            object
+                .members
+                .try_reserve(1)
+                .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, 0))?;
+            let order = object.members.len();
+            object.members.push(Member { name, value, order });
+        }
+        object.consolidate();
+        Ok(object)
+    }
+
+    pub fn into_members(self) -> impl ExactSizeIterator<Item = (String, Value)> {
+        self.members
+            .into_iter()
+            .map(|member| (member.name, member.value))
+    }
+
+    fn index(&self, name: &str) -> Result<usize, usize> {
+        self.members
+            .binary_search_by(|member| member.name.as_str().cmp(name))
+    }
+
+    fn consolidate(&mut self) {
+        self.members.sort_unstable_by(|left, right| {
+            left.name
+                .cmp(&right.name)
+                .then_with(|| right.order.cmp(&left.order))
+        });
+        self.members
+            .dedup_by(|later, earlier| later.name == earlier.name);
+    }
+}
+
+impl fmt::Debug for Object {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_map().entries(self.iter()).finish()
+    }
+}
+
+/// Owned JSON values. Checked getters never synthesize a missing null value.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum Value {
+    #[default]
+    Null,
+    Bool(bool),
+    Number(Number),
+    String(String),
+    Array(Vec<Value>),
+    Object(Object),
+}
+
+impl Value {
+    pub fn object(fields: impl IntoIterator<Item = (String, Value)>) -> Result<Self, JsonError> {
+        Object::try_from_iter(fields).map(Self::Object)
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_number(&self) -> Option<&Number> {
+        match self {
+            Self::Number(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        self.as_number().and_then(Number::as_i64)
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        self.as_number().and_then(Number::as_u64)
+    }
+
+    pub fn as_i32(&self) -> Option<i32> {
+        self.as_number().and_then(Number::as_i32)
+    }
+
+    pub fn as_u32(&self) -> Option<u32> {
+        self.as_number().and_then(Number::as_u32)
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        self.as_number().and_then(Number::as_f64)
+    }
+
+    pub fn as_array(&self) -> Option<&Vec<Value>> {
+        match self {
+            Self::Array(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<Value>> {
+        match self {
+            Self::Array(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_object(&self) -> Option<&Object> {
+        match self {
+            Self::Object(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_object_mut(&mut self) -> Option<&mut Object> {
+        match self {
+            Self::Object(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.as_object().and_then(|object| object.get(name))
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
+        self.as_object_mut().and_then(|object| object.get_mut(name))
+    }
+
+    pub fn get_index(&self, index: usize) -> Option<&Value> {
+        self.as_array().and_then(|array| array.get(index))
+    }
+}
+
+impl From<String> for Value {
+    fn from(value: String) -> Self {
+        Self::String(value)
+    }
+}
+
+impl From<&str> for Value {
+    fn from(value: &str) -> Self {
+        Self::String(value.into())
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+impl From<Number> for Value {
+    fn from(value: Number) -> Self {
+        Self::Number(value)
+    }
+}
+
+impl From<Vec<Value>> for Value {
+    fn from(value: Vec<Value>) -> Self {
+        Self::Array(value)
+    }
+}
+
+impl From<Object> for Value {
+    fn from(value: Object) -> Self {
+        Self::Object(value)
+    }
+}
+
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Null, Into::into)
+    }
+}
+
+// Numeric AST builders use bounded-size standard-library integer formatting.
+// Unlike the codec, general-purpose builders do not impose an allocation budget.
+macro_rules! integer_conversions {
+    ($($ty:ty),* $(,)?) => {$(
+        impl From<$ty> for Number {
+            fn from(value: $ty) -> Self {
+                Self(value.to_string())
+            }
+        }
+        impl From<$ty> for Value {
+            fn from(value: $ty) -> Self {
+                Self::Number(Number::from(value))
+            }
+        }
+    )*};
+}
+
+integer_conversions!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
+
+fn copy_string(text: &str, offset: usize) -> Result<String, JsonError> {
+    let mut result = String::new();
+    result
+        .try_reserve_exact(text.len())
+        .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, offset))?;
+    result.push_str(text);
+    Ok(result)
+}
+
+struct AllocationBudget {
+    used: usize,
+    limit: usize,
+}
+
+impl AllocationBudget {
+    fn check_add(&self, bytes: usize, offset: usize) -> Result<usize, JsonError> {
+        self.used
+            .checked_add(bytes)
+            .filter(|total| *total <= self.limit)
+            .ok_or_else(|| JsonError::new(JsonErrorKind::AllocationLimit, offset))
+    }
+
+    fn charge(&mut self, bytes: usize, offset: usize) -> Result<(), JsonError> {
+        self.used = self.check_add(bytes, offset)?;
+        Ok(())
+    }
+
+    fn reserve_slot<T>(
+        &mut self,
+        vector: &mut Vec<T>,
+        max_items: usize,
+        offset: usize,
+    ) -> Result<(), JsonError> {
+        if vector.len() < vector.capacity() {
+            return Ok(());
+        }
+        let needed = vector
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| JsonError::new(JsonErrorKind::AllocationLimit, offset))?;
+        let capacity = vector
+            .capacity()
+            .saturating_mul(2)
+            .max(4)
+            .min(max_items)
+            .max(needed);
+        let bytes = capacity
+            .checked_mul(size_of::<T>())
+            .ok_or_else(|| JsonError::new(JsonErrorKind::AllocationLimit, offset))?;
+        // Counting each full request (never refunding the previous buffer)
+        // bounds growth without assuming that the allocator grows in place or
+        // that try_reserve_exact returns precisely the requested capacity.
+        self.charge(bytes, offset)?;
+        vector
+            .try_reserve_exact(capacity - vector.len())
+            .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, offset))?;
+        Ok(())
+    }
+}
+
+/// Parses exactly one UTF-8 JSON value and consumes all allowed whitespace.
+pub fn parse(input: &[u8], limits: Limits) -> Result<Value, JsonError> {
+    if limits.max_depth > MAX_DEPTH {
+        return Err(JsonError::new(JsonErrorKind::InvalidLimit, 0));
+    }
+    if input.len() > limits.max_input_bytes {
+        return Err(JsonError::new(
+            JsonErrorKind::InputLimit,
+            limits.max_input_bytes,
+        ));
+    }
+    let input = std::str::from_utf8(input)
+        .map_err(|error| JsonError::new(JsonErrorKind::InvalidUtf8, error.valid_up_to()))?;
+    let mut parser = Parser {
+        input,
+        cursor: 0,
+        nodes: 0,
+        string_bytes: 0,
+        allocation: AllocationBudget {
+            used: 0,
+            limit: limits.max_allocation_bytes,
+        },
+        limits,
+    };
+    parser.whitespace();
+    let result = parser.value(0)?;
+    parser.whitespace();
+    if parser.cursor != input.len() {
+        return Err(JsonError::new(
+            JsonErrorKind::TrailingCharacters,
+            parser.cursor,
+        ));
+    }
+    Ok(result)
+}
+
+struct Parser<'a> {
+    input: &'a str,
+    cursor: usize,
+    nodes: usize,
+    string_bytes: usize,
+    allocation: AllocationBudget,
+    limits: Limits,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.cursor).copied()
+    }
+
+    fn whitespace(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.cursor += 1;
+        }
+    }
+
+    fn node(&mut self) -> Result<(), JsonError> {
+        if self.nodes >= self.limits.max_nodes {
+            return Err(JsonError::new(JsonErrorKind::NodeLimit, self.cursor));
+        }
+        self.nodes += 1;
+        Ok(())
+    }
+
+    fn depth(&self, depth: usize) -> Result<(), JsonError> {
+        if depth > self.limits.max_depth {
+            return Err(JsonError::new(JsonErrorKind::DepthLimit, self.cursor));
+        }
+        Ok(())
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Value, JsonError> {
+        self.node()?;
+        match self.peek() {
+            Some(b'n') => self.literal(b"null", Value::Null),
+            Some(b't') => self.literal(b"true", Value::Bool(true)),
+            Some(b'f') => self.literal(b"false", Value::Bool(false)),
+            Some(b'"') => self.string().map(Value::String),
+            Some(b'[') => self.array(depth + 1),
+            Some(b'{') => self.object(depth + 1),
+            Some(b'-' | b'0'..=b'9') => {
+                let start = self.cursor;
+                self.cursor = number_end(self.input.as_bytes(), start)?;
+                let text = &self.input[start..self.cursor];
+                self.allocation.charge(text.len(), start)?;
+                Ok(Value::Number(Number(copy_string(text, start)?)))
+            }
+            None => Err(JsonError::new(JsonErrorKind::UnexpectedEnd, self.cursor)),
+            _ => Err(JsonError::new(JsonErrorKind::UnexpectedToken, self.cursor)),
+        }
+    }
+
+    fn literal(&mut self, text: &[u8], value: Value) -> Result<Value, JsonError> {
+        for &expected in text {
+            match self.peek() {
+                Some(actual) if actual == expected => self.cursor += 1,
+                None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, self.cursor)),
+                _ => return Err(JsonError::new(JsonErrorKind::UnexpectedToken, self.cursor)),
+            }
+        }
+        Ok(value)
+    }
+
+    fn string(&mut self) -> Result<String, JsonError> {
+        let start = self.cursor;
+        let mut decoded = 0usize;
+        let remaining = self.limits.max_string_bytes - self.string_bytes;
+        let end = walk_string(self.input, start, |part| {
+            decoded = decoded
+                .checked_add(part.len())
+                .filter(|length| *length <= remaining)
+                .ok_or_else(|| JsonError::new(JsonErrorKind::StringLimit, start))?;
+            Ok(())
+        })?;
+        self.allocation.charge(decoded, start)?;
+        let mut result = String::new();
+        result
+            .try_reserve_exact(decoded)
+            .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, start))?;
+        walk_string(self.input, start, |part| {
+            result.push_str(part);
+            Ok(())
+        })?;
+        self.string_bytes += decoded;
+        self.cursor = end;
+        Ok(result)
+    }
+
+    fn array(&mut self, depth: usize) -> Result<Value, JsonError> {
+        self.depth(depth)?;
+        self.cursor += 1;
+        self.whitespace();
+        let mut values = Vec::new();
+        if self.peek() == Some(b']') {
+            self.cursor += 1;
+            return Ok(Value::Array(values));
+        }
+        loop {
+            if values.len() >= self.limits.max_array_elements {
+                return Err(JsonError::new(JsonErrorKind::ArrayLimit, self.cursor));
+            }
+            self.allocation.reserve_slot(
+                &mut values,
+                self.limits.max_array_elements.min(self.limits.max_nodes),
+                self.cursor,
+            )?;
+            values.push(self.value(depth)?);
+            self.whitespace();
+            match self.peek() {
+                Some(b']') => {
+                    self.cursor += 1;
+                    return Ok(Value::Array(values));
+                }
+                Some(b',') => {
+                    self.cursor += 1;
+                    self.whitespace();
+                }
+                None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, self.cursor)),
+                _ => return Err(JsonError::new(JsonErrorKind::UnexpectedToken, self.cursor)),
+            }
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Result<Value, JsonError> {
+        self.depth(depth)?;
+        self.cursor += 1;
+        self.whitespace();
+        let mut object = Object::new();
+        if self.peek() == Some(b'}') {
+            self.cursor += 1;
+            return Ok(Value::Object(object));
+        }
+        loop {
+            if object.members.len() >= self.limits.max_object_members {
+                return Err(JsonError::new(JsonErrorKind::ObjectLimit, self.cursor));
+            }
+            if self.peek() != Some(b'"') {
+                let kind = if self.peek().is_none() {
+                    JsonErrorKind::UnexpectedEnd
+                } else {
+                    JsonErrorKind::UnexpectedToken
+                };
+                return Err(JsonError::new(kind, self.cursor));
+            }
+            self.node()?;
+            self.allocation.reserve_slot(
+                &mut object.members,
+                self.limits.max_object_members.min(self.limits.max_nodes),
+                self.cursor,
+            )?;
+            let order = self.cursor;
+            let name = self.string()?;
+            self.whitespace();
+            match self.peek() {
+                Some(b':') => self.cursor += 1,
+                None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, self.cursor)),
+                _ => return Err(JsonError::new(JsonErrorKind::UnexpectedToken, self.cursor)),
+            }
+            self.whitespace();
+            let value = self.value(depth)?;
+            object.members.push(Member { name, value, order });
+            self.whitespace();
+            match self.peek() {
+                Some(b'}') => {
+                    self.cursor += 1;
+                    object.consolidate();
+                    return Ok(Value::Object(object));
+                }
+                Some(b',') => {
+                    self.cursor += 1;
+                    self.whitespace();
+                }
+                None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, self.cursor)),
+                _ => return Err(JsonError::new(JsonErrorKind::UnexpectedToken, self.cursor)),
+            }
+        }
+    }
+}
+
+fn number_end(input: &[u8], start: usize) -> Result<usize, JsonError> {
+    let mut cursor = start;
+    if input.get(cursor) == Some(&b'-') {
+        cursor += 1;
+    }
+    match input.get(cursor) {
+        Some(b'0') => {
+            cursor += 1;
+            if matches!(input.get(cursor), Some(b'0'..=b'9')) {
+                return Err(JsonError::new(JsonErrorKind::InvalidNumber, cursor));
+            }
+        }
+        Some(b'1'..=b'9') => {
+            cursor += 1;
+            while matches!(input.get(cursor), Some(b'0'..=b'9')) {
+                cursor += 1;
+            }
+        }
+        _ => return Err(JsonError::new(JsonErrorKind::InvalidNumber, cursor)),
+    }
+    if input.get(cursor) == Some(&b'.') {
+        cursor += 1;
+        cursor = required_digits(input, cursor)?;
+    }
+    if matches!(input.get(cursor), Some(b'e' | b'E')) {
+        cursor += 1;
+        if matches!(input.get(cursor), Some(b'+' | b'-')) {
+            cursor += 1;
+        }
+        cursor = required_digits(input, cursor)?;
+    }
+    Ok(cursor)
+}
+
+fn required_digits(input: &[u8], mut cursor: usize) -> Result<usize, JsonError> {
+    if !matches!(input.get(cursor), Some(b'0'..=b'9')) {
+        return Err(JsonError::new(JsonErrorKind::InvalidNumber, cursor));
+    }
+    while matches!(input.get(cursor), Some(b'0'..=b'9')) {
+        cursor += 1;
+    }
+    Ok(cursor)
+}
+
+// Walks a string without allocating. Raw runs are on valid UTF-8 boundaries:
+// the parser validated the entire input, and run endpoints are ASCII bytes.
+fn walk_string(
+    input: &str,
+    start: usize,
+    mut part: impl FnMut(&str) -> Result<(), JsonError>,
+) -> Result<usize, JsonError> {
+    let bytes = input.as_bytes();
+    let mut cursor = start + 1;
+    let mut raw_start = cursor;
+    loop {
+        match bytes.get(cursor) {
+            Some(b'"') => {
+                part(&input[raw_start..cursor])?;
+                return Ok(cursor + 1);
+            }
+            Some(b'\\') => {
+                part(&input[raw_start..cursor])?;
+                let (value, end) = escape(bytes, cursor)?;
+                let mut buffer = [0; 4];
+                part(value.encode_utf8(&mut buffer))?;
+                cursor = end;
+                raw_start = cursor;
+            }
+            Some(0..=0x1f) => {
+                return Err(JsonError::new(JsonErrorKind::UnescapedControl, cursor));
+            }
+            Some(_) => cursor += 1,
+            None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, cursor)),
+        }
+    }
+}
+
+fn escape(input: &[u8], start: usize) -> Result<(char, usize), JsonError> {
+    let cursor = start + 1;
+    let value = match input.get(cursor) {
+        Some(b'"') => '"',
+        Some(b'\\') => '\\',
+        Some(b'/') => '/',
+        Some(b'b') => '\u{8}',
+        Some(b'f') => '\u{c}',
+        Some(b'n') => '\n',
+        Some(b'r') => '\r',
+        Some(b't') => '\t',
+        Some(b'u') => {
+            let high = hex_quad(input, cursor + 1)?;
+            let mut end = cursor + 5;
+            let scalar = match high {
+                0xd800..=0xdbff => {
+                    if input.get(end..end + 2) != Some(b"\\u") {
+                        return Err(JsonError::new(JsonErrorKind::UnpairedSurrogate, start));
+                    }
+                    let low = hex_quad(input, end + 2)?;
+                    if !(0xdc00..=0xdfff).contains(&low) {
+                        return Err(JsonError::new(JsonErrorKind::UnpairedSurrogate, end));
+                    }
+                    end += 6;
+                    0x1_0000 + (u32::from(high) - 0xd800) * 0x400 + u32::from(low) - 0xdc00
+                }
+                0xdc00..=0xdfff => {
+                    return Err(JsonError::new(JsonErrorKind::UnpairedSurrogate, start));
+                }
+                _ => u32::from(high),
+            };
+            let value = char::from_u32(scalar)
+                .ok_or_else(|| JsonError::new(JsonErrorKind::InvalidUnicodeEscape, start))?;
+            return Ok((value, end));
+        }
+        None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, cursor)),
+        _ => return Err(JsonError::new(JsonErrorKind::InvalidEscape, cursor)),
+    };
+    Ok((value, cursor + 1))
+}
+
+fn hex_quad(input: &[u8], start: usize) -> Result<u16, JsonError> {
+    let mut value = 0u16;
+    for cursor in start..start + 4 {
+        let digit = match input.get(cursor) {
+            Some(byte @ b'0'..=b'9') => byte - b'0',
+            Some(byte @ b'a'..=b'f') => byte - b'a' + 10,
+            Some(byte @ b'A'..=b'F') => byte - b'A' + 10,
+            None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, cursor)),
+            _ => return Err(JsonError::new(JsonErrorKind::InvalidUnicodeEscape, cursor)),
+        };
+        value = value * 16 + u16::from(digit);
+    }
+    Ok(value)
+}
+
+/// Serializes compact UTF-8 JSON with deterministic object name ordering.
+/// It validates depth/nodes/output size in a first pass before reserving once.
+pub fn serialize(value: &Value, limit: OutputLimit) -> Result<Vec<u8>, JsonError> {
+    if limit.max_depth > MAX_DEPTH {
+        return Err(JsonError::new(JsonErrorKind::InvalidLimit, 0));
+    }
+    let mut measure = Measure {
+        bytes: 0,
+        nodes: 0,
+        limit,
+    };
+    emit_value(value, 0, &mut measure)?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(measure.bytes)
+        .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, 0))?;
+    let mut sink = Output {
+        bytes: &mut output,
+        limit: measure.bytes,
+    };
+    emit_value(value, 0, &mut sink)?;
+    Ok(output)
+}
+
+trait Sink {
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError>;
+    fn node(&mut self) -> Result<(), JsonError>;
+    fn depth(&self, depth: usize) -> Result<(), JsonError>;
+}
+
+struct Measure {
+    bytes: usize,
+    nodes: usize,
+    limit: OutputLimit,
+}
+
+impl Sink for Measure {
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError> {
+        self.bytes = self
+            .bytes
+            .checked_add(bytes.len())
+            .filter(|total| *total <= self.limit.max_bytes)
+            .ok_or_else(|| JsonError::new(JsonErrorKind::OutputLimit, 0))?;
+        Ok(())
+    }
+
+    fn node(&mut self) -> Result<(), JsonError> {
+        if self.nodes >= self.limit.max_nodes {
+            return Err(JsonError::new(JsonErrorKind::NodeLimit, 0));
+        }
+        self.nodes += 1;
+        Ok(())
+    }
+
+    fn depth(&self, depth: usize) -> Result<(), JsonError> {
+        if depth > self.limit.max_depth {
+            return Err(JsonError::new(JsonErrorKind::DepthLimit, 0));
+        }
+        Ok(())
+    }
+}
+
+struct Output<'a> {
+    bytes: &'a mut Vec<u8>,
+    limit: usize,
+}
+
+impl Sink for Output<'_> {
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError> {
+        let end = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .filter(|end| *end <= self.limit)
+            .ok_or_else(|| JsonError::new(JsonErrorKind::OutputLimit, 0))?;
+        if end > self.bytes.capacity() {
+            return Err(JsonError::new(JsonErrorKind::AllocationLimit, 0));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn node(&mut self) -> Result<(), JsonError> {
+        Ok(())
+    }
+
+    fn depth(&self, _depth: usize) -> Result<(), JsonError> {
+        Ok(())
+    }
+}
+
+// Both passes use the same writer, so escaping and structural byte counts
+// cannot diverge between measuring and serializing an immutable value.
+fn emit_value(value: &Value, depth: usize, sink: &mut impl Sink) -> Result<(), JsonError> {
+    sink.node()?;
+    match value {
+        Value::Null => sink.bytes(b"null"),
+        Value::Bool(true) => sink.bytes(b"true"),
+        Value::Bool(false) => sink.bytes(b"false"),
+        Value::Number(value) => sink.bytes(value.as_str().as_bytes()),
+        Value::String(value) => emit_string(value, sink),
+        Value::Array(values) => {
+            sink.depth(depth + 1)?;
+            sink.bytes(b"[")?;
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    sink.bytes(b",")?;
+                }
+                emit_value(value, depth + 1, sink)?;
+            }
+            sink.bytes(b"]")
+        }
+        Value::Object(object) => {
+            sink.depth(depth + 1)?;
+            sink.bytes(b"{")?;
+            for (index, (name, value)) in object.iter().enumerate() {
+                if index != 0 {
+                    sink.bytes(b",")?;
+                }
+                sink.node()?;
+                emit_string(name, sink)?;
+                sink.bytes(b":")?;
+                emit_value(value, depth + 1, sink)?;
+            }
+            sink.bytes(b"}")
+        }
+    }
+}
+
+fn emit_string(value: &str, sink: &mut impl Sink) -> Result<(), JsonError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    sink.bytes(b"\"")?;
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    for (cursor, &byte) in bytes.iter().enumerate() {
+        let escape: Option<&[u8]> = match byte {
+            b'"' => Some(b"\\\""),
+            b'\\' => Some(b"\\\\"),
+            b'\n' => Some(b"\\n"),
+            b'\r' => Some(b"\\r"),
+            b'\t' => Some(b"\\t"),
+            0x08 => Some(b"\\b"),
+            0x0c => Some(b"\\f"),
+            _ => None,
+        };
+        if escape.is_some() || byte < 0x20 {
+            sink.bytes(&bytes[start..cursor])?;
+            if let Some(escape) = escape {
+                sink.bytes(escape)?;
+            } else {
+                sink.bytes(&[
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    HEX[usize::from(byte >> 4)],
+                    HEX[usize::from(byte & 15)],
+                ])?;
+            }
+            start = cursor + 1;
+        }
+    }
+    sink.bytes(&bytes[start..])?;
+    sink.bytes(b"\"")
+}

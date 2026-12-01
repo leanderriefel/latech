@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Latech · Mathematics</title>
+<style>
+  :root{color-scheme:light;--ink:#182622;--muted:#6b766f;--green:#34694e;--line:#d9dfd9;--paper:#fcfcf8;--wash:#f1f3ed;font:16px/1.55 system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+  *{box-sizing:border-box}body{margin:0}main{max-width:1080px;margin:0 auto;padding:52px 32px 64px}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:24px;margin-bottom:36px}.brand{font-size:24px;letter-spacing:-.6px;font-weight:700}.brand span{font-weight:400;color:var(--muted);margin-left:14px;font-size:16px;letter-spacing:0}.badge{color:var(--green);font-size:12px;text-transform:uppercase;letter-spacing:1px;background:#e7eee6;border:1px solid #cddccc;border-radius:30px;padding:5px 12px}h1{font-family:Georgia,serif;font-size:45px;font-weight:400;line-height:1.2;letter-spacing:-1px;margin:0 0 12px}p{margin:0 0 28px;color:var(--muted)}.workspace{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:white}.pane{padding:24px;min-width:0}.pane+.pane{border-left:1px solid var(--line);background:var(--wash)}.label{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px;font-size:12px;text-transform:uppercase;letter-spacing:1.1px;color:var(--muted)}textarea{width:100%;resize:vertical;min-height:155px;border:1px solid var(--line);border-radius:6px;background:#fafbf8;padding:14px;font:14px/1.7 ui-monospace,Consolas,monospace;color:var(--ink)}textarea:focus,select:focus{outline:2px solid #86a78e;outline-offset:2px}.controls{display:flex;align-items:center;gap:20px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-top:14px}.controls label{display:flex;align-items:center;gap:6px}button,select{font:inherit;border:1px solid var(--line);border-radius:5px;padding:7px 12px;background:white;color:var(--ink)}select{font-size:13px;letter-spacing:0;text-transform:none;max-width:65%}button{cursor:pointer}button.primary{background:var(--green);color:white;border-color:var(--green)}button:hover{filter:brightness(.96)}button:disabled{opacity:.5;cursor:wait}#result{font-size:24px;min-height:170px;display:flex;align-items:center;justify-content:center;overflow:auto;padding:16px 0}.latech-svg{display:inline-block}#metrics{font:12px/1.6 ui-monospace,Consolas,monospace;color:var(--muted);border-top:1px solid var(--line);padding-top:14px}.note{font-size:13px;line-height:1.65;margin-top:16px;color:var(--muted)}#status{min-height:26px;font-size:13px;color:var(--muted);margin:14px 0 0}#status.error{color:#b91c1c}details{margin-top:30px;border-top:1px solid var(--line);padding-top:18px}summary{cursor:pointer;font-weight:600;font-size:14px}pre{font:12px/1.6 ui-monospace,Consolas,monospace;max-height:360px;overflow:auto;background:var(--wash);border-radius:6px;padding:16px;white-space:pre-wrap}#article{min-height:230px;margin-top:20px}.actions{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-top:12px;font-size:13px}a{color:var(--green)}iframe{width:100%;height:500px;border:1px solid var(--line);border-radius:6px;margin-top:20px}footer{margin-top:40px;font-size:12px;color:var(--muted)}@media(max-width:740px){main{padding:30px 18px}.workspace{grid-template-columns:1fr}.pane+.pane{border-left:0;border-top:1px solid var(--line)}header{align-items:flex-start}.brand span{display:block;margin-left:0;margin-top:4px}.badge{font-size:10px}h1{font-size:36px}}
+</style>
+<main>
+  <header><div class="brand">latech<span>Mathematics</span></div><div class="badge">Native Rust · WebAssembly</div></header>
+  <h1>From an idea to an equation.</h1>
+  <p>Write TeX, see the result, and take it into your document.</p>
+  <div class="workspace">
+    <section class="pane">
+      <div class="label"><label for="expression">Expression</label><select id="examples" aria-label="Example expression"><option value="quadratic">Quadratic formula</option><option value="sum">An infinite series</option><option value="matrix">A matrix</option><option value="integral">An integral</option><option value="aligned">Aligned equations</option><option value="macro">A custom macro</option></select></div>
+      <textarea id="expression" spellcheck="false" aria-label="TeX expression">x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}</textarea>
+      <div class="controls"><label><input type="checkbox" id="display" checked>Display style</label><label for="renderer">Renderer</label><select id="renderer"><option value="svg">Vector paths</option><option value="rgba">Native pixels</option></select><label><input type="checkbox" id="showErrors" checked>Show source on error</label><button id="inspect">Inspect source</button></div>
+    </section>
+    <section class="pane"><div class="label">Rendered equation<span id="renderLabel">SVG + MathML</span></div><div id="result" aria-live="polite"></div><div id="metrics">Loading the engine…</div></section>
+  </div>
+  <div id="status" role="status">Loading…</div>
+  <div class="note">Rendering is local to this browser. Unsupported commands report an error. This is an experimental engine; its supported TeX commands are expanding.</div>
+  <details id="analysisPanel" hidden><summary>Source analysis</summary><pre id="analysis"></pre></details>
+  <details>
+    <summary>Compile an article to PDF</summary>
+    <textarea id="article" spellcheck="false" aria-label="LaTeX article">\documentclass{article}
+\begin{document}
+\section{An equation, in context}
+The quadratic formula is typeset by the same native engine:
+\[
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+\]
+The PDF embeds its font and includes selectable text.
+\end{document}</textarea>
+    <div class="actions"><button id="compile" class="primary" disabled>Compile PDF</button><a id="download" download="latech.pdf" hidden>Download PDF</a><span id="pdfStatus"></span></div>
+    <iframe id="pdfPreview" title="Compiled PDF preview" hidden></iframe>
+  </details>
+  <footer>Latech · One native source for equations, document layout, and editor analysis.</footer>
+</main>
+<script type="module">
+import { createLatechMath } from "../dist/index.js";
+const element = (id) => document.getElementById(id);
+const examples = {
+  quadratic: String.raw`x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`,
+  sum: String.raw`\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}`,
+  matrix: String.raw`\begin{pmatrix} a & b \\ c & d \end{pmatrix}`,
+  integral: String.raw`\int_0^1 x^2\,dx = \frac{1}{3}`,
+  aligned: String.raw`\begin{aligned} (a+b)^2 &= a^2 + 2ab + b^2 \\ (a-b)^2 &= a^2 - 2ab + b^2 \end{aligned}`,
+  macro: String.raw`\squareof{x} + \squareof{y} = \squareof{z}`,
+};
+let engine, pdfUrl;
+function render() {
+  if (!engine) return;
+  const started = performance.now();
+  const source = element("expression").value;
+  const options = { displayMode: element("display").checked, macros: element("examples").value === "macro" ? { "\\squareof": "#1^2" } : {} };
+  try {
+    const raster = element("renderer").value === "rgba";
+    if (raster) {
+      const pixelsPerEm = 24 * Math.max(1, window.devicePixelRatio || 1);
+      const output = engine.rasterizeMath(source, {...options, pixelsPerEm});
+      const canvas = document.createElement("canvas");
+      canvas.width = output.width; canvas.height = output.height;
+      canvas.style.width = `${output.width / pixelsPerEm}em`;
+      canvas.style.height = `${output.height / pixelsPerEm}em`;
+      canvas.setAttribute("aria-hidden", "true");
+      canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(output.rgba), output.width, output.height), 0, 0);
+      const accessible = document.createElement("span");
+      accessible.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap";
+      accessible.innerHTML = output.mathml;
+      element("result").replaceChildren(accessible, canvas);
+      element("metrics").textContent = `${output.width} × ${output.height} pixels · baseline ${output.baseline.toFixed(2)}px`;
+    } else {
+      engine.render(source, element("result"), options);
+      const svg = element("result").querySelector("svg");
+      element("metrics").textContent = `width ${svg.getAttribute("width")} · total height ${svg.getAttribute("height")}`;
+    }
+    element("renderLabel").textContent = raster ? "Rust RGBA + MathML" : "SVG + MathML";
+    element("status").className = "";
+    element("status").textContent = `Rendered in ${(performance.now() - started).toFixed(1)} ms (includes ${raster ? "native rasterization and canvas upload" : "SVG and MathML serialization"}).`;
+  } catch (error) {
+    const message = document.createElement("span");
+    message.className = "latech-error";
+    message.style.color = "#b91c1c";
+    message.textContent = element("showErrors").checked ? source : "";
+    element("result").replaceChildren(message);
+    element("metrics").textContent = "The expression could not be rendered.";
+    element("status").className = "error";
+    element("status").textContent = error.message;
+  }
+}
+try {
+  engine = await createLatechMath();
+  element("compile").disabled = false;
+  render();
+} catch (error) {
+  element("status").className = "error";
+  element("status").textContent = `Engine loading failed: ${error.message}. Run scripts/build-wasm.ps1 from the repository first.`;
+}
+let scheduled;
+element("expression").addEventListener("input", () => { clearTimeout(scheduled); scheduled = setTimeout(render, 120); });
+for (const id of ["display", "showErrors", "renderer"]) element(id).addEventListener("change", render);
+element("examples").addEventListener("change", () => { element("expression").value = examples[element("examples").value]; render(); });
+element("inspect").addEventListener("click", () => {
+  if (!engine) return;
+  const analysis = engine.analyze(element("expression").value, { includeTokens: true });
+  element("analysisPanel").hidden = false;
+  element("analysisPanel").open = true;
+  element("analysis").textContent = JSON.stringify(analysis, null, 2);
+});
+element("compile").addEventListener("click", () => {
+  const started = performance.now();
+  try {
+    const compiled = engine.compilePdf(element("article").value);
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+    pdfUrl = URL.createObjectURL(new Blob([compiled.pdf], { type: "application/pdf" }));
+    element("download").href = pdfUrl;
+    element("download").hidden = false;
+    element("pdfPreview").src = pdfUrl;
+    element("pdfPreview").hidden = false;
+    element("pdfStatus").textContent = `${compiled.pageCount} page(s) · ${Math.round(compiled.pdf.length / 1024)} KiB · ${(performance.now() - started).toFixed(1)} ms`;
+  } catch (error) { element("pdfStatus").textContent = error.message; }
+});
+window.addEventListener("pagehide", () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); engine?.dispose(); });
+</script>
+</html>

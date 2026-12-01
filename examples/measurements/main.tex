@@ -1,0 +1,27 @@
+\documentclass[11pt,a4paper,landscape]{article}
+\usepackage{lengths}
+\title{Source execution with exact measurements}
+\author{Latech native Rust engine}
+\date{13 October 2026}
+\begin{document}
+\maketitle
+\section{Registers, expressions and hooks}
+The class options, package and document hook execute through the lazy Rust
+TeX engine. \MeasurementSummary
+
+\SavedNotation. Token hook: \the\SourceHook.
+The token conversion is printable: \detokenize{\StableNotation{#1}}.
+Lazy character rewriting also forms control names: \def\^^64ecoded{ABC}\decoded.
+
+\section{Scoped font measurements and mathematics}
+\newdimen\LocalEm
+\LocalEm=1em
+Current font em: \the\LocalEm.
+{\small\LocalEm=1em Smaller scoped em: \the\LocalEm.}
+\LocalEm=1em Restored font em: \the\LocalEm.
+\[
+\sum_{n=1}^{\infty}\frac{1}{n^2}=\frac{\pi^2}{6}
+\qquad
+\left(\begin{array}{cc}a&b\\c&d\end{array}\right)
+\]
+\end{document}

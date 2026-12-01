@@ -1,0 +1,696 @@
+//! Source-profile TeX page execution, separate from native article layout.
+use super::boxes::{BoxNode, TexBox};
+use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
+use super::*;
+
+const IGNORE_DEPTH: i64 = -65_536_000;
+const OUTPUT_PENALTY: u16 = 41038;
+const MAX_DEAD_CYCLES: u16 = 41039;
+const MAX_SHIPOUTS: usize = 10_000;
+const MAX_SHIPOUT_NODE_WORK: usize = 2_000_000;
+
+/// A shipped source-profile page, retaining its immutable semantic box tree.
+/// Painting of arbitrary TFM faces is a separate backend integration step.
+#[derive(Clone)]
+pub struct ShippedPage {
+    pub width_sp: i64,
+    pub height_sp: i64,
+    pub depth_sp: i64,
+    /// TeX's driver offsets captured at this shipout, before later assignments.
+    pub hoffset_sp: i64,
+    pub voffset_sp: i64,
+    pub origin: Origin,
+    pub(crate) value: Rc<TexBox>,
+    specials: Vec<super::specials::ShippedSpecial>,
+}
+impl ShippedPage {
+    pub fn node_count(&self) -> usize {
+        self.value.nodes.len()
+    }
+    pub fn specials(&self) -> &[super::specials::ShippedSpecial] {
+        &self.specials
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Command {
+    Shipout,
+    Special,
+    Deadcycles,
+    Insertpenalties,
+    Dimension(u8),
+    Lastpenalty,
+    Lastkern,
+    Lastskip,
+    Lastnodetype,
+    Unskip,
+    Unkern,
+    Unpenalty,
+}
+impl Command {
+    pub(super) fn assignment(self) -> bool {
+        matches!(
+            self,
+            Self::Deadcycles | Self::Insertpenalties | Self::Dimension(_)
+        )
+    }
+    pub(super) fn integer(self) -> bool {
+        matches!(
+            self,
+            Self::Deadcycles | Self::Insertpenalties | Self::Lastpenalty | Self::Lastnodetype
+        )
+    }
+}
+
+pub(super) struct State {
+    pub(super) builder: super::page_break::State,
+    pub(super) output_active: bool,
+    suspended_math: Option<super::math_execution::SuspendedMath>,
+    pub(super) output_nodes: Vec<BoxNode>,
+    held_insertions: Vec<BoxNode>,
+    build_requested: bool,
+    pub(super) prevdepth: i64,
+    pub(super) prev_graf: i64,
+    pub(super) output_prev_graf: i64,
+    output_prevdepth: i64,
+    dead_cycles: i64,
+    shipped: Vec<ShippedPage>,
+    shipout_work: usize,
+    pub(super) special_traces: std::collections::HashSet<u32>,
+    pub(super) special_bytes: usize,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            builder: super::page_break::State::default(),
+            output_active: false,
+            suspended_math: None,
+            output_nodes: Vec::new(),
+            held_insertions: Vec::new(),
+            build_requested: false,
+            prevdepth: IGNORE_DEPTH,
+            prev_graf: 0,
+            output_prev_graf: 0,
+            output_prevdepth: IGNORE_DEPTH,
+            dead_cycles: 0,
+            shipped: Vec::new(),
+            shipout_work: 0,
+            special_traces: std::collections::HashSet::new(),
+            special_bytes: 0,
+        }
+    }
+}
+impl State {
+    pub(super) fn format_boundary_error(&self) -> Option<&'static str> {
+        if self.output_active || !self.output_nodes.is_empty() || !self.held_insertions.is_empty() {
+            Some("cannot capture a format during an output routine")
+        } else if !self.shipped.is_empty() {
+            Some("consume shipped initialization pages before capturing a format")
+        } else {
+            self.builder.format_boundary_error()
+        }
+    }
+}
+
+impl TexEngine<'_> {
+    pub fn shipped_pages(&self) -> &[ShippedPage] {
+        &self.page.shipped
+    }
+    pub fn take_shipped_pages(&mut self) -> Vec<ShippedPage> {
+        std::mem::take(&mut self.page.shipped)
+    }
+
+    pub(super) fn register_page_primitives(&mut self) {
+        for (name, command) in [
+            ("shipout", Command::Shipout),
+            ("special", Command::Special),
+            ("deadcycles", Command::Deadcycles),
+            ("insertpenalties", Command::Insertpenalties),
+            ("pagegoal", Command::Dimension(0)),
+            ("pagetotal", Command::Dimension(1)),
+            ("pagestretch", Command::Dimension(2)),
+            ("pagefilstretch", Command::Dimension(3)),
+            ("pagefillstretch", Command::Dimension(4)),
+            ("pagefilllstretch", Command::Dimension(5)),
+            ("pageshrink", Command::Dimension(6)),
+            ("pagedepth", Command::Dimension(7)),
+            ("lastpenalty", Command::Lastpenalty),
+            ("lastkern", Command::Lastkern),
+            ("lastskip", Command::Lastskip),
+            ("lastnodetype", Command::Lastnodetype),
+            ("unskip", Command::Unskip),
+            ("unkern", Command::Unkern),
+            ("unpenalty", Command::Unpenalty),
+        ] {
+            let id = self.intern(name);
+            let primitive = Primitive::Page(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+    pub(super) fn page_integer(&self, command: Command) -> i64 {
+        if self.in_source_math() {
+            match command {
+                Command::Lastnodetype => {
+                    return match self.source_math_tail() {
+                        Some(super::math_list::MathNode::Kern { .. }) => 12,
+                        Some(super::math_list::MathNode::Glue { .. }) => 11,
+                        Some(super::math_list::MathNode::Passthrough(node, _)) => {
+                            super::page_break::node_type(node)
+                        }
+                        Some(_) => 15,
+                        None => -1,
+                    };
+                }
+                Command::Lastpenalty => return 0,
+                _ => {}
+            }
+        }
+        match command {
+            Command::Deadcycles => self.page.dead_cycles,
+            Command::Insertpenalties => self.page.builder.insert_penalties(),
+            Command::Lastnodetype if self.in_write_expansion() => -1,
+            // Expandable queries can run while the ligature scanner is still
+            // collecting a word. TeX exposes a character tail at that point;
+            // final ligature nodes become visible after the word boundary.
+            Command::Lastnodetype if self.has_pending_box_word() => 0,
+            Command::Lastnodetype => match self.current_list_tail() {
+                Some(node) => super::page_break::node_type(&node),
+                None if self.in_box_builder() || self.page.output_active => -1,
+                None => self.page.builder.last_node_type(),
+            },
+            Command::Lastpenalty if self.in_write_expansion() || self.has_pending_box_word() => 0,
+            Command::Lastpenalty => match self.current_list_tail() {
+                Some(BoxNode::Penalty { value, .. }) => value,
+                Some(_) => 0,
+                None if self.in_box_builder() || self.page.output_active => 0,
+                None => self.page.builder.last_penalty(),
+            },
+            _ => unreachable!("integer page command"),
+        }
+    }
+    pub(super) fn page_measurement(&self, token: TexToken) -> Option<(RegisterKind, Glue)> {
+        if self.in_source_math() {
+            match self.primitive_meaning(token.kind)? {
+                Primitive::Page(Command::Lastskip) => return Some(self.source_math_tail_glue()),
+                Primitive::Page(Command::Lastkern) => {
+                    return Some((
+                        RegisterKind::Dimen,
+                        Glue::scalar(match self.source_math_tail() {
+                            Some(super::math_list::MathNode::Kern { width, .. }) => *width,
+                            _ => 0,
+                        }),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        match self.primitive_meaning(token.kind)? {
+            Primitive::Page(Command::Dimension(index)) => Some((
+                RegisterKind::Dimen,
+                Glue::scalar(
+                    self.page
+                        .builder
+                        .dimension(index as usize, self.page.output_active),
+                ),
+            )),
+            Primitive::Page(Command::Lastkern)
+                if self.in_write_expansion() || self.has_pending_box_word() =>
+            {
+                Some((RegisterKind::Dimen, Glue::default()))
+            }
+            Primitive::Page(Command::Lastskip)
+                if self.in_write_expansion() || self.has_pending_box_word() =>
+            {
+                Some((RegisterKind::Skip, Glue::default()))
+            }
+            Primitive::Page(Command::Lastkern) => Some((
+                RegisterKind::Dimen,
+                Glue::scalar(match self.current_list_tail() {
+                    Some(BoxNode::Kern { width, .. }) => width,
+                    Some(_) => 0,
+                    None if self.in_box_builder() || self.page.output_active => 0,
+                    None => self.page.builder.last_kern(),
+                }),
+            )),
+            Primitive::Page(Command::Lastskip) => Some((
+                RegisterKind::Skip,
+                match self.current_list_tail() {
+                    Some(BoxNode::Glue { spec, .. }) => spec,
+                    Some(_) => Glue::default(),
+                    None if self.in_box_builder() || self.page.output_active => Glue::default(),
+                    None => self.page.builder.last_skip().unwrap_or_default(),
+                },
+            )),
+            _ => None,
+        }
+    }
+    pub(super) fn current_output_tail(&self) -> Option<&BoxNode> {
+        self.page.output_nodes.last()
+    }
+    pub(super) fn output_lastbox(&mut self) -> Option<Rc<TexBox>> {
+        if !matches!(self.page.output_nodes.last(), Some(BoxNode::Box { .. })) {
+            return None;
+        }
+        match self.page.output_nodes.pop().expect("last box checked") {
+            BoxNode::Box { value, .. } => Some(value),
+            _ => unreachable!(),
+        }
+    }
+    pub(super) fn source_prevdepth(&self) -> i64 {
+        if self.page.output_active {
+            self.page.output_prevdepth
+        } else {
+            self.page.prevdepth
+        }
+    }
+    pub(super) fn set_source_prevdepth(&mut self, value: i64) {
+        if self.page.output_active {
+            self.page.output_prevdepth = value;
+        } else {
+            self.page.prevdepth = value;
+        }
+    }
+
+    pub(super) fn execute_page(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        match command {
+            Command::Special => self.execute_special(origin),
+            Command::Deadcycles | Command::Insertpenalties => {
+                self.consume_optional_equals()?;
+                let value = self.read_integer(origin)?;
+                if command == Command::Deadcycles {
+                    self.page.dead_cycles = value;
+                } else {
+                    self.page.builder.set_insert_penalties(value);
+                }
+                Ok(())
+            }
+            Command::Dimension(index) => {
+                self.consume_optional_equals()?;
+                let value = self.read_dimension(origin)?;
+                self.page
+                    .builder
+                    .set_dimension(index as usize, value)
+                    .map_err(|message| self.source_map.error(origin, message))
+            }
+            Command::Shipout => {
+                let next = self
+                    .next_nonspace_expanded()?
+                    .ok_or_else(|| self.source_map.error(origin, "missing box after shipout"))?;
+                if let Some((value, shift)) = self.read_box_specification(next)? {
+                    if shift != 0 {
+                        return Err(self
+                            .source_map
+                            .error(origin, "shipout requires an unshifted box"));
+                    }
+                    self.ship_source_box(value, origin)?;
+                }
+                Ok(())
+            }
+            Command::Unskip | Command::Unkern | Command::Unpenalty => {
+                self.delete_last_node(command, origin)
+            }
+            _ => Err(self
+                .source_map
+                .error(origin, "last-node query requires an internal-value context")),
+        }
+    }
+
+    pub(super) fn enqueue_source_node(
+        &mut self,
+        node: BoxNode,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.count_source_node(origin)?;
+        if self.page.output_active {
+            if self.page.output_nodes.len() >= 131_072 {
+                return Err(self
+                    .source_map
+                    .error(origin, "output routine list node limit exceeded"));
+            }
+            self.page.output_nodes.try_reserve(1).map_err(|_| {
+                self.source_map
+                    .error(origin, "could not allocate output routine list")
+            })?;
+            self.page.output_nodes.push(node);
+            Ok(())
+        } else {
+            self.page
+                .builder
+                .enqueue(node)
+                .map_err(|error| self.source_map.error(error.origin, error.message))
+        }
+    }
+    pub(super) fn run_page_builder(&mut self) -> Result<(), CompileError> {
+        // init_math calls build_page after installing the positive math nest
+        // and everydisplay input. The output routine gets its own nest while
+        // those pending tokens and the display's save level remain intact.
+        if !self.page.output_active
+            && self.page.build_requested
+            && self.boxes.active.is_empty()
+            && self.in_outer_display_math()
+        {
+            if self.page.suspended_math.is_some() {
+                return Err(self.source_map.error(
+                    self.source_map.main_origin(),
+                    "cannot suspend two outer displays for output",
+                ));
+            }
+            self.page.suspended_math = self.suspend_source_math();
+        }
+        // new_graf pumps the enclosing outer vertical contribution list before
+        // everypar runs. Its just-created horizontal nest must survive while
+        // an output routine executes in a separate internal vertical nest.
+        if !self.page.output_active
+            && self.page.build_requested
+            && self.boxes.active.len() == 1
+            && self.in_source_paragraph()
+        {
+            if self.boxes.paragraphs.suspended.is_some() {
+                return Err(self.source_map.error(
+                    self.source_map.main_origin(),
+                    "cannot suspend two outer paragraphs for output",
+                ));
+            }
+            self.boxes.paragraphs.suspended = self.boxes.active.pop();
+        }
+        let result = self.run_source_page_builder();
+        if !self.page.output_active
+            && let Some(builder) = self.boxes.paragraphs.suspended.take()
+        {
+            self.boxes.active.push(builder);
+        }
+        if !self.page.output_active {
+            let suspended = self.page.suspended_math.take();
+            self.restore_source_math(suspended);
+        }
+        result
+    }
+    fn run_source_page_builder(&mut self) -> Result<(), CompileError> {
+        if !self.page.build_requested
+            || self.runtime.native_bootstrap
+            || self.in_box_builder()
+            || self.page.output_active
+        {
+            return Ok(());
+        }
+        self.page.build_requested = false;
+        loop {
+            let origin = self.source_map.main_origin();
+            let settings = super::page_break::Settings {
+                goal: self.measurement_value(RegisterKind::Dimen, 42003).width,
+                max_depth: self.measurement_value(RegisterKind::Dimen, 42004).width,
+                top_skip: self.measurement_value(RegisterKind::Skip, 43007),
+                origin,
+            };
+            // The planner freezes class box/skip information only when first
+            // encountered, and reads live count/dimen on later insertions.
+            let mut builder = std::mem::take(&mut self.page.builder);
+            let planned = builder.pump(settings, |class, first, origin| {
+                self.page_insertion_settings(class, first, origin)
+            });
+            self.page.builder = builder;
+            let Some(page) =
+                planned.map_err(|error| self.source_map.error(error.origin, error.message))?
+            else {
+                return Ok(());
+            };
+            let origin = page.origin;
+            self.page
+                .builder
+                .prepend_remainder(page.remainder)
+                .map_err(|error| self.source_map.error(error.origin, error.message))?;
+            if !self.page_output_box_is_void() {
+                return Err(self
+                    .source_map
+                    .error(origin, "box 255 must be void before the output routine"));
+            }
+            let (nodes, held) = self.extract_page_insertions(page.page, page.insertions, origin)?;
+            self.page.builder.set_insert_penalties(held.len() as i64);
+            self.page.held_insertions = held;
+            self.update_page_marks(&nodes)?;
+            let value = self.pack_page_nodes(nodes, page.goal, page.max_depth, origin)?;
+            self.store_page_output_box(Some(value));
+            self.set_internal_count_global(OUTPUT_PENALTY, page.output_penalty);
+            let hook = self.tok_value(super::parameters::OUTPUT_ROUTINE);
+            if hook.is_empty() {
+                let held = std::mem::take(&mut self.page.held_insertions);
+                self.page
+                    .builder
+                    .prepend_remainder(held)
+                    .map_err(|error| self.source_map.error(error.origin, error.message))?;
+                let value = self.take_page_output_box().expect("page box stored");
+                self.ship_source_box(value, origin)?;
+                continue;
+            }
+            if self.page.dead_cycles >= self.count_value(MAX_DEAD_CYCLES) {
+                return Err(self.source_map.error(
+                    origin,
+                    format!(
+                        "output loop: {} consecutive dead cycles",
+                        self.page.dead_cycles
+                    ),
+                ));
+            }
+            self.page.dead_cycles += 1;
+            self.start_output_routine(hook, origin)?;
+            return Ok(());
+        }
+    }
+    fn start_output_routine(
+        &mut self,
+        hook: Rc<[TexToken]>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.frames.len() + 3 > MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "output routine input depth exceeded"));
+        }
+        if let Some(token) = self.lookahead.take() {
+            self.frames.push(InputFrame::Replay {
+                tokens: Rc::from([token]),
+                index: 0,
+                frozen: self.lookahead_frozen,
+            });
+        }
+        self.frames.push(InputFrame::OutputEnd { origin });
+        self.page.output_active = true;
+        self.page.output_prevdepth = IGNORE_DEPTH;
+        self.page.output_prev_graf = 0;
+        self.begin_group(GroupKind::Output, origin);
+        // normal_paragraph uses local internal assignments, independent of globaldefs.
+        self.normal_source_paragraph();
+        self.check_trace_capacity(origin)?;
+        let name = self.intern("output");
+        let trace = self.source_map.expansions.len() as u32;
+        self.source_map.expansions.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "could not allocate output routine provenance")
+        })?;
+        self.source_map.expansions.push(crate::ExpansionTrace {
+            call: origin,
+            definition: hook[0].origin,
+            name,
+        });
+        let mut tokens = Vec::new();
+        tokens.try_reserve_exact(hook.len()).map_err(|_| {
+            self.source_map
+                .error(origin, "could not allocate output routine tokens")
+        })?;
+        tokens.extend(hook.iter().copied().map(|mut token| {
+            token.origin.expansion = Some(trace);
+            token
+        }));
+        self.push_replay(tokens, false, origin)?;
+        let opening = self.next_nonspace_expanded()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "output routine is missing its opening group")
+        })?;
+        if !matches!(
+            opening.kind,
+            TexTokenKind::Character(_, CatCode::BeginGroup)
+        ) {
+            return Err(self
+                .source_map
+                .error(opening.origin, "output routine must begin with a group"));
+        }
+        Ok(())
+    }
+    pub(super) fn check_output_group_end(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if !matches!(self.frames.last(), Some(InputFrame::OutputEnd { .. })) {
+            return Err(self.source_map.error(
+                origin,
+                "unbalanced output routine: tokens remain after its closing group",
+            ));
+        }
+        self.frames.pop();
+        Ok(())
+    }
+    pub(super) fn finish_output_routine(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if !self.page_output_box_is_void() {
+            return Err(self
+                .source_map
+                .error(origin, "output routine did not empty box 255"));
+        }
+        self.page.output_active = false;
+        self.page.builder.set_insert_penalties(0);
+        let nodes = std::mem::take(&mut self.page.output_nodes);
+        self.page
+            .builder
+            .prepend_remainder(nodes)
+            .map_err(|error| self.source_map.error(error.origin, error.message))?;
+        // WEB resumes with held insertions, then the output routine's material,
+        // followed by the old contribution list already waiting in the builder.
+        let held = std::mem::take(&mut self.page.held_insertions);
+        self.page
+            .builder
+            .prepend_remainder(held)
+            .map_err(|error| self.source_map.error(error.origin, error.message))?;
+        self.page.build_requested = true;
+        self.run_page_builder()
+    }
+
+    pub(super) fn end_source_pages(&mut self, origin: Origin) -> Result<bool, CompileError> {
+        if self.runtime.native_bootstrap {
+            return Ok(true);
+        }
+        self.run_page_builder()?;
+        if self.page.builder.is_empty() && self.page.dead_cycles == 0 {
+            return Ok(true);
+        }
+        let token = self.runtime.stop_token.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing original stop token for page completion")
+        })?;
+        self.push_replay(vec![token], false, origin)?;
+        let empty = self.empty_page_end_box(origin)?;
+        self.enqueue_source_node(
+            BoxNode::Box {
+                value: empty,
+                shift: 0,
+                origin,
+            },
+            origin,
+        )?;
+        self.enqueue_source_node(
+            BoxNode::Glue {
+                spec: Glue {
+                    width: 0,
+                    stretch: super::dimensions::Flex {
+                        amount: 65_536,
+                        order: 2,
+                    },
+                    shrink: Default::default(),
+                },
+                origin,
+            },
+            origin,
+        )?;
+        self.enqueue_source_node(
+            BoxNode::Penalty {
+                value: -1_073_741_824,
+                origin,
+            },
+            origin,
+        )?;
+        self.page.build_requested = true;
+        Ok(false)
+    }
+    pub(super) fn request_page_build(&mut self) {
+        if !self.runtime.native_bootstrap && !self.in_box_builder() && !self.page.output_active {
+            self.page.build_requested = true;
+        }
+    }
+    pub(super) fn source_pages_pending(&self) -> bool {
+        !self.runtime.native_bootstrap && (!self.page.builder.is_empty() || self.page.output_active)
+    }
+    fn set_internal_count_global(&mut self, index: u16, value: i64) {
+        for undo in &mut self.undo {
+            if let Undo::Count(saved, previous) = undo
+                && *saved == index
+            {
+                *previous = value;
+            }
+        }
+        self.counts.insert(index, value);
+    }
+    fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
+        let value = self.snapshot_alignment_box(value, origin)?;
+        if self.page.shipped.len() >= MAX_SHIPOUTS {
+            return Err(self.source_map.error(origin, "shipout page limit exceeded"));
+        }
+        if value.height + value.depth > MAX_DIMENSION {
+            return Err(self
+                .source_map
+                .error(origin, "shipped page dimensions exceed TeX's maximum"));
+        }
+        let mut specials = Vec::new();
+        self.execute_shipout_nodes(&value, 0, &mut specials)?;
+        self.page.shipped.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "could not allocate shipped page")
+        })?;
+        self.page.shipped.push(ShippedPage {
+            hoffset_sp: self
+                .measurement_value(RegisterKind::Dimen, super::parameters::H_OFFSET)
+                .width,
+            voffset_sp: self
+                .measurement_value(RegisterKind::Dimen, super::parameters::V_OFFSET)
+                .width,
+            width_sp: value.width,
+            height_sp: value.height,
+            depth_sp: value.depth,
+            origin,
+            value,
+            specials,
+        });
+        self.page.dead_cycles = 0;
+        Ok(())
+    }
+    fn execute_shipout_nodes(
+        &mut self,
+        value: &TexBox,
+        depth: usize,
+        specials: &mut Vec<super::specials::ShippedSpecial>,
+    ) -> Result<(), CompileError> {
+        if depth > 64 {
+            return Err(self
+                .source_map
+                .error(value.origin, "shipout box nesting limit exceeded"));
+        }
+        for node in super::boxes::NoBreakNodes::new(
+            &value.nodes,
+            value.kind == super::boxes::BoxKind::Horizontal,
+        ) {
+            let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
+            self.page.shipout_work += 1;
+            if self.page.shipout_work > MAX_SHIPOUT_NODE_WORK {
+                return Err(self
+                    .source_map
+                    .error(value.origin, "shipout node work limit exceeded"));
+            }
+            match node {
+                BoxNode::DeferredOutput(operation) => self.execute_deferred_output(operation)?,
+                BoxNode::Special(value) => {
+                    let special = self.serialize_special(value)?;
+                    specials.try_reserve(1).map_err(|_| {
+                        self.source_map
+                            .error(value.origin, "could not allocate shipped special list")
+                    })?;
+                    specials.push(special);
+                }
+                BoxNode::Box { value, .. } => {
+                    self.execute_shipout_nodes(value, depth + 1, specials)?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}

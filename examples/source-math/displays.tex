@@ -1,0 +1,59 @@
+% Unformatted source job; use the explicit Computer Modern metric/program maps.
+\catcode123=1 \catcode125=2 \catcode35=6
+\catcode36=3 \catcode94=7 \catcode95=8
+\font\roman=cmr10 \font\smallroman=cmr7 \font\tinyroman=cmr5
+\font\mathitalic=cmmi10 \font\smallitalic=cmmi7 \font\tinyitalic=cmmi5
+\font\symbols=cmsy10 \font\smallsymbols=cmsy7 \font\tinysymbols=cmsy5
+\font\extensions=cmex10 \font\heading=cmr10 at16pt
+\textfont0=\roman \scriptfont0=\smallroman \scriptscriptfont0=\tinyroman
+\textfont1=\mathitalic \scriptfont1=\smallitalic \scriptscriptfont1=\tinyitalic
+\textfont2=\symbols \scriptfont2=\smallsymbols \scriptscriptfont2=\tinysymbols
+\textfont3=\extensions \scriptfont3=\extensions \scriptscriptfont3=\extensions
+\mathcode43="202B \mathcode45="2200 \mathcode61="303D
+\mathcode40="4028 \mathcode41="5029 \mathcode44="613B
+\thinmuskip=3mu \medmuskip=4mu plus2mu minus4mu \thickmuskip=5mu plus5mu
+\scriptspace=.5pt \mathsurround=1pt
+\roman \hsize=320pt \vsize=600pt \maxdepth=4pt \topskip=16pt
+\baselineskip=20pt \lineskip=3pt \lineskiplimit=0pt
+\parindent=12pt \parskip=13pt \parfillskip=0pt plus1fil
+\pretolerance=10000 \tolerance=10000 \linepenalty=10
+\binoppenalty=700 \relpenalty=500
+\delcode40="028300 \delcode41="029301
+\delcode91="05B302 \delcode93="05D303
+\delcode124="26A30C \delcode46=0
+\delimiterfactor=901 \delimitershortfall=5pt \nulldelimiterspace=1.2pt
+\def\frac#1#2{{#1\over#2}}
+\def\lbrace{\delimiter"4266308 }
+\def\rbrace{\delimiter"5267309 }
+
+\predisplaypenalty=10000 \postdisplaypenalty=0
+\abovedisplayskip=12pt plus3pt minus9pt
+\belowdisplayskip=12pt plus3pt minus9pt
+\abovedisplayshortskip=0pt plus3pt
+\belowdisplayshortskip=7pt plus3pt minus4pt
+\displaywidowpenalty=50
+\mathchardef\sum="1350
+\hbox{\heading Source TeX displays}
+
+A real paragraph leads into a displayed formula. Its final line, width and
+indentation determine the space above the equation:
+$$ {a+b\over c+d}=\left({x+1\over y+1}\right)^2 \eqno(1) $$
+The same paragraph resumes without an extra indentation or paragraph hook.
+
+Display style selects larger operators and places their limits above and below.
+Equation numbers can also sit on the left:
+$$ \sum_{i=1}^{n}i={n(n+1)\over2} \leqno(2) $$
+The number uses its own text-style math list.
+
+Short lead-in:
+$$ \left({a\over b}\middle|{c\over d}\right) $$
+The segmented fraction and middle delimiter retain their own scoped styles.
+
+\hangindent=24pt \hangafter=1
+This paragraph has a hanging indentation. After its first line, both text and
+the following displayed formula follow the narrower paragraph shape. The
+paragraph continues after the equation with that same shape:
+$$ x^2+y^2=z^2 \eqno(3) $$
+Ordinary inline math $a+b=c$ still follows its separate text-style path.
+\par
+\end

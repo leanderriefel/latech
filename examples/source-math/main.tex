@@ -1,0 +1,35 @@
+% Original unformatted TeX job. Supply the actual Computer Modern font data.
+\catcode123=1 \catcode125=2 \catcode35=6
+\catcode36=3 \catcode94=7 \catcode95=8
+\font\roman=cmr10 \font\smallroman=cmr7 \font\tinyroman=cmr5
+\font\mathitalic=cmmi10 \font\smallitalic=cmmi7 \font\tinyitalic=cmmi5
+\font\symbols=cmsy10 \font\smallsymbols=cmsy7 \font\tinysymbols=cmsy5
+\font\extensions=cmex10 \font\heading=cmr10 at16pt
+\textfont0=\roman \scriptfont0=\smallroman \scriptscriptfont0=\tinyroman
+\textfont1=\mathitalic \scriptfont1=\smallitalic \scriptscriptfont1=\tinyitalic
+\textfont2=\symbols \scriptfont2=\smallsymbols \scriptscriptfont2=\tinysymbols
+\textfont3=\extensions \scriptfont3=\extensions \scriptscriptfont3=\extensions
+\mathcode43="202B \mathcode45="2200 \mathcode61="303D
+\mathcode40="4028 \mathcode41="5029 \mathcode44="613B
+\mathchardef\alpha="010B \mathchardef\beta="010C
+\thinmuskip=3mu \medmuskip=4mu plus2mu minus4mu \thickmuskip=5mu plus5mu
+\scriptspace=.5pt \mathsurround=1pt
+\roman \hsize=320pt \vsize=600pt \maxdepth=4pt \topskip=16pt
+\baselineskip=17pt \lineskip=2pt \lineskiplimit=0pt
+\parindent=12pt \parskip=10pt \parfillskip=0pt plus1fil
+\pretolerance=10000 \tolerance=10000 \linepenalty=10
+\binoppenalty=700 \relpenalty=500
+\hbox{\heading Source TeX mathematics}
+
+Ordinary text and $a+b=c$ share a paragraph. Mathematical letters come from
+the actual italic family, while digits and symbols retain their own fonts.
+
+Superscripts and subscripts use the configured smaller families:
+$x_i^2+y_{i+1}^{n+1}$ and $a^{b_c}+a_{b^c}$.
+
+Grouped nuclei retain their real dimensions: $(a+b)_i^{n+1}$,
+${ab}_{ij}$, and $\alpha_i+\beta_j$.
+
+Style changes are source operations: $x_i^2+{\scriptstyle x_i^2}$.
+The surrounding sentence returns to its normal text font and spacing.
+\end

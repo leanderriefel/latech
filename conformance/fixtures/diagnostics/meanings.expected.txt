@@ -1,0 +1,123 @@
+START
+> \undefined=undefined.
+l.6 \show\undefined
+                   
+
+> \relax=\relax.
+l.7 \show\relax
+               
+
+> \alias=\relax.
+l.8 \let\alias=\relax \show\alias
+                                 
+
+> \letterA=the letter A.
+l.9 \let\letterA=A \show\letterA
+                                
+
+> \charA=\char"41.
+l.10 \chardef\charA=65 \show\charA
+                                  
+
+> \mathA=\mathchar"7141.
+l.11 \mathchardef\mathA="7141 \show\mathA
+                                         
+
+> \counter=\count9.
+l.12 \countdef\counter=9 \show\counter
+                                      
+
+> \length=\dimen7.
+l.13 \dimendef\length=7 \show\length
+                                    
+
+> \glue=\skip8.
+l.14 \skipdef\glue=8 \show\glue
+                               
+
+> \muglue=\muskip2.
+l.15 \muskipdef\muglue=2 \show\muglue
+                                     
+
+> \tokens=\toks4.
+l.16 \toksdef\tokens=4 \show\tokens
+                                   
+
+> \show=\show.
+l.17 \show\show
+                \show\showthe \show\showtokens
+
+> \showthe=\showthe.
+l.17 \show\show \show\showthe
+                              \show\showtokens
+
+> \showtokens=\showtokens.
+l.17 \show\show \show\showthe \show\showtokens
+                                              
+
+> \iftrue=\iftrue.
+l.18 \show\iftrue
+                  \show\fi \show\font \show\nullfont
+
+> \fi=\fi.
+l.18 \show\iftrue \show\fi
+                           \show\font \show\nullfont
+
+> \font=\font.
+l.18 \show\iftrue \show\fi \show\font
+                                      \show\nullfont
+
+> \nullfont=select font nullfont.
+l.18 ...\iftrue \show\fi \show\font \show\nullfont
+                                                  
+
+> begin-group character {.
+l.19 \show{
+           \show}\show$\show#\show^\show_\show&
+
+> end-group character }.
+l.19 \show{\show}
+                 \show$\show#\show^\show_\show&
+
+> math shift character $.
+l.19 \show{\show}\show$
+                       \show#\show^\show_\show&
+
+> macro parameter character #.
+l.19 \show{\show}\show$\show#
+                             \show^\show_\show&
+
+> superscript character ^.
+l.19 \show{\show}\show$\show#\show^
+                                   \show_\show&
+
+> subscript character _.
+l.19 \show{\show}\show$\show#\show^\show_
+                                         \show&
+
+> alignment tab character &.
+l.19 \show{\show}\show$\show#\show^\show_\show&
+                                               
+
+> the letter A.
+l.20 \show A
+            \show!\show\ \show\%
+
+> the character !.
+l.20 \show A\show!
+                  \show\ \show\%
+
+> \ =\ .
+l.20 \show A\show!\show\ 
+                         \show\%
+
+> \%=undefined.
+l.20 \show A\show!\show\ \show\%
+                                
+
+> ~=macro:
+->active.
+l.21 \catcode`\~=13 \def~{active}\show~
+                                       
+
+END

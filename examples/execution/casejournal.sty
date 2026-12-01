@@ -1,0 +1,12 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{casejournal}[2026/10/13 Source execution and text streams]
+\DeclareOption{formal}{\def\journalstyle{a formal source package}}
+\ExecuteOptions{formal}
+\ProcessOptions\relax
+
+\def\CaseTitle#1{\uppercase{#1}}
+\def\CaseText#1{\lowercase{#1}}
+\def\ExpansionNote{an expanded token list}
+\edef\FrozenNote{\expanded{\ExpansionNote}}
+\AtBeginDocument{\def\journalstatus{the begin-document hook executed}}
+\endinput

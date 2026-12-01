@@ -1,0 +1,71 @@
+# Pinned upstream conformance inputs
+
+The compiler remains native Rust. These upstream repositories supply test inputs,
+expected results and protocol documentation; they are not runtime engine
+dependencies. Fetching does not execute their build scripts or GitHub Actions.
+
+Run these commands locally from the repository root:
+
+```powershell
+python scripts/conformance-corpus.py fetch
+python scripts/conformance-corpus.py verify
+python scripts/conformance-corpus.py catalog
+python scripts/conformance.py --suite upstream
+```
+
+Only `fetch` accesses the network. Normal compiler and conformance runs are
+offline. The optional reference-engine flag in the runner explicitly enables an
+installed external oracle; it never supplies native compiler output.
+
+`upstreams.lock.json` records full commits and exact primary repository URLs.
+`upstream.json` records source and baseline SHA-256 values, revisions, licenses,
+configuration-file identities and selected pdfTeX baselines. The ignored cache is
+`target/conformance/upstream/<id>`. Sparse checkout is configured before the first
+checkout; TeX Live's unrelated source trees are not materialized. Root licenses,
+configuration and ancestor files remain available. Local edits, other remotes or
+other commits cause an explicit refusal. The fetcher never resets or cleans a
+checkout. It records every owned Git PID and bounds command time and log size.
+
+LaTeX2e, LaTeX3 and l3build use the LPPL and individual source notices. TeX Live
+contains several licenses: preserve the Knuth/e-TeX files unchanged, their own
+notices, the pdfTeX GPL and permissive/public-domain test script notices. Cached
+notice files and their hashes appear in the catalog. Do not replace these notices
+with the native project's license or edit upstream expected results to hide gaps.
+
+Every discovered `.lvt` or `.pvt` input has an inventory entry. `.lvt` uses the
+engine-specific `.pdftex.tlg` baseline when present, otherwise `.tlg`. `.pvt`
+similarly uses `.pdftex.tpf` or `.tpf`. A `.lve` is an expectation-generating input,
+not a separate ordinary case. Lua configuration metadata is preserved without
+executing it: configurations, dependencies, helper roots, exclusions, multiple
+runs and normalization must be implemented by the corresponding execution
+adapter. Discovery alone does not establish that a test ran or passed.
+
+TRIP and e-TRIP are separate multi-stage protocol entries. They require special
+font PL/TFM roundtrips, initialization and format restoration, deliberate-error
+transcripts, generated-file checks and DVItype comparison using documented
+normalization. Compiling `trip.tex` once and checking an exit code is not a TRIP
+pass. The original scripts, manuals, configuration and master outputs are retained.
+
+The pdfTeX `expanded` entry has an adapter for its complete pinned transcript;
+missing diagnostic or execution features remain failures or unsupported results.
+The l3build `testfiles-plain/plain-pdftex.lvt` entry has a reviewed `config-plain`
+adapter. Opt in with `--reference --texmf-root <local texmf-dist>` and optionally
+`--reference-bin <local TeX bin>`. It uses unchanged pinned docstrip input and
+configuration support, real plain-format initialization and the actual pinned
+upstream log normalizer. Both native and live pdfTeX transcripts must match the
+original complete `.tlg`; recorded intentional-diagnostic exits are required.
+Runtime/support hashes protect the code executed by the adapter. Installed plain,
+hyphenation, docstrip and font-metric inputs are identified in its report. This
+bounded source/log contract does not claim general l3build or PDF compatibility.
+The two reviewed LaTeX2e base cases `tlb1498.lvt` and `github-0795.lvt` use their
+real pinned kernel, firstaid, expl3, Unicode and validation support. Their
+`l3build-latex2e-base` adapter fingerprints source file sets before extracting
+them, executes both native and reference passes and requires each complete log
+to match its original baseline with exit zero. It requires the same explicit
+reference/input options and a substantial local time budget; see the commands
+in [CONFORMANCE.md](../docs/CONFORMANCE.md). It does not substitute the native
+bootstrap or an external engine's output for source execution.
+The image and paragraph-token protocols remain explicit gaps until their real
+protocols are adapted. Helper fonts, images and output fixtures are supporting
+assets, not extra compiler pass counts. Entries without an adapter are reported
+as `UNADAPTED` by the runner and cannot count as compiler compatibility passes.

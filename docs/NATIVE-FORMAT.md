@@ -1,0 +1,88 @@
+# Native persistent TeX formats
+
+`TexFormat::to_bytes` and `TexFormat::from_bytes` save and load a captured native
+source format across processes. Initialization executes ordinary source through
+an explicitly enabled `\dump`. Loading restores that state directly; it does
+not execute initialization source, launch TeX or load the native article kernel.
+The host chooses an explicit format file and owns publication policy.
+
+A format is a frozen snapshot. Editing an initialization dependency does not
+silently select a different format or rebuild an existing one. The caller must
+decide when its source or binary dependencies require fresh initialization.
+
+## Retained state and job boundaries
+
+The native encoding retains the current format's character/category tables,
+control meanings and aliases, protected/outer/parameterized macro definitions,
+registers and hooks, validated font metrics and mutable parameters, math font
+families, hyphenation data, paragraph shape and immutable stored box graphs.
+Stored nodes retain deferred writes and specials as TeX data. They execute only
+when a later job consumes or ships their particular occurrence.
+
+Original text snapshots, global physical byte spans, control IDs, binary-input
+identities and expansion-arena edges retain their exact addresses and ordering.
+The public name interner remains separate from printed names: TeX's private
+conditional relax can share a printed name with an ordinary control sequence.
+Unicode and classic byte input modes are explicit saved state. Byte-mode origins
+can address individual bytes inside a UTF-8 snapshot; display locations remain a
+separate presentation concern.
+
+Graph IDs preserve sharing by allocation identity, including equal objects that
+were distinct in the captured state. Loading allocates each shared object once
+and reuses it through `Rc`; it does not flatten shared trees or deduplicate by
+content. This is a checked owned decoder, not memory mapping or a zero-copy claim.
+
+Job clocks, providers, search roots, managed-output grants, open streams,
+execution stacks, pending output, notices and staged generated files are not
+serialized. A new job refreshes its clock, obtains a new provider and queues its
+one-time `everyjob` hook. Source code that expanded a date into a macro during
+initialization retains that ordinary macro text. Earlier snapshots remain
+provenance and protected inputs; their old stream/generated roles grant no
+permission to overwrite them in a later job.
+
+## Compatibility and bounded loading
+
+Version 1 uses explicit tags and fixed-width little-endian fields. Its header
+contains a native signature, schema version, core implementation fingerprint,
+payload length and accidental-corruption check. The implementation fingerprint
+covers core Rust sources and the bundled resident-font bytes. A different core
+implementation requires rebuilding the format even if the package version has
+not changed. Rust object layouts and process pointers never appear on disk.
+
+The decoder rejects unknown tags, incompatible fingerprints, truncated or
+trailing data, inconsistent lengths, duplicate identities, invalid references,
+forward/cyclic graph edges and invalid source accounting. It reserves bounded
+storage before filling collections. Limits include 256 MiB of encoded bytes,
+512 MiB of cumulative decoded allocation requests, two million shared objects,
+the existing source/input limits, 32 box levels and two million expanded box
+node operations. Existing module-specific limits still apply.
+
+Saved signed numeric storage has the conservative envelope `[-2^60, 2^60]`.
+Validated TFM fix-words at the maximum font size are below `2^39` scaled points;
+the existing two-million-node allowance remains below this wider envelope.
+Literal scanner limits alone are insufficient for saved values because internal
+font and box measurements can bypass literal conversion. Selected glue partial
+sums are checked, and fraction spacing uses wide intermediates before validating
+final dimensions. Values are rejected explicitly rather than clamped.
+
+The integrity check detects accidental corruption; it is not an authentication
+signature. A format contains executable TeX definitions and hooks. They run under
+the new job's provider capabilities and ordinary execution/resource budgets.
+
+## Stock TeX format interoperability
+
+These native bytes are distinct from a TeX Live `.fmt` file. Stock TeX's dump is
+an engine-specific memory image containing a string pool, dynamic memory,
+equivalence/hash tables, font data and hyphenation tables. Its loader checks
+engine constants, ranges and a closing check word. e-TeX and pdfTeX add their own
+state and build-specific layout requirements. The pinned upstream comparison is
+[TeX's dump/load implementation](https://github.com/TeX-Live/texlive-source/blob/544286103e6eaf1d161ebd40524a972d20b2b726/texk/web2c/tex.web).
+
+The current native loader rejects stock `.fmt` signatures clearly. A future
+importer must name an exact upstream engine/build profile, validate its complete
+memory graph and translate every supported meaning, token, font and list node.
+Stock images also lack this engine's authored source-provenance graph: an import
+must identify that limitation or supply a separately validated source manifest.
+Such an importer must remain an explicit adapter with its own conformance cases;
+it cannot be inferred by changing a filename extension or replaying a reduced
+initialization source.

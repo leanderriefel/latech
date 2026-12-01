@@ -1,0 +1,37 @@
+\documentclass[a4paper,12pt]{article}
+\begin{document}
+Latech now compiles an explicit article subset from source to PDF. The compiler
+reads the bundled TrueType font, measures words with its actual advance widths,
+breaks paragraphs into lines, places those lines on pages, and writes the PDF
+directly. The document is independent of fonts installed on this computer.
+
+This is a second paragraph with {nested {transparent} groups}. Single source
+line breaks become spaces, while a blank line starts a new paragraph. The first
+line is indented and wrapped lines are justified when the required space is
+reasonable. The final line keeps its natural spacing.
+
+Escaped characters: \% \$ \# \& \_ \{ \}.
+Literal symbols: \textbackslash{} \textasciitilde{} \textasciicircum{}.
+Western Latin text: café, naïve, Straße, Ångström, Łódź, œuvre.
+Punctuation: ``quoted words'', an en--dash, an em---dash, and €20.
+Keep Dr.~Smith together on one line with a nonbreaking space.
+
+Comments do not print: joined% this newline is removed
+word. % this comment and its braces { } are ignored
+This sentence follows an ordinary space.
+\par
+A command can also end a paragraph. Unknown commands, math, unsupported class
+options, packages, combining marks, and text that requires complex shaping are
+errors. This bootstrap profile does not execute the LaTeX article class or its
+macro definitions; that is a later milestone.
+
+\newpage
+The explicit page break starts a new page. Long paragraphs and long documents
+also paginate automatically. Glyph identifiers are encoded through a dense CID
+map, and a ToUnicode map preserves readable text for copying and extraction.
+The complete pinned Libertinus Serif font is embedded once in the document.
+
+Paragraph layout and PDF serialization have no external Rust dependencies. The
+editor server keeps its existing protocol libraries. Next milestones include
+macro execution, more typography, font subsetting, and incremental reuse.
+\end{document}

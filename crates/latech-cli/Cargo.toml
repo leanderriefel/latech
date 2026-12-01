@@ -1,0 +1,18 @@
+[package]
+name = "latech-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "latech"
+path = "src/main.rs"
+
+[dependencies]
+latech-host.workspace = true
+latech-core.workspace = true
+latech-pdf.workspace = true
+
+[lints]
+workspace = true

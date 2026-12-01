@@ -1,0 +1,282 @@
+//! Filesystem-independent compiler inputs. Hosts own file access and policy.
+use crate::{CompileError, SourceMap};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Host-provided civil date and minute of day, captured once for a job.
+#[derive(Debug, Clone, Copy)]
+pub struct JobClock {
+    year: i64,
+    month: i64,
+    day: i64,
+    time: i64,
+}
+impl JobClock {
+    pub fn new(year: i64, month: i64, day: i64, time: i64) -> Result<Self, String> {
+        if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(0..1440).contains(&time) {
+            return Err("clock requires year1..9999,month1..12,time0..1439".into());
+        }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let limit = match month {
+            2 => {
+                if leap {
+                    29
+                } else {
+                    28
+                }
+            }
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if !(1..=limit).contains(&day) {
+            return Err("clock day is invalid for its month".into());
+        }
+        Ok(Self {
+            year,
+            month,
+            day,
+            time,
+        })
+    }
+    pub fn year(self) -> i64 {
+        self.year
+    }
+    pub fn month(self) -> i64 {
+        self.month
+    }
+    pub fn day(self) -> i64 {
+        self.day
+    }
+    pub fn time(self) -> i64 {
+        self.time
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct InputSource {
+    pub path: String,
+    pub text: Rc<str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BinaryInputSource {
+    pub path: String,
+    pub data: Rc<[u8]>,
+}
+
+/// Identity and raw byte length of a file, without requiring its contents.
+#[derive(Debug, Clone)]
+pub struct BinaryFileInfo {
+    pub path: String,
+    pub byte_len: usize,
+}
+
+pub trait InputProvider {
+    fn job_clock(&self) -> Option<JobClock> {
+        None
+    }
+    fn output_path(&mut self, _root: &str, requested: &str) -> Result<String, String> {
+        Err(format!(
+            "output path {requested:?} is not available from this provider"
+        ))
+    }
+    /// Whether this exact output identity is a caller-declared job artifact.
+    /// Source execution may read an earlier immutable snapshot and then stage a
+    /// replacement of such a file. Ordinary inputs are protected by default;
+    /// main/format and binary inputs remain protected even when this returns true.
+    /// A host publishing outputs must also validate aliases of protected inputs.
+    fn managed_output(&mut self, _path: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn load(&mut self, parent: &str, requested: &str) -> Result<InputSource, String>;
+    fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
+        self.load(parent, requested).map(Some)
+    }
+    fn load_binary(&mut self, _parent: &str, requested: &str) -> Result<BinaryInputSource, String> {
+        Err(format!(
+            "binary input {requested:?} is not available from this provider"
+        ))
+    }
+    fn try_load_binary(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        self.load_binary(parent, requested).map(Some)
+    }
+    fn file_size(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<BinaryFileInfo>, String> {
+        self.try_load_binary(parent, requested).map(|source| {
+            source.map(|source| BinaryFileInfo {
+                path: source.path,
+                byte_len: source.data.len(),
+            })
+        })
+    }
+}
+
+/// A portable, deterministic file provider for browser and in-memory projects.
+#[derive(Default)]
+pub struct MemoryFiles {
+    clock: Option<JobClock>,
+    files: HashMap<String, Rc<str>>,
+    binary_files: HashMap<String, Rc<[u8]>>,
+    managed_outputs: HashSet<String>,
+}
+
+impl MemoryFiles {
+    /// Declare an exact virtual path to be a replaceable job artifact. This is
+    /// a host policy decision, never inferred from a filename extension.
+    pub fn manage_output(&mut self, path: &str) -> Result<(), String> {
+        self.managed_outputs.insert(normalize_path(path)?);
+        Ok(())
+    }
+    pub fn set_job_clock(&mut self, clock: JobClock) {
+        self.clock = Some(clock);
+    }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Canonical virtual identity for a main file or inserted dependency.
+    pub fn normalize_path(path: &str) -> Result<String, String> {
+        normalize_path(path)
+    }
+    pub fn insert(&mut self, path: &str, text: impl Into<Rc<str>>) -> Result<(), String> {
+        let path = normalize_path(path)?;
+        self.files.insert(path, text.into());
+        Ok(())
+    }
+    pub fn insert_binary(&mut self, path: &str, data: impl Into<Rc<[u8]>>) -> Result<(), String> {
+        let path = normalize_path(path)?;
+        self.binary_files.insert(path, data.into());
+        Ok(())
+    }
+}
+
+fn normalize_path(path: &str) -> Result<String, String> {
+    if path.contains('\0') || path.is_empty() {
+        return Err("input path must be nonempty and contain no NUL".into());
+    }
+    let path = path.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err("input path escapes the virtual project root".into());
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return Err("input path has no filename".into());
+    }
+    Ok(parts.join("/"))
+}
+
+impl InputProvider for MemoryFiles {
+    fn managed_output(&mut self, path: &str) -> Result<bool, String> {
+        Ok(self.managed_outputs.contains(&normalize_path(path)?))
+    }
+    fn job_clock(&self) -> Option<JobClock> {
+        self.clock
+    }
+    fn output_path(&mut self, root: &str, requested: &str) -> Result<String, String> {
+        let requested = requested.replace('\\', "/");
+        let directory = root.rsplit_once('/').map_or("", |(directory, _)| directory);
+        normalize_path(&if requested.starts_with('/') || directory.is_empty() {
+            requested.trim_start_matches('/').to_owned()
+        } else {
+            format!("{directory}/{requested}")
+        })
+    }
+    fn load_binary(&mut self, parent: &str, requested: &str) -> Result<BinaryInputSource, String> {
+        self.try_load_binary(parent, requested)?.ok_or_else(|| {
+            format!("binary input {requested:?} was not found relative to {parent:?}")
+        })
+    }
+    fn try_load_binary(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        let requested = requested.replace('\\', "/");
+        let directory = parent
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory);
+        let joined = if requested.starts_with('/') || directory.is_empty() {
+            requested.trim_start_matches('/').to_owned()
+        } else {
+            format!("{directory}/{requested}")
+        };
+        let path = normalize_path(&joined)?;
+        Ok(self
+            .binary_files
+            .get(&path)
+            .map(|data| BinaryInputSource {
+                path: path.clone(),
+                data: Rc::clone(data),
+            })
+            .or_else(|| {
+                self.files.get(&path).map(|text| BinaryInputSource {
+                    path,
+                    data: Rc::from(text.as_bytes()),
+                })
+            }))
+    }
+    fn file_size(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<BinaryFileInfo>, String> {
+        let path = self.output_path(parent, requested)?;
+        Ok(self
+            .binary_files
+            .get(&path)
+            .map(|data| data.len())
+            .or_else(|| self.files.get(&path).map(|text| text.len()))
+            .map(|byte_len| BinaryFileInfo { path, byte_len }))
+    }
+    fn load(&mut self, parent: &str, requested: &str) -> Result<InputSource, String> {
+        self.try_load(parent, requested)?
+            .ok_or_else(|| format!("input file {requested:?} was not found relative to {parent:?}"))
+    }
+    fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
+        let requested = requested.replace('\\', "/");
+        let directory = parent
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory);
+        let joined = if requested.starts_with('/') || directory.is_empty() {
+            requested.trim_start_matches('/').to_owned()
+        } else {
+            format!("{directory}/{requested}")
+        };
+        let path = normalize_path(&joined)?;
+        for candidate in [path.clone(), format!("{path}.tex")] {
+            if let Some(text) = self.files.get(&candidate) {
+                return Ok(Some(InputSource {
+                    path: candidate,
+                    text: Rc::clone(text),
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Debug)]
+pub struct ProjectError {
+    pub error: CompileError,
+    pub source_map: Box<SourceMap>,
+}
+impl std::fmt::Display for ProjectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+impl std::error::Error for ProjectError {}

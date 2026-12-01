@@ -1,0 +1,38 @@
+\documentclass{article}
+\title{Native source alignments}
+\author{A. Writer\and B. Reader}
+\date{22 October 2026}
+\begin{document}
+\maketitle
+\section*{Templates, rows, and spans}
+These tables run the unchanged article class. Column templates execute normal TeX groups, mathematics, and box construction. Rows share their resolved column widths, including entries that span more than one column.
+\begin{center}
+\begin{tabular}{|l|c|r|}
+\hline
+Name&Expression&Count\\\hline
+Alpha&$a+b$&12\\
+Beta&$x^2$&345\\
+\multicolumn{2}{|c|}{A heading across two columns}&789\\\hline
+\end{tabular}
+\end{center}
+\begin{tabular}{lp{170pt}}
+Label&A paragraph column holds enough ordinary words to occupy several lines. The next row keeps the same column widths.\\
+Second&A shorter paragraph with inline $x+y$.
+\end{tabular}
+\newpage
+\section*{Stored boxes and mathematical arrays}
+A constructed table can be stored, copied, and used again with its original geometry.
+\begin{center}
+\sbox0{\begin{tabular}{lr}Alpha&12\\Beta&345\end{tabular}}
+\usebox0\qquad\usebox0
+\end{center}
+Displayed arrays use mathematical cell templates inside a centered vertical box.
+\[
+\begin{array}{rcl}
+a+b&=&c\\
+x^2&=&y_1\\
+{a\over b}&=&{c\over d}
+\end{array}
+\]
+The paragraph resumes after the display. A real footnote composes with the table and array lists.\footnote{The native insertion pipeline places this note below the page text.}
+\end{document}

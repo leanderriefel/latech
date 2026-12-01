@@ -1,0 +1,28 @@
+[workspace]
+members = ["crates/latech-core", "crates/latech-pdf", "crates/latech-cli", "crates/latech-lsp", "crates/latech-wasm", "crates/latech-host", "crates/latech-json", "crates/latech-lsp-wire"]
+default-members = ["crates/latech-cli", "crates/latech-lsp"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[workspace.dependencies]
+latech-core = { path = "crates/latech-core" }
+latech-pdf = { path = "crates/latech-pdf" }
+latech-host = { path = "crates/latech-host" }
+latech-json = { path = "crates/latech-json" }
+latech-lsp-wire = { path = "crates/latech-lsp-wire" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+inherits = "release"
+debug = "line-tables-only"

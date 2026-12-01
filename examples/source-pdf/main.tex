@@ -1,0 +1,30 @@
+% Unformatted source execution: real TFM layout and explicitly mapped PFBs.
+% See docs/SOURCE-PDF.md for font lookup and command-line bindings.
+\catcode123=1 \catcode125=2 \catcode35=6
+\font\regular=cmr10
+\font\heading=cmr10 at20pt
+\font\bold=cmbx10
+\font\italic=cmti10
+\def\hello#1{Hello #1}
+\shipout\vbox{
+  \hbox{\heading Executed TeX fonts}
+  \kern10pt
+  \hbox{\regular \hello{office} ffi fi fl}
+  \kern10pt
+  \hrule height2pt width220pt
+  \kern10pt
+  \hbox{\bold Actual bold}
+  \kern10pt
+  \hbox{\italic Actual italic}
+  \kern10pt
+  \hbox{\regular Direct ligature: \char12\kern0pt\char14}
+}
+\hoffset=10pt \voffset=20pt
+\shipout\vbox{
+  \hbox{\regular Second page shifted}
+  \kern8pt
+  \hbox{\heading AV fi ffi}
+  \kern10pt
+  \hrule height1pt width160pt
+}
+\end

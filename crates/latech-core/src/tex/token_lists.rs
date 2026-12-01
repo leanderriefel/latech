@@ -1,0 +1,112 @@
+//! Expanded token-list scanning follows emitted group tokens, not raw source.
+//!
+//! Expansion can consume a brace as an operand (string/meaning/ifdefined),
+//! introduce a brace through a macro, or obtain the closing brace from an EOF
+//! hook. Reading a balanced raw body before expansion cannot model those cases.
+
+use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
+use crate::{CompileError, Origin};
+
+impl TexEngine<'_> {
+    /// The opening group has already been consumed. Scan the live execution
+    /// stream through its matching emitted closing group, preserving input
+    /// frames and conditionals for the surrounding execution context.
+    pub(super) fn collect_live_expanded_list(
+        &mut self,
+        origin: Origin,
+        literal: bool,
+        context: &str,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        self.collect_live_expanded_list_limited(origin, literal, context, usize::MAX)
+    }
+
+    pub(super) fn collect_live_expanded_list_limited(
+        &mut self,
+        origin: Origin,
+        literal: bool,
+        context: &str,
+        limit: usize,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        let previous_scanner = self.definition_scanner_depth;
+        let previous_literal = self.literal_collection;
+        let previous_after = self.expand_after_depth;
+        self.definition_depth += 1;
+        self.definition_scanner_depth = self.expanded_token_depth + 1;
+        self.literal_collection = literal;
+        self.expand_after_depth = 0;
+        let result = self.scan_balanced(origin, |engine| {
+            engine.scan_expanded_list_tokens_limited(origin, context, limit)
+        });
+        self.definition_scanner_depth = previous_scanner;
+        self.literal_collection = previous_literal;
+        self.expand_after_depth = previous_after;
+        self.definition_depth -= 1;
+        result
+    }
+
+    /// Also used for already captured macro arguments replayed by a caller.
+    pub(super) fn scan_expanded_list_tokens(
+        &mut self,
+        origin: Origin,
+        context: &str,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        self.scan_expanded_list_tokens_limited(origin, context, usize::MAX)
+    }
+
+    fn scan_expanded_list_tokens_limited(
+        &mut self,
+        origin: Origin,
+        context: &str,
+        limit: usize,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        let mut output = Vec::new();
+        let mut depth = 1_usize;
+        while let Some((token, frozen)) = self.next_expanded_token()? {
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                TexTokenKind::Character(_, CatCode::EndGroup) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(output);
+                    }
+                }
+                _ => {}
+            }
+            let key = match token.kind {
+                TexTokenKind::Control(id) => Some(Key::Control(id)),
+                TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+                _ => None,
+            };
+            if !frozen
+                && key.is_some_and(|key| {
+                    matches!(self.bindings.get(&key), None | Some(Meaning::Undefined))
+                })
+            {
+                return Err(self.source_map.error(
+                    token.origin,
+                    format!(
+                        "undefined control sequence in {context}: {}",
+                        self.converted_token(token.kind, false, false)
+                    ),
+                ));
+            }
+            if output.len() >= limit {
+                return Err(self.source_map.error(
+                    token.origin,
+                    format!("{context} token budget exceeded ({limit} tokens)"),
+                ));
+            }
+            if output.len() == output.capacity() {
+                output.try_reserve(1).map_err(|_| {
+                    self.source_map
+                        .error(origin, format!("could not allocate {context} tokens"))
+                })?;
+            }
+            output.push(token);
+            self.unproductive_expansions = 0;
+        }
+        Err(self
+            .source_map
+            .error(origin, format!("unclosed group in {context}")))
+    }
+}

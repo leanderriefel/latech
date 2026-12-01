@@ -1,0 +1,70 @@
+\documentclass[a4paper,12pt]{article}
+\title{A native Rust document}
+\author{Latech compiler and editor}
+\date{October 2026}
+\newcommand{\project}{Latech}
+\def\between#1,#2;{#1 and #2}
+\newcount\revision
+\revision=3
+\begin{document}
+\maketitle
+\begin{abstract}
+This document exercises the native compiler, recoverable parser, linter, and
+language server. It combines scoped macros with structured text and mathematical
+boxes while retaining source origins.
+\end{abstract}
+\section{Compiler foundations}\label{sec:compiler}
+\project{} supports \textbf{bold text}, \textit{italic text}, and
+\emph{nested emphasis with \emph{an upright phrase}}.
+Revision \the\revision{} is selected by a real conditional:
+\ifnum\revision>2 current\else old\fi.
+Delimited arguments work too: \between coffee,tea;.
+See Section~\ref{sec:editor} for editor features.
+\subsection{Lists and layout}
+\begin{enumerate}
+\item Tokenize lazily, using the current category table.
+\item Expand immutable macro bodies and restore scoped state.
+\begin{itemize}
+\item Preserve physical argument spans.
+\item Bound runaway expansion.
+\end{itemize}
+\item Lay out paragraphs and serialize an embedded-font PDF.
+\end{enumerate}
+\begin{quote}
+Source analysis remains useful even while a document is incomplete.
+\end{quote}
+\subsection{Mathematical boxes}
+Inline mathematics includes $x_i^2 + \alpha = \frac{a+1}{b}$ and $\sqrt{x+1}$.
+Displayed formulas use measured boxes and fraction rules:
+\[
+  f(x) = \frac{x^2 + 1}{\sqrt{x + 2}} \quad x \geq 0
+\]
+\begin{equation}
+  E = m c^2
+\end{equation}
+\label{eq:energy}
+Equation~\ref{eq:energy} demonstrates equation numbering.
+\subsection{Tables}
+\begin{tabular}{|l|c|r|}
+\hline
+\textbf{Stage} & \textbf{Input} & \textbf{Result} \\
+\hline
+Parser & source & syntax tree \\
+Executor & tokens & semantic content \\
+Layout & boxes & positioned pages \\
+\hline
+\end{tabular}
+\newpage
+\section{Editor integration}\label{sec:editor}
+The LSP supports UTF-16 range edits, completion, hover, definitions, references,
+rename, document symbols, semantic tokens, and quick fixes. Compiler diagnostics
+retain related macro locations. Section~\ref{sec:compiler} describes compilation.
+\begin{description}
+\item[Parser] A recoverable source tree preserves comments and incomplete groups.
+\item[Linter] Environment, math, brace, and label diagnostics use the shared tree.
+\item[Compiler] Unsupported features fail explicitly instead of dropping content.
+\end{description}
+\begin{center}
+\textbf{One source model, two complementary frontends.}
+\end{center}
+\end{document}

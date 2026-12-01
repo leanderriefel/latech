@@ -1,0 +1,15 @@
+% Project-authored reference fixture; seeking the brace expands, body does not.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\def\space{ }\def\foo{EXPANDED}\let\bgroup={
+\immediate\write-1{START}
+\showtokens{}
+\showtokens{#\foo\noexpand\foo{nested}}
+\showtokens\relax\space{raw\foo}
+\showtokens\noexpand\foo{shielded}
+\def\opener{\bgroup}\showtokens\opener\foo}
+\showtokens\bgroup\foo}
+\expandafter\showtokens\expandafter{\foo}
+\showtokens\expanded{{\foo\noexpand\foo}}
+\immediate\write-1{END}
+\end

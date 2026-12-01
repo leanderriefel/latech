@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "referenceEngine": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
+  "protocol": {
+    "initialization": true,
+    "etex": true,
+    "interaction": "batchmode",
+    "shellEscape": false,
+    "mktex": false,
+    "channel": "log",
+    "frameStart": "START",
+    "frameEnd": "END",
+    "normalization": [
+      "CRLF to LF"
+    ],
+    "errorLine": 79,
+    "halfErrorLine": 50,
+    "maxPrintLine": 79,
+    "expectedExit": 1
+  },
+  "cases": [
+    {
+      "source": "contexts.tex",
+      "sourceSha256": "985b45e0daa31d7bdd54a669f2d1fc3750cfc84fb06b705e04c859e7242b51da",
+      "expected": "contexts.expected.txt",
+      "expectedSha256": "e43468aee6676bd4b6c37c2823cbbc3b303e42082b273c2c23473401babcd70e",
+      "reports": 5
+    },
+    {
+      "source": "macros.tex",
+      "sourceSha256": "e247932961127b3ed1ce011ac11937a054770e46305bce40bdd4be55f9df6e66",
+      "expected": "macros.expected.txt",
+      "expectedSha256": "ad83e34cb64c0ead1b977c54ece1c3f890d5ebc1ac061439ffed873cd6a47c66",
+      "reports": 7
+    },
+    {
+      "source": "meanings.tex",
+      "sourceSha256": "fa56a62ec7b369a56aff10d1bbabcca9c49fab4f327c61184a308666bc0529d6",
+      "expected": "meanings.expected.txt",
+      "expectedSha256": "94c6b82fe19d478964f00b89517abcbb75832472ae250eb256783311f9f10f21",
+      "reports": 30
+    },
+    {
+      "source": "noexpand.tex",
+      "sourceSha256": "982e97fbbfa3ef15d43224c12a0a5de88a9a3019a012a14137ce05551386eb94",
+      "expected": "noexpand.expected.txt",
+      "expectedSha256": "467905097e1cdae9005b6e04e564d0e1276524bc8701b961f52925a88bd38538",
+      "reports": 9
+    },
+    {
+      "source": "outer.tex",
+      "sourceSha256": "82544c9b8d3ac5e7ddeeb4ab7df60bd1bb85265911b5662e944319329876ebd9",
+      "expected": "outer.expected.txt",
+      "expectedSha256": "5364a687115361daa2e951ab4c66f6203fc327804214315315a5eb7e7f897a8c",
+      "reports": 3
+    },
+    {
+      "source": "printing.tex",
+      "sourceSha256": "282e9868dcee20028030588739aff9e8164810bd01807aea2200a82a5350cf16",
+      "expected": "printing.expected.txt",
+      "expectedSha256": "67119357b94beb0a1314662bc90bc2a2b2d99fe015ac6546b1953eba5873cc53",
+      "reports": 25
+    },
+    {
+      "source": "spaces.tex",
+      "sourceSha256": "6caa6e1ccd47574e1682b520ff92d5dc80fcb4f67e107d06cebfd757d68ce392",
+      "expected": "spaces.expected.txt",
+      "expectedSha256": "55493f1453f9e0a08cf25c4dbbd26840fd399873684674bcb5c122769a2c64ae",
+      "reports": 5
+    },
+    {
+      "source": "tokens.tex",
+      "sourceSha256": "943f065ee92a234691eef3c07bc0e265d7d09509102da6a5a7f849d6047e4e0b",
+      "expected": "tokens.expected.txt",
+      "expectedSha256": "74471cba20a02a00c3888c8e22cb97573af50b63c07b24a1c496c3fc239c1021",
+      "reports": 8
+    },
+    {
+      "source": "values.tex",
+      "sourceSha256": "dc19e6decc5327a1352a0989cbf5447cbe928306400eaf4a8ebb24b4690dcbd1",
+      "expected": "values.expected.txt",
+      "expectedSha256": "76bf1f8b92b83ab5abcfa7b79db0e59e3a6a2b704dae6525d1f25fd6ff507cdf",
+      "reports": 13
+    }
+  ]
+}

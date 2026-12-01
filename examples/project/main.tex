@@ -1,0 +1,29 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{notation}
+\title{Native Rust Typesetting}
+\author{Latech compiler and browser library}
+\date{Shared math, macros, and source tracking}
+\begin{document}
+\maketitle
+\begin{abstract}
+This document loads a local macro package and a chapter. Mathematical boxes
+use the same executed tokens and geometry in the PDF and WebAssembly renderer.
+\end{abstract}
+See Section~\ref{sec:math}. A default argument gives \greeting{reader}, while
+an explicit argument gives \greeting[Welcome]{reader}.
+\input{chapters/math}
+\section{Structured text}
+\begin{enumerate}
+\item Definitions remain available after the chapter returns.
+\item Scopes restore local definitions and category changes.
+\item Unsupported commands produce a source diagnostic.
+\end{enumerate}
+\begin{tabular}{|l|c|r|}
+\hline
+Target & Representation & Engine \\
+\hline
+Native & PDF & Rust \\
+Browser & SVG and MathML & Rust WASM \\
+\hline
+\end{tabular}
+\end{document}

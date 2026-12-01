@@ -1,0 +1,13 @@
+% Project-authored reference fixture; TeX parameter spelling and prefixes.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\immediate\write-1{START}
+\def\plain#1,#2;{(#2,#1)}\show\plain
+\long\def\longmacro#1{#1}\show\longmacro
+\protected\def\protectedmacro{protected}\show\protectedmacro
+\def\allparams#1#2#3#4#5#6#7#8#9{#9#8#7#6#5#4#3#2#1}\show\allparams
+\def\hashes#1{##1###1}\show\hashes
+\def\brace#1#{#1}\show\brace
+\catcode`\!=6 \def\bang!1!2{!2!!1!1}\show\bang
+\immediate\write-1{END}
+\end

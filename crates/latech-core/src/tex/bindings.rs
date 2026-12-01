@@ -1,0 +1,178 @@
+//! Meanings use the engine's stable interned control IDs directly. Small pages
+//! keep late definitions from allocating one full meaning for every earlier,
+//! unbound name. Active Unicode characters retain their separate hash table.
+
+use super::{Key, Meaning};
+use std::collections::HashMap;
+use std::ops::Index;
+
+const PAGE_BITS: usize = 5;
+const PAGE_LEN: usize = 1 << PAGE_BITS;
+type Page = [Option<Meaning>; PAGE_LEN];
+
+#[derive(Clone, Default)]
+pub(super) struct Bindings {
+    // Only internal, source-map-allocated IDs can create entries. File/token
+    // limits bound their names; an unbound name costs only a directory slot
+    // per PAGE_LEN IDs, rather than a complete Meaning slot per ID.
+    controls: Vec<Option<Box<Page>>>,
+    active: HashMap<char, Meaning>,
+}
+
+impl Bindings {
+    pub(super) fn encode_format(
+        &self,
+        encoder: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
+        let count = self
+            .controls
+            .iter()
+            .flatten()
+            .map(|page| page.iter().flatten().count())
+            .sum();
+        encoder.usize(count)?;
+        for (page, entries) in self.controls.iter().enumerate() {
+            let Some(entries) = entries else {
+                continue;
+            };
+            for (slot, meaning) in entries.iter().enumerate() {
+                if let Some(meaning) = meaning {
+                    encoder.u32(((page << PAGE_BITS) | slot) as u32)?;
+                    encoder.meaning(meaning)?;
+                }
+            }
+        }
+        let mut active: Vec<_> = self.active.iter().collect();
+        active.sort_unstable_by_key(|(character, _)| **character);
+        encoder.usize(active.len())?;
+        for (&character, meaning) in active {
+            encoder.char(character)?;
+            encoder.meaning(meaning)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode_format(
+        decoder: &mut super::format_io::Decoder<'_>,
+    ) -> super::format_io::Result<Self> {
+        let mut bindings = Self::default();
+        let count = decoder.count(decoder.source_map.names.len(), 5)?;
+        let mut previous = None;
+        for _ in 0..count {
+            let id = decoder.name_id()?;
+            if previous.is_some_and(|previous| id <= previous) {
+                return decoder.fail("unordered or duplicate control meanings");
+            }
+            previous = Some(id);
+            let page = id as usize >> PAGE_BITS;
+            if page >= bindings.controls.len() {
+                decoder.claim(
+                    (page + 1 - bindings.controls.len()) * std::mem::size_of::<Option<Box<Page>>>(),
+                )?;
+                bindings
+                    .controls
+                    .try_reserve(page + 1 - bindings.controls.len())
+                    .map_err(|_| "could not allocate native format control directory")?;
+                bindings.controls.resize_with(page + 1, || None);
+            }
+            if bindings.controls[page].is_none() {
+                decoder.claim(std::mem::size_of::<Page>())?;
+            }
+            let meaning = decoder.meaning()?;
+            bindings.insert(Key::Control(id), meaning);
+        }
+        let count = decoder.count(0x11_0000, 5)?;
+        bindings.active = decoder.map(count)?;
+        let mut previous = None;
+        for _ in 0..count {
+            let character = decoder.char()?;
+            if previous.is_some_and(|previous| character <= previous) {
+                return decoder.fail("unordered or duplicate active meanings");
+            }
+            previous = Some(character);
+            let meaning = decoder.meaning()?;
+            bindings.active.insert(character, meaning);
+        }
+        Ok(bindings)
+    }
+
+    pub(super) fn get(&self, key: &Key) -> Option<&Meaning> {
+        match *key {
+            Key::Control(id) => {
+                let index = id as usize;
+                self.controls.get(index >> PAGE_BITS)?.as_deref()?[index & (PAGE_LEN - 1)].as_ref()
+            }
+            Key::Active(character) => self.active.get(&character),
+        }
+    }
+
+    pub(super) fn insert(&mut self, key: Key, meaning: Meaning) -> Option<Meaning> {
+        match key {
+            Key::Control(id) => {
+                let index = id as usize;
+                let page = index >> PAGE_BITS;
+                if self.controls.len() <= page {
+                    self.controls.resize_with(page + 1, || None);
+                }
+                let entries = self.controls[page]
+                    .get_or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
+                entries[index & (PAGE_LEN - 1)].replace(meaning)
+            }
+            Key::Active(character) => self.active.insert(character, meaning),
+        }
+    }
+
+    pub(super) fn remove(&mut self, key: &Key) -> Option<Meaning> {
+        match *key {
+            Key::Control(id) => {
+                let index = id as usize;
+                let page = self.controls.get_mut(index >> PAGE_BITS)?;
+                let entries = page.as_mut()?;
+                let previous = entries[index & (PAGE_LEN - 1)].take();
+                if previous.is_some() && entries.iter().all(Option::is_none) {
+                    *page = None;
+                    self.trim_directory();
+                }
+                previous
+            }
+            Key::Active(character) => self.active.remove(&character),
+        }
+    }
+
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Key, &mut Meaning) -> bool) {
+        for (page_index, page) in self.controls.iter_mut().enumerate() {
+            let Some(entries) = page else {
+                continue;
+            };
+            for (slot, entry) in entries.iter_mut().enumerate() {
+                let id = ((page_index << PAGE_BITS) | slot) as u32;
+                if entry
+                    .as_mut()
+                    .is_some_and(|meaning| !keep(&Key::Control(id), meaning))
+                {
+                    *entry = None;
+                }
+            }
+            if entries.iter().all(Option::is_none) {
+                *page = None;
+            }
+        }
+        self.trim_directory();
+        self.active
+            .retain(|character, meaning| keep(&Key::Active(*character), meaning));
+    }
+
+    fn trim_directory(&mut self) {
+        while self.controls.last().is_some_and(Option::is_none) {
+            self.controls.pop();
+        }
+    }
+}
+
+impl Index<&Key> for Bindings {
+    type Output = Meaning;
+
+    fn index(&self, key: &Key) -> &Self::Output {
+        self.get(key).expect("control sequence has a meaning")
+    }
+}

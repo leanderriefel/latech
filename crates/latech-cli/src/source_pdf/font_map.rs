@@ -1,0 +1,346 @@
+//! Opt-in dvips map records; no PostScript execution or implicit file lookup.
+//! The map grammar is documented in the dvips manual, section 6.4. Index all
+//! TFM names, but validate unsupported semantics only when a record is selected.
+
+use latech_core::{BinaryInputSource, Type1Encoding, parse_type1_encoding};
+use std::{collections::HashMap, ops::Range, rc::Rc};
+
+const MAX_FILES: usize = 16;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RECORDS: usize = 262_144;
+const MAX_LINE_BYTES: usize = 65_535;
+const MAX_NAME_BYTES: usize = 1024;
+
+#[derive(Clone)]
+struct Location {
+    file: usize,
+    line: usize,
+    range: Range<usize>,
+}
+
+struct Indexed {
+    first: Location,
+    duplicate: Option<Location>,
+}
+
+#[derive(Default)]
+pub(super) struct FontMaps {
+    files: Vec<BinaryInputSource>,
+    entries: HashMap<String, Indexed>,
+    records: usize,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Token<'a> {
+    Name(&'a [u8]),
+    Code(&'a [u8]),
+    Download { encoding: bool, file: &'a [u8] },
+}
+
+/// A quote delimits literal PostScript code, not a quoted filename. dvips also
+/// accepts the end of the physical line as the end of a quoted code field.
+fn tokens(mut line: &[u8]) -> impl Iterator<Item = Token<'_>> {
+    // The original reader treats NUL as end-of-input. A selected record with
+    // an embedded NUL is rejected below, without indexing names beyond it.
+    line = &line[..line.iter().position(|&b| b == 0).unwrap_or(line.len())];
+    std::iter::from_fn(move || {
+        line = trim_map_space(line);
+        let first = *line.first()?;
+        if first == b'"' {
+            line = &line[1..];
+            let end = line.iter().position(|&b| b == b'"').unwrap_or(line.len());
+            let token = Token::Code(&line[..end]);
+            line = &line[(end + usize::from(end < line.len()))..];
+            return Some(token);
+        }
+        let mut encoding = false;
+        let download = first == b'<';
+        if download {
+            line = &line[1..];
+            if matches!(line.first(), Some(b'<' | b'[')) {
+                encoding = line[0] == b'[';
+                line = &line[1..];
+            }
+            line = trim_map_space(line);
+        }
+        let end = line.iter().position(|&b| b <= b' ').unwrap_or(line.len());
+        let word = &line[..end];
+        line = &line[end..];
+        Some(if download {
+            Token::Download {
+                encoding,
+                file: word,
+            }
+        } else {
+            Token::Name(word)
+        })
+    })
+}
+
+fn trim_map_space(bytes: &[u8]) -> &[u8] {
+    let start = bytes.iter().position(|&b| b > b' ').unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+fn trim_postscript_space(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|b| !matches!(b, 0 | 9 | 10 | 12 | 13 | 32))
+        .unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+impl FontMaps {
+    pub fn add(&mut self, source: BinaryInputSource) -> Result<(), String> {
+        if self
+            .files
+            .iter()
+            .any(|old| super::same_path(&old.path, &source.path))
+        {
+            return Ok(());
+        }
+        if self.files.len() == MAX_FILES
+            || source.data.len() > MAX_BYTES
+            || source.data.len() > MAX_TOTAL_BYTES.saturating_sub(self.bytes)
+        {
+            return Err("dvips maps exceed 16 files, 16 MiB per file, or 64 MiB total".into());
+        }
+        let file = self.files.len();
+        let data = Rc::clone(&source.data);
+        self.bytes += data.len();
+        self.files.push(source);
+        let mut start = 0;
+        for (number, raw) in data.split_inclusive(|&byte| byte == b'\n').enumerate() {
+            let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line
+                .first()
+                .is_some_and(|&byte| byte > b' ' && !b"*#;%".contains(&byte))
+                && let Some(key) = tokens(line).find_map(|token| match token {
+                    Token::Name(name) => Some(name),
+                    _ => None,
+                })
+            {
+                self.records += 1;
+                if self.records > MAX_RECORDS {
+                    return Err("dvips map record budget of 262144 exceeded".into());
+                }
+                // A raw name that is not UTF-8 cannot match a native font name.
+                // Preserve arbitrary bytes in unselected options and comments.
+                if let Ok(key) = std::str::from_utf8(key) {
+                    let location = Location {
+                        file,
+                        line: number + 1,
+                        range: start..start + line.len(),
+                    };
+                    self.entries
+                        .entry(key.to_owned())
+                        .and_modify(|entry| {
+                            entry.duplicate.get_or_insert_with(|| location.clone());
+                        })
+                        .or_insert(Indexed {
+                            first: location,
+                            duplicate: None,
+                        });
+                }
+            }
+            start += raw.len();
+        }
+        Ok(())
+    }
+
+    fn location(&self, location: &Location) -> String {
+        format!("{}:{}", self.files[location.file].path, location.line)
+    }
+
+    pub fn select(&self, name: &str) -> Result<Option<MapBinding<'_>>, String> {
+        let Some(indexed) = self.entries.get(name) else {
+            return Ok(None);
+        };
+        if let Some(other) = &indexed.duplicate {
+            return Err(format!(
+                "ambiguous dvips map entry {name:?}: {} and {}",
+                self.location(&indexed.first),
+                self.location(other)
+            ));
+        }
+        let source = &self.files[indexed.first.file];
+        let line = &source.data[indexed.first.range.clone()];
+        let context = self.location(&indexed.first);
+        parse(line, &context)
+            .map(Some)
+            .map_err(|error| format!("dvips map {context} ({name:?}): {error}"))
+    }
+}
+
+pub(super) struct MapEncoding<'a> {
+    pub file: &'a str,
+    name: &'a str,
+}
+
+pub(super) struct MapBinding<'a> {
+    pub program: &'a str,
+    pub encoding: Option<MapEncoding<'a>>,
+    postscript_name: &'a str,
+    context: String,
+}
+
+fn word(bytes: &[u8]) -> Result<&str, String> {
+    if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES || bytes.iter().any(|&b| b <= b' ') {
+        return Err("map name/filename must be nonempty and within 1024 bytes".into());
+    }
+    std::str::from_utf8(bytes).map_err(|_| "selected map names/filenames must be UTF-8".into())
+}
+
+fn executable_name(name: &str) -> bool {
+    if name.bytes().any(|b| b"()<>[]{}/%".contains(&b)) || name == "ReEncodeFont" {
+        return false;
+    }
+    // Numeric tokens never perform dictionary lookup, even if a literal name
+    // with that spelling was used to define an encoding vector.
+    if let Some((base, _)) = name.split_once('#')
+        && !base.is_empty()
+        && base.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    let mut i = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let mut digits = 0;
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+        digits += 1;
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return true;
+    }
+    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        i += usize::from(matches!(bytes.get(i), Some(b'+' | b'-')));
+        let exponent = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if i == exponent {
+            return true;
+        }
+    }
+    i != bytes.len()
+}
+
+fn parse<'a>(line: &'a [u8], context: &str) -> Result<MapBinding<'a>, String> {
+    if line.len() > MAX_LINE_BYTES || line.contains(&0) {
+        return Err("selected map line exceeds 65535 bytes or contains NUL".into());
+    }
+    let mut names = Vec::new();
+    let mut program = None;
+    let mut vector = None;
+    let mut code = Vec::new();
+    for token in tokens(line) {
+        match token {
+            Token::Name(name) => names.push(word(name)?),
+            Token::Code(text) => {
+                for part in text
+                    .split(|&b| matches!(b, 0 | 9 | 10 | 12 | 13 | 32))
+                    .filter(|part| !part.is_empty())
+                {
+                    code.push(word(part)?);
+                }
+            }
+            Token::Download { encoding, file } => {
+                let file = word(file)?;
+                if encoding || file.ends_with(".enc") {
+                    if vector.replace(file).is_some() {
+                        return Err("multiple encoding downloads are unsupported".into());
+                    }
+                } else if file.ends_with(".pfb") || file.ends_with(".PFB") {
+                    if program.replace(file).is_some() {
+                        return Err("multiple font program downloads are unsupported".into());
+                    }
+                } else {
+                    return Err(format!(
+                        "unsupported download {file:?}; only PFB fonts and literal encoding vectors are supported"
+                    ));
+                }
+            }
+        }
+    }
+    if names.is_empty() || names.len() > 2 {
+        return Err("expected a TFM name and optional PostScript font name; extra names/options are unsupported".into());
+    }
+    let postscript_name = names.get(1).copied().unwrap_or(names[0]);
+    if postscript_name.bytes().any(|b| b"()<>[]{}/%".contains(&b)) {
+        return Err("unsupported PostScript font name".into());
+    }
+    let encoding = match (code.as_slice(), vector) {
+        ([], None) => None,
+        ([name, "ReEncodeFont"], Some(file)) if executable_name(name) => Some(MapEncoding { file, name }),
+        _ => return Err("only an exact vector-name ReEncodeFont operation with one downloaded vector is supported; transforms and other PostScript code are unsupported".into()),
+    };
+    Ok(MapBinding {
+        program: program.ok_or(
+            "selected map has no downloadable PFB; printer-resident fonts are unsupported",
+        )?,
+        encoding,
+        postscript_name,
+        context: context.to_owned(),
+    })
+}
+
+impl MapBinding<'_> {
+    pub fn error(&self, error: impl std::fmt::Display) -> String {
+        format!("dvips map {}: {error}", self.context)
+    }
+
+    pub fn verify_font_name(&self, actual: &str) -> Result<(), String> {
+        if actual != self.postscript_name {
+            return Err(format!(
+                "dvips map {}: expected /FontName {:?}, program defines {actual:?}",
+                self.context, self.postscript_name
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn parse_encoding(&self, source: &str) -> Result<Type1Encoding, String> {
+        // Full validation uses the existing bounded PostScript vector parser.
+        let encoding = parse_type1_encoding(source)
+            .map_err(|error| format!("dvips map {}: {error}", self.context))?;
+        let expected = self.encoding.as_ref().ok_or("map has no encoding vector")?;
+        let mut bytes = source.as_bytes();
+        loop {
+            bytes = trim_postscript_space(bytes);
+            if bytes.first() != Some(&b'%') {
+                break;
+            }
+            let end = bytes
+                .iter()
+                .position(|&b| matches!(b, b'\n' | b'\r' | 12))
+                .unwrap_or(bytes.len());
+            bytes = &bytes[end..];
+        }
+        // The successful vector parse establishes a leading literal name and
+        // valid UTF-8 token boundaries. PostScript '#' is not PDF name escaping.
+        bytes = &bytes[1..];
+        let end = bytes
+            .iter()
+            .position(|&b| matches!(b, 0 | 9 | 10 | 12 | 13 | 32) || b"()<>[]{}/%".contains(&b))
+            .unwrap_or(bytes.len());
+        if &bytes[..end] != expected.name.as_bytes() {
+            return Err(format!(
+                "dvips map {}: encoding vector does not declare {:?}",
+                self.context, expected.name
+            ));
+        }
+        Ok(encoding)
+    }
+}

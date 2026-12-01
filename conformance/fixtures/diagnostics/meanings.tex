@@ -1,0 +1,23 @@
+% Project-authored reference fixture; no external inputs or fonts required.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\catcode`\$=3 \catcode`\&=4 \catcode`\^=7 \catcode`\_=8
+\immediate\write-1{START}
+\show\undefined
+\show\relax
+\let\alias=\relax \show\alias
+\let\letterA=A \show\letterA
+\chardef\charA=65 \show\charA
+\mathchardef\mathA="7141 \show\mathA
+\countdef\counter=9 \show\counter
+\dimendef\length=7 \show\length
+\skipdef\glue=8 \show\glue
+\muskipdef\muglue=2 \show\muglue
+\toksdef\tokens=4 \show\tokens
+\show\show \show\showthe \show\showtokens
+\show\iftrue \show\fi \show\font \show\nullfont
+\show{\show}\show$\show#\show^\show_\show&
+\show A\show!\show\ \show\%
+\catcode`\~=13 \def~{active}\show~
+\immediate\write-1{END}
+\end

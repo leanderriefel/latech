@@ -1,0 +1,235 @@
+# Latech
+
+A native Rust LaTeX-to-PDF compiler with a recoverable source parser, linter,
+and language server. Compiler and editor features share source spans and symbol
+analysis; the execution frontend additionally uses lazy, dynamic catcodes.
+
+The compiler now handles structured articles: titles, headings, styled paragraphs,
+lists, simple tables, forward references, mathematical boxes with matrices, accents, limits, and scalable delimiters, scoped macros,
+expansion control, conditionals, integer/token/dimension/glue registers, multi-file input,
+source-executed classes and packages, TFM font metrics, restricted TeX boxes,
+vertical splitting, penalties and delayed-token hooks,
+character tables, immediate text streams, generated-source execution, EOF hooks,
+and optional macro arguments. It embeds a pinned serif
+font in deterministic PDFs. **This remains an experimental compatibility subset.**
+It executes an independently authored LaTeX2e bootstrap and native `article.cls`,
+with custom class inheritance, package options, metadata, and lifecycle hooks.
+The unchanged upstream `iftex.sty` and the exercised `amsgen.sty` helpers have
+been manually verified. Unchanged upstream `latex.ltx` now initializes through
+its real `\dump`, including all expl3, Unicode data, font definitions, English
+hyphenation patterns and upstream first-aid. `run-format` reuses that state in
+memory. `make-format` saves it to a native snapshot for independent
+`source-pdf --format` jobs. The real kernel also executes a custom
+class's options/hooks and exercised unchanged `iftex`, `keyval`, `amsgen` and
+`xparse` package helpers. Source vertical pages, output routines and deferred
+file nodes now execute. With explicit font and PostScript resource bindings,
+unchanged standard article renders ordinary paragraphs, inline math, footnotes
+and a numbered display through the real class/NFSS setup and output routine. The
+bounded native backend executes actual tex.pro and l3backend header programs;
+it also executes the exercised upstream pict2e picture programs with native
+affine path strokes. The article preserves its managed auxiliary-file cycle. Source lists support
+ordinary/pre vertical adjustments and per-class insertions with native page
+selection, splitting and output-routine extraction. Shipped pages expose exact
+scaled-point glyph, rule and special positions. The font reader validates
+segmented Type1 programs, decrypts their charstrings and renders unhinted cubic
+glyphs with the native rasterizer while preserving original embedding bytes.
+Source diagnostics include `\show`, `\showthe`, `\showtokens` and live contexts;
+the unchanged upstream expanded-token test matches its complete transcript.
+Scoped `\outer` definitions and restricted scanner contexts execute too.
+`source-pdf` now paints executed box shipouts with explicitly mapped Type1 fonts,
+ligature-aware Unicode and per-page offsets. Source paragraphs now use integer
+optimal line breaking with shapes, penalties and explicit discretionary breaks.
+Pattern/exception hyphenation now reconstitutes actual font ligatures and kerns
+into pre/post/replacement alternatives. Scoped language changes and explicit
+language whatsits retain their captured hyphenation minima. Source inline math
+now builds actual scoped TeX math lists with family fonts, scripts, operators,
+limits, infix fractions, radicals, accents, scoped left/right/middle fences,
+boxed fields, all four executed math-choice branches, axis-centered internal
+vertical lists and TFM spacing. Delimiters and radical signs use real variant
+chains and extensible recipes; accents use skew kerns and width variants.
+Source displays now interrupt and resume real paragraphs, honor display spacing
+and shapes, and place `\eqno`/`\leqno` numbers with nested output callbacks.
+Complete standard-class and package compatibility remains open.
+Unsupported commands fail explicitly. See [kernel coverage](docs/KERNEL.md) and
+[the rendering profile](docs/ARTICLE.md). Native font outline APIs and their
+current limits are documented in [TYPE1.md](docs/TYPE1.md).
+See [source PDF usage and limits](docs/SOURCE-PDF.md) for the real shipout path.
+
+Static OpenType CFF1 fonts also use the shared native Unicode/metric/outline/raster
+API, including CID-keyed faces with per-font private subroutines. The glyph CLI
+accepts explicit font data with `--font`; exact cubic paths need no external font
+library. `compile --font` embeds mapped static CFF1 fonts with their actual CIDs
+and Unicode text. The browser glyph/math adapter accepts reusable supplied-font
+handles. General shaping and variable fonts remain separate work.
+See [CFF coverage and local usage](docs/CFF.md).
+
+## Run locally
+
+Rust 1.92.0 is pinned. Every Rust workspace dependency is a local Latech crate.
+The compiler, font reader, PDF writer, JSON codec and LSP transport use the
+Rust standard library. The TypeScript package build uses `tsc`.
+The native `compile` profile needs no TeX distribution, external fonts, network
+or helper server. `source-pdf` consumes explicitly supplied font data and uses
+the same native execution and rendering code without external engines.
+
+```powershell
+cargo build --workspace --locked
+cargo run -p latech-cli --release -- compile examples/project/main.tex -o target/project.pdf
+cargo run -p latech-cli --release -- compile examples/kernel/main.tex -o target/kernel.pdf
+cargo run -p latech-cli --release -- compile examples/boxes/main.tex -o target/native-boxes.pdf
+cargo run -p latech-cli --release -- compile examples/execution/main.tex -o target/execution.pdf
+cargo run -p latech-cli --release -- compile examples/expansion/main.tex -o target/expansion.pdf
+cargo run -p latech-cli --release -- compile examples/splitting/main.tex -o target/splitting.pdf
+cargo run -p latech-cli --release -- compile examples/measurements/main.tex -o target/measurements.pdf
+cargo run -p latech-cli -- check examples/document.tex
+cargo run -p latech-cli -- syntax examples/document.tex
+cargo run -p latech-cli -- expand examples/macros.tex
+cargo run -p latech-cli -- expand examples/kernel/main.tex --latex
+cargo run -p latech-cli -- run-format examples/format/init.tex examples/format/main.tex
+cargo run -p latech-cli -- run-format examples/format/init.tex examples/format/pages.tex
+cargo run -p latech-cli -- trace examples/document.tex
+cargo run -p latech-cli -- math examples/math.tex -o target/math.svg --display
+cargo run -p latech-cli -- math examples/math.tex -o target/math.png --display --size 96
+cargo run -p latech-cli -- glyph é -o target/eacute.png --size 96
+cargo run -p latech-cli -- type1-glyph conformance/fixtures/type1/cmr10.pfb g -o target/type1-g.png --size 128
+cargo run -p latech-cli -- tokens examples/hello.tex
+cargo run -p latech-cli -- check examples/broken.tex
+```
+
+Without `-o`, the compiler replaces the input extension with `.pdf`. A failed
+compile leaves an existing output untouched. Native outputs are written completely
+to a sibling temporary file before replacement; input dependencies cannot be outputs. `check` performs recoverable raw
+source linting; successful linting does not establish that the document compiles.
+`syntax` prints the lossless editor tree and resolved symbols. `expand` inspects
+executed tokens, while `trace` prints macro and layout origins.
+`compile`, `source-pdf`, `trace`, `expand`, `initex`, `make-format` and `run-format` accept repeated `-I <directory>` arguments for
+local input/class/package lookup. `expand --latex` initializes the source bootstrap.
+Compiler messages retain file-local locations and expansion notes, including
+warnings before a later fatal error.
+
+`initex <source> -I <directory>` executes source without the bundled LaTeX
+bootstrap, using unformatted TeX catcodes and zeroed format parameters. It
+rejects document output and unfinished format serialization. This allows
+upstream kernel construction to be checked without substituting native helper
+definitions. `run-format <init.tex> <job.tex>` explicitly enables in-memory
+capture at `\dump`, then prints executed tokens and semantic shipout summaries
+from a restored job. It does not serialize source pages to PDF. Ordinary `initex`
+fails explicitly if shipped pages would otherwise be discarded. The portable
+`examples/format` pair needs no external fonts or
+TeX installation. Rust callers can reuse a `TexFormat` for independent jobs.
+The `pages.tex` example executes a real output routine, reports two semantic
+pages and expands a deferred write at shipout; it produces no source-profile PDF.
+Large jobs can request an explicit finite budget with
+`initex <source> --max-tokens 512000000`; `expand` and each `run-format` phase
+accept the same option.
+Other input, storage and nesting guards still apply. See
+[initialization and streams](docs/KERNEL.md).
+
+Use `make-format <init.tex> -o <saved.ltf>` to initialize once, then pass
+`--format <saved.ltf>` to `source-pdf` with that job's resource paths.
+Rebuild snapshots after changing the engine revision or initialization inputs.
+See [source PDF usage](docs/SOURCE-PDF.md#save-initialization-for-later-processes) and
+[native format details](docs/NATIVE-FORMAT.md).
+
+Immediate text writes are staged inside the job and returned with source origins.
+Closed staged files can be executed with `\input`; each open retains an immutable
+source snapshot, including after rewriting the same output filename.
+Successful native jobs validate all output destinations before writing them;
+background LSP diagnostics and `trace` remain read-only. Files are replaced
+atomically one at a time, rather than as a multi-file transaction.
+
+## Workspace
+
+| Crate | Responsibility |
+| --- | --- |
+| `latech-core` | Catcode-aware execution, recoverable CST/linting, source/symbol analysis, article/math layout, TrueType/CFF1 metrics/outlines, native RGBA rasterization and PNG encoding |
+| `latech-pdf` | Native PDF 1.7, embedded TrueType/CFF1 and source Type1 fonts, Unicode maps, positioned text and rules |
+| `latech-host` | Cached filesystem input, open-buffer overlays, atomic output replacement |
+| `latech-cli` | PDF/SVG/MathML/PNG compilation, glyph rasterization, diagnostics, token/tree/source inspection, scanner measurement |
+| `latech-lsp` | Incremental UTF-16 edits, compiler diagnostics, completion/navigation/rename, symbols, semantic tokens, fixes, folding, selection, explicit PDF command |
+| `latech-wasm` | Safe owned-buffer ABI for math rendering, virtual-project PDF compilation, and editor analysis |
+| `packages/latech-math` | TypeScript API, typed errors and source maps, browser/Node loaders, local demo |
+
+Core has no filesystem or process access. Unsafe blocks are absent. Native crates forbid unsafe Rust; WASM export-name
+attributes use narrow lint allowances required by Rust 2024. The public compiler API accepts a parsed font, so persistent callers can
+reuse its immutable metrics. No new third-party dependencies were introduced.
+
+## Editor connection
+
+Run `C:/path/to/latech/target/debug/latech-lsp.exe` on Windows, or
+`target/debug/latech-lsp` on Unix, as a stdio server with no arguments. Example
+Neovim configuration:
+
+```lua
+vim.lsp.config('latech', {
+  cmd = { 'C:/path/to/latech/target/debug/latech-lsp.exe' },
+  filetypes = { 'tex', 'plaintex' },
+})
+vim.lsp.enable('latech')
+```
+
+The server applies incremental UTF-16 edits, caches source analysis, and publishes
+immediate structural diagnostics plus compiler errors from a debounced worker.
+Navigation and rename follow literal project dependencies with conservative scope
+resolution; workspace symbol search covers open buffers.
+`latech.compile` renders the latest open buffer to an explicit absolute output
+path. [Editor documentation](docs/EDITOR.md) includes the command's JSON arguments.
+Logging goes to stderr; stdout contains only LSP frames.
+
+## Rust WASM and TypeScript
+
+The browser/Node library renders native SVG glyph paths or Rust software-rasterized
+RGBA images with accessible semantic MathML. The local demo switches between both.
+It also compiles virtual multi-file articles to PDF and exposes
+the shared recoverable parser, linter, symbols, and source maps. The Rust WASM
+module uses the native `latech-json` codec, with a fully local Rust dependency
+tree. The TypeScript wrapper uses the host's WebAssembly and JSON APIs.
+
+```powershell
+./scripts/build-wasm.ps1 -InstallTarget
+node packages/latech-math/demo/serve.mjs
+```
+
+Open `http://127.0.0.1:4173/`; stop the reported preview PID with Ctrl+C afterward.
+See [the TypeScript API](packages/latech-math/README.md) and [math coverage](docs/MATH.md).
+This is an experimental renderer with a KaTeX-like API, not full KaTeX compatibility.
+
+## Remaining work and performance
+
+Full TeX/LaTeX compatibility still requires broader upstream class and
+document execution, complete font selection/NFSS painting, exact paragraph
+execution scheduling and math modes, source-page backend integration, real typography and math metrics,
+graphics, bibliographies, and
+auxiliary-file stabilization. The native article profile's bold and
+italic are synthetic styles of its embedded regular font; source PDF bindings
+can select actual distinct Type1 programs. Font
+subsetting/compression, general Unicode shaping, and
+incremental execution/layout remain future work. The native outline renderer is
+unhinted; TrueType instruction execution remains future work too.
+
+Performance is a measured objective. The scanner-only `bench-lex` command does
+not measure compiler speed. The current compiler is not benchmarked against
+existing engines at matched compatibility and output quality, so no fastest-engine
+claim is justified. See [the plan](docs/PLAN.md) and [manual verification](docs/VERIFICATION.md).
+
+## Development
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+```
+
+Run the local conformance contracts and their runner checks:
+
+```powershell
+python scripts/conformance.py --suite smoke --strict
+python scripts/verify_conformance.py
+```
+
+The user requested a durable written suite on 15 October 2026, superseding the
+earlier manual-only policy. Continue checking actual framed LSP sessions, PDF text
+and rendered pages. See [the conformance guide](docs/CONFORMANCE.md) for pinned
+TeX/e-TeX/pdfTeX/LaTeX inputs, optional reference engines and longer local runs.
+No automatic GitHub Actions conformance job or schedule is installed.

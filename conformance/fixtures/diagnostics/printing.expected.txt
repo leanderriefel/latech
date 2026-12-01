@@ -1,0 +1,141 @@
+START
+> \foo=macro:
+->\a \!\foo .
+l.6 \show\foo
+             
+
+> \foo=macro:
+->\a\!\foo .
+\changea ->\catcode `a=12 \show \foo 
+                                     \catcode `a=11\relax 
+l.7 ...a=12 \show\foo \catcode`a=11\relax}\changea
+                                                  
+
+> \foo=macro:
+->\a \! \foo .
+l.8 \catcode`\!=11 \show\foo
+                            
+
+> !foo=macro:
+->!a !! !foo .
+l.9 \escapechar=33 \show\foo
+                            
+
+> foo=macro:
+->a ! foo .
+l.10 \escapechar=-1 \show\foo
+                             
+
+> foo=macro:
+->a ! foo .
+l.11 \escapechar=300 \show\foo
+                              
+
+> ^^@foo=macro:
+->^^@a ^^@! ^^@foo .
+l.12 \escapechar=0 \newlinechar=-1 \show\foo
+                                            
+
+> \line=macro:
+->
+
+B
+C.
+l.13 ...\newlinechar=65 \def\line{
+
+B
+C}\show\line
+                                                  
+
+> ^^@^^I^^?^^ff.
+l.14 \newlinechar=-1 \showtokens{^^@^^I^^?^^ff}
+                                               
+
+RAW-CODES=0,9,10,127,255
+> X
+Y.
+l.18 \newlinechar=0 \showtokens{X^^@Y}
+                                      
+
+> \raw=macro:
+->X
+Y^^IZ^^?Q^^ff^^J\foo .
+l.19 \def\raw{X^^@Y^^IZ^^?Q^^ff^^J\foo}\show\raw
+                                                
+
+> 
+raw=macro:
+->X
+Y^^IZ^^?Q^^ff^^J
+foo .
+l.20 \escapechar=0 \show\raw
+                            
+
+> 
+saved=macro:
+->macro:->X
+Y^^IZ^^?Q^^ff^^J
+foo .
+l.21 \edef\saved{\meaning\raw}\show\saved
+                                         
+
+> macro:->X^^@Y^^IZ^^?Q^^ff^^J^^@foo .
+l.22 ...inechar=-1 \showtokens\expandafter{\saved}
+                                                  
+
+> macro:->X
+Y^^IZ^^?Q^^ff^^J
+foo .
+l.23 ...linechar=0 \showtokens\expandafter{\saved}
+                                                  
+
+> macro:->X
+Y^^IZ^^?Q^^ff^^J
+foo .
+l.24 \toks0\expandafter{\saved}\showthe\toks0
+                                             
+
+> \savedstring=macro:
+->
+.
+l.25 ...f\savedstring{\string^^@}\show\savedstring
+                                                  
+
+> ^^@.
+l.26 ...r=-1 \showtokens\expandafter{\savedstring}
+                                                  
+
+> L
+R.
+l.27 \newlinechar=9 \showtokens{L^^IR}
+                                      
+
+> L
+R.
+l.28 \newlinechar=127 \showtokens{L^^?R}
+                                        
+
+> L
+R.
+l.29 \newlinechar=255 \showtokens{L^^ffR}
+                                         
+
+> L^^JR.
+l.30 \newlinechar=-1 \showtokens{L^^JR}
+                                       
+
+> L
+R.
+l.31 \newlinechar=10 \showtokens{L^^JR}
+                                       
+
+> \savedlf=macro:
+->^^J.
+l.32 ...=-1 \edef\savedlf{\string^^J}\show\savedlf
+                                                  
+
+> ^^J.
+l.33 \showtokens\expandafter{\savedlf}
+                                      
+
+END

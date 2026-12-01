@@ -1,0 +1,15 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{presentation}[2026/10/12 v0.1 Presentation tools]
+\newif\ifpresentationformal
+\DeclareOption{formal}{\presentationformaltrue}
+\DeclareOption{informal}{\presentationformalfalse}
+\ExecuteOptions{informal}
+\ProcessOptions*\relax
+\RequirePackage{notation}[2026/10/12]
+\newcounter{observation}
+\newcommand{\observation}{\stepcounter{observation}\textbf{Observation \arabic{observation}.} }
+\newenvironment{finding}[1][Finding]{\begin{quote}\textbf{#1.} }{\end{quote}}
+\AtEndOfPackage{\newcommand{\packagestatus}{Presentation package loaded}}
+\AtBeginDocument{\ifpresentationformal\def\audience{researchers}\else\def\audience{readers}\fi}
+\AtEndDocument{\par\medskip\noindent\textit{End hook: all results have been recorded.}}
+\endinput

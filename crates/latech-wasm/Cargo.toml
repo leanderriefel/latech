@@ -1,0 +1,19 @@
+[package]
+name = "latech-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+latech-core.workspace = true
+latech-pdf.workspace = true
+latech-json.workspace = true
+
+# Export names require Rust's unsafe attribute syntax. The source denies unsafe
+# code and allows only those attributes, individually; it contains no unsafe blocks.
+[lints.rust]
+unsafe_code = "deny"

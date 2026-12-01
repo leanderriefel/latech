@@ -1,0 +1,274 @@
+/// Half-open byte offsets into an unchanged UTF-8 source snapshot. Classic
+/// input tokens can identify individual bytes inside a multibyte character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Physical source bytes plus a link into an append-only macro invocation arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Origin {
+    pub span: Span,
+    pub expansion: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExpansionTrace {
+    pub call: Origin,
+    pub definition: Origin,
+    pub name: u32,
+}
+
+/// One immutable file in a compilation's global byte-offset address space.
+#[derive(Debug, Clone)]
+pub struct SourceFile {
+    pub path: String,
+    pub text: std::rc::Rc<str>,
+    pub span: Span,
+    pub included_from: Option<Origin>,
+}
+
+/// A byte input or file-metadata dependency, with its physical source call.
+/// SourceMap::metadata_sources distinguishes size-only probes from byte loads.
+#[derive(Debug, Clone)]
+pub struct BinarySource {
+    pub path: String,
+    pub byte_len: usize,
+    pub loaded_from: Origin,
+}
+
+/// Staged TeX text output. Hosts persist it only after a successful job.
+#[derive(Debug, Clone)]
+pub struct GeneratedFile {
+    pub path: String,
+    pub text: String,
+    pub origin: Origin,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct SourceMap {
+    pub names: Vec<String>,
+    pub expansions: Vec<ExpansionTrace>,
+    pub sources: Vec<SourceFile>,
+    /// This job's main input. A resumed format keeps its existing source spans
+    /// and appends the new main file rather than relocating saved origins.
+    pub main_source: usize,
+    pub binary_sources: Vec<BinarySource>,
+    /// First binary dependency belonging to this job. Earlier entries were
+    /// retained by a restored format and are always protected at publication.
+    pub binary_main: usize,
+    /// Binary-source indices recording only file metadata, without byte input.
+    pub metadata_sources: Vec<usize>,
+    /// Metadata-only dependencies explicitly authorized as managed job outputs.
+    /// Actual byte inputs never acquire this capability.
+    pub managed_metadata_sources: Vec<usize>,
+    /// Source snapshots read through streams rather than executed by input.
+    pub stream_sources: Vec<usize>,
+    /// Executed immutable snapshots of this job's staged immediate text outputs.
+    /// These retain input provenance without protecting their output destination
+    /// against a later auxiliary rewrite in the same job.
+    pub generated_sources: Vec<usize>,
+    /// Immutable earlier snapshots of explicitly declared managed job outputs.
+    /// Hosts may replace their own generated destination, but these remain
+    /// protected against collision with a primary PDF or an unrelated output.
+    pub managed_sources: Vec<usize>,
+    pub generated_files: Vec<GeneratedFile>,
+    /// Nonfatal execution messages, with the same provenance as compiler errors.
+    pub warnings: Vec<CompileError>,
+}
+
+impl SourceMap {
+    /// The current job's main input, independent of its global byte offset.
+    pub fn main_source(&self) -> Option<&SourceFile> {
+        self.sources.get(self.main_source)
+    }
+
+    /// Whether a file borrowed from this map is this job's main input.
+    pub fn is_main_source(&self, file: &SourceFile) -> bool {
+        self.main_source()
+            .is_some_and(|main| std::ptr::eq(main, file))
+    }
+
+    /// A source anchor for frontend failures without an executed token.
+    pub fn main_origin(&self) -> Origin {
+        let start = self.main_source().map_or(0, |file| file.span.start);
+        Origin {
+            span: Span { start, end: start },
+            expansion: None,
+        }
+    }
+
+    /// Resolve a global span to a file and a physical UTF-8 span in that file.
+    pub fn locate(&self, span: Span) -> Option<(&SourceFile, Span)> {
+        let index = self
+            .sources
+            .partition_point(|file| file.span.start <= span.start)
+            .checked_sub(1)?;
+        let file = self.sources.get(index)?;
+        if span.end < span.start || span.end > file.span.end {
+            return None;
+        }
+        Some((
+            file,
+            Span {
+                start: span.start - file.span.start,
+                end: span.end - file.span.start,
+            },
+        ))
+    }
+
+    pub fn source_slice(&self, span: Span) -> Option<&str> {
+        let (file, local) = self.locate(span)?;
+        file.text.get(local.start..local.end)
+    }
+
+    /// Exact physical bytes, including spans inside a UTF-8 character.
+    pub fn source_bytes(&self, span: Span) -> Option<&[u8]> {
+        let (file, local) = self.locate(span)?;
+        file.text.as_bytes().get(local.start..local.end)
+    }
+
+    /// Resolve a byte span for Unicode display without changing stored origins.
+    /// Individual classic input bytes display over their enclosing character.
+    pub fn locate_display(&self, span: Span) -> Option<(&SourceFile, Span)> {
+        let (file, mut local) = self.locate(span)?;
+        while !file.text.is_char_boundary(local.start) {
+            local.start -= 1;
+        }
+        while !file.text.is_char_boundary(local.end) {
+            local.end += 1;
+        }
+        Some((file, local))
+    }
+
+    /// Attribute a failure to the outer source call, retaining physical and nested origins.
+    pub fn error(&self, origin: Origin, message: impl Into<String>) -> CompileError {
+        let mut call = origin;
+        let mut notes = Vec::new();
+        if origin.expansion.is_some() {
+            notes.push(TraceNote {
+                span: origin.span,
+                message: "expanded token originated here".into(),
+            });
+        }
+        for _ in 0..=self.expansions.len() {
+            let Some(trace) = call
+                .expansion
+                .and_then(|id| self.expansions.get(id as usize))
+            else {
+                break;
+            };
+            if notes.len() < 33 {
+                let name = self
+                    .names
+                    .get(trace.name as usize)
+                    .map_or("<unknown>", String::as_str);
+                notes.push(TraceNote {
+                    span: trace.definition.span,
+                    message: format!("macro {name:?} defined here"),
+                });
+                notes.push(TraceNote {
+                    span: trace.call.span,
+                    message: format!("while expanding macro {name:?}"),
+                });
+            }
+            call = trace.call;
+        }
+        CompileError {
+            span: call.span,
+            message: message.into(),
+            notes,
+        }
+    }
+}
+
+/// A half-open UTF-8 display-text range and its source provenance.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceRun {
+    pub output: Span,
+    pub origin: Origin,
+    /// When true, source and output offsets correspond byte for byte.
+    pub linear: bool,
+}
+
+impl SourceRun {
+    pub fn origin_at(&self, offset: usize) -> Option<Origin> {
+        if !(self.output.start..self.output.end).contains(&offset) {
+            return None;
+        }
+        let mut origin = self.origin;
+        if self.linear {
+            origin.span.start += offset - self.output.start;
+            origin.span.end = origin.span.start + 1;
+        }
+        Some(origin)
+    }
+}
+
+/// LSP's default UTF-16 coordinate system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub line: u32,
+    pub character: u32,
+}
+
+/// Build once per snapshot; line lookup is logarithmic, column lookup scans one line.
+pub struct LineIndex<'a> {
+    source: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> LineIndex<'a> {
+    pub fn new(source: &'a str) -> Self {
+        let mut starts = vec![0];
+        let bytes = source.as_bytes();
+        for (offset, &byte) in bytes.iter().enumerate() {
+            if byte == b'\n' || (byte == b'\r' && bytes.get(offset + 1) != Some(&b'\n')) {
+                starts.push(offset + 1);
+            }
+        }
+        Self { source, starts }
+    }
+
+    /// Allocated line-offset storage, excluding the borrowed source text.
+    pub fn storage_bytes(&self) -> usize {
+        self.starts.capacity() * std::mem::size_of::<usize>()
+    }
+
+    /// Returns None for out-of-bounds offsets and offsets inside a UTF-8 character.
+    pub fn position(&self, offset: usize) -> Option<Position> {
+        if offset > self.source.len() || !self.source.is_char_boundary(offset) {
+            return None;
+        }
+        let line = self.starts.partition_point(|&start| start <= offset) - 1;
+        let character = self.source[self.starts[line]..offset]
+            .encode_utf16()
+            .count();
+        Some(Position {
+            line: u32::try_from(line).ok()?,
+            character: u32::try_from(character).ok()?,
+        })
+    }
+}
+use std::{error::Error, fmt};
+
+#[derive(Debug, Clone)]
+pub struct CompileError {
+    pub span: Span,
+    pub message: String,
+    pub notes: Vec<TraceNote>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraceNote {
+    pub span: Span,
+    pub message: String,
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl Error for CompileError {}

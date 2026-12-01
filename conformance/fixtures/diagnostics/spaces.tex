@@ -1,0 +1,12 @@
+% Project-authored reference fixture; show obtains exactly one unexpanded token.
+\batchmode
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\immediate\write-1{START}
+\let\?=\show
+\? \relax
+\def\foo{\relax}\show\foo
+\def\empty{}\show\empty
+\expandafter\show\csname\endcsname
+\showtokens\expandafter{\csname\endcsname}
+\immediate\write-1{END}
+\end

@@ -1,0 +1,8 @@
+# Actual Computer Modern extension glyph names; preserve one logical root sign.
+radicalbig;221A
+radicalBig;221A
+radicalbigg;221A
+radicalBigg;221A
+radicalbt;221A
+radicalvertex;221A
+radicaltp;221A

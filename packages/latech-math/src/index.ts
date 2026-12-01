@@ -1,0 +1,535 @@
+/** Half-open UTF-8 byte offsets. Editor ranges use zero-based UTF-16 positions. */
+export interface Span { start: number; end: number }
+export interface Position { line: number; character: number }
+export interface Range { start: Position; end: Position }
+export interface Origin { span: Span; expansion: number | null; path?: string; localSpan?: Span; range?: Range | null }
+export interface ExpansionTrace { call: Origin; definition: Origin; name: number }
+export interface SourceFile {
+  path: string; span: Span; includedFrom: Origin | null;
+  /** Generated snapshots execute staged output; original executed files remain protected inputs. */
+  role: "executed" | "stream" | "generated";
+  /** An older immutable snapshot of an explicitly declared replaceable job artifact. */
+  managed: boolean;
+}
+export interface BinarySource {
+  path: string; byteLength: number; loadedFrom: Origin;
+  /** A size/existence dependency; actual font bytes remain protected inputs. */
+  metadataOnly: boolean;
+  /** Explicitly declared replaceable job metadata, never a byte-loaded font. */
+  managed: boolean;
+}
+export interface GeneratedFile { path: string; text: string; origin: Origin }
+export interface SourceMap {
+  names: string[];
+  expansions: ExpansionTrace[];
+  sources: SourceFile[];
+  /** Current job's input index; saved format sources keep their original spans. */
+  mainSource: number;
+  /** Number of immutable binary/metadata dependencies inherited from a saved format. */
+  binaryMain: number;
+  /** Loaded font metrics/outlines, with the TeX command that requested each file. */
+  binarySources: BinarySource[];
+  /** Staged immediate TeX text outputs; WASM performs no filesystem writes. */
+  generatedFiles: GeneratedFile[];
+  /** Nonfatal compiler execution messages, including package/version warnings. */
+  warnings: CompilerMessage[];
+  /** Bytes added before the supplied expression by the macros option. */
+  inputOffset?: number;
+  macroDefinitions?: { name: string; span: Span; body: Span }[];
+}
+export interface ErrorNote { message: string; span?: Span; range?: Range | null; path?: string; localSpan?: Span }
+export interface CompilerMessage extends ErrorNote { notes: ErrorNote[] }
+export interface EngineError extends ErrorNote { code: string; notes: ErrorNote[]; inputOffset?: number; sourceMap?: SourceMap }
+
+/** A native engine failure, with source spans and macro expansion notes. */
+export class ParseError extends Error {
+  readonly code: string;
+  readonly span: Span | undefined;
+  readonly range: Range | null | undefined;
+  readonly path: string | undefined;
+  readonly localSpan: Span | undefined;
+  readonly notes: readonly ErrorNote[];
+  readonly inputOffset: number;
+  readonly sourceMap: SourceMap | undefined;
+
+  constructor(error: EngineError) {
+    super(error.message);
+    this.name = "ParseError";
+    this.code = error.code;
+    this.span = error.span;
+    this.range = error.range;
+    this.path = error.path;
+    this.localSpan = error.localSpan;
+    this.notes = error.notes;
+    this.inputOffset = error.inputOffset ?? 0;
+    this.sourceMap = error.sourceMap;
+  }
+
+  /** Map a math error in the supplied expression back from its macro preamble. */
+  get inputSpan(): Span | undefined {
+    if (!this.span || this.span.start < this.inputOffset) return undefined;
+    return { start: this.span.start - this.inputOffset, end: this.span.end - this.inputOffset };
+  }
+}
+
+export interface MathOptions {
+  displayMode?: boolean;
+  /** String definitions, with #1 through #9 for positional arguments. */
+  macros?: Readonly<Record<string, string>>;
+  /** Optional immutable face loaded by this engine. Defaults to bundled Libertinus. */
+  font?: LoadedFont;
+}
+export interface RenderOptions extends MathOptions {
+  throwOnError?: boolean;
+  /** html aliases preserve the familiar API; the visual renderer uses SVG. */
+  output?: "svgAndMathml" | "svg" | "mathml" | "htmlAndMathml" | "html";
+}
+export interface RenderedMath {
+  svg: string;
+  mathml: string;
+  /** Logical TeX box dimensions in ems. SVG ink protection can increase its physical size. */
+  width: number;
+  height: number;
+  depth: number;
+  sourceMap: SourceMap;
+}
+export interface CompileOptions {
+  path?: string;
+  /** Virtual project files. No filesystem or network access occurs in WASM. */
+  files?: Readonly<Record<string, string>>;
+  /** Virtual binary font inputs. The complete JSON request must fit the 1 MiB bridge limit. */
+  binaryFiles?: Readonly<Record<string, Uint8Array>>;
+  /** Job date and minutes after midnight; defaults to one local Date snapshot. */
+  clock?: JobClock;
+  includeLayout?: boolean;
+}
+export interface JobClock { year: number; month: number; day: number; time: number }
+export interface SourceRun { output: Span; origin: Origin; linear: boolean }
+export interface Rule { x: number; y: number; width: number; height: number }
+export interface TextRun {
+  range: Span; x: number; y: number; size: number; bold: boolean; italic: boolean;
+  /** Horizontal/vertical glyph scaling, including stretched delimiters. */
+  xScale: number; yScale: number;
+}
+export interface LayoutLine {
+  x: number; y: number; text: string; height: number; depth: number; extraSpace: number;
+  /** Explicit runs/rules are authoritative, including an intentionally empty line. */
+  positioned: boolean;
+  sources: SourceRun[]; runs: TextRun[]; rules: Rule[];
+}
+export interface LayoutPage { lines: LayoutLine[]; rules: Rule[] }
+export interface CompiledPdf {
+  /** An independent copy, preserved across subsequent engine calls. */
+  pdf: Uint8Array;
+  pageCount: number; pageWidth: number; pageHeight: number; fontSize: number;
+  sourceMap: SourceMap;
+  pages?: LayoutPage[];
+}
+export interface Diagnostic { span: Span; range: Range | null; severity: "error" | "warning"; code: string; message: string }
+export interface SyntaxNode {
+  kind: string; name?: string; span: Span; parent: number | null; children: number[];
+  /** Half-open indices into the raw token array, rather than UTF-8 source bytes. */
+  tokenRange: { start: number; end: number };
+}
+export interface SymbolOccurrence {
+  kind: string; name: string; span: Span; range: Range | null;
+  scope: number; target: number | null; level: number;
+}
+export interface Analysis {
+  /** Raw editor syntax follows ordinary LaTeX categories; it does not execute TeX. */
+  mode: "raw-source";
+  /** Native command names without the backslash. Glyph coverage depends on the font. */
+  mathCommands: string[];
+  root: number; nodes: SyntaxNode[]; symbols: SymbolOccurrence[]; diagnostics: Diagnostic[];
+  tokens?: { kind: string; span: Span }[];
+}
+export interface AnalyzeOptions { includeTokens?: boolean }
+export interface LoadedFont {
+  readonly byteLength: number;
+  readonly postscriptName: string;
+  readonly glyphCount: number;
+  readonly unitsPerEm: number;
+  readonly outlineFormat: "truetype" | "cff1";
+  readonly disposed: boolean;
+  /** Release retained native bytes. Repeated disposal is harmless. */
+  dispose(): void;
+}
+export interface RasterGlyphOptions { pixelsPerEm?: number; color?: readonly [number, number, number, number]; subpixelRows?: number; font?: LoadedFont }
+export interface RasterizedGlyph { width: number; height: number; left: number; top: number; advance: number; rgba: Uint8Array }
+export interface RasterMathOptions extends MathOptions, RasterGlyphOptions {}
+export interface RasterizedMath {
+  width: number; height: number;
+  /** Pixel coordinates of the logical origin/baseline within the bitmap. */
+  originX: number; baseline: number;
+  /** Logical layout dimensions in em units. */
+  logicalWidth: number; logicalHeight: number; logicalDepth: number;
+  mathml: string; sourceMap: SourceMap;
+  /** Independent copy of top-down straight-alpha RGBA pixels. */
+  rgba: Uint8Array;
+}
+export type WasmSource = URL | string | Response | ArrayBuffer | Uint8Array | WebAssembly.Module;
+
+interface NativeExports {
+  memory: WebAssembly.Memory;
+  latech_abi_version(): number;
+  latech_max_input_len(): number;
+  latech_input_begin(length: number): number;
+  latech_input_ptr(): number;
+  latech_execute(): number;
+  latech_output_ptr(): number;
+  latech_output_len(): number;
+  latech_binary_ptr(): number;
+  latech_binary_len(): number;
+  latech_reset(): void;
+}
+interface FontExports extends NativeExports {
+  latech_font_abi_version(): number;
+  latech_max_font_bytes(): number;
+  latech_font_begin(length: number): number;
+  latech_font_input_ptr(): number;
+  latech_font_commit(): number;
+  latech_font_release(id: number): number;
+}
+type LoadedFontResult = Omit<LoadedFont, "disposed" | "dispose"> & { id: number };
+type Envelope<T> = { ok: true; result: T } | { ok: false; error: EngineError };
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const MAX_OUTPUT = 33_554_432;
+const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
+const exportedFunctions = [
+  "latech_abi_version", "latech_max_input_len", "latech_input_begin", "latech_input_ptr",
+  "latech_execute", "latech_output_ptr", "latech_output_len", "latech_binary_ptr",
+  "latech_binary_len", "latech_reset",
+] as const;
+const fontExportedFunctions = [
+  "latech_font_abi_version", "latech_max_font_bytes", "latech_font_begin",
+  "latech_font_input_ptr", "latech_font_commit", "latech_font_release",
+] as const;
+
+function objectOptions(value: unknown, fields: readonly string[]): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("Options must be an object");
+  }
+  const object = value as Record<string, unknown>;
+  for (const key of Object.keys(object)) {
+    if (!fields.includes(key)) throw new TypeError(`Unsupported option ${JSON.stringify(key)}`);
+  }
+  return object;
+}
+function optionalBoolean(options: Record<string, unknown>, key: string): boolean | undefined {
+  const value = options[key];
+  if (value !== undefined && typeof value !== "boolean") throw new TypeError(`${key} must be a boolean`);
+  return value;
+}
+function stringRecord(value: unknown, label: string): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError(`${label} must be an object of strings`);
+  }
+  const entries = Object.entries(value);
+  for (const [key, item] of entries) {
+    if (typeof item !== "string") throw new TypeError(`${label}[${JSON.stringify(key)}] must be a string`);
+  }
+  return Object.fromEntries(entries) as Record<string, string>;
+}
+function binaryRecord(value: unknown): Record<string, number[]> | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("binaryFiles must be an object of Uint8Array values");
+  }
+  const entries = Object.entries(value);
+  if (entries.length > 1024) throw new TypeError("binaryFiles exceeds the 1024 file limit");
+  let remaining = 1_048_576;
+  for (const [key, item] of entries) {
+    if (!(item instanceof Uint8Array)) throw new TypeError(`binaryFiles[${JSON.stringify(key)}] must be a Uint8Array`);
+    if (item.byteLength > remaining) throw new ParseError({ code: "inputLimit", message: "Binary files exceed the 1 MiB decoded input limit", notes: [] });
+    remaining -= item.byteLength;
+  }
+  return Object.fromEntries(entries.map(([key, item]) => [key, Array.from(item as Uint8Array)]));
+}
+function jobClock(value: unknown): JobClock {
+  if (value === undefined) {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(), time: now.getHours() * 60 + now.getMinutes() };
+  }
+  const clock = objectOptions(value, ["year", "month", "day", "time"]);
+  for (const key of ["year", "month", "day", "time"]) {
+    if (typeof clock[key] !== "number" || !Number.isSafeInteger(clock[key])) throw new TypeError(`clock.${key} must be an integer`);
+  }
+  const { year, month, day, time } = clock as unknown as JobClock;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days[month - 1]! || time < 0 || time > 1439) {
+    throw new TypeError("clock must contain a valid Gregorian date and time in 0..1439");
+  }
+  return { year, month, day, time };
+}
+function mathOptions(options: Record<string, unknown>): MathOptions {
+  const result: MathOptions = {};
+  const displayMode = optionalBoolean(options, "displayMode");
+  const macros = stringRecord(options.macros, "macros");
+  if (displayMode !== undefined) result.displayMode = displayMode;
+  if (macros !== undefined) result.macros = macros;
+  return result;
+}
+function rasterOptions(options: Record<string, unknown>): RasterGlyphOptions {
+  if (options.pixelsPerEm !== undefined && (typeof options.pixelsPerEm !== "number" || !Number.isFinite(options.pixelsPerEm))) throw new TypeError("pixelsPerEm must be a finite number");
+  if (options.subpixelRows !== undefined && (typeof options.subpixelRows !== "number" || !Number.isInteger(options.subpixelRows))) throw new TypeError("subpixelRows must be an integer");
+  if (options.color !== undefined && (!Array.isArray(options.color) || options.color.length !== 4 || !options.color.every(c => typeof c === "number" && Number.isInteger(c) && c >= 0 && c <= 255))) throw new TypeError("color must contain four byte channels");
+  const result: RasterGlyphOptions = {};
+  if (options.pixelsPerEm !== undefined) result.pixelsPerEm = options.pixelsPerEm as number;
+  if (options.color !== undefined) {
+    const color = options.color as number[];
+    result.color = [color[0]!, color[1]!, color[2]!, color[3]!];
+  }
+  if (options.subpixelRows !== undefined) result.subpixelRows = options.subpixelRows as number;
+  return result;
+}
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
+}
+
+/** One isolated, synchronous native engine. Create another instance for another worker. */
+export class LatechMath {
+  private readonly native: NativeExports;
+  private busy = false;
+  private disposed = false;
+  private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
+
+  constructor(instance: WebAssembly.Instance) {
+    const exports = instance.exports;
+    if (!(exports.memory instanceof WebAssembly.Memory) || exportedFunctions.some((name) => typeof exports[name] !== "function")) {
+      throw new TypeError("WASM module does not expose the Latech ABI");
+    }
+    this.native = exports as unknown as NativeExports;
+    if (this.native.latech_abi_version() !== 1) throw new Error("Unsupported Latech WASM ABI version");
+  }
+
+  private bytes(pointer: number, length: number, limit: number): Uint8Array {
+    const buffer = this.native.memory.buffer;
+    // wasm32 pointers may appear as signed i32 in JavaScript.
+    const offset = pointer >>> 0;
+    if (!Number.isInteger(length) || length < 0 || length > limit || offset + length > buffer.byteLength) {
+      throw new Error("Invalid Latech WASM memory range");
+    }
+    return new Uint8Array(buffer, offset, length);
+  }
+
+  private run<T>(operation: () => T): T {
+    if (this.disposed) throw new Error("This Latech engine has been disposed");
+    if (this.busy) throw new Error("A Latech instance cannot execute overlapping requests");
+    this.busy = true;
+    try {
+      return operation();
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) {
+        this.disposed = true;
+        throw new Error("The native Latech engine trapped; create a new instance before continuing", { cause: error });
+      }
+      throw error;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private response<T>(): { result: T; binary: Uint8Array } {
+    const output = this.bytes(this.native.latech_output_ptr(), this.native.latech_output_len(), MAX_OUTPUT);
+    const envelope = JSON.parse(decoder.decode(output)) as Envelope<T>;
+    if (envelope.ok === false) throw new ParseError(envelope.error);
+    if (envelope.ok !== true || !("result" in envelope)) throw new Error("Invalid Latech WASM response");
+    const binary = this.bytes(this.native.latech_binary_ptr(), this.native.latech_binary_len(), MAX_OUTPUT).slice();
+    return { result: envelope.result, binary };
+  }
+
+  private request<T>(request: Record<string, unknown>): { result: T; binary: Uint8Array } {
+    return this.run(() => {
+      const encoded = encoder.encode(JSON.stringify(request));
+      const maxInput = this.native.latech_max_input_len();
+      if (encoded.byteLength > maxInput) {
+        throw new ParseError({ code: "inputLimit", message: `Request exceeds the ${maxInput} byte bridge limit`, notes: [] });
+      }
+      if (this.native.latech_input_begin(encoded.byteLength) !== 1) throw new Error("Could not allocate the Latech request buffer");
+      this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
+      this.native.latech_execute();
+      return this.response<T>();
+    });
+  }
+
+  private fontId(font: unknown): number | undefined {
+    if (font === undefined) return undefined;
+    const stored = font !== null && typeof font === "object" ? this.fonts.get(font as LoadedFont) : undefined;
+    if (!stored || (font as LoadedFont).disposed) throw new TypeError("font must be a live font loaded by this Latech engine");
+    return stored.id;
+  }
+
+  private renderingOptions(options: Record<string, unknown>): Record<string, unknown> {
+    const result: Record<string, unknown> = { ...mathOptions(options) };
+    const font = this.fontId(options.font);
+    if (font !== undefined) result.font = font;
+    return result;
+  }
+
+  /** Upload a static TrueType/CFF1 font once, outside JSON. Retains an immutable
+   * native copy; caller bytes may be changed afterward. At most eight fonts and
+   * 16 MiB of font bytes may be retained by one engine. Parsing is repeated once
+   * per render request, then shared by all glyphs within that expression. */
+  loadFont(bytes: Uint8Array): LoadedFont {
+    if (!(bytes instanceof Uint8Array)) throw new TypeError("font bytes must be a Uint8Array");
+    if (bytes.buffer === this.native.memory.buffer) bytes = bytes.slice();
+    const native = this.native as FontExports;
+    if (fontExportedFunctions.some(name => typeof native[name] !== "function") || native.latech_font_abi_version() !== 1) {
+      throw new Error("This Latech WASM module does not support supplied fonts");
+    }
+    const { result } = this.run(() => {
+      const maxBytes = native.latech_max_font_bytes();
+      if (bytes.byteLength > maxBytes) throw new ParseError({ code: "fontLimit", message: `Font exceeds the ${maxBytes} byte font limit`, notes: [] });
+      if (native.latech_font_begin(bytes.byteLength) !== 1) return this.response<LoadedFontResult>();
+      this.bytes(native.latech_font_input_ptr(), bytes.byteLength, maxBytes).set(bytes);
+      native.latech_font_commit();
+      return this.response<LoadedFontResult>();
+    });
+    let released = false;
+    const engine = this;
+    const font: LoadedFont = Object.freeze({
+      byteLength: result.byteLength, postscriptName: result.postscriptName,
+      glyphCount: result.glyphCount, unitsPerEm: result.unitsPerEm, outlineFormat: result.outlineFormat,
+      get disposed() { return released || engine.disposed; },
+      dispose() {
+        if (released) return;
+        if (!engine.disposed) engine.run(() => { native.latech_font_release(result.id); engine.response<null>(); });
+        released = true;
+      },
+    });
+    this.fonts.set(font, { id: result.id });
+    return font;
+  }
+
+  renderMath(source: string, options?: MathOptions): RenderedMath {
+    if (typeof source !== "string") throw new TypeError("source must be a string");
+    const checked = objectOptions(options, ["displayMode", "macros", "font"]);
+    return this.request<RenderedMath>({ operation: "renderMath", source, options: this.renderingOptions(checked) }).result;
+  }
+
+  renderToString(source: string, options?: RenderOptions): string {
+    if (typeof source !== "string") throw new TypeError("source must be a string");
+    const checked = objectOptions(options, ["displayMode", "macros", "font", "throwOnError", "output"]);
+    const throwOnError = optionalBoolean(checked, "throwOnError") ?? true;
+    const output = checked.output ?? "svgAndMathml";
+    if (!["svgAndMathml", "svg", "mathml", "htmlAndMathml", "html"].includes(output as string)) {
+      throw new TypeError("Unsupported output format");
+    }
+    const nativeOptions = mathOptions(checked);
+    if (checked.font !== undefined) nativeOptions.font = checked.font as LoadedFont;
+    try {
+      const rendered = this.renderMath(source, nativeOptions);
+      if (output === "mathml") return rendered.mathml;
+      const mathml = output === "svgAndMathml" || output === "htmlAndMathml"
+        ? `<span class="latech-mathml" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap">${rendered.mathml}</span>`
+        : "";
+      const style = nativeOptions.displayMode ? "display:block;text-align:center" : "display:inline-block";
+      return `<span class="latech-math${nativeOptions.displayMode ? " latech-display" : ""}" style="${style}">${mathml}<span class="latech-svg"${mathml ? ' aria-hidden="true"' : ""}>${rendered.svg}</span></span>`;
+    } catch (error) {
+      if (!throwOnError && error instanceof ParseError && error.code === "compile") {
+        return `<span class="latech-error" role="alert" title="${escapeHtml(error.message)}" style="color:#b91c1c;white-space:pre-wrap">${escapeHtml(source)}</span>`;
+      }
+      throw error;
+    }
+  }
+
+  render(source: string, element: Element, options?: RenderOptions): void {
+    if (!element || typeof element !== "object" || !("innerHTML" in element)) throw new TypeError("element must be a DOM element");
+    element.innerHTML = this.renderToString(source, options);
+  }
+
+  compilePdf(source: string, options?: CompileOptions): CompiledPdf {
+    if (typeof source !== "string") throw new TypeError("source must be a string");
+    const checked = objectOptions(options, ["path", "files", "binaryFiles", "clock", "includeLayout"]);
+    if (checked.path !== undefined && typeof checked.path !== "string") throw new TypeError("path must be a string");
+    const { result, binary } = this.request<Omit<CompiledPdf, "pdf">>({
+      operation: "compilePdf", source, path: checked.path,
+      files: stringRecord(checked.files, "files"), binaryFiles: binaryRecord(checked.binaryFiles),
+      clock: jobClock(checked.clock),
+      includeLayout: optionalBoolean(checked, "includeLayout"),
+    });
+    return { ...result, pdf: binary };
+  }
+
+  analyze(source: string, options?: AnalyzeOptions): Analysis {
+    if (typeof source !== "string") throw new TypeError("source must be a string");
+    const checked = objectOptions(options, ["includeTokens"]);
+    return this.request<Analysis>({ operation: "analyze", source, includeTokens: optionalBoolean(checked, "includeTokens") }).result;
+  }
+
+  /** Native, unhinted TrueType/CFF1 rasterization. Pixels are top-down straight-alpha RGBA. */
+  rasterizeGlyph(character: string, options?: RasterGlyphOptions): RasterizedGlyph {
+    if (typeof character !== "string" || [...character].length !== 1 || (character.charCodeAt(0) >= 0xd800 && character.charCodeAt(0) <= 0xdfff && character.length === 1)) {
+      throw new TypeError("character must contain one Unicode scalar");
+    }
+    const checked = objectOptions(options, ["pixelsPerEm", "color", "subpixelRows", "font"]);
+    const {result, binary} = this.request<Omit<RasterizedGlyph, "rgba">>({operation:"rasterizeGlyph", source:character, ...rasterOptions(checked), font:this.fontId(checked.font)});
+    return {...result, rgba:binary};
+  }
+
+  /** Whole-expression software rendering in Rust, including transformed glyphs and rules. */
+  rasterizeMath(source: string, options?: RasterMathOptions): RasterizedMath {
+    if (typeof source !== "string") throw new TypeError("source must be a string");
+    const checked = objectOptions(options, ["displayMode", "macros", "pixelsPerEm", "color", "subpixelRows", "font"]);
+    const {result, binary} = this.request<Omit<RasterizedMath, "rgba">>({operation:"rasterizeMath", source, options:{...this.renderingOptions(checked), ...rasterOptions(checked)}});
+    return {...result, rgba:binary};
+  }
+
+  /** Release retained native buffers. Recreate the engine to use it again. */
+  dispose(): void {
+    if (this.busy) throw new Error("Cannot dispose an executing Latech instance");
+    if (!this.disposed) this.native.latech_reset();
+    this.disposed = true;
+  }
+}
+
+async function moduleBytes(source: unknown): Promise<ArrayBuffer | Uint8Array> {
+  if (source instanceof Uint8Array || source instanceof ArrayBuffer) return source;
+  if (typeof Response !== "undefined" && source instanceof Response) {
+    if (!source.ok) throw new Error(`Could not load Latech WASM: HTTP ${source.status}`);
+    return source.arrayBuffer();
+  }
+  if (!(source instanceof URL) && typeof source !== "string") throw new TypeError("Unsupported WASM source");
+  const url = source instanceof URL ? source : new URL(source, DEFAULT_WASM);
+  if (url.protocol === "file:") {
+    // Variable import keeps the browser bundle independent of Node typings/runtime.
+    const moduleName = "node:fs/promises";
+    const fs = await import(moduleName) as { readFile(path: URL): Promise<Uint8Array> };
+    return fs.readFile(url);
+  }
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not load Latech WASM: HTTP ${response.status}`);
+  return response.arrayBuffer();
+}
+
+/** Load in browsers or Node without wasm-bindgen, bundler plugins, or runtime dependencies. */
+export async function createLatechMath(source: WasmSource = DEFAULT_WASM): Promise<LatechMath> {
+  const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(await moduleBytes(source));
+  const instance = await WebAssembly.instantiate(module, {});
+  return new LatechMath(instance);
+}
+
+let defaultEngine: LatechMath | undefined;
+/** Initialize the optional module-level synchronous API. Keep the returned instance for disposal. */
+export async function init(source?: WasmSource): Promise<LatechMath> {
+  const engine = await createLatechMath(source);
+  defaultEngine?.dispose();
+  defaultEngine = engine;
+  return engine;
+}
+function initialized(): LatechMath {
+  if (!defaultEngine) throw new Error("Call await init() before using the module-level Latech API");
+  return defaultEngine;
+}
+export function renderMath(source: string, options?: MathOptions): RenderedMath { return initialized().renderMath(source, options); }
+export function renderToString(source: string, options?: RenderOptions): string { return initialized().renderToString(source, options); }
+export function render(source: string, element: Element, options?: RenderOptions): void { initialized().render(source, element, options); }
+export function compilePdf(source: string, options?: CompileOptions): CompiledPdf { return initialized().compilePdf(source, options); }
+export function analyze(source: string, options?: AnalyzeOptions): Analysis { return initialized().analyze(source, options); }
+export function rasterizeGlyph(character: string, options?: RasterGlyphOptions): RasterizedGlyph { return initialized().rasterizeGlyph(character, options); }
+export function rasterizeMath(source: string, options?: RasterMathOptions): RasterizedMath { return initialized().rasterizeMath(source, options); }
+export function loadFont(bytes: Uint8Array): LoadedFont { return initialized().loadFont(bytes); }

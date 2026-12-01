@@ -1,0 +1,152 @@
+//! TeX's scanner-status restrictions for outer macro meanings.
+//!
+//! Restriction belongs to the live raw-token scanner, rather than expansion:
+//! even an unexpanded argument or skipped branch must reject an outer call.
+//! Inspection and dont_expand operands explicitly suspend that restriction.
+
+use super::{Key, Meaning, TexEngine, TexToken, TexTokenKind};
+use crate::{CompileError, Origin, TraceNote};
+
+#[derive(Clone, Copy)]
+pub(super) enum ScannerStatus {
+    Defining,
+    Matching,
+    Skipping,
+    Absorbing,
+    Aligning,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScannerContext {
+    status: ScannerStatus,
+    origin: Origin,
+}
+
+impl TexEngine<'_> {
+    pub(super) fn scan_restricted<T>(
+        &mut self,
+        status: ScannerStatus,
+        origin: Origin,
+        scan: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        let previous = self
+            .scanner_context
+            .replace(ScannerContext { status, origin });
+        let result = scan(self);
+        self.scanner_context = previous;
+        result
+    }
+
+    pub(super) fn scan_normal<T>(
+        &mut self,
+        scan: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        let previous = self.scanner_context.take();
+        let result = scan(self);
+        self.scanner_context = previous;
+        result
+    }
+
+    /// The replacement part of def/edef remains a defining scan. Other
+    /// balanced operands establish their own absorbing context before calling
+    /// the shared list readers, including nested unexpanded conversions.
+    pub(super) fn scan_balanced<T>(
+        &mut self,
+        origin: Origin,
+        scan: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        if self
+            .scanner_context
+            .is_some_and(|context| matches!(context.status, ScannerStatus::Defining))
+        {
+            scan(self)
+        } else {
+            self.scan_restricted(ScannerStatus::Absorbing, origin, scan)
+        }
+    }
+
+    /// string, meaning, ifx, ifdefined and noexpand deliberately accept outer
+    /// meanings as operands, including inside an expanded definition.
+    pub(super) fn next_raw_normal(&mut self) -> Result<Option<TexToken>, CompileError> {
+        self.scan_normal(|engine| engine.next_raw())
+    }
+
+    pub(super) fn check_outer_validity(&self, token: TexToken) -> Result<(), CompileError> {
+        let Some(context) = self.scanner_context else {
+            return Ok(());
+        };
+        // The dont_expand marker changes an outer call into temporary relax.
+        // Its saved token identity still denotes the original outer macro.
+        // Frozen copied lists likewise enter scan_toks without get_next.
+        if self.raw_noexpand || self.raw_frozen {
+            return Ok(());
+        }
+        let key = match token.kind {
+            TexTokenKind::Control(id) => Key::Control(id),
+            TexTokenKind::Active(character) => Key::Active(character),
+            _ => return Ok(()),
+        };
+        if matches!(
+            self.bindings.get(&key),
+            Some(Meaning::Primitive(super::Primitive::Alignment(
+                super::alignments::Command::EndTemplate
+            )))
+        ) {
+            return Err(self.source_map.error(
+                token.origin,
+                "alignment template end was absorbed by another scanner",
+            ));
+        }
+        if !matches!(self.bindings.get(&key), Some(Meaning::Macro(definition)) if definition.outer)
+        {
+            return Ok(());
+        }
+        let context_name = match context.status {
+            ScannerStatus::Defining => "a macro definition",
+            ScannerStatus::Matching => "macro arguments",
+            ScannerStatus::Skipping => "skipped conditional text",
+            ScannerStatus::Absorbing => "a balanced token list",
+            ScannerStatus::Aligning => "an alignment preamble",
+        };
+        let mut error = self.source_map.error(
+            token.origin,
+            format!(
+                "forbidden outer control sequence {} while scanning {context_name}",
+                self.converted_token(token.kind, false, false),
+            ),
+        );
+        error.notes.push(TraceNote {
+            span: context.origin.span,
+            message: format!("scanning {context_name} started here"),
+        });
+        Err(error)
+    }
+
+    /// A physical file boundary is also an outer boundary. An input hook gets
+    /// its opportunity to finish the scan before the raw scanner calls this.
+    pub(super) fn check_scanner_file_end(&self) -> Result<(), CompileError> {
+        let Some(context) = self.scanner_context else {
+            return Ok(());
+        };
+        let context_name = match context.status {
+            ScannerStatus::Defining => "a macro definition",
+            ScannerStatus::Matching => "macro arguments",
+            ScannerStatus::Skipping => "skipped conditional text",
+            ScannerStatus::Absorbing => "a balanced token list",
+            ScannerStatus::Aligning => "an alignment preamble",
+        };
+        let end = self.source_base + self.source_limit;
+        let mut error = self.source_map.error(
+            Origin {
+                span: crate::Span { start: end, end },
+                expansion: None,
+            },
+            format!("file ended while scanning {context_name}"),
+        );
+        error.notes.push(TraceNote {
+            span: context.origin.span,
+            message: format!("scanning {context_name} started here"),
+        });
+        Err(error)
+    }
+}

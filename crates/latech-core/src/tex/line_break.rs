@@ -1,0 +1,719 @@
+//! Integer paragraph breaking over explicit TeX break opportunities.
+//!
+//! The caller supplies the category-aware horizontal list's metrics, including
+//! paragraph-end glue, and has already decided which discretionary breaks exist
+//! in this pass. No tokenization, hyphenation, glue-order coercion or box copying
+//! happens here. Background metrics contain left/right skips and, on an
+//! emergency pass, the additional finite stretch.
+
+use std::fmt;
+
+const INFINITE_BADNESS: u16 = 10_000;
+const OVERFULL_BADNESS: u16 = 10_001;
+const INFINITE_PENALTY: i64 = 10_000;
+const AWFUL_BAD: i64 = 0x3fff_ffff;
+
+/// Natural scaled-point width, normal/fil/fill/filll stretch, and finite shrink.
+/// Signed quantities are preserved: negative glue is legal TeX input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Widths {
+    pub width: i64,
+    pub stretch: [i64; 4],
+    pub shrink: i64,
+}
+
+impl Widths {
+    pub const ZERO: Self = Self {
+        width: 0,
+        stretch: [0; 4],
+        shrink: 0,
+    };
+
+    pub fn checked_add(self, other: Self) -> Result<Self, LineBreakError> {
+        let mut result = Self {
+            width: add(self.width, other.width)?,
+            shrink: add(self.shrink, other.shrink)?,
+            ..Self::ZERO
+        };
+        for (result, (left, right)) in result
+            .stretch
+            .iter_mut()
+            .zip(self.stretch.into_iter().zip(other.stretch))
+        {
+            *result = add(left, right)?;
+        }
+        Ok(result)
+    }
+
+    pub fn checked_sub(self, other: Self) -> Result<Self, LineBreakError> {
+        let mut result = Self {
+            width: subtract(self.width, other.width)?,
+            shrink: subtract(self.shrink, other.shrink)?,
+            ..Self::ZERO
+        };
+        for (result, (left, right)) in result
+            .stretch
+            .iter_mut()
+            .zip(self.stretch.into_iter().zip(other.stretch))
+        {
+            *result = subtract(left, right)?;
+        }
+        Ok(result)
+    }
+}
+
+/// A possible break immediately before `nodes[at]`.
+///
+/// A line following this break begins at `nodes[next]` with `post` added. The
+/// line ending here includes `pre`, but not the unbroken material starting at
+/// `at`. Thus a discretionary's replacement nodes belong in `nodes[at..next]`;
+/// its pre- and post-break lists belong in these explicit additions.
+///
+/// Penalties >=10000 prohibit a break; penalties <=-10000 force it. A final
+/// break is also treated as hyphenated for TeX's final-hyphen demerits.
+#[derive(Clone, Copy, Debug)]
+pub struct Breakpoint {
+    pub at: usize,
+    pub next: usize,
+    pub pre: Widths,
+    pub post: Widths,
+    pub penalty: i64,
+    pub hyphenated: bool,
+    pub final_break: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineGeometry {
+    pub indent: i64,
+    pub width: i64,
+}
+
+/// Shapes use actual TeX line numbers, including `initial_line`/prevgraf.
+#[derive(Clone, Debug)]
+pub enum LineShape {
+    Constant {
+        width: i64,
+    },
+    Hanging {
+        width: i64,
+        indent: i64,
+        after: i64,
+    },
+    /// Entry one describes line one; the final entry repeats indefinitely.
+    Explicit(Vec<LineGeometry>),
+}
+
+impl LineShape {
+    pub fn at(&self, line_number: usize) -> Result<LineGeometry, LineBreakError> {
+        if line_number == 0 {
+            return Err(LineBreakError::InvalidInput("line numbers start at one"));
+        }
+        match self {
+            Self::Constant { width } => Ok(LineGeometry {
+                indent: 0,
+                width: *width,
+            }),
+            Self::Hanging {
+                width, indent: 0, ..
+            } => Ok(LineGeometry {
+                indent: 0,
+                width: *width,
+            }),
+            Self::Hanging {
+                width,
+                indent,
+                after,
+            } => {
+                let count = after
+                    .checked_abs()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or(LineBreakError::ArithmeticOverflow("hanging line count"))?;
+                let hanging = if *after < 0 {
+                    line_number <= count
+                } else {
+                    line_number > count
+                };
+                if hanging {
+                    Ok(LineGeometry {
+                        indent: (*indent).max(0),
+                        width: subtract(
+                            *width,
+                            indent
+                                .checked_abs()
+                                .ok_or(LineBreakError::ArithmeticOverflow("hanging indentation"))?,
+                        )?,
+                    })
+                } else {
+                    Ok(LineGeometry {
+                        indent: 0,
+                        width: *width,
+                    })
+                }
+            }
+            Self::Explicit(lines) => lines
+                .get((line_number - 1).min(lines.len().saturating_sub(1)))
+                .copied()
+                .ok_or(LineBreakError::InvalidInput("empty paragraph shape")),
+        }
+    }
+
+    fn last_special_line(&self) -> Result<usize, LineBreakError> {
+        match self {
+            Self::Constant { .. } | Self::Hanging { indent: 0, .. } => Ok(0),
+            Self::Hanging { after, .. } => after
+                .checked_abs()
+                .and_then(|value| usize::try_from(value).ok())
+                .ok_or(LineBreakError::ArithmeticOverflow("hanging line count")),
+            Self::Explicit(lines) if !lines.is_empty() => Ok(lines.len() - 1),
+            Self::Explicit(_) => Err(LineBreakError::InvalidInput("empty paragraph shape")),
+        }
+    }
+}
+
+/// Resource ceilings never cause approximate or greedy line selection.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub max_nodes: usize,
+    pub max_breakpoints: usize,
+    pub max_active: usize,
+    pub max_passive: usize,
+    pub max_evaluations: usize,
+    pub max_lines: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_nodes: 1_000_000,
+            max_breakpoints: 262_144,
+            max_active: 65_536,
+            max_passive: 1_000_000,
+            max_evaluations: 16_000_000,
+            max_lines: 65_535,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Parameters {
+    pub shape: LineShape,
+    pub background: Widths,
+    pub threshold: i64,
+    pub final_pass: bool,
+    pub line_penalty: i64,
+    pub double_hyphen_demerits: i64,
+    pub final_hyphen_demerits: i64,
+    pub adjacent_fitness_demerits: i64,
+    pub looseness: i64,
+    pub initial_line: usize,
+    pub limits: Limits,
+}
+
+/// Integer-parameter defaults follow INITEX. A restored format supplies its own
+/// current paragraph parameters; plain TeX, for example, assigns other values.
+impl Default for Parameters {
+    fn default() -> Self {
+        Self {
+            shape: LineShape::Constant { width: 0 },
+            background: Widths::ZERO,
+            threshold: 10_000,
+            final_pass: true,
+            line_penalty: 0,
+            double_hyphen_demerits: 0,
+            final_hyphen_demerits: 0,
+            adjacent_fitness_demerits: 0,
+            looseness: 0,
+            initial_line: 1,
+            limits: Limits::default(),
+        }
+    }
+}
+
+/// Numeric values follow the ordering in TeX paragraph tracing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Fitness {
+    VeryLoose = 0,
+    Loose = 1,
+    Decent = 2,
+    Tight = 3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub breakpoint: usize,
+    pub line_number: usize,
+    pub geometry: LineGeometry,
+    pub shortfall: i64,
+    pub badness: u16,
+    pub fitness: Fitness,
+    /// This line's contribution, before the predecessor's total is added.
+    pub demerits: i64,
+    pub total_demerits: i64,
+    /// TeX's final-pass rescue; this line contributes zero demerits.
+    pub artificial: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Statistics {
+    pub evaluations: usize,
+    pub peak_active: usize,
+    pub passive_states: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParagraphBreaks {
+    pub lines: Vec<Line>,
+    pub total_demerits: i64,
+    pub actual_looseness: i64,
+    pub statistics: Statistics,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineBreakError {
+    InvalidInput(&'static str),
+    ArithmeticOverflow(&'static str),
+    LimitExceeded(&'static str),
+    AllocationFailed,
+    /// The caller may insert discretionary opportunities or try its next pass.
+    NoFeasibleSolution,
+}
+
+impl fmt::Display for LineBreakError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInput(message) => {
+                write!(formatter, "invalid paragraph metrics: {message}")
+            }
+            Self::ArithmeticOverflow(message) => {
+                write!(formatter, "paragraph arithmetic overflow: {message}")
+            }
+            Self::LimitExceeded(message) => {
+                write!(formatter, "paragraph limit exceeded: {message}")
+            }
+            Self::AllocationFailed => formatter.write_str("unable to allocate paragraph state"),
+            Self::NoFeasibleSolution => formatter.write_str("no feasible line breaks in this pass"),
+        }
+    }
+}
+
+impl std::error::Error for LineBreakError {}
+
+#[derive(Clone, Copy)]
+struct Active {
+    next: usize,
+    post: Widths,
+    line: usize,
+    fitness: Fitness,
+    hyphenated: bool,
+    demerits: i64,
+    passive: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct Passive {
+    previous: Option<usize>,
+    line: Line,
+}
+
+#[derive(Clone, Copy)]
+struct Candidate {
+    previous: Option<usize>,
+    line: Line,
+}
+
+/// Solve one TeX paragraph-breaking pass using integer metrics and prefix sums.
+///
+/// `breakpoints` must be in nondecreasing `at` order. Its final entry must be a
+/// forced final break at `nodes.len()`, with `next == nodes.len()`. The caller
+/// includes paragraph-fill glue in `nodes`, and supplies discretionary-specific
+/// `pre`/`post` metrics without changing the unbroken replacement metrics.
+///
+/// This follows TeX's active-state retirement, fitness pruning, tie order,
+/// equivalent future-line classes, looseness and final-pass artificial demerits.
+/// It does not silently switch algorithms when a resource limit is reached.
+pub fn solve(
+    nodes: &[Widths],
+    breakpoints: &[Breakpoint],
+    parameters: &Parameters,
+) -> Result<ParagraphBreaks, LineBreakError> {
+    validate(nodes, breakpoints, parameters)?;
+    let mut prefix = Vec::new();
+    reserve(&mut prefix, nodes.len() + 1)?;
+    prefix.push(Widths::ZERO);
+    for &node in nodes {
+        prefix.push(prefix.last().copied().unwrap().checked_add(node)?);
+    }
+    let last_special = parameters.shape.last_special_line()?;
+    let mut active = Vec::new();
+    let mut next = Vec::new();
+    let mut passive = Vec::new();
+    reserve(&mut active, 1)?;
+    active.push(Active {
+        next: 0,
+        post: Widths::ZERO,
+        line: parameters.initial_line,
+        fitness: Fitness::Decent,
+        hyphenated: false,
+        demerits: 0,
+        passive: None,
+    });
+    let mut statistics = Statistics {
+        peak_active: 1,
+        ..Statistics::default()
+    };
+    for (index, breakpoint) in breakpoints.iter().enumerate() {
+        if breakpoint.penalty >= INFINITE_PENALTY {
+            continue;
+        }
+        next.clear();
+        let mut live = active.len();
+        let mut cursor = 0usize;
+        while cursor < active.len() {
+            let class = line_class(active[cursor].line, last_special, parameters.looseness);
+            let mut minimum = AWFUL_BAD;
+            let mut best: [Option<Candidate>; 4] = [None; 4];
+            while cursor < active.len()
+                && line_class(active[cursor].line, last_special, parameters.looseness) == class
+            {
+                let state = active[cursor];
+                cursor += 1;
+                if statistics.evaluations == parameters.limits.max_evaluations {
+                    return Err(LineBreakError::LimitExceeded("candidate evaluations"));
+                }
+                statistics.evaluations += 1;
+                let geometry = parameters.shape.at(state.line)?;
+                let widths = prefix[breakpoint.at]
+                    .checked_sub(prefix[state.next])?
+                    .checked_add(state.post)?
+                    .checked_add(breakpoint.pre)?
+                    .checked_add(parameters.background)?;
+                let shortfall = subtract(geometry.width, widths.width)?;
+                let (badness, fitness) = classify(shortfall, widths)?;
+                let retires = badness > INFINITE_BADNESS || breakpoint.penalty <= -INFINITE_PENALTY;
+                let artificial =
+                    retires && parameters.final_pass && minimum == AWFUL_BAD && live == 1;
+                if retires {
+                    live -= 1;
+                } else {
+                    push_active(&mut next, state, parameters.limits.max_active)?;
+                }
+                if !artificial && i64::from(badness) > parameters.threshold.min(10_000) {
+                    continue;
+                }
+                let demerits = if artificial {
+                    0
+                } else {
+                    line_demerits(badness, fitness, state, breakpoint, parameters)?
+                };
+                let total = state
+                    .demerits
+                    .checked_add(demerits)
+                    .ok_or(LineBreakError::ArithmeticOverflow("total demerits"))?;
+                let fit = fitness as usize;
+                if total >= AWFUL_BAD
+                    || best[fit].is_some_and(|candidate| candidate.line.total_demerits < total)
+                {
+                    continue;
+                }
+                minimum = minimum.min(total);
+                best[fit] = Some(Candidate {
+                    previous: state.passive,
+                    line: Line {
+                        breakpoint: index,
+                        line_number: state.line,
+                        geometry,
+                        shortfall,
+                        badness,
+                        fitness,
+                        demerits,
+                        total_demerits: total,
+                        artificial,
+                    },
+                });
+            }
+            if minimum < AWFUL_BAD {
+                let cutoff = i128::from(minimum)
+                    .checked_add(i128::from(parameters.adjacent_fitness_demerits).abs())
+                    .unwrap_or(i128::MAX)
+                    .min(i128::from(AWFUL_BAD - 1));
+                for candidate in best.into_iter().flatten() {
+                    if i128::from(candidate.line.total_demerits) > cutoff {
+                        continue;
+                    }
+                    if live == parameters.limits.max_active {
+                        return Err(LineBreakError::LimitExceeded("active states"));
+                    }
+                    if candidate.line.line_number - parameters.initial_line
+                        >= parameters.limits.max_lines
+                    {
+                        return Err(LineBreakError::LimitExceeded("lines"));
+                    }
+                    if passive.len() == parameters.limits.max_passive {
+                        return Err(LineBreakError::LimitExceeded("passive states"));
+                    }
+                    reserve(&mut passive, 1)?;
+                    let passive_index = passive.len();
+                    passive.push(Passive {
+                        previous: candidate.previous,
+                        line: candidate.line,
+                    });
+                    let state =
+                        Active {
+                            next: breakpoint.next,
+                            post: breakpoint.post,
+                            line: candidate.line.line_number.checked_add(1).ok_or(
+                                LineBreakError::ArithmeticOverflow("paragraph line number"),
+                            )?,
+                            fitness: candidate.line.fitness,
+                            hyphenated: breakpoint.hyphenated || breakpoint.final_break,
+                            demerits: candidate.line.total_demerits,
+                            passive: Some(passive_index),
+                        };
+                    push_active(&mut next, state, parameters.limits.max_active)?;
+                    live += 1;
+                    statistics.peak_active = statistics.peak_active.max(live);
+                }
+            }
+        }
+        std::mem::swap(&mut active, &mut next);
+        statistics.peak_active = statistics.peak_active.max(active.len());
+        if active.is_empty() {
+            return Err(LineBreakError::NoFeasibleSolution);
+        }
+    }
+    statistics.passive_states = passive.len();
+    finish(&active, &passive, parameters, statistics)
+}
+
+fn validate(
+    nodes: &[Widths],
+    breakpoints: &[Breakpoint],
+    parameters: &Parameters,
+) -> Result<(), LineBreakError> {
+    if nodes.len() > parameters.limits.max_nodes || nodes.len() == usize::MAX {
+        return Err(LineBreakError::LimitExceeded("input nodes"));
+    }
+    if breakpoints.len() > parameters.limits.max_breakpoints {
+        return Err(LineBreakError::LimitExceeded("breakpoints"));
+    }
+    if parameters.initial_line == 0 {
+        return Err(LineBreakError::InvalidInput("line numbers start at one"));
+    }
+    if parameters.limits.max_active == 0 {
+        return Err(LineBreakError::LimitExceeded("active states"));
+    }
+    let Some(final_break) = breakpoints.last() else {
+        return Err(LineBreakError::InvalidInput("missing final breakpoint"));
+    };
+    if !final_break.final_break
+        || final_break.penalty > -INFINITE_PENALTY
+        || final_break.at != nodes.len()
+        || final_break.next != nodes.len()
+    {
+        return Err(LineBreakError::InvalidInput(
+            "last breakpoint must force the end of the node list",
+        ));
+    }
+    let mut previous = 0usize;
+    for (index, breakpoint) in breakpoints.iter().enumerate() {
+        if breakpoint.at < previous
+            || breakpoint.at > breakpoint.next
+            || breakpoint.next > nodes.len()
+        {
+            return Err(LineBreakError::InvalidInput(
+                "breakpoints must be ordered and refer to valid node boundaries",
+            ));
+        }
+        if breakpoint.final_break && index + 1 != breakpoints.len() {
+            return Err(LineBreakError::InvalidInput("final breakpoint is not last"));
+        }
+        previous = breakpoint.at;
+    }
+    parameters.shape.at(parameters.initial_line)?;
+    Ok(())
+}
+
+fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), LineBreakError> {
+    values
+        .try_reserve(count)
+        .map_err(|_| LineBreakError::AllocationFailed)
+}
+
+fn push_active(
+    values: &mut Vec<Active>,
+    state: Active,
+    maximum: usize,
+) -> Result<(), LineBreakError> {
+    if values.len() == maximum {
+        return Err(LineBreakError::LimitExceeded("active states"));
+    }
+    reserve(values, 1)?;
+    values.push(state);
+    Ok(())
+}
+
+fn add(left: i64, right: i64) -> Result<i64, LineBreakError> {
+    left.checked_add(right)
+        .ok_or(LineBreakError::ArithmeticOverflow("width sum"))
+}
+
+fn subtract(left: i64, right: i64) -> Result<i64, LineBreakError> {
+    left.checked_sub(right)
+        .ok_or(LineBreakError::ArithmeticOverflow("width difference"))
+}
+
+fn line_class(line: usize, last_special: usize, looseness: i64) -> usize {
+    if looseness == 0 {
+        line.min(last_special)
+    } else {
+        line
+    }
+}
+
+/// TeX's deterministic integer approximation to 100(t/s)^3, capped at 10000.
+/// Nonpositive available stretch/shrink yields infinite badness unless t=0.
+pub fn badness(t: i64, s: i64) -> Result<u16, LineBreakError> {
+    if t < 0 {
+        return Err(LineBreakError::InvalidInput(
+            "badness requires nonnegative excess",
+        ));
+    }
+    if t == 0 {
+        return Ok(0);
+    }
+    if s <= 0 {
+        return Ok(INFINITE_BADNESS);
+    }
+    let ratio = if t <= 7_230_584 {
+        i128::from(t) * 297 / i128::from(s)
+    } else if s >= 1_663_497 {
+        i128::from(t) / i128::from(s / 297)
+    } else {
+        i128::from(t)
+    };
+    if ratio > 1290 {
+        Ok(INFINITE_BADNESS)
+    } else {
+        Ok(((ratio * ratio * ratio + 131_072) / 262_144) as u16)
+    }
+}
+
+fn classify(shortfall: i64, widths: Widths) -> Result<(u16, Fitness), LineBreakError> {
+    if shortfall > 0 {
+        if widths.stretch[1..].iter().any(|&amount| amount != 0) {
+            return Ok((0, Fitness::Decent));
+        }
+        let value = badness(shortfall, widths.stretch[0])?;
+        Ok((
+            value,
+            if value > 99 {
+                Fitness::VeryLoose
+            } else if value > 12 {
+                Fitness::Loose
+            } else {
+                Fitness::Decent
+            },
+        ))
+    } else {
+        let excess = shortfall
+            .checked_neg()
+            .ok_or(LineBreakError::ArithmeticOverflow("line excess"))?;
+        let value = if excess > widths.shrink {
+            OVERFULL_BADNESS
+        } else {
+            badness(excess, widths.shrink)?
+        };
+        Ok((
+            value,
+            if value > 12 {
+                Fitness::Tight
+            } else {
+                Fitness::Decent
+            },
+        ))
+    }
+}
+
+fn line_demerits(
+    badness: u16,
+    fitness: Fitness,
+    previous: Active,
+    breakpoint: &Breakpoint,
+    parameters: &Parameters,
+) -> Result<i64, LineBreakError> {
+    let base = i128::from(parameters.line_penalty) + i128::from(badness);
+    let mut result = if base.abs() >= 10_000 {
+        100_000_000
+    } else {
+        base * base
+    };
+    let penalty = i128::from(breakpoint.penalty);
+    if penalty > 0 {
+        result += penalty * penalty;
+    } else if penalty > -10_000 {
+        result -= penalty * penalty;
+    }
+    if (breakpoint.hyphenated || breakpoint.final_break) && previous.hyphenated {
+        result += i128::from(if breakpoint.final_break {
+            parameters.final_hyphen_demerits
+        } else {
+            parameters.double_hyphen_demerits
+        });
+    }
+    if (i16::from(fitness as u8) - i16::from(previous.fitness as u8)).abs() > 1 {
+        result += i128::from(parameters.adjacent_fitness_demerits);
+    }
+    i64::try_from(result).map_err(|_| LineBreakError::ArithmeticOverflow("line demerits"))
+}
+
+fn finish(
+    active: &[Active],
+    passive: &[Passive],
+    parameters: &Parameters,
+    statistics: Statistics,
+) -> Result<ParagraphBreaks, LineBreakError> {
+    let mut best = 0usize;
+    for (index, state) in active.iter().enumerate().skip(1) {
+        if state.demerits < active[best].demerits {
+            best = index;
+        }
+    }
+    let optimum_line = active[best].line;
+    let mut actual_looseness = 0i64;
+    if parameters.looseness != 0 {
+        for (index, state) in active.iter().enumerate() {
+            let difference = i64::try_from(
+                i128::try_from(state.line).unwrap() - i128::try_from(optimum_line).unwrap(),
+            )
+            .map_err(|_| LineBreakError::ArithmeticOverflow("paragraph looseness"))?;
+            if (difference < actual_looseness && parameters.looseness <= difference)
+                || (difference > actual_looseness && parameters.looseness >= difference)
+                || (difference == actual_looseness && state.demerits < active[best].demerits)
+            {
+                best = index;
+                actual_looseness = difference;
+            }
+        }
+        if actual_looseness != parameters.looseness && !parameters.final_pass {
+            return Err(LineBreakError::NoFeasibleSolution);
+        }
+    }
+    let state = active[best];
+    let count = state.line - parameters.initial_line;
+    let mut lines = Vec::new();
+    reserve(&mut lines, count)?;
+    let mut cursor = state.passive;
+    while let Some(index) = cursor {
+        let entry = passive[index];
+        lines.push(entry.line);
+        cursor = entry.previous;
+    }
+    lines.reverse();
+    Ok(ParagraphBreaks {
+        lines,
+        total_demerits: state.demerits,
+        actual_looseness,
+        statistics,
+    })
+}

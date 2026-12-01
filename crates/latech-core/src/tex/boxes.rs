@@ -1,0 +1,4025 @@
+//! Native TeX restricted lists and box registers.
+//!
+//! Measurements remain integral scaled points. Immutable child lists are shared
+//! by `\copy`; each copy retains an independent, mutable box header. Register
+//! saves and destructive extraction follow TeX's assignment levels.
+
+use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
+use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo};
+use crate::{CompileError, Origin};
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+
+const UNITY: i64 = 65_536;
+const MAX_REGISTER: u16 = 32_767;
+// Recursive restricted-list execution must also remain safe on Windows' default
+// 1 MiB main-thread stack, including unoptimized binaries and nested scanners.
+const MAX_BOX_DEPTH: usize = 32;
+const MAX_LIST_NODES: usize = 131_072;
+const MAX_NODE_WORK: usize = 2_000_000;
+const IGNORE_DEPTH: i64 = -1_000 * UNITY;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BoxKind {
+    Horizontal,
+    Vertical,
+    Top,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FontGlyph {
+    pub(crate) font: u16,
+    pub(crate) character: char,
+    pub(crate) width: i64,
+    pub(crate) height: i64,
+    pub(crate) depth: i64,
+    pub(crate) italic: i64,
+    pub(crate) size: i64,
+    pub(crate) origin: Origin,
+    pub(crate) components: Option<Rc<[FontGlyph]>>,
+    /// Original TFM ligature boundary involvement, retained for hyphenation.
+    pub(crate) left_boundary_hit: bool,
+    pub(crate) right_boundary_hit: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum BoxNode {
+    Glyph(FontGlyph),
+    /// `None` is a running dimension, distinct from an explicit zero.
+    Rule {
+        width: Option<i64>,
+        height: Option<i64>,
+        depth: Option<i64>,
+        origin: Origin,
+    },
+    Glue {
+        spec: Glue,
+        origin: Origin,
+    },
+    Kern {
+        width: i64,
+        /// Explicit kerns may be discarded at a paragraph line boundary;
+        /// TFM ligature-program kerns retain their implicit font spacing.
+        explicit: bool,
+        origin: Origin,
+    },
+    /// Inline math boundary: a real discardable math node, distinct from kern.
+    MathBoundary {
+        width: i64,
+        after: bool,
+        origin: Origin,
+    },
+    /// TeX's discretionary alternatives. `replace` is the material retained
+    /// when no break is taken; it is never silently omitted by packing/paint.
+    Discretionary {
+        pre: Rc<[BoxNode]>,
+        post: Rc<[BoxNode]>,
+        replace: Rc<[BoxNode]>,
+        origin: Origin,
+    },
+    Penalty {
+        value: i64,
+        origin: Origin,
+    },
+    Mark {
+        class: u16,
+        tokens: Rc<[TexToken]>,
+        origin: Origin,
+    },
+    /// Unpacked vertical adjustment material. It migrates only when its
+    /// immediate horizontal list is packaged with adjustment collection.
+    Adjustment {
+        value: Rc<TexBox>,
+        pre: bool,
+        origin: Origin,
+    },
+    /// A real insertion node. Its natural list remains nonpainting until the
+    /// page builder extracts the selected portion into this insertion class.
+    Insertion {
+        class: u8,
+        value: Rc<TexBox>,
+        split_top_skip: Glue,
+        split_max_depth: i64,
+        float_cost: i64,
+        origin: Origin,
+    },
+    DeferredOutput(super::streams::DeferredOutput),
+    Special(super::specials::Special),
+    Language {
+        value: super::paragraph::Language,
+        origin: Origin,
+    },
+    Box {
+        value: Rc<TexBox>,
+        /// Positive is downwards in a horizontal list, rightwards in a
+        /// vertical list; the child's own dimensions remain unchanged.
+        shift: i64,
+        origin: Origin,
+    },
+}
+
+/// Walk a packed list's actual no-break material without allocating flattened
+/// copies. Discretionary sublists admit only glyphs, boxes, rules and kerns.
+/// A direct discretionary in vertical mode is an invalid TeX node list.
+pub(crate) struct NoBreakNodes<'a> {
+    main: std::slice::Iter<'a, BoxNode>,
+    replacement: Option<std::slice::Iter<'a, BoxNode>>,
+    replacement_origin: Option<Origin>,
+    horizontal: bool,
+    work: usize,
+    failed: bool,
+}
+
+impl<'a> NoBreakNodes<'a> {
+    pub(crate) fn new(nodes: &'a [BoxNode], horizontal: bool) -> Self {
+        Self {
+            main: nodes.iter(),
+            replacement: None,
+            replacement_origin: None,
+            horizontal,
+            work: 0,
+            failed: false,
+        }
+    }
+}
+
+impl<'a> Iterator for NoBreakNodes<'a> {
+    type Item = Result<&'a BoxNode, (Origin, &'static str)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        loop {
+            let (node, replacement) = if let Some(nodes) = &mut self.replacement {
+                if let Some(node) = nodes.next() {
+                    (node, true)
+                } else {
+                    self.replacement = None;
+                    self.replacement_origin = None;
+                    continue;
+                }
+            } else {
+                (self.main.next()?, false)
+            };
+            self.work += 1;
+            if replacement
+                && !matches!(
+                    node,
+                    BoxNode::Glyph(_)
+                        | BoxNode::Box { .. }
+                        | BoxNode::Rule { .. }
+                        | BoxNode::Kern { .. }
+                )
+            {
+                self.failed = true;
+                return Some(Err((
+                    self.replacement_origin
+                        .expect("replacement origin retained"),
+                    "improper node in discretionary replacement text",
+                )));
+            }
+            if let BoxNode::Discretionary {
+                replace, origin, ..
+            } = node
+            {
+                if !self.horizontal {
+                    self.failed = true;
+                    return Some(Err((*origin, "discretionary node in a vertical TeX list")));
+                }
+                if self.work > MAX_NODE_WORK || replace.len() > MAX_LIST_NODES {
+                    self.failed = true;
+                    return Some(Err((*origin, "discretionary list work limit exceeded")));
+                }
+                self.replacement = Some(replace.iter());
+                self.replacement_origin = Some(*origin);
+            } else {
+                return Some(Ok(node));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum GlueSign {
+    #[default]
+    Normal,
+    Stretch,
+    Shrink,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GlueSet {
+    pub(crate) sign: GlueSign,
+    pub(crate) order: u8,
+    pub(crate) numerator: i64,
+    pub(crate) denominator: i64,
+}
+
+impl GlueSet {
+    /// Resolve selected flex with cumulative rounding, as TeX's output routine
+    /// does. The caller starts `total` and `rounded` at zero for each list.
+    pub(crate) fn advance(self, glue: Glue, total: &mut i64, rounded: &mut i64) -> i64 {
+        let flex = match self.sign {
+            GlueSign::Normal => return glue.width,
+            GlueSign::Stretch => glue.stretch,
+            GlueSign::Shrink => glue.shrink,
+        };
+        if flex.order != self.order || self.denominator == 0 {
+            return glue.width;
+        }
+        *total += if self.sign == GlueSign::Shrink {
+            -flex.amount
+        } else {
+            flex.amount
+        };
+        // TeX stores a real glue ratio and rounds its cumulative product, not
+        // an exact rational product. Both the floating-point division and its
+        // order relative to multiplication matter at half-scaled-point ties.
+        // Web2C's zround adds a signed half and truncates toward zero; the
+        // actual addition also matters at an IEEE rounding boundary.
+        let ratio = self.numerator as f64 / self.denominator as f64;
+        let product = (ratio * *total as f64).clamp(-1_000_000_000.0, 1_000_000_000.0);
+        let next = if product >= 0.0 {
+            (product + 0.5) as i64
+        } else {
+            (product - 0.5) as i64
+        };
+        let adjustment = next - *rounded;
+        *rounded = next;
+        glue.width + adjustment
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TexBox {
+    pub(super) nesting: usize,
+    adjusted_marks: bool,
+    pub(crate) unresolved_alignment: bool,
+    pub(super) alignment_tail: Option<usize>,
+    pub(crate) kind: BoxKind,
+    pub(crate) width: i64,
+    pub(crate) height: i64,
+    pub(crate) depth: i64,
+    pub(crate) nodes: Rc<[BoxNode]>,
+    pub(crate) glue_set: GlueSet,
+    pub(crate) origin: Origin,
+}
+
+pub(super) struct MigratedBox {
+    pub(super) value: Rc<TexBox>,
+    pub(super) before: Vec<BoxNode>,
+    pub(super) after: Vec<BoxNode>,
+}
+
+pub(super) struct Builder {
+    pub(super) kind: BoxKind,
+    pub(super) paragraph: bool,
+    pub(super) adjusted_marks: bool,
+    pub(super) nodes: Vec<BoxNode>,
+    pub(super) word: Vec<FontGlyph>,
+    pub(super) word_left_boundary: bool,
+    pub(super) language: u8,
+    pub(super) prevdepth: i64,
+    pub(super) prev_graf: i64,
+    pub(super) spacefactor: i64,
+    pub(super) body_depth: usize,
+    pub(super) packing_max_depth: i64,
+}
+
+pub(super) struct State {
+    registers: HashMap<u16, Rc<TexBox>>,
+    levels: HashMap<u16, usize>,
+    undo_levels: Vec<(u16, usize)>,
+    next: u16,
+    pub(super) active: Vec<Builder>,
+    pub(super) paragraphs: super::paragraph::State,
+    output: VecDeque<Rc<TexBox>>,
+    node_work: usize,
+    scanner_depth: usize,
+    pub(super) closed_insertion: Option<super::insertions::GroupSettings>,
+    sfcodes: HashMap<char, i64>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            registers: HashMap::new(),
+            levels: HashMap::new(),
+            undo_levels: Vec::new(),
+            next: 10,
+            active: Vec::new(),
+            paragraphs: super::paragraph::State::default(),
+            output: VecDeque::new(),
+            node_work: 0,
+            scanner_depth: 0,
+            closed_insertion: None,
+            sfcodes: HashMap::new(),
+        }
+    }
+}
+
+impl State {
+    /// The caller checks the top-level format boundary before taking this
+    /// snapshot. Register headers and immutable child lists survive; builders,
+    /// assignment saves and frontend output queues belong to the old job.
+    pub(super) fn clone_for_format(&self) -> Self {
+        Self {
+            registers: self.registers.clone(),
+            levels: HashMap::new(),
+            undo_levels: Vec::new(),
+            next: self.next,
+            active: Vec::new(),
+            paragraphs: self.paragraphs.clone_for_format(),
+            output: VecDeque::new(),
+            node_work: 0,
+            scanner_depth: 0,
+            closed_insertion: None,
+            sfcodes: self.sfcodes.clone(),
+        }
+    }
+
+    pub(super) fn format_boundary_error(&self) -> Option<&'static str> {
+        if !self.active.is_empty() || self.scanner_depth != 0 {
+            Some("cannot capture a format during restricted box construction")
+        } else if !self.undo_levels.is_empty() {
+            Some("cannot capture a format with pending box assignment saves")
+        } else if !self.output.is_empty() {
+            Some("cannot capture a format with unconsumed native box output")
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Command {
+    Setbox,
+    Newbox,
+    Hbox,
+    Vbox,
+    Vtop,
+    Vsplit,
+    Box,
+    Copy,
+    Wd,
+    Ht,
+    Dp,
+    Ifvoid,
+    Ifhbox,
+    Ifvbox,
+    Ifhmode,
+    Ifvmode,
+    Ifmmode,
+    Ifinner,
+    Vrule,
+    Hrule,
+    Kern,
+    Penalty,
+    Hskip,
+    Vskip,
+    Raise,
+    Lower,
+    Moveleft,
+    Moveright,
+    Unhbox,
+    Unhcopy,
+    Unvbox,
+    Unvcopy,
+    Lastbox,
+    Prevdepth,
+    Spacefactor,
+    Sfcode,
+    ItalicCorrection,
+    Noboundary,
+    Setlanguage,
+    Everyhbox,
+    Everyvbox,
+    Hfil,
+    Hfill,
+    Hss,
+    Hfilneg,
+    Vfil,
+    Vfill,
+    Vss,
+    Vfilneg,
+    Par,
+    Indent,
+    Noindent,
+    Parshape,
+    Prevgraf,
+    Discretionary,
+    DiscretionaryHyphen,
+}
+
+impl Command {
+    pub(super) fn assignment(self) -> bool {
+        matches!(
+            self,
+            Self::Setbox
+                | Self::Wd
+                | Self::Ht
+                | Self::Dp
+                | Self::Prevdepth
+                | Self::Spacefactor
+                | Self::Sfcode
+                | Self::Everyhbox
+                | Self::Everyvbox
+                | Self::Parshape
+                | Self::Prevgraf
+        )
+    }
+
+    pub(super) fn executable(self) -> bool {
+        !self.conditional()
+    }
+
+    pub(super) fn conditional(self) -> bool {
+        matches!(
+            self,
+            Self::Ifvoid
+                | Self::Ifhbox
+                | Self::Ifvbox
+                | Self::Ifhmode
+                | Self::Ifvmode
+                | Self::Ifmmode
+                | Self::Ifinner
+        )
+    }
+
+    pub(super) fn internal_integer(self) -> bool {
+        matches!(
+            self,
+            Self::Spacefactor | Self::Sfcode | Self::Parshape | Self::Prevgraf
+        )
+    }
+
+    pub(super) fn token_parameter(self) -> Option<u16> {
+        match self {
+            Self::Everyhbox => Some(40030),
+            Self::Everyvbox => Some(40031),
+            _ => None,
+        }
+    }
+
+    /// WEB append_glue shares these ordinary-point specifications between
+    /// horizontal/vertical lists and horizontal skips in math mode.
+    pub(super) fn fixed_glue(self) -> Option<Glue> {
+        let (order, amount, shrink) = match self {
+            Self::Hfil | Self::Vfil => (1, UNITY, false),
+            Self::Hfill | Self::Vfill => (2, UNITY, false),
+            Self::Hss | Self::Vss => (1, UNITY, true),
+            Self::Hfilneg | Self::Vfilneg => (1, -UNITY, false),
+            _ => return None,
+        };
+        Some(Glue {
+            width: 0,
+            stretch: Flex { amount, order },
+            shrink: if shrink {
+                Flex {
+                    amount: UNITY,
+                    order: 1,
+                }
+            } else {
+                Flex::default()
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Packing {
+    Natural,
+    To(i64),
+    Spread(i64),
+}
+
+impl TexEngine<'_> {
+    pub(super) fn append_special_node(
+        &mut self,
+        special: super::specials::Special,
+    ) -> Result<(), CompileError> {
+        let origin = special.origin;
+        self.append_box_node(BoxNode::Special(special), origin)
+    }
+    pub(super) fn seal_special_node(
+        &mut self,
+        special: super::specials::Special,
+    ) -> Result<(), CompileError> {
+        if let Some(sealed) = self.seal_alignment_tail_special(&special) {
+            return if sealed {
+                Ok(())
+            } else {
+                Err(self.source_map.error(
+                    special.origin,
+                    "special operand changed its linked alignment list",
+                ))
+            };
+        }
+        let tail = if let Some(builder) = self.boxes.active.last_mut() {
+            builder.nodes.last_mut()
+        } else if self.page.output_active {
+            self.page.output_nodes.last_mut()
+        } else {
+            self.page.builder.pending_tail_mut()
+        };
+        match tail {
+            Some(BoxNode::Special(saved)) if saved.origin == special.origin => {
+                *saved = special;
+                Ok(())
+            }
+            _ => Err(self.source_map.error(
+                special.origin,
+                "special operand changed its construction list",
+            )),
+        }
+    }
+    pub(super) fn append_deferred_output(
+        &mut self,
+        operation: super::streams::DeferredOutput,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let node = BoxNode::DeferredOutput(operation);
+        if self.in_source_math() {
+            self.append_source_math_passthrough(node, origin)
+        } else {
+            self.append_box_node(node, origin)
+        }
+    }
+    pub(super) fn count_source_node(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if self.boxes.node_work >= MAX_NODE_WORK {
+            return Err(self
+                .source_map
+                .error(origin, "TeX list node work budget exceeded"));
+        }
+        self.boxes.node_work += 1;
+        Ok(())
+    }
+    pub(super) fn current_list_tail(&self) -> Option<BoxNode> {
+        let tail = if self.current_alignment_tail().is_some() {
+            self.alignment_tail_node()
+        } else if let Some(builder) = self.boxes.active.last() {
+            builder.nodes.last().cloned()
+        } else if self.page.output_active {
+            self.current_output_tail().cloned()
+        } else {
+            self.page.builder.pending_tail().cloned()
+        };
+        if let Some(BoxNode::Discretionary { replace, .. }) = &tail {
+            // TeX stores replacement nodes physically after the disc. Tail
+            // queries see their final node, while lastbox/delete_last must
+            // leave replacement material protected by its discretionary.
+            replace.last().cloned().or(tail)
+        } else {
+            tail
+        }
+    }
+    pub(super) fn has_pending_box_word(&self) -> bool {
+        self.boxes
+            .active
+            .last()
+            .is_some_and(|builder| !builder.word.is_empty())
+    }
+    pub(super) fn delete_last_node(
+        &mut self,
+        command: super::page::Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.remove_alignment_tail_node(command) {
+            return Ok(());
+        }
+        if self.boxes.active.is_empty() && !self.page.output_active {
+            if self.runtime.native_bootstrap {
+                return Err(self
+                    .source_map
+                    .error(origin, "last-node removal requires a supported TeX list"));
+            }
+            if self.page.builder.pending_tail().is_none() {
+                if command == super::page::Command::Unskip
+                    && self.page.builder.last_skip().is_none()
+                {
+                    return Ok(());
+                }
+                return Err(self.source_map.error(
+                    origin,
+                    "cannot remove a node already passed to the outer TeX page builder",
+                ));
+            }
+            let remove = matches!(
+                (command, self.page.builder.pending_tail()),
+                (super::page::Command::Unskip, Some(BoxNode::Glue { .. }))
+                    | (super::page::Command::Unkern, Some(BoxNode::Kern { .. }))
+                    | (
+                        super::page::Command::Unpenalty,
+                        Some(BoxNode::Penalty { .. })
+                    )
+            );
+            if remove {
+                self.page.builder.pop_pending_tail();
+            }
+            return Ok(());
+        }
+        let nodes = if let Some(builder) = self.boxes.active.last_mut() {
+            &mut builder.nodes
+        } else if self.page.output_active {
+            &mut self.page.output_nodes
+        } else {
+            return Err(self.source_map.error(
+                origin,
+                "cannot remove a node already passed to the outer TeX page builder",
+            ));
+        };
+        let remove = matches!(
+            (command, nodes.last()),
+            (super::page::Command::Unskip, Some(BoxNode::Glue { .. }))
+                | (super::page::Command::Unkern, Some(BoxNode::Kern { .. }))
+                | (
+                    super::page::Command::Unpenalty,
+                    Some(BoxNode::Penalty { .. })
+                )
+        );
+        if remove {
+            nodes.pop();
+        }
+        Ok(())
+    }
+    pub(super) fn pack_page_nodes(
+        &self,
+        nodes: Vec<BoxNode>,
+        target: i64,
+        max_depth: i64,
+        origin: Origin,
+    ) -> Result<Rc<TexBox>, CompileError> {
+        self.pack_vertical_nodes(nodes, Packing::To(target), max_depth, origin)
+    }
+    pub(super) fn page_output_box_is_void(&self) -> bool {
+        !self.boxes.registers.contains_key(&255)
+    }
+    pub(super) fn take_page_output_box(&mut self) -> Option<Rc<TexBox>> {
+        self.extract_box(255, false)
+    }
+    pub(super) fn store_page_output_box(&mut self, value: Option<Rc<TexBox>>) {
+        for undo in &mut self.undo {
+            if let Undo::Box(index, previous) = undo
+                && *index == 255
+            {
+                *previous = value.clone();
+            }
+        }
+        for (index, level) in &mut self.boxes.undo_levels {
+            if *index == 255 {
+                *level = 0;
+            }
+        }
+        self.store_box(255, value);
+        self.boxes.levels.insert(255, 0);
+    }
+
+    pub(super) fn page_insertion_settings(
+        &self,
+        class: u8,
+        first: bool,
+        origin: Origin,
+    ) -> Result<super::page_break::InsertionSettings, super::page_break::BreakError> {
+        let error = |message| super::page_break::BreakError { origin, message };
+        let initial_height = if first {
+            match self.boxes.registers.get(&u16::from(class)) {
+                Some(value) if value.kind == BoxKind::Horizontal => {
+                    return Err(error("insertion class box must be vertical"));
+                }
+                Some(value) => value
+                    .height
+                    .checked_add(value.depth)
+                    .ok_or_else(|| error("insertion class box height arithmetic overflow"))?,
+                None => 0,
+            }
+        } else {
+            0
+        };
+        Ok(super::page_break::InsertionSettings {
+            factor: self.count_value(u16::from(class)),
+            limit: self
+                .measurement_value(RegisterKind::Dimen, u16::from(class))
+                .width,
+            skip: self.measurement_value(RegisterKind::Skip, u16::from(class)),
+            initial_height,
+        })
+    }
+
+    pub(super) fn insertion_box_value(
+        &self,
+        class: u8,
+        origin: Origin,
+    ) -> Result<Option<Rc<TexBox>>, CompileError> {
+        let value = self.boxes.registers.get(&u16::from(class));
+        if value.is_some_and(|value| value.kind == BoxKind::Horizontal) {
+            return Err(self
+                .source_map
+                .error(origin, "insertion class box must be vertical"));
+        }
+        Ok(value.cloned())
+    }
+
+    pub(super) fn charge_repacked_nodes(
+        &mut self,
+        work: usize,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if work > MAX_NODE_WORK.saturating_sub(self.boxes.node_work) {
+            return Err(self
+                .source_map
+                .error(origin, "box list node budget exceeded"));
+        }
+        self.boxes.node_work += work;
+        Ok(())
+    }
+
+    /// Direct vpack replacement preserves eq_level, like WEB vsplit/fire_up.
+    pub(super) fn replace_box_preserving_level(&mut self, index: u16, value: Option<Rc<TexBox>>) {
+        if self.boxes.levels.get(&index).copied().unwrap_or(0) == 0 {
+            for undo in &mut self.undo {
+                if let Undo::Box(saved, previous) = undo
+                    && *saved == index
+                {
+                    *previous = value.clone();
+                }
+            }
+        }
+        self.store_box(index, value);
+    }
+
+    /// Shared prune_page_top: insertion and mark/whatsit nodes survive before
+    /// the first box; discardable material is removed without changing marks.
+    pub(super) fn prune_vertical_top(
+        &self,
+        source: &[BoxNode],
+        mut top_skip: Glue,
+        origin: Origin,
+    ) -> Result<Vec<BoxNode>, CompileError> {
+        let mut nodes = Vec::new();
+        nodes.try_reserve_exact(source.len() + 1).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate pruned vertical list")
+        })?;
+        for (index, node) in source.iter().enumerate() {
+            match node {
+                BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {}
+                BoxNode::Mark { .. }
+                | BoxNode::Insertion { .. }
+                | BoxNode::DeferredOutput(_)
+                | BoxNode::Special(_)
+                | BoxNode::Language { .. } => nodes.push(node.clone()),
+                BoxNode::Box { .. } | BoxNode::Rule { .. } => {
+                    let height = match node {
+                        BoxNode::Box { value, .. } => value.height,
+                        BoxNode::Rule { height, .. } => height.unwrap_or(0),
+                        _ => unreachable!("vertical top box"),
+                    };
+                    top_skip.width = if top_skip.width > height {
+                        self.box_sum(top_skip.width, -height, origin)?
+                    } else {
+                        0
+                    };
+                    nodes.push(BoxNode::Glue {
+                        spec: top_skip,
+                        origin,
+                    });
+                    nodes.extend(source[index..].iter().cloned());
+                    break;
+                }
+                _ => {
+                    return Err(self
+                        .source_map
+                        .error(origin, "improper node while pruning a vertical TeX list"));
+                }
+            }
+        }
+        if nodes.len() > MAX_LIST_NODES {
+            return Err(self
+                .source_map
+                .error(origin, "box list node budget exceeded"));
+        }
+        Ok(nodes)
+    }
+    pub(super) fn empty_page_end_box(&self, origin: Origin) -> Result<Rc<TexBox>, CompileError> {
+        self.pack_box(
+            Builder {
+                kind: BoxKind::Horizontal,
+                paragraph: false,
+                adjusted_marks: false,
+                nodes: Vec::new(),
+                word: Vec::new(),
+                word_left_boundary: true,
+                language: 0,
+                prevdepth: IGNORE_DEPTH,
+                prev_graf: 0,
+                spacefactor: 1_000,
+                body_depth: 0,
+                packing_max_depth: 0,
+            },
+            Packing::To(self.measurement_value(RegisterKind::Dimen, 42002).width),
+            0,
+            origin,
+        )
+        .map(Rc::new)
+    }
+
+    pub(super) fn register_initialization_mode_primitives(&mut self) {
+        for (name, command) in [
+            ("ifhmode", Command::Ifhmode),
+            ("ifvmode", Command::Ifvmode),
+            ("ifmmode", Command::Ifmmode),
+            ("ifinner", Command::Ifinner),
+        ] {
+            let id = self.intern(name);
+            let primitive = Primitive::Box(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+
+    pub(super) fn box_before_group_close(&mut self) {
+        let maxdepth = self.measurement_value(RegisterKind::Dimen, 40013).width;
+        let depth = self.group_depth();
+        if let Some(builder) = self.boxes.active.last_mut()
+            && builder.body_depth == depth
+        {
+            builder.packing_max_depth = maxdepth;
+        }
+    }
+
+    pub(super) fn in_box_builder(&self) -> bool {
+        !self.boxes.active.is_empty()
+    }
+
+    pub(super) fn box_execution_boundary(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.flush_box_word(origin)
+    }
+
+    pub(super) fn append_text_character(
+        &mut self,
+        character: char,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.require_builder_axis(true, origin)?;
+        self.fix_source_language(origin)?;
+        let factor = self.sfcode(character);
+        let builder = self.boxes.active.last_mut().expect("active glyph builder");
+        if factor != 0 {
+            builder.spacefactor = if factor > 1_000 && builder.spacefactor < 1_000 {
+                1_000
+            } else {
+                factor
+            };
+        }
+        let Some(glyph) = self.box_font_glyph(character, origin)? else {
+            return self.flush_box_word_boundary(origin, false);
+        };
+        if self
+            .boxes
+            .active
+            .last()
+            .and_then(|builder| builder.word.last())
+            .is_some_and(|previous| previous.font != glyph.font)
+        {
+            self.flush_box_word(origin)?;
+        }
+        let builder = self.boxes.active.last_mut().expect("active glyph builder");
+        if builder.word.len() >= MAX_LIST_NODES {
+            return Err(self
+                .source_map
+                .error(origin, "box word glyph budget exceeded"));
+        }
+        builder.word.push(glyph);
+        Ok(())
+    }
+
+    pub(super) fn flush_box_word(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.flush_box_word_boundary(origin, true)
+    }
+    fn flush_box_word_boundary(
+        &mut self,
+        origin: Origin,
+        right_boundary: bool,
+    ) -> Result<(), CompileError> {
+        let Some(builder) = self.boxes.active.last_mut() else {
+            return Ok(());
+        };
+        let left_boundary = builder.word_left_boundary;
+        builder.word_left_boundary = true;
+        if builder.word.is_empty() {
+            return Ok(());
+        }
+        let word = std::mem::take(&mut builder.word);
+        let shaped = self.box_shape_word(&word, left_boundary, right_boundary)?;
+        for node in shaped {
+            self.append_box_node_raw(node, origin)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_discretionary_primitives(&mut self) {
+        for (name, command) in [
+            ("discretionary", Command::Discretionary),
+            ("-", Command::DiscretionaryHyphen),
+        ] {
+            let id = self.intern(name);
+            let primitive = Primitive::Box(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+
+    pub(super) fn register_box_primitives(&mut self) {
+        for (name, command) in [
+            ("setbox", Command::Setbox),
+            ("newbox", Command::Newbox),
+            ("hbox", Command::Hbox),
+            ("vbox", Command::Vbox),
+            ("vtop", Command::Vtop),
+            ("vsplit", Command::Vsplit),
+            ("box", Command::Box),
+            ("copy", Command::Copy),
+            ("wd", Command::Wd),
+            ("ht", Command::Ht),
+            ("dp", Command::Dp),
+            ("ifvoid", Command::Ifvoid),
+            ("ifhbox", Command::Ifhbox),
+            ("ifvbox", Command::Ifvbox),
+            ("vrule", Command::Vrule),
+            ("hrule", Command::Hrule),
+            ("kern", Command::Kern),
+            ("penalty", Command::Penalty),
+            ("hskip", Command::Hskip),
+            ("vskip", Command::Vskip),
+            ("raise", Command::Raise),
+            ("lower", Command::Lower),
+            ("moveleft", Command::Moveleft),
+            ("moveright", Command::Moveright),
+            ("unhbox", Command::Unhbox),
+            ("unhcopy", Command::Unhcopy),
+            ("unvbox", Command::Unvbox),
+            ("unvcopy", Command::Unvcopy),
+            ("lastbox", Command::Lastbox),
+            ("prevdepth", Command::Prevdepth),
+            ("spacefactor", Command::Spacefactor),
+            ("sfcode", Command::Sfcode),
+            ("/", Command::ItalicCorrection),
+            ("noboundary", Command::Noboundary),
+            ("setlanguage", Command::Setlanguage),
+            ("everyhbox", Command::Everyhbox),
+            ("everyvbox", Command::Everyvbox),
+            ("hfil", Command::Hfil),
+            ("hfill", Command::Hfill),
+            ("hss", Command::Hss),
+            ("hfilneg", Command::Hfilneg),
+            ("vfil", Command::Vfil),
+            ("vfill", Command::Vfill),
+            ("vss", Command::Vss),
+            ("vfilneg", Command::Vfilneg),
+        ] {
+            let id = self.intern(name);
+            self.bindings.insert(
+                Key::Control(id),
+                Meaning::Primitive(Primitive::Box(command)),
+            );
+            let private = self.intern(&format!("latech@{name}"));
+            self.bindings.insert(
+                Key::Control(private),
+                Meaning::Primitive(Primitive::Box(command)),
+            );
+        }
+    }
+
+    pub(crate) fn take_box_output(&mut self) -> Option<Rc<TexBox>> {
+        self.boxes.output.pop_front()
+    }
+
+    fn sfcode(&self, character: char) -> i64 {
+        self.boxes
+            .sfcodes
+            .get(&character)
+            .copied()
+            .unwrap_or_else(|| default_sfcode(character, self.runtime.native_bootstrap))
+    }
+
+    pub(super) fn restore_sfcode(&mut self, character: char, value: i64) {
+        if value == default_sfcode(character, self.runtime.native_bootstrap) {
+            self.boxes.sfcodes.remove(&character);
+        } else {
+            self.boxes.sfcodes.insert(character, value);
+        }
+    }
+
+    fn read_sfcode_character(&mut self, origin: Origin) -> Result<char, CompileError> {
+        let value = self.read_integer(origin)?;
+        u32::try_from(value)
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(|| self.source_map.error(origin, "invalid sfcode character"))
+    }
+
+    pub(super) fn box_internal_integer(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        match command {
+            Command::Prevgraf => Ok(self.paragraph_prev_graf()),
+            Command::Parshape => Ok(self.boxes.paragraphs.shape.len() as i64),
+            Command::Sfcode => {
+                let character = self.read_sfcode_character(origin)?;
+                Ok(self.sfcode(character))
+            }
+            Command::Spacefactor => {
+                if self.in_write_expansion() {
+                    return Err(self.source_map.error(
+                        origin,
+                        "spacefactor is unavailable while TeX write expansion has mode zero",
+                    ));
+                }
+                self.require_builder_axis(true, origin)?;
+                Ok(self
+                    .boxes
+                    .active
+                    .last()
+                    .expect("horizontal builder checked")
+                    .spacefactor)
+            }
+            _ => Err(self
+                .source_map
+                .error(origin, "expected internal box integer")),
+        }
+    }
+
+    pub(super) fn restore_box(&mut self, index: u16, value: Option<Rc<TexBox>>) {
+        let (saved, level) = self
+            .boxes
+            .undo_levels
+            .pop()
+            .expect("box save level accompanies Undo::Box");
+        debug_assert_eq!(saved, index);
+        self.store_box(index, value);
+        self.boxes.levels.insert(index, level);
+    }
+
+    fn store_box(&mut self, index: u16, value: Option<Rc<TexBox>>) {
+        match value {
+            Some(value) => {
+                self.boxes.registers.insert(index, value);
+            }
+            None => {
+                self.boxes.registers.remove(&index);
+            }
+        }
+    }
+
+    fn assign_box(&mut self, index: u16, value: Option<Rc<TexBox>>, global: bool) {
+        let global = self.effective_global(global);
+        if global {
+            for undo in &mut self.undo {
+                if let Undo::Box(saved, previous) = undo
+                    && *saved == index
+                {
+                    *previous = value.clone();
+                }
+            }
+            for (saved, level) in &mut self.boxes.undo_levels {
+                if *saved == index {
+                    *level = 0;
+                }
+            }
+        } else if !self.groups.is_empty() {
+            self.undo
+                .push(Undo::Box(index, self.boxes.registers.get(&index).cloned()));
+            let level = self.boxes.levels.get(&index).copied().unwrap_or(0);
+            self.boxes.undo_levels.push((index, level));
+        }
+        self.store_box(index, value);
+        self.boxes
+            .levels
+            .insert(index, if global { 0 } else { self.group_depth() });
+    }
+
+    fn extract_box(&mut self, index: u16, copy: bool) -> Option<Rc<TexBox>> {
+        if copy {
+            return self
+                .boxes
+                .registers
+                .get(&index)
+                .map(|value| Rc::new((**value).clone()));
+        }
+        let value = self.boxes.registers.remove(&index);
+        if self.boxes.levels.get(&index).copied().unwrap_or(0) == 0 {
+            for undo in &mut self.undo {
+                if let Undo::Box(saved, previous) = undo
+                    && *saved == index
+                {
+                    *previous = None;
+                }
+            }
+        }
+        value
+    }
+
+    pub(super) fn freeze_alignment_registers(&self, state: &mut State) -> Result<(), CompileError> {
+        for value in state.registers.values_mut() {
+            *value = self.snapshot_alignment_box(Rc::clone(value), value.origin)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stored_alignment_tail_is_live(&self, id: usize) -> bool {
+        let contains = |value: &Rc<TexBox>| {
+            self.alignment_node_contains_tail(
+                &BoxNode::Box {
+                    value: Rc::clone(value),
+                    shift: 0,
+                    origin: value.origin,
+                },
+                id,
+            )
+        };
+        self.boxes.registers.values().any(contains)
+            || self
+                .undo
+                .iter()
+                .any(|undo| matches!(undo, Undo::Box(_, Some(value)) if contains(value)))
+    }
+
+    fn read_box_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        u16::try_from(self.read_integer(origin)?)
+            .ok()
+            .filter(|index| *index <= MAX_REGISTER)
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "box register index must be 0..32767")
+            })
+    }
+
+    pub(super) fn box_condition(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<bool, CompileError> {
+        if matches!(
+            command,
+            Command::Ifhmode | Command::Ifvmode | Command::Ifmmode | Command::Ifinner
+        ) {
+            if self.in_write_expansion() {
+                return Ok(false);
+            }
+            // The unformatted profile starts in outer vertical mode. Its
+            // supported mode transitions include boxes, output routines and
+            // opted-in source paragraphs. Full math modes remain unfinished.
+            // Do not expose this profile's
+            // mode queries as working controls in the article renderer.
+            let kind = self.boxes.active.last().map(|builder| builder.kind);
+            if self.in_source_math() {
+                return Ok(command == Command::Ifmmode
+                    || (command == Command::Ifinner && !self.in_outer_display_math()));
+            }
+            return Ok(match command {
+                Command::Ifhmode => kind == Some(BoxKind::Horizontal),
+                Command::Ifvmode => kind != Some(BoxKind::Horizontal),
+                Command::Ifmmode => false,
+                Command::Ifinner => self
+                    .boxes
+                    .active
+                    .last()
+                    .map_or(self.page.output_active, |builder| !builder.paragraph),
+                _ => unreachable!("mode conditional"),
+            });
+        }
+        let index = self.read_box_index(origin)?;
+        let value = self.boxes.registers.get(&index);
+        Ok(match command {
+            Command::Ifvoid => value.is_none(),
+            Command::Ifhbox => value.is_some_and(|value| value.kind == BoxKind::Horizontal),
+            Command::Ifvbox => value.is_some_and(|value| value.kind != BoxKind::Horizontal),
+            _ => return Err(self.source_map.error(origin, "expected box conditional")),
+        })
+    }
+
+    pub(super) fn box_internal_dimension(
+        &mut self,
+        token: TexToken,
+    ) -> Result<Option<i64>, CompileError> {
+        let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind) else {
+            return Ok(None);
+        };
+        if command == Command::Prevdepth {
+            if self.in_source_math() {
+                return Err(self
+                    .source_map
+                    .error(token.origin, "prevdepth is unavailable in math mode"));
+            }
+            if self.in_write_expansion() {
+                return Err(self.source_map.error(
+                    token.origin,
+                    "prevdepth is unavailable while TeX write expansion has mode zero",
+                ));
+            }
+            if self.boxes.active.is_empty() && !self.runtime.native_bootstrap {
+                return Ok(Some(self.source_prevdepth()));
+            }
+            return Ok(Some(self.vertical_builder(token.origin)?.prevdepth));
+        }
+        if !matches!(command, Command::Wd | Command::Ht | Command::Dp) {
+            return Ok(None);
+        }
+        let index = self.read_box_index(token.origin)?;
+        Ok(Some(self.boxes.registers.get(&index).map_or(
+            0,
+            |value| match command {
+                Command::Wd => value.width,
+                Command::Ht => value.height,
+                _ => value.depth,
+            },
+        )))
+    }
+
+    pub(super) fn execute_box(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        global: bool,
+    ) -> Result<(), CompileError> {
+        if command == Command::Setbox && self.alignment_display_waiting() {
+            return Err(self.source_map.error(
+                origin,
+                "setbox is not allowed after an alignment inside a display",
+            ));
+        }
+        if matches!(
+            command,
+            Command::Par
+                | Command::Indent
+                | Command::Noindent
+                | Command::Parshape
+                | Command::Prevgraf
+        ) {
+            return self.execute_paragraph_command(command, origin, global);
+        }
+        if command == Command::Noboundary {
+            self.require_builder_axis(true, origin)?;
+            if global {
+                return Err(self
+                    .source_map
+                    .error(origin, "global prefix must precede a box assignment"));
+            }
+            self.flush_box_word_boundary(origin, false)?;
+            self.boxes
+                .active
+                .last_mut()
+                .expect("horizontal builder")
+                .word_left_boundary = false;
+            return Ok(());
+        }
+        self.flush_box_word(origin)?;
+        if global && !command.assignment() {
+            return Err(self
+                .source_map
+                .error(origin, "global prefix must precede a box assignment"));
+        }
+        match command {
+            Command::Setlanguage => self.set_source_language(origin),
+            Command::Noboundary => unreachable!("boundary handled before word flush"),
+            Command::Everyhbox | Command::Everyvbox => self.assign_toks(
+                command.token_parameter().expect("everybox register"),
+                global,
+                origin,
+            ),
+            Command::Newbox => {
+                let token = self.next_nonspace_raw()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing box allocation target")
+                })?;
+                let target = self.target_key(token, "box allocation")?;
+                let index = self.boxes.next;
+                if index > MAX_REGISTER {
+                    return Err(self
+                        .source_map
+                        .error(origin, "box register allocation exhausted"));
+                }
+                self.boxes.next += 1;
+                self.assign_meaning(target, Meaning::CharacterCode(u32::from(index)), true);
+                self.assign_box(index, None, true);
+                Ok(())
+            }
+            Command::Setbox => {
+                let index = self.read_box_index(origin)?;
+                self.consume_optional_equals()?;
+                let token = self
+                    .next_nonspace_expanded()?
+                    .ok_or_else(|| self.source_map.error(origin, "missing box after setbox"))?;
+                if !matches!(
+                    self.primitive_meaning(token.kind),
+                    Some(Primitive::Box(
+                        Command::Hbox
+                            | Command::Vbox
+                            | Command::Vtop
+                            | Command::Vsplit
+                            | Command::Box
+                            | Command::Copy
+                            | Command::Lastbox
+                    ))
+                ) {
+                    return Err(self.source_map.error(
+                        token.origin,
+                        "setbox requires hbox, vbox, vtop, vsplit, box, copy, or lastbox",
+                    ));
+                }
+                // prefixed_command completes a constructed box at its opening,
+                // before everybox/body execution. Copy/extraction completes here.
+                let previous_context = self.callbacks.box_assignment;
+                self.callbacks.box_assignment = true;
+                let value = self.read_box_specification(token);
+                let unopened = self.callbacks.box_assignment;
+                self.callbacks.box_assignment = previous_context;
+                let value = value?;
+                if value.as_ref().is_some_and(|(_, shift)| *shift != 0) {
+                    return Err(self
+                        .source_map
+                        .error(origin, "setbox does not accept a shifted box"));
+                }
+                self.assign_box(index, value.map(|(value, _)| value), global);
+                if unopened {
+                    self.complete_assignment()?;
+                }
+                Ok(())
+            }
+            Command::Wd | Command::Ht | Command::Dp => self.assign_box_dimension(command, origin),
+            Command::Prevdepth => {
+                self.consume_optional_equals()?;
+                let value = self.read_dimension(origin)?;
+                if self.boxes.active.is_empty() && !self.runtime.native_bootstrap {
+                    self.set_source_prevdepth(value);
+                    return Ok(());
+                }
+                self.vertical_builder(origin)?.prevdepth = value;
+                Ok(())
+            }
+            Command::Spacefactor => {
+                self.require_builder_axis(true, origin)?;
+                self.consume_optional_equals()?;
+                let value = self.read_integer(origin)?;
+                if !(1..=32_767).contains(&value) {
+                    return Err(self
+                        .source_map
+                        .error(origin, "spacefactor must be 1..32767"));
+                }
+                self.boxes
+                    .active
+                    .last_mut()
+                    .expect("horizontal builder checked")
+                    .spacefactor = value;
+                Ok(())
+            }
+            Command::Sfcode => {
+                let character = self.read_sfcode_character(origin)?;
+                self.consume_optional_equals()?;
+                let value = self.read_integer(origin)?;
+                if !(0..=32_767).contains(&value) {
+                    return Err(self.source_map.error(origin, "sfcode must be 0..32767"));
+                }
+                if self.effective_global(global) {
+                    for undo in &mut self.undo {
+                        if let Undo::Sfcode(saved, previous) = undo
+                            && *saved == character
+                        {
+                            *previous = value;
+                        }
+                    }
+                } else if !self.groups.is_empty() {
+                    self.undo
+                        .push(Undo::Sfcode(character, self.sfcode(character)));
+                }
+                self.restore_sfcode(character, value);
+                Ok(())
+            }
+            Command::Hbox
+            | Command::Vbox
+            | Command::Vtop
+            | Command::Vsplit
+            | Command::Box
+            | Command::Copy
+            | Command::Lastbox
+            | Command::Raise
+            | Command::Lower
+            | Command::Moveleft
+            | Command::Moveright => {
+                if let Some((value, shift)) = self.read_box_command(command, origin, true)? {
+                    self.emit_box(value, shift, origin)?;
+                }
+                Ok(())
+            }
+            Command::Unhbox | Command::Unhcopy | Command::Unvbox | Command::Unvcopy => {
+                self.unpackage_box(command, origin)
+            }
+            Command::Discretionary | Command::DiscretionaryHyphen => {
+                self.execute_discretionary(command, origin)
+            }
+            Command::Kern => {
+                let width = self.read_dimension(origin)?;
+                self.append_box_node(
+                    BoxNode::Kern {
+                        width,
+                        explicit: true,
+                        origin,
+                    },
+                    origin,
+                )
+            }
+            Command::Penalty => {
+                if self.boxes.active.is_empty() && self.runtime.native_bootstrap {
+                    return Err(self.source_map.error(
+                        origin,
+                        "penalty requires an active restricted TeX list; page building is not implemented",
+                    ));
+                }
+                let value = self.read_integer(origin)?;
+                self.append_box_node(BoxNode::Penalty { value, origin }, origin)?;
+                self.request_page_build();
+                Ok(())
+            }
+            Command::ItalicCorrection => {
+                self.require_builder_axis(true, origin)?;
+                let amount = match self.current_list_tail() {
+                    Some(BoxNode::Glyph(glyph)) => Some(glyph.italic),
+                    _ => None,
+                };
+                // WEB creates an explicit node even when a glyph's italic
+                // correction is zero. It still affects lastnodetype, unkern,
+                // paragraph break legality and leading-node pruning.
+                if let Some(amount) = amount {
+                    self.append_box_node(
+                        BoxNode::Kern {
+                            width: amount,
+                            explicit: true,
+                            origin,
+                        },
+                        origin,
+                    )?;
+                }
+                Ok(())
+            }
+            Command::Hskip | Command::Vskip => {
+                self.require_builder_axis(command == Command::Hskip, origin)?;
+                let spec = self.read_measurement(RegisterKind::Skip, origin)?;
+                self.append_box_node(BoxNode::Glue { spec, origin }, origin)
+            }
+            Command::Vrule | Command::Hrule => self.append_rule(command, origin),
+            Command::Hfil
+            | Command::Hfill
+            | Command::Hss
+            | Command::Hfilneg
+            | Command::Vfil
+            | Command::Vfill
+            | Command::Vss
+            | Command::Vfilneg => {
+                let horizontal = matches!(
+                    command,
+                    Command::Hfil | Command::Hfill | Command::Hss | Command::Hfilneg
+                );
+                self.require_builder_axis(horizontal, origin)?;
+                let spec = command.fixed_glue().expect("fixed skip command");
+                self.append_box_node(BoxNode::Glue { spec, origin }, origin)
+            }
+            _ => Err(self
+                .source_map
+                .error(origin, "box conditional used as an executable command")),
+        }
+    }
+
+    fn assign_box_dimension(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let index = self.read_box_index(origin)?;
+        self.consume_optional_equals()?;
+        let dimension = self.read_dimension(origin)?;
+        let Some(old) = self.boxes.registers.get(&index).cloned() else {
+            return Ok(());
+        };
+        let mut value = (*old).clone();
+        match command {
+            Command::Wd => value.width = dimension,
+            Command::Ht => value.height = dimension,
+            _ => value.depth = dimension,
+        }
+        let value = Rc::new(value);
+        // Intimate assignments do not save a new register value. Saved headers
+        // referring to this same box see the mutation; unrelated outer boxes do
+        // not. Copy headers are distinct even when their child lists are shared.
+        for undo in &mut self.undo {
+            if let Undo::Box(_, Some(previous)) = undo
+                && Rc::ptr_eq(previous, &old)
+            {
+                *previous = Rc::clone(&value);
+            }
+        }
+        self.boxes.registers.insert(index, value);
+        Ok(())
+    }
+
+    pub(super) fn read_box_specification(
+        &mut self,
+        token: TexToken,
+    ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
+        self.read_box_specification_context(token, false)
+    }
+
+    fn read_box_specification_context(
+        &mut self,
+        token: TexToken,
+        appended: bool,
+    ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
+        let command = match self.primitive_meaning(token.kind) {
+            Some(Primitive::Box(command)) => command,
+            _ => {
+                return Err(self.source_map.error(
+                    token.origin,
+                    "expected hbox, vbox, vtop, vsplit, box, copy, or shifted box",
+                ));
+            }
+        };
+        self.read_box_command(command, token.origin, appended)
+    }
+
+    fn read_box_command(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        appended: bool,
+    ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
+        if self.boxes.scanner_depth >= MAX_BOX_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "box specification nesting depth exceeded"));
+        }
+        self.boxes.scanner_depth += 1;
+        let result = self.read_box_command_inner(command, origin, appended);
+        self.boxes.scanner_depth -= 1;
+        result
+    }
+
+    fn read_box_command_inner(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        appended: bool,
+    ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
+        match command {
+            Command::Hbox | Command::Vbox | Command::Vtop => {
+                let kind = match command {
+                    Command::Hbox => BoxKind::Horizontal,
+                    Command::Vbox => BoxKind::Vertical,
+                    _ => BoxKind::Top,
+                };
+                Ok(Some((self.build_box(kind, origin, appended)?, 0)))
+            }
+            Command::Box | Command::Copy => {
+                let index = self.read_box_index(origin)?;
+                let value = self.extract_box(index, command == Command::Copy);
+                value
+                    .map(|value| {
+                        let value = if command == Command::Copy {
+                            self.snapshot_alignment_box(value, origin)?
+                        } else {
+                            value
+                        };
+                        Ok((value, 0))
+                    })
+                    .transpose()
+            }
+            Command::Vsplit => self
+                .split_box(origin)
+                .map(|value| value.map(|value| (value, 0))),
+            Command::Lastbox => {
+                if self.in_source_math() {
+                    return Err(self
+                        .source_map
+                        .error(origin, "lastbox is unavailable in math mode"));
+                }
+                if self.boxes.active.is_empty() && self.page.output_active {
+                    if let Some(value) = self.alignment_tail_lastbox() {
+                        return Ok(value.map(|value| (value, 0)));
+                    }
+                    return Ok(self.output_lastbox().map(|value| (value, 0)));
+                }
+                if !self.boxes.active.is_empty()
+                    && let Some(value) = self.alignment_tail_lastbox()
+                {
+                    return Ok(value.map(|value| (value, 0)));
+                }
+                let Some(builder) = self.boxes.active.last_mut() else {
+                    return Err(self
+                        .source_map
+                        .error(origin, "lastbox requires an active restricted list"));
+                };
+                if !matches!(builder.nodes.last(), Some(BoxNode::Box { value, .. }) if !value.unresolved_alignment)
+                {
+                    return Ok(None);
+                }
+                match builder.nodes.pop().expect("last box checked") {
+                    BoxNode::Box { value, .. } => Ok(Some((value, 0))),
+                    _ => unreachable!(),
+                }
+            }
+            Command::Raise | Command::Lower | Command::Moveleft | Command::Moveright => {
+                let horizontal = matches!(command, Command::Raise | Command::Lower);
+                if !(horizontal && self.in_source_math()) {
+                    self.require_builder_axis(horizontal, origin)?;
+                }
+                let amount = self.read_dimension(origin)?;
+                let next = self
+                    .next_nonspace_expanded()?
+                    .ok_or_else(|| self.source_map.error(origin, "missing shifted box"))?;
+                if !matches!(
+                    self.primitive_meaning(next.kind),
+                    Some(Primitive::Box(
+                        Command::Hbox
+                            | Command::Vbox
+                            | Command::Vtop
+                            | Command::Vsplit
+                            | Command::Box
+                            | Command::Copy
+                            | Command::Lastbox
+                    ))
+                ) {
+                    return Err(self
+                        .source_map
+                        .error(next.origin, "shift requires a box specification"));
+                }
+                let value = self.read_box_specification_context(next, appended)?;
+                let shift = if matches!(command, Command::Raise | Command::Moveleft) {
+                    -amount
+                } else {
+                    amount
+                };
+                value
+                    .map(|(value, previous)| {
+                        self.box_sum(previous, shift, origin)
+                            .map(|shift| (value, shift))
+                    })
+                    .transpose()
+            }
+            _ => Err(self
+                .source_map
+                .error(origin, "expected a box specification")),
+        }
+    }
+
+    fn split_box(&mut self, origin: Origin) -> Result<Option<Rc<TexBox>>, CompileError> {
+        let index = self.read_box_index(origin)?;
+        if !self.measurement_keyword("to", origin)? {
+            return Err(self
+                .source_map
+                .error(origin, "vsplit requires the keyword to"));
+        }
+        let target = self.read_dimension(origin)?;
+        self.reset_split_marks();
+        let Some(source) = self.boxes.registers.get(&index).cloned() else {
+            return Ok(None);
+        };
+        if source.kind == BoxKind::Horizontal {
+            return Err(self
+                .source_map
+                .error(origin, "vsplit needs a vertical TeX box"));
+        }
+        let max_depth = self
+            .measurement_value(RegisterKind::Dimen, super::parameters::SPLIT_MAX_DEPTH)
+            .width;
+        let split = self
+            .vertical_break(&source.nodes, target, max_depth, origin)?
+            .at;
+        // Repacking creates new list headers without changing the original
+        // immutable nodes. Bound repeated copying/splitting as well as input.
+        let work = source.nodes.len() + 1;
+        if work > MAX_NODE_WORK.saturating_sub(self.boxes.node_work) {
+            return Err(self
+                .source_map
+                .error(origin, "box list node budget exceeded"));
+        }
+        self.boxes.node_work += work;
+        let mut prefix = Vec::new();
+        prefix.try_reserve_exact(split).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate split box list")
+        })?;
+        prefix.extend(source.nodes[..split].iter().cloned());
+        for node in &prefix {
+            if let BoxNode::Mark {
+                class,
+                tokens,
+                origin,
+            } = node
+            {
+                self.record_split_mark(*class, Rc::clone(tokens), *origin)?;
+            }
+        }
+        let mut first = split;
+        let mut leading_marks = 0;
+        while let Some(node) = source.nodes.get(first) {
+            match node {
+                BoxNode::Mark { .. }
+                | BoxNode::Insertion { .. }
+                | BoxNode::DeferredOutput(_)
+                | BoxNode::Special(_)
+                | BoxNode::Language { .. } => leading_marks += 1,
+                BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {}
+                _ => break,
+            }
+            first += 1;
+        }
+        let remainder = if first == source.nodes.len() && leading_marks == 0 {
+            None
+        } else {
+            let has_box = first < source.nodes.len();
+            let count = source.nodes.len() - first + leading_marks + usize::from(has_box);
+            if count > MAX_LIST_NODES {
+                return Err(self
+                    .source_map
+                    .error(origin, "box list node budget exceeded"));
+            }
+            let mut nodes = Vec::new();
+            nodes.try_reserve_exact(count).map_err(|_| {
+                self.source_map
+                    .error(origin, "unable to allocate remaining box list")
+            })?;
+            nodes.extend(
+                source.nodes[split..first]
+                    .iter()
+                    .filter(|node| {
+                        matches!(
+                            node,
+                            BoxNode::Mark { .. }
+                                | BoxNode::Insertion { .. }
+                                | BoxNode::DeferredOutput(_)
+                                | BoxNode::Special(_)
+                                | BoxNode::Language { .. }
+                        )
+                    })
+                    .cloned(),
+            );
+            if has_box {
+                let first_height = match &source.nodes[first] {
+                    BoxNode::Box { value, .. } => value.height,
+                    BoxNode::Rule { height, .. } => height.unwrap_or(0),
+                    BoxNode::Glyph(glyph) => {
+                        return Err(self.source_map.error(
+                            glyph.origin,
+                            "glyph nodes cannot be pruned as a vertical TeX list",
+                        ));
+                    }
+                    _ => unreachable!("discardable top nodes pruned"),
+                };
+                let mut top_skip =
+                    self.measurement_value(RegisterKind::Skip, super::parameters::SPLIT_TOP_SKIP);
+                top_skip.width = if top_skip.width > first_height {
+                    self.box_sum(top_skip.width, -first_height, origin)?
+                } else {
+                    0
+                };
+                nodes.push(BoxNode::Glue {
+                    spec: top_skip,
+                    origin,
+                });
+            }
+            nodes.extend(source.nodes[first..].iter().cloned());
+            Some(self.pack_vertical_nodes(nodes, Packing::Natural, MAX_DIMENSION, origin)?)
+        };
+        let result = self.pack_vertical_nodes(prefix, Packing::To(target), max_depth, origin)?;
+        // WEB preserves eq_level: a local replacement restores its independent
+        // outer box, whereas an inherited global register stays split on unsave.
+        self.replace_box_preserving_level(index, remainder);
+        Ok(Some(result))
+    }
+
+    pub(super) fn append_mark_node(
+        &mut self,
+        class: u16,
+        tokens: Rc<[TexToken]>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.boxes.active.is_empty() && self.runtime.native_bootstrap {
+            return Err(self.source_map.error(
+                origin,
+                "mark requires a restricted TeX list; unrestricted page marks are not implemented",
+            ));
+        }
+        self.append_box_node(
+            BoxNode::Mark {
+                class,
+                tokens,
+                origin,
+            },
+            origin,
+        )
+    }
+
+    pub(super) fn pack_vertical_nodes(
+        &self,
+        nodes: Vec<BoxNode>,
+        packing: Packing,
+        max_depth: i64,
+        origin: Origin,
+    ) -> Result<Rc<TexBox>, CompileError> {
+        self.pack_box(
+            Builder {
+                kind: BoxKind::Vertical,
+                paragraph: false,
+                adjusted_marks: false,
+                nodes,
+                word: Vec::new(),
+                word_left_boundary: true,
+                language: 0,
+                prevdepth: IGNORE_DEPTH,
+                prev_graf: 0,
+                spacefactor: 1_000,
+                body_depth: 0,
+                packing_max_depth: max_depth,
+            },
+            packing,
+            max_depth,
+            origin,
+        )
+        .map(Rc::new)
+    }
+
+    pub(super) fn build_math_vcenter(
+        &mut self,
+        origin: Origin,
+    ) -> Result<Rc<TexBox>, CompileError> {
+        if self.boxes.active.len() >= MAX_BOX_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "vcenter/box nesting depth exceeded"));
+        }
+        let packing = if self.measurement_keyword("to", origin)? {
+            Packing::To(self.read_dimension(origin)?)
+        } else if self.measurement_keyword("spread", origin)? {
+            Packing::Spread(self.read_dimension(origin)?)
+        } else {
+            Packing::Natural
+        };
+        let boundary = self.group_depth();
+        self.begin_group(super::GroupKind::Brace, origin);
+        self.groups.last_mut().expect("vcenter group").source_type = 12;
+        // scan_spec installs group 12 before expanding its left-brace scan;
+        // the independent vertical nest and everyvbox start only afterwards.
+        self.scan_math_construction_brace(origin)?;
+        self.normal_source_paragraph();
+        let suspended = self.suspend_source_math();
+        let result = (|| {
+            self.boxes.active.push(Builder {
+                kind: BoxKind::Vertical,
+                paragraph: false,
+                adjusted_marks: false,
+                nodes: Vec::new(),
+                word: Vec::new(),
+                word_left_boundary: true,
+                language: 0,
+                prevdepth: IGNORE_DEPTH,
+                prev_graf: 0,
+                spacefactor: 1000,
+                body_depth: boundary + 1,
+                packing_max_depth: MAX_DIMENSION,
+            });
+            self.extra_replay_shared(self.tok_value(40031), false, origin)?;
+            self.read_box_body(BoxKind::Vertical, boundary, origin)?;
+            let builder = self.boxes.active.pop().expect("vcenter body builder");
+            // WEB vcenter uses vpack, whose depth is unconstrained. Explicit
+            // vboxes instead use vpackage with box_max_depth; confusing these
+            // changes the total size of a vcenter constructed with `to`.
+            self.pack_box(builder, packing, MAX_DIMENSION, origin)
+                .map(Rc::new)
+        })();
+        let unfinished_math = self.in_source_math();
+        self.restore_source_math(suspended);
+        if unfinished_math && result.is_ok() {
+            return Err(self
+                .source_map
+                .error(origin, "unfinished math inside vcenter"));
+        }
+        result
+    }
+
+    fn build_box(
+        &mut self,
+        kind: BoxKind,
+        origin: Origin,
+        appended: bool,
+    ) -> Result<Rc<TexBox>, CompileError> {
+        if self.boxes.active.len() >= MAX_BOX_DEPTH {
+            return Err(self.source_map.error(origin, "box nesting depth exceeded"));
+        }
+        let packing = if self.measurement_keyword("to", origin)? {
+            Packing::To(self.read_dimension(origin)?)
+        } else if self.measurement_keyword("spread", origin)? {
+            Packing::Spread(self.read_dimension(origin)?)
+        } else {
+            Packing::Natural
+        };
+        let opening = self.next_nonspace_expanded()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing opening brace for box")
+        })?;
+        if !matches!(
+            opening.kind,
+            TexTokenKind::Character(_, CatCode::BeginGroup)
+        ) {
+            return Err(self
+                .source_map
+                .error(opening.origin, "box body requires an opening brace"));
+        }
+        let boundary = self.group_depth();
+        // WEB uses adjusted_hbox_group only for a directly appended hbox in
+        // vertical mode. Stored boxes and hboxes inside horizontal lists keep
+        // their own marks. Outer article/page mode remains a separate boundary.
+        let adjusted_marks = kind == BoxKind::Horizontal
+            && !self.callbacks.box_assignment
+            && self
+                .boxes
+                .active
+                .last()
+                .is_none_or(|parent| parent.kind != BoxKind::Horizontal);
+        // WEB chooses the hbox group from box_context and the outer mode.
+        // A shipout/assignment is not an appended box; shifts preserve that
+        // context. This metadata does not alter the existing mark extraction.
+        let group_type = match kind {
+            BoxKind::Horizontal
+                if appended
+                    && !self.in_source_math()
+                    && self
+                        .boxes
+                        .active
+                        .last()
+                        .is_none_or(|parent| parent.kind != BoxKind::Horizontal) =>
+            {
+                3
+            }
+            BoxKind::Horizontal => 2,
+            BoxKind::Vertical => 4,
+            BoxKind::Top => 5,
+        };
+        // Packing dimensions and the opening token were scanned in the outer
+        // mode. Only the box body enters an independent restricted nest.
+        let suspended_math = self.suspend_source_math();
+        let restore_math = suspended_math.is_some();
+        let result = (|| {
+            self.begin_group(super::GroupKind::Brace, opening.origin);
+            self.groups.last_mut().expect("box group").source_type = group_type;
+            if kind != BoxKind::Horizontal && !self.runtime.native_bootstrap {
+                self.normal_source_paragraph();
+            }
+            self.boxes.active.push(Builder {
+                kind,
+                paragraph: false,
+                adjusted_marks,
+                nodes: Vec::new(),
+                word: Vec::new(),
+                word_left_boundary: true,
+                language: 0,
+                prevdepth: IGNORE_DEPTH,
+                prev_graf: 0,
+                spacefactor: 1_000,
+                body_depth: boundary + 1,
+                packing_max_depth: self.measurement_value(RegisterKind::Dimen, 40013).width,
+            });
+            let hook = self.tok_value(if kind == BoxKind::Horizontal {
+                40030
+            } else {
+                40031
+            });
+            self.extra_replay_shared(hook, false, origin)?;
+            if self.callbacks.box_assignment {
+                self.callbacks.box_assignment = false;
+                self.complete_assignment()?;
+            }
+            self.read_box_body(kind, boundary, origin)?;
+            let builder = self.boxes.active.pop().expect("active box body exists");
+            let boxmaxdepth = builder.packing_max_depth;
+            self.pack_box(builder, packing, boxmaxdepth, origin)
+                .map(Rc::new)
+        })();
+        let unfinished_math = restore_math && self.in_source_math();
+        self.restore_source_math(suspended_math);
+        if unfinished_math && result.is_ok() {
+            return Err(self
+                .source_map
+                .error(origin, "unfinished math formula inside a box"));
+        }
+        result
+    }
+
+    pub(super) fn read_box_body(
+        &mut self,
+        _kind: BoxKind,
+        boundary: usize,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        loop {
+            let token = self
+                .next()?
+                .ok_or_else(|| self.source_map.error(origin, "unclosed box body"))?;
+            if self.group_depth() == boundary {
+                if !matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
+                    return Err(self
+                        .source_map
+                        .error(token.origin, "box body closed with an incompatible group"));
+                }
+                self.flush_box_word(token.origin)?;
+                break;
+            }
+            self.consume_restricted_list_token(token)?;
+        }
+        Ok(())
+    }
+
+    /// The ordinary box reader and a live alignment cell use the same text
+    /// shaping and spacing path. The current semantic nest decides spacing;
+    /// an enclosing vertical box can contain a restricted horizontal cell.
+    pub(super) fn consume_restricted_list_token(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        match token.kind {
+            TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup) => {
+                self.flush_box_word(token.origin)?;
+            }
+            TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => {
+                self.require_builder_axis(true, token.origin)?;
+                let factor = self.sfcode(character);
+                let builder = self.boxes.active.last_mut().expect("active glyph builder");
+                if factor != 0 {
+                    builder.spacefactor = if factor > 1_000 && builder.spacefactor < 1_000 {
+                        1_000
+                    } else {
+                        factor
+                    };
+                }
+                let Some(glyph) = self.box_font_glyph(character, token.origin)? else {
+                    self.flush_box_word_boundary(token.origin, false)?;
+                    return Ok(());
+                };
+                if self
+                    .boxes
+                    .active
+                    .last()
+                    .and_then(|builder| builder.word.last())
+                    .is_some_and(|previous| previous.font != glyph.font)
+                {
+                    self.flush_box_word(token.origin)?;
+                }
+                let builder = self.boxes.active.last_mut().expect("active glyph builder");
+                if builder.word.len() >= MAX_LIST_NODES {
+                    return Err(self
+                        .source_map
+                        .error(token.origin, "box word glyph budget exceeded"));
+                }
+                builder.word.push(glyph);
+            }
+            TexTokenKind::Space => {
+                if self
+                    .boxes
+                    .active
+                    .last()
+                    .is_some_and(|builder| builder.kind == BoxKind::Horizontal)
+                {
+                    let factor = self
+                        .boxes
+                        .active
+                        .last()
+                        .expect("active space builder")
+                        .spacefactor;
+                    let spec = self.box_space_glue(factor, token.origin)?;
+                    self.append_box_node(
+                        BoxNode::Glue {
+                            spec,
+                            origin: token.origin,
+                        },
+                        token.origin,
+                    )?;
+                }
+            }
+            TexTokenKind::Control(id) if self.name(id) == "par" => {
+                self.flush_box_word(token.origin)?;
+            }
+            TexTokenKind::Control(id) if self.name(id) == " " => {
+                self.require_builder_axis(true, token.origin)?;
+                let spec = self.box_space_glue(1_000, token.origin)?;
+                self.append_box_node(
+                    BoxNode::Glue {
+                        spec,
+                        origin: token.origin,
+                    },
+                    token.origin,
+                )?;
+            }
+            TexTokenKind::Control(id) => {
+                return Err(self.source_map.error(
+                    token.origin,
+                    format!(
+                        "unsupported command \\{} in a restricted TeX box",
+                        self.name(id)
+                    ),
+                ));
+            }
+            _ => {
+                return Err(self
+                    .source_map
+                    .error(token.origin, "unsupported token in a restricted TeX box"));
+            }
+        }
+        Ok(())
+    }
+
+    fn read_discretionary_fragment(
+        &mut self,
+        origin: Origin,
+    ) -> Result<Rc<[BoxNode]>, CompileError> {
+        if self.boxes.active.len() >= MAX_BOX_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "discretionary/box nesting depth exceeded"));
+        }
+        let opening = loop {
+            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing discretionary fragment")
+            })?;
+            if self.raw_noexpand
+                || matches!(
+                    self.primitive_meaning(token.kind),
+                    Some(Primitive::Relax | Primitive::NoexpandRelax)
+                )
+            {
+                continue;
+            }
+            break token;
+        };
+        if !matches!(
+            opening.kind,
+            TexTokenKind::Character(_, CatCode::BeginGroup)
+        ) {
+            return Err(self.source_map.error(
+                opening.origin,
+                "discretionary fragment requires an opening brace",
+            ));
+        }
+        let boundary = self.group_depth();
+        self.begin_group(super::GroupKind::Brace, opening.origin);
+        self.groups
+            .last_mut()
+            .expect("discretionary group")
+            .source_type = 10;
+        self.boxes.active.push(Builder {
+            kind: BoxKind::Horizontal,
+            paragraph: false,
+            adjusted_marks: false,
+            nodes: Vec::new(),
+            word: Vec::new(),
+            word_left_boundary: true,
+            language: 0,
+            prevdepth: IGNORE_DEPTH,
+            prev_graf: 0,
+            spacefactor: 1_000,
+            body_depth: boundary + 1,
+            packing_max_depth: self.measurement_value(RegisterKind::Dimen, 40013).width,
+        });
+        self.read_box_body(BoxKind::Horizontal, boundary, origin)?;
+        let builder = self
+            .boxes
+            .active
+            .pop()
+            .expect("discretionary fragment builder exists");
+        self.discretionary_dimensions(&builder.nodes, origin)?;
+        Ok(builder.nodes.into())
+    }
+
+    fn execute_discretionary(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.require_builder_axis(true, origin)?;
+        self.append_box_node(
+            BoxNode::Discretionary {
+                pre: Rc::from([]),
+                post: Rc::from([]),
+                replace: Rc::from([]),
+                origin,
+            },
+            origin,
+        )?;
+        let (pre, post, replace) = if command == Command::DiscretionaryHyphen {
+            let mut pre = Vec::new();
+            if let Some(glyph) = self.source_font_hyphen_glyph(self.fonts.current, origin)? {
+                pre.push(BoxNode::Glyph(glyph));
+            }
+            (Rc::from(pre), Rc::from([]), Rc::from([]))
+        } else {
+            let pre = self.read_discretionary_fragment(origin)?;
+            let post = self.read_discretionary_fragment(origin)?;
+            let replace = self.read_discretionary_fragment(origin)?;
+            if replace.len() > 255 {
+                return Err(self.source_map.error(
+                    origin,
+                    "discretionary replacement exceeds TeX's 255-node limit",
+                ));
+            }
+            (pre, post, replace)
+        };
+        let tail = self
+            .boxes
+            .active
+            .last_mut()
+            .and_then(|builder| builder.nodes.last_mut());
+        match tail {
+            Some(BoxNode::Discretionary {
+                pre: saved_pre,
+                post: saved_post,
+                replace: saved_replace,
+                origin: saved_origin,
+            }) if *saved_origin == origin => {
+                *saved_pre = pre;
+                *saved_post = post;
+                *saved_replace = replace;
+                Ok(())
+            }
+            _ => Err(self.source_map.error(
+                origin,
+                "discretionary arguments changed their construction list",
+            )),
+        }
+    }
+
+    fn require_builder_axis(&self, horizontal: bool, origin: Origin) -> Result<(), CompileError> {
+        if self.in_source_math() {
+            return Err(self.source_map.error(
+                origin,
+                "this box-list operation requires horizontal or vertical mode, not math mode",
+            ));
+        }
+        match self.boxes.active.last() {
+            Some(builder) if (builder.kind == BoxKind::Horizontal) == horizontal => Ok(()),
+            Some(_) => Err(self.source_map.error(
+                origin,
+                if horizontal {
+                    "horizontal operation requires horizontal TeX mode"
+                } else {
+                    "vertical operation requires vertical TeX mode"
+                },
+            )),
+            None if !horizontal && !self.runtime.native_bootstrap => Ok(()),
+            None => Err(self.source_map.error(
+                origin,
+                "rule, kern, glue, or unpacking requires an active TeX box",
+            )),
+        }
+    }
+
+    fn vertical_builder(&mut self, origin: Origin) -> Result<&mut Builder, CompileError> {
+        self.require_builder_axis(false, origin)?;
+        Ok(self
+            .boxes
+            .active
+            .last_mut()
+            .expect("vertical builder checked"))
+    }
+
+    pub(super) fn append_box_node(
+        &mut self,
+        node: BoxNode,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.flush_box_word(origin)?;
+        self.append_box_node_raw(node, origin)
+    }
+
+    pub(super) fn box_space_glue(&self, factor: i64, origin: Origin) -> Result<Glue, CompileError> {
+        let extended = self.measurement_value(RegisterKind::Skip, 40015);
+        if factor >= 2_000 && nonzero_glue(extended) {
+            return Ok(extended);
+        }
+        let custom = self.measurement_value(RegisterKind::Skip, 40014);
+        let mut spec = if nonzero_glue(custom) {
+            custom
+        } else {
+            self.box_font_space()
+        };
+        if factor >= 2_000 {
+            spec.width = self.box_sum(spec.width, self.box_font_extra_space(), origin)?;
+        }
+        spec.stretch.amount = self.box_scaled_flex(spec.stretch.amount, factor, 1_000, origin)?;
+        spec.shrink.amount = self.box_scaled_flex(spec.shrink.amount, 1_000, factor, origin)?;
+        Ok(spec)
+    }
+
+    fn box_scaled_flex(
+        &self,
+        value: i64,
+        numerator: i64,
+        denominator: i64,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        let result = i128::from(value) * i128::from(numerator) / i128::from(denominator);
+        i64::try_from(result)
+            .ok()
+            .filter(|value| (-MAX_DIMENSION..=MAX_DIMENSION).contains(value))
+            .ok_or_else(|| self.source_map.error(origin, "spacefactor glue overflow"))
+    }
+
+    pub(super) fn append_box_node_raw(
+        &mut self,
+        node: BoxNode,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let Some(node) = self.append_alignment_tail(node, origin)? else {
+            return Ok(());
+        };
+        if self.boxes.active.is_empty() && !self.runtime.native_bootstrap {
+            return self.enqueue_source_node(node, origin);
+        }
+        let Some(builder) = self.boxes.active.last_mut() else {
+            return Err(self
+                .source_map
+                .error(origin, "list node requires an active TeX box"));
+        };
+        if builder.nodes.len() >= MAX_LIST_NODES || self.boxes.node_work >= MAX_NODE_WORK {
+            return Err(self
+                .source_map
+                .error(origin, "box list node budget exceeded"));
+        }
+        self.boxes.node_work += 1;
+        builder.nodes.push(node);
+        Ok(())
+    }
+
+    /// WEB hpack migrates immediate nodes only. A nested hbox remains opaque;
+    /// an adjustment contributes its already-built vertical list in order.
+    pub(super) fn collect_box_adjustments(
+        &mut self,
+        value: Rc<TexBox>,
+        origin: Origin,
+    ) -> Result<MigratedBox, CompileError> {
+        if !value.nodes.iter().any(|node| {
+            matches!(
+                node,
+                BoxNode::Mark { .. } | BoxNode::Adjustment { .. } | BoxNode::Insertion { .. }
+            )
+        }) {
+            return Ok(MigratedBox {
+                value,
+                before: Vec::new(),
+                after: Vec::new(),
+            });
+        }
+        let (before_count, after_count) = value
+            .nodes
+            .iter()
+            .try_fold((0_usize, 0_usize), |(before, after), node| match node {
+                BoxNode::Adjustment {
+                    value, pre: true, ..
+                } => Some((before.checked_add(value.nodes.len())?, after)),
+                BoxNode::Adjustment { value, .. } => {
+                    Some((before, after.checked_add(value.nodes.len())?))
+                }
+                BoxNode::Mark { .. } | BoxNode::Insertion { .. } => {
+                    Some((before, after.checked_add(1)?))
+                }
+                _ => Some((before, after)),
+            })
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "adjustment migration node budget exceeded")
+            })?;
+        let count = before_count.checked_add(after_count).ok_or_else(|| {
+            self.source_map
+                .error(origin, "adjustment migration node budget exceeded")
+        })?;
+        let work = value.nodes.len().saturating_add(count);
+        if count > MAX_LIST_NODES || work > MAX_NODE_WORK.saturating_sub(self.boxes.node_work) {
+            return Err(self
+                .source_map
+                .error(origin, "adjustment migration node budget exceeded"));
+        }
+        self.boxes.node_work += work;
+        let mut retained = Vec::new();
+        let mut before = Vec::new();
+        let mut migrated = Vec::new();
+        retained.try_reserve_exact(value.nodes.len()).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate adjusted hbox list")
+        })?;
+        migrated.try_reserve_exact(after_count).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate adjustment migration list")
+        })?;
+        before.try_reserve_exact(before_count).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate pre-adjustment migration list")
+        })?;
+        for node in value.nodes.iter() {
+            match node {
+                BoxNode::Adjustment {
+                    value, pre: true, ..
+                } => before.extend(value.nodes.iter().cloned()),
+                BoxNode::Adjustment { value, .. } => migrated.extend(value.nodes.iter().cloned()),
+                BoxNode::Mark { .. } | BoxNode::Insertion { .. } => migrated.push(node.clone()),
+                _ => retained.push(node.clone()),
+            }
+        }
+        let mut header = (*value).clone();
+        header.nodes = retained.into();
+        header.adjusted_marks = false;
+        Ok(MigratedBox {
+            value: Rc::new(header),
+            before,
+            after: migrated,
+        })
+    }
+
+    pub(super) fn emit_box(
+        &mut self,
+        mut value: Rc<TexBox>,
+        shift: i64,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.in_source_math() {
+            return self.append_source_math_box(value, shift, origin);
+        }
+        let (before, adjustments) = if value.adjusted_marks {
+            if self.boxes.active.is_empty() && self.runtime.native_bootstrap {
+                return Err(self.source_map.error(
+                    origin,
+                    "direct hbox adjustment migration requires a source vertical list",
+                ));
+            }
+            let migrated = self.collect_box_adjustments(value, origin)?;
+            value = migrated.value;
+            (migrated.before, migrated.after)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        // pdfTeX appends pre-adjustments without changing prev_depth, then
+        // append_to_vlist computes the ordinary baseline glue for the box.
+        for node in before {
+            self.append_box_node_raw(node, origin)?;
+        }
+        if self.boxes.active.is_empty() {
+            if !self.runtime.native_bootstrap {
+                let previous = self.source_prevdepth();
+                if previous > IGNORE_DEPTH {
+                    let mut baseline = self.measurement_value(RegisterKind::Skip, 40010);
+                    let gap = baseline.width - previous - value.height;
+                    let limit = self.measurement_value(RegisterKind::Dimen, 40012).width;
+                    if gap < limit {
+                        baseline = self.measurement_value(RegisterKind::Skip, 40011);
+                    } else {
+                        baseline.width = gap;
+                    }
+                    self.enqueue_source_node(
+                        BoxNode::Glue {
+                            spec: baseline,
+                            origin,
+                        },
+                        origin,
+                    )?;
+                }
+                self.set_source_prevdepth(value.depth);
+                self.enqueue_source_node(
+                    BoxNode::Box {
+                        value,
+                        shift,
+                        origin,
+                    },
+                    origin,
+                )?;
+                for node in adjustments {
+                    self.enqueue_source_node(node, origin)?;
+                }
+                self.request_page_build();
+                return Ok(());
+            }
+            if shift != 0 {
+                return Err(self
+                    .source_map
+                    .error(origin, "shifted boxes require an active TeX list"));
+            }
+            self.boxes.output.push_back(value);
+            return self.queue_frontend_token("latech@boxoutput", origin);
+        }
+        if self
+            .boxes
+            .active
+            .last()
+            .is_some_and(|builder| builder.kind != BoxKind::Horizontal)
+        {
+            let previous = self.boxes.active.last().expect("builder exists").prevdepth;
+            if previous > IGNORE_DEPTH {
+                let mut baseline = self.measurement_value(RegisterKind::Skip, 40010);
+                let gap = baseline.width - previous - value.height;
+                let limit = self.measurement_value(RegisterKind::Dimen, 40012).width;
+                if gap < limit {
+                    baseline = self.measurement_value(RegisterKind::Skip, 40011);
+                } else {
+                    baseline.width = gap;
+                }
+                self.append_box_node(
+                    BoxNode::Glue {
+                        spec: baseline,
+                        origin,
+                    },
+                    origin,
+                )?;
+            }
+            self.boxes
+                .active
+                .last_mut()
+                .expect("builder exists")
+                .prevdepth = value.depth;
+        } else {
+            self.boxes
+                .active
+                .last_mut()
+                .expect("horizontal box builder")
+                .spacefactor = 1_000;
+        }
+        self.append_box_node(
+            BoxNode::Box {
+                value,
+                shift,
+                origin,
+            },
+            origin,
+        )?;
+        for node in adjustments {
+            self.append_box_node_raw(node, origin)?;
+        }
+        Ok(())
+    }
+
+    fn append_rule(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
+        let horizontal = command == Command::Vrule;
+        self.require_builder_axis(horizontal, origin)?;
+        let (mut width, mut height, mut depth) = if horizontal {
+            (Some(26_214), None, None)
+        } else {
+            (None, Some(26_214), Some(0))
+        };
+        for _ in 0..256 {
+            if self.measurement_keyword("width", origin)? {
+                width = Some(self.read_dimension(origin)?);
+            } else if self.measurement_keyword("height", origin)? {
+                height = Some(self.read_dimension(origin)?);
+            } else if self.measurement_keyword("depth", origin)? {
+                depth = Some(self.read_dimension(origin)?);
+            } else {
+                if !horizontal {
+                    if self.boxes.active.is_empty() {
+                        self.set_source_prevdepth(IGNORE_DEPTH);
+                    } else {
+                        self.boxes
+                            .active
+                            .last_mut()
+                            .expect("vertical rule builder")
+                            .prevdepth = IGNORE_DEPTH;
+                    }
+                } else {
+                    self.boxes
+                        .active
+                        .last_mut()
+                        .expect("horizontal rule builder")
+                        .spacefactor = 1_000;
+                }
+                return self.append_box_node(
+                    BoxNode::Rule {
+                        width,
+                        height,
+                        depth,
+                        origin,
+                    },
+                    origin,
+                );
+            }
+        }
+        Err(self
+            .source_map
+            .error(origin, "rule dimension keyword budget exceeded"))
+    }
+
+    fn unpackage_box(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
+        let horizontal = matches!(command, Command::Unhbox | Command::Unhcopy);
+        if horizontal && self.in_source_math() {
+            // TeX scans the register and returns on a void box before checking
+            // math mode. Even an allocated empty box must still be rejected.
+            let index = self.read_box_index(origin)?;
+            return if self.boxes.registers.contains_key(&index) {
+                Err(self
+                    .source_map
+                    .error(origin, "a nonvoid box cannot be unpacked in TeX math mode"))
+            } else {
+                Ok(())
+            };
+        }
+        self.require_builder_axis(horizontal, origin)?;
+        let index = self.read_box_index(origin)?;
+        let Some(existing) = self.boxes.registers.get(&index) else {
+            return Ok(());
+        };
+        if (existing.kind == BoxKind::Horizontal) != horizontal {
+            return Err(self
+                .source_map
+                .error(origin, "cannot unpack a box into a list of the other axis"));
+        }
+        let copy = matches!(command, Command::Unhcopy | Command::Unvcopy);
+        if existing.alignment_tail.is_some() && !copy {
+            return Err(self.source_map.error(origin, "destructively unpacking a live shifted alignment rule wrapper is not yet implemented"));
+        }
+        let value = self.extract_box(index, copy).expect("box presence checked");
+        let value = if copy {
+            self.snapshot_alignment_box(value, origin)?
+        } else {
+            value
+        };
+        for node in value.nodes.iter().cloned() {
+            self.append_box_node(node, origin)?;
+        }
+        Ok(())
+    }
+
+    /// Geometry of legal TeX discretionary fragments, without packing or
+    /// cloning their nodes. Nested discretionary/glue/penalty/whatsit material
+    /// is not permitted by TeX's discretionary scanner.
+    pub(super) fn discretionary_dimensions(
+        &self,
+        nodes: &[BoxNode],
+        origin: Origin,
+    ) -> Result<(i64, i64, i64), CompileError> {
+        if nodes.len() > MAX_LIST_NODES {
+            return Err(self
+                .source_map
+                .error(origin, "discretionary fragment node limit exceeded"));
+        }
+        let (mut width, mut height, mut depth) = (0, 0, 0);
+        for node in nodes {
+            match node {
+                BoxNode::Glyph(glyph) => {
+                    width = self.box_sum(width, glyph.width, origin)?;
+                    height = height.max(glyph.height);
+                    depth = depth.max(glyph.depth);
+                }
+                BoxNode::Box { value, shift, .. } => {
+                    width = self.box_sum(width, value.width, origin)?;
+                    height = height.max(self.box_sum(value.height, -*shift, origin)?);
+                    depth = depth.max(self.box_sum(value.depth, *shift, origin)?);
+                }
+                BoxNode::Rule {
+                    width: w,
+                    height: h,
+                    depth: d,
+                    ..
+                } => {
+                    width = self.box_sum(width, w.unwrap_or(0), origin)?;
+                    height = height.max(h.unwrap_or(0));
+                    depth = depth.max(d.unwrap_or(0));
+                }
+                BoxNode::Kern { width: advance, .. } => {
+                    width = self.box_sum(width, *advance, origin)?;
+                }
+                _ => {
+                    return Err(self
+                        .source_map
+                        .error(origin, "improper node in discretionary text"));
+                }
+            }
+        }
+        Ok((width, height, depth))
+    }
+
+    pub(super) fn pack_box(
+        &self,
+        builder: Builder,
+        packing: Packing,
+        boxmaxdepth: i64,
+        origin: Origin,
+    ) -> Result<TexBox, CompileError> {
+        let freeze_tail = self.alignment_builder_owns_tail(&builder);
+        let horizontal = builder.kind == BoxKind::Horizontal;
+        let mut width = 0;
+        let mut height = 0;
+        let mut depth = 0;
+        let mut stretch = [0_i64; 4];
+        let mut shrink = [0_i64; 4];
+        let mut nesting = 1;
+        let mut adjusted_marks = false;
+        for node in NoBreakNodes::new(&builder.nodes, horizontal) {
+            let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
+            match node {
+                BoxNode::Glyph(glyph) => {
+                    width = self.box_sum(width, glyph.width, origin)?;
+                    height = height.max(glyph.height);
+                    depth = depth.max(glyph.depth);
+                }
+                BoxNode::Box { value, shift, .. } => {
+                    nesting = nesting.max(value.nesting + 1);
+                    if nesting > MAX_BOX_DEPTH {
+                        return Err(self
+                            .source_map
+                            .error(origin, "packed box tree nesting depth exceeded"));
+                    }
+                    if horizontal {
+                        width = self.box_sum(width, value.width, origin)?;
+                        height = height.max(self.box_sum(value.height, -*shift, origin)?);
+                        depth = depth.max(self.box_sum(value.depth, *shift, origin)?);
+                    } else {
+                        height = self.box_sum(height, depth, origin)?;
+                        height = self.box_sum(height, value.height, origin)?;
+                        depth = value.depth;
+                        width = width.max(self.box_sum(value.width, *shift, origin)?);
+                    }
+                }
+                BoxNode::Rule {
+                    width: w,
+                    height: h,
+                    depth: d,
+                    ..
+                } => {
+                    if horizontal {
+                        width = self.box_sum(width, w.unwrap_or(0), origin)?;
+                        height = height.max(h.unwrap_or(0));
+                        depth = depth.max(d.unwrap_or(0));
+                    } else {
+                        height = self.box_sum(height, depth, origin)?;
+                        height = self.box_sum(height, h.unwrap_or(0), origin)?;
+                        depth = d.unwrap_or(0);
+                        width = width.max(w.unwrap_or(0));
+                    }
+                }
+                BoxNode::Glue { spec, .. } => {
+                    stretch[usize::from(spec.stretch.order)] = self.box_sum(
+                        stretch[usize::from(spec.stretch.order)],
+                        spec.stretch.amount,
+                        origin,
+                    )?;
+                    shrink[usize::from(spec.shrink.order)] = self.box_sum(
+                        shrink[usize::from(spec.shrink.order)],
+                        spec.shrink.amount,
+                        origin,
+                    )?;
+                    if horizontal {
+                        width = self.box_sum(width, spec.width, origin)?;
+                    } else {
+                        height = self.box_sum(height, depth, origin)?;
+                        height = self.box_sum(height, spec.width, origin)?;
+                        depth = 0;
+                    }
+                }
+                BoxNode::Kern { width: advance, .. } => {
+                    if horizontal {
+                        width = self.box_sum(width, *advance, origin)?;
+                    } else {
+                        height = self.box_sum(height, depth, origin)?;
+                        height = self.box_sum(height, *advance, origin)?;
+                        depth = 0;
+                    }
+                }
+                BoxNode::MathBoundary {
+                    width: advance,
+                    origin,
+                    ..
+                } => {
+                    if !horizontal {
+                        return Err(self
+                            .source_map
+                            .error(*origin, "math boundary in vertical TeX list"));
+                    }
+                    width = self.box_sum(width, *advance, *origin)?;
+                }
+                BoxNode::Penalty { .. }
+                | BoxNode::DeferredOutput(_)
+                | BoxNode::Special(_)
+                | BoxNode::Language { .. } => {}
+                BoxNode::Mark { .. } => adjusted_marks = builder.adjusted_marks,
+                BoxNode::Adjustment { value, .. } | BoxNode::Insertion { value, .. } => {
+                    adjusted_marks = builder.adjusted_marks;
+                    nesting = nesting.max(value.nesting + 1);
+                    if nesting > MAX_BOX_DEPTH {
+                        return Err(self
+                            .source_map
+                            .error(origin, "adjustment tree nesting depth exceeded"));
+                    }
+                }
+                BoxNode::Discretionary { .. } => {
+                    unreachable!("no-break iterator expands discretionaries")
+                }
+            }
+        }
+        if !horizontal && depth > boxmaxdepth {
+            height = self.box_sum(height, depth - boxmaxdepth, origin)?;
+            depth = boxmaxdepth;
+        }
+        let natural = if horizontal { width } else { height };
+        let target = match packing {
+            Packing::Natural => natural,
+            Packing::To(value) => value,
+            Packing::Spread(value) => self.box_sum(natural, value, origin)?,
+        };
+        let delta = self.box_sum(target, -natural, origin)?;
+        let mut glue_set = GlueSet::default();
+        if delta != 0 {
+            let values = if delta > 0 { stretch } else { shrink };
+            if let Some(order) = (0..4).rev().find(|&order| values[order] != 0) {
+                let total = values[order];
+                let requested = delta.abs();
+                glue_set = GlueSet {
+                    sign: if delta > 0 {
+                        GlueSign::Stretch
+                    } else {
+                        GlueSign::Shrink
+                    },
+                    order: order as u8,
+                    numerator: if delta < 0 && order == 0 && requested > total {
+                        total
+                    } else {
+                        requested
+                    },
+                    denominator: total,
+                };
+            }
+        }
+        if horizontal {
+            width = target;
+        } else {
+            height = target;
+            if builder.kind == BoxKind::Top {
+                let first_height = match builder.nodes.first() {
+                    Some(BoxNode::Box { value, .. }) => value.height,
+                    Some(BoxNode::Rule { height, .. }) => height.unwrap_or(0),
+                    _ => 0,
+                };
+                depth =
+                    self.box_sum(self.box_sum(height, depth, origin)?, -first_height, origin)?;
+                height = first_height;
+            }
+        }
+        let value = TexBox {
+            nesting,
+            adjusted_marks,
+            unresolved_alignment: false,
+            alignment_tail: None,
+            kind: builder.kind,
+            width,
+            height,
+            depth,
+            nodes: builder.nodes.into(),
+            glue_set,
+            origin,
+        };
+        if freeze_tail {
+            self.snapshot_alignment_box(Rc::new(value), origin)
+                .map(|value| (*value).clone())
+        } else {
+            Ok(value)
+        }
+    }
+
+    fn box_sum(&self, left: i64, right: i64, origin: Origin) -> Result<i64, CompileError> {
+        left.checked_add(right)
+            .filter(|value| (-MAX_DIMENSION..=MAX_DIMENSION).contains(value))
+            .ok_or_else(|| self.source_map.error(origin, "box dimension overflow"))
+    }
+}
+
+fn default_sfcode(character: char, native_bootstrap: bool) -> i64 {
+    match character {
+        'A'..='Z' => 999,
+        // INITEX initializes every other byte to 1000. Punctuation spacing
+        // conventions belong to executed format source, not engine defaults.
+        _ if !native_bootstrap => 1_000,
+        '.' | '!' | '?' => 3_000,
+        ':' => 2_000,
+        ';' => 1_500,
+        ',' => 1_250,
+        ')' | ']' | '\'' => 0,
+        _ => 1_000,
+    }
+}
+
+fn nonzero_glue(value: Glue) -> bool {
+    value.width != 0 || value.stretch.amount != 0 || value.shrink.amount != 0
+}
+
+/// Native format graphs retain allocation identity, including distinct box
+/// headers sharing one immutable list. Cached summaries bound the expanded
+/// graph as well as the wire graph: repeatedly referencing a small DAG must
+/// not manufacture an exponential shipout or ligature-component walk.
+/// Stored integer measurements retain their full representation: internal
+/// quantities can bypass the literal scanners' narrower numeric ranges.
+mod format {
+    use super::*;
+    use crate::tex::format_io::{Decoder, Encoder, Result, SharedKind};
+    use std::mem::size_of;
+
+    const MAX_WHATSIT_TOKENS: usize = 262_144;
+    const MAX_OUTPUT_NAME_BYTES: usize = 4_100;
+    const MAX_SFCODES: usize = 0x11_0000 - 0x800;
+
+    #[derive(Clone, Copy)]
+    struct Summary {
+        work: usize,
+        depth: usize,
+        nesting: usize,
+        vertical: bool,
+        fragment: bool,
+    }
+
+    impl Default for Summary {
+        fn default() -> Self {
+            Self {
+                work: 0,
+                depth: 0,
+                nesting: 0,
+                vertical: true,
+                fragment: true,
+            }
+        }
+    }
+
+    impl Summary {
+        fn leaf() -> Self {
+            Self {
+                work: 1,
+                ..Self::default()
+            }
+        }
+
+        fn add(&mut self, child: Self) -> Result<()> {
+            self.work = self
+                .work
+                .checked_add(child.work)
+                .filter(|&work| work <= MAX_NODE_WORK)
+                .ok_or("native format expanded box graph exceeds its work limit")?;
+            self.depth = self.depth.max(child.depth);
+            self.nesting = self.nesting.max(child.nesting);
+            Ok(())
+        }
+
+        fn at_depth(self, depth: usize) -> Result<Self> {
+            if depth.saturating_add(self.depth) > MAX_BOX_DEPTH {
+                return Err("native format box graph exceeds nesting depth 32".into());
+            }
+            Ok(self)
+        }
+    }
+
+    fn validate_glue(value: Glue) -> Result<()> {
+        if value.stretch.order > 3 || value.shrink.order > 3 {
+            return Err("native format contains an invalid glue order".into());
+        }
+        Ok(())
+    }
+
+    fn encode_glue(encoder: &mut Encoder, value: Glue) -> Result<()> {
+        validate_glue(value)?;
+        encoder.i64(value.width)?;
+        encoder.i64(value.stretch.amount)?;
+        encoder.u8(value.stretch.order)?;
+        encoder.i64(value.shrink.amount)?;
+        encoder.u8(value.shrink.order)
+    }
+
+    fn decode_glue(decoder: &mut Decoder<'_>) -> Result<Glue> {
+        let value = Glue {
+            width: decoder.i64()?,
+            stretch: Flex {
+                amount: decoder.i64()?,
+                order: decoder.u8()?,
+            },
+            shrink: Flex {
+                amount: decoder.i64()?,
+                order: decoder.u8()?,
+            },
+        };
+        validate_glue(value)?;
+        Ok(value)
+    }
+
+    fn validate_glue_set(value: GlueSet) -> Result<()> {
+        if value.order > 3
+            || match value.sign {
+                GlueSign::Normal => {
+                    value.order != 0 || value.numerator != 0 || value.denominator != 0
+                }
+                GlueSign::Stretch | GlueSign::Shrink => {
+                    value.numerator == 0 || value.denominator == 0
+                }
+            }
+        {
+            return Err("native format contains an invalid packed glue ratio".into());
+        }
+        Ok(())
+    }
+
+    fn encode_optional_dimension(encoder: &mut Encoder, value: Option<i64>) -> Result<()> {
+        encoder.bool(value.is_some())?;
+        if let Some(value) = value {
+            encoder.i64(value)?;
+        }
+        Ok(())
+    }
+
+    fn decode_optional_dimension(decoder: &mut Decoder<'_>) -> Result<Option<i64>> {
+        if decoder.bool()? {
+            Ok(Some(decoder.i64()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn validate_name(name: &str) -> Result<()> {
+        if name.is_empty() || name.len() > MAX_OUTPUT_NAME_BYTES || name.contains('\0') {
+            return Err("native format contains an invalid deferred output filename".into());
+        }
+        Ok(())
+    }
+
+    fn decode_name(decoder: &mut Decoder<'_>) -> Result<String> {
+        let bytes = decoder.bytes(MAX_OUTPUT_NAME_BYTES)?;
+        let value = std::str::from_utf8(bytes)
+            .map_err(|_| "native format deferred output filename is not UTF-8")?;
+        validate_name(value)?;
+        decoder.claim(value.len())?;
+        let mut name = String::new();
+        name.try_reserve_exact(value.len())
+            .map_err(|_| "could not allocate native format deferred output filename")?;
+        name.push_str(value);
+        Ok(name)
+    }
+
+    fn validate_tokens(tokens: &[TexToken]) -> Result<()> {
+        if tokens.len() > MAX_WHATSIT_TOKENS {
+            return Err("native format whatsit token limit exceeded".into());
+        }
+        Ok(())
+    }
+
+    fn validate_box(value: &TexBox, nodes: Summary) -> Result<()> {
+        if value.unresolved_alignment || value.alignment_tail.is_some() {
+            return Err("native format retains an unresolved alignment box or live tail".into());
+        }
+        if !(1..=MAX_BOX_DEPTH).contains(&value.nesting) || value.nesting <= nodes.nesting {
+            return Err("native format contains invalid packed box nesting".into());
+        }
+        if value.kind != BoxKind::Horizontal && !nodes.vertical {
+            return Err("native format contains a horizontal node in a vertical box".into());
+        }
+        validate_glue_set(value.glue_set)?;
+        validate_glue_totals(value)
+    }
+
+    fn validate_glue_totals(value: &TexBox) -> Result<()> {
+        if value.glue_set.sign == GlueSign::Normal {
+            return Ok(());
+        }
+        // GlueSet::advance accumulates only the selected flex order, before
+        // clamping its rounded adjustment. A bounded individual measurement
+        // does not bound those partial sums. Replay exactly the no-break
+        // material that shipout will pass to advance, including cancellation
+        // order and shrink's sign reversal, without descending into children.
+        // This runs once per box identity; cached expanded graph work already
+        // bounds repeated shared lists, so validation cannot expand a DAG.
+        let mut total = 0_i64;
+        for node in NoBreakNodes::new(&value.nodes, value.kind == BoxKind::Horizontal) {
+            let node = node.map_err(|(_, message)| {
+                format!("native format contains invalid no-break material: {message}")
+            })?;
+            let BoxNode::Glue { spec, .. } = node else {
+                continue;
+            };
+            let flex = match value.glue_set.sign {
+                GlueSign::Stretch => spec.stretch,
+                GlueSign::Shrink => spec.shrink,
+                GlueSign::Normal => unreachable!("normal glue has no running flex total"),
+            };
+            if flex.order != value.glue_set.order {
+                continue;
+            }
+            let amount = if value.glue_set.sign == GlueSign::Shrink {
+                flex.amount
+                    .checked_neg()
+                    .ok_or("native format packed glue sign reversal overflows")?
+            } else {
+                flex.amount
+            };
+            total = total
+                .checked_add(amount)
+                .ok_or("native format packed glue partial sum overflows")?;
+        }
+        Ok(())
+    }
+
+    fn encode_deferred(
+        encoder: &mut Encoder,
+        value: &super::super::streams::DeferredOutput,
+    ) -> Result<()> {
+        use super::super::streams::DeferredOutput;
+        match value {
+            DeferredOutput::Open {
+                index,
+                name,
+                origin,
+            } => {
+                if *index >= 16 {
+                    return Err("native format contains an invalid open stream".into());
+                }
+                validate_name(name)?;
+                encoder.u8(0)?;
+                encoder.u8(*index)?;
+                encoder.string(name)?;
+                encoder.origin(*origin)
+            }
+            DeferredOutput::Write {
+                index,
+                tokens,
+                origin,
+            } => {
+                validate_tokens(tokens)?;
+                encoder.u8(1)?;
+                encoder.i64(*index)?;
+                encoder.tokens(tokens)?;
+                encoder.origin(*origin)
+            }
+            DeferredOutput::Close { index, origin } => {
+                if *index > 17 {
+                    return Err("native format contains an invalid close stream".into());
+                }
+                encoder.u8(2)?;
+                encoder.u8(*index)?;
+                encoder.origin(*origin)
+            }
+        }
+    }
+
+    fn decode_deferred(decoder: &mut Decoder<'_>) -> Result<super::super::streams::DeferredOutput> {
+        use super::super::streams::DeferredOutput;
+        Ok(match decoder.u8()? {
+            0 => {
+                let index = decoder.u8()?;
+                if index >= 16 {
+                    return decoder.fail("invalid deferred open stream");
+                }
+                DeferredOutput::Open {
+                    index,
+                    name: decode_name(decoder)?,
+                    origin: decoder.origin()?,
+                }
+            }
+            1 => {
+                let index = decoder.i64()?;
+                let tokens = decoder.tokens()?;
+                validate_tokens(&tokens)?;
+                DeferredOutput::Write {
+                    index,
+                    tokens,
+                    origin: decoder.origin()?,
+                }
+            }
+            2 => {
+                let index = decoder.u8()?;
+                if index > 17 {
+                    return decoder.fail("invalid deferred close stream");
+                }
+                DeferredOutput::Close {
+                    index,
+                    origin: decoder.origin()?,
+                }
+            }
+            _ => return decoder.fail("invalid deferred output operation"),
+        })
+    }
+
+    #[derive(Default)]
+    struct GraphEncoder {
+        objects: HashMap<(SharedKind, usize), Option<Summary>>,
+    }
+
+    impl GraphEncoder {
+        fn begin(
+            &mut self,
+            encoder: &mut Encoder,
+            kind: SharedKind,
+            address: usize,
+        ) -> Result<Option<Summary>> {
+            let key = (kind, address);
+            if !encoder.shared(kind, address)? {
+                return self
+                    .objects
+                    .get(&key)
+                    .copied()
+                    .flatten()
+                    .map(Some)
+                    .ok_or_else(|| {
+                        "native format contains an unfinished box graph identity".into()
+                    });
+            }
+            self.objects
+                .try_reserve(1)
+                .map_err(|_| "could not allocate native format graph summaries")?;
+            self.objects.insert(key, None);
+            Ok(None)
+        }
+
+        fn finish(&mut self, kind: SharedKind, address: usize, summary: Summary) {
+            *self
+                .objects
+                .get_mut(&(kind, address))
+                .expect("reserved graph identity") = Some(summary);
+        }
+
+        fn box_value(
+            &mut self,
+            encoder: &mut Encoder,
+            value: &Rc<TexBox>,
+            depth: usize,
+        ) -> Result<Summary> {
+            if depth >= MAX_BOX_DEPTH {
+                return Err("native format box graph exceeds nesting depth 32".into());
+            }
+            let address = Rc::as_ptr(value) as usize;
+            if let Some(summary) = self.begin(encoder, SharedKind::Box, address)? {
+                return summary.at_depth(depth);
+            }
+            if value.unresolved_alignment || value.alignment_tail.is_some() {
+                return Err(
+                    "native format retains an unresolved alignment box or live tail".into(),
+                );
+            }
+            if !(1..=MAX_BOX_DEPTH).contains(&value.nesting) {
+                return Err("native format contains invalid packed box nesting".into());
+            }
+            encoder.u8(match value.kind {
+                BoxKind::Horizontal => 0,
+                BoxKind::Vertical => 1,
+                BoxKind::Top => 2,
+            })?;
+            encoder.usize(value.nesting)?;
+            encoder.bool(value.adjusted_marks)?;
+            encoder.i64(value.width)?;
+            encoder.i64(value.height)?;
+            encoder.i64(value.depth)?;
+            validate_glue_set(value.glue_set)?;
+            encoder.u8(match value.glue_set.sign {
+                GlueSign::Normal => 0,
+                GlueSign::Stretch => 1,
+                GlueSign::Shrink => 2,
+            })?;
+            encoder.u8(value.glue_set.order)?;
+            encoder.i64(value.glue_set.numerator)?;
+            encoder.i64(value.glue_set.denominator)?;
+            encoder.origin(value.origin)?;
+            let nodes = self.nodes(encoder, &value.nodes, depth + 1)?;
+            validate_box(value, nodes)?;
+            let mut summary = Summary::leaf();
+            summary.add(nodes)?;
+            summary.depth += 1;
+            summary.nesting = value.nesting;
+            let summary = summary.at_depth(depth)?;
+            self.finish(SharedKind::Box, address, summary);
+            Ok(summary)
+        }
+
+        fn nodes(
+            &mut self,
+            encoder: &mut Encoder,
+            nodes: &Rc<[BoxNode]>,
+            depth: usize,
+        ) -> Result<Summary> {
+            if depth > MAX_BOX_DEPTH || nodes.len() > MAX_LIST_NODES {
+                return Err("native format box list exceeds its depth or node limit".into());
+            }
+            let address = Rc::as_ptr(nodes) as *const () as usize;
+            if let Some(summary) = self.begin(encoder, SharedKind::BoxNodes, address)? {
+                return summary.at_depth(depth);
+            }
+            encoder.usize(nodes.len())?;
+            let mut summary = Summary::default();
+            for node in nodes.iter() {
+                summary.add(self.node(encoder, node, depth)?)?;
+                summary.vertical &= !matches!(
+                    node,
+                    BoxNode::Glyph(_)
+                        | BoxNode::MathBoundary { .. }
+                        | BoxNode::Discretionary { .. }
+                );
+                summary.fragment &= matches!(
+                    node,
+                    BoxNode::Glyph(_)
+                        | BoxNode::Box { .. }
+                        | BoxNode::Rule { .. }
+                        | BoxNode::Kern { .. }
+                );
+            }
+            let summary = summary.at_depth(depth)?;
+            self.finish(SharedKind::BoxNodes, address, summary);
+            Ok(summary)
+        }
+
+        fn glyphs(
+            &mut self,
+            encoder: &mut Encoder,
+            glyphs: &Rc<[FontGlyph]>,
+            depth: usize,
+        ) -> Result<Summary> {
+            if depth > MAX_BOX_DEPTH || glyphs.len() > MAX_LIST_NODES {
+                return Err(
+                    "native format glyph components exceed their depth or count limit".into(),
+                );
+            }
+            let address = Rc::as_ptr(glyphs) as *const () as usize;
+            if let Some(summary) = self.begin(encoder, SharedKind::Glyphs, address)? {
+                return summary.at_depth(depth);
+            }
+            encoder.usize(glyphs.len())?;
+            let mut summary = Summary::default();
+            for glyph in glyphs.iter() {
+                summary.add(self.glyph(encoder, glyph, depth)?)?;
+            }
+            let summary = summary.at_depth(depth)?;
+            self.finish(SharedKind::Glyphs, address, summary);
+            Ok(summary)
+        }
+
+        fn glyph(
+            &mut self,
+            encoder: &mut Encoder,
+            glyph: &FontGlyph,
+            depth: usize,
+        ) -> Result<Summary> {
+            encoder.u16(glyph.font)?;
+            encoder.char(glyph.character)?;
+            for value in [
+                glyph.width,
+                glyph.height,
+                glyph.depth,
+                glyph.italic,
+                glyph.size,
+            ] {
+                encoder.i64(value)?;
+            }
+            if !(0..(1 << 27)).contains(&glyph.size) {
+                return Err("native format contains an invalid glyph size".into());
+            }
+            encoder.origin(glyph.origin)?;
+            encoder.bool(glyph.left_boundary_hit)?;
+            encoder.bool(glyph.right_boundary_hit)?;
+            encoder.bool(glyph.components.is_some())?;
+            let mut summary = Summary::leaf();
+            if let Some(components) = &glyph.components {
+                summary.add(self.glyphs(encoder, components, depth + 1)?)?;
+                summary.depth += 1;
+            }
+            summary.at_depth(depth)
+        }
+
+        fn node(&mut self, encoder: &mut Encoder, node: &BoxNode, depth: usize) -> Result<Summary> {
+            let mut summary = Summary::leaf();
+            match node {
+                BoxNode::Glyph(glyph) => {
+                    encoder.u8(0)?;
+                    return self.glyph(encoder, glyph, depth);
+                }
+                BoxNode::Rule {
+                    width,
+                    height,
+                    depth,
+                    origin,
+                } => {
+                    encoder.u8(1)?;
+                    encode_optional_dimension(encoder, *width)?;
+                    encode_optional_dimension(encoder, *height)?;
+                    encode_optional_dimension(encoder, *depth)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Glue { spec, origin } => {
+                    encoder.u8(2)?;
+                    encode_glue(encoder, *spec)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Kern {
+                    width,
+                    explicit,
+                    origin,
+                } => {
+                    encoder.u8(3)?;
+                    encoder.i64(*width)?;
+                    encoder.bool(*explicit)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::MathBoundary {
+                    width,
+                    after,
+                    origin,
+                } => {
+                    encoder.u8(4)?;
+                    encoder.i64(*width)?;
+                    encoder.bool(*after)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Discretionary {
+                    pre,
+                    post,
+                    replace,
+                    origin,
+                } => {
+                    encoder.u8(5)?;
+                    let mut replacement_nesting = 0;
+                    for (index, nodes) in [pre, post, replace].into_iter().enumerate() {
+                        let child = self.nodes(encoder, nodes, depth + 1)?;
+                        if !child.fragment {
+                            return Err(
+                                "native format contains an improper discretionary fragment".into(),
+                            );
+                        }
+                        // Only the no-break replacement contributes to TeX's
+                        // packed box nesting header, but all alternatives
+                        // contribute to the graph's safety bounds.
+                        if index == 2 {
+                            replacement_nesting = child.nesting;
+                        }
+                        summary.add(child)?;
+                    }
+                    summary.nesting = replacement_nesting;
+                    summary.depth += 1;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Penalty { value, origin } => {
+                    encoder.u8(6)?;
+                    encoder.i64(*value)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Mark {
+                    class,
+                    tokens,
+                    origin,
+                } => {
+                    if *class > MAX_REGISTER {
+                        return Err("native format contains an invalid mark class".into());
+                    }
+                    encoder.u8(7)?;
+                    encoder.u16(*class)?;
+                    encoder.tokens(tokens)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Adjustment { value, pre, origin } => {
+                    if value.kind == BoxKind::Horizontal {
+                        return Err("native format contains a horizontal adjustment box".into());
+                    }
+                    encoder.u8(8)?;
+                    summary.add(self.box_value(encoder, value, depth)?)?;
+                    encoder.bool(*pre)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Insertion {
+                    class,
+                    value,
+                    split_top_skip,
+                    split_max_depth,
+                    float_cost,
+                    origin,
+                } => {
+                    if *class == 255 || value.kind == BoxKind::Horizontal {
+                        return Err("native format contains an invalid insertion".into());
+                    }
+                    encoder.u8(9)?;
+                    encoder.u8(*class)?;
+                    summary.add(self.box_value(encoder, value, depth)?)?;
+                    encode_glue(encoder, *split_top_skip)?;
+                    encoder.i64(*split_max_depth)?;
+                    encoder.i64(*float_cost)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::DeferredOutput(value) => {
+                    encoder.u8(10)?;
+                    encode_deferred(encoder, value)?;
+                }
+                BoxNode::Special(value) => {
+                    validate_tokens(&value.tokens)?;
+                    encoder.u8(11)?;
+                    encoder.tokens(&value.tokens)?;
+                    encoder.origin(value.origin)?;
+                }
+                BoxNode::Language { value, origin } => {
+                    if !(1..=63).contains(&value.left_min) || !(1..=63).contains(&value.right_min) {
+                        return Err(
+                            "native format contains invalid language hyphenation minima".into()
+                        );
+                    }
+                    encoder.u8(12)?;
+                    encoder.u8(value.language)?;
+                    encoder.u8(value.left_min)?;
+                    encoder.u8(value.right_min)?;
+                    encoder.origin(*origin)?;
+                }
+                BoxNode::Box {
+                    value,
+                    shift,
+                    origin,
+                } => {
+                    encoder.u8(13)?;
+                    summary.add(self.box_value(encoder, value, depth)?)?;
+                    encoder.i64(*shift)?;
+                    encoder.origin(*origin)?;
+                }
+            }
+            summary.at_depth(depth)
+        }
+    }
+
+    #[derive(Default)]
+    struct GraphDecoder {
+        boxes: Vec<Option<(Rc<TexBox>, Summary)>>,
+        nodes: Vec<Option<(Rc<[BoxNode]>, Summary)>>,
+        glyphs: Vec<Option<(Rc<[FontGlyph]>, Summary)>>,
+    }
+
+    fn reserve_slot<T>(
+        decoder: &mut Decoder<'_>,
+        pool: &mut Vec<Option<T>>,
+        id: usize,
+    ) -> Result<()> {
+        if id != pool.len() || pool.len() >= MAX_NODE_WORK {
+            return decoder.fail("invalid native box graph identity");
+        }
+        if pool.len() == pool.capacity() {
+            // Charge the actual geometric growth before allocating. Reserving
+            // exactly one entry per object would make large graphs quadratic.
+            let capacity = pool.capacity().max(4).saturating_mul(2).min(MAX_NODE_WORK);
+            let additional = capacity - pool.capacity();
+            decoder.claim(
+                additional
+                    .checked_mul(size_of::<Option<T>>())
+                    .ok_or("native format identity allocation overflow")?,
+            )?;
+            pool.try_reserve_exact(capacity - pool.len())
+                .map_err(|_| "could not allocate native format graph identities")?;
+        }
+        pool.push(None);
+        Ok(())
+    }
+
+    fn claim_rc_slice<T>(decoder: &mut Decoder<'_>, count: usize) -> Result<()> {
+        decoder.claim(
+            count
+                .checked_mul(size_of::<T>())
+                .and_then(|bytes| bytes.checked_add(2 * size_of::<usize>()))
+                .ok_or("native format shared slice allocation overflow")?,
+        )
+    }
+
+    impl GraphDecoder {
+        fn box_value(
+            &mut self,
+            decoder: &mut Decoder<'_>,
+            depth: usize,
+        ) -> Result<(Rc<TexBox>, Summary)> {
+            if depth >= MAX_BOX_DEPTH {
+                return decoder.fail("box graph exceeds nesting depth 32");
+            }
+            let (id, new) = decoder.shared_header()?;
+            if !new {
+                let (value, summary) = self
+                    .boxes
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .ok_or("native format has a forward or cyclic box reference")?;
+                return Ok((Rc::clone(value), summary.at_depth(depth)?));
+            }
+            reserve_slot(decoder, &mut self.boxes, id)?;
+            let kind = match decoder.u8()? {
+                0 => BoxKind::Horizontal,
+                1 => BoxKind::Vertical,
+                2 => BoxKind::Top,
+                _ => return decoder.fail("invalid box kind"),
+            };
+            let nesting = decoder.usize()?;
+            if !(1..=MAX_BOX_DEPTH).contains(&nesting) {
+                return decoder.fail("invalid packed box nesting");
+            }
+            let adjusted_marks = decoder.bool()?;
+            let width = decoder.i64()?;
+            let height = decoder.i64()?;
+            let box_depth = decoder.i64()?;
+            let sign = match decoder.u8()? {
+                0 => GlueSign::Normal,
+                1 => GlueSign::Stretch,
+                2 => GlueSign::Shrink,
+                _ => return decoder.fail("invalid glue sign"),
+            };
+            let glue_set = GlueSet {
+                sign,
+                order: decoder.u8()?,
+                numerator: decoder.i64()?,
+                denominator: decoder.i64()?,
+            };
+            validate_glue_set(glue_set)?;
+            let origin = decoder.origin()?;
+            let (nodes, child_summary) = self.nodes(decoder, depth + 1)?;
+            let value = TexBox {
+                nesting,
+                adjusted_marks,
+                unresolved_alignment: false,
+                alignment_tail: None,
+                kind,
+                width,
+                height,
+                depth: box_depth,
+                nodes,
+                glue_set,
+                origin,
+            };
+            validate_box(&value, child_summary)?;
+            let mut summary = Summary::leaf();
+            summary.add(child_summary)?;
+            summary.depth += 1;
+            summary.nesting = nesting;
+            let summary = summary.at_depth(depth)?;
+            decoder.claim(size_of::<TexBox>() + 2 * size_of::<usize>())?;
+            let value = Rc::new(value);
+            self.boxes[id] = Some((Rc::clone(&value), summary));
+            Ok((value, summary))
+        }
+
+        fn nodes(
+            &mut self,
+            decoder: &mut Decoder<'_>,
+            depth: usize,
+        ) -> Result<(Rc<[BoxNode]>, Summary)> {
+            if depth > MAX_BOX_DEPTH {
+                return decoder.fail("box list exceeds nesting depth 32");
+            }
+            let (id, new) = decoder.shared_header()?;
+            if !new {
+                let (value, summary) = self
+                    .nodes
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .ok_or("native format has a forward or cyclic box-list reference")?;
+                return Ok((Rc::clone(value), summary.at_depth(depth)?));
+            }
+            reserve_slot(decoder, &mut self.nodes, id)?;
+            let count = decoder.count(MAX_LIST_NODES, 1)?;
+            let mut values = decoder.vector(count)?;
+            let mut summary = Summary::default();
+            for _ in 0..count {
+                let (node, child_summary) = self.node(decoder, depth)?;
+                summary.add(child_summary)?;
+                summary.vertical &= !matches!(
+                    &node,
+                    BoxNode::Glyph(_)
+                        | BoxNode::MathBoundary { .. }
+                        | BoxNode::Discretionary { .. }
+                );
+                summary.fragment &= matches!(
+                    &node,
+                    BoxNode::Glyph(_)
+                        | BoxNode::Box { .. }
+                        | BoxNode::Rule { .. }
+                        | BoxNode::Kern { .. }
+                );
+                values.push(node);
+            }
+            let summary = summary.at_depth(depth)?;
+            claim_rc_slice::<BoxNode>(decoder, count)?;
+            let value: Rc<[BoxNode]> = values.into();
+            self.nodes[id] = Some((Rc::clone(&value), summary));
+            Ok((value, summary))
+        }
+
+        fn glyphs(
+            &mut self,
+            decoder: &mut Decoder<'_>,
+            depth: usize,
+        ) -> Result<(Rc<[FontGlyph]>, Summary)> {
+            if depth > MAX_BOX_DEPTH {
+                return decoder.fail("glyph components exceed nesting depth 32");
+            }
+            let (id, new) = decoder.shared_header()?;
+            if !new {
+                let (value, summary) = self
+                    .glyphs
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .ok_or("native format has a forward or cyclic glyph reference")?;
+                return Ok((Rc::clone(value), summary.at_depth(depth)?));
+            }
+            reserve_slot(decoder, &mut self.glyphs, id)?;
+            let count = decoder.count(MAX_LIST_NODES, 69)?;
+            let mut values = decoder.vector(count)?;
+            let mut summary = Summary::default();
+            for _ in 0..count {
+                let (glyph, child_summary) = self.glyph(decoder, depth)?;
+                summary.add(child_summary)?;
+                values.push(glyph);
+            }
+            let summary = summary.at_depth(depth)?;
+            claim_rc_slice::<FontGlyph>(decoder, count)?;
+            let value: Rc<[FontGlyph]> = values.into();
+            self.glyphs[id] = Some((Rc::clone(&value), summary));
+            Ok((value, summary))
+        }
+
+        fn glyph(
+            &mut self,
+            decoder: &mut Decoder<'_>,
+            depth: usize,
+        ) -> Result<(FontGlyph, Summary)> {
+            let font = decoder.font_id()?;
+            let character = decoder.char()?;
+            let width = decoder.i64()?;
+            let height = decoder.i64()?;
+            let glyph_depth = decoder.i64()?;
+            let italic = decoder.i64()?;
+            let size = decoder.i64()?;
+            if !(0..(1 << 27)).contains(&size) {
+                return decoder.fail("invalid glyph size");
+            }
+            let origin = decoder.origin()?;
+            let left_boundary_hit = decoder.bool()?;
+            let right_boundary_hit = decoder.bool()?;
+            let mut summary = Summary::leaf();
+            let components = if decoder.bool()? {
+                let (components, child_summary) = self.glyphs(decoder, depth + 1)?;
+                summary.add(child_summary)?;
+                summary.depth += 1;
+                Some(components)
+            } else {
+                None
+            };
+            let summary = summary.at_depth(depth)?;
+            Ok((
+                FontGlyph {
+                    font,
+                    character,
+                    width,
+                    height,
+                    depth: glyph_depth,
+                    italic,
+                    size,
+                    origin,
+                    components,
+                    left_boundary_hit,
+                    right_boundary_hit,
+                },
+                summary,
+            ))
+        }
+
+        fn node(&mut self, decoder: &mut Decoder<'_>, depth: usize) -> Result<(BoxNode, Summary)> {
+            let mut summary = Summary::leaf();
+            let node = match decoder.u8()? {
+                0 => {
+                    let (glyph, summary) = self.glyph(decoder, depth)?;
+                    return Ok((BoxNode::Glyph(glyph), summary));
+                }
+                1 => BoxNode::Rule {
+                    width: decode_optional_dimension(decoder)?,
+                    height: decode_optional_dimension(decoder)?,
+                    depth: decode_optional_dimension(decoder)?,
+                    origin: decoder.origin()?,
+                },
+                2 => BoxNode::Glue {
+                    spec: decode_glue(decoder)?,
+                    origin: decoder.origin()?,
+                },
+                3 => BoxNode::Kern {
+                    width: decoder.i64()?,
+                    explicit: decoder.bool()?,
+                    origin: decoder.origin()?,
+                },
+                4 => BoxNode::MathBoundary {
+                    width: decoder.i64()?,
+                    after: decoder.bool()?,
+                    origin: decoder.origin()?,
+                },
+                5 => {
+                    let (pre, pre_summary) = self.nodes(decoder, depth + 1)?;
+                    let (post, post_summary) = self.nodes(decoder, depth + 1)?;
+                    let (replace, replace_summary) = self.nodes(decoder, depth + 1)?;
+                    for child in [pre_summary, post_summary, replace_summary] {
+                        if !child.fragment {
+                            return decoder.fail("improper discretionary fragment");
+                        }
+                        summary.add(child)?;
+                    }
+                    summary.nesting = replace_summary.nesting;
+                    summary.depth += 1;
+                    BoxNode::Discretionary {
+                        pre,
+                        post,
+                        replace,
+                        origin: decoder.origin()?,
+                    }
+                }
+                6 => BoxNode::Penalty {
+                    value: decoder.i64()?,
+                    origin: decoder.origin()?,
+                },
+                7 => {
+                    let class = decoder.u16()?;
+                    if class > MAX_REGISTER {
+                        return decoder.fail("invalid mark class");
+                    }
+                    BoxNode::Mark {
+                        class,
+                        tokens: decoder.tokens()?,
+                        origin: decoder.origin()?,
+                    }
+                }
+                8 => {
+                    let (value, child_summary) = self.box_value(decoder, depth)?;
+                    if value.kind == BoxKind::Horizontal {
+                        return decoder.fail("horizontal adjustment box");
+                    }
+                    summary.add(child_summary)?;
+                    BoxNode::Adjustment {
+                        value,
+                        pre: decoder.bool()?,
+                        origin: decoder.origin()?,
+                    }
+                }
+                9 => {
+                    let class = decoder.u8()?;
+                    let (value, child_summary) = self.box_value(decoder, depth)?;
+                    if class == 255 || value.kind == BoxKind::Horizontal {
+                        return decoder.fail("invalid insertion class or box kind");
+                    }
+                    summary.add(child_summary)?;
+                    BoxNode::Insertion {
+                        class,
+                        value,
+                        split_top_skip: decode_glue(decoder)?,
+                        split_max_depth: decoder.i64()?,
+                        float_cost: decoder.i64()?,
+                        origin: decoder.origin()?,
+                    }
+                }
+                10 => BoxNode::DeferredOutput(decode_deferred(decoder)?),
+                11 => {
+                    let tokens = decoder.tokens()?;
+                    validate_tokens(&tokens)?;
+                    BoxNode::Special(super::super::specials::Special {
+                        tokens,
+                        origin: decoder.origin()?,
+                    })
+                }
+                12 => {
+                    let value = super::super::paragraph::Language {
+                        language: decoder.u8()?,
+                        left_min: decoder.u8()?,
+                        right_min: decoder.u8()?,
+                    };
+                    if !(1..=63).contains(&value.left_min) || !(1..=63).contains(&value.right_min) {
+                        return decoder.fail("invalid language hyphenation minima");
+                    }
+                    BoxNode::Language {
+                        value,
+                        origin: decoder.origin()?,
+                    }
+                }
+                13 => {
+                    let (value, child_summary) = self.box_value(decoder, depth)?;
+                    summary.add(child_summary)?;
+                    BoxNode::Box {
+                        value,
+                        shift: decoder.i64()?,
+                        origin: decoder.origin()?,
+                    }
+                }
+                _ => return decoder.fail("invalid box node kind"),
+            };
+            Ok((node, summary.at_depth(depth)?))
+        }
+    }
+
+    fn claim_map<K, V>(decoder: &mut Decoder<'_>, count: usize) -> Result<()> {
+        // Include bucket padding, empty buckets and control bytes before
+        // HashMap::try_reserve can allocate, independently of vector charges.
+        decoder.claim(
+            count
+                .checked_mul(size_of::<(K, V)>() + 1)
+                .and_then(|bytes| bytes.checked_mul(4))
+                .and_then(|bytes| bytes.checked_add(128))
+                .ok_or("native format map allocation overflow")?,
+        )
+    }
+
+    impl State {
+        pub(in crate::tex) fn encode_format(&self, encoder: &mut Encoder) -> Result<()> {
+            if let Some(error) = self.format_boundary_error() {
+                return Err(error.into());
+            }
+            if !(10..=MAX_REGISTER + 1).contains(&self.next)
+                || self.registers.len() > usize::from(MAX_REGISTER) + 1
+                || self.sfcodes.len() > MAX_SFCODES
+            {
+                return Err("native format contains invalid box register state".into());
+            }
+            encoder.u16(self.next)?;
+            let mut registers = Vec::new();
+            registers
+                .try_reserve_exact(self.registers.len())
+                .map_err(|_| "could not allocate sorted format box registers")?;
+            registers.extend(self.registers.iter());
+            registers.sort_unstable_by_key(|&(index, _)| *index);
+            encoder.usize(registers.len())?;
+            let mut graph = GraphEncoder::default();
+            let mut roots = Summary::default();
+            for (&index, value) in registers {
+                if index > MAX_REGISTER {
+                    return Err("native format contains an invalid box register index".into());
+                }
+                encoder.u16(index)?;
+                roots.add(graph.box_value(encoder, value, 0)?)?;
+            }
+            let mut sfcodes = Vec::new();
+            sfcodes
+                .try_reserve_exact(self.sfcodes.len())
+                .map_err(|_| "could not allocate sorted format spacefactor codes")?;
+            sfcodes.extend(self.sfcodes.iter());
+            sfcodes.sort_unstable_by_key(|&(character, _)| *character);
+            encoder.usize(sfcodes.len())?;
+            for (&character, &value) in sfcodes {
+                if !(0..=32_767).contains(&value) {
+                    return Err("native format contains an invalid spacefactor code".into());
+                }
+                encoder.char(character)?;
+                encoder.i64(value)?;
+            }
+            self.paragraphs.encode_format(encoder)
+        }
+
+        pub(in crate::tex) fn decode_format(decoder: &mut Decoder<'_>) -> Result<Self> {
+            let next = decoder.u16()?;
+            if !(10..=MAX_REGISTER + 1).contains(&next) {
+                return decoder.fail("invalid next box register");
+            }
+            let count = decoder.count(usize::from(MAX_REGISTER) + 1, 6)?;
+            claim_map::<u16, Rc<TexBox>>(decoder, count)?;
+            let mut registers = HashMap::new();
+            registers
+                .try_reserve(count)
+                .map_err(|_| "could not allocate native format box registers")?;
+            let mut graph = GraphDecoder::default();
+            let mut roots = Summary::default();
+            let mut previous = None;
+            for _ in 0..count {
+                let index = decoder.u16()?;
+                if index > MAX_REGISTER || previous.is_some_and(|previous| previous >= index) {
+                    return decoder.fail("invalid or duplicate box register index");
+                }
+                previous = Some(index);
+                let (value, summary) = graph.box_value(decoder, 0)?;
+                roots.add(summary)?;
+                registers.insert(index, value);
+            }
+            let count = decoder.count(MAX_SFCODES, 12)?;
+            claim_map::<char, i64>(decoder, count)?;
+            let mut sfcodes = HashMap::new();
+            sfcodes
+                .try_reserve(count)
+                .map_err(|_| "could not allocate native format spacefactor codes")?;
+            let mut previous = None;
+            for _ in 0..count {
+                let character = decoder.char()?;
+                let value = decoder.i64()?;
+                if previous.is_some_and(|previous| previous >= character)
+                    || !(0..=32_767).contains(&value)
+                {
+                    return decoder.fail("invalid or duplicate spacefactor code");
+                }
+                previous = Some(character);
+                sfcodes.insert(character, value);
+            }
+            Ok(Self {
+                registers,
+                levels: HashMap::new(),
+                undo_levels: Vec::new(),
+                next,
+                active: Vec::new(),
+                paragraphs: super::super::paragraph::State::decode_format(decoder)?,
+                output: VecDeque::new(),
+                node_work: 0,
+                scanner_depth: 0,
+                closed_insertion: None,
+                sfcodes,
+            })
+        }
+    }
+}

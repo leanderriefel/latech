@@ -1,0 +1,24 @@
+\section{Shared mathematical layout}\label{sec:math}
+Inline expressions such as $x_i^2+\alpha_i$ participate in paragraph layout.
+Display expressions use larger operators and centered limits:
+\[
+\sum_{k=0}^{n}\binom{n}{k}x^k = (1+x)^n,
+\qquad \lim_{x\to 0}\frac{\sin x}{x}=1.
+\]
+An indexed radical, an accent, and a paired delimiter:
+\[
+\norm{\widehat{x}}=\sqrt[3]{\frac{a^2+b^2}{1+\sqrt{c}}}.
+\]
+Matrices and piecewise expressions preserve rows, columns, and alignment:
+\[
+A=\begin{pmatrix}a&b\\c&d\end{pmatrix},
+\qquad f(x)=\begin{cases}x^2&x\geq0\\-x&x<0\end{cases}.
+\]
+\begin{align*}
+(a+b)^2 &= a^2+2ab+b^2 \\
+\expect{X+Y} &= \expect{X}+\expect{Y}
+\end{align*}
+\begin{equation}
+\boxed{\int_0^1 x^2\,\mathrm{d}x=\frac{1}{3}}\label{eq:integral}
+\end{equation}
+Equation~\eqref{eq:integral} also demonstrates a tracked source origin.

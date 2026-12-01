@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "kernel-article-managed-auxiliary-semantic-shipout",
+      "suite": ["kernel"],
+      "profile": "source-format",
+      "path": "conformance/fixtures/kernel/article.tex",
+      "workspace": "conformance/fixtures/kernel",
+      "init": "conformance/fixtures/kernel/init.tex",
+      "max_tokens": 512000000,
+      "managed_outputs": ["article.aux"],
+      "expect": {
+        "messages": ["CONFORMANCE:WIDTH=23592960", "1 special(s)", "1 shipped semantic page(s)"],
+        "semantic_pages": [{"width_sp": 26607616, "height_sp": 44616926, "depth_sp": 0, "nodes": 4}],
+        "files": {"article.aux": "\\relax \n\\gdef \\@abspage@last{1}\n"}
+      },
+      "reference": {
+        "engine": "pdftex",
+        "events": ["CONFORMANCE:WIDTH=([0-9]+)"],
+        "files": ["article.aux"]
+      }
+    }
+  ]
+}

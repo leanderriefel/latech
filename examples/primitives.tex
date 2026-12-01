@@ -1,0 +1,32 @@
+\documentclass{article}
+\newcommand{\tool}{Latech}
+\def\pair#1,#2;{#1 and #2}
+\newcount\revision \revision=2
+\advance\revision by 3
+\multiply\revision by 2
+\divide\revision by 2
+\edef\frozen{Revision \the\revision: \noexpand\tool}
+\newenvironment{notice}[1]{\begin{quote}\textbf{#1}: }{\end{quote}}
+\begin{document}
+\section{Execution}\label{execution}
+\frozen. \pair coffee,tea;.
+\ifnum\revision=5 The selected branch is correct.\else Incorrect branch.\fi{}
+\csname tool\endcsname{} compiles natively.
+\begin{notice}{Scoped environment}
+\def\local{inside}\local. The end body closes the nested quotation.
+\end{notice}
+\ifdefined\local Leaked scope.\else Local definitions are restored.\fi
+\smallskip
+\subsection{Reference \ref{execution}}
+\begin{equation}
+  f(x) = \left(\frac{x^2+1}{x+2}\right) \quad \text{for all } x \geq 0
+  \label{formula}
+\end{equation}
+Equation~\ref{formula} retains its source locations.
+\begin{tabular}{|l|c|}
+\hline
+Heading & \ref{execution} \\
+Formula & \ref{formula} \\
+\hline
+\end{tabular}
+\end{document}

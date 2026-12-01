@@ -1,0 +1,38 @@
+\ProvidesPackage{splittingdemo}[2026/10/13 Vertical list execution example]
+\newbox\SplitSource
+\newbox\SplitOriginal
+\newbox\SplitFirst
+\newbox\SplitSecond
+\newcount\SplitHookCount
+\newcount\SplitGroupValue
+\SplitGroupValue=7
+\def\SplitObserveGroup{\xdef\SplitGroupNote{the restored value \the\SplitGroupValue}}
+\begingroup
+  \SplitGroupValue=99
+  \aftergroup\SplitObserveGroup
+\endgroup
+
+\def\SplitObserveAssignment{%
+  \ifvoid\SplitSecond
+    \gdef\SplitAssignmentNote{a missing destination}%
+  \else
+    \gdef\SplitAssignmentNote{the completed second part}%
+  \fi
+}
+\begingroup
+  \everyvbox{\global\advance\SplitHookCount by1 }
+  \baselineskip=12pt
+  \splittopskip=10pt
+  \global\setbox\SplitSource=\vbox{%
+    \hbox{First part: alpha.}%
+    \penalty-10000
+    \hbox{Second part: beta.}%
+    \penalty-10000
+    \hbox{Third part: gamma.}%
+  }
+  \global\setbox\SplitOriginal=\copy\SplitSource
+  \global\setbox\SplitFirst=\vsplit\SplitSource to12pt
+  \afterassignment\SplitObserveAssignment
+  \global\setbox\SplitSecond=\vsplit\SplitSource to12pt
+\endgroup
+\endinput

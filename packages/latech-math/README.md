@@ -1,0 +1,187 @@
+# Latech math for TypeScript
+
+An experimental native Rust renderer delivered as WebAssembly. The package has no third-party runtime dependencies. Math rendering, article-to-PDF compilation, and raw editor analysis share the Rust compiler core. It does **not** yet provide complete KaTeX or LaTeX compatibility; unsupported compiler commands produce explicit errors. See the repository's math and article compatibility documentation for the current surface.
+
+Build from the repository root (Rust's `wasm32-unknown-unknown` target and TypeScript are required):
+
+```powershell
+./scripts/build-wasm.ps1 -InstallTarget
+node packages/latech-math/demo/serve.mjs
+```
+
+Open `http://127.0.0.1:4173/`. The server reports its PID; stop it with Ctrl+C when finished. If TypeScript is unavailable, run `npm install` in this package first. TypeScript is a build dependency only. Generated JavaScript, declarations, and WASM are ignored by Git and rebuilt locally.
+
+```typescript
+import { createLatechMath } from "@latech/math";
+
+const math = await createLatechMath();
+math.render(String.raw`\frac{a^2+b^2}{c}`, document.querySelector("#equation")!, {
+  displayMode: true,
+});
+const html = math.renderToString(String.raw`\squareof{x}`, {
+  macros: { "\\squareof": "#1^2" },
+});
+const { svg, mathml, width, height, depth, sourceMap } = math.renderMath("x_1^2");
+math.dispose();
+```
+
+`renderToString` and `render` default to an SVG visual equation with visually hidden accessible MathML. Options include `displayMode`, `throwOnError` (default `true`), string `macros`, and `output` (`svgAndMathml`, `svg`, or `mathml`). The `htmlAndMathml` and `html` output aliases use the SVG renderer. `throwOnError: false` returns escaped source markup when compilation fails. Malformed API options and resource limits still throw. Unknown options are rejected rather than silently ignored. SVG output uses glyph paths decoded by Rust, so an additional stylesheet or font request is not required. Used glyphs are cached as paths once per expression. This is not a claim of renderer performance parity with KaTeX.
+
+The API is synchronous after its asynchronous initialization. `renderMath` dimensions describe the logical TeX box in ems; `height + depth` is its total height. The SVG's physical size also protects italic overhang and rule edges with a small ink margin, while preserving native glyph scale. For the module-level API, use `await init()` first, then `render`, `renderToString`, `renderMath`, `compilePdf`, or `analyze`. For independent workers or documents, use separate `createLatechMath()` instances. Pass a `URL`, HTTP URL string, `Response`, `Uint8Array`, `ArrayBuffer`, or precompiled `WebAssembly.Module` to load another WASM location. Node automatically reads `file:` URLs using its standard library. Windows paths should be passed as file URLs or file bytes.
+
+```typescript
+import { writeFile } from "node:fs/promises";
+import { createLatechMath, ParseError } from "@latech/math";
+
+const engine = await createLatechMath();
+try {
+  const document = engine.compilePdf(
+    String.raw`\documentclass{article}\begin{document}\input{chapter}\end{document}`,
+    { path: "main.tex", files: { "chapter.tex": "Hello from a virtual project." }, includeLayout: true },
+  );
+  await writeFile("article.pdf", document.pdf);
+  console.log(document.pageCount, document.sourceMap, document.pages);
+  console.log(engine.analyze(String.raw`\section{Title}\label{intro}\ref{intro}`));
+} catch (error) {
+  if (error instanceof ParseError) console.error(error.message, error.path, error.range, error.notes);
+  else throw error;
+} finally {
+  engine.dispose();
+}
+```
+
+PDF bytes are returned as an independent `Uint8Array` copy. With `includeLayout`, positioned runs include `xScale` and `yScale` so clients can reproduce stretched glyph geometry. When a line's `positioned` flag is true, its explicit runs/rules are authoritative even when its run array is empty; invisible phantom content must not fall back to drawing the plain text. Virtual main-file paths and dependency paths normalize separators and `.`/`..` segments to a common identity; paths escaping the project root fail. Virtual files are explicitly supplied; the WASM module cannot read files, make network requests, execute shell commands, or load installed TeX packages. `analyze` returns the recoverable raw-source syntax tree, symbols, lint diagnostics, and the native `mathCommands` registry under ordinary LaTeX category assumptions. Its `mathCommands` array exposes the native command registry without leading backslashes for completion tooling; glyph coverage still depends on the bundled font. It does not replace TeX's category-aware execution tokenizer or promise semantic compiler diagnostics; `compilePdf` runs that compiler separately.
+
+All spans use half-open UTF-8 byte offsets. Editor ranges use zero-based UTF-16 positions. Project source maps include file paths, global byte ranges, and `includedFrom` origins; origins also provide a file-local span. Math macro definitions are prepended to the expression using native `\def`; SVG `data-source-*` attributes and expansion traces refer to that effective source. `sourceMap.inputOffset` is the preamble's UTF-8 byte length, and `macroDefinitions` describes its ranges. Subtract `inputOffset` for spans within the supplied expression. `ParseError.inputSpan` performs that conversion for a math error. Macro definitions are local to each request and do not mutate the options object.
+
+The native ABI accepts at most 1 MiB of request JSON and emits at most 32 MiB of JSON or binary bytes. The core applies its own parsing/expansion limits. A trapped native instance is retired and must be recreated. `dispose()` releases retained request/result buffers and supplied fonts, and makes further calls fail explicitly. One validated immutable bundled font is shared by requests for the lifetime of each WASM instance.
+
+`compilePdf` executes the same independent source bootstrap, native article class,
+and supplied `.cls`/`.sty` files as the CLI. Custom class inheritance, package options,
+version metadata, nested loads, and document/resource hooks are available in virtual
+projects. Include class/package text in `files`; no installed packages are read.
+Supply binary font inputs through `binaryFiles`, whose values are `Uint8Array`
+objects. TeX font filenames resolve relative to the requesting source file;
+extensionless names request `.tfm`. Loaded inputs appear in
+`sourceMap.binarySources` with their byte lengths and requesting command origins.
+Text and binary files share a 1,024-file limit, and binary byte arrays are encoded
+into the existing 1 MiB JSON request limit. TFM data supplies font metrics and
+ligature/kern programs; it does not supply glyph outlines or enable painting a
+font whose visual face is unavailable.
+`sourceMap.sources[].role` is `executed`, `stream`, or `generated`. Generated
+sources execute closed staged output and retain distinct immutable snapshots
+when the same destination is rewritten. Stream snapshots are read data.
+Immediate TeX text output is returned through
+`sourceMap.generatedFiles` as `{path, text, origin}`; the WASM engine writes no
+files. Deferred stream output still requires the unfinished shipout path.
+Scoped EOF hooks, case tables, expanded token lists, string comparison, and
+file-size queries use the same Rust execution code as the CLI. Size queries count
+raw UTF-8/binary bytes, include already captured source snapshots, and track file
+metadata dependencies. This remains the native article profile; it does not expose
+a completed upstream LaTeX format or unrestricted TeX output routines.
+Native CLI compilation/expansion and explicit LSP compilation persist staged
+text only after successful execution and PDF serialization where applicable;
+background editor diagnostics remain read-only. Destinations are checked for
+input and primary PDF collisions before replacement. Each file replacement is
+atomic, but a later filesystem error can leave earlier replacements in place.
+`compilePdf` captures one local JavaScript `Date` for TeX's `year`, `month`, `day`,
+and `time` parameters. Supply `clock: {year, month, day, time}` to reproduce a
+job; `time` is minutes after midnight. Invalid dates and times fail explicitly.
+The native CLI/LSP clock starts in UTC. Direct WASM ABI requests without `clock`
+use 1970-01-01 at minute zero because the module has no clock imports. TeX source
+can still assign these scoped integer parameters during execution.
+`sourceMap.warnings` contains nonfatal compiler messages with physical paths,
+file-local UTF-16 ranges, and expansion/include notes, including on a `ParseError`
+from a later fatal operation. See [kernel coverage](../../docs/KERNEL.md) for the
+explicit upstream-compatibility boundary.
+
+For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), copy exactly that many bytes into `memory` at `latech_input_ptr()`, call `latech_execute()`, then read UTF-8 JSON at `latech_output_ptr()/latech_output_len()`. Successful responses are `{ok:true,result:...}`; errors are `{ok:false,error:...}`. PDF/RGBA bytes occupy `latech_binary_ptr()/latech_binary_len()`. Copy results before the next request, font mutation, or `latech_reset`, which invalidate pointers. Do not retain a linear-memory view across a call that can grow memory. Rust reads its own initialized buffers and accepts no arbitrary caller pointer. Export-name attributes alone have narrow unsafe-code lint allowances; the implementation contains no unsafe blocks.
+
+The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
+
+## Native pixels
+
+`rasterizeGlyph(character, options)` returns an unhinted native TrueType/CFF1 glyph
+bitmap with `width`, `height`, pen-relative `left`, baseline-relative upward
+`top`, `advance`, and independent RGBA bytes. Options are `pixelsPerEm`
+(default 32), `color` (four byte channels, default opaque black), and
+`subpixelRows` (1–16, default 8). Empty glyphs return a zero-size bitmap and
+retain their advance.
+
+`rasterizeMath(source, options)` additionally accepts `displayMode` and `macros`.
+It returns whole-expression `width`/`height` pixels, `originX`/`baseline` pixels,
+`logicalWidth`/`logicalHeight`/`logicalDepth` in ems, MathML, source maps and RGBA.
+Rust transforms the actual contours before antialiasing and paints fraction,
+radical and box rules; Canvas only uploads the finished pixels. Rasterization
+is unhinted, and synthetic bold/italic and stretched glyphs remain approximations
+to complete font selection and OpenType MATH typography. See
+[rendering bounds](../../docs/MATH.md).
+
+```typescript
+const pixels = engine.rasterizeMath(String.raw`\frac{a}{b}`, {
+  displayMode: true, pixelsPerEm: 48, color: [24, 38, 34, 255],
+});
+canvas.width = pixels.width; canvas.height = pixels.height;
+canvas.getContext("2d")!.putImageData(
+  new ImageData(new Uint8ClampedArray(pixels.rgba), pixels.width, pixels.height), 0, 0,
+);
+```
+
+The same functions are available through the module-level API after `init()`.
+Returned byte arrays remain valid across later requests. The local demo's
+renderer selector exposes vector and native pixel paths with accessible MathML.
+
+## Supplied fonts
+
+Upload an optional static TrueType (`glyf`) or OpenType CFF1 font once, then use
+its handle with `renderMath`, `renderToString`, `render`, `rasterizeGlyph`, or
+`rasterizeMath`. Each engine owns its handles; a disposed or foreign handle is
+rejected. Omit `font` to use bundled Libertinus. Fonts do not change `compilePdf`
+or the TeX virtual-file font mechanism.
+
+```typescript
+const response = await fetch("/fonts/my-static-face.otf");
+if (!response.ok) throw new Error(`Font HTTP ${response.status}`);
+const font = engine.loadFont(new Uint8Array(await response.arrayBuffer()));
+try {
+  console.log(font.postscriptName, font.outlineFormat, font.glyphCount);
+  const vector = engine.renderMath(String.raw`\frac{a^2+b}{c}`, { font });
+  const pixels = engine.rasterizeMath(String.raw`\frac{a^2+b}{c}`, { font, pixelsPerEm: 48 });
+  const letter = engine.rasterizeGlyph("a", { font, pixelsPerEm: 48 });
+} finally {
+  font.dispose();
+}
+```
+
+`loadFont` copies the supplied `Uint8Array` through a binary upload buffer; the
+font bytes never become JSON number arrays. Caller bytes may be changed after
+loading. An instance retains at most eight supplied fonts and 16 MiB of stored
+font bytes plus any pending upload. A failed upload leaves existing handles
+usable. `font.dispose()` releases that font's native bytes and is idempotent;
+`engine.dispose()` releases all handles. The module-level `loadFont` function
+uses the current engine created by `init()`.
+
+Fonts are validated at upload. Their borrowed metadata is parsed once again
+for each render request, then shared by all glyphs in that expression. This
+keeps ownership safe without leaks or self-referential allocations; it does
+not promise cached parse setup or a rendering speedup. Glyph contours retain
+the existing per-expression reuse. Coverage and embedding-permission checks
+are the same as the native `Font` API: unsupported/missing glyphs and malformed
+outlines fail explicitly. CFF2, variable fonts, shaping, hint execution, and
+OpenType MATH typography remain unsupported.
+
+Direct ABI 1 consumers can detect the optional extension with
+`latech_font_abi_version() === 1`. Call `latech_font_begin(length)`, copy the raw
+bytes at `latech_font_input_ptr()` (or use `latech_font_input_byte(index, byte)`),
+then call `latech_font_commit()`. Both mutation calls return 1 for success or
+0 with error JSON in the ordinary output buffer. Successful commit JSON is
+`{ok:true,result:{id,byteLength,postscriptName,glyphCount,unitsPerEm,outlineFormat}}`.
+Use the positive integer `id` as `font` at the top level of `rasterizeGlyph`, or
+inside `options` for `renderMath`/`rasterizeMath`. Call
+`latech_font_release(id)` to release it; unknown IDs fail with `fontHandle`.
+`latech_max_font_bytes()` reports the 16 MiB aggregate budget; exhausting bytes
+or the eight handles fails with `fontLimit`. IDs are not reused after release
+or `latech_reset`. Reset frees pending/stored fonts. A new request cancels a
+pending font upload, and a new font upload cancels a pending JSON request.
+The original JSON ABI and default result payloads are unchanged; older modules
+remain usable through the wrapper until `loadFont` is requested.

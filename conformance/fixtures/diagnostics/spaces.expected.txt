@@ -1,0 +1,26 @@
+START
+> blank space  .
+l.6 \? 
+       \relax
+
+> \foo=macro:
+->\relax .
+l.7 \def\foo{\relax}\show\foo
+                             
+
+> \empty=macro:
+->.
+l.8 \def\empty{}\show\empty
+                           
+
+> \csname\endcsname=\relax.
+<recently read> \csname\endcsname 
+                                  
+l.9 \expandafter\show\csname\endcsname
+                                      
+
+> \csname\endcsname .
+l.10 \showtokens\expandafter{\csname\endcsname}
+                                               
+
+END

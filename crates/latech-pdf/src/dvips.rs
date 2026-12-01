@@ -1,0 +1,606 @@
+//! Explicit native dvips procedure transport. Resources are capabilities supplied
+//! by the host; PostScript programs have no filesystem or process access.
+use crate::{
+    SourcePaintGlyph, SourcePaintPage, SourcePaintRule, SourcePdfOptions, SourceSpecial,
+    SourceSpecialHandler,
+    postscript::{Draw, Vm},
+};
+use latech_core::Origin;
+use std::collections::BTreeSet;
+use std::io::Write;
+
+mod color;
+use color::{Colors, Program};
+
+const SP_TO_BP: f64 = 7200. / (7227. * 65536.);
+
+/// Resolve an explicitly authorized PostScript header. Implementations should
+/// bound reads before allocating; the backend accepts at most 4 MiB per resource
+/// and 16 MiB of resource bytes per document. Names are case-sensitive and are
+/// deduplicated exactly as requested, matching dvips's header list.
+pub trait SourceBackendResources {
+    fn header(&mut self, name: &str) -> Result<Vec<u8>, String>;
+}
+
+impl<F: FnMut(&str) -> Result<Vec<u8>, String>> SourceBackendResources for F {
+    fn header(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        self(name)
+    }
+}
+
+/// Executes actual `tex.pro` and discovered header programs before painting.
+/// Actual `@start`, `bop`, `a`, `p`, `v` and `eop` procedures run in a bounded
+/// VM; their native glyph, path, clipping, color and image-mask output becomes
+/// PDF graphics. Font programs/encodings remain explicit host capabilities.
+/// Unknown executed operations, general font creation, IO and unsupported image
+/// forms fail. Procedures may contain unresolved names until they execute.
+/// This deliberately does not claim general dvips or PostScript compatibility.
+pub struct DvipsBackend<R> {
+    resources: R,
+    vm: Vm,
+    loaded: BTreeSet<String>,
+    resource_bytes: usize,
+    failure_origin: Option<Origin>,
+    special_origin: Option<Origin>,
+    ready: bool,
+    options: SourcePdfOptions,
+    page: Option<SourcePaintPage>,
+    colors: Colors,
+}
+
+impl<R: SourceBackendResources> DvipsBackend<R> {
+    pub fn new(resources: R) -> Self {
+        Self {
+            resources,
+            vm: Vm::new(),
+            loaded: BTreeSet::new(),
+            resource_bytes: 0,
+            failure_origin: None,
+            special_origin: None,
+            ready: false,
+            options: SourcePdfOptions::default(),
+            page: None,
+            colors: Colors::new(),
+        }
+    }
+
+    /// Origin of the special active when preflight/render failed. Bootstrap
+    /// failures have no special origin and are reported as backend setup errors.
+    pub fn failure_origin(&self) -> Option<Origin> {
+        self.failure_origin
+    }
+
+    fn load(&mut self, header: Header<'_>) -> Result<(), String> {
+        if self.loaded.contains(header.name) {
+            return Ok(());
+        }
+        if self.loaded.len() == 64 {
+            return Err("dvips backend exceeds 64 distinct header resources".into());
+        }
+        let bytes = self
+            .resources
+            .header(header.name)
+            .map_err(|e| format!("PostScript header {:?}: {e}", header.name))?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err(format!("PostScript header {:?} exceeds 4 MiB", header.name));
+        }
+        self.resource_bytes = self
+            .resource_bytes
+            .checked_add(bytes.len())
+            .ok_or("PostScript resource size overflow")?;
+        if self.resource_bytes > 16 * 1024 * 1024 {
+            return Err("PostScript headers exceed 16 MiB aggregate resource budget".into());
+        }
+        for (label, code) in [
+            ("pre", header.pre),
+            ("resource", bytes.as_slice()),
+            ("post", header.post),
+        ] {
+            self.vm
+                .run(code)
+                .map_err(|e| format!("PostScript header {:?} ({label}): {e}", header.name))?;
+        }
+        self.loaded.insert(header.name.to_owned());
+        Ok(())
+    }
+
+    fn emit(&mut self, glyph: Option<&[u8]>, content: &mut Vec<u8>) -> Result<(), String> {
+        let page = self.page.ok_or("dvips output has no active native page")?;
+        for (submission, draw) in self.vm.draws() {
+            if submission != page.page_index {
+                return Err("PostScript paints outside the active native page after showpage; cross-page paint transport is not implemented".into());
+            }
+            match draw {
+                Draw::Graphics(bytes) => content.extend_from_slice(&bytes),
+                Draw::Glyph { prefix, matrix } => {
+                    let glyph = glyph.ok_or(
+                        "PostScript emitted a glyph outside its explicit native font capability",
+                    )?;
+                    content.extend_from_slice(&prefix);
+                    for value in matrix {
+                        write!(content, "{value:.10} ").unwrap();
+                    }
+                    content.extend_from_slice(b"cm\n");
+                    content.extend_from_slice(glyph);
+                    content.extend_from_slice(b"Q\n");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn position(&self, x_bp: f64, y_bp: f64) -> Result<[f64; 2], String> {
+        let page = self.page.ok_or("dvips backend has no active page")?;
+        // tex.pro rounds the driver's physical one-inch translation to the
+        // device grid. Source geometry already includes that integer-SP origin;
+        // subtract it once before transporting the DVI-relative coordinates.
+        let driver_origin = (72. / SP_TO_BP).round() * SP_TO_BP;
+        Ok([
+            (x_bp - driver_origin) / SP_TO_BP,
+            (page.height_bp - driver_origin - y_bp) / SP_TO_BP,
+        ])
+    }
+
+    fn paper(&self, payload: &[u8]) -> Result<bool, String> {
+        let Some([width, height]) = parse_paper(payload)? else {
+            return Ok(false);
+        };
+        if [width, height] != [self.options.page_width_sp, self.options.page_height_sp] {
+            return Err(format!(
+                "dvips papersize declaration requires matching --paper-sp {width} {height}; changing configured PDF page geometry from a special is not implemented"
+            ));
+        }
+        Ok(true)
+    }
+
+    fn color(
+        &mut self,
+        program: &Program,
+        background: bool,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        if background {
+            self.vm.run(b"gsave")?;
+        }
+        self.vm.run(&program.code)?;
+        if background {
+            self.vm.run(b"clippath fill grestore")?;
+        }
+        if self
+            .page
+            .is_none_or(|page| self.vm.showpages() != page.page_index)
+        {
+            return Err("PostScript color program emitted an unexpected page".into());
+        }
+        self.emit(None, content)
+    }
+}
+
+impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
+    fn configure_document(&mut self, options: SourcePdfOptions) -> Result<(), String> {
+        self.options = options;
+        Ok(())
+    }
+    fn begin_document(&mut self) -> Result<(), String> {
+        self.vm = Vm::new();
+        self.vm.native_device(SP_TO_BP);
+        self.vm.native_page(
+            self.options.page_width_sp as f64,
+            self.options.page_height_sp as f64,
+        )?;
+        self.loaded.clear();
+        self.resource_bytes = 0;
+        self.failure_origin = None;
+        self.special_origin = None;
+        self.ready = false;
+        self.page = None;
+        self.colors = Colors::new();
+        self.load(Header {
+            name: "tex.pro",
+            pre: &[],
+            post: &[],
+        })?;
+        self.vm
+            .protect_bootstrap()
+            .map_err(|e| format!("PostScript bootstrap tex.pro: {e}"))
+    }
+
+    fn preflight(&mut self, special: SourceSpecial<'_>) -> Result<(), String> {
+        self.failure_origin = Some(special.origin);
+        self.colors.visit(special.page_index)?;
+        if let Some(header) = parse_header(special.payload)? {
+            self.load(header)?;
+        } else if !self.colors.preflight(special.payload, special.origin)?
+            && !self.paper(special.payload)?
+        {
+            parse_page_special(special.payload)?;
+            self.special_origin.get_or_insert(special.origin);
+        }
+        // A prolog may change dictionary context across its own pre/file/post,
+        // but not across independently loaded headers in this bounded profile.
+        self.vm.validate_native_paint()?;
+        self.failure_origin = None;
+        Ok(())
+    }
+
+    fn end_preflight(&mut self) -> Result<(), String> {
+        self.colors.finish()?;
+        if let Some(origin) = self.special_origin {
+            // dvips appends special.pro after prescanning explicit headers.
+            // The host must authorize this actual program just like tex.pro.
+            self.failure_origin = Some(origin);
+            self.load(Header {
+                name: "special.pro",
+                pre: &[],
+                post: &[],
+            })?;
+            self.failure_origin = None;
+        }
+        if let Some(origin) = self.colors.origin {
+            // Like dvips's post-prescan header list, color.pro follows both
+            // explicit resources and special.pro, with exact-name dedup.
+            self.failure_origin = Some(origin);
+            self.load(Header {
+                name: "color.pro",
+                pre: &[],
+                post: &[],
+            })?;
+            self.failure_origin = None;
+        }
+        self.vm.validate_native_paint()?;
+        self.vm.run(
+            format!(
+                "TeXDict begin {} {} 1000 {:.12} {:.12} (latech) @start end",
+                self.options.page_width_sp,
+                self.options.page_height_sp,
+                72. / SP_TO_BP,
+                72. / SP_TO_BP
+            )
+            .as_bytes(),
+        )?;
+        self.vm.validate_native_paint()?;
+        if self.vm.showpages() != 0 {
+            return Err(
+                "PostScript resource/setup emitted a page before native page transport".into(),
+            );
+        }
+        self.ready = true;
+        Ok(())
+    }
+
+    fn begin_page(&mut self, page: SourcePaintPage, content: &mut Vec<u8>) -> Result<(), String> {
+        if !self.ready || self.page.is_some() {
+            return Err("dvips page lifecycle is out of order".into());
+        }
+        self.page = Some(page);
+        self.vm.run(
+            format!(
+                "TeXDict begin {} {} bop",
+                page.page_index + 1,
+                page.page_index
+            )
+            .as_bytes(),
+        )?;
+        if self.vm.showpages() != page.page_index {
+            return Err("PostScript bop emitted an unexpected page".into());
+        }
+        self.emit(None, content)?;
+        let colors = self.colors.begin_page(page.page_index)?;
+        if let Some(background) = colors.background {
+            self.failure_origin = background.origin;
+            self.color(&background, true, content)?;
+        }
+        if let Some(top) = colors.foreground {
+            self.failure_origin = top.origin;
+            self.color(&top, false, content)?;
+        }
+        self.failure_origin = None;
+        Ok(())
+    }
+
+    fn paint_glyph(
+        &mut self,
+        glyph: SourcePaintGlyph<'_>,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        self.failure_origin = Some(glyph.origin);
+        let slot = u8::try_from(glyph.character as u32)
+            .map_err(|_| "dvips native font transport requires an 8-bit source slot")?;
+        let [x, y] = self.position(glyph.x_bp, glyph.y_bp)?;
+        self.vm.native_glyph(
+            slot,
+            x,
+            y,
+            [glyph.advance_bp / SP_TO_BP, -glyph.advance_y_bp / SP_TO_BP],
+            [glyph.x_bp, glyph.y_bp],
+        )?;
+        self.emit(Some(glyph.pdf), content)?;
+        self.failure_origin = None;
+        Ok(())
+    }
+
+    fn paint_rule(
+        &mut self,
+        rule: SourcePaintRule<'_>,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        self.failure_origin = Some(rule.origin);
+        let [x, y] = self.position(rule.x_bp, rule.y_bp)?;
+        self.vm.call(
+            "v",
+            &[x, y, rule.width_bp / SP_TO_BP, rule.height_bp / SP_TO_BP],
+        )?;
+        self.emit(None, content)?;
+        self.failure_origin = None;
+        Ok(())
+    }
+
+    fn end_page(&mut self, page: SourcePaintPage, content: &mut Vec<u8>) -> Result<(), String> {
+        self.vm.call("eop", &[])?;
+        self.vm.run(b"end")?;
+        self.vm.validate_native_paint()?;
+        self.vm.graphics_balanced()?;
+        if self.vm.showpages() != page.page_index + 1 {
+            return Err("PostScript eop must emit exactly one page".into());
+        }
+        self.emit(None, content)?;
+        self.page = None;
+        Ok(())
+    }
+
+    fn end_document(&mut self) -> Result<(), String> {
+        let page_count = self.vm.showpages();
+        self.vm.run(b"userdict /end-hook known { end-hook } if")?;
+        self.vm.validate_native_paint()?;
+        self.vm.graphics_balanced()?;
+        if self.vm.showpages() != page_count {
+            return Err("PostScript end-hook emits an extra native page".into());
+        }
+        if self.vm.draws().next().is_some() {
+            return Err("PostScript end-hook paints after the last native page".into());
+        }
+        Ok(())
+    }
+
+    fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String> {
+        self.failure_origin = Some(special.origin);
+        if !self.ready || self.page.is_none_or(|p| p.page_index != special.page_index) {
+            return Err("dvips special has no matching active page".into());
+        }
+        if let Some(header) = parse_header(special.payload)? {
+            if !self.loaded.contains(header.name) {
+                return Err("dvips header was not executed by document preflight".into());
+            }
+            // Header resources already executed in the prolog, before all
+            // pages, including pages preceding their source special.
+        } else if let Some(program) = self.colors.render(special.payload, special.origin)? {
+            if let Some(program) = program {
+                self.color(&program, false, content)?;
+            }
+        } else if !self.paper(special.payload)? {
+            let [x, y] = self.position(special.x_bp, special.y_bp)?;
+            self.vm.call("a", &[x, y])?;
+            match parse_page_special(special.payload)? {
+                PageSpecial::Raw(code) => {
+                    self.vm.run(code)?;
+                    // Raw ps: invalidates dvips's positioning cache. Its next
+                    // hvpos emits an absolute position through actual a.
+                    self.vm.call("a", &[x, y])?;
+                }
+                PageSpecial::Restored(code) => {
+                    self.vm.call("@beginspecial", &[])?;
+                    self.vm.call("@setspecial", &[])?;
+                    self.vm.run(code)?;
+                    self.vm.call("@endspecial", &[])?;
+                }
+            }
+            if self.vm.showpages() != special.page_index {
+                return Err("PostScript page special emitted an unexpected page".into());
+            }
+            self.emit(None, content)?;
+        }
+        self.failure_origin = None;
+        Ok(())
+    }
+}
+
+struct Header<'a> {
+    name: &'a str,
+    pre: &'a [u8],
+    post: &'a [u8],
+}
+
+enum PageSpecial<'a> {
+    Raw(&'a [u8]),
+    Restored(&'a [u8]),
+}
+
+fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
+    let payload = trim(payload);
+    if let Some(code) = payload.strip_prefix(b"\"") {
+        return Ok(PageSpecial::Restored(code));
+    }
+    if let Some(code) = payload.strip_prefix(b"ps:") {
+        if code.starts_with(b":") {
+            return Err("dvips ps:: positioning variants are not implemented".into());
+        }
+        let code = trim(code);
+        if code.strip_prefix(b"plotfile").is_some_and(|tail| {
+            tail.is_empty() || tail.first().is_some_and(u8::is_ascii_whitespace)
+        }) {
+            return Err("dvips ps: plotfile requires unsupported external file access".into());
+        }
+        return Ok(PageSpecial::Raw(code));
+    }
+    Err("unsupported dvips special: expected header, color/background, matching papersize, ps: program or quote program".into())
+}
+
+fn parse_paper(payload: &[u8]) -> Result<Option<[i64; 2]>, String> {
+    let Some(mut rest) = trim(payload).strip_prefix(b"papersize") else {
+        return Ok(None);
+    };
+    if !rest
+        .first()
+        .is_some_and(|b| *b == b'=' || b.is_ascii_whitespace())
+    {
+        return Ok(None);
+    }
+    rest = trim(rest);
+    rest = trim(rest.strip_prefix(b"=").unwrap_or(rest));
+    let text = std::str::from_utf8(rest).map_err(|_| "dvips papersize must be ASCII")?;
+    let (width, height) = text
+        .split_once(',')
+        .ok_or("dvips papersize requires width,height with explicit units")?;
+    Ok(Some([paper_dimension(width)?, paper_dimension(height)?]))
+}
+
+fn paper_dimension(text: &str) -> Result<i64, String> {
+    let text = text.trim();
+    if text.len() > 64 || !text.is_ascii() {
+        return Err("dvips paper dimension exceeds bounded ASCII syntax".into());
+    }
+    let split = text
+        .find(|c: char| c.is_ascii_alphabetic())
+        .ok_or("dvips paper dimension requires explicit units")?;
+    let scale = match &text[split..] {
+        "cm" => 1_864_680,
+        "pt" => 65_536,
+        "pc" => 786_432,
+        "mm" => 186_468,
+        "sp" => 1,
+        "bp" => 65_782,
+        "dd" => 70_124,
+        "cc" => 841_489,
+        "in" => 4_736_286,
+        _ => return Err("unsupported dvips paper dimension units".into()),
+    };
+    let number = text[..split].trim();
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole.bytes().all(|c| c.is_ascii_digit())
+        || !fraction.bytes().all(|c| c.is_ascii_digit())
+    {
+        return Err("dvips paper dimension must be a positive decimal".into());
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole
+            .parse::<i64>()
+            .map_err(|_| "dvips paper dimension overflow")?
+    };
+    if whole > 100_000_000 {
+        return Err("dvips paper dimension overflow".into());
+    }
+    // Match dvips papersiz.c's integer unit scales and four digits plus a
+    // half-digit of fractional precision, rather than parsing these as TeX
+    // dimensions with different unit rounding.
+    let (mut num, mut den) = (0, 1);
+    for c in fraction.bytes().take(5) {
+        if den <= 1000 {
+            den *= 10;
+            num = num * 10 + i64::from(c - b'0');
+        } else {
+            den *= 2;
+            num = num * 2 + i64::from((c - b'0') / 5);
+        }
+    }
+    let value = whole * scale + num * (scale / den) + ((scale % den) * num * 2 + den) / (2 * den);
+    if !(1..=0x40000000).contains(&value) {
+        return Err("dvips paper dimension exceeds positive 30-bit bound".into());
+    }
+    Ok(value)
+}
+
+fn trim(mut s: &[u8]) -> &[u8] {
+    while s.first().is_some_and(|b| b.is_ascii_whitespace()) {
+        s = &s[1..];
+    }
+    while s.last().is_some_and(|b| b.is_ascii_whitespace()) {
+        s = &s[..s.len() - 1];
+    }
+    s
+}
+
+fn braced<'a>(s: &mut &'a [u8]) -> Result<&'a [u8], String> {
+    *s = trim(s);
+    if s.first() != Some(&b'{') {
+        return Err("dvips extended header arguments require braces".into());
+    }
+    let mut depth = 0usize;
+    for (index, byte) in s.iter().enumerate() {
+        match byte {
+            b'{' => {
+                depth += 1;
+                if depth > 128 {
+                    return Err("dvips header argument nesting exceeds 128".into());
+                }
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let result = &s[1..index];
+                    *s = &s[index + 1..];
+                    return Ok(result);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("unclosed dvips header argument".into())
+}
+
+fn parse_header(payload: &[u8]) -> Result<Option<Header<'_>>, String> {
+    if payload.len() > 1024 * 1024 {
+        return Err("dvips special exceeds 1 MiB".into());
+    }
+    if payload.contains(&0) {
+        return Err(
+            "dvips specials containing NUL require unsupported C-string truncation semantics"
+                .into(),
+        );
+    }
+    let payload = trim(payload);
+    let Some(mut rest) = payload.strip_prefix(b"header") else {
+        return Ok(None);
+    };
+    if !rest
+        .first()
+        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'=')
+    {
+        return Ok(None);
+    }
+    rest = trim(rest);
+    rest = trim(rest.strip_prefix(b"=").unwrap_or(rest));
+    let mut pre = &[][..];
+    let mut post = &[][..];
+    let name = if rest.starts_with(b"{") {
+        let name = trim(braced(&mut rest)?);
+        for (label, target) in [
+            (b"pre".as_slice(), &mut pre),
+            (b"post".as_slice(), &mut post),
+        ] {
+            rest = trim(rest);
+            if let Some(tail) = rest.strip_prefix(label) {
+                rest = trim(tail);
+                rest = trim(rest.strip_prefix(b"=").unwrap_or(rest));
+                *target = braced(&mut rest)?;
+            }
+        }
+        if !trim(rest).is_empty() {
+            return Err("unsupported trailing dvips header arguments".into());
+        }
+        name
+    } else {
+        rest
+    };
+    let name = name
+        .strip_prefix(b"(")
+        .and_then(|s| s.strip_suffix(b")"))
+        .unwrap_or(name);
+    let name = std::str::from_utf8(trim(name)).map_err(|_| "dvips header name must be UTF-8")?;
+    if name.is_empty() || name.len() > 1024 || name.bytes().any(|b| b.is_ascii_control()) {
+        return Err("dvips header name must contain 1..1024 non-control bytes".into());
+    }
+    Ok(Some(Header { name, pre, post }))
+}

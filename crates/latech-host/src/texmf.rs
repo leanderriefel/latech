@@ -1,0 +1,374 @@
+//! Explicit, immutable filename databases for the native LaTeX source profile.
+//! This is a bounded search policy, not an implementation of kpathsea.
+use crate::{missing_input, same_identity};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const MAX_DATABASE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PATH_BYTES: usize = 4096;
+const MAX_DIRECTORIES: usize = 131_072;
+const MAX_ENTRIES: usize = 1_000_000;
+const MAX_NAME_CANDIDATES: usize = 64;
+const HEADER: &str = "% ls-R -- filename database for kpathsea; do not change this line.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeInputKind {
+    Text,
+    Tfm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Namespace {
+    Latex,
+    Generic,
+    Tfm,
+}
+
+struct Directory {
+    path: String,
+    namespace: Namespace,
+}
+
+/// A parsed `DIR/ls-R`, explicitly supplied by the caller. Only `tex/latex`,
+/// `tex/generic`, and `fonts/tfm` participate in implicit lookup. Database names
+/// are matched exactly, independent of host filesystem case folding.
+///
+/// Text searches prefer LaTeX over generic TeX. Distinct existing matches in the
+/// same namespace are errors; aliases of one canonical file are one match.
+/// Repeated trees are ordered by the host. Missing database entries are skipped,
+/// and unlisted files are never discovered. No environment, configuration file,
+/// process, network connection, or recursive directory walk is consulted.
+pub struct TexLiveTree {
+    root: PathBuf,
+    directories: Box<[Directory]>,
+    files: HashMap<String, Box<[u32]>>,
+    statistics: TexLiveTreeStatistics,
+}
+
+/// Database parsing work, rather than compiler or filesystem cache statistics.
+#[derive(Debug, Clone, Copy)]
+pub struct TexLiveTreeStatistics {
+    pub database_bytes: usize,
+    pub directory_sections: usize,
+    pub listed_entries: usize,
+    pub indexed_entries: usize,
+    pub indexed_names: usize,
+}
+
+impl TexLiveTree {
+    /// Parse one genuine ls-R database. The database and each subsequently
+    /// selected file must resolve inside the canonical supplied directory.
+    /// Parsing is bounded to 32 MiB, 131072 directory sections, one million
+    /// entries, 4096-byte paths, and 64 candidates for an indexed basename.
+    pub fn from_directory(directory: &Path) -> Result<Self, String> {
+        let root = fs::canonicalize(directory)
+            .map_err(|error| format!("cannot resolve TeX tree {}: {error}", directory.display()))?;
+        if !root.is_dir() {
+            return Err(format!("TeX tree is not a directory: {}", root.display()));
+        }
+        let database = fs::canonicalize(root.join("ls-R"))
+            .map_err(|error| format!("cannot resolve {}/ls-R: {error}", root.display()))?;
+        require_containment(&root, &database)?;
+        let mut bytes = Vec::new();
+        fs::File::open(&database)
+            .map_err(|error| format!("cannot open {}: {error}", database.display()))?
+            .take(MAX_DATABASE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("cannot read {}: {error}", database.display()))?;
+        if bytes.len() as u64 > MAX_DATABASE_BYTES {
+            return Err("TeX tree ls-R exceeds 32 MiB".into());
+        }
+        let source = std::str::from_utf8(&bytes)
+            .map_err(|error| format!("TeX tree ls-R is not UTF-8: {error}"))?;
+        let mut lines = source.lines();
+        if lines.next() != Some(HEADER) {
+            return Err("TeX tree ls-R has no supported filename-database header".into());
+        }
+        let mut directories = Vec::new();
+        let mut files = HashMap::<String, Vec<u32>>::new();
+        let mut current: Option<(String, Option<u32>)> = None;
+        let mut sections = 0;
+        let mut entries = 0;
+        let mut indexed = 0;
+        for (index, line) in lines.enumerate() {
+            let line_number = index + 2;
+            let fail = |message| format!("TeX tree ls-R line {line_number}: {message}");
+            if line.len() > MAX_PATH_BYTES || line.chars().any(char::is_control) {
+                return Err(fail("line is too long or contains a control character"));
+            }
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(path) = line
+                .strip_prefix("./")
+                .and_then(|line| line.strip_suffix(':'))
+            {
+                if !path.is_empty() && !relative_path(path) {
+                    return Err(fail("directory must contain only relative path components"));
+                }
+                sections += 1;
+                if sections > MAX_DIRECTORIES {
+                    return Err(fail("directory-section limit exceeded"));
+                }
+                let id = namespace(path).map(|namespace| {
+                    let id = directories.len() as u32;
+                    directories.push(Directory {
+                        path: path.to_owned(),
+                        namespace,
+                    });
+                    id
+                });
+                current = Some((path.to_owned(), id));
+                continue;
+            }
+            if !component(line) {
+                return Err(fail("filename must be a single relative path component"));
+            }
+            let Some((directory, id)) = &current else {
+                return Err(fail("filename appears before its directory section"));
+            };
+            if directory.len() + 1 + line.len() > MAX_PATH_BYTES {
+                return Err(fail("combined filename exceeds 4096 bytes"));
+            }
+            entries += 1;
+            if entries > MAX_ENTRIES {
+                return Err(fail("filename-entry limit exceeded"));
+            }
+            let Some(id) = id else { continue };
+            let candidates = files.entry(line.to_owned()).or_default();
+            // Repeated listings are legal, but may not multiply a basename's
+            // lookup work. Repeated directory sections use separate IDs.
+            if candidates
+                .iter()
+                .any(|&old| directories[old as usize].path == *directory)
+            {
+                continue;
+            }
+            if candidates.len() == MAX_NAME_CANDIDATES {
+                return Err(fail("indexed basename exceeds 64 directory candidates"));
+            }
+            candidates.push(*id);
+            indexed += 1;
+        }
+        if sections == 0 {
+            return Err("TeX tree ls-R contains no directory sections".into());
+        }
+        let statistics = TexLiveTreeStatistics {
+            database_bytes: bytes.len(),
+            directory_sections: sections,
+            listed_entries: entries,
+            indexed_entries: indexed,
+            indexed_names: files.len(),
+        };
+        Ok(Self {
+            root,
+            directories: directories.into_boxed_slice(),
+            files: files
+                .into_iter()
+                .map(|(name, ids)| (name, ids.into_boxed_slice()))
+                .collect(),
+            statistics,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn statistics(&self) -> TexLiveTreeStatistics {
+        self.statistics
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        requested: &str,
+        kind: TreeInputKind,
+    ) -> Result<Option<PathBuf>, String> {
+        // Absolute paths and traversal remain direct caller-supplied local
+        // paths. They cannot acquire an implicit tree-search interpretation.
+        let requested = requested.replace('\\', "/");
+        let requested = requested.strip_prefix("./").unwrap_or(&requested);
+        if !relative_path(requested) || requested.len() > MAX_PATH_BYTES {
+            return Ok(None);
+        }
+        if kind == TreeInputKind::Text && binary_resource(requested) {
+            return Ok(None);
+        }
+        if kind == TreeInputKind::Tfm
+            && Path::new(requested).extension().and_then(|e| e.to_str()) != Some("tfm")
+        {
+            return Ok(None);
+        }
+        let with_extension = (kind == TreeInputKind::Text
+            && Path::new(requested).extension().is_none())
+        .then(|| format!("{requested}.tex"));
+        let namespaces: &[Namespace] = match kind {
+            TreeInputKind::Text => &[Namespace::Latex, Namespace::Generic],
+            TreeInputKind::Tfm => &[Namespace::Tfm],
+        };
+        for &namespace in namespaces {
+            for name in std::iter::once(requested).chain(with_extension.as_deref()) {
+                let basename = name.rsplit('/').next().unwrap_or(name);
+                let Some(ids) = self.files.get(basename) else {
+                    continue;
+                };
+                let mut matches = Vec::<PathBuf>::new();
+                for &id in ids {
+                    let directory = &self.directories[id as usize];
+                    if directory.namespace != namespace {
+                        continue;
+                    }
+                    let relative = format!("{}/{basename}", directory.path);
+                    if name.contains('/')
+                        && relative != name
+                        && (name.starts_with("tex/")
+                            || name.starts_with("fonts/")
+                            || !relative.ends_with(&format!("/{name}")))
+                    {
+                        continue;
+                    }
+                    let candidate = self.root.join(&relative);
+                    let canonical = match fs::canonicalize(&candidate) {
+                        Ok(path) => path,
+                        Err(error) if missing_input(&error, &candidate) => continue,
+                        Err(error) => {
+                            return Err(format!(
+                                "cannot resolve indexed TeX input {}: {error}",
+                                candidate.display()
+                            ));
+                        }
+                    };
+                    require_containment(&self.root, &canonical)?;
+                    let metadata = fs::metadata(&canonical).map_err(|error| {
+                        format!(
+                            "cannot inspect indexed TeX input {}: {error}",
+                            canonical.display()
+                        )
+                    })?;
+                    // ls-R lists subdirectories alongside files. They are not
+                    // file candidates and must not hide a lower-ranked file.
+                    if metadata.is_dir() {
+                        continue;
+                    }
+                    if !metadata.is_file() {
+                        return Err(format!(
+                            "indexed TeX input is not a regular file: {}",
+                            canonical.display()
+                        ));
+                    }
+                    if !matches.iter().any(|old| same_identity(old, &canonical)) {
+                        matches.push(canonical);
+                    }
+                }
+                matches.sort();
+                if matches.len() > 1 {
+                    let paths = matches
+                        .iter()
+                        .take(8)
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!(
+                        "ambiguous TeX tree input {name:?}: {} distinct files ({paths}); use an explicit -I directory or tree-relative filename",
+                        matches.len()
+                    ));
+                }
+                if let Some(path) = matches.pop() {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn component(value: &str) -> bool {
+    !value.is_empty()
+        && !matches!(value, "." | "..")
+        && !value.contains(['/', '\\', ':'])
+        && !value.chars().any(char::is_control)
+}
+
+fn relative_path(value: &str) -> bool {
+    value.split('/').all(component)
+}
+
+fn namespace(path: &str) -> Option<Namespace> {
+    let matches = |base: &str| {
+        path == base
+            || path
+                .strip_prefix(base)
+                .is_some_and(|tail| tail.starts_with('/'))
+    };
+    if matches("tex/latex") {
+        Some(Namespace::Latex)
+    } else if matches("tex/generic") {
+        Some(Namespace::Generic)
+    } else if matches("fonts/tfm") {
+        Some(Namespace::Tfm)
+    } else {
+        None
+    }
+}
+
+fn require_containment(root: &Path, path: &Path) -> Result<(), String> {
+    if path.starts_with(root) {
+        Ok(())
+    } else {
+        Err(format!(
+            "indexed TeX input escapes supplied tree {}: {}",
+            root.display(),
+            path.display()
+        ))
+    }
+}
+
+fn binary_resource(requested: &str) -> bool {
+    Path::new(requested)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "tfm"
+                    | "vf"
+                    | "pfb"
+                    | "pfa"
+                    | "ttf"
+                    | "otf"
+                    | "woff"
+                    | "woff2"
+                    | "pdf"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "eps"
+                    | "ps"
+                    | "pro"
+                    | "svg"
+                    | "bmp"
+                    | "tif"
+                    | "tiff"
+                    | "gif"
+                    | "webp"
+                    | "avif"
+                    | "mps"
+                    | "dvi"
+                    | "xdv"
+            )
+        })
+}
+
+/// Binary/graphics/font-program names do not gain metadata lookup through a
+/// text namespace. TFM metadata follows the same policy as byte-loaded metrics.
+pub(crate) fn metadata_kind(requested: &str) -> Option<TreeInputKind> {
+    match Path::new(requested).extension().and_then(|e| e.to_str()) {
+        Some("tfm") => Some(TreeInputKind::Tfm),
+        _ if !binary_resource(requested) => Some(TreeInputKind::Text),
+        _ => None,
+    }
+}

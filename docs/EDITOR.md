@@ -1,0 +1,246 @@
+# Editor server
+
+`latech-lsp` is a stdio Language Server Protocol (LSP) server for LaTeX source. It
+uses the core crate's recoverable raw-source syntax tree for editing features and
+the separate, category-aware compiler for compile diagnostics. The editor view is
+useful while a buffer is incomplete; it does not prove that the buffer compiles.
+
+Build it with `cargo build -p latech-lsp --locked`. Configure your editor to
+start `C:/path/to/latech/target/debug/latech-lsp.exe` on Windows, or the absolute
+path to `target/debug/latech-lsp` on Unix, with no arguments. The process speaks
+framed LSP JSON-RPC on stdin/stdout and writes logs to stderr. For example, in
+an existing Neovim 0.11+ configuration on this Windows checkout:
+
+```lua
+vim.lsp.config('latech', {
+  cmd = { 'C:/path/to/latech/target/debug/latech-lsp.exe' },
+  filetypes = { 'tex', 'plaintex' },
+})
+vim.lsp.enable('latech')
+```
+
+The server advertises UTF-16 positions and incremental text synchronization
+(`textDocumentSync.change = 2`) with open/close notifications. Changes within one
+`didChange` batch apply in order. A stale version or invalid range rejects the
+entire batch and leaves the prior buffer intact; the server logs rejected ranges
+to stderr. A client can recover by sending a newer full-text replacement. Closing
+a document clears its diagnostics and removes it from the server's open-buffer
+index.
+
+The server's protocol, JSON codec, and stdio transport are implemented by local
+Rust crates; the `latech-lsp` dependency graph has no registry packages. Open
+buffers are limited to 128 documents, 32 MiB per document, and 64 MiB total text.
+An over-limit open or edit is logged to stderr and preserves the prior buffer
+and version. Automatic analysis retains at most one pending snapshot per URI,
+with a 64 MiB quota on unique shared text. Superseded and closed snapshots release
+their reservations. If that queue is full, the raw diagnostics still publish;
+the server logs that compiler analysis is deferred until another edit or an
+explicit compile command.
+
+Incoming and outgoing queues each admit at most eight frames and 64 MiB of JSON
+body bytes. A frame body is limited to 64 MiB; decoded and emitted JSON also have
+depth and node limits. Oversized responses return `RequestFailed` (`-32803`),
+including after a successful PDF publication; a response-encoding failure does
+not undo files already published. Diagnostic admission failures are logged to
+stderr. Serialization and queue-space waits occur outside document-generation
+and command-state locks. After waiting, compiler publication rechecks the current
+generation atomically with queue admission. A single writer preserves admitted
+frame order. Queue accounting excludes an in-flight reader/writer item and active
+worker snapshots; it is not a measurement of process memory.
+
+The native envelope decoder requires JSON-RPC `2.0`, structured parameters when
+present, and signed 32-bit integer or string request IDs. Explicit null parameters
+are accepted for existing clients. Numeric `-0` is canonicalized to ID `0`;
+numeric and string IDs remain distinct. Duplicate object fields use their last
+value. Recoverable invalid requests receive an error; invalid notifications and
+malformed client responses do not receive replies. An invalid JSON body can be
+followed by another valid frame, while invalid framing ends the connection.
+
+| LSP feature | Current behavior |
+| --- | --- |
+| Diagnostics | Immediate raw syntax/lint diagnostics; a later compiler error for candidate article documents. Compiler trace notes appear as `relatedInformation`. |
+| Hover and completion | Built-in and shared math command descriptions, document macro references, and local/imported definitions; command, environment, and label name completion. Custom macro/environment suggestions require a prior visible definition; imported macros use conservative execution order. Completion is suppressed inside comments and verbatim regions. |
+| Definition, references, prepare rename, rename | Best-effort macros, labels, and environments across literal connected dependencies, plus input/package filename navigation. Rename returns versioned edits for open files and unversioned edits for unopened files; ambiguous or uncertain bindings are refused. |
+| Document and workspace symbols | Sections, macro/environment definitions, and labels. Workspace search covers open documents only, case-insensitive, with at most 256 results. |
+| Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
+| Semantic tokens | Full-document raw token categories: commands, comments, operators, and parameters. |
+| Code actions | Quick fixes for obvious unmatched braces/brackets and environment endings. |
+| `latech.compile` | Explicit PDF generation from captured open buffers on a bounded FIFO worker, to a caller-specified absolute output path. |
+
+Raw diagnostics are published on each accepted open/change. A cached raw-source
+hint recognizes a complete literal top-level `\documentclass` (including optional
+arguments) followed by a direct `document` environment. Spaces and comments may
+separate commands from their arguments, so `\begin {document}` and a comment
+before `{document}` receive the same compiler check as `\begin{document}`.
+Comments, verbatim text, nested arguments and macro-definition bodies do not
+establish a document root. Conditional-only and macro-generated document starts
+remain outside this conservative hint; use explicit `latech.compile` for them.
+This hint assumes ordinary source categories and does not execute macros.
+For a candidate, the server queues a category-aware compiler check after 150 ms
+without another edit to that URI.
+Only the newest generation may publish; compiler messages are published when present.
+A compiler error is reported as `C0001`, and nonfatal class/package execution messages
+as warning `C0002`, together with any source
+trace notes. Included-source errors anchor to the root input invocation with the
+physical child URI and UTF-16 range in related information. Current open buffers
+override dependency files during compiler checks and explicit PDF generation.
+Class/package navigation follows literal `\documentclass`, `\LoadClass`,
+`\LoadClassWithOptions`, `\usepackage`, `\RequirePackage`, and
+`\RequirePackageWithOptions` dependencies. Balanced option/date arguments are
+skipped as arguments rather than mistaken for project edges. Embedded kernel/class
+sources have virtual `latech:` URIs in related locations. Explicit PDF results
+include a `warnings` array with physical paths and file-local ranges.
+Edits, closes, and watched-file notifications refresh connected article roots.
+The diagnostic worker is single-threaded and cannot interrupt a compile already
+running; it discards stale results before publication. Explicit PDF commands
+use a separate single worker, so their compilation and rendering leave the
+request loop available for editing and navigation. Publication follows command
+acceptance order.
+
+To build a PDF from the editor's current in-memory text, first open the source
+document in the LSP session, then send this exact JSON-RPC request (the output
+directory must already exist):
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "workspace/executeCommand",
+  "params": {
+    "command": "latech.compile",
+    "arguments": [
+      {
+        "uri": "file:///C:/path/to/latech/examples/article.tex",
+        "output": "file:///C:/path/to/latech/target/article.pdf"
+      }
+    ]
+  }
+}
+```
+
+`output` can also be an absolute local filesystem path. It is required; there
+is no implicit PDF destination. On success the response has `uri` (output file
+URI), `sourceUri`, `sourceVersion`, `pages`, and `bytes`. The server compiles and renders the
+complete PDF in memory before writing the output file. It rejects a missing
+open source, a relative or invalid output path, and an output path referring to
+any input dependency (`InvalidParams`, JSON-RPC code `-32602`). Compile, render, and write
+failures return `InternalError` (`-32603`); compile/render failures make no output
+write. Native output uses a complete sibling temporary file before replacement.
+Immediate TeX text output is also returned as generated-file metadata and
+published by this explicit command after destination validation. All destinations
+are checked before any write; replacement is atomic per file, and a later I/O
+failure can leave earlier replacements in place. Debounced diagnostic compilation
+does not publish staged files. Token-list assignments to `everyeof`/`everyjob`
+are raw editor templates rather than immediately executed source structure.
+There is no automatic PDF preview or watcher process; the server accepts client
+`workspace/didChangeWatchedFiles` notifications.
+
+An accepted explicit command captures the root buffer's text/version and all
+current file-buffer overlays using shared immutable text. Later edits and closes
+do not change that command's source. A subsequent command captures its own state;
+disk-only inputs are read when its worker executes. `sourceVersion` identifies
+the captured root revision. Cancel an unwanted request explicitly rather than
+assuming a later edit cancels it.
+
+Send `$/cancelRequest` with the original numeric or string `id` to cancel a
+queued or running explicit command. Cancellation checks run between setup,
+compilation, validation, rendering and publication. A detected cancellation
+returns error `-32800` and preserves the previous PDF and staged auxiliary files.
+The executing compiler/render phase retains its finite limits and must return
+before the worker can reply; cancellation does not interrupt it mid-phase. The
+transition to publication is synchronized with cancellation. Once publication
+has begun, a late cancellation is ignored and the command returns its actual
+publication outcome. The protocol still receives a response for a cancelled
+request, following the
+[LSP cancellation contract](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md#cancellation-support-).
+
+The command queue admits at most eight outstanding jobs. Each captured snapshot
+has a 16 MiB text quota; outstanding snapshots together have a 64 MiB quota,
+counting each job's captured text even when immutable storage is shared. Limit
+failures return `RequestFailed` (`-32803`) without publishing files. Invalid
+arguments remain `InvalidParams`; one `{uri, output}` argument is required.
+Numeric and string request IDs remain distinct. An ID already assigned to an
+active command is rejected. Clients must wait for its response before reusing it.
+
+Shutdown stops command acceptance, cancels jobs which have not begun publication
+and suppresses pending diagnostic results. Requests after the shutdown response
+receive `InvalidRequest`; `exit` then joins both workers and ends the process.
+An exit without shutdown reports failure after the same cleanup. A current
+compiler/render phase can delay final process exit until its bounded work returns.
+Both `shutdown` and `exit` accept absent or null parameters. A malformed shutdown
+does not stop the server, and an exit notification with other parameters is
+ignored. A normal handshake completes while the client keeps stdin open. On
+failure, application workers stop and transport queues wake; threads blocked in
+external input/output are detached because standard blocking IO cannot be
+cancelled portably. A normal drain can still wait for a peer that stops reading.
+
+Project refresh reuses raw dependency/declaration analysis for identical immutable
+source text. It still resolves inputs and rereads closed-file contents on each
+refresh, so changed files and newly created dependencies remain visible even
+without watcher notifications. Cache entries are pruned to the current bounded
+project traversal. Cursor queries use the document's cached line index while
+retaining strict UTF-16 column validation.
+
+The raw editor scanner assumes ordinary LaTeX character categories and warns
+where category-changing commands may make later structure approximate. It does
+not execute macros, load packages, or reproduce the compiler's dynamic TeX
+tokenization. Definitions, references, completion, symbols, folds, and quick
+fixes are therefore best-effort source analysis. The server reparses the whole
+open buffer after every accepted change, despite using incremental LSP edits.
+Direct literal `\hbox{...}`, `\vbox{...}`, `\vtop{...}`, `\vcenter{...}`, `\vadjust{...}`,
+`\vadjust pre{...}`, `\halign{...}` and `\valign{...}` bodies have independent raw
+math-delimiter nests. An
+`\insert` body is also recognized after a literal integer or one control-sequence
+class operand. Math in these text lists cannot accidentally close an enclosing
+formula. This
+recognition does not expand aliases, parse computed box dimensions or model
+execution modes. Adjustment and insertion completion and hover describe the compiler's
+source-list migration behavior.
+Horizontal-alignment completion and hover describe source templates, entry
+scopes, row hooks and glue. Vertical-alignment hover describes real vertical
+entries, shared heights and the horizontal-mode requirement. Overline hover
+describes cramped nuclei, rule metrics and script attachment. Raw structure
+recognition remains separate from category-aware compiler execution.
+Math choice and centered-vertical-list completion and hover describe real branch
+execution and style-dependent conversion. The raw scanner keeps all four choice
+bodies as source structure; it does not select or execute a branch.
+A bounded project graph follows literal, top-level `\input`, `\include`,
+`\usepackage`, and `\RequirePackage` requests. Unopened documents are cached by
+contents, current open overlays take precedence, and dependencies are reread on
+requests, edits, and watched-file notifications. Filename definitions navigate to
+the included document. Limits are 128 files, 8 MiB source, 32 edge depth, and 256
+file instances. The graph does not scan directories or discover an unopened root;
+open a main article to establish the project context.
+
+Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
+`\let` and constructed names are not treated as proven cross-file bindings.
+Navigation remains conservative and rename is unavailable when the connected
+analysis is incomplete or multiple bindings could apply. Local source scopes still
+resolve through the recoverable syntax tree. Imported completion currently covers
+macros; label/environment completion is document-local. Workspace symbol search
+continues to cover open documents only. This source graph is not an execution
+checkpoint cache or a complete TeX semantic database. The compiler's supported subset and PDF
+limits are described in [the article profile](ARTICLE.md).
+
+Manual framed-session verification on 2026-10-11: open/change/close and the
+advertised capabilities worked; workspace symbols reflected edits and document
+close; selection and folding ranges were returned; missing/relative outputs,
+unopened sources, and same-source output paths were rejected. A PDF compiled
+from the latest unsaved buffer contained `Omega` after replacing `Alpha`, and
+`pdftotext` extracted the updated text. A separate compile created a one-page,
+605,715-byte PDF containing `Editor session check.`; its owned LSP process PID
+74812 exited with code 0 and empty stderr. A 20,000-level group buffer returned
+a 65-range selection chain ending at the document root; section folds matched
+four nested-heading regions. That LSP process PID 79836 exited with code 0.
+Another framed session confirmed that completion excludes later or out-of-scope
+definitions and comment/verbatim text while suggesting visible macros, labels,
+and an open environment. Its LSP process PID 73640 exited with code 0.
+
+
+Manual multi-file sessions on 2026-10-12 verified unopened TeX/package definitions,
+input filename navigation, cross-file labels/references, versioned rename, local
+scope shadows, unrelated-project isolation, ambiguous binding refusal, unsaved
+changes, close restoring disk contents, and label diagnostic invalidation. An
+included-file compile error used the exact parent input range plus the child
+physical location. Explicit compilation used the latest multi-file overlays and
+atomic output replacement. Owned LSP PIDs 26432, 34964, and 41004 exited with code 0.

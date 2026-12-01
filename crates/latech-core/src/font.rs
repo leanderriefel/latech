@@ -1,0 +1,711 @@
+//! Bounds-checked static OpenType metrics and TrueType/CFF1 outlines. No shaping.
+
+use crate::cff::Cff;
+
+/// Character identifiers used by an embedded CFF1 font, independently of its
+/// OpenType Unicode cmap. Name-keyed CFF uses glyph indices as PDF CIDs.
+#[derive(Debug, Clone, Copy)]
+pub enum Cff1Charset<'a> {
+    NameKeyed,
+    CidKeyed {
+        registry: &'a [u8],
+        ordering: &'a [u8],
+        supplement: u32,
+        /// Indexed by OpenType glyph identifier, including .notdef at zero.
+        glyph_cids: &'a [u16],
+    },
+}
+
+/// Borrowed embedding metadata from the validated CFF1 table. Charstrings
+/// remain lazy; this does not establish that unused glyphs will execute.
+#[derive(Debug, Clone, Copy)]
+pub struct Cff1FontInfo<'a> {
+    /// Original complete CFF1 table, without the OpenType sfnt container.
+    pub data: &'a [u8],
+    /// CFF Name INDEX entry, which can differ from the OpenType name table.
+    pub postscript_name: &'a [u8],
+    /// Charstring-space to em-space matrix. Outline APIs additionally scale
+    /// the result to the OpenType face's units per em.
+    pub font_matrix: [f64; 6],
+    pub charset: Cff1Charset<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontOutlineFormat {
+    TrueType,
+    Cff1,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Glyph {
+    pub id: u16,
+    pub advance: u16,
+}
+
+enum Cmap<'a> {
+    Format4 { data: &'a [u8], segments: usize },
+    Format12 { data: &'a [u8], groups: usize },
+}
+
+pub struct Font<'a> {
+    data: &'a [u8],
+    cmap: Cmap<'a>,
+    metrics: &'a [u8],
+    metric_count: u16,
+    glyph_count: u16,
+    glyf: &'a [u8],
+    loca: &'a [u8],
+    long_loca: bool,
+    cff: Option<Cff<'a>>,
+    vertical_metrics: Option<(&'a [u8], u16)>,
+    advances: Vec<u16>,
+    units: u16,
+    bbox: [i16; 4],
+    ascent: i16,
+    descent: i16,
+    cap_height: i16,
+    x_height: Option<i16>,
+    angle: f32,
+    name: String,
+    ascii: [Glyph; 128],
+}
+
+fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(
+        data.get(offset..offset.checked_add(2)?)?.try_into().ok()?,
+    ))
+}
+
+fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(
+        data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
+    ))
+}
+
+fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], String> {
+    let count = u16_at(data, 4).ok_or("truncated TrueType directory")? as usize;
+    let directory = data
+        .get(12..12 + 16 * count)
+        .ok_or("truncated TrueType directory")?;
+    let mut found = None;
+    for record in directory.chunks_exact(16) {
+        if &record[..4] == tag {
+            if found.is_some() {
+                return Err("duplicate TrueType table".into());
+            }
+            let start = u32_at(record, 8).ok_or("truncated table offset")? as usize;
+            let length = u32_at(record, 12).ok_or("truncated table length")? as usize;
+            let end = start
+                .checked_add(length)
+                .ok_or("TrueType table range overflow")?;
+            found = Some(data.get(start..end).ok_or("TrueType table outside font")?);
+        }
+    }
+    found.ok_or_else(|| format!("missing TrueType {} table", String::from_utf8_lossy(tag)))
+}
+
+fn cmap(data: &[u8], glyph_count: u16) -> Result<Cmap<'_>, String> {
+    let count = u16_at(data, 2).ok_or("truncated cmap")? as usize;
+    let records = data.get(4..4 + count * 8).ok_or("truncated cmap records")?;
+    let mut selected = None;
+    let mut score = 0;
+    for record in records.chunks_exact(8) {
+        let platform = u16_at(record, 0).ok_or("truncated cmap platform")?;
+        let encoding = u16_at(record, 2).ok_or("truncated cmap encoding")?;
+        if !(platform == 0 || (platform == 3 && matches!(encoding, 1 | 10))) {
+            continue;
+        }
+        let start = u32_at(record, 4).ok_or("truncated cmap offset")? as usize;
+        let candidate = data.get(start..).ok_or("cmap offset outside table")?;
+        let format = u16_at(candidate, 0).ok_or("truncated cmap format")?;
+        let candidate_score = match format {
+            12 => 2,
+            4 => 1,
+            _ => continue,
+        };
+        if candidate_score > score {
+            selected = Some(candidate);
+            score = candidate_score;
+        }
+    }
+    let candidate = selected.ok_or("font requires a Unicode cmap format 4 or 12")?;
+    if score == 2 {
+        let length = u32_at(candidate, 4).ok_or("truncated cmap12 length")? as usize;
+        let groups = u32_at(candidate, 12).ok_or("truncated cmap12 count")? as usize;
+        let data = candidate.get(..length).ok_or("cmap12 outside table")?;
+        let records_end = groups
+            .checked_mul(12)
+            .and_then(|n| n.checked_add(16))
+            .ok_or("cmap12 range overflow")?;
+        let records = data.get(16..records_end).ok_or("truncated cmap12 groups")?;
+        let mut previous = None;
+        for record in records.chunks_exact(12) {
+            let start = u32_at(record, 0).ok_or("truncated cmap12 start")?;
+            let end = u32_at(record, 4).ok_or("truncated cmap12 end")?;
+            let glyph = u32_at(record, 8).ok_or("truncated cmap12 glyph")?;
+            if start > end
+                || end > 0x10ffff
+                || previous.is_some_and(|last| start <= last)
+                || glyph
+                    .checked_add(end - start)
+                    .is_none_or(|last| last >= u32::from(glyph_count))
+            {
+                return Err("invalid cmap12 group".into());
+            }
+            previous = Some(end);
+        }
+        Ok(Cmap::Format12 { data, groups })
+    } else {
+        let length = u16_at(candidate, 2).ok_or("truncated cmap4 length")? as usize;
+        let data = candidate.get(..length).ok_or("cmap4 outside table")?;
+        let segment_bytes = u16_at(data, 6).ok_or("truncated cmap4 count")? as usize;
+        if segment_bytes == 0 || !segment_bytes.is_multiple_of(2) {
+            return Err("invalid cmap4 segment count".into());
+        }
+        let segments = segment_bytes / 2;
+        if data.len() < 16 + 8 * segments {
+            return Err("truncated cmap4 arrays".into());
+        }
+        let mut previous = None;
+        for i in 0..segments {
+            let end = u16_at(data, 14 + 2 * i).ok_or("truncated cmap4 end")?;
+            let start = u16_at(data, 16 + 2 * segments + 2 * i).ok_or("truncated cmap4 start")?;
+            let offset_pos = 16 + 6 * segments + 2 * i;
+            let range = u16_at(data, offset_pos).ok_or("truncated cmap4 range")? as usize;
+            if start > end
+                || previous.is_some_and(|last| start <= last)
+                || (range != 0
+                    && (!range.is_multiple_of(2)
+                        || offset_pos + range + 2 * usize::from(end - start) + 2 > data.len()))
+            {
+                return Err("invalid cmap4 segment".into());
+            }
+            previous = Some(end);
+        }
+        if previous != Some(0xffff) {
+            return Err("cmap4 lacks final sentinel segment".into());
+        }
+        Ok(Cmap::Format4 { data, segments })
+    }
+}
+
+fn postscript_name(data: &[u8]) -> Result<String, String> {
+    let count = u16_at(data, 2).ok_or("truncated name count")? as usize;
+    let storage = u16_at(data, 4).ok_or("truncated name storage")? as usize;
+    let records = data
+        .get(6..6 + count * 12)
+        .ok_or("truncated name records")?;
+    for record in records.chunks_exact(12) {
+        let platform = u16_at(record, 0).ok_or("truncated name platform")?;
+        if u16_at(record, 6) != Some(6) || !matches!(platform, 0 | 3) {
+            continue;
+        }
+        let length = u16_at(record, 8).ok_or("truncated name length")? as usize;
+        let offset = u16_at(record, 10).ok_or("truncated name offset")? as usize;
+        let bytes = data
+            .get(storage + offset..storage + offset + length)
+            .ok_or("name outside table")?;
+        if !bytes.len().is_multiple_of(2) {
+            continue;
+        }
+        let utf16: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        if let Ok(name) = String::from_utf16(&utf16)
+            && !name.is_empty()
+            && name.len() <= 127
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Ok(name);
+        }
+    }
+    Err("font has no supported PostScript name".into())
+}
+
+/// Read only composite records needed for USE_MY_METRICS. Simple contour data
+/// remains lazy; this metadata pass never allocates or decodes outline points.
+fn metric_component(data: &[u8], glyph_count: u16) -> Result<Option<u16>, String> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let count = u16_at(data, 0).ok_or("truncated TrueType glyph header")? as i16;
+    if count >= 0 {
+        return Ok(None);
+    }
+    data.get(..10).ok_or("truncated TrueType glyph header")?;
+    let mut cursor = 10;
+    let mut selected = None;
+    let mut instructions = false;
+    let mut components = 0;
+    loop {
+        components += 1;
+        if components > 4096 {
+            return Err("TrueType component limit exceeded".into());
+        }
+        let flags = u16_at(data, cursor).ok_or("truncated TrueType component")?;
+        let id = u16_at(data, cursor + 2).ok_or("truncated TrueType component identifier")?;
+        if id >= glyph_count {
+            return Err("TrueType component identifier outside font".into());
+        }
+        if flags & 0xe010 != 0 {
+            return Err("reserved TrueType component flag".into());
+        }
+        if (flags & (8 | 64 | 128)).count_ones() > 1 {
+            return Err("conflicting TrueType component transforms".into());
+        }
+        if components == 1 && flags & 2 == 0 {
+            return Err("first TrueType component requires an offset".into());
+        }
+        cursor += 4;
+        let arguments = if flags & 1 != 0 { 4 } else { 2 };
+        let transform = if flags & 8 != 0 {
+            2
+        } else if flags & 64 != 0 {
+            4
+        } else if flags & 128 != 0 {
+            8
+        } else {
+            0
+        };
+        let end = cursor
+            .checked_add(arguments + transform)
+            .ok_or("TrueType component range overflow")?;
+        data.get(cursor..end)
+            .ok_or("truncated TrueType component data")?;
+        if flags & 512 != 0 {
+            if flags & 128 != 0 {
+                let matrix = cursor + arguments;
+                if u16_at(data, matrix + 2) != Some(0) || u16_at(data, matrix + 4) != Some(0) {
+                    return Err(
+                        "USE_MY_METRICS with a rotated TrueType component is undefined".into(),
+                    );
+                }
+            }
+            selected = Some(id);
+        }
+        cursor = end;
+        instructions |= flags & 256 != 0;
+        if flags & 32 == 0 {
+            break;
+        }
+    }
+    if instructions {
+        let length =
+            usize::from(u16_at(data, cursor).ok_or("truncated composite instruction length")?);
+        let end = cursor
+            .checked_add(2 + length)
+            .ok_or("TrueType instruction range overflow")?;
+        data.get(cursor + 2..end)
+            .ok_or("truncated composite instructions")?;
+    }
+    Ok(selected)
+}
+
+fn resolve_advance(
+    index: usize,
+    inherited: &[Option<u16>],
+    advances: &mut [u16],
+    state: &mut [u8],
+    depths: &mut [u8],
+    nesting: usize,
+) -> Result<(), String> {
+    if nesting >= 32 {
+        return Err("TrueType metric inheritance nesting limit exceeded".into());
+    }
+    if state[index] == 2 {
+        return Ok(());
+    }
+    if state[index] == 1 {
+        return Err("cyclic TrueType metric inheritance".into());
+    }
+    state[index] = 1;
+    if let Some(parent) = inherited[index] {
+        let parent = usize::from(parent);
+        resolve_advance(parent, inherited, advances, state, depths, nesting + 1)?;
+        let depth = depths[parent] + 1;
+        if depth >= 32 {
+            return Err("TrueType metric inheritance nesting limit exceeded".into());
+        }
+        depths[index] = depth;
+        advances[index] = advances[parent];
+    }
+    state[index] = 2;
+    Ok(())
+}
+
+impl<'a> Font<'a> {
+    pub fn parse(data: &'a [u8]) -> Result<Self, String> {
+        let cff_format = match u32_at(data, 0) {
+            Some(0x00010000) => false,
+            Some(0x4f54544f) => true,
+            _ => {
+                return Err(
+                    "only static TrueType glyf or OpenType CFF1 fonts are supported".into(),
+                );
+            }
+        };
+        if table(data, b"fvar").is_ok() {
+            return Err("variable fonts are unsupported".into());
+        }
+        if cff_format && table(data, b"CFF2").is_ok() {
+            return Err("OpenType CFF2 fonts are unsupported".into());
+        }
+        let glyf = if cff_format {
+            &[][..]
+        } else {
+            table(data, b"glyf")?
+        };
+        let loca = if cff_format {
+            &[][..]
+        } else {
+            table(data, b"loca")?
+        };
+        let head = table(data, b"head")?;
+        let hhea = table(data, b"hhea")?;
+        let os2 = table(data, b"OS/2")?;
+        let permissions = u16_at(os2, 8).ok_or("truncated embedding permissions")?;
+        if permissions & (0x0002 | 0x0200) != 0 {
+            return Err("font does not permit outline embedding".into());
+        }
+        let units = u16_at(head, 18).ok_or("truncated units per em")?;
+        let ascent = u16_at(hhea, 4).ok_or("truncated ascender")? as i16;
+        let descent = u16_at(hhea, 6).ok_or("truncated descender")? as i16;
+        let cap_height = if u16_at(os2, 0).is_some_and(|version| version >= 2) {
+            u16_at(os2, 88).ok_or("truncated cap height")? as i16
+        } else {
+            ascent
+        };
+        let x_height = if u16_at(os2, 0).is_some_and(|version| version >= 2) {
+            let value = u16_at(os2, 86).ok_or("truncated x height")? as i16;
+            (value > 0).then_some(value)
+        } else {
+            None
+        };
+        let glyph_count = u16_at(table(data, b"maxp")?, 4).ok_or("truncated glyph count")?;
+        let long_loca = if cff_format {
+            false
+        } else {
+            match u16_at(head, 50).ok_or("truncated location format")? {
+                0 => false,
+                1 => true,
+                _ => return Err("invalid TrueType location format".into()),
+            }
+        };
+        let loca_size = (usize::from(glyph_count) + 1) * if long_loca { 4 } else { 2 };
+        if !cff_format && loca.len() < loca_size {
+            return Err("truncated TrueType glyph locations".into());
+        }
+        let mut previous = 0;
+        for index in 0..if cff_format {
+            0
+        } else {
+            usize::from(glyph_count) + 1
+        } {
+            let offset = if long_loca {
+                u32_at(loca, index * 4).ok_or("truncated glyph location")? as usize
+            } else {
+                usize::from(u16_at(loca, index * 2).ok_or("truncated glyph location")?) * 2
+            };
+            if offset < previous || offset > glyf.len() {
+                return Err("invalid TrueType glyph location".into());
+            }
+            previous = offset;
+        }
+        let metric_count = u16_at(hhea, 34).ok_or("truncated metric count")?;
+        let mut bbox = [0_i16; 4];
+        for (i, value) in bbox.iter_mut().enumerate() {
+            *value = u16_at(head, 36 + 2 * i).ok_or("truncated font bounds")? as i16;
+        }
+        if !(16..=16384).contains(&units)
+            || metric_count == 0
+            || metric_count > glyph_count
+            || ascent <= descent
+            || bbox[0] > bbox[2]
+            || bbox[1] > bbox[3]
+        {
+            return Err("invalid TrueType metrics".into());
+        }
+        let metrics = table(data, b"hmtx")?;
+        let expected = usize::from(metric_count) * 4 + usize::from(glyph_count - metric_count) * 2;
+        if metrics.len() < expected {
+            return Err("truncated horizontal metrics".into());
+        }
+        let vertical_metrics = match table(data, b"vhea") {
+            Ok(vhea) => {
+                let count = u16_at(vhea, 34).ok_or("truncated vertical metric count")?;
+                if count == 0 || count > glyph_count {
+                    return Err("invalid vertical metric count".into());
+                }
+                let metrics = table(data, b"vmtx")?;
+                let expected = usize::from(count) * 4 + usize::from(glyph_count - count) * 2;
+                if metrics.len() < expected {
+                    return Err("truncated vertical metrics".into());
+                }
+                Some((metrics, count))
+            }
+            Err(message) if message == "missing TrueType vhea table" => None,
+            Err(message) => return Err(message),
+        };
+        let post = table(data, b"post")?;
+        let angle = u32_at(post, 4).ok_or("truncated italic angle")? as i32 as f32 / 65536.0;
+        let mut font = Self {
+            data,
+            cmap: cmap(table(data, b"cmap")?, glyph_count)?,
+            metrics,
+            metric_count,
+            glyph_count,
+            glyf,
+            loca,
+            long_loca,
+            cff: if cff_format {
+                if u32_at(table(data, b"maxp")?, 0) != Some(0x00005000) {
+                    return Err("OpenType CFF requires maxp version 0.5".into());
+                }
+                Some(Cff::parse(table(data, b"CFF ")?, glyph_count)?)
+            } else {
+                None
+            },
+            vertical_metrics,
+            advances: Vec::new(),
+            units,
+            bbox,
+            ascent,
+            descent,
+            cap_height,
+            x_height,
+            angle,
+            name: postscript_name(table(data, b"name")?)?,
+            ascii: [Glyph::default(); 128],
+        };
+        font.cache_advances()?;
+        for code in 0..128 {
+            font.ascii[code] = font.lookup(char::from(code as u8)).unwrap_or_default();
+        }
+        if font.x_height.is_none()
+            && let Some(glyph) = font.glyph('x')
+            && let Ok(outline) = font.outline(glyph.id)
+            && let Some(bounds) = outline.ink_bounds()
+        {
+            let height = bounds[3].round();
+            if height > 0.0
+                && height <= f32::from(i16::MAX)
+                && bounds[2] > bounds[0]
+                && bounds[3] > bounds[1]
+            {
+                font.x_height = Some(height as i16);
+            }
+        }
+        Ok(font)
+    }
+
+    fn cache_advances(&mut self) -> Result<(), String> {
+        let count = usize::from(self.glyph_count);
+        if self.cff.is_some() {
+            // OpenType hmtx is the authoritative layout metric for a CFF face.
+            self.advances = (0..self.glyph_count)
+                .map(|id| self.glyph_metrics(id).map(|metric| metric.0))
+                .collect::<Result<_, _>>()?;
+            return Ok(());
+        }
+        let mut inherited = Vec::with_capacity(count);
+        let mut advances = Vec::with_capacity(count);
+        for id in 0..self.glyph_count {
+            advances.push(self.glyph_metrics(id)?.0);
+            inherited.push(metric_component(self.glyph_data(id)?, self.glyph_count)?);
+        }
+        let mut state = vec![0_u8; count];
+        let mut depths = vec![0_u8; count];
+        for index in 0..count {
+            resolve_advance(index, &inherited, &mut advances, &mut state, &mut depths, 0)?;
+        }
+        self.advances = advances;
+        Ok(())
+    }
+
+    fn lookup(&self, character: char) -> Option<Glyph> {
+        let code = u32::from(character);
+        let id = match &self.cmap {
+            Cmap::Format4 { data, segments } => {
+                let code = u16::try_from(code).ok()?;
+                let mut low = 0;
+                let mut high = *segments;
+                while low < high {
+                    let mid = (low + high) / 2;
+                    if u16_at(data, 14 + 2 * mid)? < code {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                if low == *segments {
+                    return None;
+                }
+                let start = u16_at(data, 16 + 2 * segments + 2 * low)?;
+                if code < start {
+                    return None;
+                }
+                let delta = u16_at(data, 16 + 4 * segments + 2 * low)?;
+                let range_pos = 16 + 6 * segments + 2 * low;
+                let range = u16_at(data, range_pos)? as usize;
+                if range == 0 {
+                    code.wrapping_add(delta)
+                } else {
+                    let raw = u16_at(data, range_pos + range + 2 * usize::from(code - start))?;
+                    if raw == 0 {
+                        return None;
+                    }
+                    raw.wrapping_add(delta)
+                }
+            }
+            Cmap::Format12 { data, groups } => {
+                let mut low = 0;
+                let mut high = *groups;
+                while low < high {
+                    let mid = (low + high) / 2;
+                    if u32_at(data, 16 + 12 * mid + 4)? < code {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                if low == *groups {
+                    return None;
+                }
+                let start = u32_at(data, 16 + 12 * low)?;
+                if code < start {
+                    return None;
+                }
+                u16::try_from(u32_at(data, 16 + 12 * low + 8)? + code - start).ok()?
+            }
+        };
+        if id == 0 || id >= self.glyph_count {
+            return None;
+        }
+        self.glyph_by_id(id)
+    }
+
+    pub fn glyph(&self, character: char) -> Option<Glyph> {
+        if (character as usize) < self.ascii.len() {
+            let glyph = self.ascii[character as usize];
+            (glyph.id != 0).then_some(glyph)
+        } else {
+            self.lookup(character)
+        }
+    }
+
+    pub fn glyph_count(&self) -> u16 {
+        self.glyph_count
+    }
+
+    pub fn outline_format(&self) -> FontOutlineFormat {
+        if self.cff.is_some() {
+            FontOutlineFormat::Cff1
+        } else {
+            FontOutlineFormat::TrueType
+        }
+    }
+
+    /// CFF1 metadata for consumers embedding the original font program.
+    pub fn cff1_info(&self) -> Option<Cff1FontInfo<'_>> {
+        self.cff.as_ref().map(Cff::info)
+    }
+
+    pub(crate) fn cff(&self) -> Option<&Cff<'a>> {
+        self.cff.as_ref()
+    }
+
+    /// Retrieve an actual glyph identifier with its effective composite advance.
+    /// Unlike character lookup, this also permits the font's .notdef glyph zero.
+    pub fn glyph_by_id(&self, id: u16) -> Option<Glyph> {
+        Some(Glyph {
+            id,
+            advance: *self.advances.get(usize::from(id))?,
+        })
+    }
+
+    pub(crate) fn glyph_data(&self, id: u16) -> Result<&[u8], String> {
+        if self.cff.is_some() {
+            return Err("CFF glyphs do not contain TrueType glyf data".into());
+        }
+        if id >= self.glyph_count {
+            return Err("glyph identifier outside font".into());
+        }
+        let index = usize::from(id);
+        let offset = |index| {
+            if self.long_loca {
+                u32_at(self.loca, index * 4).map(|n| n as usize)
+            } else {
+                u16_at(self.loca, index * 2).map(|n| usize::from(n) * 2)
+            }
+        };
+        let start = offset(index).ok_or("truncated glyph location")?;
+        let end = offset(index + 1).ok_or("truncated glyph location")?;
+        self.glyf
+            .get(start..end)
+            .ok_or_else(|| "invalid glyph location".into())
+    }
+
+    pub(crate) fn glyph_metrics(&self, id: u16) -> Result<(u16, i16), String> {
+        if id >= self.glyph_count {
+            return Err("glyph identifier outside font".into());
+        }
+        let advance_index = id.min(self.metric_count - 1);
+        let advance = u16_at(self.metrics, usize::from(advance_index) * 4)
+            .ok_or("truncated glyph advance")?;
+        let bearing_offset = if id < self.metric_count {
+            usize::from(id) * 4 + 2
+        } else {
+            usize::from(self.metric_count) * 4 + usize::from(id - self.metric_count) * 2
+        };
+        let bearing = u16_at(self.metrics, bearing_offset).ok_or("truncated glyph bearing")? as i16;
+        Ok((advance, bearing))
+    }
+
+    pub(crate) fn glyph_vertical_metrics(&self, id: u16) -> Result<Option<(u16, i16)>, String> {
+        let Some((metrics, count)) = self.vertical_metrics else {
+            return Ok(None);
+        };
+        let advance = u16_at(metrics, usize::from(id.min(count - 1)) * 4)
+            .ok_or("truncated vertical advance")?;
+        let offset = if id < count {
+            usize::from(id) * 4 + 2
+        } else {
+            usize::from(count) * 4 + usize::from(id - count) * 2
+        };
+        let bearing = u16_at(metrics, offset).ok_or("truncated vertical bearing")? as i16;
+        Ok(Some((advance, bearing)))
+    }
+
+    pub fn data(&self) -> &[u8] {
+        self.data
+    }
+    pub fn units_per_em(&self) -> u16 {
+        self.units
+    }
+    pub fn bbox(&self) -> [i16; 4] {
+        self.bbox
+    }
+    pub fn ascender(&self) -> i16 {
+        self.ascent
+    }
+    pub fn descender(&self) -> i16 {
+        self.descent
+    }
+    pub fn cap_height(&self) -> i16 {
+        self.cap_height
+    }
+    /// Height above the baseline from OS/2 sxHeight, or actual x geometry.
+    /// Returns None when neither source supplies a usable positive height.
+    pub fn x_height(&self) -> Option<i16> {
+        self.x_height
+    }
+    pub fn italic_angle(&self) -> f32 {
+        self.angle
+    }
+    pub fn postscript_name(&self) -> &str {
+        &self.name
+    }
+}

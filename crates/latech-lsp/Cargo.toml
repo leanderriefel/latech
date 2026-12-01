@@ -1,0 +1,16 @@
+[package]
+name = "latech-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+latech-host.workspace = true
+latech-core.workspace = true
+latech-pdf.workspace = true
+latech-json.workspace = true
+latech-lsp-wire.workspace = true
+
+[lints]
+workspace = true

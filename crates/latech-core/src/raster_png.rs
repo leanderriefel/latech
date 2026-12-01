@@ -1,0 +1,86 @@
+//! Minimal deterministic RGBA PNG serialization: native CRC/Adler and stored DEFLATE.
+
+const MAX_PIXELS: usize = 4_194_304;
+
+const fn crc_table() -> [u32; 256] {
+    let mut table = [0_u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut value = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            value = if value & 1 != 0 {
+                0xedb8_8320 ^ (value >> 1)
+            } else {
+                value >> 1
+            };
+            bit += 1;
+        }
+        table[i] = value;
+        i += 1;
+    }
+    table
+}
+const CRC_TABLE: [u32; 256] = crc_table();
+
+fn chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    output.extend_from_slice(kind);
+    output.extend_from_slice(data);
+    let crc = kind.iter().chain(data).fold(u32::MAX, |crc, &byte| {
+        CRC_TABLE[((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8)
+    });
+    output.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+/// Encode top-down straight-alpha RGBA pixels without an external image codec.
+/// Dimensions must be positive, at most 4096 per side and four million pixels.
+pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let width = width as usize;
+    let height = height as usize;
+    let pixels = width.checked_mul(height).ok_or("PNG dimension overflow")?;
+    if width == 0 || height == 0 || width > 4096 || height > 4096 || pixels > MAX_PIXELS {
+        return Err("PNG dimensions exceed the supported pixel bounds".into());
+    }
+    if rgba.len() != pixels * 4 {
+        return Err("PNG requires exactly width*height*4 RGBA bytes".into());
+    }
+    let row_len = width * 4;
+    let mut filtered = Vec::with_capacity(rgba.len() + height);
+    for row in rgba.chunks_exact(row_len) {
+        filtered.push(0); // Filter type None.
+        filtered.extend_from_slice(row);
+    }
+    let mut zlib = Vec::with_capacity(filtered.len() + filtered.len() / 65535 * 5 + 16);
+    zlib.extend_from_slice(&[0x78, 0x01]);
+    let blocks = filtered.chunks(65_535);
+    let count = blocks.len();
+    for (i, block) in blocks.enumerate() {
+        zlib.push(u8::from(i + 1 == count)); // Stored block, byte-aligned.
+        let len = block.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for block in filtered.chunks(5552) {
+        for &byte in block {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= 65_521;
+        b %= 65_521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut output = Vec::with_capacity(zlib.len() + 57);
+    output.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut header = [0_u8; 13];
+    header[..4].copy_from_slice(&(width as u32).to_be_bytes());
+    header[4..8].copy_from_slice(&(height as u32).to_be_bytes());
+    header[8] = 8;
+    header[9] = 6; // RGBA.
+    chunk(&mut output, b"IHDR", &header);
+    chunk(&mut output, b"IDAT", &zlib);
+    chunk(&mut output, b"IEND", &[]);
+    Ok(output)
+}

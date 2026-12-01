@@ -1,0 +1,54 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{expansiondemo}
+\title{Macro Execution and Generated Sources}
+\author{Latech native Rust engine}
+\date{13 October 2026}
+\providecommand{\generatedsourcepath}{../../target/expansion-generated.tex}
+
+\immediate\openout0=\generatedsourcepath
+\immediate\write0{\string\def\string\GeneratedText{the first source snapshot}}
+\immediate\closeout0
+\input{\generatedsourcepath}
+\let\FirstSnapshot=\GeneratedText
+\immediate\openout0=\generatedsourcepath
+\immediate\write0{\string\def\string\GeneratedText{the rewritten source snapshot}}
+\immediate\closeout0
+\input{\generatedsourcepath}
+
+\begin{document}
+\maketitle
+\section{Token identity and current commands}
+A saved macro token resolves to \SavedNote. Its name survived definition
+expansion and was looked up when this paragraph executed.
+
+\expandafter\ifx\noexpand\ExecutionNote\ExecutionNote
+Wrong command comparison.
+\else
+The temporary noexpand command differs from the macro's ordinary meaning.
+\fi
+
+\section{Conditional reversal}
+\unless\ifdim2pt>3pt
+The reversed dimension comparison selected this paragraph.
+\else Wrong dimension branch.\fi
+\NegatedCondition Wrong alias branch.\else
+Aliases also retain the reversal of a primitive conditional.\fi
+
+\section{Argument and integer scanning}
+\DelimitedParagraph{A paragraph token can delimit a non-long macro argument.}\par
+
+Expanded backtick lookahead produces the adjacent text \emph{\NumericText}.
+The expanded space terminates the character constant without becoming output.
+
+\section{Executing generated LaTeX}
+The compiler wrote and closed a source file, then executed it through the same
+category-aware tokenizer used for package input. After a second write and input,
+the current definition refers to \GeneratedText.
+The earlier macro still refers to \FirstSnapshot, with its original source
+location retained.
+
+The generated definitions share the normal paragraph and math renderer:
+\[
+  \sum_{k=1}^{n} k = \frac{n(n+1)}{2}.
+\]
+\end{document}

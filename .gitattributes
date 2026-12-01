@@ -1,0 +1,5 @@
+# Preserve compiler input bytes and golden outputs across Windows worktrees.
+# Source offsets and byte comparisons must not depend on core.autocrlf.
+/assets/latex/*.ltx -text
+/assets/latex/*.cls -text
+/conformance/fixtures/** -text

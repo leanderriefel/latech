@@ -1,0 +1,16 @@
+# Explicit logical characters for Computer Modern's parenthesis variants.
+# The painted Type1 names and their TFM selection remain unchanged.
+parenleftbig;0028
+parenrightbig;0029
+parenleftBig;0028
+parenrightBig;0029
+parenleftbigg;0028
+parenrightbigg;0029
+parenleftBigg;0028
+parenrightBigg;0029
+parenlefttp;0028
+parenrighttp;0029
+parenleftbt;0028
+parenrightbt;0029
+parenleftex;0028
+parenrightex;0029

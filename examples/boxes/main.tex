@@ -1,0 +1,48 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage{boxframes}
+\title{Native TeX boxes and fonts}
+\author{LaTech}
+\date{October 2026}
+
+\newbox\sample
+\newbox\saved
+\setbox\sample=\hbox{Packed text}
+\setbox\saved=\copy\sample
+\typeout{Native box width: \the\wd\sample}
+\font\larger=latech-serif at18pt
+\edef\documentfont{\the\font}
+
+\begin{document}
+\maketitle
+\section{Horizontal lists}
+The package builds a frame from native rules, glue, and nested boxes:
+\frameboxnative{A resident font, embedded in the PDF.}
+
+Explicit stretch distributes space inside one unbreakable box:
+\hbox to300pt{LEFT\hfil MIDDLE\hfil RIGHT}.
+
+Font identities stay attached to children when a box is copied:
+\copy\saved. Scoped selection changes the actual glyph size:
+\hbox{Normal {\larger Large} normal}. Paragraph selection:
+{\larger Larger text} and restored document text.
+
+\section{Vertical lists and shifts}
+A vertical list has its own baseline:
+\vbox{\hbox{First line}\hbox{Second line}\hrule height0.6pt
+\hbox{After the rule}}.
+
+Top alignment and a lowered child:
+\vtop{\hbox{Top line}\hbox{Lower line}}
+\hbox{base\lower4pt\hbox{lowered}\raise5pt\hbox{raised}}.
+
+Empty boxes still occupy space: A\hbox to30pt{}B.
+A zero width strut preserves height and depth:
+\hbox{\vrule width0pt height18pt depth7pt strut}.
+
+\section{Register ownership and hooks}
+\box\sample. Destructive extraction clears the register:
+\ifvoid\sample yes\else no\fi.
+The copied register remains usable: \copy\saved.
+{\everyhbox={\kern3pt}\hbox{Scoped everyhbox hook}}.
+
+\end{document}

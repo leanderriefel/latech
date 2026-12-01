@@ -1,0 +1,555 @@
+//! Global, source-loaded Liang patterns and explicit hyphenation exceptions.
+//!
+//! INITEX scans these commands live with get_x_token, not scan_toks: protected
+//! macros expand here and character categories remain significant. A sparse
+//! sorted-edge trie retains integer weights and immutable definition origins.
+//! Paragraph eligibility and font-aware reconstitution have separate owners.
+
+use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
+use crate::{CompileError, Origin, TraceNote};
+use std::collections::HashMap;
+
+const MAX_WORD: usize = 63;
+const MAX_TRIE_NODES: usize = 1_000_000;
+const MAX_EXCEPTIONS: usize = 100_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Command {
+    Patterns,
+    Exceptions,
+}
+
+/// A candidate byte boundary and the immutable source that selected it.
+#[derive(Clone, Copy, Debug)]
+pub struct HyphenationPoint {
+    pub offset: usize,
+    pub origin: Origin,
+}
+
+#[derive(Clone)]
+struct Weights {
+    values: Vec<u8>,
+    origin: Origin,
+}
+
+#[derive(Clone, Default)]
+struct Node {
+    edges: Vec<(char, usize)>,
+    weights: Option<Weights>,
+}
+
+#[derive(Clone)]
+struct Exception {
+    positions: Vec<usize>,
+    origin: Origin,
+}
+
+#[derive(Clone)]
+pub(super) struct State {
+    nodes: Vec<Node>,
+    exceptions: HashMap<(u8, Vec<char>), Exception>,
+    patterns: usize,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            nodes: vec![Node::default()],
+            exceptions: HashMap::new(),
+            patterns: 0,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn encode_format(
+        &self,
+        e: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
+        e.usize(self.nodes.len())?;
+        for node in &self.nodes {
+            e.usize(node.edges.len())?;
+            for &(character, child) in &node.edges {
+                e.char(character)?;
+                e.usize(child)?;
+            }
+            e.bool(node.weights.is_some())?;
+            if let Some(weights) = &node.weights {
+                e.bytes(&weights.values)?;
+                e.origin(weights.origin)?;
+            }
+        }
+        let mut entries: Vec<_> = self.exceptions.iter().collect();
+        entries.sort_unstable_by(|&(left, _), &(right, _)| left.cmp(right));
+        e.usize(entries.len())?;
+        for ((language, word), exception) in entries {
+            e.u8(*language)?;
+            e.usize(word.len())?;
+            for &character in word {
+                e.char(character)?;
+            }
+            e.usize(exception.positions.len())?;
+            for &position in &exception.positions {
+                e.usize(position)?;
+            }
+            e.origin(exception.origin)?;
+        }
+        e.usize(self.patterns)
+    }
+
+    pub(super) fn decode_format(
+        d: &mut super::format_io::Decoder<'_>,
+    ) -> super::format_io::Result<Self> {
+        let count = d.count(MAX_TRIE_NODES, 9)?;
+        if count == 0 {
+            return d.fail("hyphenation trie has no root");
+        }
+        let mut nodes = d.vector(count)?;
+        // Appended children always follow their parent. Retain that invariant
+        // and one incoming edge per node, proving acyclicity without recursion.
+        // Low seven bits hold depth; the other two flags retain leading and
+        // trailing boundary markers for endpoint-weight validation.
+        let mut paths = d.vector::<u16>(count)?;
+        paths.resize(count, 0);
+        let mut patterns = 0;
+        for index in 0..count {
+            if index != 0 && paths[index] == 0 {
+                return d.fail("unreachable hyphenation trie node");
+            }
+            let depth = usize::from(paths[index] & 127);
+            let edge_count = d.count(count - 1, 12)?;
+            if (depth > MAX_WORD && edge_count != 0) || edge_count > count - index - 1 {
+                return d.fail("hyphenation trie exceeds its word bound");
+            }
+            let mut edges = d.vector(edge_count)?;
+            let mut previous = None;
+            for _ in 0..edge_count {
+                let character = d.char()?;
+                let child = d.usize()?;
+                if previous.is_some_and(|previous| character <= previous)
+                    || (index == 0 && character as u32 > 255)
+                    || child <= index
+                    || child >= count
+                    || paths[child] != 0
+                {
+                    return d.fail("invalid, duplicate, or cyclic hyphenation edge");
+                }
+                paths[child] = (depth + 1) as u16
+                    | if paths[index] & 128 != 0 || (depth == 1 && character == '\0') {
+                        128
+                    } else {
+                        0
+                    }
+                    | if character == '\0' { 256 } else { 0 };
+                edges.push((character, child));
+                previous = Some(character);
+            }
+            let weights = if d.bool()? {
+                let values = d.bytes(MAX_WORD + 1)?;
+                if depth < 2
+                    || values.len() != depth
+                    || !values.iter().any(|&value| value != 0)
+                    || values.iter().any(|&value| value > 9)
+                    || (paths[index] & 128 != 0 && values.first() != Some(&0))
+                    || (paths[index] & 256 != 0 && values.last() != Some(&0))
+                {
+                    return d.fail("invalid hyphenation pattern weights");
+                }
+                let mut retained = d.vector(values.len())?;
+                retained.extend_from_slice(values);
+                let origin = d.origin()?;
+                patterns += 1;
+                Some(Weights {
+                    values: retained,
+                    origin,
+                })
+            } else {
+                None
+            };
+            nodes.push(Node { edges, weights });
+        }
+        let count = d.count(MAX_EXCEPTIONS, 37)?;
+        let buckets = if count == 0 {
+            0
+        } else {
+            (count * 8)
+                .div_ceil(7)
+                .checked_next_power_of_two()
+                .ok_or("hyphenation exception allocation overflow")?
+                .max(4)
+        };
+        d.claim(buckets * (std::mem::size_of::<((u8, Vec<char>), Exception)>() + 1) + 16)?;
+        let mut exceptions = HashMap::new();
+        exceptions
+            .try_reserve(count)
+            .map_err(|_| "could not allocate hyphenation exceptions")?;
+        for _ in 0..count {
+            let language = d.u8()?;
+            let word_count = d.count(MAX_WORD, 4)?;
+            if word_count < 2 {
+                return d.fail("hyphenation exception requires at least two characters");
+            }
+            let mut word = d.vector(word_count)?;
+            for _ in 0..word_count {
+                let character = d.char()?;
+                if character == '\0' {
+                    return d.fail("zero lowercase character in hyphenation exception");
+                }
+                word.push(character);
+            }
+            let position_count = d.count(MAX_WORD, 8)?;
+            let mut positions = d.vector(position_count)?;
+            let mut previous = None;
+            for _ in 0..position_count {
+                let position = d.usize()?;
+                if position > word_count
+                    || position >= MAX_WORD
+                    || previous.is_some_and(|previous| position <= previous)
+                {
+                    return d.fail("invalid hyphenation exception position");
+                }
+                positions.push(position);
+                previous = Some(position);
+            }
+            let origin = d.origin()?;
+            if exceptions
+                .insert((language, word), Exception { positions, origin })
+                .is_some()
+            {
+                return d.fail("duplicate hyphenation exception");
+            }
+        }
+        if d.usize()? != patterns {
+            return d.fail("hyphenation pattern count does not match trie");
+        }
+        Ok(Self {
+            nodes,
+            exceptions,
+            patterns,
+        })
+    }
+
+    fn child(&self, parent: usize, character: char) -> Option<usize> {
+        let edges = &self.nodes[parent].edges;
+        edges
+            .binary_search_by_key(&character, |&(character, _)| character)
+            .ok()
+            .map(|index| edges[index].1)
+    }
+
+    fn insert_edge(&mut self, parent: usize, character: char) -> Result<usize, &'static str> {
+        let slot = match self.nodes[parent]
+            .edges
+            .binary_search_by_key(&character, |&(character, _)| character)
+        {
+            Ok(index) => return Ok(self.nodes[parent].edges[index].1),
+            Err(index) => index,
+        };
+        if self.nodes.len() >= MAX_TRIE_NODES {
+            return Err("hyphenation trie node limit exceeded (1000000 nodes)");
+        }
+        self.nodes
+            .try_reserve(1)
+            .map_err(|_| "unable to allocate hyphenation trie node")?;
+        self.nodes[parent]
+            .edges
+            .try_reserve(1)
+            .map_err(|_| "unable to allocate hyphenation trie edge")?;
+        let child = self.nodes.len();
+        self.nodes.push(Node::default());
+        self.nodes[parent].edges.insert(slot, (character, child));
+        Ok(child)
+    }
+}
+
+pub(super) fn language(value: i64) -> u8 {
+    if (1..=255).contains(&value) {
+        value as u8
+    } else {
+        0
+    }
+}
+
+impl TexEngine<'_> {
+    pub(super) fn register_hyphenation_primitives(&mut self) {
+        for (name, command) in [
+            ("patterns", Command::Patterns),
+            ("hyphenation", Command::Exceptions),
+        ] {
+            let id = self.intern(name);
+            let primitive = Primitive::Hyphenation(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+
+    /// Inspect storage without freezing the format's pattern construction.
+    pub fn hyphenation_statistics(&self) -> (usize, usize, usize) {
+        (
+            self.hyphenation.patterns,
+            self.hyphenation.nodes.len(),
+            self.hyphenation.exceptions.len(),
+        )
+    }
+
+    /// Match a letter word using current lccodes and source-loaded language
+    /// tables. This is a candidate query, not TeX's font/paragraph selection.
+    /// Minima follow TeX's 1..63 normalization; results use original UTF-8 bytes.
+    pub fn hyphenation_points(
+        &self,
+        language_value: i64,
+        word: &str,
+        left_minimum: usize,
+        right_minimum: usize,
+    ) -> Result<Vec<HyphenationPoint>, &'static str> {
+        let mut letters = Vec::with_capacity(MAX_WORD);
+        let mut boundaries = Vec::with_capacity(MAX_WORD + 1);
+        for (offset, character) in word.char_indices() {
+            if letters.len() == MAX_WORD {
+                return Err("hyphenation candidate exceeds 63 characters");
+            }
+            let Some(lowercase) = self.hyphenation_lowercase(character) else {
+                return Err("hyphenation candidate contains a character with zero lccode");
+            };
+            boundaries.push(offset);
+            letters.push(lowercase);
+        }
+        boundaries.push(word.len());
+        let length = letters.len();
+        let left = left_minimum.clamp(1, MAX_WORD);
+        let right = right_minimum.clamp(1, MAX_WORD);
+        let lang = language(language_value);
+        let permitted = |position: usize| position >= left && length - position >= right;
+        if let Some(exception) = self.hyphenation.exceptions.get(&(lang, letters.clone())) {
+            return Ok(exception
+                .positions
+                .iter()
+                .copied()
+                .filter(|&position| permitted(position))
+                .map(|position| HyphenationPoint {
+                    offset: boundaries[position],
+                    origin: exception.origin,
+                })
+                .collect());
+        }
+        let Some(root) = self.hyphenation.child(0, char::from(lang)) else {
+            return Ok(Vec::new());
+        };
+        let mut padded = Vec::with_capacity(MAX_WORD + 2);
+        padded.push('\0');
+        padded.extend(letters);
+        padded.push('\0');
+        let mut scores = [0_u8; MAX_WORD + 3];
+        let mut origins = [None; MAX_WORD + 3];
+        for start in 0..padded.len() {
+            let mut node = root;
+            for &character in &padded[start..] {
+                let Some(child) = self.hyphenation.child(node, character) else {
+                    break;
+                };
+                node = child;
+                if let Some(weights) = &self.hyphenation.nodes[node].weights {
+                    for (offset, &weight) in weights.values.iter().enumerate() {
+                        if weight > scores[start + offset] {
+                            scores[start + offset] = weight;
+                            origins[start + offset] = Some(weights.origin);
+                        }
+                    }
+                }
+            }
+        }
+        Ok((0..=length)
+            .filter(|&position| permitted(position) && scores[position + 1] % 2 == 1)
+            .map(|position| HyphenationPoint {
+                offset: boundaries[position],
+                origin: origins[position + 1].expect("positive hyphen weight has a source"),
+            })
+            .collect())
+    }
+
+    pub(super) fn execute_hyphenation(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if command == Command::Patterns && !self.runtime.initialization {
+            return Err(self.source_map.error(
+                origin,
+                "hyphenation patterns can only be loaded during initialization",
+            ));
+        }
+        let lang = language(self.count_value(super::parameters::LANGUAGE));
+        let opening = loop {
+            let token = self
+                .next_nonspace_expanded()?
+                .ok_or_else(|| self.source_map.error(origin, "missing hyphenation group"))?;
+            if self.primitive_meaning(token.kind) == Some(Primitive::Relax)
+                || self.current_noexpand_relax(token.kind, self.raw_noexpand)
+            {
+                continue;
+            }
+            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+                return Err(self
+                    .source_map
+                    .error(token.origin, "hyphenation data requires a group"));
+            }
+            break token;
+        };
+        // Patterns select the language before scan_left_brace. Exceptions
+        // select it afterward, since expandable opening tokens may change it.
+        let lang = if command == Command::Exceptions {
+            language(self.count_value(super::parameters::LANGUAGE))
+        } else {
+            lang
+        };
+        let mut letters = Vec::with_capacity(MAX_WORD);
+        let mut values = vec![0_u8];
+        let mut positions = 0_u64;
+        let mut digit_sensed = false;
+        let mut first = None;
+        loop {
+            let (token, _) = self.next_expanded_token()?.ok_or_else(|| {
+                self.source_map
+                    .error(opening.origin, "unclosed hyphenation group")
+            })?;
+            if token.kind == TexTokenKind::Space
+                || matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
+            {
+                let item_origin = first.unwrap_or(origin);
+                match command {
+                    Command::Patterns if !letters.is_empty() => {
+                        self.insert_hyphenation_pattern(lang, &letters, &mut values, item_origin)?;
+                    }
+                    Command::Exceptions if letters.len() > 1 => {
+                        if !self
+                            .hyphenation
+                            .exceptions
+                            .contains_key(&(lang, letters.clone()))
+                            && self.hyphenation.exceptions.len() >= MAX_EXCEPTIONS
+                        {
+                            return Err(self.source_map.error(
+                                item_origin,
+                                "hyphenation exception limit exceeded (100000 words)",
+                            ));
+                        }
+                        self.hyphenation.exceptions.try_reserve(1).map_err(|_| {
+                            self.source_map
+                                .error(item_origin, "unable to allocate hyphenation exception")
+                        })?;
+                        self.hyphenation.exceptions.insert(
+                            (lang, letters.clone()),
+                            Exception {
+                                positions: (0..=letters.len())
+                                    .filter(|&position| positions & (1_u64 << position) != 0)
+                                    .collect(),
+                                origin: item_origin,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+                if token.kind != TexTokenKind::Space {
+                    return Ok(());
+                }
+                letters.clear();
+                values.clear();
+                values.push(0);
+                positions = 0;
+                digit_sensed = false;
+                first = None;
+                continue;
+            }
+            first.get_or_insert(token.origin);
+            let character = match token.kind {
+                TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => character,
+                _ if command == Command::Exceptions && !self.raw_noexpand => {
+                    if let Some(code) = self.character_code(token.kind) {
+                        char::from_u32(code).expect("validated character shorthand")
+                    } else if self.primitive_meaning(token.kind)
+                        == Some(Primitive::Extra(super::primitives::Command::Char))
+                    {
+                        let code = self.read_integer(token.origin)?;
+                        self.extra_character(code, token.origin)?
+                    } else {
+                        return Err(self
+                            .source_map
+                            .error(token.origin, "improper hyphenation exception token"));
+                    }
+                }
+                _ => {
+                    return Err(self
+                        .source_map
+                        .error(token.origin, "bad hyphenation pattern token"));
+                }
+            };
+            if command == Command::Exceptions && character == '-' {
+                if letters.len() < MAX_WORD {
+                    positions |= 1_u64 << letters.len();
+                }
+                continue;
+            }
+            if command == Command::Patterns && !digit_sensed && character.is_ascii_digit() {
+                if letters.len() < MAX_WORD {
+                    values[letters.len()] = character as u8 - b'0';
+                    digit_sensed = true;
+                }
+                continue;
+            }
+            let lowercase = if command == Command::Patterns && character == '.' {
+                '\0'
+            } else {
+                self.hyphenation_lowercase(character).ok_or_else(|| {
+                    self.source_map
+                        .error(token.origin, "hyphenation character has zero lccode")
+                })?
+            };
+            // TeX consumes but truncates symbols after its 63-symbol bound.
+            if letters.len() < MAX_WORD {
+                letters.push(lowercase);
+                values.push(0);
+                digit_sensed = false;
+            }
+        }
+    }
+
+    fn insert_hyphenation_pattern(
+        &mut self,
+        language: u8,
+        letters: &[char],
+        values: &mut [u8],
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if letters.first() == Some(&'\0') {
+            values[0] = 0;
+        }
+        if letters.last() == Some(&'\0') {
+            values[letters.len()] = 0;
+        }
+        let mut node = 0;
+        for character in std::iter::once(char::from(language)).chain(letters.iter().copied()) {
+            node = self
+                .hyphenation
+                .insert_edge(node, character)
+                .map_err(|message| self.source_map.error(origin, message))?;
+        }
+        if let Some(previous) = &self.hyphenation.nodes[node].weights {
+            let mut error = self
+                .source_map
+                .error(origin, "duplicate hyphenation pattern");
+            error.notes.push(TraceNote {
+                span: previous.origin.span,
+                message: "previous nonzero pattern defined here".into(),
+            });
+            return Err(error);
+        }
+        if values.iter().any(|&weight| weight != 0) {
+            self.hyphenation.nodes[node].weights = Some(Weights {
+                values: values.to_vec(),
+                origin,
+            });
+            self.hyphenation.patterns += 1;
+        }
+        Ok(())
+    }
+}

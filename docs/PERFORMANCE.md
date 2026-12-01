@@ -1,0 +1,131 @@
+# Performance work
+
+The target is the fastest complete implementation we can build. Correct source
+execution, rendering, editor behavior and finite resource limits remain the
+acceptance gates for every optimization. A smaller accepted language, discarded
+source tracking, reduced raster quality or an early unsupported error is not a
+performance improvement.
+
+## Workloads
+
+Measure these operations separately and retain their exact sources, resources,
+build flags and output hashes:
+
+| Operation | Included work | Separate costs to report |
+| --- | --- | --- |
+| Cold real LaTeX document | Unchanged kernel initialization, format capture/restore, class/package execution, layout, fonts, PDF and staged outputs | Process startup, initialization, restored execution, font setup and PDF |
+| Restored-format document | Independent job state restored from the same immutable format, complete source execution and layout | First restore, repeated restores and retained-format memory |
+| PDF serialization | Complete immutable positioned pages, all font programs/Unicode bindings, every paint operation and output bytes | Native paint, supplied tex.pro transport, allocation counts and cumulative allocation requests |
+| Editor session | Real framed LSP requests and accepted edits through publication or response | Launch, raw analysis, project refresh, navigation, compiler debounce/execution and stale-result suppression |
+| Math rendering | Full expression parsing, layout and SVG or RGBA/PNG generation | First bundled-font parse, repeated calls, supplied fonts and the actual WASM/TypeScript bridge |
+| Invalid or bounded input | Named error, destination preservation and recovery in the same session | Work before rejection, memory use, cancellation and cleanup |
+
+The raw scanner microbenchmark measures only scanning. Glyph paths, coverage and
+serialization benchmarks identify local bottlenecks; their ratios do not measure
+compiler speed. Initialization and the restored job must both remain visible:
+an in-memory format benchmark cannot stand in for a cold CLI invocation.
+
+## Measurement and review
+
+Use optimized frozen baseline and candidate artifacts on the same inputs.
+Record artifact/source hashes, toolchain, CPU/OS, profile settings, worker counts,
+resource identities, warmup policy, sample order and cache state. Preserve samples
+and summaries, including failed setup attempts and interrupted runs. Keep
+instrumented allocation/phase measurements separate from uninstrumented timings.
+Cumulative allocation requests are not peak live memory; report resident/private
+working set separately when measured.
+
+Independent development work can run in parallel. Final timing windows run one
+workload at a time with unrelated owned builds and benchmarks stopped. Prefer
+alternating baseline/candidate batches; report order and unchanged control costs
+when sequential runs are necessary. Include startup and IO for end-to-end
+claims. Broadly overlapping samples remain inconclusive even when an isolated
+stage improves. Cross-engine claims require the same successfully rendered
+documents, output quality, resources, pass policy and cache conditions.
+
+Review each optimization at its semantic boundary. Compare positioned glyphs,
+rules, text/Unicode, staged files, origins, output bytes, framed responses,
+budgets and error behavior as applicable. Manually inspect representative actual
+PDFs and raster images. Preserve independently found failures and verify their
+repairs against frozen artifacts. Run formatting, strict Clippy and relevant
+native/WASM builds locally. Long GitHub Actions jobs are not part of this loop.
+
+Caches must have an explicit lifetime and identity. Immutable bundled font data
+can be shared; document execution state remains per job. Reusing project-derived
+tables must retain fresh dependency resolution and exact source/graph identity.
+Request-local path reuse must not conceal later disk, alias or overlay changes.
+Storage reuse must preserve operation order, quota charges, validation and
+cleanup on failure.
+
+Concrete accepted measurements and their limitations belong in
+[the verification record](VERIFICATION.md). Current compatibility gates remain
+in [the implementation plan](PLAN.md) and [the conformance work list](CONFORMANCE.md).
+
+## Persisted formats and native LSP, 2026-12-01
+
+The same optimized CLI, installed kernel, article with amsmath, fonts and
+PostScript resources were used for all six complete PDF jobs. Three alternating
+pairs used fresh processes and a warm OS file cache. Each job started without a
+job AUX file. The PDF and job AUX hashes matched in all six runs.
+
+| Complete CLI operation | Wall samples | Median |
+| --- | --- | ---: |
+| Fresh kernel initialization with `--init` | 48.381, 43.825, 47.142 s | 47.142 s |
+| Load the stored kernel with `--format` | 1.230, 1.226, 1.106 s | 1.226 s |
+
+The one-time `make-format` process took 54.758 seconds and wrote a 37.3 MB
+snapshot. The paired numbers include process startup, initialization or
+snapshot loading, job execution, font painting and publication. Compiler
+workers were paused for timing. Desktop applications remained active. These
+are two workflows on the same CLI and workload.
+
+The native LSP migration was measured separately on a 357,000-byte editor
+fixture across three alternating release pairs. Diagnostics and all 1,201
+reference locations matched. The medians include framed transport and server
+work.
+
+| Editor operation | Legacy | Native |
+| --- | ---: | ---: |
+| Initial raw diagnostics | 14.794 ms | 13.141 ms |
+| Accepted edit to raw diagnostics | 14.276 ms | 13.630 ms |
+| References response | 16.569 ms | 10.804 ms |
+
+The raw-edit sample ranges overlap. References were faster in all three pairs
+on this fixture.
+
+## Measured changes, 2026-10-23
+
+Independent workers measured frozen baseline/candidate builds in coordinated
+local timing windows. These medians describe different named workloads and
+must not be combined into one overall speed ratio:
+
+| Complete measured operation | Before | After |
+| --- | ---: | ---: |
+| Fresh-format kernel/article/amsmath CLI PDF job | 48.120 s | 40.144 s |
+| Accepted edit to raw diagnostics, 357 KB / 8,195-line editor fixture | 5,321 ms | 70.36 ms |
+| References response on that editor fixture | 2,268 ms | 43.74 ms |
+| Native complete math RGBA, 48 pixels/em | 3.665 ms | 1.628 ms |
+| Public JS/WASM complete math RGBA | 3.825 ms | 2.075 ms |
+| Complete native 20-page PDF serialization | 4.6345 ms | 3.1328 ms |
+| Complete 20-page PDF serialization through tex.pro | 42.1652 ms | 37.1778 ms |
+
+The compiler change replaces control-meaning hashing with indexed 32-slot pages;
+active Unicode meanings retain their hash table. Three interleaved runs per
+build recreate the unchanged installed kernel on every CLI invocation, then
+execute the same article/amsmath input and publish PDF/AUX. Wall medians improve
+16.6% and CPU medians change from 47.797 to 39.875 seconds. All six outputs match.
+The OS/file cache is warm. Standalone alignment and launch controls do not show
+a compiler improvement. Sparse definitions can cost extra page storage, and
+directory capacity can retain its high-water allocation.
+
+The editor changes index existing CST regions, reuse resolution within one
+request, and reuse derived binding tables only after exact source/graph checks.
+Raw edits still fully reparse. The 150 ms compiler debounce is separate from raw
+diagnostic latency; the 40-file disk-loaded samples show no general IO gain.
+
+[Rendering measurements](RENDER-PERFORMANCE.md) record complete-expression,
+glyph, cold initialization and actual TypeScript/WASM results, exact output
+controls and artifact bindings. [PDF measurements](PDF-PERFORMANCE.md) separate
+serialization from stock CLI timing and cumulative allocation requests from
+resident memory. Their small full-CLI differences have overlapping ranges.
+These results do not establish a market ranking or complete-engine coverage.

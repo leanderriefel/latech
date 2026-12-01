@@ -1,0 +1,1143 @@
+//! Bounded Adobe Type 1 decryption and exact, unhinted cubic design geometry.
+
+use super::{Kind, Token, Type1Encoding, Type1Font, delimiter, tokenize, whitespace};
+use crate::font_outline::{
+    Affine, GlyphContour, GlyphOutline, GlyphPoint, RasterBudget, RasterGlyph, RasterOptions,
+    prepare_outline,
+};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+const MAX_ENTRIES: usize = 65_536;
+const MAX_OPERATIONS: usize = 1_000_000;
+const MAX_SEGMENTS: usize = 262_144;
+const MAX_COORD: f64 = 16_777_216.0;
+
+/// Exact Type 1 path commands in character coordinates, with y increasing up.
+pub use crate::font_outline::CubicPathCommand as Type1PathCommand;
+
+/// Unhinted geometry. FontMatrix has deliberately not been applied.
+#[derive(Clone, Debug)]
+pub struct Type1Outline {
+    pub commands: Vec<Type1PathCommand>,
+    pub sidebearing: [f64; 2],
+    pub advance: [f64; 2],
+    /// Control-point bounds, enclosing every cubic; empty outlines have zero bounds.
+    pub bounds: [f64; 4],
+    /// Zero fills; two strokes. Callers must not silently fill a stroked font.
+    pub paint_type: u8,
+}
+
+impl Type1Outline {
+    /// Exact SVG commands. The caller applies FontMatrix, flips y, and selects
+    /// fill or stroke according to paint_type. No hinting is applied.
+    pub fn svg_path(&self) -> String {
+        let mut result = String::new();
+        for command in &self.commands {
+            match command {
+                Type1PathCommand::Move(p) => {
+                    let _ = write!(result, "M{} {}", p[0], p[1]);
+                }
+                Type1PathCommand::Line(p) => {
+                    let _ = write!(result, "L{} {}", p[0], p[1]);
+                }
+                Type1PathCommand::Curve(a, b, c) => {
+                    let _ = write!(
+                        result,
+                        "C{} {} {} {} {} {}",
+                        a[0], a[1], b[0], b[1], c[0], c[1]
+                    );
+                }
+                Type1PathCommand::Close => result.push('Z'),
+            }
+        }
+        result
+    }
+}
+
+/// Decrypted charstrings, retained once rather than decrypting on each glyph.
+/// Parsing follows the restricted font organization in Adobe Type 1 chapter 10,
+/// not arbitrary executable PostScript. Glyph execution remains lazy.
+#[derive(Clone, Debug)]
+pub struct Type1Program {
+    glyphs: BTreeMap<String, Vec<u8>>,
+    subrs: Vec<Option<Vec<u8>>>,
+    matrix: [f64; 6],
+    encoding: Type1Encoding,
+    paint_type: u8,
+}
+
+fn decrypt(bytes: &[u8], seed: u16, skip: usize) -> Result<Vec<u8>, String> {
+    if bytes.len() < skip {
+        return Err("truncated Type 1 encrypted prefix".into());
+    }
+    let mut state = seed;
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(bytes.len() - skip)
+        .map_err(|_| "unable to allocate decrypted Type 1 program")?;
+    for (index, cipher) in bytes.iter().copied().enumerate() {
+        let plain = cipher ^ (state >> 8) as u8;
+        state = u16::from(cipher)
+            .wrapping_add(state)
+            .wrapping_mul(52845)
+            .wrapping_add(22719);
+        if index >= skip {
+            result.push(plain);
+        }
+    }
+    Ok(result)
+}
+
+/// Streaming scanner: binary RD blocks never enter the PostScript tokenizer.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    tokens: usize,
+}
+impl<'a> Reader<'a> {
+    fn next(&mut self) -> Result<Option<Token<'a>>, String> {
+        loop {
+            while self.bytes.get(self.pos).is_some_and(|b| whitespace(*b)) {
+                self.pos += 1;
+            }
+            if self.bytes.get(self.pos) != Some(&b'%') {
+                break;
+            }
+            while self
+                .bytes
+                .get(self.pos)
+                .is_some_and(|b| !matches!(b, b'\n' | b'\r'))
+            {
+                self.pos += 1;
+            }
+        }
+        let Some(&first) = self.bytes.get(self.pos) else {
+            return Ok(None);
+        };
+        self.tokens += 1;
+        if self.tokens > 262_144 {
+            return Err("Type 1 private dictionary token limit exceeded".into());
+        }
+        let start = self.pos;
+        self.pos += 1;
+        // Composite objects are returned whole, preventing names in procedures,
+        // arrays, strings or literal dictionaries from becoming declarations.
+        let kind = if matches!(first, b'{' | b'[' | b'(' | b'<') {
+            let mut stack = vec![first];
+            if first == b'<' && self.bytes.get(self.pos) == Some(&b'<') {
+                self.pos += 1;
+            }
+            let mut string_depth = usize::from(first == b'(');
+            while !stack.is_empty() {
+                let b = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or("unterminated Type 1 private object")?;
+                self.pos += 1;
+                if string_depth > 0 {
+                    if b == b'\\' {
+                        self.pos += 1;
+                        if self.pos > self.bytes.len() {
+                            return Err("truncated Type 1 string escape".into());
+                        }
+                    } else if b == b'(' {
+                        string_depth += 1;
+                    } else if b == b')' {
+                        string_depth -= 1;
+                        if string_depth == 0 {
+                            stack.pop();
+                        }
+                    }
+                } else if b == b'%' {
+                    while self
+                        .bytes
+                        .get(self.pos)
+                        .is_some_and(|b| !matches!(b, b'\n' | b'\r'))
+                    {
+                        self.pos += 1;
+                    }
+                } else if b == b'(' {
+                    stack.push(b);
+                    string_depth = 1;
+                } else if matches!(b, b'{' | b'[' | b'<') {
+                    stack.push(b);
+                    if b == b'<' && self.bytes.get(self.pos) == Some(&b'<') {
+                        self.pos += 1;
+                    }
+                } else if matches!(b, b'}' | b']' | b'>') {
+                    let open = match b {
+                        b'}' => b'{',
+                        b']' => b'[',
+                        _ => b'<',
+                    };
+                    if stack.pop() != Some(open) {
+                        return Err("unmatched Type 1 private object delimiter".into());
+                    }
+                    if b == b'>' && self.bytes.get(self.pos) == Some(&b'>') {
+                        self.pos += 1;
+                    }
+                }
+                if stack.len() > 64 || string_depth > 64 {
+                    return Err("Type 1 private nesting limit exceeded".into());
+                }
+            }
+            // Validate the entire lexical object with the common metadata lexer.
+            tokenize(&self.bytes[start..self.pos])?;
+            Kind::String
+        } else if first == b'/' {
+            while self.bytes.get(self.pos).is_some_and(|b| !delimiter(*b)) {
+                self.pos += 1;
+            }
+            Kind::Name
+        } else {
+            if matches!(first, b'}' | b']' | b')' | b'>') {
+                return Err("unexpected Type 1 private delimiter".into());
+            }
+            while self.bytes.get(self.pos).is_some_and(|b| !delimiter(*b)) {
+                self.pos += 1;
+            }
+            Kind::Word
+        };
+        if self.pos - start > 65_535 {
+            return Err("Type 1 private token exceeds 65535 bytes".into());
+        }
+        Ok(Some(Token {
+            kind,
+            bytes: &self.bytes[start..self.pos],
+        }))
+    }
+    fn required(&mut self) -> Result<Token<'a>, String> {
+        self.next()?
+            .ok_or_else(|| "truncated Type 1 private dictionary".into())
+    }
+    fn word(&mut self, expected: &[u8]) -> Result<(), String> {
+        if !self.required()?.word(expected) {
+            return Err(format!(
+                "unsupported Type 1 private syntax: expected {}",
+                String::from_utf8_lossy(expected)
+            ));
+        }
+        Ok(())
+    }
+    fn integer(&mut self) -> Result<i32, String> {
+        let token = self.required()?;
+        if token.kind != Kind::Word {
+            return Err("Type 1 private integer required".into());
+        }
+        std::str::from_utf8(token.bytes)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| "Type 1 private literal integer required".into())
+    }
+    fn binary(&mut self, length: i32, rd: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+        let length = usize::try_from(length)
+            .ok()
+            .filter(|n| *n <= 65_535)
+            .ok_or("Type 1 charstring length outside 0..65535")?;
+        let token = self.required()?;
+        if !rd.iter().any(|name| token.word(name)) {
+            return Err("unsupported Type 1 binary read procedure".into());
+        }
+        if !self.bytes.get(self.pos).is_some_and(|b| whitespace(*b)) {
+            return Err("missing Type 1 RD delimiter".into());
+        }
+        // PostScript treats CRLF as one end-of-line character. Other leading
+        // binary whitespace belongs to the payload and must not be skipped.
+        let cr = self.bytes[self.pos] == b'\r';
+        self.pos += 1;
+        if cr && self.bytes.get(self.pos) == Some(&b'\n') {
+            self.pos += 1;
+        }
+        let end = self
+            .pos
+            .checked_add(length)
+            .ok_or("Type 1 binary range overflow")?;
+        let data = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or("truncated Type 1 binary charstring")?
+            .to_vec();
+        self.pos = end;
+        Ok(data)
+    }
+
+    fn finish_assignment(
+        &mut self,
+        token: Token<'_>,
+        aliases: &[Vec<u8>],
+        operation: &[u8],
+    ) -> Result<(), String> {
+        if token.word(b"readonly") || token.word(b"noaccess") {
+            return self.word(operation);
+        }
+        if aliases.iter().any(|name| token.word(name)) {
+            return Ok(());
+        }
+        Err("unsupported Type 1 dictionary/array assignment procedure".into())
+    }
+
+    fn procedure_definition(&mut self) -> Result<(), String> {
+        for _ in 0..5 {
+            let next = self.required()?;
+            if next.word(b"def") {
+                return Ok(());
+            }
+            if !next.word(b"bind")
+                && !next.word(b"executeonly")
+                && !next.word(b"readonly")
+                && !next.word(b"noaccess")
+            {
+                break;
+            }
+        }
+        Err("unsupported Type 1 binary procedure definition".into())
+    }
+}
+
+impl Type1Program {
+    pub(super) fn decode(font: &Type1Font) -> Result<Self, String> {
+        let bytes = decrypt(
+            &font.program[font.clear_len..font.clear_len + font.encrypted_len],
+            55665,
+            4,
+        )?;
+        let mut r = Reader {
+            bytes: &bytes,
+            pos: 0,
+            tokens: 0,
+        };
+        let mut subrs = None;
+        let mut glyphs = None;
+        let mut len_iv = 4;
+        let mut private = false;
+        let mut closed = false;
+        let mut rd = Vec::<Vec<u8>>::new();
+        let mut nd = vec![b"def".to_vec()];
+        let mut np = vec![b"put".to_vec()];
+        while let Some(token) = r.next()? {
+            if token.word(b"closefile") {
+                closed = true;
+                break;
+            }
+            if token.word(b"hires") || (private && token.word(b"FontDirectory")) {
+                return Err("synthetic or hybrid Type 1 programs are unsupported".into());
+            }
+            if token.kind != Kind::Name {
+                continue;
+            }
+            match token.bytes {
+                b"/Private" => {
+                    if private {
+                        return Err("multiple Type 1 Private dictionaries are unsupported".into());
+                    }
+                    private = true;
+                }
+                b"/lenIV" if private => {
+                    if subrs.is_some() || glyphs.is_some() {
+                        return Err("Type 1 lenIV must precede binary entries".into());
+                    }
+                    len_iv = r.integer()?;
+                    if !(-1..=255).contains(&len_iv) {
+                        return Err("Type 1 lenIV outside -1..255".into());
+                    }
+                    r.word(b"def")?;
+                }
+                b"/Subrs" if private => {
+                    if subrs.is_some() || glyphs.is_some() {
+                        return Err("duplicate or reordered Type 1 Subrs array".into());
+                    }
+                    let count = usize::try_from(r.integer()?)
+                        .ok()
+                        .filter(|n| *n <= MAX_ENTRIES)
+                        .ok_or("Type 1 Subrs count limit exceeded")?;
+                    r.word(b"array")?;
+                    let mut entries = vec![None; count];
+                    loop {
+                        let next = r.required()?;
+                        if !next.word(b"dup") {
+                            r.finish_assignment(next, &nd, b"def")?;
+                            break;
+                        }
+                        let index = usize::try_from(r.integer()?)
+                            .ok()
+                            .filter(|n| *n < count)
+                            .ok_or("Type 1 Subrs index outside array")?;
+                        let length = r.integer()?;
+                        let data = r.binary(length, &rd)?;
+                        if entries[index].is_some() {
+                            return Err("duplicate Type 1 Subrs definition".into());
+                        }
+                        entries[index] = Some(decode_charstring(data, len_iv)?);
+                        let finish = r.required()?;
+                        r.finish_assignment(finish, &np, b"put")?;
+                    }
+                    subrs = Some(entries);
+                }
+                b"/CharStrings" if private => {
+                    if glyphs.is_some() {
+                        return Err("duplicate Type 1 CharStrings dictionary".into());
+                    }
+                    let capacity = usize::try_from(r.integer()?)
+                        .ok()
+                        .filter(|n| *n <= MAX_ENTRIES)
+                        .ok_or("Type 1 CharStrings count limit exceeded")?;
+                    r.word(b"dict")?;
+                    let next = r.required()?;
+                    if next.word(b"dup") {
+                        r.word(b"begin")?;
+                    } else if !next.word(b"begin") {
+                        return Err("unsupported Type 1 CharStrings dictionary construction".into());
+                    }
+                    let mut entries = BTreeMap::new();
+                    loop {
+                        let name = r.required()?;
+                        if name.word(b"end") {
+                            break;
+                        }
+                        if name.kind != Kind::Name || name.bytes.len() < 2 || !name.bytes.is_ascii()
+                        {
+                            return Err("literal Type 1 glyph name required".into());
+                        }
+                        let name = std::str::from_utf8(&name.bytes[1..]).unwrap().to_owned();
+                        let length = r.integer()?;
+                        let data = decode_charstring(r.binary(length, &rd)?, len_iv)?;
+                        let finish = r.required()?;
+                        r.finish_assignment(finish, &nd, b"def")?;
+                        if entries.insert(name, data).is_some() {
+                            return Err("duplicate Type 1 glyph definition".into());
+                        }
+                        if entries.len() > capacity {
+                            return Err(
+                                "Type 1 CharStrings count exceeds declared dictionary capacity"
+                                    .into(),
+                            );
+                        }
+                    }
+                    glyphs = Some(entries);
+                }
+                _ if private => {
+                    // Recognize binary I/O aliases by procedure contents, not by
+                    // a guessed conventional name. Custom executable readers fail.
+                    let checkpoint = r.pos;
+                    let look = r.required()?;
+                    if look.kind == Kind::String && look.bytes.starts_with(b"{") {
+                        let body = tokenize(&look.bytes[1..look.bytes.len() - 1])?;
+                        let words = body.iter().map(|t| t.bytes).collect::<Vec<_>>();
+                        if words
+                            == [
+                                b"string".as_slice(),
+                                b"currentfile",
+                                b"exch",
+                                b"readstring",
+                                b"pop",
+                            ]
+                        {
+                            r.procedure_definition()?;
+                            rd.push(token.bytes[1..].to_vec());
+                        } else if words == [b"noaccess".as_slice(), b"def"]
+                            || words == [b"def".as_slice()]
+                        {
+                            r.procedure_definition()?;
+                            nd.push(token.bytes[1..].to_vec());
+                        } else if words == [b"noaccess".as_slice(), b"put"]
+                            || words == [b"put".as_slice()]
+                        {
+                            r.procedure_definition()?;
+                            np.push(token.bytes[1..].to_vec());
+                        }
+                    } else {
+                        r.pos = checkpoint;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closed {
+            return Err("missing Type 1 encrypted closefile".into());
+        }
+        let glyphs = glyphs.ok_or("missing Type 1 CharStrings dictionary")?;
+        if !glyphs.contains_key(".notdef") {
+            return Err("Type 1 CharStrings lacks .notdef".into());
+        }
+        Ok(Self {
+            glyphs,
+            subrs: subrs.unwrap_or_default(),
+            matrix: font.font_matrix,
+            encoding: font.encoding.clone(),
+            paint_type: font.paint_type,
+        })
+    }
+
+    pub fn glyph_names(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.glyphs.keys().map(String::as_str)
+    }
+    pub fn font_matrix(&self) -> [f64; 6] {
+        self.matrix
+    }
+    pub fn encoding(&self) -> &Type1Encoding {
+        &self.encoding
+    }
+
+    /// Decode one named glyph. Missing names are errors, never implicit .notdef.
+    /// Hint and flex grid fitting is deferred; exact design curves are returned.
+    pub fn outline(&self, name: &str) -> Result<Type1Outline, String> {
+        let mut budget = MAX_OPERATIONS;
+        self.outline_inner(name, &mut Vec::new(), &mut budget)
+    }
+
+    /// Unhinted native coverage, with FontMatrix applied at pixels_per_em.
+    /// Cubics are subdivided in pixel space with a <=0.05 pixel control-hull
+    /// distance from each chord. PaintType 2 and vertical advances are explicit
+    /// errors until the raster API can represent their complete semantics.
+    pub fn rasterize(&self, name: &str, options: RasterOptions) -> Result<RasterGlyph, String> {
+        if !options.pixels_per_em.is_finite() || !(0.25..=4096.0).contains(&options.pixels_per_em) {
+            return Err("raster pixels per em must be finite and between 0.25 and 4096".into());
+        }
+        if !(1..=16).contains(&options.subpixel_rows) {
+            return Err("raster subpixel rows must be between 1 and 16".into());
+        }
+        if self.paint_type != 0 {
+            return Err("Type 1 stroked PaintType 2 rasterization is unsupported".into());
+        }
+        let outline = self.outline(name)?;
+        let matrix = self.matrix;
+        let scale = f64::from(options.pixels_per_em);
+        let advance = [
+            (matrix[0] * outline.advance[0] + matrix[2] * outline.advance[1]) * scale,
+            (matrix[1] * outline.advance[0] + matrix[3] * outline.advance[1]) * scale,
+        ];
+        if advance[1] != 0.0 {
+            return Err("Type 1 vertical raster advance is unsupported".into());
+        }
+        let transform = |p: [f64; 2]| -> Result<[f64; 2], String> {
+            let p = [
+                (matrix[0] * p[0] + matrix[2] * p[1] + matrix[4]) * scale,
+                -(matrix[1] * p[0] + matrix[3] * p[1] + matrix[5]) * scale,
+            ];
+            check_point(p)?;
+            Ok(p)
+        };
+        let mut contours = Vec::new();
+        let mut points = Vec::new();
+        let mut current = [0.0; 2];
+        let mut point_budget = MAX_SEGMENTS;
+        for command in outline.commands {
+            match command {
+                Type1PathCommand::Move(p) => {
+                    if !points.is_empty() {
+                        contours.push(GlyphContour {
+                            points: std::mem::take(&mut points),
+                        });
+                    }
+                    current = transform(p)?;
+                    append_point(&mut points, current, &mut point_budget)?;
+                }
+                Type1PathCommand::Line(p) => {
+                    current = transform(p)?;
+                    append_point(&mut points, current, &mut point_budget)?;
+                }
+                Type1PathCommand::Curve(a, b, c) => {
+                    let a = transform(a)?;
+                    let b = transform(b)?;
+                    let c = transform(c)?;
+                    flatten_cubic(&mut points, [current, a, b, c], 0, &mut point_budget)?;
+                    current = c;
+                }
+                Type1PathCommand::Close => {
+                    if !points.is_empty() {
+                        contours.push(GlyphContour {
+                            points: std::mem::take(&mut points),
+                        });
+                    }
+                }
+            }
+            if contours.len() > 16_384 {
+                return Err("Type 1 raster contour limit exceeded".into());
+            }
+        }
+        if !points.is_empty() {
+            contours.push(GlyphContour { points });
+        }
+        let geometry = GlyphOutline::from_contours(contours, advance[0] as f32)?;
+        let mut budget = RasterBudget::new(64_000_000);
+        let prepared = prepare_outline(
+            &geometry,
+            Affine {
+                xx: 1.0,
+                xy: 0.0,
+                yx: 0.0,
+                yy: 1.0,
+                dx: 0.0,
+                dy: 0.0,
+            },
+            0.0,
+            &mut budget,
+        )?;
+        if prepared.edge_count() == 0 {
+            return Ok(RasterGlyph {
+                width: 0,
+                height: 0,
+                left: 0,
+                top: 0,
+                advance: advance[0] as f32,
+                rgba: Vec::new(),
+            });
+        }
+        let mut raster = prepared.rasterize(options, &mut budget)?;
+        raster.advance = advance[0] as f32;
+        Ok(raster)
+    }
+    fn outline_inner(
+        &self,
+        name: &str,
+        parents: &mut Vec<String>,
+        budget: &mut usize,
+    ) -> Result<Type1Outline, String> {
+        if parents.len() >= 32 || parents.iter().any(|n| n == name) {
+            return Err("cyclic or excessively nested Type 1 seac glyph".into());
+        }
+        let bytes = self
+            .glyphs
+            .get(name)
+            .ok_or_else(|| format!("missing Type 1 glyph {name}"))?;
+        parents.push(name.to_owned());
+        let mut exec = Executor::new(self.paint_type);
+        exec.run(self, bytes, false, 0, budget)?;
+        if !exec.ended {
+            return Err("Type 1 glyph lacks endchar or seac".into());
+        }
+        if let Some([asb, adx, ady, bchar, achar]) = exec.composite {
+            if !exec.outline.commands.is_empty() {
+                return Err("Type 1 seac after an existing path is unsupported".into());
+            }
+            let base = standard_name(integer(bchar, 255)? as u8)
+                .ok_or("undefined Type 1 seac base StandardEncoding code")?;
+            let accent = standard_name(integer(achar, 255)? as u8)
+                .ok_or("undefined Type 1 seac accent StandardEncoding code")?;
+            let base = self.outline_inner(base, parents, budget)?;
+            let accent = self.outline_inner(accent, parents, budget)?;
+            exec.outline.commands = base.commands;
+            let delta = [exec.outline.sidebearing[0] + adx - asb, ady];
+            for command in accent.commands {
+                exec.push(translate(command, delta))?;
+            }
+        }
+        parents.pop();
+        exec.outline.bounds = path_bounds(&exec.outline.commands);
+        Ok(exec.outline)
+    }
+}
+
+fn append_point(
+    points: &mut Vec<GlyphPoint>,
+    p: [f64; 2],
+    budget: &mut usize,
+) -> Result<(), String> {
+    *budget = budget
+        .checked_sub(1)
+        .ok_or("Type 1 raster point limit exceeded")?;
+    let x = p[0] as f32;
+    let y = p[1] as f32;
+    if (f64::from(x) - p[0]).abs() > 0.005 || (f64::from(y) - p[1]).abs() > 0.005 {
+        return Err("Type 1 raster coordinate precision exceeds the flattening tolerance".into());
+    }
+    points.push(GlyphPoint {
+        x,
+        y,
+        on_curve: true,
+    });
+    Ok(())
+}
+
+fn flatten_cubic(
+    points: &mut Vec<GlyphPoint>,
+    p: [[f64; 2]; 4],
+    depth: usize,
+    budget: &mut usize,
+) -> Result<(), String> {
+    // Each Bezier lies within its control hull. Requiring both controls to be
+    // within 0.05 pixels of the finite chord bounds the curve-to-chord error,
+    // including reversals and coincident endpoints that a line-only test misses.
+    let distance = |q: [f64; 2]| {
+        let d = [p[3][0] - p[0][0], p[3][1] - p[0][1]];
+        let length = d[0] * d[0] + d[1] * d[1];
+        let t = if length == 0.0 {
+            0.0
+        } else {
+            ((q[0] - p[0][0]) * d[0] + (q[1] - p[0][1]) * d[1]) / length
+        }
+        .clamp(0.0, 1.0);
+        let dx = q[0] - p[0][0] - t * d[0];
+        let dy = q[1] - p[0][1] - t * d[1];
+        dx * dx + dy * dy
+    };
+    if distance(p[1]) <= 0.0025 && distance(p[2]) <= 0.0025 {
+        return append_point(points, p[3], budget);
+    }
+    if depth >= 24 {
+        return Err("Type 1 cubic subdivision limit exceeded".into());
+    }
+    let mid = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let a = mid(p[0], p[1]);
+    let b = mid(p[1], p[2]);
+    let c = mid(p[2], p[3]);
+    let d = mid(a, b);
+    let e = mid(b, c);
+    let f = mid(d, e);
+    flatten_cubic(points, [p[0], a, d, f], depth + 1, budget)?;
+    flatten_cubic(points, [f, e, c, p[3]], depth + 1, budget)
+}
+
+fn decode_charstring(data: Vec<u8>, len_iv: i32) -> Result<Vec<u8>, String> {
+    if len_iv == -1 {
+        Ok(data)
+    } else {
+        decrypt(&data, 4330, len_iv as usize)
+    }
+}
+
+fn integer(value: f64, max: usize) -> Result<usize, String> {
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > max as f64 {
+        return Err("Type 1 charstring integer operand out of range".into());
+    }
+    Ok(value as usize)
+}
+
+fn translate(command: Type1PathCommand, delta: [f64; 2]) -> Type1PathCommand {
+    let p = |p: [f64; 2]| [p[0] + delta[0], p[1] + delta[1]];
+    match command {
+        Type1PathCommand::Move(a) => Type1PathCommand::Move(p(a)),
+        Type1PathCommand::Line(a) => Type1PathCommand::Line(p(a)),
+        Type1PathCommand::Curve(a, b, c) => Type1PathCommand::Curve(p(a), p(b), p(c)),
+        Type1PathCommand::Close => Type1PathCommand::Close,
+    }
+}
+
+fn path_bounds(commands: &[Type1PathCommand]) -> [f64; 4] {
+    let mut bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut point = |p: [f64; 2]| {
+        bounds[0] = bounds[0].min(p[0]);
+        bounds[1] = bounds[1].min(p[1]);
+        bounds[2] = bounds[2].max(p[0]);
+        bounds[3] = bounds[3].max(p[1]);
+    };
+    for command in commands {
+        match command {
+            Type1PathCommand::Move(p) | Type1PathCommand::Line(p) => point(*p),
+            Type1PathCommand::Curve(a, b, c) => {
+                point(*a);
+                point(*b);
+                point(*c);
+            }
+            Type1PathCommand::Close => {}
+        }
+    }
+    if bounds[0].is_finite() {
+        bounds
+    } else {
+        [0.0; 4]
+    }
+}
+
+struct Executor {
+    outline: Type1Outline,
+    stack: Vec<f64>,
+    results: Vec<f64>,
+    current: [f64; 2],
+    width: bool,
+    path: bool,
+    ended: bool,
+    composite: Option<[f64; 5]>,
+    flex: Option<Vec<[f64; 2]>>,
+}
+impl Executor {
+    fn new(paint_type: u8) -> Self {
+        Self {
+            outline: Type1Outline {
+                commands: Vec::new(),
+                sidebearing: [0.0; 2],
+                advance: [0.0; 2],
+                bounds: [0.0; 4],
+                paint_type,
+            },
+            stack: Vec::new(),
+            results: Vec::new(),
+            current: [0.0; 2],
+            width: false,
+            path: false,
+            ended: false,
+            composite: None,
+            flex: None,
+        }
+    }
+    fn push(&mut self, command: Type1PathCommand) -> Result<(), String> {
+        if self.outline.commands.len() >= MAX_SEGMENTS {
+            return Err("Type 1 outline segment limit exceeded".into());
+        }
+        let points = match &command {
+            Type1PathCommand::Move(p) | Type1PathCommand::Line(p) => p.as_slice(),
+            Type1PathCommand::Curve(a, b, c) => {
+                for p in [a, b, c] {
+                    check_point(*p)?;
+                }
+                &[]
+            }
+            Type1PathCommand::Close => &[],
+        };
+        if !points.is_empty() {
+            check_point([points[0], points[1]])?;
+        }
+        self.outline.commands.push(command);
+        Ok(())
+    }
+    fn args<const N: usize>(&mut self) -> Result<[f64; N], String> {
+        if self.stack.len() != N {
+            return Err(format!(
+                "Type 1 charstring requires {N} operands, found {}",
+                self.stack.len()
+            ));
+        }
+        let mut args = [0.0; N];
+        args.copy_from_slice(&self.stack);
+        self.stack.clear();
+        Ok(args)
+    }
+    fn pop(&mut self) -> Result<f64, String> {
+        self.stack
+            .pop()
+            .ok_or_else(|| "Type 1 charstring operand stack underflow".into())
+    }
+    fn moveto(&mut self, delta: [f64; 2]) -> Result<(), String> {
+        self.current = [self.current[0] + delta[0], self.current[1] + delta[1]];
+        check_point(self.current)?;
+        if self.flex.is_none() {
+            self.push(Type1PathCommand::Move(self.current))?;
+            self.path = true;
+        }
+        Ok(())
+    }
+    fn line(&mut self, delta: [f64; 2]) -> Result<(), String> {
+        if !self.path || self.flex.is_some() {
+            return Err("Type 1 line without moveto or during flex".into());
+        }
+        self.current = [self.current[0] + delta[0], self.current[1] + delta[1]];
+        self.push(Type1PathCommand::Line(self.current))
+    }
+    fn curve(&mut self, args: [f64; 6]) -> Result<(), String> {
+        if !self.path || self.flex.is_some() {
+            return Err("Type 1 curve without moveto or during flex".into());
+        }
+        let a = [self.current[0] + args[0], self.current[1] + args[1]];
+        let b = [a[0] + args[2], a[1] + args[3]];
+        let c = [b[0] + args[4], b[1] + args[5]];
+        self.push(Type1PathCommand::Curve(a, b, c))?;
+        self.current = c;
+        Ok(())
+    }
+    fn run(
+        &mut self,
+        font: &Type1Program,
+        bytes: &[u8],
+        subr: bool,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<(), String> {
+        if depth >= 32 {
+            return Err("Type 1 subroutine nesting limit exceeded".into());
+        }
+        let mut pos = 0;
+        while let Some(&byte) = bytes.get(pos) {
+            *budget = budget
+                .checked_sub(1)
+                .ok_or("Type 1 charstring execution budget exceeded")?;
+            pos += 1;
+            if byte >= 32 {
+                let value = match byte {
+                    32..=246 => f64::from(i32::from(byte) - 139),
+                    247..=254 => {
+                        let next = *bytes.get(pos).ok_or("truncated Type 1 charstring number")?;
+                        pos += 1;
+                        let n = (i32::from(if byte <= 250 { byte - 247 } else { byte - 251 })
+                            * 256)
+                            + i32::from(next)
+                            + 108;
+                        f64::from(if byte <= 250 { n } else { -n })
+                    }
+                    255 => {
+                        let value = bytes
+                            .get(pos..pos + 4)
+                            .ok_or("truncated Type 1 32-bit number")?;
+                        pos += 4;
+                        f64::from(i32::from_be_bytes(value.try_into().unwrap()))
+                    }
+                    _ => unreachable!(),
+                };
+                if self.stack.len() >= 24 {
+                    return Err("Type 1 operand stack exceeds 24 entries".into());
+                }
+                self.stack.push(value);
+                continue;
+            }
+            let op = if byte == 12 {
+                let b = *bytes.get(pos).ok_or("truncated Type 1 escaped command")?;
+                pos += 1;
+                256 + u16::from(b)
+            } else {
+                u16::from(byte)
+            };
+            if !self.width && !matches!(op, 10 | 13 | 268 | 263) {
+                return Err("Type 1 glyph must begin with hsbw or sbw".into());
+            }
+            match op {
+                13 | 263 => {
+                    if self.width {
+                        return Err("duplicate Type 1 sidebearing/width command".into());
+                    }
+                    let (sb, aw) = if op == 13 {
+                        let [sb, w] = self.args()?;
+                        ([sb, 0.0], [w, 0.0])
+                    } else {
+                        let [x, y, w, h] = self.args()?;
+                        ([x, y], [w, h])
+                    };
+                    check_point(sb)?;
+                    check_point(aw)?;
+                    self.outline.sidebearing = sb;
+                    self.outline.advance = aw;
+                    self.current = sb;
+                    self.width = true;
+                }
+                1 | 3 => {
+                    let _: [f64; 2] = self.args()?;
+                }
+                257 | 258 => {
+                    let _: [f64; 6] = self.args()?;
+                }
+                256 => {
+                    let _: [f64; 0] = self.args()?;
+                }
+                4 => {
+                    let [y] = self.args()?;
+                    self.moveto([0.0, y])?;
+                }
+                21 => {
+                    let p = self.args()?;
+                    self.moveto(p)?;
+                }
+                22 => {
+                    let [x] = self.args()?;
+                    self.moveto([x, 0.0])?;
+                }
+                5 => {
+                    let p = self.args()?;
+                    self.line(p)?;
+                }
+                6 | 7 => {
+                    let [d] = self.args()?;
+                    self.line(if op == 6 { [d, 0.0] } else { [0.0, d] })?;
+                }
+                8 => {
+                    let p = self.args()?;
+                    self.curve(p)?;
+                }
+                30 | 31 => {
+                    let [a, b, c, d] = self.args()?;
+                    self.curve(if op == 30 {
+                        [0.0, a, b, c, d, 0.0]
+                    } else {
+                        [a, 0.0, b, c, 0.0, d]
+                    })?;
+                }
+                9 => {
+                    let _: [f64; 0] = self.args()?;
+                    if !self.path || self.flex.is_some() {
+                        return Err("Type 1 closepath without an active path".into());
+                    }
+                    self.push(Type1PathCommand::Close)?;
+                    self.path = false;
+                }
+                10 => {
+                    let index = integer(self.pop()?, font.subrs.len().saturating_sub(1))?;
+                    let code = font
+                        .subrs
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .ok_or("missing Type 1 subroutine")?;
+                    self.run(font, code, true, depth + 1, budget)?;
+                    if self.ended {
+                        return Ok(());
+                    }
+                }
+                11 => {
+                    if !subr {
+                        return Err("Type 1 return outside subroutine".into());
+                    }
+                    return Ok(());
+                }
+                14 => {
+                    let _: [f64; 0] = self.args()?;
+                    if self.flex.is_some() {
+                        return Err("unfinished Type 1 flex sequence".into());
+                    }
+                    self.ended = true;
+                    return Ok(());
+                }
+                262 => {
+                    self.composite = Some(self.args()?);
+                    self.ended = true;
+                    return Ok(());
+                }
+                268 => {
+                    let divisor = self.pop()?;
+                    let numerator = self.pop()?;
+                    let value = numerator / divisor;
+                    if !value.is_finite() {
+                        return Err("invalid Type 1 div result".into());
+                    }
+                    self.stack.push(value);
+                }
+                272 => {
+                    let id = integer(self.pop()?, u16::MAX as usize)?;
+                    let count = integer(self.pop()?, 24)?;
+                    if count > self.stack.len() {
+                        return Err("Type 1 callothersubr operand underflow".into());
+                    }
+                    let args = self.stack.split_off(self.stack.len() - count);
+                    self.results.clear();
+                    match id {
+                        1 if count == 0 => {
+                            if self.flex.is_some() || !self.path {
+                                return Err("invalid Type 1 flex start".into());
+                            }
+                            self.flex = Some(Vec::with_capacity(7));
+                        }
+                        2 if count == 0 => {
+                            let flex =
+                                self.flex.as_mut().ok_or("Type 1 flex point outside flex")?;
+                            if flex.len() >= 7 {
+                                return Err("too many Type 1 flex points".into());
+                            }
+                            flex.push(self.current);
+                        }
+                        0 if count == 3 => {
+                            let flex = self.flex.take().ok_or("Type 1 flex end outside flex")?;
+                            if flex.len() != 7 {
+                                return Err("Type 1 flex requires seven points".into());
+                            }
+                            self.push(Type1PathCommand::Curve(flex[1], flex[2], flex[3]))?;
+                            self.push(Type1PathCommand::Curve(flex[4], flex[5], flex[6]))?;
+                            self.current = flex[6];
+                            self.results.extend([args[2], args[1]]);
+                        }
+                        3 if count == 1 => self.results.push(args[0]),
+                        _ => {
+                            return Err(format!(
+                                "unsupported Type 1 OtherSubrs {id} with {count} operands"
+                            ));
+                        }
+                    }
+                }
+                273 => {
+                    let value = self
+                        .results
+                        .pop()
+                        .ok_or("Type 1 pop without an OtherSubrs result")?;
+                    if self.stack.len() >= 24 {
+                        return Err("Type 1 operand stack exceeds 24 entries".into());
+                    }
+                    self.stack.push(value);
+                }
+                289 => {
+                    let p = self.args()?;
+                    check_point(p)?;
+                    self.current = p;
+                }
+                _ => return Err(format!("unsupported Type 1 charstring command {op}")),
+            }
+        }
+        Err(if subr {
+            "Type 1 subroutine lacks return"
+        } else {
+            "Type 1 glyph lacks endchar or seac"
+        }
+        .into())
+    }
+}
+
+fn check_point(point: [f64; 2]) -> Result<(), String> {
+    if point.iter().any(|v| !v.is_finite() || v.abs() > MAX_COORD) {
+        Err("Type 1 coordinate limit exceeded".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn standard_name(code: u8) -> Option<&'static str> {
+    const ASCII: &str = "space exclam quotedbl numbersign dollar percent ampersand quoteright parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore quoteleft a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde";
+    if (32..=126).contains(&code) {
+        return ASCII.split_ascii_whitespace().nth(usize::from(code - 32));
+    }
+    Some(match code {
+        161 => "exclamdown",
+        162 => "cent",
+        163 => "sterling",
+        164 => "fraction",
+        165 => "yen",
+        166 => "florin",
+        167 => "section",
+        168 => "currency",
+        169 => "quotesingle",
+        170 => "quotedblleft",
+        171 => "guillemotleft",
+        172 => "guilsinglleft",
+        173 => "guilsinglright",
+        174 => "fi",
+        175 => "fl",
+        177 => "endash",
+        178 => "dagger",
+        179 => "daggerdbl",
+        180 => "periodcentered",
+        182 => "paragraph",
+        183 => "bullet",
+        184 => "quotesinglbase",
+        185 => "quotedblbase",
+        186 => "quotedblright",
+        187 => "guillemotright",
+        188 => "ellipsis",
+        189 => "perthousand",
+        191 => "questiondown",
+        193 => "grave",
+        194 => "acute",
+        195 => "circumflex",
+        196 => "tilde",
+        197 => "macron",
+        198 => "breve",
+        199 => "dotaccent",
+        200 => "dieresis",
+        202 => "ring",
+        203 => "cedilla",
+        205 => "hungarumlaut",
+        206 => "ogonek",
+        207 => "caron",
+        208 => "emdash",
+        225 => "AE",
+        227 => "ordfeminine",
+        232 => "Lslash",
+        233 => "Oslash",
+        234 => "OE",
+        235 => "ordmasculine",
+        241 => "ae",
+        245 => "dotlessi",
+        248 => "lslash",
+        249 => "oslash",
+        250 => "oe",
+        251 => "germandbls",
+        _ => return None,
+    })
+}

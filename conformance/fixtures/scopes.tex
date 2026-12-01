@@ -1,0 +1,8 @@
+\catcode123=1 \catcode125=2 \catcode35=6
+\count0=40
+{\advance\count0 by2 \message{CONFORMANCE:LOCAL=\the\count0}}
+\message{CONFORMANCE:GLOBAL=\the\count0}
+\immediate\openout0=scope.aux
+\immediate\write0{scope=\the\count0}
+\immediate\closeout0
+\end
