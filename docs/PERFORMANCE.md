@@ -129,3 +129,27 @@ controls and artifact bindings. [PDF measurements](PDF-PERFORMANCE.md) separate
 serialization from stock CLI timing and cumulative allocation requests from
 resident memory. Their small full-CLI differences have overlapping ranges.
 These results do not establish a market ranking or complete-engine coverage.
+
+## Native input-frame profiling, 2026-12-01
+
+A Windows sampling profile of an installed LaTeX `article` with `amsmath`
+attributed 1,140 of 3,997 sampled leaf frames to `TexEngine::next_raw`.
+The job initialized the stock kernel and wrote its PDF and AUX files. Its CLI
+output was redirected during profiling.
+
+A separate release build consolidated token reads into one input-frame match.
+Five alternating pairs per workload produced identical PDFs, staged outputs
+and diagnostics. The cold workload recreated the installed format for each
+run. The saved-format workload loaded a matching disk snapshot.
+
+| Complete CLI job | Baseline wall median (range) | Candidate wall median (range) |
+| --- | ---: | ---: |
+| Initialize the kernel and compile | 48.884 s (43.238–52.432) | 48.415 s (43.131–50.088) |
+| Load the saved format and compile | 0.691 s (0.646–0.714) | 0.738 s (0.687–0.746) |
+
+Desktop activity varied throughout the runs. Cold timing ranges overlapped and
+the saved-format median increased. The dispatch patch stays in its own worktree.
+
+Within kernel capture, 355 of 3,862 sampled leaves were heap operations reached
+from delimited or undelimited macro argument scanning. This points to argument
+buffer allocation as the next measured candidate.
