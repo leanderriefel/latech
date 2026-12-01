@@ -20,6 +20,7 @@ mod cff;
 mod dvips;
 mod execution;
 mod paint;
+mod pdfmark;
 mod postscript;
 mod source;
 pub use dvips::{DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources};
@@ -507,7 +508,26 @@ impl Pdf {
         self.bytes.extend_from_slice(b"\nendstream\nendobj\n");
     }
 
-    fn finish(mut self) -> Result<Vec<u8>, String> {
+    fn finish(self) -> Result<Vec<u8>, String> {
+        self.finish_with_info(None)
+    }
+
+    fn extend_catalog(&mut self, entries: &[u8]) {
+        if !entries.is_empty() {
+            // Catalog marks can arrive during page execution. Insert their
+            // entries once, retaining the object order used by ordinary PDFs.
+            let suffix = b" >>\nendobj\n";
+            let position = self.offsets[2] - suffix.len();
+            assert_eq!(&self.bytes[position..self.offsets[2]], suffix);
+            self.bytes
+                .splice(position..position, entries.iter().copied());
+            for offset in &mut self.offsets[2..] {
+                *offset += entries.len();
+            }
+        }
+    }
+
+    fn finish_with_info(mut self, info: Option<u32>) -> Result<Vec<u8>, String> {
         let start = self.bytes.len();
         if start as u64 > 9_999_999_999_u64 {
             return Err("PDF exceeds classic xref offset range".into());
@@ -520,10 +540,11 @@ impl Pdf {
             }
             put!(self.bytes, "{offset:010} 00000 n \n");
         }
-        put!(
-            self.bytes,
-            "trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
-        );
+        put!(self.bytes, "trailer\n<< /Size {count} /Root 1 0 R");
+        if let Some(info) = info {
+            put!(self.bytes, " /Info {info} 0 R");
+        }
+        put!(self.bytes, " >>\nstartxref\n{start}\n%%EOF\n");
         Ok(self.bytes)
     }
 }

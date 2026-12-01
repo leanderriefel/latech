@@ -3790,3 +3790,17 @@ trace records and 14 records from saved and in-memory replay. Scoped copies,
 arithmetic, and unit conversions preserve the observed restoration behavior.
 The installed LaTeX `amsmath` article still produces byte-identical PDFs and AUX
 files. Five alternating release pairs had overlapping timing ranges.
+
+## Stock Hyperref through native source compilation
+
+An A4 article with unchanged `hyperref` and its dvips driver completes both
+passes using a freshly saved installed LaTeX kernel. The CLI, framed LSP and
+cached WASM produce the same PDF, AUX and OUT bytes on each pass. The CLI's
+second-pass AUX and OUT also match live TeX Live output after line-ending
+normalization. A second reference path through dvips and Ghostscript verifies
+the two link targets, three named destinations, the bookmark, the opening view,
+title, author, creator and extracted text. The maximum measured differences
+are 0.01356 bp for link rectangles and 0.00372 bp for destinations. Poppler
+renders both PDFs and reports embedded native Type1 fonts with Unicode maps.
+The separately checked 13-page stock book retains byte-identical PDF, AUX and
+TOC output on both passes.

@@ -192,6 +192,9 @@ impl TexEngine<'_> {
         match command {
             Command::Newlinechar => Some(self.integer_parameters[5]),
             Command::Inputlineno => {
+                if let Some(input) = &self.pseudo_input {
+                    return Some(input.line as i64);
+                }
                 let end = self.input_line.map_or(self.cursor, |line| line.raw_end);
                 let bytes = &self.source.as_bytes()[..end.min(self.source.len())];
                 let mut count = 1_i64;
@@ -652,6 +655,7 @@ impl TexEngine<'_> {
                     self.line_state,
                     self.synthetic_endline_consumed,
                     self.input_line,
+                    self.pseudo_input.take(),
                 );
                 self.source = text.clone();
                 self.source_base = base;
@@ -697,6 +701,7 @@ impl TexEngine<'_> {
                     self.line_state,
                     self.synthetic_endline_consumed,
                     self.input_line,
+                    self.pseudo_input,
                 ) = saved;
                 scanned?;
             }

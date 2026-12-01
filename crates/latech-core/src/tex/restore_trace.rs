@@ -112,7 +112,7 @@ impl TexEngine<'_> {
                 let value = self.boxes.registers.get(&index);
                 let value =
                     value.map_or_else(|| "void".into(), |value| box_description(value, &escape));
-                return self.queue_restoration_diagnostic(
+                return self.queue_execution_diagnostic_trace(
                     format!("{{{action} {escape}box{index}={value}}}"),
                     origin,
                 );
@@ -120,7 +120,7 @@ impl TexEngine<'_> {
             SavedKey::MeasurementFont => return Ok(()),
         };
         let equivalent = diagnostic_literal_lf(equivalent, self.integer_parameters[5]);
-        self.queue_restoration_diagnostic(format!("{{{action} {equivalent}}}"), origin)
+        self.queue_execution_diagnostic_trace(format!("{{{action} {equivalent}}}"), origin)
     }
 
     fn equivalent_name(

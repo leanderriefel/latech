@@ -5,7 +5,7 @@ use super::primitives::Command;
 use super::{
     BodyItem, CatCode, InputFrame, Key, Macro, Meaning, Primitive, TexEngine, TexTokenKind,
 };
-use crate::{CompileError, Origin, RecoveredTexError};
+use crate::{CompileError, Origin, RecoveredTexError, SourceText};
 
 const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
 const MAX_JOB_DIAGNOSTIC_BYTES: usize = 16 * 1024 * 1024;
@@ -40,7 +40,7 @@ impl TexEngine<'_> {
             .sum()
     }
 
-    pub(super) fn queue_restoration_diagnostic(
+    pub(super) fn queue_execution_diagnostic_trace(
         &mut self,
         text: String,
         origin: Origin,
@@ -363,6 +363,10 @@ impl TexEngine<'_> {
                 String::new(),
             ));
         }
+        let mut source = &self.source;
+        let mut cursor = self.cursor;
+        let mut input_line = self.input_line;
+        let mut pseudo_input = self.pseudo_input.as_deref();
         for frame in self.diagnostic_frame.iter().chain(self.frames.iter().rev()) {
             let (label, before, after) = match frame {
                 InputFrame::Replay { tokens, index, .. } => {
@@ -418,7 +422,30 @@ impl TexEngine<'_> {
                     self.converted_token(token.kind, true, true),
                     String::new(),
                 ),
-                InputFrame::File { .. } => break,
+                InputFrame::File {
+                    source: parent,
+                    cursor: parent_cursor,
+                    input_line: parent_line,
+                    pseudo_input: parent_pseudo_input,
+                    ..
+                } => {
+                    let Some(input) = pseudo_input else {
+                        break;
+                    };
+                    let end = input_line.map_or(cursor, |line| line.end);
+                    contexts.push(self.input_diagnostic_context(
+                        source,
+                        input.line,
+                        input.line_start,
+                        cursor.min(end),
+                        end,
+                    ));
+                    source = parent;
+                    cursor = *parent_cursor;
+                    input_line = *parent_line;
+                    pseudo_input = parent_pseudo_input.as_deref();
+                    continue;
+                }
                 _ => continue,
             };
             contexts.push((label, before, after));
@@ -435,9 +462,9 @@ impl TexEngine<'_> {
                 )?);
             }
         }
-        let file = self.source.as_bytes();
-        let physical_cursor = self.cursor.min(file.len());
-        let end = self.input_line.map_or_else(
+        let file = source.as_bytes();
+        let physical_cursor = cursor.min(file.len());
+        let end = input_line.map_or_else(
             || {
                 file[physical_cursor..]
                     .iter()
@@ -459,17 +486,7 @@ impl TexEngine<'_> {
             }
             cr = byte == b'\r';
         }
-        let context_text = |bytes: &[u8]| match self.input_mode {
-            super::TexInputMode::Unicode => std::str::from_utf8(bytes)
-                .expect("Unicode scanner cursor is a character boundary")
-                .to_owned(),
-            super::TexInputMode::ClassicBytes => bytes.iter().copied().map(char::from).collect(),
-        };
-        contexts.push((
-            format!("l.{line} "),
-            context_text(&file[start..cursor]),
-            context_text(&file[cursor..end]),
-        ));
+        contexts.push(self.input_diagnostic_context(source, line, start, cursor, end));
         let limit =
             usize::try_from(self.count_value(super::parameters::ERROR_CONTEXT_LINES)).unwrap_or(0);
         let last = contexts.len() - 1;
@@ -493,6 +510,28 @@ impl TexEngine<'_> {
             );
         }
         Ok(())
+    }
+
+    fn input_diagnostic_context(
+        &self,
+        source: &SourceText,
+        line: usize,
+        start: usize,
+        cursor: usize,
+        end: usize,
+    ) -> (String, String, String) {
+        let bytes = source.as_bytes();
+        let context_text = |bytes: &[u8]| match self.input_mode {
+            super::TexInputMode::Unicode => std::str::from_utf8(bytes)
+                .expect("Unicode scanner cursor is a character boundary")
+                .to_owned(),
+            super::TexInputMode::ClassicBytes => bytes.iter().copied().map(char::from).collect(),
+        };
+        (
+            format!("l.{line} "),
+            context_text(&bytes[start..cursor]),
+            context_text(&bytes[cursor..end]),
+        )
     }
 
     fn macro_diagnostic_context(

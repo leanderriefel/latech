@@ -1,3 +1,5 @@
+pub(crate) const SCANTOKENS_SOURCE_PREFIX: &str = "latech:scantokens/";
+
 /// Half-open physical byte offsets into an unchanged source snapshot. Classic
 /// input tokens can identify arbitrary bytes, including inside UTF-8 characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -257,28 +259,43 @@ impl SourceMap {
                 message: "expanded token originated here".into(),
             });
         }
-        for _ in 0..=self.expansions.len() {
-            let Some(trace) = call
+        for _ in 0..=self.expansions.len() + self.sources.len() {
+            if let Some(trace) = call
                 .expansion
                 .and_then(|id| self.expansions.get(id as usize))
-            else {
+            {
+                if notes.len() < 33 {
+                    let name = self
+                        .names
+                        .get(trace.name as usize)
+                        .map_or("<unknown>", String::as_str);
+                    notes.push(TraceNote {
+                        span: trace.definition.span,
+                        message: format!("macro {name:?} defined here"),
+                    });
+                    notes.push(TraceNote {
+                        span: trace.call.span,
+                        message: format!("while expanding macro {name:?}"),
+                    });
+                }
+                call = trace.call;
+                continue;
+            }
+            let Some((file, _)) = self.locate(call.span) else {
+                break;
+            };
+            let Some(input) = file.included_from.filter(|input| {
+                file.path.starts_with(SCANTOKENS_SOURCE_PREFIX) && input.span.end < file.span.start
+            }) else {
                 break;
             };
             if notes.len() < 33 {
-                let name = self
-                    .names
-                    .get(trace.name as usize)
-                    .map_or("<unknown>", String::as_str);
                 notes.push(TraceNote {
-                    span: trace.definition.span,
-                    message: format!("macro {name:?} defined here"),
-                });
-                notes.push(TraceNote {
-                    span: trace.call.span,
-                    message: format!("while expanding macro {name:?}"),
+                    span: call.span,
+                    message: "while scanning input produced by \\scantokens".into(),
                 });
             }
-            call = trace.call;
+            call = input;
         }
         CompileError {
             span: call.span,

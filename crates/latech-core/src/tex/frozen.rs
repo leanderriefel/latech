@@ -48,6 +48,7 @@ impl TexEngine<'_> {
                 | Primitive::Number
                 | Primitive::Input
                 | Primitive::Endinput
+                | Primitive::Scantokens
                 | Primitive::Utility(_) => true,
                 Primitive::Runtime(command) => command.expandable(),
                 Primitive::Latex(command) => command.expandable(),

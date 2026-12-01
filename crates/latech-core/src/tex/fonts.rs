@@ -923,7 +923,9 @@ impl TexEngine<'_> {
             let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
             format!("{}{}.tfm", &name[..name.len() - base.len()], stem)
         };
-        let parent = self.source_map.sources[self.source_index].path.clone();
+        let parent = self.source_map.sources[self.physical_source_index()]
+            .path
+            .clone();
         let data = self
             .provider
             .as_mut()

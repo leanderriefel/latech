@@ -53,7 +53,7 @@ impl TexEngine<'_> {
     pub(super) fn consume_forced_input_end(&mut self) -> bool {
         if !self.end_of_file.forced_pending
             || self.source_map.stream_sources.contains(&self.source_index)
-            || (self.cursor == 0 && self.source_limit != 0)
+            || (self.pseudo_input.is_none() && self.cursor == 0 && self.source_limit != 0)
         {
             return false;
         }

@@ -248,6 +248,47 @@ impl Vm {
         self.graphics.showpages
     }
 
+    pub(super) fn pdfmark_rect(&self, [x1, y1, x2, y2]: [f64; 4]) -> Result<[f64; 4], String> {
+        let mut rect = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for point in [[x1, y1], [x1, y2], [x2, y1], [x2, y2]] {
+            let [x, y] =
+                point_at(self.graphics.state.ctm, point).map(|n| n * self.graphics.output_scale);
+            let x = super::pdfmark::checked_pdf_number(x)?;
+            let y = super::pdfmark::checked_pdf_number(y)?;
+            rect = [
+                rect[0].min(x),
+                rect[1].min(y),
+                rect[2].max(x),
+                rect[3].max(y),
+            ];
+        }
+        Ok(rect)
+    }
+
+    pub(super) fn pdfmark_border(&self, [rx, ry, width]: [f64; 3]) -> Result<[f64; 3], String> {
+        let [a, b, c, d, _, _] = self.graphics.state.ctm;
+        let sx = a.hypot(b) * self.graphics.output_scale;
+        let sy = c.hypot(d) * self.graphics.output_scale;
+        if width != 0.
+            && ((sx - sy).abs() > 1e-10 * sx.max(sy)
+                || (a * c + b * d).abs() > 1e-10 * a.hypot(b) * c.hypot(d))
+        {
+            return Err(
+                "pdfmark with a nonzero border width requires uniform user-space scaling".into(),
+            );
+        }
+        let mut border = [rx * sx, ry * sy, width * sx];
+        for component in &mut border {
+            *component = super::pdfmark::checked_pdf_number(*component)?;
+        }
+        Ok(border)
+    }
+
     pub(crate) fn graphics_balanced(&self) -> Result<(), String> {
         if !self.graphics.stack.is_empty() || self.saves.iter().any(Option::is_some) {
             return Err("PostScript page leaves unmatched gsave/save state".into());

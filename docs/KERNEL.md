@@ -60,7 +60,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Expanded lists | `\expanded`, protected definitions, `\unexpanded`, and literal token-register copies; closing-group and nested-scanner behavior retain the surrounding input |
 | Character tables | Scoped `\lccode`, `\uccode`, `\mathcode`, `\delcode`; unexpanded case conversion preserves token categories and control names |
 | Text streams | Numbered reads with lazy catcodes, literal `\readline`, `\ifeof`, immediate staged writes and closes, closed generated-file `\input`, `\newlinechar`, and `\inputlineno` |
-| EOF hooks | Scoped `\everyeof` token lists run once on natural physical EOF, with source invocation traces; forced EOF and terminal document checks suppress them |
+| EOF hooks and rescanning | Scoped `\everyeof` runs once at natural physical or `\scantokens` EOF. Rescanned lines use live catcodes and `\endlinechar` with a synthetic source span linked to the call site. Forced physical EOF and terminal document checks suppress hooks. |
 | Job metadata | Scoped year/month/day/time, expanded `\jobname`, frozen creation-date aliases, disabled shell-capability query, and experimental e-TeX compatibility metadata; validated host clocks can reproduce jobs |
 | Source formats | Explicit INITEX dump capture, independent in-memory restored jobs and one-time `\everyjob`; persistent disk format encoding remains unfinished |
 | String/file utilities | `\strcmp`/`\pdfstrcmp` and `\filesize`/`\pdffilesize`; missing size queries expand empty, and metadata-only queries avoid bulk reads |
@@ -448,8 +448,9 @@ executed shipouts into real pages using explicit TFM/Type1/encoding bindings,
 original embedded programs, logical Unicode and per-shipout driver offsets.
 The optional bounded dvips backend executes explicitly supplied tex.pro and
 header programs, then native page/paint procedures. Its real standard article
-workload includes paragraphs, inline math, a numbered display and managed AUX
-output. General PostScript, other special forms and full dvips batching remain
+workloads include ordinary and mathematical text, and stock Hyperref with PDF
+links, destinations, a flat outline and managed AUX and OUT files. General
+PostScript, other special forms and full dvips batching remain
 open. Unsupported operations fail before publication. [SOURCE-PDF.md](SOURCE-PDF.md)
 documents the CLI and reusable Rust API. The native article pipeline remains separate.
 

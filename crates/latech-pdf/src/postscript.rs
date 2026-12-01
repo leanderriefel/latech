@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 mod graphics;
+mod pdfmark;
 pub(super) use graphics::Draw;
 use graphics::{Graphics, Mask, Saved};
 
@@ -52,6 +53,7 @@ pub(super) struct Vm {
     work: usize,
     bytes: usize,
     graphics: Graphics,
+    pdf_marks: Option<pdfmark::PdfMarkOutput>,
     saves: Vec<Option<Saved>>,
     tasks: Vec<Task>,
 }
@@ -71,6 +73,7 @@ impl Vm {
             work: 0,
             bytes: 0,
             graphics: Graphics::new(),
+            pdf_marks: None,
             saves: Vec::new(),
             tasks: Vec::new(),
         };
@@ -983,6 +986,34 @@ impl Vm {
                     _ => return Err("PostScript typecheck: not".into()),
                 })?;
             }
+            "or" => {
+                let b = self.pop()?;
+                let a = self.pop()?;
+                self.push(match (a, b) {
+                    (Value::Bool(a), Value::Bool(b)) => Value::Bool(a | b),
+                    (Value::Int(a), Value::Int(b)) => Value::Int(a | b),
+                    _ => return Err("PostScript typecheck: or".into()),
+                })?;
+            }
+            "type" => {
+                let kind = match self.pop()? {
+                    Value::Null => "nulltype",
+                    Value::Bool(_) => "booleantype",
+                    Value::Int(_) => "integertype",
+                    Value::Real(_) => "realtype",
+                    Value::Name(..) => "nametype",
+                    Value::Operator(_) => "operatortype",
+                    Value::String(..) => "stringtype",
+                    Value::Array(..) => "arraytype",
+                    Value::Dict(_) => "dicttype",
+                    Value::Save(_) => "savetype",
+                    Value::Mark => "marktype",
+                };
+                self.charge(kind.len() + 24)?;
+                self.push(Value::Name(kind.into(), false))?;
+            }
+            "search" => self.search()?,
+            "pdfmark" => self.pdfmark()?,
             "cvn" => {
                 let Value::String(id, start, len) = self.pop()? else {
                     return Err("PostScript typecheck: cvn".into());
@@ -1057,6 +1088,33 @@ impl Vm {
         } else {
             Err("PostScript typecheck: executable array required".into())
         }
+    }
+
+    fn search(&mut self) -> Result<(), String> {
+        let Value::String(needle, needle_start, needle_len) = self.pop()? else {
+            return Err("PostScript typecheck: search requires two strings".into());
+        };
+        let Value::String(source, start, len) = self.pop()? else {
+            return Err("PostScript typecheck: search requires two strings".into());
+        };
+        let found = if needle_len == 0 {
+            Some(0)
+        } else {
+            self.steps((len + 1).saturating_sub(needle_len) * needle_len)?;
+            let needle = &self.strings[needle].value[needle_start..needle_start + needle_len];
+            self.strings[source].value[start..start + len]
+                .windows(needle_len)
+                .position(|window| window == needle)
+        };
+        if let Some(position) = found {
+            let end = position + needle_len;
+            self.push(Value::String(source, start + end, len - end))?;
+            self.push(Value::String(source, start + position, needle_len))?;
+            self.push(Value::String(source, start, position))?;
+        } else {
+            self.push(Value::String(source, start, len))?;
+        }
+        self.push(Value::Bool(found.is_some()))
     }
 
     pub(super) fn protect_bootstrap(&mut self) -> Result<(), String> {
@@ -1156,6 +1214,8 @@ fn operator(name: &str) -> bool {
                 | "neg"
                 | "abs"
                 | "not"
+                | "or"
+                | "search"
                 | "translate"
                 | "scale"
                 | "rotate"

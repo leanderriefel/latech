@@ -51,6 +51,7 @@ pub use specials::ShippedSpecial;
 mod parameters;
 mod primitives;
 mod provenance;
+mod pseudo_input;
 mod reconstitution;
 mod restore_trace;
 mod runtime;
@@ -246,6 +247,7 @@ enum Primitive {
     Divide,
     Input,
     Endinput,
+    Scantokens,
     Include,
     Makeatletter,
     Makeatother,
@@ -311,6 +313,7 @@ enum InputFrame {
         restore_at_catcode: Option<CatCode>,
         synthetic_endline_consumed: bool,
         input_line: Option<InputLine>,
+        pseudo_input: Option<Box<pseudo_input::Input>>,
     },
     Body {
         definition: Rc<Macro>,
@@ -451,6 +454,7 @@ pub struct TexEngine<'a> {
     source_limit: usize,
     synthetic_endline_consumed: bool,
     input_line: Option<InputLine>,
+    pseudo_input: Option<Box<pseudo_input::Input>>,
     input_bytes: usize,
     scanning_input_name: bool,
     scanning_csname: bool,
@@ -537,6 +541,7 @@ impl<'a> TexEngine<'a> {
             source_limit: source.len(),
             synthetic_endline_consumed: false,
             input_line: None,
+            pseudo_input: None,
             input_bytes: source.len(),
             scanning_input_name: false,
             scanning_csname: false,
@@ -622,6 +627,7 @@ impl<'a> TexEngine<'a> {
             ("divide", Primitive::Divide),
             ("input", Primitive::Input),
             ("endinput", Primitive::Endinput),
+            ("scantokens", Primitive::Scantokens),
             ("include", Primitive::Include),
             ("makeatletter", Primitive::Makeatletter),
             ("makeatother", Primitive::Makeatother),
@@ -843,6 +849,7 @@ impl<'a> TexEngine<'a> {
         engine.register_utility_primitives();
         engine.register_callback_primitives();
         engine.register_end_of_file_parameter();
+        engine.register_pseudo_input_parameter();
         engine.register_error_help_parameter();
         engine.register_restoration_parameter();
         let space_token = engine.intern("latech@spacetoken");
@@ -1744,27 +1751,14 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
         include: bool,
     ) -> Result<(), CompileError> {
-        if self
-            .frames
-            .iter()
-            .filter(|frame| matches!(frame, InputFrame::File { .. }))
-            .count()
-            >= MAX_INPUT_DEPTH
-        {
-            return Err(self
-                .source_map
-                .error(origin, "input nesting depth exceeded"));
-        }
-        if self.source_map.sources.len() >= MAX_INPUT_FILES {
-            return Err(self.source_map.error(origin, "input file count exceeded"));
-        }
+        self.check_input_capacity(origin)?;
         let staged = if name == "latech-kernel.ltx" && self.runtime.native_bootstrap {
             None
         } else {
             self.load_generated_input(name, origin)?
         };
         let generated = staged.is_some();
-        let current_path = &self.source_map.sources[self.source_index].path;
+        let current_path = &self.source_map.sources[self.physical_source_index()].path;
         // Embedded runtime sources have no host directory. Their dependencies
         // resolve against the root project rather than an invented local path.
         let parent = if current_path.starts_with("latech:") {
@@ -1809,10 +1803,59 @@ impl<'a> TexEngine<'a> {
         }) {
             return Err(self.source_map.error(origin, format!("input cycle involving '{}'", loaded.path)));
         }
+        let page_break = include.then(|| TexToken {
+            kind: TexTokenKind::Control(self.intern("newpage")),
+            origin,
+        });
+        self.push_file_input(loaded, None, page_break, origin)?;
+        if generated {
+            self.source_map.generated_sources.push(self.source_index);
+        }
+        Ok(())
+    }
+
+    fn check_input_capacity(&self, origin: Origin) -> Result<(), CompileError> {
+        if self
+            .frames
+            .iter()
+            .filter(|frame| matches!(frame, InputFrame::File { .. }))
+            .count()
+            >= MAX_INPUT_DEPTH
+        {
+            return Err(self
+                .source_map
+                .error(origin, "input nesting depth exceeded"));
+        }
+        if self.source_map.sources.len() >= MAX_INPUT_FILES {
+            return Err(self.source_map.error(origin, "input file count exceeded"));
+        }
+        Ok(())
+    }
+
+    fn physical_source_index(&self) -> usize {
+        self.pseudo_input
+            .as_ref()
+            .map_or(self.source_index, |input| input.physical_source)
+    }
+
+    fn push_file_input(
+        &mut self,
+        loaded: InputSnapshot,
+        pseudo_input: Option<Box<pseudo_input::Input>>,
+        page_break: Option<TexToken>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         if loaded.text.len() > MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
             return Err(self
                 .source_map
                 .error(origin, "input source byte budget exceeded"));
+        }
+        let needed =
+            1 + usize::from(self.lookahead.is_some()) + 2 * usize::from(page_break.is_some());
+        if self.frames.len() + needed > MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(origin, "input expansion depth exceeded"));
         }
         // A pending parent token must remain behind the file frame, including
         // when a filename terminator was scanned from a macro replacement.
@@ -1823,21 +1866,8 @@ impl<'a> TexEngine<'a> {
                 frozen: self.lookahead_frozen,
             });
         }
-        let page_break = if include {
-            Some(TexToken {
-                kind: TexTokenKind::Control(self.intern("newpage")),
-                origin,
-            })
-        } else {
-            None
-        };
         if let Some(token) = page_break {
             self.push_replay(vec![token], false, origin)?;
-        }
-        if self.frames.len() >= MAX_EXPANSION_DEPTH {
-            return Err(self
-                .source_map
-                .error(origin, "input expansion depth exceeded"));
         }
         self.frames.push(InputFrame::File {
             source: self.source.clone(),
@@ -1849,6 +1879,7 @@ impl<'a> TexEngine<'a> {
             restore_at_catcode: None,
             synthetic_endline_consumed: self.synthetic_endline_consumed,
             input_line: self.input_line,
+            pseudo_input: std::mem::replace(&mut self.pseudo_input, pseudo_input),
         });
         self.input_bytes += loaded.text.len();
         self.source_base = self
@@ -1869,9 +1900,6 @@ impl<'a> TexEngine<'a> {
             },
             Some(origin),
         );
-        if generated {
-            self.source_map.generated_sources.push(self.source_index);
-        }
         self.source = loaded.text;
         self.cursor = 0;
         self.line_state = LineState::NewLine;
@@ -2181,6 +2209,9 @@ impl<'a> TexEngine<'a> {
                     self.execute_input(token.origin, false)?
                 }
                 Some(Meaning::Primitive(Primitive::Endinput)) => self.end_input(),
+                Some(Meaning::Primitive(Primitive::Scantokens)) => {
+                    self.expand_scantokens(token.origin)?
+                }
                 Some(Meaning::Primitive(
                     primitive @ (Primitive::Iftrue
                     | Primitive::Iffalse
@@ -2346,6 +2377,9 @@ impl<'a> TexEngine<'a> {
                 self.execute_input(second.origin, false)?
             }
             Some((_, Meaning::Primitive(Primitive::Endinput))) => self.end_input(),
+            Some((_, Meaning::Primitive(Primitive::Scantokens))) => {
+                self.expand_scantokens(second.origin)?
+            }
             Some((_, Meaning::Primitive(Primitive::Ifcase))) => self.start_case(second.origin)?,
             Some((_, Meaning::Primitive(Primitive::Else | Primitive::Or | Primitive::Fi)))
                 if self
@@ -3479,6 +3513,18 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
     ) -> Result<(Vec<TexToken>, TexToken), CompileError> {
         let mut body = Vec::new();
+        let close = self.scan_body(origin, |_, token| {
+            body.push(token);
+            Ok(())
+        })?;
+        Ok((body, close))
+    }
+
+    fn scan_body(
+        &mut self,
+        origin: Origin,
+        mut visit: impl FnMut(&Self, TexToken) -> Result<(), CompileError>,
+    ) -> Result<TexToken, CompileError> {
         let mut depth = 0_usize;
         loop {
             let token = self
@@ -3487,12 +3533,12 @@ impl<'a> TexEngine<'a> {
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
                 TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
-                    return Ok((body, token));
+                    return Ok(token);
                 }
                 TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
                 _ => {}
             }
-            body.push(token);
+            visit(self, token)?;
         }
     }
 
@@ -4463,6 +4509,7 @@ impl<'a> TexEngine<'a> {
                     if self.replay_end_of_file_hook()? {
                         continue;
                     }
+                    self.trace_pseudo_input_end()?;
                     self.check_scanner_file_end()?;
                     let Some(InputFrame::File {
                         source,
@@ -4474,6 +4521,7 @@ impl<'a> TexEngine<'a> {
                         restore_at_catcode,
                         synthetic_endline_consumed,
                         input_line,
+                        pseudo_input,
                     }) = self.frames.pop()
                     else {
                         unreachable!()
@@ -4486,6 +4534,7 @@ impl<'a> TexEngine<'a> {
                     self.line_state = line_state;
                     self.synthetic_endline_consumed = synthetic_endline_consumed;
                     self.input_line = input_line;
+                    self.pseudo_input = pseudo_input;
                     if let Some(category) = restore_at_catcode {
                         self.set_catcode('@', category);
                     }
@@ -4691,7 +4740,7 @@ impl<'a> TexEngine<'a> {
 
     fn scan_source(&mut self) -> Result<Option<TexToken>, CompileError> {
         loop {
-            let Some((ch, span)) = self.take_input_char() else {
+            let Some((ch, span, physical_endline)) = self.take_input_char() else {
                 return Ok(None);
             };
             let origin = Origin {
@@ -4699,7 +4748,6 @@ impl<'a> TexEngine<'a> {
                 expansion: None,
             };
             let cat = self.catcode(ch);
-            let physical_endline = self.physical_endline_span(span);
             match cat {
                 CatCode::Ignored => {
                     if physical_endline {
@@ -4784,7 +4832,7 @@ impl<'a> TexEngine<'a> {
     }
 
     fn scan_control(&mut self, escape: Origin) -> Result<TexToken, CompileError> {
-        let Some((first, first_span)) = self.take_char() else {
+        let Some((first, first_span, mut crossed_line)) = self.take_char() else {
             let id = self.intern("");
             return Ok(TexToken {
                 kind: TexTokenKind::Control(id),
@@ -4801,7 +4849,6 @@ impl<'a> TexEngine<'a> {
         // when expl3 gives tilde the space category).
         name.push(first);
         let mut end = first_span.end;
-        let mut crossed_line = self.physical_endline_span(first_span);
         if first_cat == CatCode::Letter {
             while !crossed_line {
                 let Some((ch, _)) = self.peek_char() else {
@@ -4810,10 +4857,11 @@ impl<'a> TexEngine<'a> {
                 if self.catcode(ch) != CatCode::Letter {
                     break;
                 }
-                let (_, span) = self.take_char().expect("peeked character exists");
+                let (_, span, physical_endline) =
+                    self.take_char().expect("peeked character exists");
                 name.push(ch);
                 end = span.end;
-                crossed_line = self.physical_endline_span(span);
+                crossed_line = physical_endline;
             }
             self.line_state = if crossed_line {
                 LineState::NewLine
@@ -4919,7 +4967,7 @@ impl<'a> TexEngine<'a> {
             if !third.is_ascii() {
                 break;
             }
-            let fourth = if !third_synthetic && !self.physical_endline_span(third_span) {
+            let fourth = if !third_synthetic {
                 self.physical_char_at(third_span.end - self.source_base, false)
             } else {
                 None
@@ -4944,7 +4992,7 @@ impl<'a> TexEngine<'a> {
         self.decoded_char().map(|(ch, span, _)| (ch, span))
     }
 
-    fn take_input_char(&mut self) -> Option<(char, Span)> {
+    fn take_input_char(&mut self) -> Option<(char, Span, bool)> {
         loop {
             if self.input_line.is_none() && !self.prepare_input_line() {
                 return None;
@@ -4962,6 +5010,10 @@ impl<'a> TexEngine<'a> {
     /// Format restoration needs the first file line's fixed endlinechar before
     /// everyjob executes, just as ordinary input fixes it before main_control.
     fn prepare_input_line(&mut self) -> bool {
+        if let Some(input) = &mut self.pseudo_input {
+            input.line += 1;
+            input.line_start = self.cursor;
+        }
         if self.consume_forced_input_end() {
             self.source_limit = self.cursor;
             return false;
@@ -4969,22 +5021,32 @@ impl<'a> TexEngine<'a> {
         if self.cursor >= self.source_limit {
             return false;
         }
-        let bytes = &self.source.as_bytes()[self.cursor..self.source_limit];
-        let raw_end = self.cursor
-            + bytes
-                .iter()
-                .position(|b| matches!(b, b'\r' | b'\n'))
-                .unwrap_or(bytes.len());
-        let next = raw_end
-            + if raw_end == self.source_limit {
-                0
-            } else if self.source.as_bytes()[raw_end] == b'\r'
-                && self.source.as_bytes().get(raw_end + 1) == Some(&b'\n')
-            {
-                2
-            } else {
-                1
-            };
+        let (raw_end, next) = if let Some(input) = &self.pseudo_input {
+            input.line_bounds(
+                &self.source,
+                self.cursor,
+                self.source_limit,
+                self.input_mode,
+            )
+        } else {
+            let bytes = &self.source.as_bytes()[self.cursor..self.source_limit];
+            let raw_end = self.cursor
+                + bytes
+                    .iter()
+                    .position(|b| matches!(b, b'\r' | b'\n'))
+                    .unwrap_or(bytes.len());
+            let next = raw_end
+                + if raw_end == self.source_limit {
+                    0
+                } else if self.source.as_bytes()[raw_end] == b'\r'
+                    && self.source.as_bytes().get(raw_end + 1) == Some(&b'\n')
+                {
+                    2
+                } else {
+                    1
+                };
+            (raw_end, next)
+        };
         let mut end = raw_end;
         while end > self.cursor && self.source.as_bytes()[end - 1] == b' ' {
             end -= 1;
@@ -5004,20 +5066,11 @@ impl<'a> TexEngine<'a> {
         true
     }
 
-    fn take_char(&mut self) -> Option<(char, Span)> {
+    fn take_char(&mut self) -> Option<(char, Span, bool)> {
         let (ch, span, synthetic) = self.decoded_char()?;
         self.synthetic_endline_consumed |= synthetic;
         self.cursor = span.end - self.source_base;
-        Some((ch, span))
-    }
-
-    fn physical_endline_span(&self, span: Span) -> bool {
-        span.start == span.end
-            || self
-                .source
-                .as_bytes()
-                .get(span.start - self.source_base..span.end - self.source_base)
-                .is_some_and(|text| matches!(text.last(), Some(b'\r' | b'\n')))
+        Some((ch, span, synthetic))
     }
 
     fn discard_physical_line_tail(&mut self) {

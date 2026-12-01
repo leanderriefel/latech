@@ -25,6 +25,7 @@ pub(super) const SPLIT_TOP_SKIP: u16 = GLUE_BASE + 8;
 pub(super) const LANGUAGE: u16 = INTEGER_BASE + 30;
 pub(super) const TRACING_RESTORES: u16 = INTEGER_BASE + 29;
 pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
+pub(super) const TRACING_SCAN_TOKENS: u16 = INTEGER_BASE + 48;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
 
@@ -174,6 +175,10 @@ impl TexEngine<'_> {
 
     pub(super) fn register_restoration_parameter(&mut self) {
         self.bind_parameter("tracingrestores", Command::Integer(TRACING_RESTORES));
+    }
+
+    pub(super) fn register_pseudo_input_parameter(&mut self) {
+        self.bind_parameter("tracingscantokens", Command::Integer(TRACING_SCAN_TOKENS));
     }
 
     pub(super) fn register_initialization_parameters(&mut self) {

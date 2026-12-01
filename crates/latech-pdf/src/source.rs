@@ -2,6 +2,7 @@
 //! are explicit caller inputs; source character slots are never Unicode guesses.
 
 use super::{MAX_PAGE_POINTS, Pdf, hex_u16, pdf_name};
+use crate::pdfmark::{MarkWriter, SourcePdfMarks};
 use latech_core::{
     Origin, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, Type1Font,
     Type1Program,
@@ -278,6 +279,10 @@ pub trait SourceSpecialHandler {
     }
     fn end_document(&mut self) -> Result<(), String> {
         Ok(())
+    }
+    #[doc(hidden)]
+    fn take_pdf_marks(&mut self) -> SourcePdfMarks {
+        SourcePdfMarks::default()
     }
     fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String>;
 }
@@ -589,7 +594,9 @@ fn render_cached(
     let mut text_prefix = Vec::new();
     let mut text_baseline = None;
     let mut text_baseline_pdf = Vec::new();
-    for (page_index, (page, (page_id, content_id))) in pages.iter().zip(page_objects).enumerate() {
+    let mut marks = None;
+    for (page_index, (page, &(page_id, content_id))) in pages.iter().zip(&page_objects).enumerate()
+    {
         let geometry = geometry.for_page(page)?;
         let items = cache
             .items(pages, page_index)
@@ -749,7 +756,16 @@ fn render_cached(
         for id in resources {
             put!(body, " /F{id} {id} 0 R");
         }
-        put!(body, " >> >> /Contents {content_id} 0 R >>\n");
+        put!(body, " >> >> /Contents {content_id} 0 R");
+        let page_marks = special_handler.take_pdf_marks();
+        if !page_marks.0.is_empty() {
+            marks.get_or_insert_with(MarkWriter::default).collect(
+                page_marks,
+                &mut next_id,
+                Some(&mut body),
+            )?;
+        }
+        body.extend_from_slice(b" >>\n");
         pdf.object(page_id, &body);
         pdf.stream(content_id, &content, None);
         // Avoid retaining an unusually large page while painting later pages.
@@ -758,10 +774,19 @@ fn render_cached(
         }
     }
     special_handler.end_document()?;
-    pdf.finish()
+    let last_marks = special_handler.take_pdf_marks();
+    if !last_marks.0.is_empty() {
+        marks
+            .get_or_insert_with(MarkWriter::default)
+            .collect(last_marks, &mut next_id, None)?;
+    }
+    match marks {
+        Some(marks) => marks.finish(pdf, &page_objects, &mut next_id),
+        None => pdf.finish(),
+    }
 }
 
-fn allocate_id(next: &mut u32) -> Result<u32, String> {
+pub(super) fn allocate_id(next: &mut u32) -> Result<u32, String> {
     let result = *next;
     *next = next
         .checked_add(1)

@@ -190,6 +190,13 @@ matches the configured `--paper-sp` dimensions. Dimensions use dvips's integer
 unit conversion and decimal precision. A mismatch reports the required
 scaled-point pair.
 
+Inline `!` prologs execute in the bounded VM before page one. With `special.pro`
+and the ordinary color and backend resources, stock `hyperref` in dvips mode
+can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
+bookmarks, document metadata and opening views. The backend accepts `/Fit` and
+`/XYZ` views and three-number annotation borders. It rejects nested bookmarks,
+other annotation actions, forms and nonempty catalog modifications.
+
 Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
 figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`
 and supply the actual `special.pro` header. The name is case-sensitive and
@@ -379,6 +386,30 @@ foreach ($name in @('color', 'xcolor')) {
 
 The package files and PostScript resources execute unchanged. The documented
 device-color and graphics limits still apply to other package workloads.
+
+Run the [Hyperref example](../examples/source-latex/hyperref.tex) twice to
+populate its internal link and bookmark. Start with a current `.ltf` initialized
+from an installed LaTeX tree and an English hyphenation configuration as described
+above. Copy the example to a writable job directory for its AUX and OUT files.
+
+```powershell
+$texData = 'D:/texlive/2026/texmf-dist'
+$cm = "$texData/fonts/type1/public/amsfonts/cm"
+foreach ($pass in 1, 2) {
+  ./target/release/latech source-pdf target/hyperref/job.tex `
+    --format target/hyperref/kernel.ltf --texmf-tree $texData --backend dvips `
+    --max-tokens 16000000 `
+    --font-map "cmr10=$cm/cmr10.pfb" --font-map "cmbx12=$cm/cmbx12.pfb" `
+    --font-map "cmr12=$cm/cmr12.pfb" `
+    --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+    --ps-header "special.pro=$texData/dvips/base/special.pro" `
+    --ps-header "color.pro=$texData/dvips/base/color.pro" `
+    --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+    --paper-sp 39158274 55380987 --managed-output job.aux --managed-output job.out `
+    -o target/hyperref/job.pdf
+  if ($LASTEXITCODE) { break }
+}
+```
 
 ## Ordinary paragraphs
 

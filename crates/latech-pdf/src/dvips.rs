@@ -3,6 +3,7 @@
 use crate::{
     SourcePaintGlyph, SourcePaintPage, SourcePaintRule, SourcePdfOptions, SourceSpecial,
     SourceSpecialHandler,
+    pdfmark::SourcePdfMarks,
     postscript::{Draw, Vm},
 };
 use latech_core::Origin;
@@ -20,7 +21,7 @@ pub const MAX_DVIPS_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Resolve explicitly authorized PostScript resources. Implementations should
 /// bound reads before allocating; the backend accepts at most 4 MiB per resource
-/// and 16 MiB of resource bytes per document across both namespaces. Names are
+/// and 16 MiB per document across both namespaces and inline prologs. Names are
 /// case-sensitive and are cached exactly as requested.
 pub trait SourceBackendResources {
     fn header(&mut self, name: &str) -> Result<Vec<u8>, String>;
@@ -40,6 +41,9 @@ impl<F: FnMut(&str) -> Result<Vec<u8>, String>> SourceBackendResources for F {
 /// Actual `@start`, `bop`, `a`, `p`, `v` and `eop` procedures run in a bounded
 /// VM; their native glyph, path, clipping, color and image-mask output becomes
 /// PDF graphics. Font programs/encodings remain explicit host capabilities.
+/// Inline `!` prologs may define procedures that emit supported pdfmarks.
+/// The mark profile covers web and named links, destinations, flat bookmarks,
+/// standard document info and document opening views.
 /// Unknown executed operations, general font creation, IO and unsupported image
 /// forms fail. Procedures may contain unresolved names until they execute.
 /// This deliberately does not claim general dvips or PostScript compatibility.
@@ -48,6 +52,7 @@ pub struct DvipsBackend<R> {
     vm: Vm,
     loaded: BTreeSet<String>,
     figures: BTreeMap<String, Vec<u8>>,
+    prologs: Vec<(Origin, Vec<u8>)>,
     resource_bytes: usize,
     failure_origin: Option<Origin>,
     special_origin: Option<Origin>,
@@ -64,6 +69,7 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
             vm: Vm::new(),
             loaded: BTreeSet::new(),
             figures: BTreeMap::new(),
+            prologs: Vec::new(),
             resource_bytes: 0,
             failure_origin: None,
             special_origin: None,
@@ -212,6 +218,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
     }
     fn begin_document(&mut self) -> Result<(), String> {
         self.vm = Vm::new();
+        self.vm.enable_pdf_marks();
         self.vm.native_device(SP_TO_BP);
         self.vm.native_page(
             self.options.page_width_sp as f64,
@@ -219,6 +226,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         )?;
         self.loaded.clear();
         self.figures.clear();
+        self.prologs.clear();
         self.resource_bytes = 0;
         self.failure_origin = None;
         self.special_origin = None;
@@ -243,7 +251,14 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         } else if !self.colors.preflight(special.payload, special.origin)?
             && !self.paper(special.payload)?
         {
-            if let PageSpecial::Eps(inclusion) = parse_page_special(special.payload)? {
+            if let Some(code) = inline_prolog(special.payload) {
+                self.charge_resource(
+                    "inline prolog",
+                    "!",
+                    code.len() + std::mem::size_of::<(Origin, Vec<u8>)>(),
+                )?;
+                self.prologs.push((special.origin, code.to_vec()));
+            } else if let PageSpecial::Eps(inclusion) = parse_page_special(special.payload)? {
                 self.load_eps(inclusion.name)?;
             }
             self.special_origin.get_or_insert(special.origin);
@@ -279,6 +294,18 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             })?;
             self.failure_origin = None;
         }
+        let prologs = std::mem::take(&mut self.prologs);
+        if let Some((origin, _)) = prologs.first() {
+            self.failure_origin = Some(*origin);
+            self.vm.run(b"TeXDict begin @defspecial")?;
+            for (origin, code) in prologs {
+                self.failure_origin = Some(origin);
+                self.vm.run(&code)?;
+            }
+            self.vm.run(b"@fedspecial end")?;
+            self.vm.validate_native_paint()?;
+            self.failure_origin = None;
+        }
         self.vm.validate_native_paint()?;
         self.vm.run(
             format!(
@@ -305,6 +332,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             return Err("dvips page lifecycle is out of order".into());
         }
         self.page = Some(page);
+        self.vm.set_pdf_mark_page(Some(page.page_index));
         self.vm.run(
             format!(
                 "TeXDict begin {} {} bop",
@@ -376,6 +404,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             return Err("PostScript eop must emit exactly one page".into());
         }
         self.emit(None, content)?;
+        self.vm.set_pdf_mark_page(None);
         self.page = None;
         Ok(())
     }
@@ -394,6 +423,10 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         Ok(())
     }
 
+    fn take_pdf_marks(&mut self) -> SourcePdfMarks {
+        self.vm.take_pdf_marks()
+    }
+
     fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String> {
         self.failure_origin = Some(special.origin);
         if !self.ready || self.page.is_none_or(|p| p.page_index != special.page_index) {
@@ -409,7 +442,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             if let Some(program) = program {
                 self.color(&program, false, content)?;
             }
-        } else if !self.paper(special.payload)? {
+        } else if !self.paper(special.payload)? && inline_prolog(special.payload).is_none() {
             let [x, y] = self.position(special.x_bp, special.y_bp)?;
             self.vm.call("a", &[x, y])?;
             match parse_page_special(special.payload)? {
@@ -457,6 +490,10 @@ enum PageSpecial<'a> {
     Eps(Inclusion<'a>),
 }
 
+fn inline_prolog(payload: &[u8]) -> Option<&[u8]> {
+    trim(payload).strip_prefix(b"!")
+}
+
 fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
     let payload = trim(payload);
     if let Some(code) = payload.strip_prefix(b"\"") {
@@ -477,7 +514,7 @@ fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
     if let Some(inclusion) = Inclusion::parse(payload)? {
         return Ok(PageSpecial::Eps(inclusion));
     }
-    Err("unsupported dvips special: expected header, color/background, matching papersize, PSfile, ps: program or quote program".into())
+    Err("unsupported dvips special: expected header, color/background, matching papersize, PSfile, ! prolog, ps: program or quote program".into())
 }
 
 fn parse_paper(payload: &[u8]) -> Result<Option<[i64; 2]>, String> {

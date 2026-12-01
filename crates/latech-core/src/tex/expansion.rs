@@ -153,21 +153,36 @@ impl TexEngine<'_> {
         control_space: bool,
         double_parameter: bool,
     ) -> String {
+        let mut text = String::new();
+        self.append_write_token(&mut text, kind, control_space, double_parameter);
+        text
+    }
+
+    pub(super) fn append_write_token(
+        &self,
+        text: &mut String,
+        kind: TexTokenKind,
+        control_space: bool,
+        double_parameter: bool,
+    ) {
         match kind {
             TexTokenKind::MathCharacter(code) => {
-                format!("{}mathchar\"{code:X}", self.escape_prefix())
+                text.push_str(&format!("{}mathchar\"{code:X}", self.escape_prefix()));
             }
             TexTokenKind::Control(id) => {
                 let name = self.name(id);
-                let mut text = self.escape_prefix();
+                let escape = u8::try_from(self.integer_parameters[0])
+                    .ok()
+                    .map(char::from);
+                text.extend(escape);
                 if name.is_empty() {
                     text.push_str("csname");
-                    text.push_str(&self.escape_prefix());
+                    text.extend(escape);
                     text.push_str("endcsname");
                     if control_space {
                         text.push(' ');
                     }
-                    return text;
+                    return;
                 }
                 text.push_str(name);
                 if control_space
@@ -179,17 +194,19 @@ impl TexEngine<'_> {
                 {
                     text.push(' ');
                 }
-                text
             }
-            TexTokenKind::Character(c, CatCode::Parameter) if double_parameter => format!("{c}{c}"),
-            TexTokenKind::Character(c, _) | TexTokenKind::Active(c) => c.to_string(),
-            TexTokenKind::Space => " ".into(),
-            TexTokenKind::Font(id) => format!(
+            TexTokenKind::Character(c, CatCode::Parameter) if double_parameter => {
+                text.push(c);
+                text.push(c);
+            }
+            TexTokenKind::Character(c, _) | TexTokenKind::Active(c) => text.push(c),
+            TexTokenKind::Space => text.push(' '),
+            TexTokenKind::Font(id) => text.push_str(&format!(
                 "{}{}{}",
                 self.escape_prefix(),
                 self.font_identifier(id),
                 if control_space { " " } else { "" }
-            ),
+            )),
         }
     }
     fn conversion_text(&mut self, text: &str, origin: Origin) -> Result<(), CompileError> {
@@ -238,7 +255,7 @@ impl TexEngine<'_> {
                 .error(origin, "integer parameter is not expandable")),
         }
     }
-    fn convert_token_list(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
+    pub(super) fn scan_conversion_open(&mut self, origin: Origin) -> Result<(), CompileError> {
         let open = loop {
             let token = self
                 .next_nonspace_expanded()?
@@ -257,6 +274,11 @@ impl TexEngine<'_> {
                 .source_map
                 .error(open.origin, "conversion requires a braced token list"));
         }
+        Ok(())
+    }
+
+    fn convert_token_list(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
+        self.scan_conversion_open(origin)?;
         if command == Command::Expanded {
             let tokens = self.collect_live_expanded_list(origin, true, "expanded token list")?;
             self.push_replay(tokens, false, origin)
@@ -265,7 +287,7 @@ impl TexEngine<'_> {
             if command == Command::Detokenize {
                 let mut text = String::new();
                 for token in tokens {
-                    text.push_str(&self.converted_write_token(token.kind, true, true));
+                    self.append_write_token(&mut text, token.kind, true, true);
                     if text.len() > 1024 * 1024 {
                         return Err(self
                             .source_map
