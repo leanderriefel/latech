@@ -479,12 +479,30 @@ impl TexEngine<'_> {
                 | super::boxes::Command::Raise
                 | super::boxes::Command::Lower
                 | super::boxes::Command::Unhbox
-                | super::boxes::Command::Unhcopy,
+                | super::boxes::Command::Unhcopy
+                | super::boxes::Command::Leaders
+                | super::boxes::Command::Cleaders
+                | super::boxes::Command::Xleaders,
             )) => Ok(false),
             Some(Primitive::Box(_)) => Err(self.source_map.error(
                 token.origin,
                 "this box operation in a TeX math list is not yet implemented",
             )),
+            Some(Primitive::Page(super::page::Command::Unskip)) => {
+                let frame = self.math.frames.last_mut().expect("math frame");
+                let tail = if frame.nodes.is_empty() && frame.fraction.is_none() {
+                    &mut frame.prefix
+                } else {
+                    &mut frame.nodes
+                };
+                if matches!(
+                    tail.last(),
+                    Some(MathNode::Glue { .. } | MathNode::Passthrough(BoxNode::Glue { .. }, _))
+                ) {
+                    tail.pop();
+                }
+                Ok(true)
+            }
             Some(Primitive::Page(_)) => Err(self.source_map.error(
                 token.origin,
                 "this page/list operation in a TeX math list is not yet implemented",
@@ -1556,6 +1574,9 @@ impl TexEngine<'_> {
                 },
                 *spec,
             ),
+            Some(MathNode::Passthrough(BoxNode::Glue { spec, .. }, _)) => {
+                (RegisterKind::Skip, *spec)
+            }
             _ => (RegisterKind::Skip, Glue::default()),
         }
     }

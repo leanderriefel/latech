@@ -14,6 +14,14 @@ backend specials remain open. The native `compile`
 article profile is a separate frontend.
 Successful editor scanning or semantic shipout does not establish PDF support.
 
+Source lists retain `\leaders`, `\cleaders` and `\xleaders` as ordinary glue
+with an immutable box or rule pattern. Horizontal, vertical and math lists use
+TeX's integer placement and rounding tolerance; rule leaders fill the complete
+glue extent. Leader glue keeps its normal break, `\lastskip` and `\unskip`
+behavior. Repeated boxes suppress deferred stream operations and retain each
+executed special, which still requires an explicit supported PDF backend.
+Saved native formats retain the patterns and their shared box identities.
+
 ## Run the example
 
 The example uses real Computer Modern regular, bold and italic font programs,

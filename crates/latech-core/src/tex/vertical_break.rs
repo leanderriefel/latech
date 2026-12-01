@@ -141,7 +141,9 @@ pub(super) fn select(
             }
         }
         match node {
-            Some(BoxNode::Glue { spec, origin: at }) => {
+            Some(BoxNode::Glue {
+                spec, origin: at, ..
+            }) => {
                 if spec.shrink.order != 0 && spec.shrink.amount != 0 {
                     return Err(failure(
                         *at,

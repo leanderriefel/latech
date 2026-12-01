@@ -35,6 +35,7 @@ pub use hyphenation::HyphenationPoint;
 mod display_math;
 mod insertions;
 mod latex;
+pub(crate) mod leaders;
 mod line_break;
 mod marks;
 mod math_execution;

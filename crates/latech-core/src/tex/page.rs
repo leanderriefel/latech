@@ -580,6 +580,7 @@ impl TexEngine<'_> {
         )?;
         self.enqueue_source_node(
             BoxNode::Glue {
+                leaders: None,
                 spec: Glue {
                     width: 0,
                     stretch: super::dimensions::Flex {
@@ -631,7 +632,7 @@ impl TexEngine<'_> {
                 .error(origin, "shipped page dimensions exceed TeX's maximum"));
         }
         let mut specials = Vec::new();
-        self.execute_shipout_nodes(&value, 0, &mut specials)?;
+        self.execute_shipout_nodes(&value, 0, &mut specials, false)?;
         self.page.shipped.try_reserve(1).map_err(|_| {
             self.source_map
                 .error(origin, "could not allocate shipped page")
@@ -658,12 +659,15 @@ impl TexEngine<'_> {
         value: &TexBox,
         depth: usize,
         specials: &mut Vec<super::specials::ShippedSpecial>,
+        doing_leaders: bool,
     ) -> Result<(), CompileError> {
         if depth > 64 {
             return Err(self
                 .source_map
                 .error(value.origin, "shipout box nesting limit exceeded"));
         }
+        let horizontal = value.kind == super::boxes::BoxKind::Horizontal;
+        let (mut pen, mut total, mut rounded) = (0_i64, 0_i64, 0_i64);
         for node in super::boxes::NoBreakNodes::new(
             &value.nodes,
             value.kind == super::boxes::BoxKind::Horizontal,
@@ -675,8 +679,13 @@ impl TexEngine<'_> {
                     .source_map
                     .error(value.origin, "shipout node work limit exceeded"));
             }
-            match node {
-                BoxNode::DeferredOutput(operation) => self.execute_deferred_output(operation)?,
+            let advance = match node {
+                BoxNode::DeferredOutput(operation) => {
+                    if !doing_leaders {
+                        self.execute_deferred_output(operation)?;
+                    }
+                    0
+                }
                 BoxNode::Special(value) => {
                     let special = self.serialize_special(value)?;
                     specials.try_reserve(1).map_err(|_| {
@@ -684,12 +693,77 @@ impl TexEngine<'_> {
                             .error(value.origin, "could not allocate shipped special list")
                     })?;
                     specials.push(special);
+                    0
                 }
                 BoxNode::Box { value, .. } => {
-                    self.execute_shipout_nodes(value, depth + 1, specials)?
+                    self.execute_shipout_nodes(value, depth + 1, specials, doing_leaders)?;
+                    if horizontal {
+                        value.width
+                    } else {
+                        value.height.checked_add(value.depth).ok_or_else(|| {
+                            self.source_map
+                                .error(value.origin, "shipout box extent overflow")
+                        })?
+                    }
                 }
-                _ => {}
-            }
+                BoxNode::Glue {
+                    spec,
+                    leaders,
+                    origin,
+                } => {
+                    let advance = value.glue_set.advance(*spec, &mut total, &mut rounded);
+                    if let Some(leaders) = leaders
+                        && let super::leaders::LeaderBody::Box(child) = &leaders.body
+                    {
+                        let extent = if horizontal {
+                            child.width
+                        } else {
+                            child.height.checked_add(child.depth).ok_or_else(|| {
+                                self.source_map
+                                    .error(*origin, "shipout leader extent overflow")
+                            })?
+                        };
+                        let copies =
+                            super::leaders::positions(leaders.kind, pen, 0, advance, extent)
+                                .map_err(|message| self.source_map.error(*origin, message))?;
+                        for _ in copies {
+                            self.page.shipout_work += 1;
+                            if self.page.shipout_work > MAX_SHIPOUT_NODE_WORK {
+                                return Err(self
+                                    .source_map
+                                    .error(*origin, "shipout leader repetition limit exceeded"));
+                            }
+                            self.execute_shipout_nodes(child, depth + 1, specials, true)?;
+                        }
+                    }
+                    advance
+                }
+                BoxNode::Glyph(glyph) => glyph.width,
+                BoxNode::Kern { width, .. } | BoxNode::MathBoundary { width, .. } => *width,
+                BoxNode::Rule {
+                    width,
+                    height,
+                    depth,
+                    origin,
+                } => {
+                    if horizontal {
+                        width.unwrap_or(value.width)
+                    } else {
+                        height
+                            .unwrap_or(value.height)
+                            .checked_add(depth.unwrap_or(value.depth))
+                            .ok_or_else(|| {
+                                self.source_map
+                                    .error(*origin, "shipout rule extent overflow")
+                            })?
+                    }
+                }
+                _ => 0,
+            };
+            pen = pen.checked_add(advance).ok_or_else(|| {
+                self.source_map
+                    .error(value.origin, "shipout list coordinate overflow")
+            })?;
         }
         Ok(())
     }

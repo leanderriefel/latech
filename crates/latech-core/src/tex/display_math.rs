@@ -54,7 +54,7 @@ impl TexEngine<'_> {
                     BoxNode::Kern { width, .. } | BoxNode::MathBoundary { width, .. } => {
                         (*width, false)
                     }
-                    BoxNode::Glue { spec, .. } => {
+                    BoxNode::Glue { spec, leaders, .. } => {
                         let flex = match line.glue_set.sign {
                             GlueSign::Stretch => spec.stretch,
                             GlueSign::Shrink => spec.shrink,
@@ -63,7 +63,7 @@ impl TexEngine<'_> {
                         if flex.amount != 0 && flex.order == line.glue_set.order {
                             advance = MAX_DIMEN;
                         }
-                        (spec.width, false)
+                        (spec.width, leaders.is_some())
                     }
                     _ => (0, false),
                 };
@@ -275,6 +275,7 @@ impl TexEngine<'_> {
     fn append_display_skip(&mut self, index: u16, origin: Origin) -> Result<(), CompileError> {
         self.append_box_node_raw(
             BoxNode::Glue {
+                leaders: None,
                 spec: self.measurement_value(RegisterKind::Skip, index),
                 origin,
             },

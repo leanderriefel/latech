@@ -3,6 +3,7 @@
 use crate::article_parse::push_run;
 use crate::math::{MathBox, MathPiece, MathRule};
 use crate::tex::boxes::{BoxKind, BoxNode, TexBox};
+use crate::tex::leaders::{LeaderBody, positions};
 use crate::{CompileError, Origin, SourceRun, Span, TexEngine};
 
 pub(crate) fn render(
@@ -25,7 +26,7 @@ pub(crate) fn render(
         nodes: 0,
         total_nodes: node_work,
     };
-    painter.paint(value, 0, 0, 0)?;
+    painter.paint(value, 0, 0, 0, false)?;
     // An empty box still occupies space and must survive paragraph collection.
     if output.text.is_empty() {
         invisible(&mut output, '\u{fffc}', value.origin);
@@ -49,6 +50,18 @@ fn invisible(output: &mut MathBox, character: char, origin: Origin) {
     );
 }
 
+fn leader_coordinate(
+    value: i128,
+    engine: &TexEngine<'_>,
+    origin: Origin,
+) -> Result<i64, CompileError> {
+    i64::try_from(value).map_err(|_| {
+        engine
+            .source_map()
+            .error(origin, "native leader coordinate overflow")
+    })
+}
+
 struct Painter<'a, 'b, 's> {
     engine: &'a TexEngine<'s>,
     output: &'b mut MathBox,
@@ -63,6 +76,7 @@ impl Painter<'_, '_, '_> {
         x: i64,
         y: i64,
         nesting: usize,
+        doing_leaders: bool,
     ) -> Result<(), CompileError> {
         if nesting >= 64 {
             return Err(self
@@ -144,18 +158,124 @@ impl Painter<'_, '_, '_> {
                         pen -= height + depth;
                     }
                 }
-                BoxNode::Glue { spec, origin } => {
+                BoxNode::Glue {
+                    spec,
+                    leaders,
+                    origin,
+                } => {
                     let advance = value.glue_set.advance(*spec, &mut total, &mut rounded);
+                    if let Some(leaders) = leaders {
+                        match &leaders.body {
+                            LeaderBody::Box(child) => {
+                                let extent = if horizontal {
+                                    child.width
+                                } else {
+                                    child.height.checked_add(child.depth).ok_or_else(|| {
+                                        self.engine
+                                            .source_map()
+                                            .error(*origin, "native leader extent overflow")
+                                    })?
+                                };
+                                let position = leader_coordinate(
+                                    if horizontal {
+                                        i128::from(pen) - i128::from(x)
+                                    } else {
+                                        i128::from(y) + i128::from(value.height) - i128::from(pen)
+                                    },
+                                    self.engine,
+                                    *origin,
+                                )?;
+                                let copies = positions(leaders.kind, position, 0, advance, extent)
+                                    .map_err(|message| {
+                                        self.engine.source_map().error(*origin, message)
+                                    })?;
+                                for at in copies {
+                                    self.nodes += 1;
+                                    *self.total_nodes += 1;
+                                    if self.nodes > 262_144 || *self.total_nodes > 2_000_000 {
+                                        return Err(self.engine.source_map().error(
+                                            *origin,
+                                            "native leader repetition limit exceeded",
+                                        ));
+                                    }
+                                    if horizontal {
+                                        let left = leader_coordinate(
+                                            i128::from(x) + i128::from(at),
+                                            self.engine,
+                                            *origin,
+                                        )?;
+                                        self.paint(child, left, y, nesting + 1, true)?;
+                                    } else {
+                                        let baseline = leader_coordinate(
+                                            i128::from(y) + i128::from(value.height)
+                                                - i128::from(at)
+                                                - i128::from(child.height),
+                                            self.engine,
+                                            *origin,
+                                        )?;
+                                        self.paint(child, x, baseline, nesting + 1, true)?;
+                                    }
+                                }
+                            }
+                            LeaderBody::Rule {
+                                width,
+                                height,
+                                depth,
+                                origin,
+                            } => {
+                                let width = if horizontal {
+                                    advance
+                                } else {
+                                    width.unwrap_or(value.width)
+                                };
+                                let height = height.unwrap_or(value.height);
+                                let depth = depth.unwrap_or(value.depth);
+                                let extent = if horizontal {
+                                    leader_coordinate(
+                                        i128::from(height) + i128::from(depth),
+                                        self.engine,
+                                        *origin,
+                                    )?
+                                } else {
+                                    advance
+                                };
+                                if width > 0 && extent > 0 {
+                                    let bottom = leader_coordinate(
+                                        if horizontal {
+                                            i128::from(y) - i128::from(depth)
+                                        } else {
+                                            i128::from(pen) - i128::from(advance)
+                                        },
+                                        self.engine,
+                                        *origin,
+                                    )?;
+                                    self.output.rules.push(MathRule {
+                                        x: (if horizontal { pen } else { x } as f64 * self.unit)
+                                            as f32,
+                                        y: (bottom as f64 * self.unit) as f32,
+                                        width: (width as f64 * self.unit) as f32,
+                                        height: (extent as f64 * self.unit) as f32,
+                                    });
+                                }
+                                invisible(self.output, '\u{fffc}', *origin);
+                            }
+                        }
+                    }
                     invisible(
                         self.output,
                         if horizontal { ' ' } else { '\u{fffc}' },
                         *origin,
                     );
-                    if horizontal {
-                        pen += advance;
-                    } else {
-                        pen -= advance;
-                    }
+                    pen = leader_coordinate(
+                        i128::from(pen)
+                            + if horizontal {
+                                i128::from(advance)
+                            } else {
+                                -i128::from(advance)
+                            },
+                        self.engine,
+                        *origin,
+                    )?;
                 }
                 BoxNode::Kern { width, origin, .. }
                 | BoxNode::MathBoundary { width, origin, .. } => {
@@ -182,7 +302,9 @@ impl Painter<'_, '_, '_> {
                     invisible(self.output, '\u{fffc}', *origin);
                 }
                 BoxNode::DeferredOutput(operation) => {
-                    return Err(self.engine.source_map().error(operation.origin(), "deferred TeX output requires source-profile shipout; native box painting cannot execute it"));
+                    if !doing_leaders {
+                        return Err(self.engine.source_map().error(operation.origin(), "deferred TeX output requires source-profile shipout; native box painting cannot execute it"));
+                    }
                 }
                 BoxNode::Special(value) => {
                     return Err(self.engine.source_map().error(value.origin, "TeX special backend interpretation is not implemented by native box painting"));
@@ -195,11 +317,11 @@ impl Painter<'_, '_, '_> {
                     // Preserve an origin even when the child has no painted nodes.
                     invisible(self.output, '\u{fffc}', *origin);
                     if horizontal {
-                        self.paint(child, pen, y - shift, nesting + 1)?;
+                        self.paint(child, pen, y - shift, nesting + 1, doing_leaders)?;
                         pen += child.width;
                     } else {
                         pen -= child.height;
-                        self.paint(child, x + shift, pen, nesting + 1)?;
+                        self.paint(child, x + shift, pen, nesting + 1, doing_leaders)?;
                         pen -= child.depth;
                     }
                 }

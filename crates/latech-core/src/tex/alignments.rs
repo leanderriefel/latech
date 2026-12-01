@@ -572,6 +572,7 @@ impl TexEngine<'_> {
         self.boxes.active.push(builder);
         self.append_box_node_raw(
             BoxNode::Glue {
+                leaders: None,
                 spec: initial,
                 origin,
             },
@@ -750,6 +751,7 @@ impl TexEngine<'_> {
             )?;
             self.append_box_node_raw(
                 BoxNode::Glue {
+                    leaders: None,
                     spec: after,
                     origin,
                 },
@@ -905,6 +907,7 @@ impl TexEngine<'_> {
         let mut prototype =
             alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
         prototype.nodes.push(BoxNode::Glue {
+            leaders: None,
             spec: frame.initial_skip,
             origin: frame.origin,
         });
@@ -923,6 +926,7 @@ impl TexEngine<'_> {
                 origin: column.parameter,
             });
             prototype.nodes.push(BoxNode::Glue {
+                leaders: None,
                 spec: column.after,
                 origin: column.after_origin,
             });
@@ -931,6 +935,7 @@ impl TexEngine<'_> {
         let mut replacements = BTreeMap::new();
         for row in frame.rows {
             let mut nodes = vec![BoxNode::Glue {
+                leaders: None,
                 spec: frame.initial_skip,
                 origin: row.provisional.origin,
             }];
@@ -956,6 +961,7 @@ impl TexEngine<'_> {
                         .expect("resolved alignment width");
                     target += next_width;
                     blanks.push(BoxNode::Glue {
+                        leaders: None,
                         spec: column.after,
                         origin: column.after_origin,
                     });
@@ -996,6 +1002,7 @@ impl TexEngine<'_> {
                 nodes.extend(blanks);
                 let after = &frame.columns[cell.start + cell.columns - 1];
                 nodes.push(BoxNode::Glue {
+                    leaders: None,
                     spec: after.after,
                     origin: after.after_origin,
                 });

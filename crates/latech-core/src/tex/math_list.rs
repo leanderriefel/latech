@@ -1410,6 +1410,7 @@ impl TexEngine<'_> {
                 MathNode::Glue { spec, mu, origin } => (
                     None,
                     vec![BoxNode::Glue {
+                        leaders: None,
                         spec: if mu {
                             self.math_glue(spec, style, origin)?
                         } else {
@@ -1604,6 +1605,7 @@ impl TexEngine<'_> {
                     };
                     if let Some(index) = glue {
                         output.push(BoxNode::Glue {
+                            leaders: None,
                             spec: self.math_glue(
                                 self.measurement_value(RegisterKind::Muskip, index),
                                 style,
@@ -1896,8 +1898,19 @@ impl TexEngine<'_> {
                 order: 1,
             },
         };
-        nodes.insert(0, BoxNode::Glue { spec: hss, origin });
-        nodes.push(BoxNode::Glue { spec: hss, origin });
+        nodes.insert(
+            0,
+            BoxNode::Glue {
+                spec: hss,
+                leaders: None,
+                origin,
+            },
+        );
+        nodes.push(BoxNode::Glue {
+            spec: hss,
+            leaders: None,
+            origin,
+        });
         self.math_pack_to(nodes, BoxKind::Horizontal, Packing::To(width), origin)
     }
 

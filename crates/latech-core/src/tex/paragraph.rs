@@ -449,6 +449,7 @@ impl TexEngine<'_> {
         if insert_skip {
             self.append_box_node(
                 BoxNode::Glue {
+                    leaders: None,
                     spec: self.measurement_value(RegisterKind::Skip, PAR_SKIP),
                     origin,
                 },
@@ -624,6 +625,7 @@ impl TexEngine<'_> {
                 let spec = self.box_space_glue(factor, token.origin)?;
                 self.append_box_node(
                     BoxNode::Glue {
+                        leaders: None,
                         spec,
                         origin: token.origin,
                     },
@@ -635,6 +637,7 @@ impl TexEngine<'_> {
                 let spec = self.box_space_glue(1_000, token.origin)?;
                 self.append_box_node(
                     BoxNode::Glue {
+                        leaders: None,
                         spec,
                         origin: token.origin,
                     },
@@ -795,7 +798,9 @@ impl TexEngine<'_> {
                     width: *width,
                     ..Default::default()
                 },
-                BoxNode::Glue { spec, origin } => self.paragraph_glue_metrics(*spec, *origin)?,
+                BoxNode::Glue { spec, origin, .. } => {
+                    self.paragraph_glue_metrics(*spec, *origin)?
+                }
                 BoxNode::Discretionary {
                     replace, origin, ..
                 } => Widths {
@@ -922,6 +927,7 @@ impl TexEngine<'_> {
             nodes.push(protected_end);
         }
         nodes.push(BoxNode::Glue {
+            leaders: None,
             spec: self.measurement_value(RegisterKind::Skip, 43010),
             origin,
         });
@@ -1058,7 +1064,11 @@ impl TexEngine<'_> {
                         .error(origin, "unable to allocate paragraph line")
                 })?;
             if left != Glue::default() {
-                content.push(BoxNode::Glue { spec: left, origin });
+                content.push(BoxNode::Glue {
+                    spec: left,
+                    leaders: None,
+                    origin,
+                });
             }
             content.extend(post.iter().cloned());
             content.extend(body.iter().cloned());
@@ -1071,6 +1081,7 @@ impl TexEngine<'_> {
             }
             content.extend(pre.iter().cloned());
             content.push(BoxNode::Glue {
+                leaders: None,
                 spec: right,
                 origin,
             });

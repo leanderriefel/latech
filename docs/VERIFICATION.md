@@ -3692,3 +3692,19 @@ resources. A real installed-kernel article with amsmath generates exactly
 the native CLI's PDF and AUX through the TypeScript/WASM API. Workbench
 exposes the source profile through a local bundle and reports its backend
 and build provenance. The browser source job accepts UTF-8 project text.
+
+## Leaders and a two-pass report (2026-12-01)
+
+Native leader glue retains aligned, centered, and expanded box or rule
+patterns through packing, line breaking, and shipout. A native format
+can retain the patterns alongside physical byte sources. Ordinary glue
+queries and paragraph breaks retain their existing behavior.
+
+An unchanged standard `report` document with a table of contents and
+forward references completes two passes through the saved kernel.
+Both passes match the reference's DVI geometry, AUX, TOC, and expected
+diagnostic messages. The second pass positions all 287 glyphs on three
+pages exactly. Extracted text matches the reference. All three native and
+reference pages were inspected. The TypeScript/WASM API reproduces both
+native PDFs and auxiliary files byte-for-byte, and framed LSP diagnostics
+execute the final report with the same source format.

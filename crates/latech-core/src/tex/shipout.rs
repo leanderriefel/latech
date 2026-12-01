@@ -1,5 +1,6 @@
 //! Positioned source-page contents, without font substitution or special interpretation.
 use super::boxes::{BoxKind, BoxNode, NoBreakNodes, TexBox};
+use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
 use crate::Origin;
 use std::fmt;
@@ -227,12 +228,85 @@ impl Walker<'_> {
                     }
                     pen = add(pen, if horizontal { width } else { extent }, *origin)?;
                 }
-                BoxNode::Glue { spec, origin } => {
-                    pen = add(
-                        pen,
-                        value.glue_set.advance(*spec, &mut total, &mut rounded),
-                        *origin,
-                    )?;
+                BoxNode::Glue {
+                    spec,
+                    leaders,
+                    origin,
+                } => {
+                    let advance = value.glue_set.advance(*spec, &mut total, &mut rounded);
+                    if let Some(leaders) = leaders {
+                        match &leaders.body {
+                            LeaderBody::Box(child) => {
+                                let extent = if horizontal {
+                                    child.width
+                                } else {
+                                    add(child.height, child.depth, *origin)?
+                                };
+                                let anchor = if horizontal {
+                                    x
+                                } else {
+                                    sub(baseline, value.height, *origin)?
+                                };
+                                let copies = positions(leaders.kind, pen, anchor, advance, extent)
+                                    .map_err(|message| fail(*origin, message))?;
+                                for at in copies {
+                                    self.work += 1;
+                                    if self.work > MAX_ITEMS {
+                                        return Err(fail(
+                                            *origin,
+                                            "shipped leader repetition limit exceeded",
+                                        ));
+                                    }
+                                    if horizontal {
+                                        self.walk(child, at, baseline, nesting + 1)?;
+                                    } else {
+                                        self.walk(
+                                            child,
+                                            x,
+                                            add(at, child.height, *origin)?,
+                                            nesting + 1,
+                                        )?;
+                                    }
+                                }
+                            }
+                            LeaderBody::Rule {
+                                width,
+                                height,
+                                depth,
+                                origin,
+                            } => {
+                                let width = if horizontal {
+                                    advance
+                                } else {
+                                    width.unwrap_or(value.width)
+                                };
+                                let height = height.unwrap_or(value.height);
+                                let depth = depth.unwrap_or(value.depth);
+                                let extent = if horizontal {
+                                    add(height, depth, *origin)?
+                                } else {
+                                    advance
+                                };
+                                if width > 0 && extent > 0 {
+                                    self.push(
+                                        ShippedItem::Rule {
+                                            x_sp: if horizontal { pen } else { x },
+                                            y_sp: if horizontal {
+                                                sub(baseline, height, *origin)?
+                                            } else {
+                                                pen
+                                            },
+                                            width_sp: width,
+                                            height_sp: extent,
+                                            origin: *origin,
+                                        },
+                                        *origin,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                    pen = add(pen, advance, *origin)?;
                 }
                 BoxNode::Kern { width, origin, .. } => pen = add(pen, *width, *origin)?,
                 BoxNode::MathBoundary {

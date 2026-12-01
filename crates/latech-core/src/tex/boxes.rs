@@ -54,6 +54,7 @@ pub(crate) enum BoxNode {
     },
     Glue {
         spec: Glue,
+        leaders: Option<Box<super::leaders::Leaders>>,
         origin: Origin,
     },
     Kern {
@@ -403,6 +404,9 @@ pub(super) enum Command {
     Vfill,
     Vss,
     Vfilneg,
+    Leaders,
+    Cleaders,
+    Xleaders,
     Par,
     Indent,
     Noindent,
@@ -781,6 +785,7 @@ impl TexEngine<'_> {
                         0
                     };
                     nodes.push(BoxNode::Glue {
+                        leaders: None,
                         spec: top_skip,
                         origin,
                     });
@@ -979,6 +984,9 @@ impl TexEngine<'_> {
             ("vfill", Command::Vfill),
             ("vss", Command::Vss),
             ("vfilneg", Command::Vfilneg),
+            ("leaders", Command::Leaders),
+            ("cleaders", Command::Cleaders),
+            ("xleaders", Command::Xleaders),
         ] {
             let id = self.intern(name);
             self.bindings.insert(
@@ -1285,6 +1293,9 @@ impl TexEngine<'_> {
                 .error(origin, "global prefix must precede a box assignment"));
         }
         match command {
+            Command::Leaders | Command::Cleaders | Command::Xleaders => {
+                self.execute_leaders(command, origin)
+            }
             Command::Setlanguage => self.set_source_language(origin),
             Command::Noboundary => unreachable!("boundary handled before word flush"),
             Command::Everyhbox | Command::Everyvbox => self.assign_toks(
@@ -1469,7 +1480,14 @@ impl TexEngine<'_> {
             Command::Hskip | Command::Vskip => {
                 self.require_builder_axis(command == Command::Hskip, origin)?;
                 let spec = self.read_measurement(RegisterKind::Skip, origin)?;
-                self.append_box_node(BoxNode::Glue { spec, origin }, origin)
+                self.append_box_node(
+                    BoxNode::Glue {
+                        spec,
+                        leaders: None,
+                        origin,
+                    },
+                    origin,
+                )
             }
             Command::Vrule | Command::Hrule => self.append_rule(command, origin),
             Command::Hfil
@@ -1486,7 +1504,14 @@ impl TexEngine<'_> {
                 );
                 self.require_builder_axis(horizontal, origin)?;
                 let spec = command.fixed_glue().expect("fixed skip command");
-                self.append_box_node(BoxNode::Glue { spec, origin }, origin)
+                self.append_box_node(
+                    BoxNode::Glue {
+                        spec,
+                        leaders: None,
+                        origin,
+                    },
+                    origin,
+                )
             }
             _ => Err(self
                 .source_map
@@ -1786,6 +1811,7 @@ impl TexEngine<'_> {
                     0
                 };
                 nodes.push(BoxNode::Glue {
+                    leaders: None,
                     spec: top_skip,
                     origin,
                 });
@@ -2100,6 +2126,7 @@ impl TexEngine<'_> {
                     let spec = self.box_space_glue(factor, token.origin)?;
                     self.append_box_node(
                         BoxNode::Glue {
+                            leaders: None,
                             spec,
                             origin: token.origin,
                         },
@@ -2115,6 +2142,7 @@ impl TexEngine<'_> {
                 let spec = self.box_space_glue(1_000, token.origin)?;
                 self.append_box_node(
                     BoxNode::Glue {
+                        leaders: None,
                         spec,
                         origin: token.origin,
                     },
@@ -2486,6 +2514,7 @@ impl TexEngine<'_> {
                     }
                     self.enqueue_source_node(
                         BoxNode::Glue {
+                            leaders: None,
                             spec: baseline,
                             origin,
                         },
@@ -2533,6 +2562,7 @@ impl TexEngine<'_> {
                 }
                 self.append_box_node(
                     BoxNode::Glue {
+                        leaders: None,
                         spec: baseline,
                         origin,
                     },
@@ -2568,6 +2598,33 @@ impl TexEngine<'_> {
     fn append_rule(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
         let horizontal = command == Command::Vrule;
         self.require_builder_axis(horizontal, origin)?;
+        let node = self.scan_rule(command, origin)?;
+        if !horizontal {
+            if self.boxes.active.is_empty() {
+                self.set_source_prevdepth(IGNORE_DEPTH);
+            } else {
+                self.boxes
+                    .active
+                    .last_mut()
+                    .expect("vertical rule builder")
+                    .prevdepth = IGNORE_DEPTH;
+            }
+        } else {
+            self.boxes
+                .active
+                .last_mut()
+                .expect("horizontal rule builder")
+                .spacefactor = 1_000;
+        }
+        self.append_box_node(node, origin)
+    }
+
+    pub(super) fn scan_rule(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<BoxNode, CompileError> {
+        let horizontal = command == Command::Vrule;
         let (mut width, mut height, mut depth) = if horizontal {
             (Some(26_214), None, None)
         } else {
@@ -2581,32 +2638,12 @@ impl TexEngine<'_> {
             } else if self.measurement_keyword("depth", origin)? {
                 depth = Some(self.read_dimension(origin)?);
             } else {
-                if !horizontal {
-                    if self.boxes.active.is_empty() {
-                        self.set_source_prevdepth(IGNORE_DEPTH);
-                    } else {
-                        self.boxes
-                            .active
-                            .last_mut()
-                            .expect("vertical rule builder")
-                            .prevdepth = IGNORE_DEPTH;
-                    }
-                } else {
-                    self.boxes
-                        .active
-                        .last_mut()
-                        .expect("horizontal rule builder")
-                        .spacefactor = 1_000;
-                }
-                return self.append_box_node(
-                    BoxNode::Rule {
-                        width,
-                        height,
-                        depth,
-                        origin,
-                    },
+                return Ok(BoxNode::Rule {
+                    width,
+                    height,
+                    depth,
                     origin,
-                );
+                });
             }
         }
         Err(self
@@ -2762,7 +2799,24 @@ impl TexEngine<'_> {
                         width = width.max(w.unwrap_or(0));
                     }
                 }
-                BoxNode::Glue { spec, .. } => {
+                BoxNode::Glue { spec, leaders, .. } => {
+                    if let Some(leaders) = leaders {
+                        let (leader_width, leader_height, leader_depth) = leaders.body.dimensions();
+                        if let super::leaders::LeaderBody::Box(value) = &leaders.body {
+                            nesting = nesting.max(value.nesting + 1);
+                            if nesting > MAX_BOX_DEPTH {
+                                return Err(self
+                                    .source_map
+                                    .error(origin, "packed leader tree nesting depth exceeded"));
+                            }
+                        }
+                        if horizontal {
+                            height = height.max(leader_height);
+                            depth = depth.max(leader_depth);
+                        } else {
+                            width = width.max(leader_width);
+                        }
+                    }
                     stretch[usize::from(spec.stretch.order)] = self.box_sum(
                         stretch[usize::from(spec.stretch.order)],
                         spec.stretch.amount,
@@ -3407,9 +3461,41 @@ mod format {
                     encode_optional_dimension(encoder, *depth)?;
                     encoder.origin(*origin)?;
                 }
-                BoxNode::Glue { spec, origin } => {
+                BoxNode::Glue {
+                    spec,
+                    leaders,
+                    origin,
+                } => {
                     encoder.u8(2)?;
                     encode_glue(encoder, *spec)?;
+                    encoder.bool(leaders.is_some())?;
+                    if let Some(leaders) = leaders {
+                        use crate::tex::leaders::{LeaderBody, LeaderKind};
+                        encoder.u8(match leaders.kind {
+                            LeaderKind::Aligned => 0,
+                            LeaderKind::Centered => 1,
+                            LeaderKind::Expanded => 2,
+                        })?;
+                        match &leaders.body {
+                            LeaderBody::Box(value) => {
+                                encoder.u8(0)?;
+                                summary.add(self.box_value(encoder, value, depth)?)?;
+                            }
+                            LeaderBody::Rule {
+                                width,
+                                height,
+                                depth,
+                                origin,
+                            } => {
+                                encoder.u8(1)?;
+                                encode_optional_dimension(encoder, *width)?;
+                                encode_optional_dimension(encoder, *height)?;
+                                encode_optional_dimension(encoder, *depth)?;
+                                encoder.origin(*origin)?;
+                                summary.add(Summary::leaf())?;
+                            }
+                        }
+                    }
                     encoder.origin(*origin)?;
                 }
                 BoxNode::Kern {
@@ -3794,10 +3880,45 @@ mod format {
                     depth: decode_optional_dimension(decoder)?,
                     origin: decoder.origin()?,
                 },
-                2 => BoxNode::Glue {
-                    spec: decode_glue(decoder)?,
-                    origin: decoder.origin()?,
-                },
+                2 => {
+                    use crate::tex::leaders::{LeaderBody, LeaderKind, Leaders};
+                    let spec = decode_glue(decoder)?;
+                    let leaders = if decoder.bool()? {
+                        let kind = match decoder.u8()? {
+                            0 => LeaderKind::Aligned,
+                            1 => LeaderKind::Centered,
+                            2 => LeaderKind::Expanded,
+                            _ => return decoder.fail("invalid leader placement kind"),
+                        };
+                        let body = match decoder.u8()? {
+                            0 => {
+                                let (value, child) = self.box_value(decoder, depth)?;
+                                summary.add(child)?;
+                                LeaderBody::Box(value)
+                            }
+                            1 => {
+                                let body = LeaderBody::Rule {
+                                    width: decode_optional_dimension(decoder)?,
+                                    height: decode_optional_dimension(decoder)?,
+                                    depth: decode_optional_dimension(decoder)?,
+                                    origin: decoder.origin()?,
+                                };
+                                summary.add(Summary::leaf())?;
+                                body
+                            }
+                            _ => return decoder.fail("invalid leader body kind"),
+                        };
+                        decoder.claim(size_of::<Leaders>())?;
+                        Some(Box::new(Leaders { kind, body }))
+                    } else {
+                        None
+                    };
+                    BoxNode::Glue {
+                        spec,
+                        leaders,
+                        origin: decoder.origin()?,
+                    }
+                }
                 3 => BoxNode::Kern {
                     width: decoder.i64()?,
                     explicit: decoder.bool()?,
