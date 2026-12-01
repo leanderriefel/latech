@@ -234,6 +234,9 @@ claim is justified. See [the plan](docs/PLAN.md) and [manual verification](docs/
 
 ## Development
 
+Always use pstack when working in this repository. Read [AGENTS.md](AGENTS.md)
+and follow the [pstack guide](docs/pstack.md) before starting.
+
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
