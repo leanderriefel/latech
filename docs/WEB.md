@@ -75,6 +75,12 @@ relative bundle files in `files` and `binaryFiles`. Supply TeX resources in
 the format. Read the [source-format API](../packages/latech-math/README.md)
 for the available options and resource limits.
 
+For `graphicx` with the dvips driver, list each ASCII EPS under `files`, then
+grant its exact `PSfile` name with `"eps": {"figure.eps": "figure.eps"}` and
+include `special.pro` in `psHeaders`. Both TeX's bounding-box read and the
+vector renderer use the same uploaded file bytes. A direct `PSfile` special
+can also use a mapped `binaryFiles` entry when TeX does not read it as text.
+
 ## Fast Math benchmark
 
 The local benchmark compares the same 144 supported expressions against

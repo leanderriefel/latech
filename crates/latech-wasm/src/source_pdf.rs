@@ -383,6 +383,7 @@ pub(super) fn compile(
             "encodings",
             "backend",
             "psHeaders",
+            "eps",
             "managedOutputs",
             "maxTokens",
             "clock",
@@ -437,6 +438,7 @@ pub(super) fn compile(
         ..SourcePaintOptions::default()
     };
     let headers = resource_map(options, "psHeaders")?;
+    let eps = resource_map(options, "eps")?;
     let backend_error = || failure("options", "backend must be native or dvips");
     let backend = options
         .get("backend")
@@ -444,9 +446,19 @@ pub(super) fn compile(
         .transpose()?
         .unwrap_or("native");
     paint.backend = match backend {
-        "dvips" => SourceBackend::Dvips { headers },
-        "native" if options.get("psHeaders").is_none() => SourceBackend::Native,
-        "native" => return Err(failure("options", "psHeaders requires the dvips backend")),
+        "dvips" => SourceBackend::Dvips { headers, eps },
+        "native" => {
+            if let Some(name) = ["psHeaders", "eps"]
+                .into_iter()
+                .find(|name| options.get(name).is_some())
+            {
+                return Err(failure(
+                    "options",
+                    format!("{name} requires the dvips backend"),
+                ));
+            }
+            SourceBackend::Native
+        }
         _ => return Err(backend_error()),
     };
     let format = requested.decode()?;

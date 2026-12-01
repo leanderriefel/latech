@@ -114,6 +114,7 @@ impl Profile {
                     | "encodings"
                     | "backend"
                     | "psHeaders"
+                    | "eps"
                     | "paper"
             ) {
                 return Err(format!("unknown sourceDiagnostics option: {key}"));
@@ -142,13 +143,19 @@ impl Profile {
             paper: paper_options(value)?,
             backend: match value.get("backend").map_or(Some("native"), Value::as_str) {
                 Some("native") => {
-                    if value.get("psHeaders").is_some() {
-                        return Err("sourceDiagnostics psHeaders requires the dvips backend".into());
+                    if let Some(name) = ["psHeaders", "eps"]
+                        .into_iter()
+                        .find(|name| value.get(name).is_some())
+                    {
+                        return Err(format!(
+                            "sourceDiagnostics {name} requires the dvips backend"
+                        ));
                     }
                     SourceBackend::Native
                 }
                 Some("dvips") => SourceBackend::Dvips {
                     headers: resource_map(value, "psHeaders", &mut bytes)?,
+                    eps: resource_map(value, "eps", &mut bytes)?,
                 },
                 _ => return Err("sourceDiagnostics backend must be native or dvips".into()),
             },

@@ -123,11 +123,15 @@ See the [command request and result](EDITOR.md).
 | `encodings` | Optional object mapping the same font keys to explicit Type1 encoding files. |
 | `backend` | `native` by default, or `dvips` for supported PostScript specials. |
 | `psHeaders` | With `dvips`, an object mapping header names such as `tex.pro` to explicit local files. |
+| `eps` | With `dvips`, an object mapping exact `PSfile` names to explicit local EPS files. |
 | `paper` | Optional dimensions and driver offsets in TeX scaled points, with the keys `widthSp`, `heightSp`, `offsetXSp`, and `offsetYSp`. Match any paper size declared by the job's dvips specials. |
 
 Each map accepts up to 256 bindings. Resource paths can be absolute local
 paths, local file URIs, or filenames resolved through the job's input search
-order. Automatic diagnostics still run without opening paint resources.
+order. Automatic diagnostics execute TeX, including bounding-box reads.
+The compile command resolves the paint grants and runs PostScript.
+For stock `graphicx`, point the EPS grant at the same file TeX reads for its
+bounding box and grant `special.pro` in `psHeaders`.
 See [source PDF execution and rendering](SOURCE-PDF.md).
 
 List every generated destination, including the root's AUX, in

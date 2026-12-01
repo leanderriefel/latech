@@ -104,6 +104,7 @@ pub(super) struct Graphics {
     glyph_generation: usize,
     active_glyph: Option<usize>,
     revision: usize,
+    encapsulated: bool,
 }
 
 pub(super) struct Mask {
@@ -129,6 +130,7 @@ impl Graphics {
             glyph_generation: 0,
             active_glyph: None,
             revision: 0,
+            encapsulated: false,
         }
     }
 }
@@ -154,6 +156,61 @@ impl Vm {
             self.push(Value::Real(*value))?;
         }
         self.token(Value::Name(name.into(), true))
+    }
+
+    pub(crate) fn run_eps(&mut self, source: &[u8]) -> Result<(), String> {
+        // EPS can define globals or leave extra operands, dictionaries and
+        // saves. Only the graphics state and special.pro page shims cross
+        // into this VM, and only paint crosses back into the document.
+        let mut figure = Vm::new();
+        figure.work = self.work;
+        figure.bytes = self.bytes;
+        figure.steps(source.len().div_ceil(64))?;
+        figure.charge(state_bytes(&self.graphics.state))?;
+        figure.graphics = Graphics {
+            default: self.graphics.default,
+            page: self.graphics.page,
+            state: self.graphics.state.clone(),
+            output_scale: self.graphics.output_scale,
+            showpages: self.graphics.showpages,
+            encapsulated: true,
+            ..Graphics::new()
+        };
+        figure.graphics.state.font = None;
+        let Value::Array(id, executable) = &self.graphics.state.dash.source else {
+            unreachable!("dash source is always an array");
+        };
+        if *id != 0 {
+            let dash = &self.arrays[*id];
+            if dash.value.iter().any(|value| number(value).is_err()) {
+                return Err("EPS requires a numeric inherited dash array".into());
+            }
+            figure.global = dash.global;
+            figure.graphics.state.dash.source = figure.array(dash.value.clone(), *executable)?;
+            figure.global = false;
+        }
+        for name in ["showpage", "erasepage", "copypage", "setpagedevice"] {
+            let Some(Value::Array(id, true)) = self.lookup(name) else {
+                return Err(format!(
+                    "PostScript special.pro must define an EPS {name} procedure"
+                ));
+            };
+            let code = self.arrays[id].value.as_slice();
+            if !code.is_empty()
+                && !matches!(code, [Value::Name(op, true) | Value::Operator(op)] if op.as_ref() == "pop")
+            {
+                return Err(format!(
+                    "unsupported EPS {name} procedure in PostScript special.pro"
+                ));
+            }
+            let value = figure.array(code.to_vec(), true)?;
+            figure.store(1, name.into(), value)?;
+        }
+        figure.run(source)?;
+        self.work = figure.work;
+        self.bytes = figure.bytes;
+        self.graphics.draws.append(&mut figure.graphics.draws);
+        Ok(())
     }
 
     pub(crate) fn native_glyph(
@@ -270,11 +327,11 @@ impl Vm {
         Ok(point)
     }
 
-    fn prefix(&self) -> String {
+    fn prefix(&self) -> Result<String, String> {
         let mut out = String::from("q\n");
         let state = &self.graphics.state;
         for clip in &state.clips {
-            path_pdf(&mut out, &clip.path, self.graphics.output_scale);
+            path_pdf(&mut out, &clip.path, self.graphics.output_scale)?;
             out.push_str(if clip.even_odd { "W* n\n" } else { "W n\n" });
         }
         for n in &state.color[..state.channels] {
@@ -292,7 +349,7 @@ impl Vm {
             3 => "rg\n",
             _ => "k\n",
         });
-        out
+        Ok(out)
     }
 
     fn draw(&mut self, draw: Draw) -> Result<(), String> {
@@ -317,7 +374,7 @@ impl Vm {
                 .map_err(|e| format!("{e}; stroke requires an invertible stroke-time matrix"))?;
             let matrix = state.ctm.map(|n| n * self.graphics.output_scale);
             finite(matrix)?;
-            let mut out = self.prefix();
+            let mut out = self.prefix()?;
             for n in &state.color[..state.channels] {
                 pdf_number(&mut out, *n);
                 out.push(' ');
@@ -403,7 +460,7 @@ impl Vm {
             ),
         );
         finite(image_to_device)?;
-        let mut out = self.prefix();
+        let mut out = self.prefix()?;
         let mut all_paint = true;
         let mut any_paint = false;
         for row in 0..mask.height {
@@ -458,6 +515,9 @@ impl Vm {
         name: &str,
         tasks: &mut Vec<Task>,
     ) -> Result<(), String> {
+        if self.graphics.encapsulated && matches!(name, "imagemask" | "showpage") {
+            return Err("EPS supports vector paint without direct page submission".into());
+        }
         if !matches!(
             name,
             "matrix"
@@ -739,12 +799,12 @@ impl Vm {
                 self.push(Value::Real(y))?;
             }
             "fill" | "eofill" => {
-                let mut out = self.prefix();
+                let mut out = self.prefix()?;
                 path_pdf(
                     &mut out,
                     &self.graphics.state.path,
                     self.graphics.output_scale,
-                );
+                )?;
                 out.push_str(if name == "fill" { "f\nQ\n" } else { "f*\nQ\n" });
                 self.draw(Draw::Graphics(out.into_bytes()))?;
                 let s = &mut self.graphics.state;
@@ -936,7 +996,7 @@ impl Vm {
                     m[5] = point[1] * s - m[1] * font.base[0] - m[3] * font.base[1];
                     finite(m)?;
                     self.draw(Draw::Glyph {
-                        prefix: self.prefix().into_bytes(),
+                        prefix: self.prefix()?.into_bytes(),
                         matrix: m,
                     })?;
                     let next = [
@@ -1054,7 +1114,7 @@ fn inverse(m: Matrix) -> Result<Matrix, String> {
     finite(inv)?;
     Ok(inv)
 }
-fn path_pdf(out: &mut String, path: &[Segment], scale: f64) {
+fn path_pdf(out: &mut String, path: &[Segment], scale: f64) -> Result<(), String> {
     for segment in path {
         match segment {
             Segment::Move(p) => {
@@ -1071,7 +1131,11 @@ fn path_pdf(out: &mut String, path: &[Segment], scale: f64) {
             }
             Segment::Close => out.push_str("h\n"),
         }
+        if out.len() > super::MAX_BYTES {
+            return Err("PostScript path or clip exceeds 16 MiB output budget".into());
+        }
     }
+    Ok(())
 }
 
 fn pdf_number(out: &mut String, n: f64) {

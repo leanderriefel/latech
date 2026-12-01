@@ -22,7 +22,7 @@ mod execution;
 mod paint;
 mod postscript;
 mod source;
-pub use dvips::{DvipsBackend, SourceBackendResources};
+pub use dvips::{DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources};
 pub use execution::{SourceExecution, SourceRenderData, execute_source};
 pub use paint::{SourceBackend, SourcePaint, SourcePaintError, SourcePaintOptions, paint_source};
 pub use source::{

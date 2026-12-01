@@ -104,9 +104,9 @@ The bundled Libertinus font is licensed under the SIL Open Font License; see `as
 `compileSourcePdf(request)` runs a TeX job from a saved Latech format and paints
 its actual shipouts. Create the `.ltf` with `latech make-format` at the matching
 core revision. The format supplies its saved input mode and initialization state.
-The caller supplies the job's source, packages, font resources and optional dvips
-headers through a virtual project. The format setup and supported TeX and dvips
-operations are documented in the [source PDF guide](../../docs/SOURCE-PDF.md).
+The caller supplies the job's source, packages, font resources, and optional
+dvips headers and vector EPS figures through a virtual project. The format
+setup and supported operations are documented in the [source PDF guide](../../docs/SOURCE-PDF.md).
 
 The following example assumes the caller has loaded a matching LaTeX snapshot,
 the article's class and package inputs in `texFiles`, and the TFM, PFB and header
@@ -140,11 +140,17 @@ try {
 `source` and `files` values accept JavaScript strings or original UTF-8 bytes.
 `format.bytes` and `binaryFiles` values are `Uint8Array` views. TeX searches
 relative to the requesting file and then through up to 64 ordered `searchRoots`.
-The targets in `fontMap`, `encodings`, and `psHeaders` name exact resources
+The targets in `fontMap`, `encodings`, `psHeaders`, and `eps` name exact resources
 relative to the virtual project root. Provide a PFB binding for each painted
 font and an encoding file where its slots require one. The caller reads or fetches
 every job input. The engine returns the output journal in `sourceMap.generatedFiles`.
 The caller decides whether to persist those files.
+
+In the dvips backend, `eps` grants exact `PSfile` names, such as
+`{ "figure.eps": "figure.eps" }`. Put an EPS used by stock `graphicx` in
+`files` as a `Uint8Array`. TeX reads its bounding box as text, and the renderer
+paints the same original bytes. Supply `special.pro` in `psHeaders`. Direct
+`PSfile` specials can also use an EPS in `binaryFiles`.
 
 Source-format jobs share the 1 MiB JSON control and 32 MiB result limits with
 the other APIs. Format, source and resource bytes use a separate 64 MiB job

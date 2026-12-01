@@ -3762,3 +3762,13 @@ The TypeScript/WASM source API also returns a located restore diagnostic from
 a saved-format job while preserving the original two-page PDF bytes.
 With tracing disabled, a fresh saved LaTeX kernel reproduces both verified
 book passes, including exact PDF, AUX, and TOC bytes.
+
+## Vector EPS through stock graphicx
+
+An installed-kernel article includes the same EPS figure twice with clipping,
+scaled dimensions, and rotation. The CLI, framed LSP, cached WASM, and
+Workbench produce identical PDF and AUX bytes with explicit EPS grants.
+The 144 DPI comparison with TeX Live, dvips, and Ghostscript puts both figure
+bounds within one pixel. Revoking the grant preserves existing native output.
+Workbench also preserves the previous successful preview and recovers when the
+source returns to the authorized figure.

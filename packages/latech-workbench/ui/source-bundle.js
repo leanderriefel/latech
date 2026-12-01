@@ -5,7 +5,7 @@ const maxManifestBytes = 1024 * 1024;
 const maxBundleBytes = 64 * 1024 * 1024;
 const maxResources = 1024;
 const options = [
-  "searchRoots", "fontMap", "encodings", "backend", "psHeaders", "managedOutputs", "maxTokens", "clock", "paper",
+  "searchRoots", "fontMap", "encodings", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
 ];
 const manifestFields = new Set(["version", "name", "format", "files", "binaryFiles", ...options]);
 
@@ -77,6 +77,7 @@ async function readManifest(file) {
   if (value.backend !== undefined && value.backend !== "native" && value.backend !== "dvips") {
     throw new Error("backend must be native or dvips.");
   }
+  if (value.eps !== undefined && value.backend !== "dvips") throw new Error("eps requires the dvips backend.");
   return value;
 }
 
@@ -99,7 +100,7 @@ export async function readSourceBundle(selected, folder) {
   if (size > maxBundleBytes) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
 
   const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
-  for (const key of ["fontMap", "encodings", "psHeaders"]) {
+  for (const key of ["fontMap", "encodings", "psHeaders", "eps"]) {
     if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
   }
   const loaded = new Map();

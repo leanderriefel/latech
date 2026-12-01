@@ -1,6 +1,6 @@
 use crate::{
-    DvipsBackend, SourceExecution, SourceGlyphMapping, SourcePdfOptions, SourceRenderData,
-    SourceType1Font,
+    DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources, SourceExecution,
+    SourceGlyphMapping, SourcePdfOptions, SourceRenderData, SourceType1Font,
 };
 use latech_core::{
     BinaryInputSource, Origin, SourceMap, TexFontSnapshot, TexFontSource, Type1Encoding, Type1Font,
@@ -10,14 +10,13 @@ use std::{collections::BTreeMap, rc::Rc};
 
 mod font_map;
 
-const MAX_PS_HEADER_BYTES: usize = 4 * 1024 * 1024;
-
 #[derive(Clone, Default)]
 pub enum SourceBackend {
     #[default]
     Native,
     Dvips {
         headers: BTreeMap<String, String>,
+        eps: BTreeMap<String, String>,
     },
 }
 
@@ -46,7 +45,7 @@ pub enum SourcePaintError {
 
 /// Bind exactly the used font instances, then paint the executed pages. The
 /// loader resolves and records resources under the caller's own file policy.
-/// A byte limit is supplied for backend headers in addition to the host's limits.
+/// A byte limit is supplied for PostScript resources in addition to the host's limits.
 pub fn paint_source(
     job: &mut SourceExecution,
     data: &SourceRenderData,
@@ -71,16 +70,17 @@ pub fn paint_source(
         .collect();
     let (rendered, origin) = match &options.backend {
         SourceBackend::Native => (job.pages.render(&borrowed, options.paper), None),
-        SourceBackend::Dvips { headers } => {
-            let mut backend = DvipsBackend::new(|name: &str| {
-                let path = headers.get(name).ok_or_else(|| {
-                    format!("no explicit PostScript resource capability for {name:?}")
-                })?;
-                let resource = load(&mut job.map, path, Some(MAX_PS_HEADER_BYTES))?;
-                if resource.data.len() > MAX_PS_HEADER_BYTES {
-                    return Err("PostScript resource exceeds 4 MiB".into());
-                }
-                Ok(resource.data.to_vec())
+        SourceBackend::Dvips { headers, eps } => {
+            let mut backend = DvipsBackend::new(NamedPostScript {
+                headers,
+                eps,
+                read: |path: &str| {
+                    let resource = load(&mut job.map, path, Some(MAX_DVIPS_RESOURCE_BYTES))?;
+                    if resource.data.len() > MAX_DVIPS_RESOURCE_BYTES {
+                        return Err("PostScript resource exceeds 4 MiB".into());
+                    }
+                    Ok(resource.data.to_vec())
+                },
             });
             let rendered = job
                 .pages
@@ -93,6 +93,32 @@ pub fn paint_source(
         pdf,
         mapped_fonts: fonts.len(),
     })
+}
+
+struct NamedPostScript<'a, Load> {
+    headers: &'a BTreeMap<String, String>,
+    eps: &'a BTreeMap<String, String>,
+    read: Load,
+}
+
+impl<Load: FnMut(&str) -> Result<Vec<u8>, String>> SourceBackendResources
+    for NamedPostScript<'_, Load>
+{
+    fn header(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        let path = self
+            .headers
+            .get(name)
+            .ok_or_else(|| format!("no explicit PostScript resource capability for {name:?}"))?;
+        (self.read)(path)
+    }
+
+    fn eps(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        let path = self
+            .eps
+            .get(name)
+            .ok_or("no explicit named EPS resource capability")?;
+        (self.read)(path)
+    }
 }
 
 struct PaintFont {

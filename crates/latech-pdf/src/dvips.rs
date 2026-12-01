@@ -6,20 +6,28 @@ use crate::{
     postscript::{Draw, Vm},
 };
 use latech_core::Origin;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 mod color;
+mod eps;
 use color::{Colors, Program};
+use eps::Inclusion;
 
 const SP_TO_BP: f64 = 7200. / (7227. * 65536.);
+/// Maximum encoded size of an explicit dvips header or EPS resource.
+pub const MAX_DVIPS_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Resolve an explicitly authorized PostScript header. Implementations should
+/// Resolve explicitly authorized PostScript resources. Implementations should
 /// bound reads before allocating; the backend accepts at most 4 MiB per resource
-/// and 16 MiB of resource bytes per document. Names are case-sensitive and are
-/// deduplicated exactly as requested, matching dvips's header list.
+/// and 16 MiB of resource bytes per document across both namespaces. Names are
+/// case-sensitive and are cached exactly as requested.
 pub trait SourceBackendResources {
     fn header(&mut self, name: &str) -> Result<Vec<u8>, String>;
+
+    fn eps(&mut self, _name: &str) -> Result<Vec<u8>, String> {
+        Err("no explicit named EPS resource capability".into())
+    }
 }
 
 impl<F: FnMut(&str) -> Result<Vec<u8>, String>> SourceBackendResources for F {
@@ -39,6 +47,7 @@ pub struct DvipsBackend<R> {
     resources: R,
     vm: Vm,
     loaded: BTreeSet<String>,
+    figures: BTreeMap<String, Vec<u8>>,
     resource_bytes: usize,
     failure_origin: Option<Origin>,
     special_origin: Option<Origin>,
@@ -54,6 +63,7 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
             resources,
             vm: Vm::new(),
             loaded: BTreeSet::new(),
+            figures: BTreeMap::new(),
             resource_bytes: 0,
             failure_origin: None,
             special_origin: None,
@@ -81,16 +91,7 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
             .resources
             .header(header.name)
             .map_err(|e| format!("PostScript header {:?}: {e}", header.name))?;
-        if bytes.len() > 4 * 1024 * 1024 {
-            return Err(format!("PostScript header {:?} exceeds 4 MiB", header.name));
-        }
-        self.resource_bytes = self
-            .resource_bytes
-            .checked_add(bytes.len())
-            .ok_or("PostScript resource size overflow")?;
-        if self.resource_bytes > 16 * 1024 * 1024 {
-            return Err("PostScript headers exceed 16 MiB aggregate resource budget".into());
-        }
+        self.charge_resource("header", header.name, bytes.len())?;
         for (label, code) in [
             ("pre", header.pre),
             ("resource", bytes.as_slice()),
@@ -101,6 +102,34 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
                 .map_err(|e| format!("PostScript header {:?} ({label}): {e}", header.name))?;
         }
         self.loaded.insert(header.name.to_owned());
+        Ok(())
+    }
+
+    fn load_eps(&mut self, name: &str) -> Result<(), String> {
+        if self.figures.contains_key(name) {
+            return Ok(());
+        }
+        if self.figures.len() == 64 {
+            return Err("dvips backend exceeds 64 distinct EPS resources".into());
+        }
+        let bytes = self
+            .resources
+            .eps(name)
+            .map_err(|error| format!("PostScript EPS {name:?}: {error}"))?;
+        self.charge_resource("EPS", name, bytes.len())?;
+        eps::validate(&bytes).map_err(|error| format!("PostScript EPS {name:?}: {error}"))?;
+        self.figures.insert(name.to_owned(), bytes);
+        Ok(())
+    }
+
+    fn charge_resource(&mut self, kind: &str, name: &str, bytes: usize) -> Result<(), String> {
+        if bytes > MAX_DVIPS_RESOURCE_BYTES {
+            return Err(format!("PostScript {kind} {name:?} exceeds 4 MiB"));
+        }
+        if bytes > (16 * 1024 * 1024usize).saturating_sub(self.resource_bytes) {
+            return Err("PostScript resources exceed 16 MiB aggregate resource budget".into());
+        }
+        self.resource_bytes += bytes;
         Ok(())
     }
 
@@ -189,6 +218,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             self.options.page_height_sp as f64,
         )?;
         self.loaded.clear();
+        self.figures.clear();
         self.resource_bytes = 0;
         self.failure_origin = None;
         self.special_origin = None;
@@ -213,7 +243,9 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         } else if !self.colors.preflight(special.payload, special.origin)?
             && !self.paper(special.payload)?
         {
-            parse_page_special(special.payload)?;
+            if let PageSpecial::Eps(inclusion) = parse_page_special(special.payload)? {
+                self.load_eps(inclusion.name)?;
+            }
             self.special_origin.get_or_insert(special.origin);
         }
         // A prolog may change dictionary context across its own pre/file/post,
@@ -393,6 +425,15 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
                     self.vm.run(code)?;
                     self.vm.call("@endspecial", &[])?;
                 }
+                PageSpecial::Eps(inclusion) => {
+                    let code = self
+                        .figures
+                        .get(inclusion.name)
+                        .ok_or("dvips EPS resource was not loaded by document preflight")?;
+                    inclusion
+                        .render(&mut self.vm, code)
+                        .map_err(|error| format!("PostScript EPS {:?}: {error}", inclusion.name))?;
+                }
             }
             if self.vm.showpages() != special.page_index {
                 return Err("PostScript page special emitted an unexpected page".into());
@@ -413,6 +454,7 @@ struct Header<'a> {
 enum PageSpecial<'a> {
     Raw(&'a [u8]),
     Restored(&'a [u8]),
+    Eps(Inclusion<'a>),
 }
 
 fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
@@ -432,7 +474,10 @@ fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
         }
         return Ok(PageSpecial::Raw(code));
     }
-    Err("unsupported dvips special: expected header, color/background, matching papersize, ps: program or quote program".into())
+    if let Some(inclusion) = Inclusion::parse(payload)? {
+        return Ok(PageSpecial::Eps(inclusion));
+    }
+    Err("unsupported dvips special: expected header, color/background, matching papersize, PSfile, ps: program or quote program".into())
 }
 
 fn parse_paper(payload: &[u8]) -> Result<Option<[i64; 2]>, String> {

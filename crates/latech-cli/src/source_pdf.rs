@@ -17,7 +17,7 @@ use std::{
     rc::Rc,
 };
 
-const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--managed-output path] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\nSource execution and real shipouts; font-program bindings are explicit. --dvips-map reads supplied PFB and literal ReEncodeFont records for otherwise unbound TFM names. --format restores an explicitly selected native snapshot for this engine revision; it is exclusive with --init and inherits its saved input mode. Search roots and output grants are supplied by the current command. Input defaults to Unicode scalars; classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. --texmf-tree parses directory/ls-R once for init and job: local/-I roots precede ordered trees, text searches tex/latex then tex/generic, and TFM metrics search fonts/tfm. Equal-tier collisions require disambiguation; database names match exactly. This bounded LaTeX policy does not read kpathsea configuration, scan directories, or discover graphics/font programs. The optional bounded dvips backend executes supplied tex.pro and discovered header programs, then actual page/paint procedures; tex.pro requires an explicit --ps-header capability. General PostScript fonts, IO and other special forms are unsupported. Unimplemented executed operations fail before PDF/AUX publication. See docs/SOURCE-PDF.md.\n";
+const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\nSource execution and real shipouts; font-program bindings are explicit. --dvips-map reads supplied PFB and literal ReEncodeFont records for otherwise unbound TFM names. --format restores an explicitly selected native snapshot for this engine revision; it is exclusive with --init and inherits its saved input mode. Search roots and output grants are supplied by the current command. Input defaults to Unicode scalars; classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. --texmf-tree parses directory/ls-R once for init and job: local/-I roots precede ordered trees, text searches tex/latex then tex/generic, and TFM metrics search fonts/tfm. Equal-tier collisions require disambiguation; database names match exactly. This bounded LaTeX policy does not read kpathsea configuration, scan directories, or discover graphics/font programs. The optional bounded dvips backend executes supplied tex.pro and discovered header programs, then actual page/paint procedures; tex.pro requires an explicit --ps-header capability. --eps grants a named ASCII vector EPS file to dvips PSfile specials. Grant special.pro with --ps-header. General PostScript fonts, IO and other special forms are unsupported. Unimplemented executed operations fail before PDF/AUX publication. See docs/SOURCE-PDF.md.\n";
 
 struct Config {
     input: PathBuf,
@@ -34,10 +34,8 @@ struct Config {
 }
 
 fn assignment(value: OsString, map: &mut BTreeMap<String, String>) -> Result<(), Box<dyn Error>> {
-    let value = value.to_str().ok_or("font mapping must be UTF-8")?;
-    let (key, path) = value
-        .split_once('=')
-        .ok_or("mapping requires tex-name=path")?;
+    let value = value.to_str().ok_or("mapping must be UTF-8")?;
+    let (key, path) = value.split_once('=').ok_or("mapping requires name=path")?;
     if key.is_empty() || path.is_empty() || map.len() == 256 {
         return Err(
             "mapping names/paths must be nonempty; at most 256 mappings are allowed".into(),
@@ -69,6 +67,7 @@ impl Config {
             interaction: None,
         };
         let mut ps_headers = BTreeMap::new();
+        let mut eps = BTreeMap::new();
         let mut dvips = false;
         let mut output_seen = false;
         let mut paper_seen = false;
@@ -155,6 +154,9 @@ impl Config {
                     args.next().ok_or("--ps-header requires name=path")?,
                     &mut ps_headers,
                 )?,
+                Some("--eps") => {
+                    assignment(args.next().ok_or("--eps requires name=path")?, &mut eps)?
+                }
                 Some("--managed-output") if value.managed.len() < 256 => {
                     value.managed.push(PathBuf::from(
                         args.next().ok_or("--managed-output requires a path")?,
@@ -203,9 +205,12 @@ impl Config {
         if dvips {
             value.paint.backend = SourceBackend::Dvips {
                 headers: ps_headers,
+                eps,
             };
         } else if !ps_headers.is_empty() {
             return Err("--ps-header requires --backend dvips".into());
+        } else if !eps.is_empty() {
+            return Err("--eps requires --backend dvips".into());
         }
         Ok(value)
     }

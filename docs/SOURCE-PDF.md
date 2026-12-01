@@ -184,11 +184,36 @@ It is loaded after explicit headers, matching dvips's prescan ordering. Raw
 programs may preserve save state across adjacent specials, as used by pict2e.
 Draws carry their VM page-submission index; painting after a page's `showpage`
 is rejected instead of being appended to that already submitted native page.
-The `ps::` positioning variants, `plotfile`, EPS file inclusion and other special
-protocols are rejected. A `papersize=width,height` declaration is accepted only
-when it matches the configured `--paper-sp` dimensions. Dimensions use dvips's
-integer unit conversion and decimal precision; a mismatch reports the required
-scaled-point pair. Changing PDF page geometry from a special is unsupported.
+The `ps::` positioning variants, `plotfile`, and shell-command specials are
+unsupported. A `papersize=width,height` declaration is accepted only when it
+matches the configured `--paper-sp` dimensions. Dimensions use dvips's integer
+unit conversion and decimal precision. A mismatch reports the required
+scaled-point pair.
+
+Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
+figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`
+and supply the actual `special.pro` header. The name is case-sensitive and
+quoted names can contain spaces. The CLI and LSP resolve mapped paths through
+their normal resource search order. TeX reads bounding-box metadata through
+its input provider, so point the grant at the same EPS file visible to the
+source job. A saved format needs the same per-job resource grants. The job
+protects each resolved EPS file from replacement by its PDF or generated
+outputs. LSP and browser profiles specify these grants in their `eps` maps.
+
+The backend runs one inclusion at its position in the shipped page. It passes
+the bounding box, sizing, offsets, scaling, rotation and clipping options to
+`special.pro` in the order they appear. Each placement executes the EPS in
+an isolated PostScript VM with the transform and clip produced by the real
+`@setspecial`. Drawing operations enter the native PDF as vector fills and
+strokes. Each placement starts from fresh dictionaries, even when it reuses
+the same cached EPS bytes. `special.pro` suppresses ordinary page operators
+such as `showpage` inside the EPS.
+
+EPS supports the existing bounded paths, colors, clip, affine transform,
+and procedure operators. Text and font programs, raster images, binary EPS
+and DSC data sections are unsupported. Each figure must define the
+PostScript procedures it uses outside the supported language. Unknown
+executed operations fail with the EPS name at the source special.
 
 Color specials execute through the supplied `color.pro`; authorize it with
 `--ps-header color.pro=D:/texlive/2026/texmf-dist/dvips/base/color.pro`. It follows
@@ -213,8 +238,9 @@ device-color conversions. HSB and custom color-space/transfer operators remain
 unsupported when executed. Color programs with comments, embedded line breaks
 or NUL bytes require unsupported driver stream/stack behavior and are rejected.
 
-Limits include 64 distinct resources, 4 MiB per resource, 16 MiB of resource
-bytes, 16 MiB of cumulative VM allocation, one million parser/execution steps,
+Limits include 64 distinct headers and 64 distinct EPS names, 4 MiB per
+resource, 16 MiB of combined resource bytes, 16 MiB of cumulative VM
+allocation, one million parser/execution steps,
 4,096 operands/dash entries and 128 execution/dictionary/graphics frames. The existing bounded
 display-list cache remains independent. Color plans have their own 16 MiB
 cumulative allocation budget, a 128-entry stack, 64 KiB command limit and

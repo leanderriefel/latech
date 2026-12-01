@@ -13,9 +13,9 @@ export interface SourceFile {
 }
 export interface BinarySource {
   path: string; byteLength: number; loadedFrom: Origin;
-  /** A size/existence dependency; actual font bytes remain protected inputs. */
+  /** A size or existence dependency. Byte-loaded resources are protected inputs. */
   metadataOnly: boolean;
-  /** Explicitly declared replaceable job metadata, never a byte-loaded font. */
+  /** Explicitly declared replaceable job metadata. */
   managed: boolean;
 }
 export interface GeneratedFile { path: string; text: string; origin: Origin }
@@ -27,7 +27,7 @@ export interface SourceMap {
   mainSource: number;
   /** Number of immutable binary/metadata dependencies inherited from a saved format. */
   binaryMain: number;
-  /** Loaded font metrics/outlines, with the TeX command that requested each file. */
+  /** Loaded binary resources and metadata dependencies with their source origins. */
   binarySources: BinarySource[];
   /** Staged immediate TeX text outputs; WASM performs no filesystem writes. */
   generatedFiles: GeneratedFile[];
@@ -152,6 +152,8 @@ export interface SourcePdfRequest {
   backend?: "native" | "dvips";
   /** Maps PostScript header names to virtual resource paths for the dvips backend. */
   psHeaders?: Readonly<Record<string, string>>;
+  /** Maps dvips PSfile names to exact virtual EPS resources. Supply graphicx EPS files in files so TeX can read the BoundingBox. */
+  eps?: Readonly<Record<string, string>>;
   /** Virtual text output paths explicitly allowed to replace a prior job artifact. */
   managedOutputs?: readonly string[];
   maxTokens?: number;
@@ -288,7 +290,7 @@ const sourcePdfExportedFunctions = [
 ] as const;
 const sourcePdfJobFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "fontMap",
-  "encodings", "backend", "psHeaders", "managedOutputs", "maxTokens", "clock", "paper",
+  "encodings", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
 ] as const;
 const sourcePdfRequestFields = [...sourcePdfJobFields, "format"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
@@ -511,6 +513,7 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { 
     encodings: stringRecord(checked.encodings, "encodings", MAX_SOURCE_FILES),
     backend,
     psHeaders: stringRecord(checked.psHeaders, "psHeaders", MAX_SOURCE_FILES),
+    eps: stringRecord(checked.eps, "eps", MAX_SOURCE_FILES),
     managedOutputs: sourceStringList(checked.managedOutputs, "managedOutputs", MAX_SOURCE_FILES),
     maxTokens,
     clock: jobClock(checked.clock),
