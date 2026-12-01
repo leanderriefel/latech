@@ -3708,3 +3708,17 @@ pages exactly. Extracted text matches the reference. All three native and
 reference pages were inspected. The TypeScript/WASM API reproduces both
 native PDFs and auxiliary files byte-for-byte, and framed LSP diagnostics
 execute the final report with the same source format.
+
+## Standard book with front matter and bibliography (2026-12-01)
+
+The installed `book` class compiles through the native saved kernel with
+`twoside` and `openright`. The document exercises a title page, front matter,
+a table of contents, running heads, chapter and appendix references, a
+numbered list, and a bibliography citation across two passes.
+
+Both passes match the reference's 13 pages, complete ordered DVI glyph
+geometry, AUX and TOC bytes, and reference messages. The first pass has 686
+glyphs and the second has 771. Raw text extraction matches pdfLaTeX on both
+passes. Layout extraction adds one empty line in the native list. All 13 final
+pages were reviewed side by side at 90 DPI. Eight raster pages match exactly.
+The other five differ by 25 to 171 pixels per page.

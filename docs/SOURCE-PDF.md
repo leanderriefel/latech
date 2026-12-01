@@ -252,6 +252,25 @@ external TeX or PostScript engine. This article uses the explicit larger token
 budget to run initialization with `--init`. To reuse that work, save the same
 initialization with `make-format` and pass its snapshot with `--format`.
 
+With a saved classic-byte LaTeX format, run the standard [`book` example](../examples/source-latex/book.tex)
+twice. The first run writes the labels, citations, and table of contents. The
+second run reads those files and resolves the references.
+
+```powershell
+$texData = 'D:/texlive/2026/texmf-dist'
+foreach ($pass in 1..2) {
+  ./target/release/latech source-pdf examples/source-latex/book.tex `
+    --format target/latex.ltf --input-mode classic-bytes --texmf-tree $texData `
+    -I "$texData/fonts/type1/public/amsfonts/cm" `
+    --dvips-map "$texData/fonts/map/dvips/amsfonts/cm.map" `
+    --max-tokens 512000000 --backend dvips --paper-sp 39158276 55380990 `
+    --ps-header "tex.pro=$texData/dvips/base/tex.pro" `
+    --ps-header "l3backend-dvips.pro=$texData/dvips/l3backend/l3backend-dvips.pro" `
+    --managed-output book.aux --managed-output book.toc -o target/upstream-book.pdf
+  if ($LASTEXITCODE -ne 0) { throw "Book pass $pass failed" }
+}
+```
+
 The actual class footnote example uses six additional small-size font bindings:
 
 ```powershell

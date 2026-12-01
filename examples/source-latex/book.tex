@@ -1,0 +1,39 @@
+\documentclass[10pt,a4paper,twoside,openright]{book}
+\title{The Field Notebook}
+\author{A. Researcher}
+\date{2026}
+\begin{document}
+\frontmatter
+\maketitle
+\tableofcontents
+\chapter{Preface}
+This notebook explains our field observations and the vocabulary used in them.
+\mainmatter
+\chapter{Observations}\label{ch:field}
+\section{The survey}\label{sec:survey}
+We record three measurements and compare them with the data in
+Appendix~\ref{ch:data}, page~\pageref{ch:data}.
+\begin{quote}
+  A short record keeps the original observation and its units together.
+\end{quote}
+\begin{enumerate}
+\item Select a site.
+\item Write the measurements and their units.
+\item Return to the site at the same time the next day.
+\end{enumerate}
+Consult the reference~\cite{record} for a description of the method.
+\chapter{Interpretation}
+See Chapter~\ref{ch:field} and Section~\ref{sec:survey} for the original survey.
+\appendix
+\chapter{Data}\label{ch:data}
+Every measurement was recorded during the same hour of the day.
+\backmatter
+\begin{thebibliography}{9}
+\bibitem{record} A. Researcher, \emph{The Survey Record}, 2026.
+\end{thebibliography}
+\makeatletter
+\typeout{CHECK:Data=\expandafter\meaning\csname r@ch:data\endcsname}
+\typeout{CHECK:Record=\meaning\b@record}
+\typeout{CHECK:LastPage=\thepage}
+\makeatother
+\end{document}
