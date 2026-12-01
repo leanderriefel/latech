@@ -3,6 +3,7 @@
 //! Dimension and glue scanners share the category-aware lazy expansion stream;
 //! units, expression intermediates, and register undo never pass through floats.
 
+use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
 use super::{
     CatCode, InputFrame, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
     TexTokenKind,
@@ -141,7 +142,7 @@ impl ScannedMeasurement {
 
 #[derive(Clone, Copy, PartialEq)]
 enum RegisterValue {
-    Dimen(i64),
+    Dimen(Option<i64>),
     Skip(Option<RegisterGlue>),
     Muskip(Option<RegisterGlue>),
 }
@@ -157,7 +158,9 @@ impl RegisterValue {
 
     fn scanned(self) -> ScannedMeasurement {
         match self {
-            Self::Dimen(width) => ScannedMeasurement::fresh(Glue::scalar(width)),
+            Self::Dimen(width) => {
+                ScannedMeasurement::fresh(Glue::scalar(width.unwrap_or_default()))
+            }
             Self::Skip(Some(value)) | Self::Muskip(Some(value)) => ScannedMeasurement {
                 glue: value.glue,
                 id: Some(value.id),
@@ -232,20 +235,33 @@ impl Default for State {
 impl State {
     fn register_value(&self, kind: RegisterKind, index: u16) -> RegisterValue {
         match kind {
-            RegisterKind::Dimen => RegisterValue::Dimen(self.dimension(index)),
+            RegisterKind::Dimen => RegisterValue::Dimen(match index {
+                // An absent PDF page dimension reads as zero in TeX but still
+                // selects the legacy paper policy when neither slot was set.
+                PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT => self.assigned_dimension(index),
+                _ => Some(self.dimension(index)),
+            }),
             RegisterKind::Skip => RegisterValue::Skip(self.skip.get(&index).copied()),
             RegisterKind::Muskip => RegisterValue::Muskip(self.muskip.get(&index).copied()),
         }
     }
 
     fn dimension(&self, index: u16) -> i64 {
-        self.dimen.get(&index).copied().unwrap_or_default()
+        self.assigned_dimension(index).unwrap_or_default()
+    }
+
+    pub(super) fn assigned_dimension(&self, index: u16) -> Option<i64> {
+        self.dimen.get(&index).copied()
     }
 
     fn store_register(&mut self, index: u16, value: RegisterValue) {
         let (table, spec) = match value {
             RegisterValue::Dimen(width) => {
-                self.dimen.insert(index, width);
+                if let Some(width) = width {
+                    self.dimen.insert(index, width);
+                } else {
+                    self.dimen.remove(&index);
+                }
                 return;
             }
             RegisterValue::Skip(value) => (&mut self.skip, value),
@@ -297,7 +313,7 @@ impl State {
     pub(super) fn decode_format(
         d: &mut super::format_io::Decoder<'_>,
     ) -> super::format_io::Result<Self> {
-        let count = d.count(usize::from(MAX_REGISTER) + 22, 10)?;
+        let count = d.count(usize::from(MAX_REGISTER) + 24, 10)?;
         let mut dimen = format_map(d, count)?;
         for _ in 0..count {
             let index = d.u16()?;
@@ -410,7 +426,10 @@ pub(super) fn decode_format_dimension(
 fn valid_format_register(kind: RegisterKind, index: u16) -> bool {
     index <= MAX_REGISTER
         || match kind {
-            RegisterKind::Dimen => matches!(index, 40000..=40002 | 40012 | 40013 | 42000..=42015),
+            RegisterKind::Dimen => matches!(
+                index,
+                40000..=40002 | 40012 | 40013 | 42000..=42015 | PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT
+            ),
             RegisterKind::Skip => matches!(index, 40010 | 40011 | 40014 | 40015 | 43000..=43010),
             RegisterKind::Muskip => matches!(index, 44000..=44002),
         }
@@ -685,7 +704,7 @@ impl TexEngine<'_> {
 
     pub(super) fn clear_measurement(&mut self, kind: RegisterKind, index: u16) {
         let value = match kind {
-            RegisterKind::Dimen => RegisterValue::Dimen(0),
+            RegisterKind::Dimen => RegisterValue::Dimen(Some(0)),
             RegisterKind::Skip => RegisterValue::Skip(None),
             RegisterKind::Muskip => RegisterValue::Muskip(None),
         };
@@ -693,7 +712,7 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn set_dimension_value(&mut self, index: u16, value: i64, global: bool) {
-        self.set_measurement_value(index, RegisterValue::Dimen(value), global);
+        self.set_measurement_value(index, RegisterValue::Dimen(Some(value)), global);
     }
 
     fn assign_measurement_value(
@@ -705,7 +724,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let value = match kind {
-            RegisterKind::Dimen => RegisterValue::Dimen(scanned.glue.width),
+            RegisterKind::Dimen => RegisterValue::Dimen(Some(scanned.glue.width)),
             RegisterKind::Skip => RegisterValue::Skip(self.register_glue(scanned, true, origin)?),
             RegisterKind::Muskip => {
                 RegisterValue::Muskip(self.register_glue(scanned, true, origin)?)

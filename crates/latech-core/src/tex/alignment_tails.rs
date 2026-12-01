@@ -399,6 +399,7 @@ impl TexEngine<'_> {
             tail.nodes.iter().any(|node| match node {
                 BoxNode::Box { origin, .. }
                 | BoxNode::Rule { origin, .. }
+                | BoxNode::Image { origin, .. }
                 | BoxNode::Glue { origin, .. }
                 | BoxNode::Kern { origin, .. }
                 | BoxNode::Penalty { origin, .. } => origin.expansion == Some(trace),

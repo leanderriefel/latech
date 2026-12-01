@@ -1,6 +1,7 @@
 //! Source-profile TeX page execution, separate from native article layout.
 use super::boxes::{BoxNode, TexBox};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
+use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
 use super::*;
 
 const IGNORE_DEPTH: i64 = -65_536_000;
@@ -19,6 +20,9 @@ pub struct ShippedPage {
     /// TeX's driver offsets captured at this shipout, before later assignments.
     pub hoffset_sp: i64,
     pub voffset_sp: i64,
+    /// pdfTeX paper parameters at shipout. Zero derives that axis from the
+    /// shipped box and driver offsets. Absence selects legacy paper sizing.
+    pub pdf_page_dimensions_sp: Option<[i64; 2]>,
     pub origin: Origin,
     pub(crate) value: Rc<TexBox>,
     specials: Vec<super::specials::ShippedSpecial>,
@@ -621,6 +625,13 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "shipped page dimensions exceed TeX's maximum"));
         }
+        let pdf_page_dimensions_sp = match (
+            self.measurements.assigned_dimension(PDF_PAGE_WIDTH),
+            self.measurements.assigned_dimension(PDF_PAGE_HEIGHT),
+        ) {
+            (None, None) => None,
+            (width, height) => Some([width.unwrap_or_default(), height.unwrap_or_default()]),
+        };
         let mut specials = Vec::new();
         self.execute_shipout_nodes(&value, 0, &mut specials, false)?;
         self.page.shipped.try_reserve(1).map_err(|_| {
@@ -634,6 +645,7 @@ impl TexEngine<'_> {
             voffset_sp: self
                 .measurement_value(RegisterKind::Dimen, super::parameters::V_OFFSET)
                 .width,
+            pdf_page_dimensions_sp,
             width_sp: value.width,
             height_sp: value.height,
             depth_sp: value.depth,
@@ -729,6 +741,13 @@ impl TexEngine<'_> {
                     advance
                 }
                 BoxNode::Glyph(glyph) => glyph.width,
+                BoxNode::Image { image, .. } => {
+                    if horizontal {
+                        image.width
+                    } else {
+                        image.extent()
+                    }
+                }
                 BoxNode::Kern { width, .. } | BoxNode::MathBoundary { width, .. } => *width,
                 BoxNode::Rule {
                     width,

@@ -1,6 +1,15 @@
-//! Minimal deterministic RGBA PNG serialization: native CRC/Adler and stored DEFLATE.
+//! Native PNG encoding and decoding.
+
+mod decoder;
+mod deflate;
+
+pub use decoder::{
+    MAX_PNG_INPUT_BYTES, PngColor, PngError, PngImage, PngPixelDimensions, PngTransparency,
+    decode_png,
+};
 
 const MAX_PIXELS: usize = 4_194_304;
+const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 const fn crc_table() -> [u32; 256] {
     let mut table = [0_u32; 256];
@@ -23,14 +32,31 @@ const fn crc_table() -> [u32; 256] {
 }
 const CRC_TABLE: [u32; 256] = crc_table();
 
+fn chunk_crc(kind: &[u8; 4], data: &[u8]) -> u32 {
+    let crc = kind.iter().chain(data).fold(u32::MAX, |crc, &byte| {
+        CRC_TABLE[((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8)
+    });
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for block in data.chunks(5552) {
+        for &byte in block {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= 65_521;
+        b %= 65_521;
+    }
+    (b << 16) | a
+}
+
 fn chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     output.extend_from_slice(&(data.len() as u32).to_be_bytes());
     output.extend_from_slice(kind);
     output.extend_from_slice(data);
-    let crc = kind.iter().chain(data).fold(u32::MAX, |crc, &byte| {
-        CRC_TABLE[((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8)
-    });
-    output.extend_from_slice(&(!crc).to_be_bytes());
+    output.extend_from_slice(&chunk_crc(kind, data).to_be_bytes());
 }
 
 /// Encode top-down straight-alpha RGBA pixels without an external image codec.
@@ -62,18 +88,9 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
         zlib.extend_from_slice(&(!len).to_le_bytes());
         zlib.extend_from_slice(block);
     }
-    let (mut a, mut b) = (1_u32, 0_u32);
-    for block in filtered.chunks(5552) {
-        for &byte in block {
-            a += u32::from(byte);
-            b += a;
-        }
-        a %= 65_521;
-        b %= 65_521;
-    }
-    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    zlib.extend_from_slice(&adler32(&filtered).to_be_bytes());
     let mut output = Vec::with_capacity(zlib.len() + 57);
-    output.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    output.extend_from_slice(SIGNATURE);
     let mut header = [0_u8; 13];
     header[..4].copy_from_slice(&(width as u32).to_be_bytes());
     header[4..8].copy_from_slice(&(height as u32).to_be_bytes());

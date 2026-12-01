@@ -1,0 +1,375 @@
+use crate::{Pdf, source::allocate_id};
+use latech_core::{PngColor, PngImage, PngTransparency};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::rc::Rc;
+
+mod srgb;
+
+const MAX_IMAGES: usize = 4096;
+const MAX_EMBEDDED_IMAGE_BYTES: usize = 256 * 1024 * 1024;
+const RENDERING_INTENTS: [&str; 4] = [
+    "Perceptual",
+    "RelativeColorimetric",
+    "Saturation",
+    "AbsoluteColorimetric",
+];
+
+#[derive(Clone, Copy)]
+enum ColorModel {
+    Gray,
+    Rgb,
+}
+
+impl ColorModel {
+    fn components(self) -> usize {
+        match self {
+            Self::Gray => 1,
+            Self::Rgb => 3,
+        }
+    }
+
+    fn device_space(self) -> &'static str {
+        match self {
+            Self::Gray => "/DeviceGray",
+            Self::Rgb => "/DeviceRGB",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ImageResource {
+    id: u32,
+    has_soft_mask: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CalibratedColor {
+    profile_id: u32,
+    intent: &'static str,
+}
+
+enum RasterObject {
+    Profile {
+        id: u32,
+        model: ColorModel,
+    },
+    Image {
+        resource: ImageResource,
+        image: Rc<PngImage>,
+        mask_id: Option<u32>,
+        model: ColorModel,
+        color: Option<CalibratedColor>,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct RasterImages {
+    by_image: BTreeMap<*const PngImage, ImageResource>,
+    objects: Vec<RasterObject>,
+    profiles: [Option<u32>; 2],
+    sample_bytes: usize,
+}
+
+impl RasterImages {
+    pub(super) fn register(
+        &mut self,
+        image: &Rc<PngImage>,
+        next_id: &mut u32,
+    ) -> Result<(), String> {
+        let identity = Rc::as_ptr(image);
+        if self.by_image.contains_key(&identity) {
+            return Ok(());
+        }
+        if self.by_image.len() >= MAX_IMAGES {
+            return Err("source PDF exceeds the 4096-image limit".into());
+        }
+
+        let model = match image.color {
+            PngColor::Gray => ColorModel::Gray,
+            PngColor::Rgb | PngColor::Indexed { .. } => ColorModel::Rgb,
+        };
+        let bytes = validate_samples(image, model)?;
+        if bytes > MAX_EMBEDDED_IMAGE_BYTES - self.sample_bytes {
+            return Err("source PDF embedded raster samples exceed 256 MiB".into());
+        }
+
+        let color = match image.srgb_intent {
+            Some(intent) => {
+                let intent = *RENDERING_INTENTS
+                    .get(usize::from(intent))
+                    .ok_or("invalid PNG sRGB rendering intent")?;
+                let slot = &mut self.profiles[model as usize];
+                let profile_id = match *slot {
+                    Some(id) => id,
+                    None => {
+                        let id = allocate_id(next_id)?;
+                        self.objects.push(RasterObject::Profile { id, model });
+                        *slot = Some(id);
+                        id
+                    }
+                };
+                Some(CalibratedColor { profile_id, intent })
+            }
+            None => None,
+        };
+        let has_soft_mask = matches!(image.transparency, PngTransparency::Alpha { .. });
+        let mask_id = if has_soft_mask
+            || matches!(image.transparency, PngTransparency::ColorKey(_))
+                && image.bits_per_component == 16
+        {
+            Some(allocate_id(next_id)?)
+        } else {
+            None
+        };
+        let resource = ImageResource {
+            id: allocate_id(next_id)?,
+            has_soft_mask,
+        };
+        self.by_image.insert(identity, resource);
+        self.objects.push(RasterObject::Image {
+            resource,
+            image: Rc::clone(image),
+            mask_id,
+            model,
+            color,
+        });
+        self.sample_bytes += bytes;
+        Ok(())
+    }
+
+    pub(super) fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
+        for object in &self.objects {
+            match object {
+                RasterObject::Profile { id, model } => {
+                    let entries = format!(
+                        " /N {} /Alternate {}",
+                        model.components(),
+                        model.device_space()
+                    );
+                    pdf.stream_with_entries(*id, &srgb::profile(*model), None, entries.as_bytes());
+                }
+                RasterObject::Image {
+                    resource,
+                    image,
+                    mask_id,
+                    model,
+                    color,
+                } => {
+                    write_image(pdf, resource.id, image, *mask_id, *model, *color)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PageImages {
+    resources: BTreeSet<u32>,
+    has_soft_mask: bool,
+}
+
+impl PageImages {
+    pub(super) fn paint(
+        &mut self,
+        images: &RasterImages,
+        image: &Rc<PngImage>,
+        position: [f64; 2],
+        size: [f64; 2],
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let resource = images
+            .by_image
+            .get(&Rc::as_ptr(image))
+            .ok_or("source PDF image was not registered")?;
+        self.resources.insert(resource.id);
+        self.has_soft_mask |= resource.has_soft_mask;
+        let [x, y] = position;
+        let [width, height] = size;
+        let id = resource.id;
+        put!(
+            content,
+            "q\n{width:.10} 0 0 {height:.10} {x:.10} {y:.10} cm\n/Im{id} Do\nQ\n"
+        );
+        Ok(())
+    }
+
+    pub(super) fn write_resources(&self, body: &mut Vec<u8>) {
+        if self.resources.is_empty() {
+            return;
+        }
+        body.extend_from_slice(b" /XObject <<");
+        for id in &self.resources {
+            put!(body, " /Im{id} {id} 0 R");
+        }
+        body.extend_from_slice(b" >>");
+    }
+
+    pub(super) fn write_group(&self, body: &mut Vec<u8>) {
+        if self.has_soft_mask {
+            body.extend_from_slice(
+                b" /Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true >>",
+            );
+        }
+    }
+}
+
+fn write_image(
+    pdf: &mut Pdf,
+    id: u32,
+    image: &PngImage,
+    mask_id: Option<u32>,
+    model: ColorModel,
+    color: Option<CalibratedColor>,
+) -> Result<(), String> {
+    let mut entries = image_entries(image, image.bits_per_component);
+    entries.extend_from_slice(b" /ColorSpace ");
+    if matches!(image.color, PngColor::Indexed { .. }) {
+        entries.extend_from_slice(b"[/Indexed ");
+    }
+    if let Some(color) = color {
+        put!(entries, "[/ICCBased {} 0 R]", color.profile_id);
+    } else {
+        entries.extend_from_slice(model.device_space().as_bytes());
+    }
+    if let PngColor::Indexed { palette } = &image.color {
+        put!(entries, " {} <", palette.len() / 3 - 1);
+        for byte in palette {
+            put!(entries, "{byte:02X}");
+        }
+        entries.extend_from_slice(b">]");
+    }
+    if let Some(color) = color {
+        put!(entries, " /Intent /{}", color.intent);
+    }
+    match (&image.transparency, mask_id) {
+        (PngTransparency::Opaque, None) => {}
+        (PngTransparency::ColorKey(key), None) => {
+            entries.extend_from_slice(b" /Mask [");
+            for component in key {
+                put!(entries, " {component} {component}");
+            }
+            entries.extend_from_slice(b" ]");
+        }
+        (PngTransparency::ColorKey(key), Some(mask_id)) => {
+            let samples = stencil_mask(image, key)?;
+            let mut mask_entries = image_entries(image, 1);
+            mask_entries.extend_from_slice(b" /ImageMask true");
+            pdf.stream_with_entries(mask_id, &samples, None, &mask_entries);
+            put!(entries, " /Mask {mask_id} 0 R");
+        }
+        (
+            PngTransparency::Alpha {
+                bits_per_component,
+                samples,
+            },
+            Some(mask_id),
+        ) => {
+            let mut mask_entries = image_entries(image, *bits_per_component);
+            mask_entries.extend_from_slice(b" /ColorSpace /DeviceGray");
+            pdf.stream_with_entries(mask_id, samples, None, &mask_entries);
+            put!(entries, " /SMask {mask_id} 0 R");
+        }
+        _ => unreachable!("mask IDs follow the registered raster transparency"),
+    }
+    pdf.stream_with_entries(id, &image.samples, None, &entries);
+    Ok(())
+}
+
+fn stencil_mask(image: &PngImage, key: &[u16]) -> Result<Vec<u8>, String> {
+    // Consumers can truncate 16-bit samples before applying a color-key array.
+    // Compare the original channels and transport the exact binary mask instead.
+    let width = image.width as usize;
+    let length = sample_length(image, 1, 1).ok_or("source PDF mask sample size overflow")?;
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(length)
+        .map_err(|_| "could not allocate source PDF image mask")?;
+    samples.resize(length, 0);
+    let mut key_bytes = [0; 6];
+    for (bytes, value) in key_bytes.chunks_exact_mut(2).zip(key) {
+        bytes.copy_from_slice(&value.to_be_bytes());
+    }
+    let key = &key_bytes[..key.len() * 2];
+    let color_rows = image.samples.chunks_exact(width * key.len());
+    for (row, mask) in color_rows.zip(samples.chunks_exact_mut(width.div_ceil(8))) {
+        for (x, pixel) in row.chunks_exact(key.len()).enumerate() {
+            if pixel == key {
+                mask[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    Ok(samples)
+}
+
+fn image_entries(image: &PngImage, bits: u8) -> Vec<u8> {
+    format!(
+        " /Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent {bits}",
+        image.width, image.height
+    )
+    .into_bytes()
+}
+
+fn validate_samples(image: &PngImage, model: ColorModel) -> Result<usize, String> {
+    if image.width == 0 || image.height == 0 {
+        return Err("source PDF image has zero pixel dimensions".into());
+    }
+    let bits = image.bits_per_component;
+    let (components, palette_bytes) = match &image.color {
+        PngColor::Gray if matches!(bits, 1 | 2 | 4 | 8 | 16) => (1, 0),
+        PngColor::Rgb if matches!(bits, 8 | 16) => (3, 0),
+        PngColor::Indexed { palette }
+            if matches!(bits, 1 | 2 | 4 | 8)
+                && !palette.is_empty()
+                && palette.len().is_multiple_of(3)
+                && palette.len() / 3 <= 1 << bits =>
+        {
+            (1, palette.len())
+        }
+        _ => return Err("source PDF image has an invalid PNG color model or sample depth".into()),
+    };
+    if sample_length(image, components, bits) != Some(image.samples.len()) {
+        return Err("source PDF image has an invalid sample length".into());
+    }
+    let mask_bytes = match &image.transparency {
+        PngTransparency::Opaque => 0,
+        PngTransparency::ColorKey(key) => {
+            if palette_bytes != 0
+                || key.len() != model.components()
+                || key.iter().any(|&value| u32::from(value) >= 1u32 << bits)
+            {
+                return Err("source PDF image has an invalid color-key mask".into());
+            }
+            if bits == 16 {
+                sample_length(image, 1, 1).ok_or("source PDF mask sample size overflow")?
+            } else {
+                0
+            }
+        }
+        PngTransparency::Alpha {
+            bits_per_component,
+            samples,
+        } => {
+            if !matches!(bits_per_component, 8 | 16)
+                || sample_length(image, 1, *bits_per_component) != Some(samples.len())
+            {
+                return Err("source PDF image has an invalid alpha sample depth or length".into());
+            }
+            samples.len()
+        }
+    };
+    image
+        .samples
+        .len()
+        .checked_add(palette_bytes)
+        .and_then(|bytes| bytes.checked_add(mask_bytes))
+        .ok_or_else(|| "source PDF raster sample size overflow".into())
+}
+
+fn sample_length(image: &PngImage, components: usize, bits: u8) -> Option<usize> {
+    (image.width as usize)
+        .checked_mul(components * usize::from(bits))?
+        .div_ceil(8)
+        .checked_mul(image.height as usize)
+}

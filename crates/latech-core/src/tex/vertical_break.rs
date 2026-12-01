@@ -106,6 +106,11 @@ pub(super) fn select(
                 depth = value.depth;
                 None
             }
+            Some(BoxNode::Image { image, origin }) => {
+                height = sum(sum(height, depth, *origin)?, image.height, *origin)?;
+                depth = image.depth;
+                None
+            }
             Some(BoxNode::Rule {
                 height: h,
                 depth: d,
@@ -230,6 +235,7 @@ fn precedes_break(node: &BoxNode) -> bool {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::Language { .. }
+            | BoxNode::Image { .. }
     )
 }
 

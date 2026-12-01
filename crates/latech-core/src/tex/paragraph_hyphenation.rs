@@ -127,6 +127,7 @@ impl TexEngine<'_> {
                     explicit: false, ..
                 }
                 | BoxNode::Special(_)
+                | BoxNode::Image { .. }
                 | BoxNode::DeferredOutput(_) => {}
                 _ => return Ok(None),
             }
@@ -243,6 +244,7 @@ impl TexEngine<'_> {
                 | BoxNode::Adjustment { .. }
                 | BoxNode::Insertion { .. }
                 | BoxNode::Special(_)
+                | BoxNode::Image { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::DeferredOutput(_) => break,
                 _ => return Ok(None),

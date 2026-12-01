@@ -256,6 +256,9 @@ impl TexEngine<'_> {
                     Some(Primitive::Stream(
                         io @ (Command::Openout | Command::Closeout | Command::Write),
                     )) => self.stream_immediate_output(io, next.origin),
+                    Some(Primitive::Image(super::images::Command::Register)) => Err(self
+                        .source_map
+                        .error(next.origin, "\\immediate\\pdfximage is unsupported")),
                     _ => {
                         self.unread(next);
                         self.lookahead_frozen = frozen;

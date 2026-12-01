@@ -27,8 +27,11 @@ pub(super) const TRACING_RESTORES: u16 = INTEGER_BASE + 29;
 pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
 pub(super) const TRACING_SCAN_TOKENS: u16 = INTEGER_BASE + 48;
 pub(super) const IGNORE_PRIMITIVE_ERROR: u16 = INTEGER_BASE + 50;
+pub(super) const PDF_IMAGE_RESOLUTION: u16 = INTEGER_BASE + 51;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
+pub(super) const PDF_PAGE_WIDTH: u16 = DIMENSION_BASE + 16;
+pub(super) const PDF_PAGE_HEIGHT: u16 = DIMENSION_BASE + 17;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -199,6 +202,7 @@ impl TexEngine<'_> {
             self.counts.insert(index, value);
             self.bind_parameter(name, Command::Integer(index));
         }
+        self.bind_parameter("pdfimageresolution", Command::Integer(PDF_IMAGE_RESOLUTION));
         for (kind, specs) in [
             (RegisterKind::Dimen, DIMENSION_SPECS),
             (RegisterKind::Skip, GLUE_SPECS),
@@ -209,6 +213,12 @@ impl TexEngine<'_> {
                     self.bind_parameter(name, Command::Measurement(kind, index));
                 }
             }
+        }
+        for (name, index) in [
+            ("pdfpagewidth", PDF_PAGE_WIDTH),
+            ("pdfpageheight", PDF_PAGE_HEIGHT),
+        ] {
+            self.bind_parameter(name, Command::Measurement(RegisterKind::Dimen, index));
         }
         for (offset, &name) in MUGLUE_NAMES.iter().enumerate() {
             let index = MUGLUE_BASE + offset as u16;

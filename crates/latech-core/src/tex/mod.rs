@@ -33,6 +33,7 @@ mod generated_input;
 mod hyphenation;
 pub use hyphenation::HyphenationPoint;
 mod display_math;
+mod images;
 mod insertions;
 mod latex;
 pub(crate) mod leaders;
@@ -194,6 +195,7 @@ enum Primitive {
     Math(math_execution::Command),
     Box(boxes::Command),
     Page(page::Command),
+    Image(images::Command),
     Mark(marks::Command),
     Insertion(insertions::Command),
     Alignment(alignments::Command),
@@ -442,6 +444,7 @@ pub struct TexEngine<'a> {
     boxes: boxes::State,
     marks: marks::State,
     page: page::State,
+    images: images::State,
     hyphenation: hyphenation::State,
     integer_parameters: [i64; 6],
     primitive_labels: Vec<(Primitive, u32)>,
@@ -530,6 +533,7 @@ impl<'a> TexEngine<'a> {
             boxes: boxes::State::default(),
             marks: marks::State::default(),
             page: page::State::default(),
+            images: images::State::default(),
             hyphenation: hyphenation::State::default(),
             integer_parameters: [92, 0, 13, 45, -1, 0],
             primitive_labels: Vec::new(),
@@ -1256,6 +1260,11 @@ impl<'a> TexEngine<'a> {
                     self.box_execution_boundary(token.origin)?;
                     self.execute_page(command, token.origin)?;
                     self.complete_primitive_assignment(Primitive::Page(command))?;
+                    continue;
+                }
+                if let Some(Primitive::Image(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_image(command, token.origin)?;
                     continue;
                 }
                 if let Some(value) = self.math_character_meaning(token.kind) {
@@ -3056,6 +3065,10 @@ impl<'a> TexEngine<'a> {
             let value = self.page_integer(command);
             return Ok(if negative { -value } else { value });
         }
+        if self.primitive_meaning(token.kind) == Some(Primitive::Image(images::Command::Last)) {
+            let value = self.images.last();
+            return Ok(if negative { -value } else { value });
+        }
         if let Some(index) = self.count_meaning(token.kind) {
             let value = self.count_value(index);
             return if negative {
@@ -3227,6 +3240,7 @@ impl<'a> TexEngine<'a> {
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Font(command)) if command.internal_integer())
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Box(command)) if command.internal_integer())
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Page(command)) if command.integer())
+            || self.primitive_meaning(token.kind) == Some(Primitive::Image(images::Command::Last))
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Character(command)) if command.internal_integer())
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Stream(command)) if command.internal_integer())
         {

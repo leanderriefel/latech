@@ -306,6 +306,12 @@ impl Painter<'_, '_, '_> {
                         return Err(self.engine.source_map().error(operation.origin(), "deferred TeX output requires source-profile shipout; native box painting cannot execute it"));
                     }
                 }
+                BoxNode::Image { origin, .. } => {
+                    return Err(self.engine.source_map().error(
+                        *origin,
+                        "PNG image placement requires source-profile shipout",
+                    ));
+                }
                 BoxNode::Special(value) => {
                     return Err(self.engine.source_map().error(value.origin, "TeX special backend interpretation is not implemented by native box painting"));
                 }

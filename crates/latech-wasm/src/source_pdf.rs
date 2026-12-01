@@ -345,21 +345,23 @@ fn paper_options(options: &Object) -> Result<SourcePdfOptions, BridgeError> {
     let mut paper = SourcePdfOptions::default();
     if let Some(value) = object_field(options, "paper")? {
         known_fields(value, &["widthSp", "heightSp", "offsetXSp", "offsetYSp"])?;
-        for (name, field) in [
-            ("widthSp", &mut paper.page_width_sp),
-            ("heightSp", &mut paper.page_height_sp),
-            ("offsetXSp", &mut paper.offset_x_sp),
-            ("offsetYSp", &mut paper.offset_y_sp),
-        ] {
-            if let Some(value) = value.get(name) {
-                *field = integer(value).ok_or_else(|| {
-                    failure(
-                        "options",
-                        format!("paper.{name} must be an integer in scaled points"),
-                    )
-                })?;
-            }
-        }
+        let dimension = |name: &str| {
+            value
+                .get(name)
+                .map(|value| {
+                    integer(value).ok_or_else(|| {
+                        failure(
+                            "options",
+                            format!("paper.{name} must be an integer in scaled points"),
+                        )
+                    })
+                })
+                .transpose()
+        };
+        paper.page_width_sp = dimension("widthSp")?;
+        paper.page_height_sp = dimension("heightSp")?;
+        paper.offset_x_sp = dimension("offsetXSp")?.unwrap_or(paper.offset_x_sp);
+        paper.offset_y_sp = dimension("offsetYSp")?.unwrap_or(paper.offset_y_sp);
     }
     Ok(paper)
 }
@@ -510,13 +512,12 @@ pub(super) fn compile(
         .validate_outputs(&job.map)
         .map_err(|error| source_error(error, &mut job.map))?;
 
-    let sp_to_bp = 7200.0 / (7227.0 * 65_536.0);
-    let dimension = |sp: i64| Number::from_f64(sp as f64 * sp_to_bp).map(Value::Number);
+    let [first_width, first_height] = painted.first_page_size_bp;
     let pages = job.pages.pages();
     let result = record([
         ("pageCount", pages.len().into()),
-        ("pageWidth", dimension(paint.paper.page_width_sp)?),
-        ("pageHeight", dimension(paint.paper.page_height_sp)?),
+        ("pageWidth", Value::Number(Number::from_f64(first_width)?)),
+        ("pageHeight", Value::Number(Number::from_f64(first_height)?)),
         ("inputMode", string(input_mode)?),
         ("diagnostics", job.diagnostics.into()),
         (

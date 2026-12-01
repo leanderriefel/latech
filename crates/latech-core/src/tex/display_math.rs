@@ -51,6 +51,7 @@ impl TexEngine<'_> {
                     BoxNode::Glyph(glyph) => (glyph.width, true),
                     BoxNode::Box { value, .. } => (value.width, true),
                     BoxNode::Rule { width, .. } => (width.unwrap_or(0), true),
+                    BoxNode::Image { image, .. } => (image.width, false),
                     BoxNode::Kern { width, .. } | BoxNode::MathBoundary { width, .. } => {
                         (*width, false)
                     }

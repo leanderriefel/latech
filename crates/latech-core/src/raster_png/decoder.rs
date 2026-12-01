@@ -1,0 +1,677 @@
+use std::{borrow::Cow, fmt};
+
+use super::{SIGNATURE, chunk_crc, deflate::inflate_zlib};
+
+/// Maximum encoded size accepted by the native PNG decoder.
+pub const MAX_PNG_INPUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SIDE: u32 = 16_384;
+const MAX_PIXELS: usize = 8_388_608;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PngImage {
+    pub width: u32,
+    pub height: u32,
+    pub bits_per_component: u8,
+    pub color: PngColor,
+    /// Top-down rows without filter bytes. Sub-byte samples are packed MSB-first
+    /// with zero row padding. Sixteen-bit samples are big-endian.
+    pub samples: Vec<u8>,
+    pub transparency: PngTransparency,
+    /// The sRGB rendering intent as stored in the PNG, if explicitly declared.
+    pub srgb_intent: Option<u8>,
+    pub pixel_dimensions: Option<PngPixelDimensions>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PngColor {
+    Gray,
+    Rgb,
+    Indexed {
+        /// Consecutive 8-bit RGB triples, in index order.
+        palette: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PngTransparency {
+    Opaque,
+    /// A native sample value per color channel identifies fully transparent pixels.
+    ColorKey(Vec<u16>),
+    Alpha {
+        bits_per_component: u8,
+        /// Straight alpha, in top-down order, big-endian at 16 bits.
+        samples: Vec<u8>,
+    },
+}
+
+/// Physical pixel density or aspect ratio from a pHYs chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PngPixelDimensions {
+    pub x: u32,
+    pub y: u32,
+    /// The density is in pixels per meter when true. Otherwise only the ratio is known.
+    pub meters: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PngError {
+    Invalid(&'static str),
+    ChunkCrc([u8; 4]),
+    UnsupportedChunk([u8; 4]),
+    Unsupported(&'static str),
+    Limit(&'static str),
+}
+
+impl fmt::Display for PngError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(reason) => write!(formatter, "invalid PNG ({reason})"),
+            Self::ChunkCrc(kind) => write!(
+                formatter,
+                "PNG CRC mismatch in {}",
+                std::str::from_utf8(kind).unwrap_or("chunk")
+            ),
+            Self::UnsupportedChunk(kind) => write!(
+                formatter,
+                "unsupported PNG chunk {}",
+                std::str::from_utf8(kind).unwrap_or("type")
+            ),
+            Self::Unsupported(reason) => write!(formatter, "unsupported PNG ({reason})"),
+            Self::Limit(reason) => write!(formatter, "PNG limit ({reason})"),
+        }
+    }
+}
+
+impl std::error::Error for PngError {}
+
+/// Decode a static PNG at its native bit depth, including Adam7 images.
+/// Images are limited to 16,384 pixels per side and 8,388,608 pixels total.
+pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
+    if input.len() > MAX_PNG_INPUT_BYTES {
+        return Err(PngError::Limit("encoded image exceeds 64 MiB"));
+    }
+    let remaining = input
+        .strip_prefix(SIGNATURE)
+        .ok_or(PngError::Invalid("signature"))?;
+    let mut chunks = Chunks { remaining };
+    let (kind, data) = chunks.next()?;
+    if &kind != b"IHDR" {
+        return Err(PngError::Invalid("IHDR must be the first chunk"));
+    }
+    let header = Header::parse(data)?;
+    let mut compressed = Cow::Borrowed(&[][..]);
+    let mut phase = ImageData::Before;
+    let mut palette = None;
+    let mut transparency = None;
+    let mut srgb_intent = None;
+    let mut pixel_dimensions = None;
+    let mut gamma = false;
+    let mut chromaticity = false;
+    let mut significant_bits = false;
+
+    loop {
+        let (kind, data) = chunks.next()?;
+        if &kind != b"IDAT" && phase == ImageData::Inside {
+            phase = ImageData::After;
+        }
+        match &kind {
+            b"IHDR" => return Err(PngError::Invalid("duplicate IHDR")),
+            b"PLTE" => {
+                if phase != ImageData::Before || palette.is_some() || transparency.is_some() {
+                    return Err(PngError::Invalid("duplicate or misplaced PLTE"));
+                }
+                header.check_palette(data)?;
+                palette = Some(data);
+            }
+            b"IDAT" => {
+                if phase == ImageData::After {
+                    return Err(PngError::Invalid("nonconsecutive IDAT chunks"));
+                }
+                if header.format == PixelFormat::Indexed && palette.is_none() {
+                    return Err(PngError::Invalid("indexed image is missing PLTE"));
+                }
+                phase = ImageData::Inside;
+                append_image_data(&mut compressed, data)?;
+            }
+            b"IEND" => {
+                if phase == ImageData::Before || !data.is_empty() || !chunks.remaining.is_empty() {
+                    return Err(PngError::Invalid("missing IDAT or invalid IEND"));
+                }
+                break;
+            }
+            b"tRNS" => {
+                if phase != ImageData::Before || transparency.is_some() {
+                    return Err(PngError::Invalid("duplicate or misplaced tRNS"));
+                }
+                header.check_transparency(data, palette)?;
+                transparency = Some(data);
+            }
+            b"pHYs" => {
+                if phase != ImageData::Before
+                    || pixel_dimensions.is_some()
+                    || data.len() != 9
+                    || data[8] > 1
+                {
+                    return Err(PngError::Invalid("invalid or misplaced pHYs"));
+                }
+                pixel_dimensions = Some(PngPixelDimensions {
+                    x: big_endian_u32(&data[..4]),
+                    y: big_endian_u32(&data[4..8]),
+                    meters: data[8] == 1,
+                });
+            }
+            b"sRGB" | b"gAMA" | b"cHRM" | b"sBIT" => {
+                if phase != ImageData::Before || palette.is_some() {
+                    return Err(PngError::Invalid("color metadata follows PLTE or IDAT"));
+                }
+                match &kind {
+                    b"sRGB" if srgb_intent.is_none() && data.len() == 1 && data[0] <= 3 => {
+                        srgb_intent = Some(data[0]);
+                    }
+                    b"gAMA" if !gamma && data.len() == 4 && big_endian_u32(data) != 0 => {
+                        gamma = true
+                    }
+                    b"cHRM" if !chromaticity && data.len() == 32 => chromaticity = true,
+                    b"sBIT" if !significant_bits && header.valid_significant_bits(data) => {
+                        significant_bits = true;
+                    }
+                    _ => return Err(PngError::Invalid("invalid or duplicate color metadata")),
+                }
+            }
+            b"acTL" | b"fcTL" | b"fdAT" => return Err(PngError::Unsupported("APNG animation")),
+            b"iCCP" | b"cICP" | b"mDCV" | b"cLLI" => return Err(PngError::UnsupportedChunk(kind)),
+            _ if kind[0].is_ascii_uppercase() => return Err(PngError::UnsupportedChunk(kind)),
+            _ => {}
+        }
+    }
+    if srgb_intent.is_none() && (gamma || chromaticity) {
+        return Err(PngError::Unsupported("gAMA/cHRM color space without sRGB"));
+    }
+
+    let filtered = inflate_zlib(&compressed, header.filtered_size())?;
+    drop(compressed);
+    let samples = decode_scanlines(&header, filtered)?;
+    let (color, samples, transparency) = prepare_samples(&header, samples, palette, transparency)?;
+    Ok(PngImage {
+        width: header.width as u32,
+        height: header.height as u32,
+        bits_per_component: header.depth,
+        color,
+        samples,
+        transparency,
+        srgb_intent,
+        pixel_dimensions,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageData {
+    Before,
+    Inside,
+    After,
+}
+
+struct Chunks<'a> {
+    remaining: &'a [u8],
+}
+
+impl<'a> Chunks<'a> {
+    fn next(&mut self) -> Result<([u8; 4], &'a [u8]), PngError> {
+        let (header, rest) = self
+            .remaining
+            .split_first_chunk::<8>()
+            .ok_or(PngError::Invalid("truncated chunk or missing IEND"))?;
+        let length = big_endian_u32(&header[..4]);
+        let kind: [u8; 4] = header[4..].try_into().unwrap();
+        if length > i32::MAX as u32 || !kind.iter().all(u8::is_ascii_alphabetic) {
+            return Err(PngError::Invalid("invalid chunk type or length"));
+        }
+        let (data, trailer) = rest
+            .split_at_checked(length as usize)
+            .ok_or(PngError::Invalid("truncated chunk data"))?;
+        let (crc, remaining) = trailer
+            .split_first_chunk::<4>()
+            .ok_or(PngError::Invalid("truncated chunk CRC"))?;
+        if u32::from_be_bytes(*crc) != chunk_crc(&kind, data) {
+            return Err(PngError::ChunkCrc(kind));
+        }
+        self.remaining = remaining;
+        Ok((kind, data))
+    }
+}
+
+fn big_endian_u32(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes(bytes.try_into().unwrap())
+}
+
+fn append_image_data<'a>(output: &mut Cow<'a, [u8]>, data: &'a [u8]) -> Result<(), PngError> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    match output {
+        Cow::Borrowed([]) => *output = Cow::Borrowed(data),
+        Cow::Borrowed(previous) => {
+            let mut combined = buffer(previous.len() + data.len())?;
+            combined.extend_from_slice(previous);
+            combined.extend_from_slice(data);
+            *output = Cow::Owned(combined);
+        }
+        Cow::Owned(combined) => {
+            combined
+                .try_reserve(data.len())
+                .map_err(|_| PngError::Limit("cannot allocate IDAT data"))?;
+            combined.extend_from_slice(data);
+        }
+    }
+    Ok(())
+}
+
+fn buffer(bytes: usize) -> Result<Vec<u8>, PngError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(bytes)
+        .map_err(|_| PngError::Limit("cannot allocate PNG data"))?;
+    Ok(result)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PixelFormat {
+    Gray,
+    Rgb,
+    Indexed,
+    GrayAlpha,
+    Rgba,
+}
+
+impl PixelFormat {
+    fn channels(self) -> usize {
+        match self {
+            Self::Gray | Self::Indexed => 1,
+            Self::GrayAlpha => 2,
+            Self::Rgb => 3,
+            Self::Rgba => 4,
+        }
+    }
+}
+
+struct Header {
+    width: usize,
+    height: usize,
+    depth: u8,
+    format: PixelFormat,
+    interlaced: bool,
+}
+
+impl Header {
+    fn parse(data: &[u8]) -> Result<Self, PngError> {
+        let data: &[u8; 13] = data
+            .try_into()
+            .map_err(|_| PngError::Invalid("IHDR length"))?;
+        let width = big_endian_u32(&data[..4]);
+        let height = big_endian_u32(&data[4..8]);
+        if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+            return Err(PngError::Invalid("IHDR dimensions"));
+        }
+        if width > MAX_SIDE || height > MAX_SIDE || width as usize * height as usize > MAX_PIXELS {
+            return Err(PngError::Limit(
+                "dimensions exceed 16,384 per side or 8,388,608 pixels",
+            ));
+        }
+        let depth = data[8];
+        let format = match (data[9], depth) {
+            (0, 1 | 2 | 4 | 8 | 16) => PixelFormat::Gray,
+            (2, 8 | 16) => PixelFormat::Rgb,
+            (3, 1 | 2 | 4 | 8) => PixelFormat::Indexed,
+            (4, 8 | 16) => PixelFormat::GrayAlpha,
+            (6, 8 | 16) => PixelFormat::Rgba,
+            _ => return Err(PngError::Invalid("color type or bit depth")),
+        };
+        if data[10] != 0 || data[11] != 0 || data[12] > 1 {
+            return Err(PngError::Unsupported(
+                "compression, filter, or interlace method",
+            ));
+        }
+        Ok(Self {
+            width: width as usize,
+            height: height as usize,
+            depth,
+            format,
+            interlaced: data[12] == 1,
+        })
+    }
+
+    fn check_palette(&self, data: &[u8]) -> Result<(), PngError> {
+        let max_entries = match self.format {
+            PixelFormat::Gray | PixelFormat::GrayAlpha => 0,
+            PixelFormat::Rgb | PixelFormat::Rgba => 256,
+            PixelFormat::Indexed => 1 << self.depth,
+        };
+        if data.is_empty() || !data.len().is_multiple_of(3) || data.len() / 3 > max_entries {
+            return Err(PngError::Invalid("PLTE length or color type"));
+        }
+        Ok(())
+    }
+
+    fn check_transparency(&self, data: &[u8], palette: Option<&[u8]>) -> Result<(), PngError> {
+        let valid = match self.format {
+            PixelFormat::Gray | PixelFormat::Rgb => data.len() == self.format.channels() * 2,
+            PixelFormat::Indexed => palette.is_some_and(|palette| data.len() <= palette.len() / 3),
+            PixelFormat::GrayAlpha | PixelFormat::Rgba => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(PngError::Invalid("tRNS length, placement, or color type"))
+        }
+    }
+
+    fn valid_significant_bits(&self, data: &[u8]) -> bool {
+        let (channels, max) = if self.format == PixelFormat::Indexed {
+            (3, 8)
+        } else {
+            (self.format.channels(), self.depth)
+        };
+        data.len() == channels && data.iter().all(|&bits| (1..=max).contains(&bits))
+    }
+
+    fn bits_per_pixel(&self) -> usize {
+        usize::from(self.depth) * self.format.channels()
+    }
+
+    fn row_size(&self, width: usize) -> usize {
+        (width * self.bits_per_pixel()).div_ceil(8)
+    }
+
+    fn filtered_size(&self) -> usize {
+        if !self.interlaced {
+            return (self.row_size(self.width) + 1) * self.height;
+        }
+        ADAM7
+            .iter()
+            .filter_map(|pass| pass.rows(self))
+            .map(|rows| rows.filtered_size())
+            .sum()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pass {
+    x: usize,
+    y: usize,
+    dx: usize,
+    dy: usize,
+}
+
+const ADAM7: [Pass; 7] = [
+    Pass {
+        x: 0,
+        y: 0,
+        dx: 8,
+        dy: 8,
+    },
+    Pass {
+        x: 4,
+        y: 0,
+        dx: 8,
+        dy: 8,
+    },
+    Pass {
+        x: 0,
+        y: 4,
+        dx: 4,
+        dy: 8,
+    },
+    Pass {
+        x: 2,
+        y: 0,
+        dx: 4,
+        dy: 4,
+    },
+    Pass {
+        x: 0,
+        y: 2,
+        dx: 2,
+        dy: 4,
+    },
+    Pass {
+        x: 1,
+        y: 0,
+        dx: 2,
+        dy: 2,
+    },
+    Pass {
+        x: 0,
+        y: 1,
+        dx: 1,
+        dy: 2,
+    },
+];
+
+impl Pass {
+    fn rows(self, header: &Header) -> Option<PassRows> {
+        let width = header.width.saturating_sub(self.x).div_ceil(self.dx);
+        let height = header.height.saturating_sub(self.y).div_ceil(self.dy);
+        (width != 0 && height != 0).then(|| PassRows {
+            width,
+            height,
+            row_size: header.row_size(width),
+        })
+    }
+}
+
+struct PassRows {
+    width: usize,
+    height: usize,
+    row_size: usize,
+}
+
+impl PassRows {
+    fn filtered_size(&self) -> usize {
+        (self.row_size + 1) * self.height
+    }
+}
+
+fn decode_scanlines(header: &Header, mut filtered: Vec<u8>) -> Result<Vec<u8>, PngError> {
+    let row_size = header.row_size(header.width);
+    let pixel_bytes = header.bits_per_pixel().div_ceil(8);
+    if !header.interlaced {
+        unfilter(&mut filtered, row_size, pixel_bytes)?;
+        let used_bits = header.width * header.bits_per_pixel() % 8;
+        for y in 0..header.height {
+            let start = y * (row_size + 1) + 1;
+            filtered.copy_within(start..start + row_size, y * row_size);
+            if used_bits != 0 {
+                filtered[(y + 1) * row_size - 1] &= 0xff << (8 - used_bits);
+            }
+        }
+        filtered.truncate(row_size * header.height);
+        return Ok(filtered);
+    }
+
+    let mut result = buffer(row_size * header.height)?;
+    result.resize(row_size * header.height, 0);
+    let mut rest = filtered.as_mut_slice();
+    for pass in ADAM7 {
+        let Some(rows) = pass.rows(header) else {
+            continue;
+        };
+        let (data, remaining) = rest.split_at_mut(rows.filtered_size());
+        rest = remaining;
+        unfilter(data, rows.row_size, pixel_bytes)?;
+        for (index, filtered) in data.chunks_exact(rows.row_size + 1).enumerate() {
+            let y = pass.y + index * pass.dy;
+            let output = &mut result[y * row_size..(y + 1) * row_size];
+            let row = &filtered[1..];
+            if header.depth < 8 {
+                for index in 0..rows.width {
+                    let x = pass.x + index * pass.dx;
+                    let (byte, shift) = packed_position(x, header.depth);
+                    output[byte] |= packed_sample(row, index, header.depth) << shift;
+                }
+            } else {
+                for (index, pixel) in row.chunks_exact(pixel_bytes).enumerate() {
+                    let x = (pass.x + index * pass.dx) * pixel_bytes;
+                    output[x..x + pixel_bytes].copy_from_slice(pixel);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn packed_position(x: usize, depth: u8) -> (usize, usize) {
+    let depth = usize::from(depth);
+    let bit = x * depth;
+    (bit / 8, 8 - depth - bit % 8)
+}
+
+fn packed_sample(row: &[u8], x: usize, depth: u8) -> u8 {
+    let (byte, shift) = packed_position(x, depth);
+    (row[byte] >> shift) & (0xff >> (8 - depth))
+}
+
+fn unfilter(data: &mut [u8], row_size: usize, bpp: usize) -> Result<(), PngError> {
+    let mut above: &[u8] = &[];
+    for filtered in data.chunks_exact_mut(row_size + 1) {
+        let (filter, row) = filtered.split_first_mut().unwrap();
+        match (*filter, above.is_empty()) {
+            (0, _) | (2, true) => {}
+            (1, _) | (4, true) => {
+                for x in bpp..row.len() {
+                    row[x] = row[x].wrapping_add(row[x - bpp]);
+                }
+            }
+            (2, false) => {
+                for (byte, &up) in row.iter_mut().zip(above) {
+                    *byte = byte.wrapping_add(up);
+                }
+            }
+            (3, true) => {
+                for x in bpp..row.len() {
+                    row[x] = row[x].wrapping_add(row[x - bpp] / 2);
+                }
+            }
+            (3, false) => {
+                for x in 0..bpp {
+                    row[x] = row[x].wrapping_add(above[x] / 2);
+                }
+                for x in bpp..row.len() {
+                    let average = row[x - bpp].midpoint(above[x]);
+                    row[x] = row[x].wrapping_add(average);
+                }
+            }
+            (4, false) => {
+                for x in 0..bpp {
+                    row[x] = row[x].wrapping_add(above[x]);
+                }
+                for x in bpp..row.len() {
+                    let predictor = paeth(row[x - bpp], above[x], above[x - bpp]);
+                    row[x] = row[x].wrapping_add(predictor);
+                }
+            }
+            _ => return Err(PngError::Invalid("scanline filter type")),
+        }
+        above = row;
+    }
+    Ok(())
+}
+
+fn paeth(left: u8, up: u8, upper_left: u8) -> u8 {
+    let left_error = i16::from(up) - i16::from(upper_left);
+    let up_error = i16::from(left) - i16::from(upper_left);
+    let corner_error = (left_error + up_error).abs();
+    let left_error = left_error.abs();
+    let up_error = up_error.abs();
+    if left_error <= up_error && left_error <= corner_error {
+        left
+    } else if up_error <= corner_error {
+        up
+    } else {
+        upper_left
+    }
+}
+
+fn prepare_samples(
+    header: &Header,
+    samples: Vec<u8>,
+    palette: Option<&[u8]>,
+    transparency: Option<&[u8]>,
+) -> Result<(PngColor, Vec<u8>, PngTransparency), PngError> {
+    let color = match header.format {
+        PixelFormat::Gray | PixelFormat::GrayAlpha => PngColor::Gray,
+        PixelFormat::Rgb | PixelFormat::Rgba => PngColor::Rgb,
+        PixelFormat::Indexed => {
+            let palette = palette.ok_or(PngError::Invalid("indexed image is missing PLTE"))?;
+            let alpha = indexed_alpha(header, &samples, palette.len() / 3, transparency)?;
+            return Ok((
+                PngColor::Indexed {
+                    palette: palette.to_vec(),
+                },
+                samples,
+                alpha,
+            ));
+        }
+    };
+    let alpha = match header.format {
+        PixelFormat::GrayAlpha | PixelFormat::Rgba => {
+            let sample_size = usize::from(header.depth) / 8;
+            let pixel_size = header.format.channels() * sample_size;
+            let pixel_count = header.width * header.height;
+            let mut alpha = buffer(pixel_count * sample_size)?;
+            let mut colors = buffer(pixel_count * (pixel_size - sample_size))?;
+            for pixel in samples.chunks_exact(pixel_size) {
+                let (color, opacity) = pixel.split_at(pixel_size - sample_size);
+                colors.extend_from_slice(color);
+                alpha.extend_from_slice(opacity);
+            }
+            return Ok((
+                color,
+                colors,
+                PngTransparency::Alpha {
+                    bits_per_component: header.depth,
+                    samples: alpha,
+                },
+            ));
+        }
+        _ => transparency.map_or(PngTransparency::Opaque, |key| {
+            let mask = u16::MAX >> (16 - header.depth);
+            let values = key
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]) & mask)
+                .collect();
+            PngTransparency::ColorKey(values)
+        }),
+    };
+    Ok((color, samples, alpha))
+}
+
+fn indexed_alpha(
+    header: &Header,
+    samples: &[u8],
+    palette_entries: usize,
+    transparency: Option<&[u8]>,
+) -> Result<PngTransparency, PngError> {
+    if palette_entries == 1 << header.depth && transparency.is_none() {
+        return Ok(PngTransparency::Opaque);
+    }
+    let mut alpha = transparency
+        .map(|_| buffer(header.width * header.height))
+        .transpose()?;
+    for row in samples.chunks_exact(header.row_size(header.width)) {
+        for x in 0..header.width {
+            let index = usize::from(packed_sample(row, x, header.depth));
+            if index >= palette_entries {
+                return Err(PngError::Invalid("sample indexes past the end of PLTE"));
+            }
+            if let (Some(alpha), Some(table)) = (&mut alpha, transparency) {
+                alpha.push(table.get(index).copied().unwrap_or(255));
+            }
+        }
+    }
+    Ok(
+        alpha.map_or(PngTransparency::Opaque, |samples| PngTransparency::Alpha {
+            bits_per_component: 8,
+            samples,
+        }),
+    )
+}

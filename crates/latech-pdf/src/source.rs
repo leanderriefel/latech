@@ -3,6 +3,7 @@
 
 use super::{MAX_PAGE_POINTS, Pdf, hex_u16, pdf_name};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks};
+use crate::raster::{PageImages, RasterImages};
 use latech_core::{
     Origin, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, Type1Font,
     Type1Program,
@@ -70,6 +71,16 @@ impl SourcePdfPages {
         options: SourcePdfOptions,
         special_handler: &mut dyn SourceSpecialHandler,
     ) -> Result<Vec<u8>, String> {
+        self.paint_with_specials(fonts, options, special_handler)
+            .map(|painted| painted.pdf)
+    }
+
+    pub(crate) fn paint_with_specials(
+        &mut self,
+        fonts: &[SourceType1Font<'_>],
+        options: SourcePdfOptions,
+        special_handler: &mut dyn SourceSpecialHandler,
+    ) -> Result<PaintedSourcePages, String> {
         render_cached(
             &self.pages,
             &mut self.cache,
@@ -178,8 +189,11 @@ pub struct SourceType1Font<'a> {
 /// page's captured TeX hoffset/voffset are added to these driver origin offsets.
 #[derive(Clone, Copy, Debug)]
 pub struct SourcePdfOptions {
-    pub page_width_sp: i64,
-    pub page_height_sp: i64,
+    /// Explicit width override. An omitted native width follows the source
+    /// page parameters when a shipout has them, or defaults to A4.
+    pub page_width_sp: Option<i64>,
+    /// Explicit height override, with the same fallback policy as width.
+    pub page_height_sp: Option<i64>,
     pub offset_x_sp: i64,
     pub offset_y_sp: i64,
 }
@@ -187,11 +201,21 @@ pub struct SourcePdfOptions {
 impl Default for SourcePdfOptions {
     fn default() -> Self {
         Self {
-            page_width_sp: 39_158_276,
-            page_height_sp: 55_380_990,
+            page_width_sp: None,
+            page_height_sp: None,
             offset_x_sp: 4_736_287,
             offset_y_sp: 4_736_287,
         }
+    }
+}
+
+impl SourcePdfOptions {
+    /// Paper size for pages with configured geometry. Omitted axes are A4.
+    pub fn configured_size_sp(self) -> [i64; 2] {
+        [
+            self.page_width_sp.unwrap_or(39_158_276),
+            self.page_height_sp.unwrap_or(55_380_990),
+        ]
     }
 }
 
@@ -234,12 +258,27 @@ pub struct SourcePaintRule<'a> {
     pub origin: Origin,
 }
 
+/// One native raster placement in PDF big points, from the bottom-left.
+pub struct SourcePaintImage<'a> {
+    pub x_bp: f64,
+    pub y_bp: f64,
+    pub width_bp: f64,
+    pub height_bp: f64,
+    pub pdf: &'a [u8],
+    pub origin: Origin,
+}
+
 /// An explicit backend extension. A successful call means that this handler has
 /// implemented the entire special. It may append PDF graphics operators in the
 /// current page's coordinate space, outside any text object. It must preserve
 /// balanced graphics/text/marked-content state and must not write PDF objects.
 /// No handler is installed by default; unsupported specials are errors.
 pub trait SourceSpecialHandler {
+    /// Use the pdfTeX paper parameters captured on each page. Drivers
+    /// with their own paper policy can select configured paper instead.
+    fn use_pdf_page_dimensions(&self) -> bool {
+        true
+    }
     fn configure_document(&mut self, _options: SourcePdfOptions) -> Result<(), String> {
         Ok(())
     }
@@ -274,6 +313,14 @@ pub trait SourceSpecialHandler {
         content.extend_from_slice(rule.pdf);
         Ok(())
     }
+    fn paint_image(
+        &mut self,
+        image: SourcePaintImage<'_>,
+        content: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        content.extend_from_slice(image.pdf);
+        Ok(())
+    }
     fn end_page(&mut self, _page: SourcePaintPage, _content: &mut Vec<u8>) -> Result<(), String> {
         Ok(())
     }
@@ -297,7 +344,7 @@ pub fn render_source(
     render_source_with_specials(pages, fonts, options, &mut RejectSpecials)
 }
 
-struct RejectSpecials;
+pub(crate) struct RejectSpecials;
 impl SourceSpecialHandler for RejectSpecials {
     fn render(&mut self, special: SourceSpecial<'_>, _: &mut Vec<u8>) -> Result<(), String> {
         let preview = special
@@ -360,6 +407,12 @@ pub fn render_source_with_specials(
         options,
         special_handler,
     )
+    .map(|painted| painted.pdf)
+}
+
+pub(crate) struct PaintedSourcePages {
+    pub pdf: Vec<u8>,
+    pub first_page_size_bp: [f64; 2],
 }
 
 fn render_cached(
@@ -368,8 +421,12 @@ fn render_cached(
     fonts: &[SourceType1Font<'_>],
     options: SourcePdfOptions,
     special_handler: &mut dyn SourceSpecialHandler,
-) -> Result<Vec<u8>, String> {
-    let geometry = Geometry::new(options)?;
+) -> Result<PaintedSourcePages, String> {
+    Geometry::new(
+        options.configured_size_sp(),
+        options.offset_x_sp,
+        options.offset_y_sp,
+    )?;
     if pages.is_empty() {
         return Err("source PDF requires at least one shipped page".into());
     }
@@ -379,6 +436,15 @@ fn render_cached(
     if fonts.len() > MAX_FONTS {
         return Err("source PDF exceeds the font binding limit".into());
     }
+    let use_pdf_page_dimensions = special_handler.use_pdf_page_dimensions();
+    let page_geometry = pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            Geometry::for_page(options, page, use_pdf_page_dimensions)
+                .map_err(|error| format!("source PDF page {}: {error}", index + 1))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut bindings = BTreeMap::new();
     for font in fonts {
         if bindings.insert(font.id, font).is_some() {
@@ -386,11 +452,13 @@ fn render_cached(
         }
     }
     let mut used: BTreeMap<u16, BTreeSet<GlyphKey<'_>>> = BTreeMap::new();
+    let mut images = RasterImages::default();
+    let mut next_id = 3u32;
     special_handler.configure_document(options)?;
     special_handler.begin_document()?;
     let mut item_count = 0usize;
     let mut mapping_bytes = 0usize;
-    for page_index in 0..pages.len() {
+    for (page_index, geometry) in page_geometry.iter().enumerate() {
         let items = cache
             .items(pages, page_index)
             .map_err(|error| error.to_string())?;
@@ -408,8 +476,7 @@ fn render_cached(
                 origin,
             } = item
             {
-                let page_geometry = geometry.for_page(&pages[page_index])?;
-                let (x_bp, y_bp) = page_geometry.position(*x_sp, *y_sp)?;
+                let (x_bp, y_bp) = geometry.position(*x_sp, *y_sp)?;
                 special_handler.preflight(SourceSpecial {
                     payload,
                     page_index,
@@ -443,6 +510,8 @@ fn render_cached(
                     }
                     keys.insert(key);
                 }
+            } else if let ShippedItem::Image { image, .. } = item {
+                images.register(image, &mut next_id)?;
             }
         }
     }
@@ -450,7 +519,6 @@ fn render_cached(
     special_handler.end_preflight()?;
     // Assign all objects before writing them; each 256-code bank gets its own
     // Encoding/ToUnicode while sharing the complete original font program.
-    let mut next_id = 3u32;
     let mut prepared = BTreeMap::new();
     let mut font_bytes = 0usize;
     let mut programs = BTreeMap::new();
@@ -584,6 +652,7 @@ fn render_cached(
     }
     tree.extend_from_slice(b" ] >>\n");
     pdf.object(2, &tree);
+    images.write(&mut pdf)?;
     for font in prepared.values() {
         embed_font(&mut pdf, font)?;
     }
@@ -595,13 +664,14 @@ fn render_cached(
     let mut text_baseline = None;
     let mut text_baseline_pdf = Vec::new();
     let mut marks = None;
-    for (page_index, (page, &(page_id, content_id))) in pages.iter().zip(&page_objects).enumerate()
+    for (page_index, (geometry, &(page_id, content_id))) in
+        page_geometry.iter().zip(&page_objects).enumerate()
     {
-        let geometry = geometry.for_page(page)?;
         let items = cache
             .items(pages, page_index)
             .map_err(|error| error.to_string())?;
         let mut resources = BTreeSet::new();
+        let mut page_images = PageImages::default();
         content.clear();
         let paint_page = SourcePaintPage {
             page_index,
@@ -712,6 +782,41 @@ fn render_cached(
                         &mut content,
                     )?;
                 }
+                ShippedItem::Image {
+                    image,
+                    x_sp,
+                    y_sp,
+                    width_sp,
+                    height_sp,
+                    origin,
+                } => {
+                    let bottom = y_sp
+                        .checked_add(*height_sp)
+                        .ok_or("source image coordinate overflow")?;
+                    let (x, y) = geometry.position(*x_sp, bottom)?;
+                    let width = *width_sp as f64 * SP_TO_BP;
+                    let height = *height_sp as f64 * SP_TO_BP;
+                    if width <= 0.0
+                        || height <= 0.0
+                        || width > f64::from(MAX_PAGE_POINTS) * 2.0
+                        || height > f64::from(MAX_PAGE_POINTS) * 2.0
+                    {
+                        return Err("invalid source image dimensions".into());
+                    }
+                    native_pdf.clear();
+                    page_images.paint(&images, image, [x, y], [width, height], &mut native_pdf)?;
+                    special_handler.paint_image(
+                        SourcePaintImage {
+                            x_bp: x,
+                            y_bp: y,
+                            width_bp: width,
+                            height_bp: height,
+                            pdf: &native_pdf,
+                            origin: *origin,
+                        },
+                        &mut content,
+                    )?;
+                }
                 ShippedItem::Language { .. } | ShippedItem::MathBoundary { .. } => {}
                 ShippedItem::Special {
                     payload,
@@ -756,7 +861,10 @@ fn render_cached(
         for id in resources {
             put!(body, " /F{id} {id} 0 R");
         }
-        put!(body, " >> >> /Contents {content_id} 0 R");
+        body.extend_from_slice(b" >>");
+        page_images.write_resources(&mut body);
+        put!(body, " >> /Contents {content_id} 0 R");
+        page_images.write_group(&mut body);
         let page_marks = special_handler.take_pdf_marks();
         if !page_marks.0.is_empty() {
             marks.get_or_insert_with(MarkWriter::default).collect(
@@ -780,10 +888,14 @@ fn render_cached(
             .get_or_insert_with(MarkWriter::default)
             .collect(last_marks, &mut next_id, None)?;
     }
-    match marks {
+    let pdf = match marks {
         Some(marks) => marks.finish(pdf, &page_objects, &mut next_id),
         None => pdf.finish(),
-    }
+    }?;
+    Ok(PaintedSourcePages {
+        pdf,
+        first_page_size_bp: [page_geometry[0].width, page_geometry[0].height],
+    })
 }
 
 pub(super) fn allocate_id(next: &mut u32) -> Result<u32, String> {
@@ -989,6 +1101,16 @@ fn unicode_cmap(keys: &[GlyphKey<'_>]) -> Vec<u8> {
     out
 }
 
+fn page_dimension(parameter: i64, extent: i64, offset: i64) -> Result<i64, String> {
+    if parameter != 0 {
+        return Ok(parameter);
+    }
+    offset
+        .checked_mul(2)
+        .and_then(|margin| extent.checked_add(margin))
+        .ok_or_else(|| "source PDF automatic paper size overflow".into())
+}
+
 struct Geometry {
     width: f64,
     height: f64,
@@ -996,25 +1118,39 @@ struct Geometry {
     y_offset: i64,
 }
 impl Geometry {
-    fn for_page(&self, page: &ShippedPage) -> Result<Self, String> {
-        let value = Self {
-            width: self.width,
-            height: self.height,
-            x_offset: self
-                .x_offset
-                .checked_add(page.hoffset_sp)
-                .ok_or("source PDF hoffset overflow")?,
-            y_offset: self
-                .y_offset
-                .checked_add(page.voffset_sp)
-                .ok_or("source PDF voffset overflow")?,
-        };
-        value.position(0, 0)?;
-        Ok(value)
+    fn for_page(
+        options: SourcePdfOptions,
+        page: &ShippedPage,
+        use_pdf_page_dimensions: bool,
+    ) -> Result<Self, String> {
+        let x_offset = options
+            .offset_x_sp
+            .checked_add(page.hoffset_sp)
+            .ok_or("source PDF hoffset overflow")?;
+        let y_offset = options
+            .offset_y_sp
+            .checked_add(page.voffset_sp)
+            .ok_or("source PDF voffset overflow")?;
+        let [mut width, mut height] = options.configured_size_sp();
+        if use_pdf_page_dimensions
+            && let Some([source_width, source_height]) = page.pdf_page_dimensions_sp
+        {
+            if options.page_width_sp.is_none() {
+                width = page_dimension(source_width, page.width_sp, x_offset)?;
+            }
+            if options.page_height_sp.is_none() {
+                let extent = page
+                    .height_sp
+                    .checked_add(page.depth_sp)
+                    .ok_or("source PDF page height overflow")?;
+                height = page_dimension(source_height, extent, y_offset)?;
+            }
+        }
+        Self::new([width, height], x_offset, y_offset)
     }
-    fn new(options: SourcePdfOptions) -> Result<Self, String> {
-        let width = options.page_width_sp as f64 * SP_TO_BP;
-        let height = options.page_height_sp as f64 * SP_TO_BP;
+    fn new([width_sp, height_sp]: [i64; 2], x_offset: i64, y_offset: i64) -> Result<Self, String> {
+        let width = width_sp as f64 * SP_TO_BP;
+        let height = height_sp as f64 * SP_TO_BP;
         if width <= 0.0
             || height <= 0.0
             || width > f64::from(MAX_PAGE_POINTS)
@@ -1025,8 +1161,8 @@ impl Geometry {
         let value = Self {
             width,
             height,
-            x_offset: options.offset_x_sp,
-            y_offset: options.offset_y_sp,
+            x_offset,
+            y_offset,
         };
         value.position(0, 0)?;
         Ok(value)

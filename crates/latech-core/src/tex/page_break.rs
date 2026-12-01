@@ -555,6 +555,14 @@ impl State {
                 )?;
                 self.so_far[7] = value.depth;
             }
+            BoxNode::Image { image, .. } => {
+                self.so_far[1] = sum(
+                    sum(self.so_far[1], self.so_far[7], origin)?,
+                    image.height,
+                    origin,
+                )?;
+                self.so_far[7] = image.depth;
+            }
             BoxNode::Rule { height, depth, .. } => {
                 self.so_far[1] = sum(
                     sum(self.so_far[1], self.so_far[7], origin)?,
@@ -737,7 +745,10 @@ pub(super) fn node_type(node: &BoxNode) -> i64 {
         BoxNode::Discretionary { .. } => 8,
         BoxNode::Mark { .. } => 5,
         BoxNode::Adjustment { .. } => 6,
-        BoxNode::DeferredOutput(_) | BoxNode::Special(_) | BoxNode::Language { .. } => 9,
+        BoxNode::DeferredOutput(_)
+        | BoxNode::Special(_)
+        | BoxNode::Language { .. }
+        | BoxNode::Image { .. } => 9,
         BoxNode::Glue { .. } => 11,
         BoxNode::Kern { .. } => 12,
         BoxNode::Penalty { .. } => 13,
@@ -754,6 +765,7 @@ fn precedes_break(node: &BoxNode) -> bool {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::Language { .. }
+            | BoxNode::Image { .. }
     )
 }
 
@@ -770,6 +782,7 @@ fn node_origin(node: &BoxNode) -> Origin {
         | BoxNode::Insertion { origin, .. }
         | BoxNode::Discretionary { origin, .. }
         | BoxNode::Language { origin, .. }
+        | BoxNode::Image { origin, .. }
         | BoxNode::MathBoundary { origin, .. } => *origin,
         BoxNode::DeferredOutput(value) => value.origin(),
         BoxNode::Special(value) => value.origin,

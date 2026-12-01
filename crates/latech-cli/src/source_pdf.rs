@@ -175,11 +175,13 @@ impl Config {
                     let width = args.next().ok_or("--paper-sp requires width and height")?;
                     let height = args.next().ok_or("--paper-sp requires width and height")?;
                     value.paint.paper.page_width_sp =
-                        width.to_str().ok_or("paper width must be UTF-8")?.parse()?;
-                    value.paint.paper.page_height_sp = height
-                        .to_str()
-                        .ok_or("paper height must be UTF-8")?
-                        .parse()?;
+                        Some(width.to_str().ok_or("paper width must be UTF-8")?.parse()?);
+                    value.paint.paper.page_height_sp = Some(
+                        height
+                            .to_str()
+                            .ok_or("paper height must be UTF-8")?
+                            .parse()?,
+                    );
                     paper_seen = true;
                 }
                 Some("--offset-sp") if !offset_seen => {

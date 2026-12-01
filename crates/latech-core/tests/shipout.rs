@@ -53,6 +53,7 @@ fn positions_match_independent_etex_dvi_golden() {
                 origin
             }
             ShippedItem::Glyph { .. } => panic!("rule-only fixture unexpectedly painted a glyph"),
+            ShippedItem::Image { .. } => panic!("rule-only fixture unexpectedly painted an image"),
             ShippedItem::Language { .. } => {
                 panic!("rule-only fixture unexpectedly changed language")
             }

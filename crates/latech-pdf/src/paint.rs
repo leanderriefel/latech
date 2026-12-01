@@ -1,3 +1,4 @@
+use crate::source::RejectSpecials;
 use crate::{
     DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources, SourceExecution,
     SourceGlyphMapping, SourcePdfOptions, SourceRenderData, SourceType1Font,
@@ -33,6 +34,8 @@ pub struct SourcePaintOptions {
 pub struct SourcePaint {
     pub pdf: Vec<u8>,
     pub mapped_fonts: usize,
+    /// Width and height of the first physical MediaBox, in PDF points.
+    pub first_page_size_bp: [f64; 2],
 }
 
 pub enum SourcePaintError {
@@ -69,7 +72,11 @@ pub fn paint_source(
         })
         .collect();
     let (rendered, origin) = match &options.backend {
-        SourceBackend::Native => (job.pages.render(&borrowed, options.paper), None),
+        SourceBackend::Native => (
+            job.pages
+                .paint_with_specials(&borrowed, options.paper, &mut RejectSpecials),
+            None,
+        ),
         SourceBackend::Dvips { headers, eps } => {
             let mut backend = DvipsBackend::new(NamedPostScript {
                 headers,
@@ -84,14 +91,15 @@ pub fn paint_source(
             });
             let rendered = job
                 .pages
-                .render_with_specials(&borrowed, options.paper, &mut backend);
+                .paint_with_specials(&borrowed, options.paper, &mut backend);
             (rendered, backend.failure_origin())
         }
     };
-    let pdf = rendered.map_err(|message| SourcePaintError::Pdf { message, origin })?;
+    let painted = rendered.map_err(|message| SourcePaintError::Pdf { message, origin })?;
     Ok(SourcePaint {
-        pdf,
+        pdf: painted.pdf,
         mapped_fonts: fonts.len(),
+        first_page_size_bp: painted.first_page_size_bp,
     })
 }
 

@@ -157,11 +157,13 @@ the other APIs. Format, source and resource bytes use a separate 64 MiB job
 buffer, with up to 1,024 virtual files in addition to the main input and format.
 The token budget defaults to 2,000,000 and can be set up to 32,000,000 with
 `maxTokens`. `clock` defaults to one local Date snapshot, and optional `paper`
-fields set the dimensions and driver origin offsets in TeX scaled points.
+fields use TeX scaled points. Each supplied paper dimension overrides that
+axis. Native shipouts otherwise use their active `\pdfpagewidth` and
+`\pdfpageheight` parameters or A4 when neither has been assigned.
 
-The result includes an independent PDF byte array, paper dimensions in PDF
-points, the saved `inputMode`, a diagnostic count, and `pages` with shipped box
-dimensions and origins. The compact `sourceMap` retains file locations from
+The result includes an independent PDF byte array, the first MediaBox's width
+and height in PDF points, the saved `inputMode`, a diagnostic count, and `pages`
+with shipped box dimensions and origins. The compact `sourceMap` retains file locations from
 the saved format and current virtual project, warnings and generated files.
 Its `names` and `expansions` arrays are empty.
 Native failures throw `ParseError` with available path, span, editor range and

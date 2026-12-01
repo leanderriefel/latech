@@ -1,8 +1,9 @@
 # Executed source pages to PDF
 
 `source-pdf` executes actual TeX source, retains its shipped boxes and paints
-their positioned glyphs and rules into a deterministic PDF. It uses the native
-Rust tokenizer, expansion engine, TFM interpreter, Type1 reader and PDF writer.
+their positioned glyphs, rules, and PNG images into a deterministic PDF. It
+uses the native Rust tokenizer, expansion engine, TFM interpreter, Type1
+reader, and PDF writer.
 It never calls an external TeX engine or font library. No dependency was added.
 
 Source paragraphs now use optimal TeX line breaking and genuine horizontal and
@@ -63,6 +64,32 @@ captures a format in memory, then runs the job independently. Saved font IDs,
 metric data and dependency identities survive restoration. Without `--init` or `--format`,
 the job starts with INITEX catcodes and zeroed format parameters. The example
 therefore sets its grouping and macro-parameter catcodes explicitly.
+
+## Place a PNG image
+
+Save this source as `figure.tex` beside `figure.png`.
+
+```tex
+\catcode123=1 \catcode125=2
+\pdfximage width 72pt {figure.png}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\end
+```
+
+```powershell
+./target/release/latech source-pdf figure.tex -o target/with-image.pdf
+```
+
+Omit the dimensions to use the PNG's physical pixel density or the TeX
+fallback resolution. Use `\pdfimageresolution` to set the fallback.
+`\pdflastximage` identifies an image registration in the current job. Keep
+definitions in a saved format and register their images when running the
+document.
+
+The native PDF backend preserves grayscale, RGB, indexed color, and
+transparency. For Workbench or the WASM API, include the PNG in
+`binaryFiles`. The compiler reports a diagnostic for non-PNG formats,
+unsupported PNG color profiles, and per-image PDF attributes.
 
 ## Save initialization for later processes
 
@@ -965,10 +992,16 @@ ligature sequences remain ordinary ToUnicode mappings.
 
 ## Geometry, publication and limits
 
-The default paper is A4, with a one-TeX-inch driver origin. `--paper-sp width
-height` and `--offset-sp x y` take integer scaled points. Each page additionally
-uses its own `\hoffset` and `\voffset`, captured when it shipped. Display-list
-coordinates remain relative to the shipped box.
+The default paper is A4, with a one-TeX-inch driver origin. When either
+`\pdfpagewidth` or `\pdfpageheight` has an active assignment at a native shipout,
+the page uses those TeX dimension parameters. Both parameters start at zero.
+A zero axis uses the corresponding box extent plus twice the effective offset.
+The vertical extent includes box depth.
+
+`--paper-sp width height` overrides the page dimensions in integer scaled points.
+The dvips backend uses this configured paper or A4. `--offset-sp x y` sets the
+driver origin in scaled points. Each page adds its own `\hoffset` and `\voffset`,
+captured at shipout. Display-list coordinates are relative to the shipped box.
 
 The default backend rejects every source special before publication. With
 `--backend dvips`, explicit header capabilities execute their actual PostScript

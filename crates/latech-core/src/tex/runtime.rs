@@ -302,6 +302,7 @@ impl TexEngine<'_> {
         self.register_hyphenation_primitives();
         self.register_initialization_mode_primitives();
         self.register_page_primitives();
+        self.register_image_primitives();
         self.register_paragraph_primitives();
         self.register_discretionary_primitives();
         for (name, command) in [("end", Command::End), ("dump", Command::Dump)] {

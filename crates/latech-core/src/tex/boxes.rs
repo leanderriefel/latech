@@ -47,6 +47,10 @@ pub(crate) struct FontGlyph {
 #[derive(Clone, Debug)]
 pub(crate) enum BoxNode {
     Glyph(FontGlyph),
+    Image {
+        image: Rc<super::images::RegisteredImage>,
+        origin: Origin,
+    },
     /// `None` is a running dimension, distinct from an explicit zero.
     Rule {
         width: Option<i64>,
@@ -746,7 +750,8 @@ impl TexEngine<'_> {
                 | BoxNode::Insertion { .. }
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
-                | BoxNode::Language { .. } => nodes.push(node.clone()),
+                | BoxNode::Language { .. }
+                | BoxNode::Image { .. } => nodes.push(node.clone()),
                 BoxNode::Box { .. } | BoxNode::Rule { .. } => {
                     let height = match node {
                         BoxNode::Box { value, .. } => value.height,
@@ -1682,7 +1687,8 @@ impl TexEngine<'_> {
                 | BoxNode::Insertion { .. }
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
-                | BoxNode::Language { .. } => leading_marks += 1,
+                | BoxNode::Language { .. }
+                | BoxNode::Image { .. } => leading_marks += 1,
                 BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {}
                 _ => break,
             }
@@ -1714,6 +1720,7 @@ impl TexEngine<'_> {
                                 | BoxNode::DeferredOutput(_)
                                 | BoxNode::Special(_)
                                 | BoxNode::Language { .. }
+                                | BoxNode::Image { .. }
                         )
                     })
                     .cloned(),
@@ -2711,6 +2718,18 @@ impl TexEngine<'_> {
                         width = width.max(self.box_sum(value.width, *shift, origin)?);
                     }
                 }
+                BoxNode::Image { image, origin } => {
+                    if horizontal {
+                        width = self.box_sum(width, image.width, *origin)?;
+                        height = height.max(image.height);
+                        depth = depth.max(image.depth);
+                    } else {
+                        height = self.box_sum(height, depth, *origin)?;
+                        height = self.box_sum(height, image.height, *origin)?;
+                        depth = image.depth;
+                        width = width.max(image.width);
+                    }
+                }
                 BoxNode::Rule {
                     width: w,
                     height: h,
@@ -3529,6 +3548,9 @@ mod format {
                     encoder.u8(11)?;
                     encoder.tokens(&value.tokens)?;
                     encoder.origin(value.origin)?;
+                }
+                BoxNode::Image { .. } => {
+                    return Err("images in saved format boxes are unsupported".into());
                 }
                 BoxNode::Language { value, origin } => {
                     if !(1..=63).contains(&value.left_min) || !(1..=63).contains(&value.right_min) {

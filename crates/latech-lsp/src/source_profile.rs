@@ -305,16 +305,18 @@ fn paper_options(value: &Value) -> Result<SourcePdfOptions, String> {
         .ok_or("sourceDiagnostics paper must be an object")?
         .iter()
     {
-        let field = match name.as_str() {
-            "widthSp" => &mut paper.page_width_sp,
-            "heightSp" => &mut paper.page_height_sp,
-            "offsetXSp" => &mut paper.offset_x_sp,
-            "offsetYSp" => &mut paper.offset_y_sp,
-            _ => return Err(format!("unknown sourceDiagnostics paper option: {name}")),
+        let dimension = || {
+            value.as_i64().ok_or_else(|| {
+                format!("sourceDiagnostics paper.{name} must be an integer in scaled points")
+            })
         };
-        *field = value.as_i64().ok_or_else(|| {
-            format!("sourceDiagnostics paper.{name} must be an integer in scaled points")
-        })?;
+        match name.as_str() {
+            "widthSp" => paper.page_width_sp = Some(dimension()?),
+            "heightSp" => paper.page_height_sp = Some(dimension()?),
+            "offsetXSp" => paper.offset_x_sp = dimension()?,
+            "offsetYSp" => paper.offset_y_sp = dimension()?,
+            _ => return Err(format!("unknown sourceDiagnostics paper option: {name}")),
+        }
     }
     Ok(paper)
 }

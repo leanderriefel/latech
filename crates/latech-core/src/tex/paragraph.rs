@@ -775,6 +775,10 @@ impl TexEngine<'_> {
                     width: value.width,
                     ..Default::default()
                 },
+                BoxNode::Image { image, .. } => Widths {
+                    width: image.width,
+                    ..Default::default()
+                },
                 BoxNode::Rule { width, .. } => Widths {
                     width: width.unwrap_or(0),
                     ..Default::default()

@@ -1,8 +1,8 @@
 //! Explicit native dvips procedure transport. Resources are capabilities supplied
 //! by the host; PostScript programs have no filesystem or process access.
 use crate::{
-    SourcePaintGlyph, SourcePaintPage, SourcePaintRule, SourcePdfOptions, SourceSpecial,
-    SourceSpecialHandler,
+    SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule, SourcePdfOptions,
+    SourceSpecial, SourceSpecialHandler,
     pdfmark::SourcePdfMarks,
     postscript::{Draw, Vm},
 };
@@ -180,7 +180,7 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
         let Some([width, height]) = parse_paper(payload)? else {
             return Ok(false);
         };
-        if [width, height] != [self.options.page_width_sp, self.options.page_height_sp] {
+        if [width, height] != self.options.configured_size_sp() {
             return Err(format!(
                 "dvips papersize declaration requires matching --paper-sp {width} {height}; changing configured PDF page geometry from a special is not implemented"
             ));
@@ -212,6 +212,9 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
 }
 
 impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
+    fn use_pdf_page_dimensions(&self) -> bool {
+        false
+    }
     fn configure_document(&mut self, options: SourcePdfOptions) -> Result<(), String> {
         self.options = options;
         Ok(())
@@ -220,10 +223,8 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         self.vm = Vm::new();
         self.vm.enable_pdf_marks();
         self.vm.native_device(SP_TO_BP);
-        self.vm.native_page(
-            self.options.page_width_sp as f64,
-            self.options.page_height_sp as f64,
-        )?;
+        let [width, height] = self.options.configured_size_sp();
+        self.vm.native_page(width as f64, height as f64)?;
         self.loaded.clear();
         self.figures.clear();
         self.prologs.clear();
@@ -311,11 +312,10 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             self.failure_origin = None;
         }
         self.vm.validate_native_paint()?;
+        let [width, height] = self.options.configured_size_sp();
         self.vm.run(
             format!(
-                "TeXDict begin {} {} 1000 {:.12} {:.12} (latech) @start end",
-                self.options.page_width_sp,
-                self.options.page_height_sp,
+                "TeXDict begin {width} {height} 1000 {:.12} {:.12} (latech) @start end",
                 72. / SP_TO_BP,
                 72. / SP_TO_BP
             )
@@ -397,6 +397,11 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         self.emit(None, content)?;
         self.failure_origin = None;
         Ok(())
+    }
+
+    fn paint_image(&mut self, image: SourcePaintImage<'_>, _: &mut Vec<u8>) -> Result<(), String> {
+        self.failure_origin = Some(image.origin);
+        Err("pdfTeX raster images require the native PDF backend".into())
     }
 
     fn end_page(&mut self, page: SourcePaintPage, content: &mut Vec<u8>) -> Result<(), String> {

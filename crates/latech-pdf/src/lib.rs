@@ -22,14 +22,15 @@ mod execution;
 mod paint;
 mod pdfmark;
 mod postscript;
+mod raster;
 mod source;
 pub use dvips::{DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources};
 pub use execution::{SourceExecution, SourceRenderData, execute_source};
 pub use paint::{SourceBackend, SourcePaint, SourcePaintError, SourcePaintOptions, paint_source};
 pub use source::{
-    SourceGlyphMapping, SourcePaintGlyph, SourcePaintPage, SourcePaintRule, SourcePdfOptions,
-    SourcePdfPages, SourceSpecial, SourceSpecialHandler, SourceType1Font, render_source,
-    render_source_with_specials,
+    SourceGlyphMapping, SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule,
+    SourcePdfOptions, SourcePdfPages, SourceSpecial, SourceSpecialHandler, SourceType1Font,
+    render_source, render_source_with_specials,
 };
 
 /// Serialize laid-out pages with the complete static TrueType or OpenType CFF1

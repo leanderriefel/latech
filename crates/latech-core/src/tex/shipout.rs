@@ -2,7 +2,7 @@
 use super::boxes::{BoxKind, BoxNode, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
-use crate::Origin;
+use crate::{Origin, PngImage};
 use std::fmt;
 use std::rc::Rc;
 
@@ -41,6 +41,14 @@ pub enum ShippedItem {
         origin: Origin,
     },
     Rule {
+        x_sp: i64,
+        y_sp: i64,
+        width_sp: i64,
+        height_sp: i64,
+        origin: Origin,
+    },
+    Image {
+        image: Rc<PngImage>,
         x_sp: i64,
         y_sp: i64,
         width_sp: i64,
@@ -199,6 +207,27 @@ impl Walker<'_> {
                         glyph.origin,
                     )?;
                     pen = add(pen, glyph.width, glyph.origin)?;
+                }
+                BoxNode::Image { image, origin } => {
+                    let extent = image.extent();
+                    if image.width > 0 && extent > 0 {
+                        self.push(
+                            ShippedItem::Image {
+                                image: Rc::clone(&image.png),
+                                x_sp: if horizontal { pen } else { x },
+                                y_sp: if horizontal {
+                                    sub(baseline, image.height, *origin)?
+                                } else {
+                                    pen
+                                },
+                                width_sp: image.width,
+                                height_sp: extent,
+                                origin: *origin,
+                            },
+                            *origin,
+                        )?;
+                    }
+                    pen = add(pen, if horizontal { image.width } else { extent }, *origin)?;
                 }
                 BoxNode::Rule {
                     width,

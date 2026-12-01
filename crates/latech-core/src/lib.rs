@@ -42,7 +42,10 @@ pub use project::{
     BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
     MemoryFiles, ProjectError,
 };
-pub use raster_png::encode_png_rgba;
+pub use raster_png::{
+    MAX_PNG_INPUT_BYTES, PngColor, PngError, PngImage, PngPixelDimensions, PngTransparency,
+    decode_png, encode_png_rgba,
+};
 pub use source::{
     BinarySource, CompileError, ExpansionTrace, GeneratedFile, LineIndex, Origin, Position,
     RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap, SourceRun, Span, TexLogMessage,
