@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,34 @@ MAX_LOG = 32 * 1024 * 1024
 ADAPTER_FIELDS = {"profile", "workspace", "init", "expect", "reference", "purpose", "managed_outputs", "include_dirs", "max_tokens", "extra_files", "l3build"}
 EXPL3_PLAIN_CASE = ("latex3", "l3kernel/testfiles-plain/m3plain002.lvt")
 EXPL3_PLAIN_ERROR = "! expl3 Error: Loading attempted inside a group!."
+LATEX2E_ENVIRONMENT = {"max_print_line": "9999", "error_line": "79", "half_error_line": "50",
+                       "SOURCE_DATE_EPOCH": "1463734800", "FORCE_SOURCE_DATE": "1",
+                       "openout_any": "p"}
+
+
+class Latex2eBaseCase(NamedTuple):
+    managed_outputs: tuple[str, ...] = ()
+    typeset: bool = False
+
+
+LATEX2E_BASE_CASES = {
+    "base/testfiles/github-0247.lvt": Latex2eBaseCase(("github-0247.aux",), typeset=True),
+    "base/testfiles/github-0335.lvt": Latex2eBaseCase(),
+    "base/testfiles/github-0481.lvt": Latex2eBaseCase(("github-0481.aux",)),
+    "base/testfiles/github-0756.lvt": Latex2eBaseCase(("github-0756.aux",)),
+    "base/testfiles/github-0795.lvt": Latex2eBaseCase(),
+    "base/testfiles/github-0872.lvt": Latex2eBaseCase(("github-0872.aux",)),
+    "base/testfiles/github-0967.lvt": Latex2eBaseCase(("github-0967.aux",), typeset=True),
+    "base/testfiles/github-1222+1262.lvt": Latex2eBaseCase(),
+    "base/testfiles/github-1733.lvt": Latex2eBaseCase(),
+    "base/testfiles/tlb-ealloc-003.lvt": Latex2eBaseCase(),
+    "base/testfiles/tlb-ifundefined.lvt": Latex2eBaseCase(),
+    "base/testfiles/tlb-newinsert-001.lvt": Latex2eBaseCase(),
+    "base/testfiles/tlb1498.lvt": Latex2eBaseCase(),
+    "base/testfiles/tlb2048.lvt": Latex2eBaseCase(),
+    "base/testfiles/tlb4065.lvt": Latex2eBaseCase(("tlb4065.aux",), typeset=True),
+    "base/testfiles/tlb4393.lvt": Latex2eBaseCase(),
+}
 
 
 class ContractError(Exception):
@@ -98,11 +127,12 @@ def scope_summary(scope):
     def counts(name):
         value = scope.get(name)
         return "not selected" if value is None else f"{value['local']} local + {value['upstream']} upstream ({value['total']} total)"
+    selection = f"cases={scope['caseIds']!r}" if scope["caseIds"] else f"filter={scope['filter']!r}"
     presence = "present" if scope["catalogPresent"] else "absent"
     requirement = "required" if scope["catalogRequired"] else "optional for smoke"
     return (f"Inventory: {counts('inventory')}\n"
             f"Suite-eligible: {counts('suiteEligible')}; after filter: {counts('filtered')}; selected: {counts('selected')}\n"
-            f"Selection: suite={scope['suite']}; filter={scope['filter']!r}; limit={scope['limit']}\n"
+            f"Selection: suite={scope['suite']}; {selection}; limit={scope['limit']}\n"
             f"Catalog: {presence}, {requirement}: {scope['catalogPath']}\n")
 
 
@@ -742,72 +772,83 @@ def stage_pinned_trees(trees, destination):
     write_json(destination / "inputs.json", manifest)
 
 
-def execute_l3build_latex2e_base(case, args, directory, result):
-    """Unchanged base tests under the pinned, freshly unpacked real kernel.
+class Latex2eRuntime:
+    def __init__(self, directory, args, programs, metrics, max_tokens):
+        self.directory = directory
+        self.runtime = directory / "runtime"
+        self.reference_format = directory / "reference-format/latex-reference.fmt"
+        self.native_format = directory / "native-format/latex-native.ltf"
+        self.normalizer = directory / "normalize.lua"
+        self.report = directory / "setup.json"
+        self.programs = programs
+        self.metrics = metrics
+        self.binary = str(args.binary)
+        self.timeout = args.timeout
+        roots = [self.runtime / name for name in ("base", "firstaid", "expl3", "unicode")]
+        self.native_options = [value for root in roots + metrics for value in ("-I", str(root))]
+        self.native_options += ["--max-tokens", str(max_tokens)]
+        self.tex_environment = dict(LATEX2E_ENVIRONMENT, TEXINPUTS=os.pathsep.join(map(str, [Path("."), *roots])),
+                                    TFMFONTS=os.pathsep.join(map(str, metrics)))
+        self.roots = roots
 
-    This substantial local protocol is opt-in. It runs both passes, uses the
-    original upstream log normalizer and never invokes arbitrary build hooks.
-    It verifies source/log compatibility, with no PDF compatibility claim.
-    """
-    if not args.reference or not args.texmf_root:
-        return dict(result, status="SKIP", reason="l3build-latex2e-base requires --reference and --texmf-root; select explicitly and allow --timeout 150")
-    if args.include_dir or case.get("include_dirs"):
-        raise ContractError("reviewed LaTeX2e upstream context does not accept additional native include roots")
-    config = case["l3build"]
-    reviewed = {
-        "base/testfiles/tlb1498.lvt", "base/testfiles/github-0795.lvt",
-        "base/testfiles/tlb-ifundefined.lvt", "base/testfiles/tlb-newinsert-001.lvt",
-    }
-    if (case.get("sourcePath") not in reviewed
-            or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != 2):
-        raise ContractError("l3build-latex2e-base supports only the reviewed two-pass base cases")
-    pdftex = reference_program(case, args)
-    programs = {"pdftex": pdftex}
-    for name in ("tex", "texlua"):
-        programs[name] = str(Path(pdftex).parent / (name + (".exe" if os.name == "nt" else ""))) if pdftex else None
-    if not all(path and Path(path).is_file() for path in programs.values()):
-        return dict(result, status="SKIP", reason="requested pdftex, tex and texlua companion programs are unavailable")
-    metrics = [args.texmf_root.resolve() / suffix for suffix in ("fonts/tfm/public/cm", "fonts/tfm/public/latex-fonts", "fonts/tfm/public/knuth-lib")]
-    if not all(path.is_dir() for path in metrics):
-        return dict(result, status="SKIP", reason="explicit texmf root lacks the required CM/LaTeX/Knuth TFM directories")
-    source = within(ROOT, case["path"])
-    baseline = within(ROOT, case["expectedfile"])
-    if (hashlib.sha256(source.read_bytes()).hexdigest() != case["sha256"]
-            or hashlib.sha256(baseline.read_bytes()).hexdigest() != case["expectedSha256"]):
-        raise ContractError("upstream source or baseline differs from its pinned catalog")
-    expected = baseline.read_text(encoding="utf-8")
-    if len([line for line in expected.splitlines() if line.strip()]) <= 2:
-        raise ContractError("upstream log contract requires a body beyond its header")
-    runtime = directory / "runtime"
-    runtime.mkdir()
-    stage_pinned_trees(config["runtime_trees"], runtime)
-    roots = [runtime / name for name in ("base", "firstaid", "expl3", "unicode")]
-    if not all(path.is_dir() for path in roots):
-        raise ContractError("pinned LaTeX2e runtime is incomplete")
-    result["context"] = {"configuration": config["configuration"], "checkruns": 2,
-                         "scope": "complete normalized source-event transcript under pinned real kernel; no PDF contract",
-                         "sourceSha256": case["sha256"], "baselineSha256": case["expectedSha256"],
-                         "runtimeManifest": str(runtime / "inputs.json"),
-                         "installedMetricInputs": [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-                                                   for root in metrics for path in sorted(root.glob("*.tfm"))]}
-    environment = {"max_print_line": "9999", "error_line": "79", "half_error_line": "50",
-                   "SOURCE_DATE_EPOCH": "1463734800", "FORCE_SOURCE_DATE": "1"}
-    processes = []
-    result["upstreamRuntime"] = {"processes": processes}
-    def run(command, cwd, label, env=None):
-        process = run_process(command, cwd, directory, label, args.timeout, env)
-        processes.append(process)
-        return process
-    for stage, driver, inputs in (("base", "unpack.ins", [runtime / "base"]),
-                                   ("firstaid", "firstaid.ins", [runtime / "firstaid", runtime / "base"])):
-        process = run([programs["tex"], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver],
-                      runtime / stage, stage + "-unpack", dict(environment, TEXINPUTS=os.pathsep.join(map(str, inputs))))
+    def prepare(self, trees):
+        self.runtime.mkdir(parents=True)
+        evidence = {"runtimeManifest": str(self.runtime / "inputs.json"), "processes": []}
+        try:
+            status, reason = self._build(trees, evidence)
+        except (OSError, ValueError, KeyError, TypeError, ContractError, subprocess.SubprocessError) as error:
+            status, reason = "ERROR", f"{type(error).__name__}: {error}"
+        evidence.update(status=status, reason=reason)
+        write_json(self.report, evidence)
+        return evidence
+
+    def _build(self, trees, evidence):
+        stage_pinned_trees(trees, self.runtime)
+        if not all(path.is_dir() for path in self.roots):
+            raise ContractError("pinned LaTeX2e runtime is incomplete")
+        evidence["installedMetricInputs"] = [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                                             for root in self.metrics for path in sorted(root.glob("*.tfm"))]
+
+        def run(command, cwd, label, env=None):
+            process = run_process(command, cwd, self.directory, label, self.timeout, env)
+            evidence["processes"].append(report_value(process))
+            return process
+
+        for stage, driver, inputs in (("base", "unpack.ins", [self.runtime / "base"]),
+                                       ("firstaid", "firstaid.ins", [self.runtime / "firstaid", self.runtime / "base"])):
+            process = run([self.programs["tex"], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver],
+                          self.runtime / stage, stage + "-unpack", dict(LATEX2E_ENVIRONMENT, TEXINPUTS=os.pathsep.join(map(str, inputs))))
+            if process_limit(process):
+                return process_limit(process), "upstream extraction exceeded its process bound"
+            if process["exit"] != 0:
+                return "FAIL", f"pinned {stage} extraction failed"
+
+        reference_dir = self.reference_format.parent
+        shutil.copytree(self.runtime / "job-support", reference_dir)
+        (reference_dir / "init.tex").write_text("\\input latex.ltx\n", encoding="ascii")
+        process = run([self.programs["pdftex"], "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error",
+                       "-no-shell-escape", "-jobname=latex-reference", "init.tex"],
+                      reference_dir, "reference-init", self.tex_environment)
         if process_limit(process):
-            return dict(result, status=process_limit(process), reason="upstream extraction exceeded its process bound")
-        if process["exit"] != 0:
-            return dict(result, status="FAIL", reason=f"pinned {stage} extraction failed")
-    normalizer = directory / "normalize.lua"
-    normalizer.write_text('''maxprintline=9999
+            return process_limit(process), "reference kernel initialization exceeded its process bound"
+        if process["exit"] != 0 or not self.reference_format.is_file():
+            return "FAIL", "pinned reference kernel initialization failed"
+
+        native_dir = self.native_format.parent
+        native_dir.mkdir()
+        wrapper = native_dir / "init.tex"
+        wrapper.write_text("\\input latex.ltx\n", encoding="ascii")
+        process = run([self.binary, "make-format", str(wrapper), "-o", str(self.native_format), *self.native_options],
+                      native_dir, "native-init")
+        if process_limit(process):
+            return process_limit(process), "pinned native kernel initialization exceeded its process bound"
+        if process["exit"] != 0 or not self.native_format.is_file():
+            gap = re.search(r"unsupported|not (?:yet )?implemented|unavailable", process["stderr"], re.I)
+            return ("UNSUPPORTED" if gap else "FAIL"), "pinned native kernel initialization failed"
+        for name, path in (("referenceFormat", self.reference_format), ("nativeFormat", self.native_format)):
+            evidence[name] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+        self.normalizer.write_text('''maxprintline=9999
 stdengine="pdftex"
 asciiengines={"pdftex"}
 recordstatus=false
@@ -817,62 +858,118 @@ package.path=arg[1] .. "/?.lua;" .. package.path
 dofile(arg[1] .. "/l3build-check.lua")
 rewrite_log(arg[2],arg[3],"pdftex",{tonumber(arg[4]),tonumber(arg[5])})
 ''', encoding="ascii")
+        return "PASS", None
+
+
+def execute_l3build_latex2e_base(case, args, directory, result, latex_runtimes):
+    if not args.reference or not args.texmf_root:
+        return dict(result, status="SKIP", reason="l3build-latex2e-base requires --reference and --texmf-root; select explicitly and allow --timeout 150")
+    if args.include_dir or case.get("include_dirs"):
+        raise ContractError("reviewed LaTeX2e upstream context does not accept additional native include roots")
+    config = case["l3build"]
+    source_path = case.get("sourcePath")
+    review = LATEX2E_BASE_CASES.get(source_path)
+    if (review is None or not case["catalogEntry"] or case.get("upstream") != "latex2e"
+            or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != 2):
+        raise ContractError("l3build-latex2e-base supports only the reviewed two-pass base cases")
+    if case.get("managed_outputs", []) != list(review.managed_outputs):
+        raise ContractError("pinned LaTeX2e case has different managed output grants than its review")
+    if config.get("typeset", False) is not review.typeset:
+        raise ContractError("pinned LaTeX2e case has a different replay mode than its review")
+    pinned_source = Path("target/conformance/upstream/latex2e") / source_path
+    if (Path(case["path"]) != pinned_source
+            or Path(case["expectedfile"]) not in (pinned_source.with_suffix(".tlg"), pinned_source.with_suffix(".pdftex.tlg"))):
+        raise ContractError("reviewed LaTeX2e source and baseline must use their pinned paths")
+    pdftex = reference_program(case, args)
+    programs = {"pdftex": pdftex}
+    for name in ("tex", "texlua"):
+        programs[name] = str(Path(pdftex).parent / (name + (".exe" if os.name == "nt" else ""))) if pdftex else None
+    if not all(path and Path(path).is_file() for path in programs.values()):
+        return dict(result, status="SKIP", reason="requested pdftex, tex and texlua companion programs are unavailable")
+    programs = {name: str(Path(path).absolute()) for name, path in programs.items()}
+    metrics = [args.texmf_root.resolve() / suffix for suffix in ("fonts/tfm/public/cm", "fonts/tfm/public/latex-fonts", "fonts/tfm/public/knuth-lib")]
+    if not all(path.is_dir() for path in metrics):
+        return dict(result, status="SKIP", reason="explicit texmf root lacks the required CM/LaTeX/Knuth TFM directories")
+    source = within(ROOT, case["path"])
+    baseline = within(ROOT, case["expectedfile"])
+    source_bytes, baseline_bytes = source.read_bytes(), baseline.read_bytes()
+    if (hashlib.sha256(source_bytes).hexdigest() != case["sha256"]
+            or hashlib.sha256(baseline_bytes).hexdigest() != case["expectedSha256"]):
+        raise ContractError("upstream source or baseline differs from its pinned catalog")
+    expected = baseline_bytes.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    if len([line for line in expected.splitlines() if line.strip()]) <= 2:
+        raise ContractError("upstream log contract requires a body beyond its header")
+
+    trees = config["runtime_trees"]
+    key = json.dumps([trees, programs, list(map(str, metrics)), str(args.binary), case["max_tokens"]], sort_keys=True)
+    reused = key in latex_runtimes
+    if not reused:
+        setup_dir = directory.parent / "shared-runtime" / f"latex2e-base-{len(latex_runtimes) + 1}"
+        runtime = Latex2eRuntime(setup_dir, args, programs, metrics, case["max_tokens"])
+        latex_runtimes[key] = runtime, runtime.prepare(trees)
+    runtime, setup = latex_runtimes[key]
+    result["context"] = {"configuration": config["configuration"], "checkruns": 2,
+                         "scope": "complete normalized source-event transcript under pinned real kernel; no PDF contract",
+                         "sourceSha256": case["sha256"], "baselineSha256": case["expectedSha256"],
+                         "runtimeManifest": setup["runtimeManifest"],
+                         "managedOutputs": list(review.managed_outputs), "typeset": review.typeset}
+    processes = []
+    result["upstreamRuntime"] = {"setup": str(runtime.report), "reusedSetup": reused, "processes": processes}
+    if setup["status"] != "PASS":
+        return dict(result, status=setup["status"], reason=setup["reason"])
+    for name in ("nativeFormat", "referenceFormat"):
+        result["upstreamRuntime"][name] = setup[name]
+
+    def run(command, cwd, label, env=None):
+        process = run_process(command, cwd, directory, label, args.timeout, env)
+        processes.append(report_value(process))
+        return process
+
     def complete(value):
         lines = value.splitlines()
         return lines.count("START-TEST-LOG") == lines.count("END-TEST-LOG") == 1 and lines.index("START-TEST-LOG") < lines.index("END-TEST-LOG")
+
     def normalize(raw, label, exits):
         output = directory / (label + ".tlg")
-        process = run([programs["texlua"], str(normalizer), str(runtime / "normalizer"), str(raw), str(output), *map(str, (exits + [0, 0])[:2])], directory, label + "-normalize")
+        process = run([programs["texlua"], str(runtime.normalizer), str(runtime.runtime / "normalizer"),
+                       str(raw), str(output), *map(str, (exits + [0, 0])[:2])], directory, label + "-normalize")
         return process, output.read_text(encoding="utf-8") if process["exit"] == 0 and output.is_file() else None
+
     observations = {"referencePasses": [], "nativePasses": []}
     result["observations"] = observations
+    job_options = ["--typeset"] if review.typeset else []
+    job_options.extend(option for name in review.managed_outputs for option in ("--managed-output", name))
     for role in ("reference", "native"):
         workspace = directory / role
-        shutil.copytree(runtime / "job-support", workspace)
-        staged = workspace / source.name
-        shutil.copyfile(source, staged)
+        shutil.copytree(runtime.runtime / "job-support", workspace)
+        staged = workspace / pinned_source.name
+        if staged.exists():
+            raise ContractError(f"pinned job support already contains the case input: {pinned_source.name}")
+        staged.write_bytes(source_bytes)
         (workspace / "ascii.tcx").write_text("\n", encoding="ascii")
-        tex_environment = dict(environment, TEXINPUTS="." + os.pathsep + os.pathsep.join(map(str, roots)),
-                               TFMFONTS=os.pathsep.join(map(str, metrics)))
-        if role == "reference":
-            (workspace / "init.tex").write_text("\\input latex.ltx\n", encoding="ascii")
-            process = run([pdftex, "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "-jobname=latex-reference", "init.tex"], workspace, "reference-init", tex_environment)
-            if process_limit(process):
-                return dict(result, status=process_limit(process), reason="reference kernel initialization exceeded its process bound")
-            if process["exit"] != 0:
-                return dict(result, status="FAIL", reason="pinned reference kernel initialization failed")
-        else:
-            init = directory / "native-format"
-            init.mkdir()
-            wrapper = init / "init.tex"
-            wrapper.write_text("\\input latex.ltx\n", encoding="ascii")
-            snapshot = init / "latex-native.ltf"
-            includes = [value for root in roots + metrics for value in ("-I", str(root))]
-            budget = ["--max-tokens", str(case["max_tokens"])]
-            process = run([str(args.binary), "make-format", str(wrapper), "-o", str(snapshot),
-                           *includes, *budget], init, "native-init")
-            if process_limit(process):
-                return dict(result, status=process_limit(process), reason="pinned native kernel initialization exceeded its process bound")
-            if process["exit"] != 0 or not snapshot.is_file():
-                gap = re.search(r"unsupported|not (?:yet )?implemented|unavailable", process["stderr"], re.I)
-                return dict(result, status="UNSUPPORTED" if gap else "FAIL", reason="pinned native kernel initialization failed")
-            result["upstreamRuntime"]["nativeFormat"] = {
-                "path": str(snapshot), "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest()}
+        managed_artifacts = {name: within(workspace, name) for name in review.managed_outputs} if role == "native" else {}
+        if any(path.exists() for path in managed_artifacts.values()):
+            raise ContractError("pinned LaTeX2e job support contains a managed auxiliary output")
+        reference_log = workspace / (pinned_source.stem + ".log")
         exits = []
         for iteration in (1, 2):
             label = f"{role}-{iteration}"
             if role == "reference":
-                command = [pdftex, "-fmt=latex-reference.fmt", "-translate-file", "./ascii.tcx", "-interaction=nonstopmode", "-no-shell-escape", "-jobname=" + source.stem, "\\input " + source.name]
+                reference_log.unlink(missing_ok=True)
+                command = [programs["pdftex"], "-fmt=" + str(runtime.reference_format), "-translate-file", "./ascii.tcx",
+                           "-interaction=nonstopmode", "-no-shell-escape", "-jobname=" + pinned_source.stem, "\\input " + pinned_source.name]
             else:
-                command = [str(args.binary), "run-format", "--format", str(snapshot),
-                           str(staged), *includes, *budget]
-            process = run(command, workspace, label, tex_environment if role == "reference" else None)
+                command = [str(args.binary), "run-format", "--format", str(runtime.native_format),
+                           str(staged), *runtime.native_options, *job_options]
+            process = run(command, workspace, label, runtime.tex_environment if role == "reference" else None)
             exits.append(process["exit"])
             if process_limit(process):
                 return dict(result, status=process_limit(process), reason=f"{role} pass {iteration} exceeded its process bound")
-            raw = workspace / (source.stem + ".log") if role == "reference" else directory / (label + ".events.log")
+            raw = directory / (label + ".events.log")
             if role == "native":
                 raw.write_text(tex_event_transcript(process["stderr"]) + "\n", encoding="utf-8")
+            elif reference_log.is_file():
+                shutil.copyfile(reference_log, raw)
             text = raw.read_text(encoding="utf-8", errors="replace") if raw.is_file() else ""
             if process["exit"] != 0 or not complete(text):
                 gap = role == "native" and re.search(r"unsupported|not (?:yet )?implemented|unavailable", process["stderr"], re.I)
@@ -889,6 +986,11 @@ rewrite_log(arg[2],arg[3],"pdftex",{tonumber(arg[4]),tonumber(arg[5])})
                 observed["residualTokens"] = residual_tokens(process["stdout"])
                 if observed["residualTokens"]:
                     return dict(result, status="UNSUPPORTED", reason="native upstream execution left unexecuted document tokens")
+                if managed_artifacts:
+                    if not all(path.is_file() for path in managed_artifacts.values()):
+                        return dict(result, status="FAIL", reason=f"native pass {iteration} left a managed auxiliary output missing")
+                    observed["managedOutputSha256"] = {
+                        name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in managed_artifacts.items()}
     return dict(result, status="PASS", compatibilityPass=True)
 
 
@@ -1107,7 +1209,7 @@ rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
     return dict(result, status="PASS", compatibilityPass=True)
 
 
-def execute_case(case, args, directory):
+def execute_case(case, args, directory, latex_runtimes=None):
     result = {"id": case["id"], "profile": case.get("profile", case.get("targetprofile")),
               "upstream": case.get("upstream"), "compatibilityPass": False, "robustnessPassed": False}
     if not case["adapted"]:
@@ -1117,7 +1219,7 @@ def execute_case(case, args, directory):
     directory.mkdir(parents=True)
     try:
         if case["profile"] == "l3build-latex2e-base":
-            return execute_l3build_latex2e_base(case, args, directory, result)
+            return execute_l3build_latex2e_base(case, args, directory, result, latex_runtimes if latex_runtimes is not None else {})
         if case["profile"] == "l3build-plain":
             return execute_l3build_plain(case, args, directory, result)
         if case.get("purpose", "compatibility") not in {"compatibility", "reject", "unsupported"}:
@@ -1204,14 +1306,16 @@ def execute_case(case, args, directory):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("smoke", "full", "upstream"), default="smoke")
-    parser.add_argument("--filter", default="", help="case-id substring")
+    selectors = parser.add_mutually_exclusive_group()
+    selectors.add_argument("--filter", default="", help="case-id substring")
+    selectors.add_argument("--case", dest="case_ids", action="append", default=[], help="exact case id (repeatable)")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--strict", action="store_true", help="fail also for unsupported, unadapted or skipped contracts")
     parser.add_argument("--quiet", action="store_true", help="print only the final summary")
     parser.add_argument("--reference", action="store_true", help="explicitly enable installed external TeX oracle comparisons")
     parser.add_argument("--reference-bin", help="reference engine executable or bin directory; requires --reference")
-    parser.add_argument("--texmf-root", type=Path, help="explicit installed texmf-dist input root for opt-in upstream plain-format execution")
+    parser.add_argument("--texmf-root", type=Path, help="explicit installed texmf-dist input root for opt-in upstream format execution")
     parser.add_argument("--renderer", help="optional pdftoppm executable for render contracts")
     parser.add_argument("--include-dir", action="append", default=[], help="extra native input root, repeatable")
     parser.add_argument("--binary", type=Path, default=ROOT / "target" / "debug" / ("latech.exe" if os.name == "nt" else "latech"))
@@ -1233,7 +1337,7 @@ def main(argv=None):
     directory.mkdir(parents=True, exist_ok=False)
     scope = {"manifestPath": str(args.manifest.resolve()), "catalogPath": str(args.catalog.resolve()),
              "catalogPresent": args.catalog.is_file(), "catalogRequired": args.suite in {"full", "upstream"},
-             "suite": args.suite, "filter": args.filter, "limit": args.limit,
+             "suite": args.suite, "filter": args.filter, "caseIds": args.case_ids, "limit": args.limit,
              "inventory": None, "suiteEligible": None, "filtered": None, "selected": None,
              "allInventorySelected": False, "entireSuiteSelected": False}
     try:
@@ -1245,7 +1349,14 @@ def main(argv=None):
             args.suite == "full" or (args.suite == "upstream" and case["catalogEntry"]) or (
                 args.suite == "smoke" and "smoke" in case.get("suite", []) and not case["catalogEntry"]))]
         scope["suiteEligible"] = case_counts(eligible)
-        cases = [case for case in eligible if args.filter in case["id"]]
+        if args.case_ids:
+            selected_ids = set(args.case_ids)
+            unknown = selected_ids - {case["id"] for case in eligible}
+            if unknown:
+                raise ContractError(f"exact case IDs are outside the selected suite: {sorted(unknown)}")
+            cases = [case for case in eligible if case["id"] in selected_ids]
+        else:
+            cases = [case for case in eligible if args.filter in case["id"]]
         scope["filtered"] = case_counts(cases)
         if args.limit:
             cases = cases[:args.limit]
@@ -1255,9 +1366,10 @@ def main(argv=None):
         if not cases:
             raise ContractError("selection contains no cases")
         results = []
+        latex_runtimes = {}
         with (directory / "results.jsonl").open("w", encoding="utf-8") as progress:
             for case in cases:
-                result = report_value(execute_case(case, args, directory / case["id"]))
+                result = report_value(execute_case(case, args, directory / case["id"], latex_runtimes))
                 results.append(result)
                 progress.write(json.dumps(result, ensure_ascii=False) + "\n")
                 progress.flush()

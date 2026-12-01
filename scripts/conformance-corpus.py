@@ -19,6 +19,8 @@ import subprocess
 import sys
 import time
 
+from conformance import LATEX2E_BASE_CASES
+
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "target/conformance/upstream"
 LOCK = ROOT / "conformance/upstreams.lock.json"
@@ -310,10 +312,7 @@ def test_case(item, path, cache, config_index):
                              "l3build": {"checkruns": 1, "configuration": "l3kernel/config-plain.lua",
                                          "runtime_trees": trees}}
         result["configuration"]["resolution"] = "reviewed one-pass plain/pdftex log and explicit error continuation protocol"
-    if item["id"] == "latex2e" and path.relative_to(cache).as_posix() in {
-        "base/testfiles/tlb1498.lvt", "base/testfiles/github-0795.lvt",
-        "base/testfiles/tlb-ifundefined.lvt", "base/testfiles/tlb-newinsert-001.lvt",
-    }:
+    if item["id"] == "latex2e" and result["sourcePath"] in LATEX2E_BASE_CASES:
         trees = [tree_metadata(cache / "base", "base"),
                  tree_metadata(cache / "support", "base", (
                      "glyphtounicode.tex", "hyphen.cfg", "UShyphen.tex", "ot1lmr.fd", "t1lmr.fd", "t1lmss.fd", "t1lmtt.fd", "ts1lmr.fd")),
@@ -327,6 +326,11 @@ def test_case(item, path, cache, config_index):
         result["adapter"] = {"profile": "l3build-latex2e-base", "max_tokens": 512000000,
                              "l3build": {"checkruns": 2, "configuration": "base/build.lua + build-config.lua",
                                          "runtime_trees": trees}}
+        review = LATEX2E_BASE_CASES[result["sourcePath"]]
+        if review.managed_outputs:
+            result["adapter"]["managed_outputs"] = list(review.managed_outputs)
+        if review.typeset:
+            result["adapter"]["l3build"]["typeset"] = True
         result["configuration"]["resolution"] = "reviewed two-pass base/pdftex source-log protocol; other configurations remain inventory-only"
     return result
 
@@ -413,7 +417,8 @@ def inventory(items, records, output):
     cases.sort(key=lambda case: case["id"])
     if len({case["id"] for case in cases}) != len(cases):
         raise CorpusError("catalog case identities collided")
-    result = {"version": 1, "lockSha256": digest(LOCK), "upstreams": upstreams,
+    lock_digest = hashlib.sha256(LOCK.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    result = {"version": 1, "lockSha256": lock_digest, "upstreams": upstreams,
               "configurations": [configs[key] for key in sorted(configs)], "cases": cases,
               "scope": "Pinned input inventory and explicit adapters; discovered or unadapted inputs are not compatibility passes"}
     write_json(output, result)

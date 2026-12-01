@@ -123,21 +123,38 @@ Every pass must exit zero with one complete log frame; native passes also requir
 no residual document tokens. `tlb1498` checks a paragraph token in an option
 definition. `github-0795` checks command after-hooks when the original command
 closes a conditional. `tlb-ifundefined` checks the kernel's undefined-meaning
-test. `tlb-newinsert-001` checks insertion register allocation. The adapter
-fingerprints source files, licenses, and configuration before extraction and
-records them in the run's manifest.
+test. `tlb-newinsert-001` checks insertion register allocation. The base suite
+also checks the following original logs.
+
+- `github-0335` checks paragraph tokens and unexpanded content in log messages.
+- `github-1222+1262` and `github-1733` check file, class, and package queries.
+- `tlb2048` checks repeated index and glossary setup. `tlb4393` checks
+  cascading counter resets. `tlb-ealloc-003` checks box allocation after a
+  group ends.
+- `github-0481` checks filename expansion. `github-0756` checks active
+  characters in comparisons. `github-0872` checks `doc` package options.
+  The native passes for these three cases can replace only their own
+  `<case>.aux` file.
+- `github-0247` checks paragraph line counts, `github-0967` checks paragraph
+  hooks, and `tlb4065` checks club penalties after headings and lists. These
+  cases run with `run-format --typeset` and have the same case-local auxiliary
+  grant. The contract still compares their log output.
+
+The adapter fingerprints source files, licenses, and configuration before
+extraction and records them in the run's manifest.
 
 ```powershell
 python scripts/conformance.py --suite upstream --filter upstream.latex2e.tlb1498 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
-python scripts/conformance.py --suite upstream --filter upstream.latex2e.github-0795 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+python scripts/conformance.py --suite upstream --case upstream.latex2e.github-0795.591640071832 --case upstream.latex2e.tlb1498.165ab3426771 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
 
 These are local source/log contracts. Native initialization uses an explicit
-512-million-token budget and can take around a minute. The adapter saves one
-native snapshot per case and restores it in each job pass. Normal smoke and
-upstream runs without the explicit reference/input options skip these jobs.
-This bounded adapter does not evaluate arbitrary Lua build configurations or
-establish PDF compatibility. Keep these jobs local, without scheduled Actions.
+512-million-token budget and can take around a minute. One invocation extracts
+the pinned runtime and builds fresh native and reference formats once for cases
+with identical setup inputs. Each engine runs a case's two passes in its own
+directory. The report links to the shared setup record and each pass log.
+Normal smoke and upstream runs without the explicit reference and input options
+skip these jobs. Keep these source and log checks local.
 
 Only `fetch` accesses the network. Sources stay in the ignored
 `target/conformance/upstream` cache. The lock records full commits; the catalog
@@ -193,6 +210,8 @@ python scripts/conformance.py --suite smoke --reference --reference-bin D:/texli
 ```
 
 `--filter`, `--limit`, `--timeout`, `--binary` and `--run-id` select and bound work.
+Use repeatable `--case <id>` options to select exact IDs from the suite.
+The report lists those cases in catalog order.
 The full suite currently reports compatibility gaps; its strict nonzero status
 is intentional evidence of incomplete coverage. Do not update upstream expected
 results to make it green. Add the missing adapter or compiler behavior, then

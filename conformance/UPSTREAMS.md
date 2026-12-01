@@ -65,15 +65,14 @@ engines must report the single group-loading error, continue past `TIMO`, exit
 1, and match the complete original `.tlg`. See the
 [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
-The four reviewed LaTeX2e base cases `tlb1498.lvt`, `github-0795.lvt`,
-`tlb-ifundefined.lvt`, and `tlb-newinsert-001.lvt` use their pinned kernel,
-firstaid, expl3, Unicode and validation support. Their
-`l3build-latex2e-base` adapter fingerprints source file sets before extracting
-them, executes both native and reference passes and requires each complete log
-to match its original baseline with exit zero. It requires the same explicit
-reference/input options and a substantial local time budget; see the commands
-in [CONFORMANCE.md](../docs/CONFORMANCE.md). It does not substitute the native
-bootstrap or an external engine's output for source execution.
+The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,
+Unicode, and validation support. The `l3build-latex2e-base` adapter verifies
+and extracts one runtime for cases with identical inputs in a run. It builds
+fresh native and reference formats from that runtime. Each engine runs two
+passes per case and must match the complete original baseline with exit zero.
+A case that requires persistent native auxiliary output receives permission to
+replace its own `.aux` file. See the exact cases and local opt-in commands in
+[CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 The image and paragraph-token protocols remain explicit gaps until their real
 protocols are adapted. Helper fonts, images and output fixtures are supporting
 assets, not extra compiler pass counts. Entries without an adapter are reported
