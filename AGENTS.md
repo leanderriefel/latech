@@ -1,5 +1,18 @@
 # Project instructions
 
+## Required pstack workflow
+
+- Always use pstack for work in this repository. Read the
+  [pstack client adapter](.agents/pstack/harnesses.md) and the project-local
+  skill that fits the task before starting. Use
+  [`$poteto-mode`](.agents/skills/poteto-mode/SKILL.md) to coordinate
+  multi-step work.
+- Give each subagent the paths to its relevant pstack skills. Verify the
+  actual result using [`$principle-prove-it-works`](.agents/skills/principle-prove-it-works/SKILL.md)
+  before reporting completion. See the [pstack guide](docs/pstack.md).
+
+## Engineering
+
 - Build a native Rust LaTeX-to-PDF engine with shared compiler/LSP source analysis.
 - Treat maximum performance as a measured objective. Never claim an engine speedup
   from scanner benchmarks or from a reduced compatibility subset alone.

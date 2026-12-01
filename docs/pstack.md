@@ -1,6 +1,7 @@
 # Pstack in Latech
 
-Codex and Cursor can discover the 58 project skills under `.agents/skills/`.
+[AGENTS.md](../AGENTS.md) requires pstack for work in Latech. Codex and Cursor
+can discover the 58 project skills under `.agents/skills/`.
 From a new session in Latech, use `$poteto-mode <task>` to start a workflow,
 `$poteto-help` for usage, or `$setup-pstack` to configure model roles.
 Other clients can use their native skill loader with the canonical directory.
