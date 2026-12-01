@@ -69,6 +69,7 @@ mod vertical_break;
 /// Maximum nested replacement/argument frames. Tail expansion is separately
 /// bounded by `MAX_UNPRODUCTIVE_EXPANSIONS`.
 pub const MAX_EXPANSION_DEPTH: usize = 128;
+const MAX_REUSABLE_ARGUMENT_TOKENS: usize = 256;
 /// Maximum raw tokens consumed during one engine run.
 pub const MAX_TOKEN_BUDGET: usize = 2_000_000;
 /// Initialization constructs a format through millions of ordinary macro
@@ -477,6 +478,7 @@ pub struct TexEngine<'a> {
     expanded_token_depth: usize,
     frames: Vec<InputFrame>,
     empty_argument: Rc<[TexToken]>,
+    argument_buffer: Vec<TexToken>,
     lookahead: Option<TexToken>,
     lookahead_frozen: bool,
     raw_frozen: bool,
@@ -564,6 +566,7 @@ impl<'a> TexEngine<'a> {
             expanded_token_depth: 0,
             frames: Vec::new(),
             empty_argument: Rc::from([]),
+            argument_buffer: Vec::new(),
             lookahead: None,
             lookahead_frozen: false,
             raw_frozen: false,
@@ -4148,6 +4151,22 @@ impl<'a> TexEngine<'a> {
         Ok(())
     }
 
+    fn collect_argument(
+        &mut self,
+        scan: impl FnOnce(&mut Self, &mut Vec<TexToken>) -> Result<(), CompileError>,
+    ) -> Result<Rc<[TexToken]>, CompileError> {
+        // Own the buffer across raw reads so a nested scan can use its own.
+        let mut tokens = std::mem::take(&mut self.argument_buffer);
+        let result = scan(self, &mut tokens).map(|()| Rc::from(tokens.as_slice()));
+        tokens.clear();
+        if tokens.capacity() <= MAX_REUSABLE_ARGUMENT_TOKENS
+            && tokens.capacity() > self.argument_buffer.capacity()
+        {
+            self.argument_buffer = tokens;
+        }
+        result
+    }
+
     fn scan_argument(&mut self, call: Origin, long: bool) -> Result<Rc<[TexToken]>, CompileError> {
         self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
             engine
@@ -4174,13 +4193,28 @@ impl<'a> TexEngine<'a> {
             }
             return Ok(CAPTURE.then(|| Rc::from([first])));
         }
+        if CAPTURE {
+            return self
+                .collect_argument(|engine, tokens| {
+                    engine.scan_grouped_argument::<true>(first.origin, long, tokens)
+                })
+                .map(Some);
+        }
+        self.scan_grouped_argument::<false>(first.origin, long, &mut Vec::new())?;
+        Ok(None)
+    }
+
+    fn scan_grouped_argument<const CAPTURE: bool>(
+        &mut self,
+        opening: Origin,
+        long: bool,
+        tokens: &mut Vec<TexToken>,
+    ) -> Result<(), CompileError> {
         let mut depth = 0_usize;
-        let mut tokens = Vec::new();
         loop {
-            let token = self.next_raw()?.ok_or_else(|| {
-                self.source_map
-                    .error(first.origin, "unclosed macro argument")
-            })?;
+            let token = self
+                .next_raw()?
+                .ok_or_else(|| self.source_map.error(opening, "unclosed macro argument"))?;
             self.check_argument_token(token, long)?;
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => {
@@ -4198,7 +4232,7 @@ impl<'a> TexEngine<'a> {
                 tokens.push(token);
             }
         }
-        Ok(CAPTURE.then(|| tokens.into()))
+        Ok(())
     }
 
     fn scan_delimited_argument(
@@ -4208,7 +4242,9 @@ impl<'a> TexEngine<'a> {
         long: bool,
     ) -> Result<Rc<[TexToken]>, CompileError> {
         self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
-            engine.scan_delimited_argument_inner(call, delimiter, long)
+            engine.collect_argument(|engine, tokens| {
+                engine.scan_delimited_argument_inner(call, delimiter, long, tokens)
+            })
         })
     }
 
@@ -4217,7 +4253,8 @@ impl<'a> TexEngine<'a> {
         call: Origin,
         delimiter: &[TexTokenKind],
         long: bool,
-    ) -> Result<Rc<[TexToken]>, CompileError> {
+        tokens: &mut Vec<TexToken>,
+    ) -> Result<(), CompileError> {
         // Only unmatched input belongs to the argument. In particular, TeX
         // permits \par in a non-long macro's delimiter, and it also permits
         // a formerly matched \par when a partial delimiter is abandoned.
@@ -4239,7 +4276,6 @@ impl<'a> TexEngine<'a> {
                 prefixes[index] = prefix;
             }
         }
-        let mut tokens = Vec::new();
         let mut matched = 0_usize;
         let mut depth = 0_usize;
         loop {
@@ -4303,7 +4339,7 @@ impl<'a> TexEngine<'a> {
                 tokens.pop();
             }
         }
-        Ok(tokens.into())
+        Ok(())
     }
 
     fn check_argument_token(&self, token: TexToken, long: bool) -> Result<(), CompileError> {

@@ -153,3 +153,24 @@ the saved-format median increased. The dispatch patch stays in its own worktree.
 Within kernel capture, 355 of 3,862 sampled leaves were heap operations reached
 from delimited or undelimited macro argument scanning. This points to argument
 buffer allocation as the next measured candidate.
+
+## Macro argument buffer reuse
+
+Grouped and delimited argument scans reuse a transient token buffer. Completed
+arguments get their own storage, so nested scans can acquire a separate buffer.
+Each engine retains capacity for at most 256 temporary tokens between scans.
+
+On 26,830,563 captures in unchanged installed LaTeX initialization, the
+instrumented buffer recorded 41,394,653 growth requests with reuse disabled and
+23,388 with reuse enabled. The installed-format payload and diagnostics matched.
+
+In five alternating uninstrumented pairs, median wall time for a complete cold
+LaTeX `article` with `amsmath` went from 42.380 to 39.049 seconds, a 7.9% decrease
+on this machine. The baseline range was 38.495–47.135 seconds and the candidate
+range was 35.120–40.147 seconds. Process CPU medians were 42.156 and 38.875
+seconds. Four of five candidate runs were faster than their paired baselines.
+Every PDF, AUX and diagnostic result matched across builds.
+
+Saved-format runs had equal median process CPU time of 640.625 ms. Wall medians
+were 665.509 and 693.015 ms, with overlapping ranges and higher desktop activity
+in the candidate samples.
