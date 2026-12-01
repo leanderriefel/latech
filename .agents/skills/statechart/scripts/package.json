@@ -1,0 +1,13 @@
+{
+  "devDependencies": {
+    "jsdom": "31.0.1",
+    "mermaid": "12.3.0",
+    "pele": "1.13.0"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+  },
+  "name": "@cursor-skill/statechart",
+  "private": true,
+  "type": "module"
+}
