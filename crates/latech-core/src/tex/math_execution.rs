@@ -507,6 +507,7 @@ impl TexEngine<'_> {
                 token.origin,
                 "this page/list operation in a TeX math list is not yet implemented",
             )),
+            Some(Primitive::Runtime(super::runtime::Command::Setrandomseed)) => Ok(false),
             Some(Primitive::Latex(_) | Primitive::Runtime(_)) => Err(self.source_map.error(
                 token.origin,
                 "this document operation is unavailable inside an unfinished TeX math list",

@@ -4,6 +4,8 @@ use super::{
 };
 use crate::{CompileError, Origin};
 
+mod random;
+
 /// Global TeX interaction state. The host chooses whether to recover errors.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -36,6 +38,9 @@ pub(super) enum Command {
     Jobname,
     Creationdate,
     Shellescape,
+    Randomseed,
+    Setrandomseed,
+    Uniformdeviate,
     Etexversion,
     Etexrevision,
     Currentgrouplevel,
@@ -64,7 +69,7 @@ impl Command {
     pub(super) fn expandable(self) -> bool {
         matches!(
             self,
-            Self::Jobname | Self::Creationdate | Self::Etexrevision
+            Self::Jobname | Self::Creationdate | Self::Etexrevision | Self::Uniformdeviate
         )
     }
     pub(super) fn assignment(self) -> bool {
@@ -98,10 +103,19 @@ pub(super) struct State {
     // A provider supplies civil minute precision without a known time zone.
     creation_date: String,
     clock_values: [i64; 4],
+    random: random::JobRandom,
 }
 impl Default for State {
     fn default() -> Self {
-        let (clock_values, creation_date) = native_job_time();
+        #[cfg(not(target_arch = "wasm32"))]
+        let since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        let since_epoch = std::time::Duration::ZERO;
+        let (clock_values, creation_date) = job_time(since_epoch.as_secs());
+        let seed = i64::from(since_epoch.subsec_micros()) * 1_000
+            + (since_epoch.as_secs() % 1_000_000) as i64;
         Self {
             initialization: false,
             finished: false,
@@ -113,6 +127,7 @@ impl Default for State {
             error_recovery: None,
             creation_date,
             clock_values,
+            random: random::JobRandom::with_seed(seed),
         }
     }
 }
@@ -184,6 +199,12 @@ impl TexEngine<'_> {
             ("pdfcreationdate", Command::Creationdate),
             ("shellescape", Command::Shellescape),
             ("pdfshellescape", Command::Shellescape),
+            ("randomseed", Command::Randomseed),
+            ("pdfrandomseed", Command::Randomseed),
+            ("setrandomseed", Command::Setrandomseed),
+            ("pdfsetrandomseed", Command::Setrandomseed),
+            ("uniformdeviate", Command::Uniformdeviate),
+            ("pdfuniformdeviate", Command::Uniformdeviate),
             ("eTeXversion", Command::Etexversion),
             ("eTeXrevision", Command::Etexrevision),
             ("currentgrouplevel", Command::Currentgrouplevel),
@@ -317,6 +338,7 @@ impl TexEngine<'_> {
             })),
             Command::Interactionmode => Some(self.runtime.interaction_mode as i64),
             Command::Shellescape => Some(0),
+            Command::Randomseed => Some(self.runtime.random.seed()),
             _ => command.parameter().map(|index| self.count_value(index)),
         }
     }
@@ -334,6 +356,11 @@ impl TexEngine<'_> {
             return Ok(());
         }
         match command {
+            Command::Setrandomseed => {
+                let seed = self.read_integer(origin)?;
+                self.runtime.random.reseed(seed);
+                Ok(())
+            }
             Command::Interactionmode => {
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
@@ -386,18 +413,24 @@ impl TexEngine<'_> {
         command: Command,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let text = if command == Command::Creationdate {
-            self.runtime.creation_date.clone()
-        } else if command == Command::Etexrevision {
-            ".0".to_owned()
-        } else {
-            let path = self.source_map.sources[self.source_map.main_source]
-                .path
-                .replace('\\', "/");
-            let file = path.rsplit('/').next().unwrap_or("texput");
-            file.rsplit_once('.')
-                .map_or(file, |(stem, _)| stem)
-                .to_owned()
+        let text = match command {
+            Command::Uniformdeviate => {
+                let bound = self.read_integer(origin)?;
+                let value = self.runtime.random.uniform(bound);
+                return self.push_decimal(value, origin);
+            }
+            Command::Creationdate => self.runtime.creation_date.clone(),
+            Command::Etexrevision => ".0".to_owned(),
+            Command::Jobname => {
+                let path = self.source_map.sources[self.source_map.main_source]
+                    .path
+                    .replace('\\', "/");
+                let file = path.rsplit('/').next().unwrap_or("texput");
+                file.rsplit_once('.')
+                    .map_or(file, |(stem, _)| stem)
+                    .to_owned()
+            }
+            _ => unreachable!("runtime command must be expandable"),
         };
         self.push_replay(
             self.input_mode
@@ -417,15 +450,7 @@ impl TexEngine<'_> {
     }
 }
 
-/// Capture the actual native UTC instant once. WASM has no implicit clock import,
-/// so its fallback is the Unix epoch until a host supplies a civil job clock.
-fn native_job_time() -> ([i64; 4], String) {
-    #[cfg(not(target_arch = "wasm32"))]
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    #[cfg(target_arch = "wasm32")]
-    let seconds = 0_u64;
+fn job_time(seconds: u64) -> ([i64; 4], String) {
     let days = (seconds / 86400) as i64 + 719468;
     let era = days.div_euclid(146097);
     let doe = days - era * 146097;
