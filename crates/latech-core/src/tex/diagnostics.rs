@@ -128,7 +128,7 @@ impl TexEngine<'_> {
         }
         self.source_map.recovered_errors.push(RecoveredTexError {
             diagnostic,
-            after_warnings: self.latex.notice_count(),
+            after_notices: self.latex.notice_count(),
         });
         self.runtime.error_recovery = Some(recovery);
 

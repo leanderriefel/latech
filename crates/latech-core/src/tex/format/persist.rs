@@ -375,6 +375,7 @@ fn read_indices(
 fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String> {
     if !map.generated_files.is_empty()
         || !map.warnings.is_empty()
+        || !map.log_messages.is_empty()
         || !map.recovered_errors.is_empty()
     {
         return Err("format snapshot contains transient outputs or diagnostics".into());

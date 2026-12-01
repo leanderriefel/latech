@@ -6,8 +6,8 @@ export interface Origin { span: Span; expansion: number | null; path?: string; l
 export interface ExpansionTrace { call: Origin; definition: Origin; name: number }
 export interface SourceFile {
   path: string; span: Span; includedFrom: Origin | null;
-  /** Generated snapshots execute staged output; original executed files remain protected inputs. */
-  role: "executed" | "stream" | "generated";
+  /** Generated snapshots execute staged output. Pseudo snapshots come from `\scantokens`. */
+  role: "executed" | "stream" | "generated" | "pseudo";
   /** An older immutable snapshot of an explicitly declared replaceable job artifact. */
   managed: boolean;
 }
@@ -31,8 +31,10 @@ export interface SourceMap {
   binarySources: BinarySource[];
   /** Staged immediate TeX text outputs; WASM performs no filesystem writes. */
   generatedFiles: GeneratedFile[];
-  /** Nonfatal compiler execution messages, including package/version warnings. */
+  /** Nonfatal compiler diagnostics and terminal notices. */
   warnings: CompilerMessage[];
+  /** TeX log-only writes with the same source locations and notes as warnings. */
+  logMessages?: CompilerMessage[];
   /** Bytes added before the supplied expression by the macros option. */
   inputOffset?: number;
   macroDefinitions?: { name: string; span: Span; body: Span }[];

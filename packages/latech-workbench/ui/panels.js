@@ -136,6 +136,20 @@ export function updateBuild(build, project, openFile) {
       node("pre", "", build.texOutput.join("\n")));
     panel.append(output);
   }
+  const logMessages = build.sourceMap?.logMessages ?? [];
+  if (logMessages.length) {
+    const log = node("details", "build-disclosure");
+    const transcript = node("pre", "");
+    log.append(node("summary", "", "TeX log (" + logMessages.length + ")"), transcript);
+    log.addEventListener("toggle", () => {
+      if (!log.open || transcript.hasChildNodes()) return;
+      transcript.textContent = logMessages.map(message => {
+        const location = locationText(message);
+        return location ? location + ": " + message.message : message.message;
+      }).join("\n");
+    });
+    panel.append(log);
+  }
 }
 
 function pdfLink(element, href) {

@@ -45,7 +45,8 @@ pub use project::{
 pub use raster_png::encode_png_rgba;
 pub use source::{
     BinarySource, CompileError, ExpansionTrace, GeneratedFile, LineIndex, Origin, Position,
-    RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap, SourceRun, Span, TraceNote,
+    RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap, SourceRun, Span, TexLogMessage,
+    TraceNote,
 };
 pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
 pub use syntax::{Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse};

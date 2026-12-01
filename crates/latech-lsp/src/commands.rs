@@ -492,14 +492,25 @@ fn compile_source(
 fn result(snapshot: &Snapshot, compiled: Compiled) -> Value {
     let map = &compiled.map;
     let root = &snapshot.uri;
+    let locate_notice = |notice: &CompileError| match &snapshot.target {
+        Target::Article(_) => execution_diagnostic(root, map, notice, true, false),
+        Target::Source(_) => source_profile::diagnostic(root, map, notice, true, false),
+    };
     let warnings: Vec<_> = map
         .warnings
         .iter()
         .map(|warning| {
-            let (uri, diagnostic) = match &snapshot.target {
-                Target::Article(_) => execution_diagnostic(root, map, warning, true, false),
-                Target::Source(_) => source_profile::diagnostic(root, map, warning, true, false),
-            };
+            let (uri, diagnostic) = locate_notice(warning);
+            json!({"uri": uri, "diagnostic": diagnostic})
+        })
+        .collect();
+    let log_messages: Vec<_> = map
+        .log_messages
+        .iter()
+        .map(|message| {
+            let (uri, mut diagnostic) = locate_notice(&message.diagnostic);
+            diagnostic.severity = Some(DiagnosticSeverity::INFORMATION);
+            diagnostic.code = Some(NumberOrString::String("C0004".into()));
             json!({"uri": uri, "diagnostic": diagnostic})
         })
         .collect();
@@ -541,7 +552,7 @@ fn result(snapshot: &Snapshot, compiled: Compiled) -> Value {
         })
         .collect();
     json!({"uri": output_uri(&canonical), "sourceUri": root.as_str(), "sourceVersion": snapshot.version,
-        "pages": compiled.pages, "bytes": compiled.pdf.len(), "warnings": warnings,
+        "pages": compiled.pages, "bytes": compiled.pdf.len(), "warnings": warnings, "logMessages": log_messages,
         "mainSource": map.main_source, "binaryMain": map.binary_main,
         "sources": sources, "binarySources": binary_sources, "generatedFiles": generated_files})
 }

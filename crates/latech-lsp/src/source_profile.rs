@@ -430,6 +430,7 @@ pub(super) struct Report {
     pub(super) succeeded: bool,
     pub(super) pages: usize,
     pub(super) omitted: usize,
+    pub(super) log_message_count: usize,
 }
 
 impl Cache {
@@ -496,6 +497,7 @@ impl Cache {
                     succeeded: error.is_none() && reports == 0,
                     pages,
                     omitted,
+                    log_message_count: map.log_messages.len(),
                 }
             }
             Err(error) => Report::configuration(profile, &error),
@@ -513,6 +515,7 @@ impl Report {
             succeeded: false,
             pages: 0,
             omitted: 0,
+            log_message_count: 0,
         }
     }
 }

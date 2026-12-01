@@ -107,6 +107,7 @@ pub(super) struct DiagnosticSeverity(i32);
 impl DiagnosticSeverity {
     pub(super) const ERROR: Self = Self(1);
     pub(super) const WARNING: Self = Self(2);
+    pub(super) const INFORMATION: Self = Self(3);
 }
 
 impl ToJson for DiagnosticSeverity {

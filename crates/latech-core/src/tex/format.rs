@@ -211,6 +211,7 @@ impl TexEngine<'_> {
         let mut source_map = self.source_map.clone();
         source_map.generated_files.clear();
         source_map.warnings.clear();
+        source_map.log_messages.clear();
         source_map.recovered_errors.clear();
         Ok(TexFormat {
             input_mode: self.input_mode,

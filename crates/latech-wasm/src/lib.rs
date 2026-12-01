@@ -845,7 +845,9 @@ fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonRe
                     ("span", span_json(file.span)?),
                     (
                         "role",
-                        string(if map.stream_sources.contains(&index) {
+                        string(if map.pseudo_sources.binary_search(&index).is_ok() {
+                            "pseudo"
+                        } else if map.stream_sources.contains(&index) {
                             "stream"
                         } else if map.generated_sources.contains(&index) {
                             "generated"
@@ -905,21 +907,35 @@ fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonRe
         ),
         (
             "warnings",
-            array(map.warnings.iter().map(|warning| {
-                let mut value = ranged_location_json(map, warning.span)?;
-                value.insert("message".into(), string(&warning.message)?)?;
-                value.insert(
-                    "notes".into(),
-                    array(warning.notes.iter().map(|note| {
-                        let mut value = ranged_location_json(map, note.span)?;
-                        value.insert("message".into(), string(&note.message)?)?;
-                        Ok(Value::Object(value))
-                    }))?,
-                )?;
-                Ok(Value::Object(value))
-            }))?,
+            array(
+                map.warnings
+                    .iter()
+                    .map(|warning| execution_message_json(map, warning)),
+            )?,
+        ),
+        (
+            "logMessages",
+            array(
+                map.log_messages
+                    .iter()
+                    .map(|message| execution_message_json(map, &message.diagnostic)),
+            )?,
         ),
     ])
+}
+
+fn execution_message_json(map: &SourceMap, message: &CompileError) -> JsonResult<Value> {
+    let mut value = ranged_location_json(map, message.span)?;
+    value.insert("message".into(), string(&message.message)?)?;
+    value.insert(
+        "notes".into(),
+        array(message.notes.iter().map(|note| {
+            let mut value = ranged_location_json(map, note.span)?;
+            value.insert("message".into(), string(&note.message)?)?;
+            Ok(Value::Object(value))
+        }))?,
+    )?;
+    Ok(Value::Object(value))
 }
 
 fn range_json(index: &LineIndex<'_>, span: Span) -> JsonResult<Value> {

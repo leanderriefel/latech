@@ -137,9 +137,20 @@ pub(super) struct State {
     notices: ExecutionNotices,
 }
 
+pub(super) enum NoticeKind {
+    Warning,
+    LogOnly,
+}
+
+pub(super) struct QueuedNotice {
+    pub(super) kind: NoticeKind,
+    pub(super) origin: Origin,
+    pub(super) diagnostic: CompileError,
+}
+
 #[derive(Default)]
 struct ExecutionNotices {
-    pending: Vec<(Origin, CompileError)>,
+    pending: Vec<QueuedNotice>,
     drained: usize,
     warnings: usize,
     log_writes: usize,
@@ -149,12 +160,13 @@ struct ExecutionNotices {
 impl ExecutionNotices {
     fn push(
         &mut self,
+        kind: NoticeKind,
         source_map: &SourceMap,
         origin: Origin,
         message: String,
     ) -> Result<(), CompileError> {
         let diagnostic = source_map.error(origin, message);
-        let bytes = size_of::<(Origin, CompileError)>()
+        let bytes = size_of::<QueuedNotice>()
             + diagnostic.message.capacity()
             + diagnostic.notes.capacity() * size_of::<crate::TraceNote>()
             + diagnostic
@@ -171,7 +183,11 @@ impl ExecutionNotices {
         self.pending
             .try_reserve(1)
             .map_err(|_| source_map.error(origin, "could not allocate TeX execution notices"))?;
-        self.pending.push((origin, diagnostic));
+        self.pending.push(QueuedNotice {
+            kind,
+            origin,
+            diagnostic,
+        });
         self.bytes += bytes;
         Ok(())
     }
@@ -194,7 +210,7 @@ impl ExecutionNotices {
                 format!("LaTeX warning/info count exceeds {limit} per run"),
             ));
         }
-        self.push(source_map, origin, message)?;
+        self.push(NoticeKind::Warning, source_map, origin, message)?;
         self.warnings += 1;
         Ok(())
     }
@@ -211,7 +227,7 @@ impl ExecutionNotices {
                 format!("TeX log-only write count exceeds {MAX_LOG_WRITES} per run"),
             ));
         }
-        self.push(source_map, origin, message)?;
+        self.push(NoticeKind::LogOnly, source_map, origin, message)?;
         self.log_writes += 1;
         Ok(())
     }
@@ -226,7 +242,7 @@ impl State {
         self.notices.drained
     }
 
-    pub(super) fn take_notices(&mut self) -> Vec<(Origin, CompileError)> {
+    pub(super) fn take_notices(&mut self) -> Vec<QueuedNotice> {
         let notices = std::mem::take(&mut self.notices.pending);
         self.notices.drained += notices.len();
         notices
@@ -773,7 +789,9 @@ impl TexEngine<'_> {
         origin: Origin,
         message: String,
     ) -> Result<(), CompileError> {
-        self.latex.notices.push(&self.source_map, origin, message)
+        self.latex
+            .notices
+            .push(NoticeKind::Warning, &self.source_map, origin, message)
     }
 
     pub(super) fn queue_log_write(
@@ -1106,13 +1124,13 @@ impl TexEngine<'_> {
         self.push_replay(tokens, false, origin)
     }
 
-    /// Warnings are retained with their physical/expansion origins for CLI and
-    /// editor reporting. Resource version warnings must never disappear.
+    /// Drain the legacy nonfatal transcript, including log-only writes, with
+    /// their physical and expansion origins.
     pub fn take_latex_warnings(&mut self) -> Vec<(Origin, String)> {
         self.latex
             .take_notices()
             .into_iter()
-            .map(|(origin, diagnostic)| (origin, diagnostic.message))
+            .map(|notice| (notice.origin, notice.diagnostic.message))
             .collect()
     }
 

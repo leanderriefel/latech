@@ -60,7 +60,14 @@ pub struct GeneratedFile {
 #[derive(Debug, Clone)]
 pub struct RecoveredTexError {
     pub diagnostic: CompileError,
-    pub(crate) after_warnings: usize,
+    pub(crate) after_notices: usize,
+}
+
+/// A nonfatal write to TeX's log-only destination, with execution provenance.
+#[derive(Debug, Clone)]
+pub struct TexLogMessage {
+    pub diagnostic: CompileError,
+    pub(crate) notice_index: usize,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -96,30 +103,48 @@ pub struct SourceMap {
     /// protected against collision with a primary PDF or an unrelated output.
     pub managed_sources: Vec<usize>,
     pub generated_files: Vec<GeneratedFile>,
-    /// Nonfatal execution messages, with the same provenance as compiler errors.
+    /// Nonfatal compiler diagnostics and terminal notices.
     pub warnings: Vec<CompileError>,
+    /// Log-only writes in execution order, with the same provenance as warnings.
+    pub log_messages: Vec<TexLogMessage>,
     /// Explicit errors retained by an opted-in job, even if it later failed.
     pub recovered_errors: Vec<RecoveredTexError>,
 }
 
 impl SourceMap {
-    /// Ordered execution notices after draining a job's source map.
+    pub(crate) fn push_log_message(&mut self, diagnostic: CompileError) {
+        self.log_messages.push(TexLogMessage {
+            diagnostic,
+            notice_index: self.warnings.len() + self.log_messages.len(),
+        });
+    }
+
+    /// The ordered execution transcript, with log-only writes retaining the
+    /// historical warning label for existing transcript readers.
     pub fn execution_diagnostics(&self) -> impl Iterator<Item = (crate::Severity, &CompileError)> {
-        let mut warnings = self.warnings.iter().enumerate().peekable();
+        let mut warnings = self.warnings.iter();
+        let mut logs = self.log_messages.iter().peekable();
         let mut errors = self.recovered_errors.iter().peekable();
+        let mut notice_index = 0;
         std::iter::from_fn(move || {
-            if let Some(error) = errors.peek()
-                && warnings
-                    .peek()
-                    .is_none_or(|(index, _)| error.after_warnings <= *index)
+            if errors
+                .peek()
+                .is_some_and(|error| error.after_notices <= notice_index)
             {
                 return errors
                     .next()
                     .map(|error| (crate::Severity::Error, &error.diagnostic));
             }
-            warnings
-                .next()
-                .map(|(_, warning)| (crate::Severity::Warning, warning))
+            let notice = if logs
+                .peek()
+                .is_some_and(|log| log.notice_index == notice_index)
+            {
+                logs.next().map(|log| &log.diagnostic)
+            } else {
+                warnings.next()
+            }?;
+            notice_index += 1;
+            Some((crate::Severity::Warning, notice))
         })
     }
 

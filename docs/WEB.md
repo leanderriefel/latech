@@ -50,6 +50,11 @@ shows **Compile again**. Choose **Compile PDF** to apply those files. Check
 **Problems** for TeX warnings about unresolved references and **Build details**
 for the number of files the build retained.
 
+Open **TeX log** in **Build details** to inspect log-only writes with their
+source locations. The TypeScript compiler result exposes these entries as
+`sourceMap.logMessages` and identifies `\scantokens` snapshots with the `pseudo`
+source role. The editor keeps its Problems list for warnings and errors.
+
 The Workbench keeps retained files in page memory for the selected project,
 root, profile, and bundle. Editing source files preserves them. Changing the
 selection or reloading the page clears them. Project files and uploaded bundle

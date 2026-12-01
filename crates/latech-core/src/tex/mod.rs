@@ -1011,11 +1011,14 @@ impl<'a> TexEngine<'a> {
         let drained = self.latex.drained_notice_count();
         let notices = self.latex.take_notices();
         for error in &mut self.source_map.recovered_errors {
-            error.after_warnings = error.after_warnings.saturating_sub(drained);
+            error.after_notices = error.after_notices.saturating_sub(drained);
         }
-        self.source_map
-            .warnings
-            .extend(notices.into_iter().map(|(_, diagnostic)| diagnostic));
+        for notice in notices {
+            match notice.kind {
+                latex::NoticeKind::Warning => self.source_map.warnings.push(notice.diagnostic),
+                latex::NoticeKind::LogOnly => self.source_map.push_log_message(notice.diagnostic),
+            }
+        }
         self.provenance = provenance::State::default();
         std::mem::take(&mut self.source_map)
     }

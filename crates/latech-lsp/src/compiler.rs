@@ -296,7 +296,8 @@ fn publish_result(
                 "profileRevision": report.revision, "formatIdentity": report.identity,
                 "inputMode": report.input_mode, "succeeded": report.succeeded,
                 "diagnosticsPublished": published, "compilerDiagnosticCount": diagnostic_count,
-                "pages": report.pages, "omittedDiagnostics": report.omitted}),
+                "pages": report.pages, "omittedDiagnostics": report.omitted,
+                "logMessageCount": report.log_message_count}),
         ));
         if let Err(error) = output.publish_current(complete, versions, key, job.generation) {
             eprintln!("latech-lsp: source diagnostic completion failed: {error}");

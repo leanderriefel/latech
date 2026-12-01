@@ -3828,3 +3828,14 @@ and cached WASM produced identical PDFs on each corresponding pass. Chrome
 resolved the table reference and list of tables during a second build with the
 first build's retained outputs. An unrecognized dvips special leaves the prior
 PDF, AUX and LOT intact.
+
+## Located TeX logs and editor warnings
+
+A source job emits 300 log-only writes before a terminal warning from an
+included file. Framed LSP publishes that warning and its call and definition
+ranges, counts all 300 logs, and reports zero omitted diagnostics. Explicit
+compilation and WASM return the located logs. A separate failing source retains
+its fatal error and reports the exact omitted warning count. The mixed CLI
+warning, log and recovered-error transcript matches the earlier build byte
+for byte. Workbench shows the logs on demand under Build details and keeps the
+late warning visible under Problems.
