@@ -2,9 +2,11 @@
 //! writer with a per-request virtual project. The JSON request describes
 //! ranges in an owned upload as objects with `offset` and `byteLength` fields.
 //! Format and binary resources use ranges. Source text can also be inline.
+//! A loadSourceFormat request can retain one decoded format for later jobs.
+//! Those jobs send its positive identifier in place of the format range.
 //! No request can look up an operating-system file or publish a local path.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use latech_core::{
     BinarySource, CompileError, MAX_TOKEN_BUDGET, MemoryFiles, Origin, SourceMap, TexFormat,
@@ -16,9 +18,9 @@ use latech_pdf::{
 };
 
 use crate::{
-    BridgeError, MAX_FILES, Number, Object, STATE, Value, array, failure, integer, known_fields,
-    map_json_with_expansions, origin_json, project_error_with_expansions, record, save_output,
-    string,
+    BridgeError, MAX_FILES, Number, Object, STATE, State, Value, array, failure, integer,
+    known_fields, map_json_with_expansions, origin_json, project_error_with_expansions, record,
+    save_output, string,
 };
 
 const MAX_SOURCE_INPUT: usize = 64 * 1024 * 1024;
@@ -28,6 +30,12 @@ const MAX_SEARCH_ROOTS: usize = 64;
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_format_abi_version() -> u32 {
     1
 }
 
@@ -180,6 +188,135 @@ fn virtual_path(path: &str) -> Result<String, BridgeError> {
     MemoryFiles::normalize_path(path).map_err(|message| failure("files", message))
 }
 
+pub(super) struct StoredFormat {
+    id: u32,
+    path: String,
+    byte_len: usize,
+    format: Rc<TexFormat>,
+}
+
+fn uploaded_format<'a>(
+    options: &Object,
+    upload: &mut Upload<'a>,
+) -> Result<(String, &'a [u8]), BridgeError> {
+    let descriptor = object_field(options, "format")?.ok_or_else(|| {
+        failure(
+            "options",
+            "format must describe an uploaded native snapshot",
+        )
+    })?;
+    known_fields(descriptor, &["path", "offset", "byteLength"])?;
+    let path = descriptor
+        .get("path")
+        .ok_or_else(|| failure("options", "format.path is required"))
+        .and_then(|value| path_field(value, "format.path"))
+        .and_then(virtual_path)?;
+    Ok((path, upload.range(descriptor, "format")?))
+}
+
+fn decode_format(path: &str, bytes: &[u8]) -> Result<Rc<TexFormat>, BridgeError> {
+    TexFormat::from_bytes(bytes)
+        .map(Rc::new)
+        .map_err(|message| failure("format", format!("{path:?}: {message}")))
+}
+
+pub(super) fn load_format(state: &mut State, options: &Object, bytes: Option<&[u8]>) -> u32 {
+    let parsed = (|| {
+        known_fields(options, &["operation", "format"])?;
+        let bytes = bytes.ok_or_else(|| {
+            failure(
+                "protocol",
+                "Call latech_source_input_begin before loading a source format",
+            )
+        })?;
+        let id = state
+            .last_source_format_id
+            .checked_add(1)
+            .filter(|_| state.source_format.is_none())
+            .ok_or_else(|| failure("formatLimit", "Only one source format can be retained"))?;
+        let mut upload = Upload {
+            bytes,
+            remaining: MAX_SOURCE_INPUT,
+        };
+        let (path, data) = uploaded_format(options, &mut upload)?;
+        let format = decode_format(&path, data)?;
+        let response = record([
+            ("ok", Value::Bool(true)),
+            ("result", record([("id", id.into())])?),
+        ])?;
+        Ok::<_, BridgeError>((
+            StoredFormat {
+                id,
+                path,
+                byte_len: data.len(),
+                format,
+            },
+            response,
+        ))
+    })();
+    match parsed {
+        Ok((stored, response)) => {
+            if save_output(state, Ok(response)) {
+                state.last_source_format_id = stored.id;
+                state.source_format = Some(stored);
+                return 1;
+            }
+        }
+        Err(error) => {
+            save_output(state, error.into_value());
+        }
+    }
+    0
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_format_release(id: u32) -> u32 {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.output.clear();
+        state.binary.clear();
+        if state
+            .source_format
+            .as_ref()
+            .is_some_and(|format| format.id == id)
+        {
+            state.source_format = None;
+            u32::from(save_output(
+                &mut state,
+                record([("ok", Value::Bool(true)), ("result", Value::Null)]),
+            ))
+        } else {
+            save_output(
+                &mut state,
+                failure("formatHandle", "Unknown or released source format handle").into_value(),
+            );
+            0
+        }
+    })
+}
+
+enum FormatReference<'a> {
+    Uploaded(String, &'a [u8]),
+    Retained(&'a StoredFormat),
+}
+
+impl FormatReference<'_> {
+    fn identity(&self) -> (&str, usize) {
+        match self {
+            Self::Uploaded(path, bytes) => (path, bytes.len()),
+            Self::Retained(stored) => (&stored.path, stored.byte_len),
+        }
+    }
+
+    fn decode(&self) -> Result<Rc<TexFormat>, BridgeError> {
+        match self {
+            Self::Uploaded(path, bytes) => decode_format(path, bytes),
+            Self::Retained(stored) => Ok(Rc::clone(&stored.format)),
+        }
+    }
+}
+
 mod files;
 use files::ProjectFiles;
 
@@ -227,7 +364,11 @@ fn paper_options(options: &Object) -> Result<SourcePdfOptions, BridgeError> {
     Ok(paper)
 }
 
-pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>), BridgeError> {
+pub(super) fn compile(
+    options: &Object,
+    bytes: &[u8],
+    stored: Option<&StoredFormat>,
+) -> Result<(Value, Vec<u8>), BridgeError> {
     known_fields(
         options,
         &[
@@ -256,19 +397,23 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         bytes,
         remaining: MAX_SOURCE_INPUT,
     };
-    let descriptor = object_field(options, "format")?.ok_or_else(|| {
-        failure(
-            "options",
-            "format must describe an uploaded native snapshot",
-        )
-    })?;
-    known_fields(descriptor, &["path", "offset", "byteLength"])?;
-    let format_path = descriptor
-        .get("path")
-        .ok_or_else(|| failure("options", "format.path is required"))
-        .and_then(|value| path_field(value, "format.path"))
-        .and_then(virtual_path)?;
-    let format_bytes = input.range(descriptor, "format")?;
+    let requested = if let Some(id) = options.get("format").and_then(Value::as_u64) {
+        let stored = stored
+            .filter(|format| u64::from(format.id) == id)
+            .ok_or_else(|| failure("formatHandle", "Unknown or released source format handle"))?;
+        input.remaining -= stored.byte_len;
+        if bytes.len() > input.remaining {
+            return Err(failure(
+                "inputLimit",
+                "Format and source upload exceed the 64 MiB job limit",
+            ));
+        }
+        FormatReference::Retained(stored)
+    } else {
+        let (path, data) = uploaded_format(options, &mut input)?;
+        FormatReference::Uploaded(path, data)
+    };
+    let (format_path, format_byte_len) = requested.identity();
     let source = options.get("source").ok_or_else(|| {
         failure(
             "request",
@@ -276,7 +421,7 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         )
     })?;
     let source = input.text(source, &path)?;
-    let mut files = ProjectFiles::new(options, &mut input, &path, source, &format_path)?;
+    let mut files = ProjectFiles::new(options, &mut input, &path, source, format_path)?;
     let max_tokens = match options.get("maxTokens") {
         Some(value) => value
             .as_u64()
@@ -304,8 +449,7 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         "native" => return Err(failure("options", "psHeaders requires the dvips backend")),
         _ => return Err(backend_error()),
     };
-    let format = TexFormat::from_bytes(format_bytes)
-        .map_err(|message| failure("format", format!("{format_path:?}: {message}")))?;
+    let format = requested.decode()?;
     let input_mode = match format.input_mode() {
         TexInputMode::Unicode => "unicode",
         TexInputMode::ClassicBytes => "classic-bytes",
@@ -332,8 +476,8 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         (job, data)
     };
     job.map.binary_sources.push(BinarySource {
-        path: format_path,
-        byte_len: format_bytes.len(),
+        path: format_path.to_owned(),
+        byte_len: format_byte_len,
         loaded_from: job.map.main_origin(),
     });
     let painted = paint_source(&mut job, &data, &paint, |map, path, limit| {

@@ -6,6 +6,7 @@ import type {
   ErrorNote,
   RenderedMath,
   SourceMap,
+  SourcePdfJob,
   SourcePdfRequest,
 } from "../../latech-math/dist/index.js";
 
@@ -28,6 +29,7 @@ export interface EngineDiagnostic extends ErrorNote {
 export interface EngineProbe {
   backend: EngineBackend;
   supportsSourcePdf: boolean;
+  supportsSourceFormatHandles: boolean;
 }
 
 interface LocatedResult {
@@ -76,7 +78,16 @@ export interface EngineClient {
   request(type: "compile", input: EditorInput & { files?: Readonly<Record<string, string>> }): Promise<CompileResult>;
   request(type: "compile-source", input: SourcePdfRequest): Promise<SourceCompileResult>;
   request(type: "math", input: EditorInput & { displayMode?: boolean }): Promise<MathResult>;
+  loadSourceFormat(format: SourcePdfRequest["format"]): Promise<EngineSourceFormat>;
   dispose(): void;
+}
+
+export interface EngineSourceFormat {
+  readonly path: string;
+  readonly byteLength: number;
+  readonly disposed: boolean;
+  compileSourcePdf(input: SourcePdfJob): Promise<SourceCompileResult>;
+  dispose(): Promise<void>;
 }
 
 export function createEngineClient(): EngineClient;

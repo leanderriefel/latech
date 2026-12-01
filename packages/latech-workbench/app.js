@@ -24,6 +24,9 @@ let engine;
 let backend;
 let sourceCapability = "checking";
 let sourceBundle;
+let supportsSourceFormatHandles = false;
+let preparedSourceFormat;
+let releasingSourceFormat;
 let probePending = false;
 let bundleLoadRequest = 0;
 let build = null;
@@ -60,11 +63,47 @@ function setEngineState(value) {
   }
 }
 
-async function request(type, payload) {
+async function getEngine() {
   workerModule ??= import("./engine/client.js");
   const {createEngineClient} = await workerModule;
-  engine ??= createEngineClient();
-  return engine.request(type, payload);
+  return engine ??= createEngineClient();
+}
+
+async function request(type, payload) {
+  return (await getEngine()).request(type, payload);
+}
+
+async function compileSourceBundle(input, id) {
+  if (!supportsSourceFormatHandles) return request("compile-source", input);
+  const {format, ...job} = input;
+  const preparing = preparedSourceFormat ??= (async () => {
+    await releasingSourceFormat;
+    return (await getEngine()).loadSourceFormat(format);
+  })();
+  let attached;
+  try {
+    attached = await preparing;
+    if (id !== buildRequest) return;
+    return await attached.compileSourcePdf(job);
+  } catch (error) {
+    if (preparedSourceFormat === preparing &&
+        (!attached || attached.disposed || error.code === "formatHandle" || error.code === "wasmExecution")) {
+      preparedSourceFormat = undefined;
+    }
+    throw error;
+  }
+}
+
+function replaceSourceBundle(bundle) {
+  const previous = preparedSourceFormat;
+  preparedSourceFormat = undefined;
+  if (previous) {
+    releasingSourceFormat = previous.then(format => format.dispose(), () => {}).catch(() => {
+      engine?.dispose();
+      engine = undefined;
+    });
+  }
+  sourceBundle = bundle;
 }
 
 function sourceProfileIssue() {
@@ -108,6 +147,7 @@ async function probeEngine() {
     const result = await request("probe");
     setEngineState(result.backend);
     sourceCapability = result.supportsSourcePdf ? "ready" : "unsupported";
+    supportsSourceFormatHandles = result.supportsSourceFormatHandles === true;
   } catch (error) {
     setEngineState(error.backend);
     sourceCapability = error.code === "request" ? "unsupported" : "unavailable";
@@ -412,7 +452,7 @@ async function compile() {
   renderProblems();
   status("Compiling " + path + "…");
   try {
-    const result = sourceFormat ? await request("compile-source", sourceJob(sourceBundle, project)) :
+    const result = sourceFormat ? await compileSourceBundle(sourceJob(sourceBundle, project), id) :
       await request("compile", {
         source: project.files.get(path), path,
         files: Object.fromEntries(Array.from(project.files).filter(([filename]) => filename !== path)),
@@ -481,7 +521,7 @@ async function importBundle(input, folder) {
   try {
     const bundle = await readSourceBundle(selected, folder);
     if (id !== bundleLoadRequest || !bundleDialog.open) return;
-    sourceBundle = bundle;
+    replaceSourceBundle(bundle);
     bundleDialog.close();
     clearBuild();
     sourceChanged();

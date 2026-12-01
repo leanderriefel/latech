@@ -20,26 +20,17 @@ function pathsIn(files, label) {
   return Object.keys(files);
 }
 
-// Bound the source data before structured cloning. The adapter checks exact
-// UTF-8 sizes and validates the virtual project manifest before staging it.
-export function checkSourcePayload(request) {
-  if (!isRecord(request) || !isRecord(request.format)) {
-    throw new RequestError("request", "Source-format compilation requires a format with a path and bytes");
-  }
-  const { source, format, files, binaryFiles } = request;
-  if (typeof format.path !== "string") {
+function checkFormatPath(format) {
+  if (!isRecord(format) || typeof format.path !== "string") {
     throw new RequestError("request", "format.path must be a virtual path string");
   }
-  const sources = pathsIn(files, "files");
-  const binaries = pathsIn(binaryFiles, "binaryFiles");
-  if (sources.length + binaries.length > MAX_SOURCE_FILES) {
-    throw new RequestError("inputLimit", `Source-format projects are limited to ${MAX_SOURCE_FILES} virtual input files`);
-  }
+}
 
+function sourceBudget(retainedBytes = 0) {
   const buffers = new Set();
-  let viewBytes = 0;
-  let cloneBytes = 0;
-  function count(value, label, allowText = false) {
+  let viewBytes = retainedBytes;
+  let cloneBytes = retainedBytes;
+  return function count(value, label, allowText = false) {
     if (allowText && typeof value === "string") {
       viewBytes += value.length;
       cloneBytes += value.length;
@@ -57,9 +48,37 @@ export function checkSourcePayload(request) {
     if (viewBytes > MAX_SOURCE_BYTES || cloneBytes > MAX_SOURCE_BYTES) {
       throw new RequestError("inputLimit", "Source-format job inputs or backing buffers exceed the 64 MiB limit");
     }
+  };
+}
+
+export function checkSourceFormat(format) {
+  checkFormatPath(format);
+  if (Object.keys(format).some(key => key !== "path" && key !== "bytes")) {
+    throw new RequestError("request", "A source format can only contain path and bytes");
+  }
+  sourceBudget()(format.bytes, "format.bytes");
+}
+
+// Bound the source data before structured cloning. The adapter checks exact
+// UTF-8 sizes and validates the virtual project manifest before staging it.
+export function checkSourcePayload(request, retainedBytes) {
+  if (!isRecord(request) || (retainedBytes === undefined && !isRecord(request.format))) {
+    throw new RequestError("request", "Source-format compilation requires a format with a path and bytes");
+  }
+  const { source, format, files, binaryFiles } = request;
+  if (retainedBytes === undefined) {
+    checkFormatPath(format);
+  } else if (Object.hasOwn(request, "format")) {
+    throw new RequestError("request", "A retained-format job must omit format bytes");
+  }
+  const sources = pathsIn(files, "files");
+  const binaries = pathsIn(binaryFiles, "binaryFiles");
+  if (sources.length + binaries.length > MAX_SOURCE_FILES) {
+    throw new RequestError("inputLimit", `Source-format projects are limited to ${MAX_SOURCE_FILES} virtual input files`);
   }
 
-  count(format.bytes, "format.bytes");
+  const count = sourceBudget(retainedBytes);
+  if (retainedBytes === undefined) count(format.bytes, "format.bytes");
   count(source, "source", true);
   for (const path of sources) count(files[path], `Source file ${JSON.stringify(path)}`, true);
   for (const path of binaries) count(binaryFiles[path], `Binary file ${JSON.stringify(path)}`);

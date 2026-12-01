@@ -46,6 +46,9 @@ struct State {
     output: Vec<u8>,
     binary: Vec<u8>,
     source_input: Option<Vec<u8>>,
+    source_format: Option<source_pdf::StoredFormat>,
+    // Keep identifiers across reset so stale handles are never reused.
+    last_source_format_id: u32,
     font_input: Vec<u8>,
     font_ready: bool,
     fonts: Vec<StoredFont>,
@@ -352,7 +355,24 @@ pub extern "C" fn latech_execute() -> u32 {
                 return 0;
             }
         };
-        let response = match dispatch(&request, &state.fonts, source_input.as_deref()) {
+        let Some(object) = request.as_object() else {
+            save_output(
+                &mut state,
+                failure("request", "Request must be an object").into_value(),
+            );
+            return 0;
+        };
+        let Some(operation) = object.get("operation").and_then(Value::as_str) else {
+            save_output(
+                &mut state,
+                failure("request", "operation must be a string").into_value(),
+            );
+            return 0;
+        };
+        if operation == "loadSourceFormat" {
+            return source_pdf::load_format(&mut state, object, source_input.as_deref());
+        }
+        let response = match dispatch(object, operation, &state, source_input.as_deref()) {
             Ok((response, binary)) => {
                 state.binary = binary;
                 Ok(response)
@@ -407,6 +427,7 @@ pub extern "C" fn latech_reset() {
         let last_font_id = state.last_font_id;
         *state = State {
             last_font_id,
+            last_source_format_id: state.last_source_format_id,
             ..State::default()
         };
     });
@@ -615,17 +636,11 @@ fn bool_field(object: &Object, field: &str, default: bool) -> Result<bool, Bridg
 }
 
 fn dispatch(
-    request: &Value,
-    fonts: &[StoredFont],
+    object: &Object,
+    operation: &str,
+    state: &State,
     source_input: Option<&[u8]>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
-    let object = request
-        .as_object()
-        .ok_or_else(|| failure("request", "Request must be an object"))?;
-    let operation = object
-        .get("operation")
-        .and_then(Value::as_str)
-        .ok_or_else(|| failure("request", "operation must be a string"))?;
     if operation == "compileSourcePdf" {
         let bytes = source_input.ok_or_else(|| {
             failure(
@@ -633,7 +648,7 @@ fn dispatch(
                 "Call latech_source_input_begin before compiling source PDF",
             )
         })?;
-        return source_pdf::compile(object, bytes);
+        return source_pdf::compile(object, bytes, state.source_format.as_ref());
     }
     if source_input.is_some() {
         return Err(failure(
@@ -645,6 +660,7 @@ fn dispatch(
         .get("source")
         .and_then(Value::as_str)
         .ok_or_else(|| failure("request", "source must be a string"))?;
+    let fonts = &state.fonts;
     match operation {
         "rasterizeGlyph" => {
             known_fields(

@@ -158,6 +158,16 @@ export interface SourcePdfRequest {
   clock?: JobClock;
   paper?: SourcePdfPaper;
 }
+export type SourcePdfJob = Omit<SourcePdfRequest, "format">;
+export interface LoadedSourceFormat {
+  readonly path: string;
+  readonly byteLength: number;
+  readonly disposed: boolean;
+  /** Execute a fresh source-format job against this snapshot. */
+  compileSourcePdf(request: SourcePdfJob): CompiledSourcePdf;
+  /** Release the native format. Repeated disposal is harmless. */
+  dispose(): void;
+}
 export interface SourcePdfPage {
   /** Shipped TeX box dimensions and captured TeX offsets, in scaled points. */
   widthSp: number; heightSp: number; depthSp: number; hOffsetSp: number; vOffsetSp: number;
@@ -242,6 +252,10 @@ interface SourcePdfExports extends NativeExports {
   latech_source_input_begin(length: number): number;
   latech_source_input_ptr(): number;
 }
+interface SourceFormatExports extends SourcePdfExports {
+  latech_source_format_abi_version(): number;
+  latech_source_format_release(id: number): number;
+}
 interface SourceByteRange { offset: number; byteLength: number }
 interface SourceInputPart extends SourceByteRange { label: string; data: string | Uint8Array }
 interface SourceInput {
@@ -272,10 +286,11 @@ const sourcePdfExportedFunctions = [
   "latech_source_abi_version", "latech_max_source_input_len",
   "latech_source_input_begin", "latech_source_input_ptr",
 ] as const;
-const sourcePdfRequestFields = [
-  "source", "path", "format", "files", "binaryFiles", "searchRoots", "fontMap",
+const sourcePdfJobFields = [
+  "source", "path", "files", "binaryFiles", "searchRoots", "fontMap",
   "encodings", "backend", "psHeaders", "managedOutputs", "maxTokens", "clock", "paper",
 ] as const;
+const sourcePdfRequestFields = [...sourcePdfJobFields, "format"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
 
 function objectOptions(value: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -412,25 +427,18 @@ function sourcePaper(value: unknown): SourcePdfPaper | undefined {
   }
   return paper;
 }
-function sourcePdfPlan(request: unknown, native: SourcePdfExports): { manifest: Record<string, unknown>; input: SourceInput } {
-  const checked = objectOptions(request, sourcePdfRequestFields);
-  const path = checked.path;
-  if (path !== undefined && typeof path !== "string") throw new TypeError("path must be a string");
-  const format = objectOptions(checked.format, ["path", "bytes"]);
-  const formatPath = format.path;
-  if (typeof formatPath !== "string") throw new TypeError("format.path must be a string");
-  const backend = checked.backend;
-  if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
-  const maxTokens = checked.maxTokens;
-  if (maxTokens !== undefined && (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_SOURCE_TOKENS)) {
-    throw new TypeError(`maxTokens must be an integer in 1..${MAX_SOURCE_TOKENS}`);
-  }
+function supportsSourceFormat(native: SourcePdfExports): native is SourceFormatExports {
+  return "latech_source_format_abi_version" in native && typeof native.latech_source_format_abi_version === "function"
+    && "latech_source_format_release" in native && typeof native.latech_source_format_release === "function"
+    && native.latech_source_format_abi_version() === 1;
+}
+
+function sourceUpload(native: SourcePdfExports, retainedBytes = 0) {
   const maxBytes = native.latech_max_source_input_len();
   if (!Number.isInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid Latech source input limit");
-  const maxInput = native.latech_max_input_len();
   const input: SourceInput = { native, maxBytes, byteLength: 0, parts: [] };
-  const add = (value: unknown, label: string, allowText = false): SourceByteRange => {
-    const remaining = maxBytes - input.byteLength;
+  function add(value: unknown, label: string, allowText = false): SourceByteRange {
+    const remaining = maxBytes - retainedBytes - input.byteLength;
     let data: string | Uint8Array;
     let byteLength: number;
     if (allowText && typeof value === "string") {
@@ -450,7 +458,39 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports): { manifest: 
     input.byteLength += byteLength;
     if (byteLength > 0) input.parts.push({ offset, byteLength, label, data });
     return { offset, byteLength };
-  };
+  }
+  function finish(manifest: Record<string, unknown>) {
+    checkSourceMetadata(manifest, native.latech_max_input_len());
+    // Both native begin calls can grow memory or invalidate an earlier range.
+    const memory = native.memory.buffer;
+    for (const part of input.parts) {
+      if (typeof part.data === "string") continue;
+      if (part.data.byteLength !== part.byteLength) throw new TypeError(`${part.label} became detached or resized`);
+      if (part.data.buffer === memory) part.data = new Uint8Array(part.data);
+    }
+    return { manifest, input };
+  }
+  return { add, finish };
+}
+
+function sourceFormatOptions(value: unknown) {
+  const format = objectOptions(value, ["path", "bytes"]);
+  const path = format.path;
+  if (typeof path !== "string") throw new TypeError("format.path must be a string");
+  return { path, bytes: format.bytes };
+}
+
+function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { id: number; byteLength: number }) {
+  const checked = objectOptions(request, retained ? sourcePdfJobFields : sourcePdfRequestFields);
+  const path = checked.path;
+  if (path !== undefined && typeof path !== "string") throw new TypeError("path must be a string");
+  const format = retained?.id ?? sourceFormatOptions(checked.format);
+  const backend = checked.backend;
+  if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
+  const maxTokens = checked.maxTokens;
+  if (maxTokens !== undefined && (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_SOURCE_TOKENS)) {
+    throw new TypeError(`maxTokens must be an integer in 1..${MAX_SOURCE_TOKENS}`);
+  }
   const files = sourceFileRecord(checked.files, "files");
   const binaryFiles = sourceFileRecord(checked.binaryFiles, "binaryFiles");
   const textPaths = Object.keys(files);
@@ -458,10 +498,11 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports): { manifest: 
   if (textPaths.length + binaryPaths.length > MAX_SOURCE_FILES) {
     throw new ParseError({ code: "inputLimit", message: `Source PDF projects are limited to ${MAX_SOURCE_FILES} virtual input files`, notes: [] });
   }
-  const manifest = {
+  const { add, finish } = sourceUpload(native, retained?.byteLength);
+  return finish({
     operation: "compileSourcePdf",
     path,
-    format: { path: formatPath, ...add(format.bytes, "format.bytes") },
+    format: typeof format === "number" ? format : { path: format.path, ...add(format.bytes, "format.bytes") },
     source: add(checked.source, "source", true),
     files: Object.fromEntries(textPaths.map(name => [name, add(files[name], name, true)])),
     binaryFiles: Object.fromEntries(binaryPaths.map(name => [name, add(binaryFiles[name], name)])),
@@ -474,16 +515,7 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports): { manifest: 
     maxTokens,
     clock: jobClock(checked.clock),
     paper: sourcePaper(checked.paper),
-  };
-  checkSourceMetadata(manifest, maxInput);
-  // Both native begin calls can grow memory or invalidate an earlier range.
-  const memory = native.memory.buffer;
-  for (const part of input.parts) {
-    if (typeof part.data === "string") continue;
-    if (part.data.byteLength !== part.byteLength) throw new TypeError(`${part.label} became detached or resized`);
-    if (part.data.buffer === memory) part.data = new Uint8Array(part.data);
-  }
-  return { manifest, input };
+  });
 }
 function mathOptions(options: Record<string, unknown>): MathOptions {
   const result: MathOptions = {};
@@ -514,6 +546,7 @@ function escapeHtml(value: string): string {
 export class LatechMath {
   private readonly native: NativeExports;
   private readonly sourceNative: SourcePdfExports | undefined;
+  private readonly sourceFormatNative: SourceFormatExports | undefined;
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -528,11 +561,13 @@ export class LatechMath {
     const sourceNative = this.native as SourcePdfExports;
     if (sourcePdfExportedFunctions.every(name => typeof sourceNative[name] === "function") && sourceNative.latech_source_abi_version() === 1) {
       this.sourceNative = sourceNative;
+      if (supportsSourceFormat(sourceNative)) this.sourceFormatNative = sourceNative;
     }
   }
 
   /** Whether this WASM module supports the optional source-format PDF ABI. */
   get supportsSourcePdf(): boolean { return this.sourceNative !== undefined; }
+  get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {
     const buffer = this.native.memory.buffer;
@@ -699,14 +734,49 @@ export class LatechMath {
 
   /** Execute a saved source format with the virtual inputs for this job. */
   compileSourcePdf(request: SourcePdfRequest): CompiledSourcePdf {
+    return this.compileSourceJob(request);
+  }
+
+  private compileSourceJob(request: SourcePdfRequest | SourcePdfJob, retained?: { id: number; byteLength: number }): CompiledSourcePdf {
     return this.run(() => {
       const native = this.sourceNative;
       if (!native) {
         throw new ParseError({ code: "sourcePdfUnavailable", message: "This Latech WASM module does not support source-format PDF compilation", notes: [] });
       }
-      const { manifest, input } = sourcePdfPlan(request, native);
+      const { manifest, input } = sourcePdfPlan(request, native, retained);
       const { result, binary } = this.executeRequest<Omit<CompiledSourcePdf, "pdf">>(manifest, input);
       return { ...result, pdf: binary };
+    });
+  }
+
+  /** Decode and retain an immutable source format. Release it before loading another. */
+  loadSourceFormat(format: SourcePdfRequest["format"]): LoadedSourceFormat {
+    const native = this.sourceFormatNative;
+    if (!native) {
+      throw new ParseError({ code: "sourceFormatUnavailable", message: "This Latech WASM module does not support retained source formats", notes: [] });
+    }
+    const { path, byteLength, id } = this.run(() => {
+      const { add, finish } = sourceUpload(native);
+      const { path, bytes } = sourceFormatOptions(format);
+      const descriptor = { path, ...add(bytes, "format.bytes") };
+      const { manifest, input } = finish({ operation: "loadSourceFormat", format: descriptor });
+      const { result } = this.executeRequest<{ id: number }>(manifest, input);
+      return { path, byteLength: descriptor.byteLength, id: result.id };
+    });
+    let released = false;
+    const engine = this;
+    return Object.freeze({
+      path, byteLength,
+      get disposed() { return released || engine.disposed; },
+      compileSourcePdf(request: SourcePdfJob) {
+        if (released) throw new ParseError({ code: "formatHandle", message: "This source format has been released", notes: [] });
+        return engine.compileSourceJob(request, { id, byteLength });
+      },
+      dispose() {
+        if (released) return;
+        if (!engine.disposed) engine.run(() => { native.latech_source_format_release(id); engine.response<null>(); });
+        released = true;
+      },
     });
   }
 

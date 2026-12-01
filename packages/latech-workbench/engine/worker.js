@@ -1,4 +1,4 @@
-import { checkSourcePayload, isRecord, RequestError } from "./source-request.js";
+import { checkSourceFormat, checkSourcePayload, isRecord, RequestError } from "./source-request.js";
 
 const MAX_PROJECT_BYTES = 1_048_576;
 const MAX_FILES = 1024;
@@ -8,6 +8,7 @@ const unavailable = { ...ready, state: "unavailable" };
 const wasmUrl = new URL("../../latech-math/latech_wasm.wasm", import.meta.url);
 
 let enginePromise;
+let lastFormatId = 0;
 
 function getEngine() {
   enginePromise ??= (async () => {
@@ -52,6 +53,23 @@ function readJob(message) {
     throw new RequestError("request", "Every engine request needs a numeric or string id");
   }
   if (message.type === "probe") return { type: message.type };
+  if (message.type === "load-source-format") {
+    const format = message.format;
+    checkSourceFormat(format);
+    checkPath(format.path, MAX_PROJECT_BYTES);
+    return { type: message.type, format, path: format.path };
+  }
+  if (message.type === "release-source-format" || message.type === "compile-source-with-format") {
+    const { type, formatId, request } = message;
+    if (!Number.isSafeInteger(formatId) || formatId < 1) {
+      throw new RequestError("formatHandle", "A retained source format needs a positive integer handle");
+    }
+    if (type === "release-source-format") return { type, formatId };
+    if (!isRecord(request)) throw new RequestError("request", "Source-format jobs must be objects");
+    const path = request.path === undefined ? "main.tex" : request.path;
+    checkPath(path, MAX_PROJECT_BYTES);
+    return { type, formatId, request, path };
+  }
   if (message.type === "compile-source") {
     const request = message.request;
     checkSourcePayload(request);
@@ -101,22 +119,48 @@ function supportsSourcePdf(engine) {
   return engine.supportsSourcePdf === true && typeof engine.compileSourcePdf === "function";
 }
 
-function runJob(engine, { type, source, path, files, displayMode, request }) {
+function runJob(loaded, { type, source, path, files, displayMode, request, format, formatId }) {
+  const { engine, retained } = loaded;
   if (type === "probe") {
-    return { backend: ready, supportsSourcePdf: supportsSourcePdf(engine) };
+    return { backend: ready, supportsSourcePdf: supportsSourcePdf(engine), supportsSourceFormatHandles: engine.supportsSourceFormatHandles === true };
   }
-  if (type === "compile-source") {
+  if (type === "load-source-format") {
+    if (engine.supportsSourceFormatHandles !== true || typeof engine.loadSourceFormat !== "function") {
+      throw new RequestError("sourceFormatUnavailable", "This Latech WASM module does not support retained source formats");
+    }
+    if (lastFormatId === Number.MAX_SAFE_INTEGER) {
+      throw new RequestError("formatLimit", "The source format handle limit was reached");
+    }
+    const snapshot = engine.loadSourceFormat(format);
+    loaded.retained = { id: ++lastFormatId, snapshot };
+    return { formatId: lastFormatId, path: snapshot.path, byteLength: snapshot.byteLength };
+  }
+  const useRetained = type === "compile-source-with-format";
+  if (useRetained || type === "release-source-format") {
+    if (retained?.id !== formatId) {
+      throw new RequestError("formatHandle", "Unknown or released source format handle");
+    }
+    if (type === "release-source-format") {
+      retained.snapshot.dispose();
+      loaded.retained = undefined;
+      return null;
+    }
+    checkSourcePayload(request, retained.snapshot.byteLength);
+  }
+  if (type === "compile-source" || useRetained) {
     if (!supportsSourcePdf(engine)) {
       throw new RequestError("sourcePdfUnavailable", "This Latech WASM module does not support source-format PDF compilation");
     }
-    const { diagnostics: diagnosticCount, ...result } = engine.compileSourcePdf(request);
+    const compiler = useRetained ? retained.snapshot : engine;
+    const formatPath = useRetained ? retained.snapshot.path : request.format.path;
+    const { diagnostics: diagnosticCount, ...result } = compiler.compileSourcePdf(request);
     return {
       ...result,
       path,
       diagnostics: warnings(result.sourceMap, path),
       diagnosticCount,
       backend: ready,
-      profile: { mode: "source-format", formatPath: request.format.path, backend: request.backend ?? "native" },
+      profile: { mode: "source-format", formatPath, backend: request.backend ?? "native" },
     };
   }
   if (type === "analyze") {
@@ -158,8 +202,8 @@ async function respond(message) {
   }
 
   try {
-    const result = runJob(loaded.engine, job);
-    const transfer = result.pdf ? [result.pdf.buffer] : [];
+    const result = runJob(loaded, job);
+    const transfer = result?.pdf ? [result.pdf.buffer] : [];
     self.postMessage({ id, ok: true, result }, transfer);
   } catch (error) {
     if (error instanceof loaded.ParseError) {
@@ -172,7 +216,8 @@ async function respond(message) {
       replyError(id, code, message, { diagnostics, sourceMap, backend: ready });
       return;
     }
-    if (error instanceof RequestError || (job.type === "compile-source" && error instanceof TypeError)) {
+    const sourceRequest = ["compile-source", "compile-source-with-format", "load-source-format"].includes(job.type);
+    if (error instanceof RequestError || (sourceRequest && error instanceof TypeError)) {
       replyError(id, error.code ?? "request", error.message, { backend: ready });
       return;
     }
