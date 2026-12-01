@@ -23,6 +23,8 @@ PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", "l3
 BAD = {"FAIL", "ERROR", "TIMEOUT", "LIMIT"}
 MAX_LOG = 32 * 1024 * 1024
 ADAPTER_FIELDS = {"profile", "workspace", "init", "expect", "reference", "purpose", "managed_outputs", "include_dirs", "max_tokens", "extra_files", "l3build"}
+EXPL3_PLAIN_CASE = ("latex3", "l3kernel/testfiles-plain/m3plain002.lvt")
+EXPL3_PLAIN_ERROR = "! expl3 Error: Loading attempted inside a group!."
 
 
 class ContractError(Exception):
@@ -502,12 +504,16 @@ def residual_tokens(stdout):
     return residual
 
 
-def tex_event_transcript(stderr):
+def tex_event_transcript(stderr, *, include_diagnostic_errors=False):
     """Remove CLI diagnostic envelopes without changing TeX event contents."""
     lines = []
     active = False
+    event = r"warning: TeX (?:message|write(?: \(log\))?|diagnostic)"
+    if include_diagnostic_errors:
+        event += r"|error: TeX diagnostic"
+    envelope = re.compile(rf"(?:.+:[0-9]+:[0-9]+: )?(?:{event}): (.*)")
     for line in stderr.splitlines():
-        match = re.fullmatch(r"(?:.+:[0-9]+:[0-9]+: )?warning: TeX (?:message|write(?: \(log\))?|diagnostic): (.*)", line)
+        match = envelope.fullmatch(line)
         if match:
             lines.append(match[1])
             active = True
@@ -516,6 +522,16 @@ def tex_event_transcript(stderr):
         else:
             active = False
     return "\n".join(lines)
+
+
+def expl3_plain_diagnostic(transcript):
+    lines = transcript.splitlines()
+    diagnostics = [line for line in lines if line.startswith("!")]
+    markers = ("START-TEST-LOG", "OMIT", EXPL3_PLAIN_ERROR, "TIMO", "END-TEST-LOG")
+    unique = all(lines.count(marker) == 1 for marker in markers)
+    positions = [lines.index(marker) for marker in markers] if unique else []
+    return {"diagnostics": diagnostics,
+            "matched": unique and positions == sorted(positions) and diagnostics == [EXPL3_PLAIN_ERROR]}
 
 
 def matches_contract(case, process, workspace):
@@ -877,20 +893,24 @@ rewrite_log(arg[2],arg[3],"pdftex",{tonumber(arg[4]),tonumber(arg[5])})
 
 
 def execute_l3build_plain(case, args, directory, result):
-    """The reviewed config-plain/pdftex log protocol, with upstream normalization.
+    """Reviewed one-pass config-plain/pdftex log protocols.
 
-    The .lvt, .tlg, .cfg, docstrip source and Lua implementation are unchanged.
-    A generated initialization wrapper loads the same real plain.tex for both
-    engines. This checks source execution and the complete framed log, not PDF
-    output or all l3build configurations.
+    Both engines load real plain.tex. Each case uses its own unchanged upstream
+    support and compares the complete normalized log with its original .tlg.
     """
     if not args.reference or not args.texmf_root:
         return dict(result, status="SKIP", reason="l3build-plain requires --reference and --texmf-root for its actual plain format and upstream runtime")
     config = case["l3build"]
-    if (case.get("sourcePath") != "testfiles-plain/plain-pdftex.lvt"
+    identity = (case.get("upstream"), case.get("sourcePath"))
+    reviewed = {("l3build", "testfiles-plain/plain-pdftex.lvt"): "config-plain.lua",
+                EXPL3_PLAIN_CASE: "l3kernel/config-plain.lua"}
+    if (identity not in reviewed or not case.get("catalogEntry")
             or case.get("purpose", "compatibility") != "compatibility"
-            or config.get("configuration") != "config-plain.lua" or config.get("checkruns") != 1):
-        raise ContractError("l3build-plain supports only the reviewed config-plain/plain-pdftex protocol")
+            or config.get("configuration") != reviewed[identity] or config.get("checkruns") != 1):
+        raise ContractError("l3build-plain supports only the reviewed one-pass plain/pdftex cases")
+    expl3_plain = identity == EXPL3_PLAIN_CASE
+    if expl3_plain and (args.include_dir or case.get("include_dirs")):
+        raise ContractError("reviewed expl3 plain context does not accept additional native include roots")
     pdftex = reference_program(case, args)
     programs = {"pdftex": pdftex}
     for engine in ("tex", "texlua"):
@@ -900,48 +920,80 @@ def execute_l3build_plain(case, args, directory, result):
     texmf = args.texmf_root.resolve()
     roots = [texmf / suffix for suffix in ("tex/plain/base", "tex/generic/hyphen", "fonts/tfm/public/cm", "fonts/tfm/public/knuth-lib")]
     plain, hyphen, docstrip = roots[0] / "plain.tex", roots[1] / "hyphen.tex", texmf / "tex/latex/base/docstrip.tex"
-    if not all(path.is_dir() for path in roots) or not all(path.is_file() for path in (plain, hyphen, docstrip)):
-        return dict(result, status="SKIP", reason="explicit texmf root lacks plain.tex, hyphen.tex, docstrip.tex, or CM/Knuth TFM roots")
+    installed = [plain, hyphen] if expl3_plain else [plain, hyphen, docstrip]
+    if not all(path.is_dir() for path in roots) or not all(path.is_file() for path in installed):
+        return dict(result, status="SKIP", reason="explicit texmf root lacks required plain, hyphenation, DocStrip or TFM inputs")
     result["context"] = {"format": "real plain.tex with e-TeX extensions; fresh format for each engine",
                          "configuration": config["configuration"], "checkruns": 1,
                          "scope": "complete upstream normalized source-event transcript; no PDF or raster contract",
                          "installedInputs": [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-                                             for path in [plain, hyphen, docstrip, *sorted(roots[2].glob("*.tfm")), *sorted(roots[3].glob("*.tfm"))]]}
-    # Pin every piece of external code executed by the bounded unpack/normalize
-    # stages. Do not copy a repository's .git or run its arbitrary build hooks.
+                                             for path in [*installed, *sorted(roots[2].glob("*.tfm")), *sorted(roots[3].glob("*.tfm"))]]}
+    baseline = within(ROOT, case["expectedfile"])
     runtime = directory / "runtime"
     runtime.mkdir()
-    for role in ("runtime_files", "support_files"):
-        for item in config.get(role, []):
-            original = within(ROOT, item["path"])
-            if hashlib.sha256(original.read_bytes()).hexdigest() != item["sha256"]:
-                raise ContractError(f"upstream {role} hash differs from pinned catalog: {item['path']}")
-            if role == "runtime_files":
-                staged = within(runtime, item["sourcePath"])
-                staged.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(original, staged)
-    required = {"l3build.ins", "l3build.dtx", "l3build-check.lua", "l3build-async.lua", "config-plain.lua", "l3build-variables.lua"}
-    if not all((runtime / name).is_file() for name in required):
-        raise ContractError("pinned l3build runtime is incomplete")
     environment = {"max_print_line": "9999", "error_line": "79", "half_error_line": "50",
                    "SOURCE_DATE_EPOCH": "1463734800", "FORCE_SOURCE_DATE": "1"}
-    unpack = run_process([programs["tex"], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "l3build.ins"],
-                         runtime, directory, "l3build-unpack", args.timeout,
-                         dict(environment, TEXINPUTS=str(docstrip.parent) + os.pathsep))
+    if expl3_plain:
+        source = within(ROOT, case["path"])
+        source_bytes, baseline_bytes = source.read_bytes(), baseline.read_bytes()
+        if (hashlib.sha256(source_bytes).hexdigest() != case["sha256"]
+                or hashlib.sha256(baseline_bytes).hexdigest() != case["expectedSha256"]):
+            raise ContractError("upstream source or baseline differs from its pinned catalog")
+        expected = baseline_bytes.decode("utf-8").replace("\r\n", "\n")
+        stage_pinned_trees(config["runtime_trees"], runtime)
+        kernel, support, normalizer_root = (runtime / name for name in ("kernel", "job-support", "normalizer"))
+        required = (kernel / "l3.ins", kernel / "docstrip.tex", support / "regression-test.tex", support / "regression-test.cfg",
+                    normalizer_root / "l3build-check.lua", normalizer_root / "l3build-async.lua")
+        if not all(path.is_file() for path in required):
+            raise ContractError("pinned expl3 plain runtime is incomplete")
+        driver, unpack_label, unpack_inputs = "l3.ins", "expl3-unpack", "."
+        unpack_output = kernel / "expl3-generic.tex"
+        result["context"].update(sourceSha256=case["sha256"], baselineSha256=case["expectedSha256"],
+                                 runtimeManifest=str(runtime / "inputs.json"))
+    else:
+        for role in ("runtime_files", "support_files"):
+            for item in config.get(role, []):
+                original = within(ROOT, item["path"])
+                if hashlib.sha256(original.read_bytes()).hexdigest() != item["sha256"]:
+                    raise ContractError(f"upstream {role} hash differs from pinned catalog: {item['path']}")
+                if role == "runtime_files":
+                    staged = within(runtime, item["sourcePath"])
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(original, staged)
+        required = ("l3build.ins", "l3build.dtx", "l3build-check.lua", "l3build-async.lua", "config-plain.lua", "l3build-variables.lua")
+        if not all((runtime / name).is_file() for name in required):
+            raise ContractError("pinned l3build runtime is incomplete")
+        kernel = normalizer_root = runtime
+        driver, unpack_label, unpack_inputs = "l3build.ins", "l3build-unpack", str(docstrip.parent) + os.pathsep
+        unpack_output = runtime / "regression-test.tex"
+        expected = baseline.read_text(encoding="utf-8")
+    unpack = run_process([programs["tex"], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver],
+                         kernel, directory, unpack_label, args.timeout, dict(environment, TEXINPUTS=unpack_inputs))
     result["upstreamRuntime"] = {"unpack": unpack, "normalizer": "pinned l3build-check.lua rewrite_log", "normalizationProcesses": []}
     if process_limit(unpack):
         return dict(result, status=process_limit(unpack), reason="upstream docstrip unpack exceeded its process bound")
-    if unpack["exit"] != 0 or not (runtime / "regression-test.tex").is_file():
-        return dict(result, status="FAIL", reason="upstream l3build.ins/docstrip support extraction failed")
-    expected = within(ROOT, case["expectedfile"]).read_text(encoding="utf-8")
+    if unpack["exit"] != 0 or not unpack_output.is_file():
+        return dict(result, status="FAIL", reason=f"pinned {driver} extraction failed")
     if len([line for line in expected.splitlines() if line.strip()]) <= 2:
         raise ContractError("l3build transcript requires a semantic body beyond its two-line header")
-    native_source, _ = copy_workspace(case, directory / "native")
-    reference_source, _ = copy_workspace(case, directory / "reference")
+    if expl3_plain:
+        result["upstreamRuntime"]["expl3Loader"] = {"path": str(unpack_output),
+                                                    "sha256": hashlib.sha256(unpack_output.read_bytes()).hexdigest()}
+        staged_sources = []
+        for role in ("native", "reference"):
+            workspace = directory / role
+            shutil.copytree(support, workspace)
+            staged = workspace / source.name
+            staged.write_bytes(source_bytes)
+            staged_sources.append(staged)
+        native_source, reference_source = staged_sources
+    else:
+        native_source, _ = copy_workspace(case, directory / "native")
+        reference_source, _ = copy_workspace(case, directory / "reference")
+        for source in (native_source, reference_source):
+            shutil.copyfile(unpack_output, source.parent / "regression-test.tex")
     for source in (native_source, reference_source):
         workspace = source.parent
-        shutil.copyfile(runtime / "regression-test.tex", workspace / "regression-test.tex")
-        # Context construction, never a replacement upstream test or baseline.
         (workspace / "plain-init.tex").write_text("\\input plain\n\\dump\n", encoding="ascii")
         (workspace / "ascii.tcx").write_text("\n", encoding="ascii")
     normalizer = directory / "normalize.lua"
@@ -959,14 +1011,18 @@ rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
     processes = []
     def normalize(source, label, exit_code):
         output = directory / (label + ".tlg")
-        process = run_process([programs["texlua"], str(normalizer), str(runtime), str(source), str(output), str(exit_code)],
+        process = run_process([programs["texlua"], str(normalizer), str(normalizer_root), str(source), str(output), str(exit_code)],
                               directory, directory, label + "-normalize", args.timeout)
+        if output.is_file() and output.stat().st_size > MAX_LOG:
+            process["logLimit"] = True
         result["upstreamRuntime"]["normalizationProcesses"].append(process)
-        return output.read_text(encoding="utf-8") if process["exit"] == 0 and output.is_file() else None
+        return output.read_text(encoding="utf-8") if not process_limit(process) and process["exit"] == 0 and output.is_file() else None
     reference_workspace = reference_source.parent
+    support_roots = [kernel, runtime / "unicode"] if expl3_plain else []
+    default_search = "" if expl3_plain else os.pathsep
     tex_environment = dict(environment,
-                           TEXINPUTS="." + os.pathsep + os.pathsep.join(str(path) for path in roots[:2]) + os.pathsep,
-                           TFMFONTS=os.pathsep.join(str(path) for path in roots[2:]) + os.pathsep)
+                           TEXINPUTS=os.pathsep.join(map(str, [".", *support_roots, *roots[:2]])) + default_search,
+                           TFMFONTS=os.pathsep.join(map(str, roots[2:])) + default_search)
     init = run_process([pdftex, "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape",
                         "-jobname=plain-reference", "plain-init.tex"], reference_workspace, directory, "reference-init", args.timeout, tex_environment)
     processes.append(init)
@@ -984,21 +1040,33 @@ rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
     reference_log = reference_workspace / (reference_source.stem + ".log")
     if not reference_log.is_file():
         return dict(result, status="FAIL", reason="reference upstream test did not produce its runtime log")
+    if reference_log.stat().st_size > MAX_LOG:
+        return dict(result, status="LIMIT", reason="reference upstream runtime log exceeded its size bound")
     # A missing frame is never legitimized by l3build dropping the preamble.
     def complete_frame(value):
         lines = value.splitlines()
         return lines.count("START-TEST-LOG") == lines.count("END-TEST-LOG") == 1 and lines.index("START-TEST-LOG") < lines.index("END-TEST-LOG")
-    if not complete_frame(reference_log.read_text(encoding="utf-8", errors="replace")):
+    reference_text = reference_log.read_text(encoding="utf-8", errors="replace")
+    result["reference"]["transcriptComplete"] = complete_frame(reference_text)
+    if not result["reference"]["transcriptComplete"]:
         return dict(result, status="FAIL", reason="reference upstream transcript is incomplete or ambiguously framed")
+    if expl3_plain:
+        diagnostic = expl3_plain_diagnostic(reference_text)
+        result["reference"]["intentionalError"] = diagnostic
+        if reference["exit"] != 1 or not diagnostic["matched"] or reference["stderr"].strip():
+            return dict(result, status="FAIL", reason="reference must exit 1 with exactly the expl3 group error inside OMIT/TIMO")
     reference_normalized = normalize(reference_log, "reference", reference["exit"])
     limits = [process_limit(process) for process in result["upstreamRuntime"]["normalizationProcesses"]]
     if any(limits):
         return dict(result, status="TIMEOUT" if "TIMEOUT" in limits else "LIMIT", reason="upstream normalization exceeded its process bound")
     result["reference"]["pinnedBaselineMatched"] = reference_normalized == expected
+    result["reference"]["normalizedTranscript"] = reference_normalized.splitlines() if reference_normalized is not None else None
     if reference["exit"] == 0 or reference_normalized != expected:
         return dict(result, status="FAIL", reason="live pdftex complete transcript/intentional-diagnostic exit differs from the original upstream .tlg")
     command = [str(args.binary), "run-format", str(native_source.parent / "plain-init.tex"), str(native_source)]
-    for path in roots + [Path(path).resolve() for path in args.include_dir]:
+    if expl3_plain:
+        command.append("--interaction=nonstopmode")
+    for path in support_roots + roots + [Path(path).resolve() for path in args.include_dir]:
         command += ["-I", str(path)]
     if case.get("max_tokens"):
         command += ["--max-tokens", str(case["max_tokens"])]
@@ -1006,11 +1074,22 @@ rewrite_log(arg[2], arg[3], "pdftex", {tonumber(arg[4])})
     result["process"] = native
     if process_limit(native):
         return dict(result, status=process_limit(native), reason="native upstream test exceeded its process bound")
-    raw = tex_event_transcript(native["stderr"])
+    raw = tex_event_transcript(native["stderr"], include_diagnostic_errors=expl3_plain)
     (directory / "native.events.log").write_text(raw + "\n", encoding="utf-8")
     observations = {"transcriptComplete": complete_frame(raw), "residualTokens": residual_tokens(native["stdout"])}
     result["observations"] = observations
-    if re.search(r"(?:^|\n)(?:.+:[0-9]+:[0-9]+: )?error:", native["stderr"]):
+    if expl3_plain:
+        diagnostic = expl3_plain_diagnostic(raw)
+        errors = [line for line in native["stderr"].splitlines()
+                  if re.fullmatch(r"(?:.+:[0-9]+:[0-9]+: )?error:.*|latech:.*", line)]
+        event = re.fullmatch(r"(.+):[0-9]+:[0-9]+: error: TeX diagnostic: (.*)", errors[0]) if len(errors) == 1 else None
+        diagnostic["cliErrors"] = errors
+        diagnostic["loaderMatched"] = bool(event and event[2] == EXPL3_PLAIN_ERROR
+                                           and Path(event[1].removeprefix("\\\\?\\")) == unpack_output)
+        observations["intentionalError"] = diagnostic
+        if native["exit"] != 1 or not diagnostic["matched"] or not diagnostic["loaderMatched"]:
+            return dict(result, status="FAIL", reason="native must exit 1 with exactly the recovered expl3 group error from the pinned loader inside OMIT/TIMO")
+    elif re.search(r"(?:^|\n)(?:.+:[0-9]+:[0-9]+: )?error:", native["stderr"]):
         return dict(result, status="FAIL", reason="native execution reported an actual error; live reference matched")
     if not observations["transcriptComplete"]:
         gap = re.search(r"unsupported|not (?:yet )?implemented|unavailable", native["stderr"], re.I)

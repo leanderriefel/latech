@@ -57,6 +57,14 @@ original complete `.tlg`; recorded intentional-diagnostic exits are required.
 Runtime/support hashes protect the code executed by the adapter. Installed plain,
 hyphenation, docstrip and font-metric inputs are identified in its report. This
 bounded source/log contract does not claim general l3build or PDF compatibility.
+
+The unchanged LaTeX3 `l3kernel/testfiles-plain/m3plain002.lvt` also uses
+`l3build-plain` with the same opt-in flags. Its catalog records the pinned
+DocStrip, kernel, regression support, Unicode, and normalizer file sets. Both
+engines must report the single group-loading error, continue past `TIMO`, exit
+1, and match the complete original `.tlg`. See the
+[local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
+
 The four reviewed LaTeX2e base cases `tlb1498.lvt`, `github-0795.lvt`,
 `tlb-ifundefined.lvt`, and `tlb-newinsert-001.lvt` use their pinned kernel,
 firstaid, expl3, Unicode and validation support. Their

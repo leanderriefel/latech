@@ -297,6 +297,19 @@ def test_case(item, path, cache, config_index):
                         "support_files": [metadata(path.parent / "support/regression-test.cfg", cache)]},
         }
         result["configuration"]["resolution"] = "reviewed bounded config-plain/pdftex protocol; other configurations remain inventory-only"
+    if item["id"] == "latex3" and result["sourcePath"] == "l3kernel/testfiles-plain/m3plain002.lvt":
+        trees = [tree_metadata(cache / "l3kernel", "kernel", ("*.dtx", "*.ins")),
+                 tree_metadata(cache / "support", "kernel", ("docstrip.tex",)),
+                 tree_metadata(cache / "support", "job-support", ("regression-test.cfg",)),
+                 tree_metadata(cache / "texmf/tex/latex/l3build", "job-support", ("regression-test.tex",)),
+                 tree_metadata(cache / "texmf/tex/generic/unicode-data", "unicode"),
+                 tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
+                 tree_metadata(cache / "l3kernel", "provenance", ("build.lua", "config-plain.lua")),
+                 tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "LICENSE"))]
+        result["adapter"] = {"profile": "l3build-plain", "max_tokens": 512000000,
+                             "l3build": {"checkruns": 1, "configuration": "l3kernel/config-plain.lua",
+                                         "runtime_trees": trees}}
+        result["configuration"]["resolution"] = "reviewed one-pass plain/pdftex log and explicit error continuation protocol"
     if item["id"] == "latex2e" and path.relative_to(cache).as_posix() in {
         "base/testfiles/tlb1498.lvt", "base/testfiles/github-0795.lvt",
         "base/testfiles/tlb-ifundefined.lvt", "base/testfiles/tlb-newinsert-001.lvt",

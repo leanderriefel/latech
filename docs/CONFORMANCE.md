@@ -62,9 +62,10 @@ This is an input inventory. Entries without reviewed execution adapters are
 unchanged 61-line reference transcript, including source and expansion contexts.
 The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
-intentional diagnostic contexts. Four LaTeX2e base cases have a separate
-reviewed two-pass adapter for their complete original logs.
-The other 1,955 upstream entries still await
+intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
+recovery from an explicit error and the five group-restoration records that
+follow it. Four LaTeX2e base cases have a reviewed two-pass adapter for their
+complete original logs. The other 1,954 upstream entries still await
 execution adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -80,7 +81,7 @@ python scripts/conformance-corpus.py verify
 python scripts/conformance.py --suite upstream --filter texlive-source.expanded --strict
 ```
 
-The plain-format l3build adapter needs an explicitly supplied local TeX
+The `plain-pdftex.lvt` adapter needs an explicitly supplied local TeX
 installation. It extracts `regression-test.tex` using the pinned, unchanged
 `l3build.ins` and `l3build.dtx`, stages the original `regression-test.cfg`, and
 loads the same installed `plain.tex` and TFM roots into fresh native and pdfTeX
@@ -101,6 +102,17 @@ establish PDF/raster compatibility or implement arbitrary l3build configurations
 The adapter records the installed plain, hyphenation, docstrip and TFM hashes;
 its upstream runtime and support hashes are pinned in the catalog. Without the
 explicit reference/input options it reports `SKIP`, leaving offline smoke usable.
+
+The LaTeX3 `m3plain002.lvt` contract uses the same opt-in plain format and
+normalizer. It extracts `expl3-generic.tex` with the pinned LaTeX3 DocStrip
+inputs and stages the unchanged regression support. Both engines must exit 1,
+report exactly one expl3 group-loading error inside `OMIT` and `TIMO`, finish the
+log frame, and match the original `.tlg`. The native run also checks that the
+error came from the extracted loader and that no document tokens remain.
+
+```powershell
+python scripts/conformance.py --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
+```
 
 The LaTeX2e base contracts are also explicitly opt-in. The adapter
 unpacks the pinned base and firstaid sources, uses that repository's pinned expl3,

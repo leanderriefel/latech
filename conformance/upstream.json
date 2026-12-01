@@ -98019,9 +98019,96 @@
           "target/conformance/upstream/latex3/l3kernel/config-plain.lua",
           "target/conformance/upstream/latex3/l3kernel/config-ptex.lua"
         ],
-        "resolution": "inventory-only; Lua configuration and exclusion rules have not been executed"
+        "resolution": "reviewed one-pass plain/pdftex log and explicit error continuation protocol"
       },
-      "license": "LPPL-1.3c and individual source notices"
+      "license": "LPPL-1.3c and individual source notices",
+      "adapter": {
+        "profile": "l3build-plain",
+        "max_tokens": 512000000,
+        "l3build": {
+          "checkruns": 1,
+          "configuration": "l3kernel/config-plain.lua",
+          "runtime_trees": [
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "kernel",
+              "patterns": [
+                "*.dtx",
+                "*.ins"
+              ],
+              "files": 78,
+              "sha256": "e7f0d969b81878b362eb5f850cab197eb5ce7057af9f4112cc5877d522444708"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "kernel",
+              "patterns": [
+                "docstrip.tex"
+              ],
+              "files": 1,
+              "sha256": "70711b2809271bed6f33b43ea98f324d0e6c3bb1fbde3b51a7cf0654fef23543"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/support",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.cfg"
+              ],
+              "files": 1,
+              "sha256": "1c958737e1ef6eeb6f23f58cdbdbd311ef298151677c5263aaa85f600eaecb16"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/latex/l3build",
+              "stage": "job-support",
+              "patterns": [
+                "regression-test.tex"
+              ],
+              "files": 1,
+              "sha256": "b36e6f770577040a44c717fb1184fcbb7e80def209a4c956525f941b20c60a8c"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/texmf/tex/generic/unicode-data",
+              "stage": "unicode",
+              "patterns": [
+                "*"
+              ],
+              "files": 18,
+              "sha256": "5d382c8305dee6d83d14d69287ebaca356f88da38bc8d039e975f5426ffbf635"
+            },
+            {
+              "path": "target/conformance/upstream/latex3",
+              "stage": "provenance",
+              "patterns": [
+                "build-config.lua",
+                "LICENSE"
+              ],
+              "files": 2,
+              "sha256": "efbfbe5d3cec55fa4d13bb666236ada1946caea208a00b2307867d8f93c2d768"
+            },
+            {
+              "path": "target/conformance/upstream/latex3/l3kernel",
+              "stage": "provenance",
+              "patterns": [
+                "build.lua",
+                "config-plain.lua"
+              ],
+              "files": 2,
+              "sha256": "2d7ca43ca1b9214b3d0f7c1f7baa2dfeac6297342d8e2a0f0265b95db1491e9c"
+            },
+            {
+              "path": "target/conformance/upstream/l3build",
+              "stage": "normalizer",
+              "patterns": [
+                "l3build-check.lua",
+                "l3build-async.lua",
+                "LICENSE"
+              ],
+              "files": 3,
+              "sha256": "bccf6c6961d93df1ea8f5f523fc62b31e69a6937a843a569e77c253eef44f0ec"
+            }
+          ]
+        }
+      }
     },
     {
       "id": "upstream.latex3.m3prg001.7bfd32e16ad1",
