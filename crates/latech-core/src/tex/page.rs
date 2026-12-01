@@ -436,7 +436,7 @@ impl TexEngine<'_> {
             self.update_page_marks(&nodes)?;
             let value = self.pack_page_nodes(nodes, page.goal, page.max_depth, origin)?;
             self.store_page_output_box(Some(value));
-            self.set_internal_count_global(OUTPUT_PENALTY, page.output_penalty);
+            self.set_count_value(OUTPUT_PENALTY, page.output_penalty, true);
             let hook = self.tok_value(super::parameters::OUTPUT_ROUTINE);
             if hook.is_empty() {
                 let held = std::mem::take(&mut self.page.held_insertions);
@@ -610,16 +610,6 @@ impl TexEngine<'_> {
     }
     pub(super) fn source_pages_pending(&self) -> bool {
         !self.runtime.native_bootstrap && (!self.page.builder.is_empty() || self.page.output_active)
-    }
-    fn set_internal_count_global(&mut self, index: u16, value: i64) {
-        for undo in &mut self.undo {
-            if let Undo::Count(saved, previous) = undo
-                && *saved == index
-            {
-                *previous = value;
-            }
-        }
-        self.counts.insert(index, value);
     }
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
         let value = self.snapshot_alignment_box(value, origin)?;

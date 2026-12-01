@@ -4,7 +4,7 @@
 //! arguments retain their already-tokenized category codes. Unsupported
 //! execution syntax is reported explicitly rather than silently discarded.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::{CompileError, InputProvider, InputSnapshot, Origin, SourceMap, SourceText, Span};
@@ -52,9 +52,11 @@ mod parameters;
 mod primitives;
 mod provenance;
 mod reconstitution;
+mod restore_trace;
 mod runtime;
 pub use runtime::TexInteractionMode;
 mod scoping;
+use scoping::{SavedKey, SavedValue};
 mod shipout;
 pub use shipout::{ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
 mod specials;
@@ -412,25 +414,8 @@ struct Group {
     // constructed boxes and discretionary fragments still close with `}`.
     source_type: u8,
     origin: Origin,
-    undo_start: usize,
-    saved: HashSet<scoping::SavedKey>,
+    saves: scoping::GroupBoundary,
     after: Vec<TexToken>,
-}
-
-enum Undo {
-    Character(characters::Table, char, i64),
-    Sfcode(char, i64),
-    Parshape(Rc<[(i64, i64)]>),
-    Font(u16),
-    Box(u16, Option<Rc<boxes::TexBox>>),
-    MathFamilyFont(u8, fonts::MathFontSize, u16),
-    IntegerParameter(usize, i64),
-    Meaning(Key, Option<Meaning>),
-    Catcode(char, CatCode),
-    Count(u16, i64),
-    Toks(u16, Rc<[TexToken]>),
-    Measurement(dimensions::RegisterKind, u16, dimensions::Glue),
-    MeasurementFont(i64, i64, bool),
 }
 
 /// Lazy source snapshots and scoped execution state. File access is supplied by
@@ -499,7 +484,7 @@ pub struct TexEngine<'a> {
     groups: Vec<Group>,
     conditionals: Vec<Conditional>,
     conditional_relax: Option<u32>,
-    undo: Vec<Undo>,
+    saves: scoping::SaveStack,
     raw_tokens: usize,
     token_budget: usize,
     unproductive_expansions: usize,
@@ -583,7 +568,7 @@ impl<'a> TexEngine<'a> {
             groups: Vec::new(),
             conditionals: Vec::new(),
             conditional_relax: None,
-            undo: Vec::new(),
+            saves: scoping::SaveStack::default(),
             raw_tokens: 0,
             token_budget: MAX_TOKEN_BUDGET,
             unproductive_expansions: 0,
@@ -859,6 +844,7 @@ impl<'a> TexEngine<'a> {
         engine.register_callback_primitives();
         engine.register_end_of_file_parameter();
         engine.register_error_help_parameter();
+        engine.register_restoration_parameter();
         let space_token = engine.intern("latech@spacetoken");
         engine.bindings.insert(
             Key::Control(space_token),
@@ -3258,18 +3244,14 @@ impl<'a> TexEngine<'a> {
     }
 
     fn assign_count_value(&mut self, index: u16, value: i64, global: bool) {
-        let global = self.effective_global(global);
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Count(saved_index, previous) = undo
-                    && *saved_index == index
-                {
-                    *previous = value;
-                }
-            }
-        } else if self.save_local_once(scoping::SavedKey::Count(index)) {
-            self.undo.push(Undo::Count(index, self.count_value(index)));
-        }
+        self.set_count_value(index, value, self.effective_global(global));
+    }
+
+    fn set_count_value(&mut self, index: u16, value: i64, global: bool) {
+        self.save_equivalent(SavedKey::Count(index), global, |engine| {
+            let previous = engine.count_value(index);
+            (previous != value).then_some(SavedValue::Count(index, previous))
+        });
         self.counts.insert(index, value);
     }
 
@@ -4308,8 +4290,7 @@ impl<'a> TexEngine<'a> {
                 GroupKind::NoAlign => 7,
             },
             origin,
-            undo_start: self.undo.len(),
-            saved: HashSet::new(),
+            saves: self.saves.boundary(),
             after: Vec::new(),
         });
     }
@@ -4325,7 +4306,6 @@ impl<'a> TexEngine<'a> {
                 .error(origin, "mismatched TeX group closing token"));
         }
         let insertion = group.kind == GroupKind::Insert;
-        let start = group.undo_start;
         if output {
             self.check_output_group_end(origin)?;
         }
@@ -4334,49 +4314,7 @@ impl<'a> TexEngine<'a> {
         }
         self.box_before_group_close();
         let group = self.groups.pop().expect("group presence checked");
-        while self.undo.len() > start {
-            match self.undo.pop().expect("undo length was checked") {
-                Undo::Character(table, character, previous) => {
-                    self.restore_character_table(table, character, previous)
-                }
-                Undo::Meaning(key, previous) => match previous {
-                    Some(meaning) => {
-                        self.bindings.insert(key, meaning);
-                    }
-                    None => {
-                        self.bindings.remove(&key);
-                    }
-                },
-                Undo::Font(previous) => {
-                    self.fonts.current = previous;
-                    self.sync_font_measurements();
-                }
-                Undo::MathFamilyFont(family, size, previous) => {
-                    self.restore_math_family_font(family, size, previous)
-                }
-                Undo::Sfcode(character, previous) => self.restore_sfcode(character, previous),
-                Undo::Parshape(previous) => self.boxes.paragraphs.shape = previous,
-                Undo::Box(index, previous) => self.restore_box(index, previous),
-                Undo::IntegerParameter(index, previous) => {
-                    self.integer_parameters[index] = previous
-                }
-                Undo::Catcode(ch, previous) => self.set_catcode(ch, previous),
-                Undo::Count(index, previous) => {
-                    self.counts.insert(index, previous);
-                }
-                Undo::Toks(index, previous) => {
-                    self.toks.insert(index, previous);
-                }
-                Undo::Measurement(kind, index, previous) => {
-                    self.restore_measurement(kind, index, previous)
-                }
-                Undo::MeasurementFont(em, ex, known) => {
-                    self.measurements.em = em;
-                    self.measurements.ex = ex;
-                    self.measurements.ex_known = known;
-                }
-            }
-        }
+        self.unsave(group.saves, origin)?;
         if self.fonts.initialized {
             self.sync_font_measurements();
         }
@@ -4389,34 +4327,20 @@ impl<'a> TexEngine<'a> {
 
     fn assign_meaning(&mut self, key: Key, meaning: Meaning, global: bool) {
         let global = self.effective_global(global);
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Meaning(saved_key, previous) = undo
-                    && *saved_key == key
-                {
-                    *previous = Some(meaning.clone());
-                }
-            }
-        } else if self.save_local_once(scoping::SavedKey::Meaning(key)) {
-            self.undo
-                .push(Undo::Meaning(key, self.bindings.get(&key).cloned()));
-        }
+        self.save_equivalent(SavedKey::Meaning(key), global, |engine| {
+            let previous = engine.bindings.get(&key);
+            (!meaning.same_equivalent(previous))
+                .then(|| SavedValue::Meaning(key, previous.cloned()))
+        });
         self.bindings.insert(key, meaning);
     }
 
     fn assign_catcode_value(&mut self, ch: char, value: CatCode, global: bool) {
         let global = self.effective_global(global);
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Catcode(saved, previous) = undo
-                    && *saved == ch
-                {
-                    *previous = value;
-                }
-            }
-        } else if self.save_local_once(scoping::SavedKey::Catcode(ch)) {
-            self.undo.push(Undo::Catcode(ch, self.catcode(ch)));
-        }
+        self.save_equivalent(SavedKey::Catcode(ch), global, |engine| {
+            let previous = engine.catcode(ch);
+            (previous != value).then_some(SavedValue::Catcode(ch, previous))
+        });
         self.set_catcode(ch, value);
     }
 

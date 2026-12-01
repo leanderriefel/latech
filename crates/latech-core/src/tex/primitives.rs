@@ -6,7 +6,7 @@
 
 use super::{
     BodyItem, CatCode, InputFrame, Key, MAX_EXPANSION_DEPTH, MAX_TEX_INTEGER, Macro, Meaning,
-    Primitive, TexEngine, TexToken, TexTokenKind, Undo,
+    Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -171,17 +171,12 @@ impl TexEngine<'_> {
 
     pub(super) fn assign_tok_value(&mut self, index: u16, value: Rc<[TexToken]>, global: bool) {
         let global = self.effective_global(global);
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Toks(saved, previous) = undo
-                    && *saved == index
-                {
-                    *previous = Rc::clone(&value);
-                }
-            }
-        } else if self.save_local_once(super::scoping::SavedKey::Toks(index)) {
-            self.undo.push(Undo::Toks(index, self.tok_value(index)));
-        }
+        self.save_equivalent(SavedKey::Toks(index), global, |engine| {
+            let previous = engine.tok_value(index);
+            let unchanged =
+                Rc::ptr_eq(&previous, &value) || (previous.is_empty() && value.is_empty());
+            (!unchanged).then_some(SavedValue::Toks(index, previous))
+        });
         self.toks.insert(index, value);
     }
 

@@ -283,37 +283,22 @@ impl TexEngine<'_> {
     }
 
     fn set_paragraph_shape(&mut self, value: Rc<[(i64, i64)]>, global: bool) {
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Parshape(previous) = undo {
-                    *previous = Rc::clone(&value);
-                }
-            }
-        } else if !self.groups.is_empty() {
-            self.undo
-                .push(Undo::Parshape(Rc::clone(&self.boxes.paragraphs.shape)));
-        }
+        self.save_equivalent(SavedKey::Parshape, global, |engine| {
+            let previous = &engine.boxes.paragraphs.shape;
+            (!(previous.is_empty() && value.is_empty()))
+                .then(|| SavedValue::Parshape(Rc::clone(previous)))
+        });
         self.boxes.paragraphs.shape = value;
     }
 
     pub(super) fn normal_source_paragraph(&mut self) {
         for (index, value) in [(41019, 0), (41036, 1)] {
             if self.count_value(index) != value {
-                if self.save_local_once(super::scoping::SavedKey::Count(index)) {
-                    self.undo.push(Undo::Count(index, self.count_value(index)));
-                }
-                self.counts.insert(index, value);
+                self.set_count_value(index, value, false);
             }
         }
         if self.measurement_value(RegisterKind::Dimen, 42012).width != 0 {
-            if !self.groups.is_empty() {
-                self.undo.push(Undo::Measurement(
-                    RegisterKind::Dimen,
-                    42012,
-                    self.measurement_value(RegisterKind::Dimen, 42012),
-                ));
-            }
-            self.restore_measurement(RegisterKind::Dimen, 42012, Glue::default());
+            self.set_measurement_value(RegisterKind::Dimen, 42012, Glue::default(), false);
         }
         if !self.boxes.paragraphs.shape.is_empty() {
             self.set_paragraph_shape(Rc::from([]), false);

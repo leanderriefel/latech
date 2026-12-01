@@ -1,6 +1,9 @@
 //! e-TeX token conversions and scoped execution parameters.
 
-use super::{BodyItem, CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo};
+use super::{
+    BodyItem, CatCode, Key, Macro, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
+    TexTokenKind,
+};
 use crate::{CompileError, Origin};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +47,37 @@ impl Command {
     }
 }
 
+pub(super) enum DisplayToken {
+    Token(TexTokenKind),
+    Parameter(char, u8),
+    Arrow,
+}
+
+impl Macro {
+    fn display_tokens(&self) -> impl Iterator<Item = DisplayToken> + '_ {
+        let prefix = self.prefix.iter().copied().map(DisplayToken::Token);
+        let parameters = self
+            .delimiters
+            .iter()
+            .enumerate()
+            .flat_map(|(i, delimiter)| {
+                std::iter::once(DisplayToken::Parameter(self.parameter_chars[i], i as u8))
+                    .chain(delimiter.iter().copied().map(DisplayToken::Token))
+            });
+        let body = self.body.iter().map(|item| match item {
+            BodyItem::Token(token) => DisplayToken::Token(token.kind),
+            BodyItem::Parameter(index) => DisplayToken::Parameter(
+                self.parameter_chars[usize::from(self.params.saturating_sub(1))],
+                *index,
+            ),
+        });
+        prefix
+            .chain(parameters)
+            .chain(std::iter::once(DisplayToken::Arrow))
+            .chain(body)
+    }
+}
+
 impl TexEngine<'_> {
     pub(super) fn register_expansion_primitives(&mut self) {
         for (name, command) in [
@@ -82,25 +116,19 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         self.consume_optional_equals()?;
         let value = self.read_integer(origin)?;
-        let index = command.index();
-        if self.effective_global(global) {
-            for undo in &mut self.undo {
-                if let Undo::IntegerParameter(saved, previous) = undo
-                    && *saved == index
-                {
-                    *previous = value;
-                }
-            }
-        } else if !self.groups.is_empty() {
-            self.undo.push(Undo::IntegerParameter(
-                index,
-                self.integer_parameters[index],
-            ));
-        }
-        self.integer_parameters[index] = value;
+        self.set_integer_parameter(command.index(), value, self.effective_global(global));
         Ok(())
     }
-    fn escape_prefix(&self) -> String {
+
+    pub(super) fn set_integer_parameter(&mut self, index: usize, value: i64, global: bool) {
+        self.save_equivalent(SavedKey::IntegerParameter(index), global, |engine| {
+            let previous = engine.integer_parameters[index];
+            (previous != value).then_some(SavedValue::IntegerParameter(index, previous))
+        });
+        self.integer_parameters[index] = value;
+    }
+
+    pub(super) fn escape_prefix(&self) -> String {
         diagnostic_escape(self.integer_parameters[0])
     }
     pub(super) fn converted_token(
@@ -262,7 +290,48 @@ impl TexEngine<'_> {
         }
     }
 
+    fn append_display_token(&self, text: &mut String, token: DisplayToken) {
+        match token {
+            DisplayToken::Token(kind) => {
+                text.push_str(&self.converted_write_token(kind, true, true));
+            }
+            DisplayToken::Parameter(marker, index) => {
+                text.push(marker);
+                text.push(char::from(b'1' + index));
+            }
+            DisplayToken::Arrow => text.push_str("->"),
+        }
+    }
+
+    /// TeX tests its tally before printing a token, so the last complete token
+    /// can push the displayed list past 32 characters.
+    pub(super) fn append_abbreviated_tokens(
+        &self,
+        text: &mut String,
+        tokens: impl IntoIterator<Item = DisplayToken>,
+    ) {
+        let mut tally = 0;
+        for token in tokens {
+            if tally >= 32 {
+                text.push_str(&self.escape_prefix());
+                text.push_str("ETC.");
+                break;
+            }
+            let start = text.len();
+            self.append_display_token(text, token);
+            tally += self.diagnostic_print_width(&text[start..]);
+        }
+    }
+
     pub(super) fn token_meaning(&self, kind: TexTokenKind) -> Result<String, CompileError> {
+        self.describe_meaning(kind, false)
+    }
+
+    pub(super) fn describe_meaning(
+        &self,
+        kind: TexTokenKind,
+        abbreviate: bool,
+    ) -> Result<String, CompileError> {
         let key = match kind {
             TexTokenKind::Control(id) => Some(Key::Control(id)),
             TexTokenKind::Active(c) => Some(Key::Active(c)),
@@ -288,35 +357,18 @@ impl TexEngine<'_> {
                     text.push(' ');
                 }
                 text.push_str("macro:");
-                for &token in value.prefix.iter() {
-                    text.push_str(&self.converted_write_token(token, true, true));
-                }
-                for (i, delimiter) in value.delimiters.iter().enumerate() {
-                    text.push(value.parameter_chars[i]);
-                    text.push(char::from(b'1' + i as u8));
-                    for &token in delimiter.iter() {
-                        text.push_str(&self.converted_write_token(token, true, true));
-                    }
-                }
-                text.push_str("->");
-                for token in value.body.iter() {
-                    match token {
-                        BodyItem::Token(t) => {
-                            text.push_str(&self.converted_write_token(t.kind, true, true))
+                if abbreviate {
+                    self.append_abbreviated_tokens(&mut text, value.display_tokens());
+                } else {
+                    for token in value.display_tokens() {
+                        self.append_display_token(&mut text, token);
+                        if text.len() > 1024 * 1024 {
+                            return Err(CompileError {
+                                span: value.definition.span,
+                                message: "macro meaning exceeds 1 MiB".into(),
+                                notes: Vec::new(),
+                            });
                         }
-                        BodyItem::Parameter(i) => {
-                            text.push(
-                                value.parameter_chars[usize::from(value.params.saturating_sub(1))],
-                            );
-                            text.push(char::from(b'1' + *i));
-                        }
-                    }
-                    if text.len() > 1024 * 1024 {
-                        return Err(CompileError {
-                            span: value.definition.span,
-                            message: "macro meaning exceeds 1 MiB".into(),
-                            notes: Vec::new(),
-                        });
                     }
                 }
                 text
@@ -333,14 +385,9 @@ impl TexEngine<'_> {
             }
             Some(Meaning::CountRegister(index)) => format!("{escape}count{index}"),
             Some(Meaning::TokenRegister(index)) => format!("{escape}toks{index}"),
-            Some(Meaning::MeasurementRegister(kind, index)) => format!(
-                "{escape}{}{index}",
-                match kind {
-                    super::dimensions::RegisterKind::Dimen => "dimen",
-                    super::dimensions::RegisterKind::Skip => "skip",
-                    super::dimensions::RegisterKind::Muskip => "muskip",
-                }
-            ),
+            Some(Meaning::MeasurementRegister(kind, index)) => {
+                format!("{escape}{}{index}", kind.name())
+            }
             Some(Meaning::CharacterCode(value)) => format!("{escape}char\"{value:X}"),
             Some(Meaning::Font(id)) => format!("select font {}", self.font_description(*id)),
             Some(Meaning::MathCharacter(value)) => format!("{escape}mathchar\"{value:X}"),

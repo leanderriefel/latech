@@ -27,6 +27,34 @@ pub(super) struct ErrorRecovery {
 }
 
 impl TexEngine<'_> {
+    fn diagnostic_byte_print(&self) -> bool {
+        !self.runtime.native_bootstrap || self.input_mode == super::TexInputMode::ClassicBytes
+    }
+
+    pub(super) fn diagnostic_print_width(&self, text: &str) -> usize {
+        let newlinechar = self.integer_parameters[5];
+        let byte_print = self.diagnostic_byte_print();
+        text.chars()
+            .filter(|&ch| i64::from(ch as u32) != newlinechar)
+            .map(|ch| diagnostic_character(ch, byte_print).1)
+            .sum()
+    }
+
+    pub(super) fn queue_restoration_diagnostic(
+        &mut self,
+        text: String,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let text = print_diagnostic(
+            &text,
+            self.integer_parameters[5],
+            self.diagnostic_byte_print(),
+        );
+        self.charge_printed_diagnostic(text.len(), origin)?;
+        self.queue_execution_trace(origin, format!("TeX diagnostic: {text}"));
+        Ok(())
+    }
+
     /// Intentional TeX diagnostic reports and explicit errors that continued
     /// through the diagnostic handler. A completed job can still have errors.
     pub fn diagnostic_count(&self) -> usize {
@@ -56,8 +84,7 @@ impl TexEngine<'_> {
             self.error_help(true)
         };
         let newlinechar = self.integer_parameters[5];
-        let byte_print =
-            !self.runtime.native_bootstrap || self.input_mode == super::TexInputMode::ClassicBytes;
+        let byte_print = self.diagnostic_byte_print();
         let message = diagnostic_literal_lf(message, newlinechar);
         let mut text = print_diagnostic(&format!("! {message}."), newlinechar, byte_print);
         if !text.ends_with('\n') {
@@ -175,7 +202,7 @@ impl TexEngine<'_> {
         let text = print_diagnostic(
             &text,
             self.integer_parameters[5],
-            !self.runtime.native_bootstrap || self.input_mode == super::TexInputMode::ClassicBytes,
+            self.diagnostic_byte_print(),
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
         self.queue_execution_message(origin, format!("TeX diagnostic: {text}"))?;
@@ -571,7 +598,7 @@ fn print_diagnostic(text: &str, newlinechar: i64, byte_print: bool) -> String {
     out
 }
 
-fn diagnostic_literal_lf(text: String, newlinechar: i64) -> String {
+pub(super) fn diagnostic_literal_lf(text: String, newlinechar: i64) -> String {
     // A literal token byte 10 differs from the printer's explicit line break.
     // Encode it before structural lines are added; internal meaning strings
     // themselves continue to retain the original byte.

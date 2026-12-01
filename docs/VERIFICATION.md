@@ -3749,3 +3749,16 @@ match pdfTeX. A later fatal or malformed command preserves the prior PDF and
 auxiliary file. Replay from a saved format applies the same opt-in policy and
 publishes the permitted auxiliary output after a completed job. The browser
 source API retains fail-fast behavior.
+
+## Scoped TeX restoration tracing
+
+Live pdfTeX comparisons match 81 restore and retain entries across nested
+groups, global assignments, register values, macro meanings, fonts, and boxes.
+The unchanged expl3 test `m3plain002.lvt` runs through the intentional
+group-loading error with status 1. Its complete normalized log matches both
+live pdfTeX and the original pinned `.tlg`.
+
+The TypeScript/WASM source API also returns a located restore diagnostic from
+a saved-format job while preserving the original two-page PDF bytes.
+With tracing disabled, a fresh saved LaTeX kernel reproduces both verified
+book passes, including exact PDF, AUX, and TOC bytes.

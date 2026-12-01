@@ -23,6 +23,7 @@ pub(super) const OUTPUT_ROUTINE: u16 = 45007;
 pub(super) const SPLIT_MAX_DEPTH: u16 = DIMENSION_BASE + 5;
 pub(super) const SPLIT_TOP_SKIP: u16 = GLUE_BASE + 8;
 pub(super) const LANGUAGE: u16 = INTEGER_BASE + 30;
+pub(super) const TRACING_RESTORES: u16 = INTEGER_BASE + 29;
 pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
@@ -165,8 +166,12 @@ impl TexEngine<'_> {
             ("splitmaxdepth", RegisterKind::Dimen, SPLIT_MAX_DEPTH),
             ("splittopskip", RegisterKind::Skip, SPLIT_TOP_SKIP),
         ] {
-            self.initialization_parameter_binding(name, Command::Measurement(kind, index));
+            self.bind_parameter(name, Command::Measurement(kind, index));
         }
+    }
+
+    pub(super) fn register_restoration_parameter(&mut self) {
+        self.bind_parameter("tracingrestores", Command::Integer(TRACING_RESTORES));
     }
 
     pub(super) fn register_initialization_parameters(&mut self) {
@@ -180,7 +185,7 @@ impl TexEngine<'_> {
                 _ => 0,
             };
             self.counts.insert(index, value);
-            self.initialization_parameter_binding(name, Command::Integer(index));
+            self.bind_parameter(name, Command::Integer(index));
         }
         for (kind, specs) in [
             (RegisterKind::Dimen, DIMENSION_SPECS),
@@ -189,17 +194,14 @@ impl TexEngine<'_> {
             for &(name, index) in specs {
                 self.restore_measurement(kind, index, Glue::default());
                 if index >= DIMENSION_BASE {
-                    self.initialization_parameter_binding(name, Command::Measurement(kind, index));
+                    self.bind_parameter(name, Command::Measurement(kind, index));
                 }
             }
         }
         for (offset, &name) in MUGLUE_NAMES.iter().enumerate() {
             let index = MUGLUE_BASE + offset as u16;
             self.restore_measurement(RegisterKind::Muskip, index, Glue::default());
-            self.initialization_parameter_binding(
-                name,
-                Command::Measurement(RegisterKind::Muskip, index),
-            );
+            self.bind_parameter(name, Command::Measurement(RegisterKind::Muskip, index));
         }
         // These values are zero in INITEX; a format such as plain/LaTeX later
         // establishes 45, -1, and a preferred printing newline character.
@@ -218,11 +220,11 @@ impl TexEngine<'_> {
             ("everycr", 45006),
             ("output", OUTPUT_ROUTINE),
         ] {
-            self.initialization_parameter_binding(name, Command::Tokens(index));
+            self.bind_parameter(name, Command::Tokens(index));
         }
     }
 
-    fn initialization_parameter_binding(&mut self, name: &str, command: Command) {
+    fn bind_parameter(&mut self, name: &str, command: Command) {
         let id = self.intern(name);
         let primitive = Primitive::Parameter(command);
         self.bindings

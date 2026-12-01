@@ -184,6 +184,10 @@ const BUILTINS: &[(&str, &str)] = &[
         "Set the scoped character appended to each physical input line: 0..255 selects a character, and other values suppress insertion. The value is captured when each line is read.",
     ),
     (
+        "tracingrestores",
+        "Report the values restored or retained when a TeX group closes. Positive values enable the trace.",
+    ),
+    (
         "globaldefs",
         "Override assignment scope: positive values force global assignments, negative values force local assignments, and zero uses each assignment's prefix.",
     ),

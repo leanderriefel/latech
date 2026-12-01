@@ -4,7 +4,8 @@
 //! units, expression intermediates, and register undo never pass through floats.
 
 use super::{
-    CatCode, InputFrame, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo,
+    CatCode, InputFrame, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
+    TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::collections::HashMap;
@@ -19,6 +20,16 @@ pub(super) enum RegisterKind {
     Dimen,
     Skip,
     Muskip,
+}
+
+impl RegisterKind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Dimen => "dimen",
+            Self::Skip => "skip",
+            Self::Muskip => "muskip",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -319,7 +330,7 @@ pub(super) enum Command {
 }
 
 impl Command {
-    fn parameter_index(self) -> Option<u16> {
+    pub(super) fn parameter_index(self) -> Option<u16> {
         match self {
             Self::Vfuzz => Some(40000),
             Self::Hfuzz => Some(40001),
@@ -333,7 +344,7 @@ impl Command {
             _ => None,
         }
     }
-    fn parameter_kind(self) -> RegisterKind {
+    pub(super) fn parameter_kind(self) -> RegisterKind {
         if matches!(
             self,
             Self::Baselineskip | Self::Lineskip | Self::Spaceskip | Self::Xspaceskip
@@ -474,20 +485,17 @@ impl TexEngine<'_> {
             self.measurements.ex_known,
         );
         self.set_measurement_font_optional(em_sp, ex_sp)?;
-        if self.effective_global(false) {
-            for undo in &mut self.undo {
-                if let Undo::MeasurementFont(em, ex, known) = undo {
-                    *em = em_sp;
-                    *ex = ex_sp.unwrap_or(0);
-                    *known = ex_sp.is_some();
-                }
-            }
-        } else if previous != (em_sp, ex_sp.unwrap_or(0), ex_sp.is_some())
-            && !self.groups.is_empty()
-        {
-            self.undo
-                .push(Undo::MeasurementFont(previous.0, previous.1, previous.2));
-        }
+        let global = self.effective_global(false);
+        self.save_equivalent(SavedKey::MeasurementFont, global, |engine| {
+            let current = (
+                engine.measurements.em,
+                engine.measurements.ex,
+                engine.measurements.ex_known,
+            );
+            (previous != current).then_some(SavedValue::MeasurementFont(
+                previous.0, previous.1, previous.2,
+            ))
+        });
         Ok(())
     }
 
@@ -495,16 +503,8 @@ impl TexEngine<'_> {
         if !self.effective_global(false) {
             return false;
         }
-        for undo in &mut self.undo {
-            if let Undo::Font(previous) = undo {
-                *previous = self.fonts.current;
-            }
-            if let Undo::MeasurementFont(em, ex, known) = undo {
-                *em = self.measurements.em;
-                *ex = self.measurements.ex;
-                *known = self.measurements.ex_known;
-            }
-        }
+        self.save_equivalent(SavedKey::Font, true, |_| None);
+        self.save_equivalent(SavedKey::MeasurementFont, true, |_| None);
         true
     }
 
@@ -567,23 +567,27 @@ impl TexEngine<'_> {
         value: Glue,
         global: bool,
     ) {
-        let global = self.effective_global(global);
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Measurement(saved_kind, saved_index, previous) = undo
-                    && *saved_kind == kind
-                    && *saved_index == index
-                {
-                    *previous = value;
-                }
-            }
-        } else if !self.groups.is_empty() {
-            self.undo.push(Undo::Measurement(
-                kind,
-                index,
-                self.measurement_value(kind, index),
-            ));
-        }
+        self.set_measurement_value(kind, index, value, self.effective_global(global));
+    }
+
+    pub(super) fn set_measurement_value(
+        &mut self,
+        kind: RegisterKind,
+        index: u16,
+        value: Glue,
+        global: bool,
+    ) {
+        self.save_equivalent(SavedKey::Measurement(kind, index), global, |engine| {
+            let previous = engine.measurement_value(kind, index);
+            // Dimensions are words. Glue scans allocate a new specification,
+            // except for the canonical zero glue shared by all locations.
+            let unchanged = if kind == RegisterKind::Dimen {
+                previous == value
+            } else {
+                previous == Glue::default() && value == Glue::default()
+            };
+            (!unchanged).then_some(SavedValue::Measurement(kind, index, previous))
+        });
         self.restore_measurement(kind, index, value);
     }
 

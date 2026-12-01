@@ -5,7 +5,9 @@
 //! Unicode scalar mappings, consistent with this engine's input character
 //! model; they do not silently apply Rust's Unicode case-folding tables.
 
-use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo};
+use super::{
+    CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
+};
 use crate::{CompileError, Origin};
 use std::collections::HashMap;
 
@@ -13,7 +15,7 @@ const MAX_MATH_CODE: i64 = 0x8000;
 const MAX_MATH_CHARACTER: i64 = 0x7fff;
 const MAX_DELIMITER_CODE: i64 = 0xff_ffff;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Table {
     Lowercase,
     Uppercase,
@@ -31,7 +33,7 @@ impl Table {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Lowercase => "lccode",
             Self::Uppercase => "uccode",
@@ -403,7 +405,7 @@ impl State {
         })
     }
 
-    fn value(&self, table: Table, character: char) -> i64 {
+    pub(super) fn value(&self, table: Table, character: char) -> i64 {
         if (character as u32) <= 255 {
             return self.bytes[table.index()][character as usize];
         }
@@ -677,22 +679,11 @@ impl TexEngine<'_> {
     }
 
     fn assign_character_table(&mut self, table: Table, character: char, value: i64, global: bool) {
-        if self.effective_global(global) {
-            for undo in &mut self.undo {
-                if let Undo::Character(saved_table, saved_character, previous) = undo
-                    && *saved_table == table
-                    && *saved_character == character
-                {
-                    *previous = value;
-                }
-            }
-        } else if !self.groups.is_empty() {
-            self.undo.push(Undo::Character(
-                table,
-                character,
-                self.characters.value(table, character),
-            ));
-        }
+        let global = self.effective_global(global);
+        self.save_equivalent(SavedKey::Character(table, character), global, |engine| {
+            let previous = engine.characters.value(table, character);
+            (previous != value).then_some(SavedValue::Character(table, character, previous))
+        });
         self.characters.set(table, character, value);
     }
 

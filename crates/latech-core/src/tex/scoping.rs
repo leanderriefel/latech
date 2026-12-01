@@ -1,25 +1,312 @@
-//! Keep one original value per local identity and scope.
-//!
-//! A global assignment updates the existing saved values in every scope.
-//! The identity remains saved: a following local assignment must still
-//! restore that latest global value, rather than retaining another history.
+//! TeX equivalents keep their assignment level independently of their value.
+//! The save stack retains earlier local assignments even after a global write.
 
-use super::{Key, TexEngine};
+use super::boxes::TexBox;
+use super::characters::Table;
+use super::dimensions::{Glue, RegisterKind};
+use super::fonts::MathFontSize;
+use super::parameters::TRACING_RESTORES;
+use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
+use crate::{CompileError, Origin};
+use std::collections::{HashMap, hash_map::Entry};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum SavedKey {
+    Character(Table, char),
+    Sfcode(char),
+    Parshape,
+    Font,
+    Box(u16),
+    MathFamilyFont(u8, MathFontSize),
+    IntegerParameter(usize),
     Meaning(Key),
-    Count(u16),
     Catcode(char),
+    Count(u16),
     Toks(u16),
-    MathFamilyFont(u8, super::fonts::MathFontSize),
+    Measurement(RegisterKind, u16),
+    MeasurementFont,
+}
+
+impl SavedKey {
+    fn is_sparse(self) -> bool {
+        matches!(
+            self,
+            Self::Box(256..=32767)
+                | Self::Count(256..=32767)
+                | Self::Toks(256..=32767)
+                | Self::Measurement(_, 256..=32767)
+        )
+    }
+}
+
+pub(super) enum SavedValue {
+    Character(Table, char, i64),
+    Sfcode(char, i64),
+    Parshape(Rc<[(i64, i64)]>),
+    Font(u16),
+    Box(u16, Option<Rc<TexBox>>),
+    MathFamilyFont(u8, MathFontSize, u16),
+    IntegerParameter(usize, i64),
+    Meaning(Key, Option<Meaning>),
+    Catcode(char, CatCode),
+    Count(u16, i64),
+    Toks(u16, Rc<[TexToken]>),
+    Measurement(RegisterKind, u16, Glue),
+    MeasurementFont(i64, i64, bool),
+}
+
+impl SavedValue {
+    fn key(&self) -> SavedKey {
+        match *self {
+            Self::Character(table, ch, _) => SavedKey::Character(table, ch),
+            Self::Sfcode(ch, _) => SavedKey::Sfcode(ch),
+            Self::Parshape(_) => SavedKey::Parshape,
+            Self::Font(_) => SavedKey::Font,
+            Self::Box(index, _) => SavedKey::Box(index),
+            Self::MathFamilyFont(family, size, _) => SavedKey::MathFamilyFont(family, size),
+            Self::IntegerParameter(index, _) => SavedKey::IntegerParameter(index),
+            Self::Meaning(key, _) => SavedKey::Meaning(key),
+            Self::Catcode(ch, _) => SavedKey::Catcode(ch),
+            Self::Count(index, _) => SavedKey::Count(index),
+            Self::Toks(index, _) => SavedKey::Toks(index),
+            Self::Measurement(kind, index, _) => SavedKey::Measurement(kind, index),
+            Self::MeasurementFont(..) => SavedKey::MeasurementFont,
+        }
+    }
+
+    fn restore(self, engine: &mut TexEngine<'_>) {
+        match self {
+            Self::Character(table, ch, previous) => {
+                engine.restore_character_table(table, ch, previous)
+            }
+            Self::Meaning(key, previous) => match previous {
+                Some(meaning) => {
+                    engine.bindings.insert(key, meaning);
+                }
+                None => {
+                    engine.bindings.remove(&key);
+                }
+            },
+            Self::Font(previous) => {
+                engine.fonts.current = previous;
+                engine.sync_font_measurements();
+            }
+            Self::MathFamilyFont(family, size, previous) => {
+                engine.restore_math_family_font(family, size, previous)
+            }
+            Self::Sfcode(ch, previous) => engine.restore_sfcode(ch, previous),
+            Self::Parshape(previous) => engine.boxes.paragraphs.shape = previous,
+            Self::Box(index, previous) => engine.store_box(index, previous),
+            Self::IntegerParameter(index, previous) => engine.integer_parameters[index] = previous,
+            Self::Catcode(ch, previous) => engine.set_catcode(ch, previous),
+            Self::Count(index, previous) => {
+                engine.counts.insert(index, previous);
+            }
+            Self::Toks(index, previous) => {
+                engine.toks.insert(index, previous);
+            }
+            Self::Measurement(kind, index, previous) => {
+                engine.restore_measurement(kind, index, previous)
+            }
+            Self::MeasurementFont(em, ex, known) => {
+                engine.measurements.em = em;
+                engine.measurements.ex = ex;
+                engine.measurements.ex_known = known;
+            }
+        }
+    }
+}
+
+struct EquivalentSave {
+    previous_level: Option<usize>,
+    previous: SavedValue,
+}
+
+enum SaveEntry {
+    Equivalent(EquivalentSave),
+    SparseBoundary,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GroupBoundary {
+    dense: usize,
+    sparse: usize,
+}
+
+#[derive(Default)]
+pub(super) struct SaveStack {
+    local_levels: HashMap<SavedKey, usize>,
+    dense: Vec<SaveEntry>,
+    sparse: Vec<EquivalentSave>,
+}
+
+impl SaveStack {
+    pub(super) fn boundary(&self) -> GroupBoundary {
+        GroupBoundary {
+            dense: self.dense.len(),
+            sparse: self.sparse.len(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.dense.is_empty() && self.sparse.is_empty() && self.local_levels.is_empty()
+    }
+
+    pub(super) fn saved_boxes(&self) -> impl Iterator<Item = &Rc<TexBox>> {
+        self.dense
+            .iter()
+            .filter_map(|entry| match entry {
+                SaveEntry::Equivalent(saved) => Some(saved),
+                SaveEntry::SparseBoundary => None,
+            })
+            .chain(&self.sparse)
+            .filter_map(|saved| match &saved.previous {
+                SavedValue::Box(_, Some(value)) => Some(value),
+                _ => None,
+            })
+    }
+
+    pub(super) fn saved_boxes_mut(&mut self) -> impl Iterator<Item = &mut Rc<TexBox>> {
+        self.dense
+            .iter_mut()
+            .filter_map(|entry| match entry {
+                SaveEntry::Equivalent(saved) => Some(saved),
+                SaveEntry::SparseBoundary => None,
+            })
+            .chain(&mut self.sparse)
+            .filter_map(|saved| match &mut saved.previous {
+                SavedValue::Box(_, Some(value)) => Some(value),
+                _ => None,
+            })
+    }
 }
 
 impl TexEngine<'_> {
-    /// Nested groups save independently; register aliases share one index.
-    pub(super) fn save_local_once(&mut self, key: SavedKey) -> bool {
-        self.groups
-            .last_mut()
-            .is_some_and(|group| group.saved.insert(key))
+    /// A local write saves once per assignment level, unless a global write
+    /// makes the next local write save again. The closure can elide an e-TeX
+    /// reassignment of an identical value before the level is changed.
+    pub(super) fn save_equivalent(
+        &mut self,
+        key: SavedKey,
+        global: bool,
+        previous: impl FnOnce(&Self) -> Option<SavedValue>,
+    ) {
+        let Some(group) = self.groups.last() else {
+            return;
+        };
+        if global {
+            self.saves.local_levels.remove(&key);
+            return;
+        }
+        let level = self.groups.len();
+        let previous_level = self.saves.local_levels.get(&key).copied();
+        if previous_level == Some(level) {
+            return;
+        }
+        let Some(previous) = previous(self) else {
+            return;
+        };
+        debug_assert!(previous.key() == key);
+        self.saves.local_levels.insert(key, level);
+        let saved = EquivalentSave {
+            previous_level,
+            previous,
+        };
+        if key.is_sparse() {
+            // e-TeX unwinds this group's sparse saves together, at the entry
+            // created by its first sparse save.
+            if self.saves.sparse.len() == group.saves.sparse {
+                self.saves.dense.push(SaveEntry::SparseBoundary);
+            }
+            self.saves.sparse.push(saved);
+        } else {
+            self.saves.dense.push(SaveEntry::Equivalent(saved));
+        }
+    }
+
+    pub(super) fn unsave(
+        &mut self,
+        boundary: GroupBoundary,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.saves.dense.len() == boundary.dense {
+            return Ok(());
+        }
+        let mut tracing = self.count_value(TRACING_RESTORES) > 0;
+        let mut report = Ok(());
+        while self.saves.dense.len() > boundary.dense {
+            match self.saves.dense.pop().expect("group has a save entry") {
+                SaveEntry::Equivalent(saved) => {
+                    self.unsave_equivalent(saved, origin, &mut tracing, &mut report);
+                }
+                SaveEntry::SparseBoundary => {
+                    while self.saves.sparse.len() > boundary.sparse {
+                        let saved = self.saves.sparse.pop().expect("group has a sparse save");
+                        self.unsave_equivalent(saved, origin, &mut tracing, &mut report);
+                    }
+                }
+            }
+        }
+        report
+    }
+
+    fn unsave_equivalent(
+        &mut self,
+        saved: EquivalentSave,
+        origin: Origin,
+        tracing: &mut bool,
+        report: &mut Result<(), CompileError>,
+    ) {
+        let key = saved.previous.key();
+        let restoring = if let Entry::Occupied(mut active) = self.saves.local_levels.entry(key) {
+            debug_assert_eq!(*active.get(), self.groups.len() + 1);
+            if let Some(level) = saved.previous_level {
+                *active.get_mut() = level;
+            } else {
+                active.remove();
+            }
+            saved.previous.restore(self);
+            true
+        } else {
+            false
+        };
+        if restoring && key == SavedKey::Count(TRACING_RESTORES) {
+            *tracing = self.count_value(TRACING_RESTORES) > 0;
+        }
+        if *tracing && report.is_ok() {
+            *report = self.report_restoration(key, restoring, origin);
+        }
+    }
+}
+
+impl Meaning {
+    /// Equivalent values compare command and payload. A macro payload is an
+    /// identity (a let alias can share it), rather than equal replacement text.
+    pub(super) fn same_equivalent(&self, previous: Option<&Self>) -> bool {
+        match (self, previous) {
+            (Self::Undefined, None | Some(Self::Undefined)) => true,
+            (Self::Macro(a), Some(Self::Macro(b))) => Rc::ptr_eq(a, b),
+            (Self::MathCharacter(a), Some(Self::MathCharacter(b)))
+            | (Self::Font(a), Some(Self::Font(b)))
+            | (Self::CountRegister(a), Some(Self::CountRegister(b)))
+            | (Self::TokenRegister(a), Some(Self::TokenRegister(b))) => a == b,
+            (Self::Primitive(a), Some(Self::Primitive(b))) => a == b,
+            (Self::CharacterCode(a), Some(Self::CharacterCode(b))) => a == b,
+            (Self::Token(a), Some(Self::Token(b))) => a == b,
+            (Self::MeasurementRegister(ak, ai), Some(Self::MeasurementRegister(bk, bi))) => {
+                ak == bk && ai == bi
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Key {
+    pub(super) fn token(self) -> TexTokenKind {
+        match self {
+            Self::Control(id) => TexTokenKind::Control(id),
+            Self::Active(ch) => TexTokenKind::Active(ch),
+        }
     }
 }

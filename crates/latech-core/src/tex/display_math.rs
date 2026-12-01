@@ -1,8 +1,8 @@
 //! TeX82 init_math/after_math display geometry and vertical-list construction.
+use super::TexEngine;
 use super::boxes::{BoxKind, BoxNode, Builder, GlueSign, NoBreakNodes, Packing, TexBox};
 use super::dimensions::{Glue, RegisterKind};
 use super::fonts::MathFontSize;
-use super::{TexEngine, Undo};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -86,19 +86,7 @@ impl TexEngine<'_> {
             if !(-MAX_DIMEN..=MAX_DIMEN).contains(&value) {
                 return Err(self.source_map.error(origin, "display dimension overflow"));
             }
-            self.undo.push(Undo::Measurement(
-                RegisterKind::Dimen,
-                index,
-                self.measurement_value(RegisterKind::Dimen, index),
-            ));
-            self.restore_measurement(
-                RegisterKind::Dimen,
-                index,
-                Glue {
-                    width: value,
-                    ..Default::default()
-                },
-            );
+            self.set_measurement_value(RegisterKind::Dimen, index, Glue::scalar(value), false);
         }
         Ok(())
     }

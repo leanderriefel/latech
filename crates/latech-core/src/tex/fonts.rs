@@ -3,7 +3,9 @@
 use super::boxes::FontGlyph;
 use super::dimensions::{Flex, Glue};
 use super::format_io::{Decoder, Encoder, Result as FormatResult, SharedKind};
-use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo};
+use super::{
+    CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
+};
 use crate::{BUNDLED_FONT, BinarySource, CompileError, Font, Origin, ScaledTfm, Tfm};
 use std::{
     cell::RefCell,
@@ -761,22 +763,11 @@ impl TexEngine<'_> {
     }
 
     fn assign_math_family_font(&mut self, family: u8, size: MathFontSize, id: u16, global: bool) {
-        if self.effective_global(global) {
-            for undo in &mut self.undo {
-                if let Undo::MathFamilyFont(saved_family, saved_size, previous) = undo
-                    && *saved_family == family
-                    && *saved_size == size
-                {
-                    *previous = id;
-                }
-            }
-        } else if self.save_local_once(super::scoping::SavedKey::MathFamilyFont(family, size)) {
-            self.undo.push(Undo::MathFamilyFont(
-                family,
-                size,
-                self.source_math_family_font(family, size),
-            ));
-        }
+        let global = self.effective_global(global);
+        self.save_equivalent(SavedKey::MathFamilyFont(family, size), global, |engine| {
+            let previous = engine.source_math_family_font(family, size);
+            (previous != id).then_some(SavedValue::MathFamilyFont(family, size, previous))
+        });
         self.restore_math_family_font(family, size, id);
     }
     pub(super) fn select_font(
@@ -786,16 +777,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Font(previous) = undo {
-                    *previous = id;
-                }
-            }
-        } else if !self.groups.is_empty() {
-            self.undo.push(Undo::Font(self.fonts.current));
-        }
-        self.fonts.current = id;
+        self.set_current_font(id, global);
         self.fonts.initialized = true;
         self.sync_font_measurements();
         if self.runtime.native_bootstrap && !self.in_box_builder() {
@@ -832,17 +814,15 @@ impl TexEngine<'_> {
             true,
             origin,
         )?;
-        if self.effective_global(false) {
-            for undo in &mut self.undo {
-                if let Undo::Font(previous) = undo {
-                    *previous = id;
-                }
-            }
-        } else if self.fonts.current != id && !self.groups.is_empty() {
-            self.undo.push(Undo::Font(self.fonts.current));
-        }
-        self.fonts.current = id;
+        self.set_current_font(id, self.effective_global(false));
         Ok(())
+    }
+    fn set_current_font(&mut self, id: u16, global: bool) {
+        self.save_equivalent(SavedKey::Font, global, |engine| {
+            let previous = engine.fonts.current;
+            (previous != id).then_some(SavedValue::Font(previous))
+        });
+        self.fonts.current = id;
     }
     pub(crate) fn selected_font_size(&self) -> i64 {
         self.fonts.fonts[usize::from(self.fonts.current)].size

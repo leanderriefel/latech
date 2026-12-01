@@ -5,7 +5,9 @@
 //! saves and destructive extraction follow TeX's assignment levels.
 
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
-use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo};
+use super::{
+    CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
+};
 use crate::{CompileError, Origin};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -289,9 +291,7 @@ pub(super) struct Builder {
 }
 
 pub(super) struct State {
-    registers: HashMap<u16, Rc<TexBox>>,
-    levels: HashMap<u16, usize>,
-    undo_levels: Vec<(u16, usize)>,
+    pub(super) registers: HashMap<u16, Rc<TexBox>>,
     next: u16,
     pub(super) active: Vec<Builder>,
     pub(super) paragraphs: super::paragraph::State,
@@ -306,8 +306,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             registers: HashMap::new(),
-            levels: HashMap::new(),
-            undo_levels: Vec::new(),
             next: 10,
             active: Vec::new(),
             paragraphs: super::paragraph::State::default(),
@@ -327,8 +325,6 @@ impl State {
     pub(super) fn clone_for_format(&self) -> Self {
         Self {
             registers: self.registers.clone(),
-            levels: HashMap::new(),
-            undo_levels: Vec::new(),
             next: self.next,
             active: Vec::new(),
             paragraphs: self.paragraphs.clone_for_format(),
@@ -343,8 +339,6 @@ impl State {
     pub(super) fn format_boundary_error(&self) -> Option<&'static str> {
         if !self.active.is_empty() || self.scanner_depth != 0 {
             Some("cannot capture a format during restricted box construction")
-        } else if !self.undo_levels.is_empty() {
-            Some("cannot capture a format with pending box assignment saves")
         } else if !self.output.is_empty() {
             Some("cannot capture a format with unconsumed native box output")
         } else {
@@ -663,20 +657,8 @@ impl TexEngine<'_> {
         self.extract_box(255, false)
     }
     pub(super) fn store_page_output_box(&mut self, value: Option<Rc<TexBox>>) {
-        for undo in &mut self.undo {
-            if let Undo::Box(index, previous) = undo
-                && *index == 255
-            {
-                *previous = value.clone();
-            }
-        }
-        for (index, level) in &mut self.boxes.undo_levels {
-            if *index == 255 {
-                *level = 0;
-            }
-        }
+        self.save_equivalent(SavedKey::Box(255), true, |_| None);
         self.store_box(255, value);
-        self.boxes.levels.insert(255, 0);
     }
 
     pub(super) fn page_insertion_settings(
@@ -740,15 +722,6 @@ impl TexEngine<'_> {
 
     /// Direct vpack replacement preserves eq_level, like WEB vsplit/fire_up.
     pub(super) fn replace_box_preserving_level(&mut self, index: u16, value: Option<Rc<TexBox>>) {
-        if self.boxes.levels.get(&index).copied().unwrap_or(0) == 0 {
-            for undo in &mut self.undo {
-                if let Undo::Box(saved, previous) = undo
-                    && *saved == index
-                {
-                    *previous = value.clone();
-                }
-            }
-        }
         self.store_box(index, value);
     }
 
@@ -1005,7 +978,7 @@ impl TexEngine<'_> {
         self.boxes.output.pop_front()
     }
 
-    fn sfcode(&self, character: char) -> i64 {
+    pub(super) fn sfcode(&self, character: char) -> i64 {
         self.boxes
             .sfcodes
             .get(&character)
@@ -1062,18 +1035,7 @@ impl TexEngine<'_> {
         }
     }
 
-    pub(super) fn restore_box(&mut self, index: u16, value: Option<Rc<TexBox>>) {
-        let (saved, level) = self
-            .boxes
-            .undo_levels
-            .pop()
-            .expect("box save level accompanies Undo::Box");
-        debug_assert_eq!(saved, index);
-        self.store_box(index, value);
-        self.boxes.levels.insert(index, level);
-    }
-
-    fn store_box(&mut self, index: u16, value: Option<Rc<TexBox>>) {
+    pub(super) fn store_box(&mut self, index: u16, value: Option<Rc<TexBox>>) {
         match value {
             Some(value) => {
                 self.boxes.registers.insert(index, value);
@@ -1086,29 +1048,16 @@ impl TexEngine<'_> {
 
     fn assign_box(&mut self, index: u16, value: Option<Rc<TexBox>>, global: bool) {
         let global = self.effective_global(global);
-        if global {
-            for undo in &mut self.undo {
-                if let Undo::Box(saved, previous) = undo
-                    && *saved == index
-                {
-                    *previous = value.clone();
-                }
-            }
-            for (saved, level) in &mut self.boxes.undo_levels {
-                if *saved == index {
-                    *level = 0;
-                }
-            }
-        } else if !self.groups.is_empty() {
-            self.undo
-                .push(Undo::Box(index, self.boxes.registers.get(&index).cloned()));
-            let level = self.boxes.levels.get(&index).copied().unwrap_or(0);
-            self.boxes.undo_levels.push((index, level));
-        }
+        self.save_equivalent(SavedKey::Box(index), global, |engine| {
+            let previous = engine.boxes.registers.get(&index);
+            let unchanged = match (previous, &value) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            (!unchanged).then(|| SavedValue::Box(index, previous.cloned()))
+        });
         self.store_box(index, value);
-        self.boxes
-            .levels
-            .insert(index, if global { 0 } else { self.group_depth() });
     }
 
     fn extract_box(&mut self, index: u16, copy: bool) -> Option<Rc<TexBox>> {
@@ -1119,17 +1068,7 @@ impl TexEngine<'_> {
                 .get(&index)
                 .map(|value| Rc::new((**value).clone()));
         }
-        let value = self.boxes.registers.remove(&index);
-        if self.boxes.levels.get(&index).copied().unwrap_or(0) == 0 {
-            for undo in &mut self.undo {
-                if let Undo::Box(saved, previous) = undo
-                    && *saved == index
-                {
-                    *previous = None;
-                }
-            }
-        }
-        value
+        self.boxes.registers.remove(&index)
     }
 
     pub(super) fn freeze_alignment_registers(&self, state: &mut State) -> Result<(), CompileError> {
@@ -1150,11 +1089,7 @@ impl TexEngine<'_> {
                 id,
             )
         };
-        self.boxes.registers.values().any(contains)
-            || self
-                .undo
-                .iter()
-                .any(|undo| matches!(undo, Undo::Box(_, Some(value)) if contains(value)))
+        self.boxes.registers.values().any(contains) || self.saves.saved_boxes().any(contains)
     }
 
     fn read_box_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
@@ -1396,18 +1331,11 @@ impl TexEngine<'_> {
                 if !(0..=32_767).contains(&value) {
                     return Err(self.source_map.error(origin, "sfcode must be 0..32767"));
                 }
-                if self.effective_global(global) {
-                    for undo in &mut self.undo {
-                        if let Undo::Sfcode(saved, previous) = undo
-                            && *saved == character
-                        {
-                            *previous = value;
-                        }
-                    }
-                } else if !self.groups.is_empty() {
-                    self.undo
-                        .push(Undo::Sfcode(character, self.sfcode(character)));
-                }
+                let global = self.effective_global(global);
+                self.save_equivalent(SavedKey::Sfcode(character), global, |engine| {
+                    let previous = engine.sfcode(character);
+                    (previous != value).then_some(SavedValue::Sfcode(character, previous))
+                });
                 self.restore_sfcode(character, value);
                 Ok(())
             }
@@ -1540,10 +1468,8 @@ impl TexEngine<'_> {
         // Intimate assignments do not save a new register value. Saved headers
         // referring to this same box see the mutation; unrelated outer boxes do
         // not. Copy headers are distinct even when their child lists are shared.
-        for undo in &mut self.undo {
-            if let Undo::Box(_, Some(previous)) = undo
-                && Rc::ptr_eq(previous, &old)
-            {
+        for previous in self.saves.saved_boxes_mut() {
+            if Rc::ptr_eq(previous, &old) {
                 *previous = Rc::clone(&value);
             }
         }
@@ -4130,8 +4056,6 @@ mod format {
             }
             Ok(Self {
                 registers,
-                levels: HashMap::new(),
-                undo_levels: Vec::new(),
                 next,
                 active: Vec::new(),
                 paragraphs: super::super::paragraph::State::decode_format(decoder)?,

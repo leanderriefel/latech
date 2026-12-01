@@ -5,7 +5,7 @@ use super::fonts::MathFontSize;
 use super::math_list::{
     MathClass, MathDelimiter, MathFenceSide, MathField, MathLimits, MathNode, MathStyle,
 };
-use super::{CatCode, GroupKind, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo};
+use super::{CatCode, GroupKind, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -583,10 +583,7 @@ impl TexEngine<'_> {
 
     fn begin_math_shift(&mut self, origin: Origin) -> Result<(), CompileError> {
         self.begin_group(GroupKind::MathShift, origin);
-        if self.save_local_once(super::scoping::SavedKey::Count(FAM)) {
-            self.undo.push(Undo::Count(FAM, self.count_value(FAM)));
-        }
-        self.counts.insert(FAM, -1);
+        self.set_count_value(FAM, -1, false);
         if self.math.equation.is_none() {
             self.math.nodes = 0;
         }

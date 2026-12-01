@@ -241,7 +241,7 @@ impl TexEngine<'_> {
         if let Some(message) = self.page.format_boundary_error() {
             return Err(self.source_map.error(origin, message));
         }
-        if !self.groups.is_empty() || !self.conditionals.is_empty() || !self.undo.is_empty() {
+        if !self.groups.is_empty() || !self.conditionals.is_empty() || !self.saves.is_empty() {
             return Err(self.source_map.error(
                 origin,
                 "cannot capture a format inside an unfinished group or conditional",

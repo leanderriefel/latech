@@ -3,7 +3,7 @@
 
 use super::{
     BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, MAX_INPUT_FILES,
-    Macro, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo,
+    Macro, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, GeneratedFile, InputSnapshot, InputSource, Origin, SourceText, Span};
 use std::collections::{HashMap, HashSet};
@@ -239,17 +239,7 @@ impl TexEngine<'_> {
             Command::Newlinechar => {
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
-                if self.effective_global(global) {
-                    for undo in &mut self.undo {
-                        if let Undo::IntegerParameter(5, previous) = undo {
-                            *previous = value;
-                        }
-                    }
-                } else if !self.groups.is_empty() {
-                    self.undo
-                        .push(Undo::IntegerParameter(5, self.integer_parameters[5]));
-                }
-                self.integer_parameters[5] = value;
+                self.set_integer_parameter(5, value, self.effective_global(global));
                 Ok(())
             }
             Command::Immediate => {

@@ -134,11 +134,12 @@ pub(super) struct State {
     current_option: String,
     warnings: Vec<(Origin, String)>,
     warning_count: usize,
+    trace_count: usize,
 }
 
 impl State {
     pub(super) fn notice_count(&self) -> usize {
-        self.warning_count
+        self.warning_count + self.trace_count
     }
 
     /// Loaded resources, option state and future document hooks are part of a
@@ -162,6 +163,7 @@ impl State {
             current_option: self.current_option.clone(),
             warnings: Vec::new(),
             warning_count: 0,
+            trace_count: 0,
         }
     }
 
@@ -678,6 +680,13 @@ fn valid_format_date(value: u32) -> bool {
 }
 
 impl TexEngine<'_> {
+    // Restoration traces share the ordered transcript and its byte budget.
+    // They do not consume the separate source warning quota.
+    pub(super) fn queue_execution_trace(&mut self, origin: Origin, message: String) {
+        self.latex.trace_count += 1;
+        self.latex.warnings.push((origin, message));
+    }
+
     pub(super) fn queue_execution_message(
         &mut self,
         origin: Origin,
