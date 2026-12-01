@@ -94,11 +94,7 @@ fn trim_postscript_space(bytes: &[u8]) -> &[u8] {
 
 impl FontMaps {
     pub fn add(&mut self, source: BinaryInputSource) -> Result<(), String> {
-        if self
-            .files
-            .iter()
-            .any(|old| super::same_path(&old.path, &source.path))
-        {
+        if self.files.iter().any(|old| old.path == source.path) {
             return Ok(());
         }
         if self.files.len() == MAX_FILES

@@ -19,10 +19,12 @@ macro_rules! put {
 mod cff;
 mod dvips;
 mod execution;
+mod paint;
 mod postscript;
 mod source;
 pub use dvips::{DvipsBackend, SourceBackendResources};
 pub use execution::{SourceExecution, SourceRenderData, execute_source};
+pub use paint::{SourceBackend, SourcePaint, SourcePaintError, SourcePaintOptions, paint_source};
 pub use source::{
     SourceGlyphMapping, SourcePaintGlyph, SourcePaintPage, SourcePaintRule, SourcePdfOptions,
     SourcePdfPages, SourceSpecial, SourceSpecialHandler, SourceType1Font, render_source,

@@ -1,10 +1,7 @@
 //! Virtual names and staged artifacts are request-local. In particular, paths
 //! retained in a restored native format grant no new input or output access.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    rc::Rc,
-};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use latech_core::{
     BinaryFileInfo, BinaryInputSource, BinarySource, CompileError, InputProvider, InputSource,
@@ -158,7 +155,7 @@ impl ProjectFiles {
         map: &mut SourceMap,
         path: &str,
         max_bytes: usize,
-    ) -> Result<Rc<[u8]>, String> {
+    ) -> Result<BinaryInputSource, String> {
         if self
             .files
             .file_size("", path)?
@@ -179,12 +176,12 @@ impl ProjectFiles {
             })
         {
             map.binary_sources.push(BinarySource {
-                path: resource.path,
+                path: resource.path.clone(),
                 byte_len: resource.data.len(),
                 loaded_from: map.main_origin(),
             });
         }
-        Ok(resource.data)
+        Ok(resource)
     }
 
     /// Only successful jobs expose staged writes. A virtual path can alias an

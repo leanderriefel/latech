@@ -3722,3 +3722,16 @@ glyphs and the second has 771. Raw text extraction matches pdfLaTeX on both
 passes. Layout extraction adds one empty line in the native list. All 13 final
 pages were reviewed side by side at 90 DPI. Eight raster pages match exactly.
 The other five differ by 25 to 171 pixels per page.
+
+## PDF compilation from a source profile
+
+The saved-kernel `latech.compile` command renders the accepted editor buffers
+and publishes the PDF and authorized auxiliary files. The installed-kernel
+`amsmath` article produces identical PDF and AUX bytes through the CLI, LSP,
+and TypeScript/WASM. Framed checks cover FIFO snapshots, watched-index reload,
+cancellation, revoked profiles, and preservation of existing outputs on errors.
+
+Framed LSP compilation also reproduces both native passes of the 13-page book
+byte-for-byte, including the AUX and TOC. A broken open-buffer edit and an
+ungranted TOC write preserve all three output files. The TypeScript/WASM source
+API independently reproduces both native book passes.

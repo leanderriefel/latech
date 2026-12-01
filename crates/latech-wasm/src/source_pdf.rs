@@ -4,16 +4,15 @@
 //! Format and binary resources use ranges. Source text can also be inline.
 //! No request can look up an operating-system file or publish a local path.
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::collections::BTreeMap;
 
 use latech_core::{
-    BinarySource, CompileError, MAX_TOKEN_BUDGET, MemoryFiles, Origin, SourceMap, TexFontSnapshot,
-    TexFontSource, TexFormat, TexInputMode, Type1Encoding, Type1Font, glyph_name_to_unicode_strict,
-    glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
+    BinarySource, CompileError, MAX_TOKEN_BUDGET, MemoryFiles, Origin, SourceMap, TexFormat,
+    TexInputMode,
 };
 use latech_pdf::{
-    DvipsBackend, SourceExecution, SourceGlyphMapping, SourcePdfOptions, SourceRenderData,
-    SourceType1Font, execute_source,
+    SourceBackend, SourcePaintError, SourcePaintOptions, SourcePdfOptions, execute_source,
+    paint_source,
 };
 
 use crate::{
@@ -25,7 +24,6 @@ use crate::{
 const MAX_SOURCE_INPUT: usize = 64 * 1024 * 1024;
 const MAX_SOURCE_TOKENS: usize = 32_000_000;
 const MAX_SEARCH_ROOTS: usize = 64;
-const MAX_HEADER_BYTES: usize = 4 * 1024 * 1024;
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -185,9 +183,7 @@ fn virtual_path(path: &str) -> Result<String, BridgeError> {
 mod files;
 use files::ProjectFiles;
 
-type ResourceMap<'a> = BTreeMap<&'a str, String>;
-
-fn resource_map<'a>(options: &'a Object, name: &str) -> Result<ResourceMap<'a>, BridgeError> {
+fn resource_map(options: &Object, name: &str) -> Result<BTreeMap<String, String>, BridgeError> {
     let Some(bindings) = object_field(options, name)? else {
         return Ok(BTreeMap::new());
     };
@@ -199,152 +195,13 @@ fn resource_map<'a>(options: &'a Object, name: &str) -> Result<ResourceMap<'a>, 
     }
     bindings
         .iter()
-        .map(|(key, value)| Ok((key.as_str(), virtual_path(path_field(value, name)?)?)))
+        .map(|(key, value)| Ok((key.clone(), virtual_path(path_field(value, name)?)?)))
         .collect()
-}
-
-fn font_resource<'a>(map: &'a ResourceMap<'_>, font: &TexFontSnapshot) -> Option<&'a str> {
-    map.get(format!("@{}", font.id).as_str())
-        .or_else(|| match &font.source {
-            TexFontSource::Metric { path, .. } => map.get(path.as_str()),
-            _ => None,
-        })
-        .or_else(|| map.get(font.name.as_str()))
-        .map(String::as_str)
-}
-
-struct PaintFont {
-    id: u16,
-    program: Rc<Type1Font>,
-    glyphs: BTreeMap<char, SourceGlyphMapping>,
-}
-
-fn paint_fonts(
-    files: &mut ProjectFiles,
-    map: &mut SourceMap,
-    data: &SourceRenderData,
-    font_map: &ResourceMap<'_>,
-    encodings: &ResourceMap<'_>,
-) -> Result<Vec<PaintFont>, String> {
-    let mut programs = BTreeMap::new();
-    let mut fonts = Vec::new();
-    for (&id, needed) in &data.needed {
-        let font = &data.fonts[&id];
-        if !matches!(font.source, TexFontSource::Metric { .. }) {
-            return Err(format!(
-                "Source font {id} ({:?}) requires a TFM/Type1 binding",
-                font.name
-            ));
-        }
-        let path = font_resource(font_map, font).ok_or_else(|| {
-            format!(
-                "Source font {id} ({:?}) has no explicit fontMap binding",
-                font.name
-            )
-        })?;
-        let program = match programs.get(path) {
-            Some(program) => Rc::clone(program),
-            None => {
-                let bytes = files.read_resource(map, path, MAX_SOURCE_INPUT)?;
-                let program = Rc::new(
-                    Type1Font::parse_pfb(&bytes).map_err(|error| format!("{path:?}: {error}"))?,
-                );
-                programs.insert(path, Rc::clone(&program));
-                program
-            }
-        };
-        let override_encoding = font_resource(encodings, font)
-            .map(|path| {
-                let bytes = files.read_resource(map, path, MAX_SOURCE_INPUT)?;
-                let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-                parse_type1_encoding(text).map_err(|error| format!("{path:?}: {error}"))
-            })
-            .transpose()?;
-        let encoding = override_encoding
-            .as_ref()
-            .unwrap_or_else(|| program.encoding());
-        if let Type1Encoding::Unknown(reason) = encoding {
-            return Err(format!(
-                "Source font {:?} needs an explicit encoding: {reason}",
-                font.name
-            ));
-        }
-        let mut glyphs = BTreeMap::new();
-        for &character in needed {
-            let code = u8::try_from(character as u32)
-                .map_err(|_| "TFM source characters must be font-local bytes")?;
-            let name = encoding
-                .glyph_name(code)
-                .filter(|&name| name != ".notdef")
-                .ok_or_else(|| {
-                    format!(
-                        "Source font {:?} has no glyph for TeX slot {code}",
-                        font.name
-                    )
-                })?;
-            let unicode = if program.postscript_name() == "ZapfDingbats" {
-                glyph_name_to_unicode_zapf_strict(name)
-            } else {
-                glyph_name_to_unicode_strict(name)
-            }
-            .ok_or_else(|| {
-                format!(
-                    "Source font {:?}, glyph {name:?}: Unicode mapping is unavailable",
-                    font.name
-                )
-            })?;
-            glyphs.insert(
-                character,
-                SourceGlyphMapping {
-                    glyph_name: name.to_owned(),
-                    unicode,
-                },
-            );
-        }
-        fonts.push(PaintFont {
-            id,
-            program,
-            glyphs,
-        });
-    }
-    Ok(fonts)
 }
 
 fn source_error(error: CompileError, map: &mut SourceMap) -> BridgeError {
     map.generated_files.clear();
     project_error_with_expansions(error, map, false)
-}
-
-fn paint(
-    files: &mut ProjectFiles,
-    job: &mut SourceExecution,
-    fonts: &[SourceType1Font<'_>],
-    paper: SourcePdfOptions,
-    headers: Option<&ResourceMap<'_>>,
-) -> Result<Vec<u8>, BridgeError> {
-    let Some(headers) = headers else {
-        return job
-            .pages
-            .render(fonts, paper)
-            .map_err(|error| failure("pdf", error));
-    };
-    let (rendered, origin) = {
-        let map = &mut job.map;
-        let mut backend = DvipsBackend::new(|name: &str| {
-            let path = headers
-                .get(name)
-                .ok_or_else(|| format!("No explicit psHeaders binding for {name:?}"))?;
-            files
-                .read_resource(map, path, MAX_HEADER_BYTES)
-                .map(|bytes| bytes.to_vec())
-        });
-        let result = job.pages.render_with_specials(fonts, paper, &mut backend);
-        (result, backend.failure_origin())
-    };
-    rendered.map_err(|message| match origin {
-        Some(origin) => source_error(job.map.error(origin, message), &mut job.map),
-        None => failure("pdf", message),
-    })
 }
 
 fn paper_options(options: &Object) -> Result<SourcePdfOptions, BridgeError> {
@@ -428,19 +285,22 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
             .ok_or_else(|| failure("options", "maxTokens must be an integer in 1..32000000"))?,
         None => MAX_TOKEN_BUDGET,
     };
-    let paper = paper_options(options)?;
-    let font_map = resource_map(options, "fontMap")?;
-    let encodings = resource_map(options, "encodings")?;
-    let ps_headers = resource_map(options, "psHeaders")?;
+    let mut paint = SourcePaintOptions {
+        paper: paper_options(options)?,
+        font_map: resource_map(options, "fontMap")?,
+        encodings: resource_map(options, "encodings")?,
+        ..SourcePaintOptions::default()
+    };
+    let headers = resource_map(options, "psHeaders")?;
     let backend_error = || failure("options", "backend must be native or dvips");
     let backend = options
         .get("backend")
         .map(|value| value.as_str().ok_or_else(backend_error))
         .transpose()?
         .unwrap_or("native");
-    let headers = match backend {
-        "dvips" => Some(&ps_headers),
-        "native" if options.get("psHeaders").is_none() => None,
+    paint.backend = match backend {
+        "dvips" => SourceBackend::Dvips { headers },
+        "native" if options.get("psHeaders").is_none() => SourceBackend::Native,
         "native" => return Err(failure("options", "psHeaders requires the dvips backend")),
         _ => return Err(backend_error()),
     };
@@ -476,17 +336,20 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
         byte_len: format_bytes.len(),
         loaded_from: job.map.main_origin(),
     });
-    let bound = paint_fonts(&mut files, &mut job.map, &data, &font_map, &encodings)
-        .map_err(|message| failure("font", message))?;
-    let fonts: Vec<_> = bound
-        .iter()
-        .map(|font| SourceType1Font {
-            id: font.id,
-            font: &font.program,
-            glyphs: &font.glyphs,
-        })
-        .collect();
-    let pdf = paint(&mut files, &mut job, &fonts, paper, headers)?;
+    let painted = paint_source(&mut job, &data, &paint, |map, path, limit| {
+        files.read_resource(map, path, limit.unwrap_or(MAX_SOURCE_INPUT))
+    })
+    .map_err(|error| match error {
+        SourcePaintError::Font(message) => failure("font", message),
+        SourcePaintError::Pdf {
+            message,
+            origin: Some(origin),
+        } => source_error(job.map.error(origin, message), &mut job.map),
+        SourcePaintError::Pdf {
+            message,
+            origin: None,
+        } => failure("pdf", message),
+    })?;
     files
         .validate_outputs(&job.map)
         .map_err(|error| source_error(error, &mut job.map))?;
@@ -496,8 +359,8 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
     let pages = job.pages.pages();
     let result = record([
         ("pageCount", pages.len().into()),
-        ("pageWidth", dimension(paper.page_width_sp)?),
-        ("pageHeight", dimension(paper.page_height_sp)?),
+        ("pageWidth", dimension(paint.paper.page_width_sp)?),
+        ("pageHeight", dimension(paint.paper.page_height_sp)?),
         ("inputMode", string(input_mode)?),
         ("diagnostics", job.diagnostics.into()),
         (
@@ -530,6 +393,6 @@ pub(super) fn compile(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>)
     ])?;
     Ok((
         record([("ok", Value::Bool(true)), ("result", result)])?,
-        pdf,
+        painted.pdf,
     ))
 }

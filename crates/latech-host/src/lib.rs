@@ -1,5 +1,5 @@
 use latech_core::{
-    BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource,
+    BinaryFileInfo, BinaryInputSource, BinarySource, InputProvider, InputSnapshot, InputSource,
     MAX_SOURCE_TEXT_BYTES, SourceMap, SourceText,
 };
 use std::{
@@ -319,6 +319,58 @@ impl LocalFiles {
         self.overlays.insert(output_identity(path)?, text.into());
         Ok(())
     }
+    /// Resolve a source PDF resource and record the actual loaded bytes. A
+    /// painted input loses any replacement grant held by a prior size probe.
+    pub fn read_pdf_resource(
+        &mut self,
+        map: &mut SourceMap,
+        requested: &str,
+        limit: Option<usize>,
+    ) -> Result<BinaryInputSource, String> {
+        let main = map
+            .main_source()
+            .ok_or("job source map has no main input")?;
+        if let Some(limit) = limit
+            && self
+                .file_size(&main.path, requested)?
+                .is_some_and(|info| info.byte_len > limit)
+        {
+            return Err(format!("resource {requested:?} exceeds {limit} bytes"));
+        }
+        let mut loaded = self.load_binary(&main.path, requested)?;
+        let existing = map
+            .binary_sources
+            .iter()
+            .position(|source| same_identity(Path::new(&source.path), Path::new(&loaded.path)));
+        let used = map
+            .binary_sources
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != existing && !map.metadata_sources.contains(index))
+            .try_fold(0usize, |used, (_, source)| {
+                used.checked_add(source.byte_len)
+                    .ok_or("source PDF binary dependency size overflow")
+            })?;
+        if loaded.data.len() > (256 * 1024 * 1024usize).saturating_sub(used) {
+            return Err("source PDF binary dependencies exceed the 256 MiB job budget".into());
+        }
+        if let Some(index) = existing {
+            let source = &mut map.binary_sources[index];
+            source.byte_len = loaded.data.len();
+            loaded.path.clone_from(&source.path);
+            map.metadata_sources.retain(|&source| source != index);
+            map.managed_metadata_sources
+                .retain(|&source| source != index);
+        } else {
+            map.binary_sources.push(BinarySource {
+                path: loaded.path.clone(),
+                byte_len: loaded.data.len(),
+                loaded_from: map.main_origin(),
+            });
+        }
+        Ok(loaded)
+    }
+
     fn overlay_source(&self, path: &Path) -> Option<(&PathBuf, &Rc<str>)> {
         if let Some(source) = self.overlays.get_key_value(path) {
             return Some(source);

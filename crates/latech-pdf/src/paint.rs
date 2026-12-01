@@ -1,0 +1,261 @@
+use crate::{
+    DvipsBackend, SourceExecution, SourceGlyphMapping, SourcePdfOptions, SourceRenderData,
+    SourceType1Font,
+};
+use latech_core::{
+    BinaryInputSource, Origin, SourceMap, TexFontSnapshot, TexFontSource, Type1Encoding, Type1Font,
+    glyph_name_to_unicode_strict, glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
+};
+use std::{collections::BTreeMap, rc::Rc};
+
+mod font_map;
+
+const MAX_PS_HEADER_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Default)]
+pub enum SourceBackend {
+    #[default]
+    Native,
+    Dvips {
+        headers: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Clone, Default)]
+pub struct SourcePaintOptions {
+    pub font_map: BTreeMap<String, String>,
+    pub encodings: BTreeMap<String, String>,
+    pub unicode_map: BTreeMap<String, String>,
+    pub dvips_maps: Vec<String>,
+    pub backend: SourceBackend,
+    pub paper: SourcePdfOptions,
+}
+
+pub struct SourcePaint {
+    pub pdf: Vec<u8>,
+    pub mapped_fonts: usize,
+}
+
+pub enum SourcePaintError {
+    Font(String),
+    Pdf {
+        message: String,
+        origin: Option<Origin>,
+    },
+}
+
+/// Bind exactly the used font instances, then paint the executed pages. The
+/// loader resolves and records resources under the caller's own file policy.
+/// A byte limit is supplied for backend headers in addition to the host's limits.
+pub fn paint_source(
+    job: &mut SourceExecution,
+    data: &SourceRenderData,
+    options: &SourcePaintOptions,
+    mut load: impl FnMut(&mut SourceMap, &str, Option<usize>) -> Result<BinaryInputSource, String>,
+) -> Result<SourcePaint, SourcePaintError> {
+    if job.pages.pages().is_empty() {
+        return Err(SourcePaintError::Pdf {
+            message: "source execution produced no shipped pages".into(),
+            origin: None,
+        });
+    }
+    let fonts = paint_fonts(data, options, |path| load(&mut job.map, path, None))
+        .map_err(SourcePaintError::Font)?;
+    let borrowed: Vec<_> = fonts
+        .iter()
+        .map(|font| SourceType1Font {
+            id: font.id,
+            font: &font.program,
+            glyphs: &font.glyphs,
+        })
+        .collect();
+    let (rendered, origin) = match &options.backend {
+        SourceBackend::Native => (job.pages.render(&borrowed, options.paper), None),
+        SourceBackend::Dvips { headers } => {
+            let mut backend = DvipsBackend::new(|name: &str| {
+                let path = headers.get(name).ok_or_else(|| {
+                    format!("no explicit PostScript resource capability for {name:?}")
+                })?;
+                let resource = load(&mut job.map, path, Some(MAX_PS_HEADER_BYTES))?;
+                if resource.data.len() > MAX_PS_HEADER_BYTES {
+                    return Err("PostScript resource exceeds 4 MiB".into());
+                }
+                Ok(resource.data.to_vec())
+            });
+            let rendered = job
+                .pages
+                .render_with_specials(&borrowed, options.paper, &mut backend);
+            (rendered, backend.failure_origin())
+        }
+    };
+    let pdf = rendered.map_err(|message| SourcePaintError::Pdf { message, origin })?;
+    Ok(SourcePaint {
+        pdf,
+        mapped_fonts: fonts.len(),
+    })
+}
+
+struct PaintFont {
+    id: u16,
+    program: Rc<Type1Font>,
+    glyphs: BTreeMap<char, SourceGlyphMapping>,
+}
+
+fn binding<'a>(map: &'a BTreeMap<String, String>, font: &TexFontSnapshot) -> Option<&'a str> {
+    map.get(&format!("@{}", font.id))
+        .or_else(|| match &font.source {
+            TexFontSource::Metric { path, .. } => map.get(path),
+            _ => None,
+        })
+        .or_else(|| map.get(&font.name))
+        .map(String::as_str)
+}
+
+fn paint_fonts(
+    data: &SourceRenderData,
+    options: &SourcePaintOptions,
+    mut load: impl FnMut(&str) -> Result<BinaryInputSource, String>,
+) -> Result<Vec<PaintFont>, String> {
+    let mut maps = font_map::FontMaps::default();
+    for path in &options.dvips_maps {
+        maps.add(load(path)?)?;
+    }
+    let mut programs = BTreeMap::<String, Rc<Type1Font>>::new();
+    let mut fonts = Vec::new();
+    for (&id, needed) in &data.needed {
+        let snapshot = &data.fonts[&id];
+        if !matches!(snapshot.source, TexFontSource::Metric { .. }) {
+            return Err(format!(
+                "source PDF font {id} ({:?}) requires a supported explicit TFM/Type1 binding",
+                snapshot.name
+            ));
+        }
+        let explicit = binding(&options.font_map, snapshot);
+        let mapped = if explicit.is_none() {
+            maps.select(&snapshot.name)?
+        } else {
+            None
+        };
+        let requested = explicit
+            .or_else(|| mapped.as_ref().map(|entry| entry.program))
+            .ok_or_else(|| {
+                format!(
+                    "source font {id} ({:?}) has metrics but no explicit visual program binding",
+                    snapshot.name
+                )
+            })?;
+        let bytes = load(requested).map_err(|error| match &mapped {
+            Some(entry) => entry.error(error),
+            None => error,
+        })?;
+        let font = if let Some(font) = programs.get(&bytes.path) {
+            Rc::clone(font)
+        } else {
+            let font = Rc::new(
+                Type1Font::parse_pfb(&bytes.data)
+                    .map_err(|error| format!("{requested:?}: {error}"))?,
+            );
+            programs.insert(bytes.path, Rc::clone(&font));
+            font
+        };
+        if let Some(entry) = &mapped {
+            entry.verify_font_name(font.postscript_name())?;
+        }
+        let encoding = if let Some(path) = binding(&options.encodings, snapshot) {
+            let bytes = load(path)?;
+            let text = std::str::from_utf8(&bytes.data).map_err(|error| error.to_string())?;
+            parse_type1_encoding(text).map_err(|error| format!("{path:?}: {error}"))?
+        } else if let Some((entry, vector)) = mapped
+            .as_ref()
+            .and_then(|entry| Some((entry, entry.encoding.as_ref()?)))
+        {
+            let bytes = load(vector.file).map_err(|error| entry.error(error))?;
+            let text = std::str::from_utf8(&bytes.data).map_err(|error| error.to_string())?;
+            entry.parse_encoding(text)?
+        } else {
+            font.encoding().clone()
+        };
+        if let Type1Encoding::Unknown(reason) = &encoding {
+            return Err(format!(
+                "font {:?} needs an explicit supported encoding: {reason}",
+                snapshot.name
+            ));
+        }
+        let overrides = if let Some(path) = binding(&options.unicode_map, snapshot) {
+            let bytes = load(path)?;
+            unicode_overrides(&bytes.data)?
+        } else {
+            BTreeMap::new()
+        };
+        let mut glyphs = BTreeMap::new();
+        for &character in needed {
+            let code = u8::try_from(character as u32)
+                .map_err(|_| "TFM source characters must be font-local bytes")?;
+            let name = encoding
+                .glyph_name(code)
+                .filter(|&name| name != ".notdef")
+                .ok_or_else(|| {
+                    format!("font {:?} has no glyph for TeX slot {code}", snapshot.name)
+                })?;
+            let unicode = overrides
+                .get(name)
+                .cloned()
+                .or_else(|| {
+                    if font.postscript_name() == "ZapfDingbats" {
+                        glyph_name_to_unicode_zapf_strict(name)
+                    } else {
+                        glyph_name_to_unicode_strict(name)
+                    }
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "font {:?}, glyph {name:?}: Unicode mapping is unavailable",
+                        snapshot.name
+                    )
+                })?;
+            glyphs.insert(
+                character,
+                SourceGlyphMapping {
+                    glyph_name: name.to_owned(),
+                    unicode,
+                },
+            );
+        }
+        fonts.push(PaintFont {
+            id,
+            program: font,
+            glyphs,
+        });
+    }
+    Ok(fonts)
+}
+
+fn unicode_overrides(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let mut values = BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, codes) = line
+            .split_once(';')
+            .ok_or_else(|| format!("Unicode map line {} requires glyph;HEX HEX", index + 1))?;
+        let name = name.trim();
+        if name.is_empty() || name.len() > 1024 || values.len() == 65_536 {
+            return Err("Unicode map name or entry limit exceeded".into());
+        }
+        let mut value = String::new();
+        for code in codes.split_whitespace() {
+            let scalar = u32::from_str_radix(code, 16).map_err(|error| error.to_string())?;
+            value.push(char::from_u32(scalar).ok_or("Unicode map contains an invalid scalar")?);
+            if value.len() > 1024 {
+                return Err("Unicode map sequence exceeds 1024 UTF-8 bytes".into());
+            }
+        }
+        if value.is_empty() || values.insert(name.to_owned(), value).is_some() {
+            return Err("Unicode map requires nonempty text and unique glyph names".into());
+        }
+    }
+    Ok(values)
+}

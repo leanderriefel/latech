@@ -172,8 +172,10 @@ The server applies incremental UTF-16 edits, caches source analysis, and publish
 immediate structural diagnostics plus compiler errors from a debounced worker.
 Navigation and rename follow literal project dependencies with conservative scope
 resolution; workspace symbol search covers open buffers.
-`latech.compile` renders the latest open buffer to an explicit absolute output
-path. [Editor documentation](docs/EDITOR.md) includes the command's JSON arguments.
+`latech.compile` renders a snapshot of the open buffers to an explicit absolute
+output path. It can use the configured root's saved kernel and paint resources.
+The [editor documentation](docs/EDITOR.md) includes the command's JSON arguments
+and links to the source profile settings.
 Logging goes to stderr; stdout contains only LSP frames.
 
 ## Rust WASM and TypeScript

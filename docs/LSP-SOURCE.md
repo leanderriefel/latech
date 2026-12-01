@@ -1,4 +1,4 @@
-# Source-kernel editor diagnostics
+# Source-kernel diagnostics and PDF compilation
 
 The native stdio LSP can execute one explicitly configured root with a saved
 native TeX format. Build `latech-lsp` and create the format with `latech
@@ -49,27 +49,27 @@ category-aware execution. Source-kernel diagnostics follow the existing 150 ms
 debounce. Initialization-snapshot locations are identified as frozen context,
 without linking their old ranges to potentially changed files on disk.
 
-The compiler worker owns one decoded format and its immutable search indexes;
-its `Rc` graph never crosses a thread boundary. The first job after configuration
-loads and checks the native snapshot. Subsequent jobs reuse that exact context,
-including a cached load failure. Resending settings creates a new profile
-revision and reloads it. A watched-file notification for the configured format
-or an active tree's `ls-R` also reloads the context. Other watched-file changes
-execute with fresh inputs while retaining the format. Clients must send these
-notifications or resend settings after external changes. Initialization source
-changes do not rebuild a format; the caller must explicitly rebuild and reload
-it. Native ABI, integrity and decoder limits are checked at load, as described in
-[NATIVE-FORMAT.md](NATIVE-FORMAT.md).
+The diagnostic and explicit command workers each own a decoded format and
+its immutable search indexes. Their `Rc` graphs stay on their respective threads.
+The first source job on each worker loads and checks the native snapshot.
+Subsequent jobs on that worker reuse the context, including a cached load
+failure. Resending settings creates a new profile revision. A watched-file
+notification for the configured format or an active tree's `ls-R` also creates
+a revision. For other watched files, the workers keep the format and read fresh
+inputs. Send these notifications or resend settings after external changes.
+After changing initialization sources, rebuild and reload the snapshot.
+The loader checks the native ABI, integrity, and decoder limits.
+See [NATIVE-FORMAT.md](NATIVE-FORMAT.md).
 
 There is one profile per LSP process. Sending `sourceDiagnostics: null` disables
-it and releases the worker's cached context after any active job. Rejected
+it and releases the cached contexts after active jobs return. Rejected
 settings leave the previous profile active and send `window/logMessage`.
 Superseded document generations cannot publish diagnostics or completion events.
 An active execution is not cooperatively interrupted; its token budget bounds
 execution, and its stale result is discarded. The default budget is 2,000,000
 tokens; `maxTokens` may be an integer from 1 through 16,000,000. Profiles permit
-at most 64 include directories, 16 search trees, 256 output grants and 64 KiB of
-path strings, each at most 4096 bytes. Native decode, source, expansion, page and
+at most 64 include directories, 16 search trees, 256 output grants, and 64 KiB of
+path and binding strings. Each string has a 4096-byte limit. Native decode, source, expansion, page and
 provider limits remain in force. Reports retain at most 64 compiler notices and
 eight related locations per diagnostic, with explicit omission notices.
 
@@ -109,8 +109,36 @@ publishes a configuration diagnostic and a failed completion fence immediately.
 The next edit or explicit settings refresh can retry admission. Existing raw-only
 and article-subset queue deferral keeps its prior behavior.
 
-The configured root's `latech.compile` command returns an explicit unsupported
-error. Use `latech source-pdf --format` for PDF publication. Other roots keep the
-existing explicit article-subset compile command. Navigation, rename, completion
-and semantic tokens continue using the raw editor model; configuring source
-execution does not claim that those features resolve arbitrary TeX expansion.
+Navigation, rename, completion, and semantic tokens use the raw editor model.
+
+## Compile a source PDF
+
+Set the paint resources in the same `sourceDiagnostics` object, then run
+`latech.compile` with the open root's URI and an absolute PDF output path.
+See the [command request and result](EDITOR.md).
+
+| Setting | Value |
+| --- | --- |
+| `fontMap` | Object mapping a TeX font name, metric path, or `@<id>` to a Type1 PFB. |
+| `encodings` | Optional object mapping the same font keys to explicit Type1 encoding files. |
+| `backend` | `native` by default, or `dvips` for supported PostScript specials. |
+| `psHeaders` | With `dvips`, an object mapping header names such as `tex.pro` to explicit local files. |
+| `paper` | Optional dimensions and driver offsets in TeX scaled points, with the keys `widthSp`, `heightSp`, `offsetXSp`, and `offsetYSp`. Match any paper size declared by the job's dvips specials. |
+
+Each map accepts up to 256 bindings. Resource paths can be absolute local
+paths, local file URIs, or filenames resolved through the job's input search
+order. Automatic diagnostics still run without opening paint resources.
+See [source PDF execution and rendering](SOURCE-PDF.md).
+
+List every generated destination, including the root's AUX, in
+`managedOutputs` to authorize publication. The command renders in memory and
+validates the PDF and all generated destinations before writing. It refuses
+destinations that collide with protected inputs, including the format, active
+indexes, and paint resources. Replacement is atomic per file. A later
+filesystem write failure can leave earlier replacements in place.
+
+The command captures the open buffers and profile at acceptance. Later edits
+leave that snapshot intact. If the profile is replaced, disabled, or reloaded
+before publication begins, the command returns `ContentModified` (`-32801`).
+Cancellation before publication also preserves the previous output. Roots
+outside the configured profile use the article compiler.

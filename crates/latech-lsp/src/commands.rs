@@ -2,6 +2,7 @@
 //! order. Cancellation and the start of publication share one phase transition.
 use super::*;
 use latech_lsp_wire::RequestId;
+use latech_pdf::{SourcePaintError, execute_source};
 
 const MAX_JOBS: usize = 8;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
@@ -12,10 +13,15 @@ struct Snapshot {
     uri: Uri,
     text: Arc<str>,
     version: i32,
-    input: Option<PathBuf>,
+    target: Target,
     output: PathBuf,
     overlays: Vec<(PathBuf, Arc<str>)>,
     bytes: usize,
+}
+
+enum Target {
+    Article(Option<PathBuf>),
+    Source(Arc<source_profile::Profile>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,16 +38,23 @@ struct Job {
     phase: Arc<Mutex<Phase>>,
 }
 
+enum Work {
+    Compile(Job),
+    RefreshSource,
+}
+
 #[derive(Default)]
 struct Pending {
     jobs: HashMap<RequestId, (usize, Arc<Mutex<Phase>>)>,
     bytes: usize,
+    source_refresh_queued: bool,
 }
 
 pub(super) struct Worker {
-    sender: mpsc::SyncSender<Job>,
+    sender: mpsc::SyncSender<Work>,
     pending: Arc<Mutex<Pending>>,
     thread: thread::JoinHandle<()>,
+    compiler: CompileQueue,
 }
 
 fn cancelled() -> (i32, String) {
@@ -62,14 +75,29 @@ fn checkpoint(phase: &Mutex<Phase>) -> Result<(), (i32, String)> {
 impl Worker {
     pub(super) fn new(
         font: Arc<Font<'static>>,
+        compiler: CompileQueue,
         respond: impl Fn(Response) -> bool + Send + 'static,
     ) -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<Job>(MAX_JOBS);
+        // A coalesced profile refresh has a slot even when all job slots are reserved.
+        let (sender, receiver) = mpsc::sync_channel::<Work>(MAX_JOBS + 1);
         let pending = Arc::new(Mutex::new(Pending::default()));
         let active = Arc::clone(&pending);
+        let profiles = compiler.clone();
         let thread = thread::spawn(move || {
-            while let Ok(job) = receiver.recv() {
-                let result = execute(&job.snapshot, &font, &job.phase);
+            let mut sources = source_profile::Cache::default();
+            while let Ok(work) = receiver.recv() {
+                let job = match work {
+                    Work::Compile(job) => job,
+                    Work::RefreshSource => {
+                        active
+                            .lock()
+                            .expect("command pending lock")
+                            .source_refresh_queued = false;
+                        sources.retain(profiles.source_revision());
+                        continue;
+                    }
+                };
+                let result = execute(&job.snapshot, &font, &job.phase, &profiles, &mut sources);
                 let result = {
                     let mut phase = job.phase.lock().expect("command phase lock");
                     let result = if *phase == Phase::Cancelled {
@@ -100,6 +128,7 @@ impl Worker {
             sender,
             pending,
             thread,
+            compiler,
         }
     }
 
@@ -109,7 +138,7 @@ impl Worker {
         request: Request,
     ) -> Result<(), Response> {
         let fail = |(code, message)| Response::new_err(request.id.clone(), code, message);
-        let snapshot = prepare(documents, &request.params).map_err(fail)?;
+        let snapshot = prepare(documents, &request.params, &self.compiler).map_err(fail)?;
         let mut state = self.pending.lock().expect("command pending lock");
         if state.jobs.contains_key(&request.id) {
             return Err(fail((
@@ -128,11 +157,11 @@ impl Worker {
         state
             .jobs
             .insert(request.id.clone(), (snapshot.bytes, Arc::clone(&phase)));
-        match self.sender.try_send(Job {
+        match self.sender.try_send(Work::Compile(Job {
             id: request.id.clone(),
             snapshot,
             phase,
-        }) {
+        })) {
             Ok(()) => Ok(()),
             Err(error) => {
                 let (bytes, _) = state
@@ -145,6 +174,13 @@ impl Worker {
                     format!("PDF command worker unavailable: {error}"),
                 )))
             }
+        }
+    }
+
+    pub(super) fn refresh_source(&self) {
+        let mut state = self.pending.lock().expect("command pending lock");
+        if !state.source_refresh_queued && self.sender.try_send(Work::RefreshSource).is_ok() {
+            state.source_refresh_queued = true;
         }
     }
 
@@ -189,6 +225,7 @@ impl Worker {
 fn prepare(
     documents: &HashMap<String, Document>,
     params: &Value,
+    compiler: &CompileQueue,
 ) -> Result<Snapshot, (i32, String)> {
     if params.get("command").and_then(Value::as_str) != Some("latech.compile") {
         return Err((ErrorCode::InvalidParams as i32, "unknown command".into()));
@@ -232,6 +269,9 @@ fn prepare(
         .parse()
         .map_err(|_| (ErrorCode::InvalidParams as i32, "invalid source uri".into()))?;
     let input = file_uri_path(source_uri).ok();
+    let target = compiler
+        .source_profile(source_uri)
+        .map_or(Target::Article(input), Target::Source);
     let mut bytes = document.text.len();
     let mut overlays = Vec::new();
     for (uri, doc) in documents {
@@ -255,28 +295,89 @@ fn prepare(
         uri,
         text: Arc::clone(&document.text),
         version: document.version,
-        input,
+        target,
         output,
         overlays,
         bytes,
     })
 }
 
-fn execute(snapshot: &Snapshot, font: &Font<'_>, phase: &Mutex<Phase>) -> CommandResult {
+struct Compiled {
+    pdf: Vec<u8>,
+    pages: usize,
+    map: SourceMap,
+}
+
+fn source_changed() -> (i32, String) {
+    (
+        ErrorCode::ContentModified as i32,
+        "source profile changed before PDF publication".into(),
+    )
+}
+
+fn begin_publication(phase: &Mutex<Phase>) -> Result<(), (i32, String)> {
+    let mut state = phase.lock().expect("command phase lock");
+    if *state == Phase::Cancelled {
+        return Err(cancelled());
+    }
+    *state = Phase::Publishing;
+    Ok(())
+}
+
+fn execute(
+    snapshot: &Snapshot,
+    font: &Font<'_>,
+    phase: &Mutex<Phase>,
+    compiler: &CompileQueue,
+    sources: &mut source_profile::Cache,
+) -> CommandResult {
     checkpoint(phase)?;
-    let source_uri = snapshot.uri.as_str();
-    let input = &snapshot.input;
+    let compiled = match &snapshot.target {
+        Target::Article(input) => {
+            let compiled = compile_article(snapshot, input.as_deref(), font, phase)?;
+            begin_publication(phase)?;
+            compiled
+        }
+        Target::Source(profile) => {
+            compiler
+                .with_current_source(profile, || ())
+                .ok_or_else(source_changed)?;
+            let compiled = compile_source(snapshot, profile, sources, phase);
+            // Profile revocation and cancellation both race against the start
+            // of publication. Neither lock covers filesystem operations.
+            compiler
+                .with_current_source(profile, || {
+                    if compiled.is_ok() {
+                        begin_publication(phase)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .ok_or_else(source_changed)??;
+            compiled?
+        }
+    };
     let output = &snapshot.output;
-    let name = input.as_ref().map_or_else(
-        || source_uri.to_owned(),
+    latech_host::write_output(output, &compiled.pdf)
+        .map_err(|error| internal(format!("writing {} failed: {error}", output.display())))?;
+    latech_host::write_generated_files(&compiled.map)
+        .map_err(|error| internal(format!("writing generated files failed: {error}")))?;
+    Ok(result(snapshot, compiled))
+}
+
+fn compile_article(
+    snapshot: &Snapshot,
+    input: Option<&Path>,
+    font: &Font<'_>,
+    phase: &Mutex<Phase>,
+) -> Result<Compiled, (i32, String)> {
+    let output = &snapshot.output;
+    let name = input.map_or_else(
+        || snapshot.uri.as_str().to_owned(),
         |p| p.to_string_lossy().into_owned(),
     );
-    let mut files = latech_host::LocalFiles::new(
-        input
-            .as_ref()
-            .and_then(|p| p.parent())
-            .unwrap_or(Path::new(".")),
-    );
+    let mut files =
+        latech_host::LocalFiles::new(input.and_then(Path::parent).unwrap_or(Path::new(".")));
     for (path, text) in &snapshot.overlays {
         files
             .overlay(path, text.to_string())
@@ -306,47 +407,104 @@ fn execute(snapshot: &Snapshot, font: &Font<'_>, phase: &Mutex<Phase>) -> Comman
     latech_host::validate_outputs(&layout.source_map, Some(output))
         .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
     checkpoint(phase)?;
-    let pdf = latech_pdf::render(&layout, font).map_err(|error| {
-        (
-            ErrorCode::InternalError as i32,
-            format!("PDF rendering failed: {error}"),
-        )
-    })?;
-    {
-        let mut state = phase.lock().expect("command phase lock");
-        if *state == Phase::Cancelled {
-            return Err(cancelled());
+    let pdf = latech_pdf::render(&layout, font)
+        .map_err(|error| internal(format!("PDF rendering failed: {error}")))?;
+    Ok(Compiled {
+        pdf,
+        pages: layout.pages.len(),
+        map: layout.source_map,
+    })
+}
+
+fn internal(message: String) -> (i32, String) {
+    (ErrorCode::InternalError as i32, message)
+}
+
+fn source_error(root: &Uri, map: &SourceMap, error: &CompileError) -> (i32, String) {
+    let (uri, diagnostic) = source_profile::diagnostic(root, map, error, false, false);
+    internal(format!(
+        "source compile failed at {}:{}:{}: {}",
+        uri.as_str(),
+        diagnostic.range.start.line + 1,
+        diagnostic.range.start.character + 1,
+        diagnostic.message,
+    ))
+}
+
+fn compile_source(
+    snapshot: &Snapshot,
+    profile: &source_profile::Profile,
+    sources: &mut source_profile::Cache,
+    phase: &Mutex<Phase>,
+) -> Result<Compiled, (i32, String)> {
+    let context = sources
+        .context(profile)
+        .map_err(|error| internal(format!("loading source profile failed: {error}")))?;
+    checkpoint(phase)?;
+    let mut files = context
+        .files(profile, &snapshot.overlays)
+        .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
+    checkpoint(phase)?;
+    let (mut job, data) = {
+        let mut engine = context
+            .start_job(profile, &snapshot.text, &mut files)
+            .map_err(|error| internal(format!("starting source compilation failed: {error}")))?;
+        let mut job = execute_source(&mut engine)
+            .map_err(|failure| source_error(&snapshot.uri, &failure.source_map, &failure.error))?;
+        if job.diagnostics != 0 {
+            return Err(internal(format!(
+                "source execution reported {} TeX diagnostics",
+                job.diagnostics
+            )));
         }
-        // Cancellation after this transition cannot claim that published files
-        // were preserved. No mutex stays locked during filesystem operations.
-        *state = Phase::Publishing;
-    }
-    latech_host::write_output(output, &pdf).map_err(|error| {
-        (
-            ErrorCode::InternalError as i32,
-            format!("writing {} failed: {error}", output.display()),
-        )
-    })?;
-    latech_host::write_generated_files(&layout.source_map).map_err(|error| {
-        (
-            ErrorCode::InternalError as i32,
-            format!("writing generated files failed: {error}"),
-        )
-    })?;
+        checkpoint(phase)?;
+        let data = job
+            .prepare_render_data(&engine)
+            .map_err(|error| source_error(&snapshot.uri, &job.map, &error))?;
+        (job, data)
+    };
+    checkpoint(phase)?;
+    let painted = files
+        .paint(&mut job, &data, &profile.paint)
+        .map_err(|error| match error {
+            SourcePaintError::Font(message) => internal(format!("font binding failed: {message}")),
+            SourcePaintError::Pdf {
+                message,
+                origin: Some(origin),
+            } => source_error(&snapshot.uri, &job.map, &job.map.error(origin, message)),
+            SourcePaintError::Pdf {
+                message,
+                origin: None,
+            } => internal(format!("PDF rendering failed: {message}")),
+        })?;
+    checkpoint(phase)?;
+    context.record_format(&mut job.map);
+    files
+        .validate_outputs(&job.map, &snapshot.output)
+        .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
+    Ok(Compiled {
+        pdf: painted.pdf,
+        pages: job.pages.pages().len(),
+        map: job.map,
+    })
+}
+
+fn result(snapshot: &Snapshot, compiled: Compiled) -> Value {
+    let map = &compiled.map;
     let root = &snapshot.uri;
-    let warnings: Vec<_> = layout
-        .source_map
+    let warnings: Vec<_> = map
         .warnings
         .iter()
         .map(|warning| {
-            let (uri, diagnostic) =
-                execution_diagnostic(root, &layout.source_map, warning, true, false);
+            let (uri, diagnostic) = match &snapshot.target {
+                Target::Article(_) => execution_diagnostic(root, map, warning, true, false),
+                Target::Source(_) => source_profile::diagnostic(root, map, warning, true, false),
+            };
             json!({"uri": uri, "diagnostic": diagnostic})
         })
         .collect();
-    let canonical = fs::canonicalize(output).unwrap_or_else(|_| output.clone());
-    let sources: Vec<_> = layout
-        .source_map
+    let canonical = fs::canonicalize(&snapshot.output).unwrap_or_else(|_| snapshot.output.clone());
+    let sources: Vec<_> = map
         .sources
         .iter()
         .enumerate()
@@ -355,40 +513,35 @@ fn execute(snapshot: &Snapshot, font: &Font<'_>, phase: &Mutex<Phase>) -> Comman
                 file.path.clone()
             } else {
                 output_uri(Path::new(&file.path))
-            }, "role": if layout.source_map.stream_sources.contains(&index) { "stream" }
-                else if layout.source_map.generated_sources.contains(&index) { "generated" }
-                else { "executed" }, "managed": layout.source_map.managed_sources.contains(&index)})
+            }, "role": if map.stream_sources.contains(&index) { "stream" }
+                else if map.generated_sources.contains(&index) { "generated" }
+                else { "executed" }, "managed": map.managed_sources.contains(&index)})
         })
         .collect();
-    let binary_sources: Vec<_> = layout
-        .source_map
+    let binary_sources: Vec<_> = map
         .binary_sources
         .iter()
         .enumerate()
         .map(|(index, file)| {
-            let location = execution_location(root, &layout.source_map, file.loaded_from.span);
+            let location = execution_location(root, map, file.loaded_from.span);
             json!({"path": file.path, "uri": output_uri(Path::new(&file.path)),
             "byteLength": file.byte_len, "loadedFrom": location,
             "expansion": file.loaded_from.expansion,
-            "metadataOnly": layout.source_map.metadata_sources.contains(&index),
-            "managed": layout.source_map.managed_metadata_sources.contains(&index)})
+            "metadataOnly": map.metadata_sources.contains(&index),
+            "managed": map.managed_metadata_sources.contains(&index)})
         })
         .collect();
-    let generated_files: Vec<_> = layout
-        .source_map
+    let generated_files: Vec<_> = map
         .generated_files
         .iter()
         .map(|file| {
             json!({"path": file.path, "uri": output_uri(Path::new(&file.path)), "text": file.text,
-            "origin": execution_location(root, &layout.source_map, file.origin.span),
+            "origin": execution_location(root, map, file.origin.span),
             "expansion": file.origin.expansion})
         })
         .collect();
-    Ok(
-        json!({"uri": output_uri(&canonical), "sourceUri": source_uri, "sourceVersion": snapshot.version,
-        "pages": layout.pages.len(), "bytes": pdf.len(), "warnings": warnings,
-        "mainSource": layout.source_map.main_source,
-        "binaryMain": layout.source_map.binary_main,
-        "sources": sources, "binarySources": binary_sources, "generatedFiles": generated_files}),
-    )
+    json!({"uri": output_uri(&canonical), "sourceUri": root.as_str(), "sourceVersion": snapshot.version,
+        "pages": compiled.pages, "bytes": compiled.pdf.len(), "warnings": warnings,
+        "mainSource": map.main_source, "binaryMain": map.binary_main,
+        "sources": sources, "binarySources": binary_sources, "generatedFiles": generated_files})
 }

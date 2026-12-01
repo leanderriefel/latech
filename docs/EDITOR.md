@@ -139,6 +139,12 @@ are raw editor templates rather than immediately executed source structure.
 There is no automatic PDF preview or watcher process; the server accepts client
 `workspace/didChangeWatchedFiles` notifications.
 
+The root configured in a [source profile](LSP-SOURCE.md#compile-a-source-pdf)
+uses that profile's native format and explicit paint resources. Changing,
+disabling, or reloading the profile before publication returns `-32801`
+(`ContentModified`). An ordinary edit keeps the accepted command's buffer
+snapshot.
+
 An accepted explicit command captures the root buffer's text/version and all
 current file-buffer overlays using shared immutable text. Later edits and closes
 do not change that command's source. A subsequent command captures its own state;

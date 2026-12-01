@@ -20,7 +20,7 @@ struct State {
     texts: HashMap<usize, (usize, usize)>,
     bytes: usize,
     closed: bool,
-    sources: source_diagnostics::Settings,
+    sources: source_profile::Settings,
     reset_source: bool,
 }
 
@@ -54,13 +54,32 @@ struct Shared {
 pub(super) struct CompileQueue(Arc<Shared>);
 
 impl CompileQueue {
-    pub(super) fn source_profile(&self, uri: &str) -> Option<Arc<source_diagnostics::Profile>> {
+    pub(super) fn source_profile(&self, uri: &str) -> Option<Arc<source_profile::Profile>> {
         self.0
             .state
             .lock()
             .expect("compiler queue lock")
             .sources
             .profile(uri)
+    }
+
+    pub(super) fn source_revision(&self) -> Option<u64> {
+        self.0
+            .state
+            .lock()
+            .expect("compiler queue lock")
+            .sources
+            .current()
+            .map(|profile| profile.revision)
+    }
+
+    pub(super) fn with_current_source<T>(
+        &self,
+        profile: &Arc<source_profile::Profile>,
+        operation: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let state = self.0.state.lock().expect("compiler queue lock");
+        state.sources.is_current(profile).then(operation)
     }
 
     pub(super) fn configure_source(&self, params: &Value) -> Result<bool, String> {
@@ -197,7 +216,7 @@ pub(super) fn run(
     output: Output,
     font: Arc<Font<'static>>,
 ) {
-    let mut sources = source_diagnostics::Cache::default();
+    let mut sources = source_profile::Cache::default();
     while let Some(work) = queue.next() {
         let job = match work {
             Work::ClearSource => {
@@ -235,7 +254,7 @@ pub(super) fn rejected(job: CompileJob, error: &str, versions: &VersionMap, outp
     let Some(profile) = &job.source_profile else {
         return;
     };
-    let mut report = source_diagnostics::Report::configuration(
+    let mut report = source_profile::Report::configuration(
         profile,
         &format!("Source execution was not admitted: {error}"),
     );
@@ -246,7 +265,7 @@ pub(super) fn rejected(job: CompileJob, error: &str, versions: &VersionMap, outp
 fn publish_result(
     mut job: CompileJob,
     diagnostics: Vec<Diagnostic>,
-    source_report: Option<source_diagnostics::Report>,
+    source_report: Option<source_profile::Report>,
     versions: &VersionMap,
     output: &Output,
 ) {

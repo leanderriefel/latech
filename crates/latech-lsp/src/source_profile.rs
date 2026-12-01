@@ -1,9 +1,13 @@
-//! One explicit source-kernel diagnostic profile. Only plain paths/options cross
+//! One configured source root. Only plain paths and options cross
 //! worker queues; decoded Rc formats and search indexes stay on the worker.
 use super::*;
-use latech_core::{InputProvider, TexFormat, TraceNote};
+use latech_core::{BinarySource, InputProvider, TexEngine, TexFormat, TraceNote};
 use latech_host::{LocalFiles, TexLiveTree};
-use std::{io::Read, rc::Rc};
+use latech_pdf::{
+    SourceBackend, SourceExecution, SourcePaint, SourcePaintError, SourcePaintOptions,
+    SourcePdfOptions, SourceRenderData, paint_source,
+};
+use std::{collections::BTreeMap, io::Read, rc::Rc};
 
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 const MAX_PATH_BYTES: usize = 4096;
@@ -14,7 +18,8 @@ const MAX_MESSAGE_BYTES: usize = 4096;
 
 #[derive(Clone)]
 pub(super) struct Profile {
-    revision: u64,
+    pub(super) revision: u64,
+    pub(super) paint: SourcePaintOptions,
     root_uri: String,
     root: PathBuf,
     format: PathBuf,
@@ -43,6 +48,12 @@ impl Settings {
         self.profile.clone()
     }
 
+    pub(super) fn is_current(&self, profile: &Arc<Profile>) -> bool {
+        self.profile
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, profile))
+    }
+
     pub(super) fn configure(&mut self, params: &Value) -> Result<bool, String> {
         let Some(value) = params
             .get("settings")
@@ -69,11 +80,7 @@ impl Settings {
     }
 
     pub(super) fn reload(&mut self, expected: &Arc<Profile>) -> Result<bool, String> {
-        if self
-            .profile
-            .as_ref()
-            .is_none_or(|current| !Arc::ptr_eq(current, expected))
-        {
+        if !self.is_current(expected) {
             return Ok(false);
         }
         let revision = self
@@ -82,6 +89,7 @@ impl Settings {
             .ok_or("source profile revision exhausted")?;
         let mut profile = (**expected).clone();
         profile.revision = revision;
+        profile.watch_paths = Arc::default();
         self.profile = Some(Arc::new(profile));
         self.revision = revision;
         Ok(true)
@@ -102,6 +110,11 @@ impl Profile {
                     | "texmfTrees"
                     | "managedOutputs"
                     | "maxTokens"
+                    | "fontMap"
+                    | "encodings"
+                    | "backend"
+                    | "psHeaders"
+                    | "paper"
             ) {
                 return Err(format!("unknown sourceDiagnostics option: {key}"));
             }
@@ -123,6 +136,24 @@ impl Profile {
         let roots = paths(value.get("includeDirectories"), 64, true, &mut bytes)?;
         let trees = paths(value.get("texmfTrees"), 16, true, &mut bytes)?;
         let managed = paths(value.get("managedOutputs"), 256, false, &mut bytes)?;
+        let paint = SourcePaintOptions {
+            font_map: resource_map(value, "fontMap", &mut bytes)?,
+            encodings: resource_map(value, "encodings", &mut bytes)?,
+            paper: paper_options(value)?,
+            backend: match value.get("backend").map_or(Some("native"), Value::as_str) {
+                Some("native") => {
+                    if value.get("psHeaders").is_some() {
+                        return Err("sourceDiagnostics psHeaders requires the dvips backend".into());
+                    }
+                    SourceBackend::Native
+                }
+                Some("dvips") => SourceBackend::Dvips {
+                    headers: resource_map(value, "psHeaders", &mut bytes)?,
+                },
+                _ => return Err("sourceDiagnostics backend must be native or dvips".into()),
+            },
+            ..SourcePaintOptions::default()
+        };
         let tokens = match value.get("maxTokens") {
             None => latech_core::MAX_TOKEN_BUDGET,
             Some(value) => value
@@ -133,6 +164,7 @@ impl Profile {
         };
         Ok(Self {
             revision,
+            paint,
             root_uri: root_uri.to_owned(),
             root,
             format,
@@ -177,6 +209,11 @@ fn text<'a>(value: &'a Value, bytes: &mut usize) -> Result<&'a str, String> {
     let value = value
         .as_str()
         .ok_or("source profile paths must be strings")?;
+    account_text(value, bytes)?;
+    Ok(value)
+}
+
+fn account_text(value: &str, bytes: &mut usize) -> Result<(), String> {
     if value.is_empty() || value.len() > MAX_PATH_BYTES || value.contains('\0') {
         return Err("source profile paths must contain 1..4096 non-NUL UTF-8 bytes".into());
     }
@@ -186,7 +223,7 @@ fn text<'a>(value: &'a Value, bytes: &mut usize) -> Result<&'a str, String> {
     if *bytes > MAX_PROFILE_BYTES {
         return Err("source profile options exceed 64 KiB".into());
     }
-    Ok(value)
+    Ok(())
 }
 
 fn paths(
@@ -220,12 +257,69 @@ fn paths(
     Ok(paths)
 }
 
-struct Context {
+fn resource_map(
+    value: &Value,
+    name: &str,
+    bytes: &mut usize,
+) -> Result<BTreeMap<String, String>, String> {
+    let Some(value) = value.get(name) else {
+        return Ok(BTreeMap::new());
+    };
+    let map = value
+        .as_object()
+        .filter(|map| map.len() <= 256)
+        .ok_or_else(|| {
+            format!("sourceDiagnostics {name} must be an object with at most 256 bindings")
+        })?;
+    map.iter()
+        .map(|(key, value)| {
+            account_text(key, bytes)?;
+            let path = text(value, bytes)?;
+            let path = if path
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+            {
+                file_uri_path(path)?.to_string_lossy().into_owned()
+            } else {
+                path.to_owned()
+            };
+            Ok((key.clone(), path))
+        })
+        .collect()
+}
+
+fn paper_options(value: &Value) -> Result<SourcePdfOptions, String> {
+    let mut paper = SourcePdfOptions::default();
+    let Some(value) = value.get("paper") else {
+        return Ok(paper);
+    };
+    for (name, value) in value
+        .as_object()
+        .ok_or("sourceDiagnostics paper must be an object")?
+        .iter()
+    {
+        let field = match name.as_str() {
+            "widthSp" => &mut paper.page_width_sp,
+            "heightSp" => &mut paper.page_height_sp,
+            "offsetXSp" => &mut paper.offset_x_sp,
+            "offsetYSp" => &mut paper.offset_y_sp,
+            _ => return Err(format!("unknown sourceDiagnostics paper option: {name}")),
+        };
+        *field = value.as_i64().ok_or_else(|| {
+            format!("sourceDiagnostics paper.{name} must be an integer in scaled points")
+        })?;
+    }
+    Ok(paper)
+}
+
+pub(super) struct Context {
     format: TexFormat,
+    format_path: PathBuf,
+    format_bytes: usize,
     identity: String,
     roots: Vec<PathBuf>,
     trees: Vec<Rc<TexLiveTree>>,
-    protected: Vec<PathBuf>,
+    indexes: Vec<PathBuf>,
 }
 
 impl Context {
@@ -240,10 +334,17 @@ impl Context {
                 .iter()
                 .filter_map(|tree| fs::canonicalize(tree.join("ls-R")).ok()),
         );
-        *profile
-            .watch_paths
-            .lock()
-            .expect("source watch identity lock") = watched;
+        {
+            let mut paths = profile
+                .watch_paths
+                .lock()
+                .expect("source watch identity lock");
+            for path in watched {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
         let file = fs::File::open(&path).map_err(|error| error.to_string())?;
         let metadata = file.metadata().map_err(|error| error.to_string())?;
         if !metadata.is_file() || metadata.len() > latech_core::MAX_NATIVE_FORMAT_BYTES as u64 {
@@ -275,20 +376,36 @@ impl Context {
             }
             roots.push(root);
         }
-        let mut protected = vec![path];
+        let mut indexes = Vec::new();
         let mut trees = Vec::new();
         for tree in &profile.trees {
             let tree = Rc::new(TexLiveTree::from_directory(tree)?);
-            protected.push(tree.root().join("ls-R"));
+            indexes.push(tree.root().join("ls-R"));
             trees.push(tree);
         }
         Ok(Self {
             format,
+            format_path: path,
+            format_bytes: bytes.len(),
             identity,
             roots,
             trees,
-            protected,
+            indexes,
         })
+    }
+
+    fn protects(&self, path: &Path) -> bool {
+        std::iter::once(&self.format_path)
+            .chain(&self.indexes)
+            .any(|protected| same_path(protected, path))
+    }
+
+    pub(super) fn record_format(&self, map: &mut SourceMap) {
+        map.binary_sources.push(BinarySource {
+            path: self.format_path.to_string_lossy().into_owned(),
+            byte_len: self.format_bytes,
+            loaded_from: map.main_origin(),
+        });
     }
 }
 
@@ -313,7 +430,17 @@ impl Cache {
         self.entry = None;
     }
 
-    pub(super) fn diagnose(&mut self, job: &CompileJob, profile: &Profile) -> Report {
+    pub(super) fn retain(&mut self, revision: Option<u64>) {
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|(cached, _)| Some(*cached) != revision)
+        {
+            self.clear();
+        }
+    }
+
+    pub(super) fn context(&mut self, profile: &Profile) -> Result<&Context, &str> {
         if self
             .entry
             .as_ref()
@@ -321,7 +448,16 @@ impl Cache {
         {
             self.entry = Some((profile.revision, Context::load(profile)));
         }
-        let context = match &self.entry.as_ref().expect("loaded source context").1 {
+        self.entry
+            .as_ref()
+            .expect("loaded source context")
+            .1
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    pub(super) fn diagnose(&mut self, job: &CompileJob, profile: &Profile) -> Report {
+        let context = match self.context(profile) {
             Ok(context) => context,
             Err(error) => return Report::configuration(profile, error),
         };
@@ -331,7 +467,7 @@ impl Cache {
                     .warnings
                     .iter()
                     .take(MAX_NOTICES)
-                    .map(|warning| diagnostic(&job.uri, &map, warning, true))
+                    .map(|warning| diagnostic(&job.uri, &map, warning, true, true).1)
                     .collect();
                 let omitted = map.warnings.len().saturating_sub(MAX_NOTICES);
                 if omitted != 0 {
@@ -340,7 +476,7 @@ impl Cache {
                     )));
                 }
                 if let Some(error) = &error {
-                    diagnostics.push(diagnostic(&job.uri, &map, error, false));
+                    diagnostics.push(diagnostic(&job.uri, &map, error, false, true).1);
                 }
                 Report {
                     diagnostics,
@@ -381,63 +517,8 @@ fn run(
     profile: &Profile,
     context: &Context,
 ) -> Result<ExecutedDiagnostics, String> {
-    let parent = profile
-        .root
-        .parent()
-        .ok_or("source diagnostic root has no parent")?;
-    let mut files = LocalFiles::new(parent);
-    for root in &context.roots {
-        files.add_root(root.clone());
-    }
-    for tree in &context.trees {
-        files.add_texmf_tree(Rc::clone(tree));
-    }
-    let mut overlays = HashMap::<String, Arc<str>>::new();
-    for (path, text) in &job.overlays {
-        let identity = fs::canonicalize(path).or_else(|_| {
-            let parent = path
-                .parent()
-                .ok_or_else(|| std::io::Error::other("overlay has no parent"))?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| std::io::Error::other("overlay has no filename"))?;
-            Ok::<_, std::io::Error>(fs::canonicalize(parent)?.join(name))
-        });
-        // Editors can hold an unrelated, not-yet-created directory tree. Such
-        // a buffer cannot be reached by this local provider; leave ordinary
-        // input resolution to report absence if the job actually requests it.
-        let Ok(identity) = identity else {
-            continue;
-        };
-        let key = identity.to_string_lossy().into_owned();
-        #[cfg(windows)]
-        let key = key.to_ascii_lowercase();
-        if let Some(existing) = overlays.get(&key) {
-            if existing.as_ref() != text.as_ref() {
-                return Err("conflicting open buffers refer to the same physical input".into());
-            }
-            continue;
-        }
-        files.overlay(&identity, Rc::<str>::from(text.as_ref()))?;
-        overlays.insert(key, Arc::clone(text));
-    }
-    for path in &profile.managed {
-        files.manage_output(&parent.join(path))?;
-    }
-    let mut files = DiagnosticFiles {
-        inner: files,
-        protected: &context.protected,
-    };
-    let mut engine = context
-        .format
-        .start_job_with_provider(&job.text, &profile.root.to_string_lossy(), &mut files)
-        .map_err(|error| error.message)?;
-    engine
-        .set_execution_token_budget(profile.tokens)
-        .map_err(str::to_owned)?;
-    engine
-        .enable_source_typesetting()
-        .map_err(|error| error.message)?;
+    let mut files = context.files(profile, &job.overlays)?;
+    let mut engine = context.start_job(profile, &job.text, &mut files)?;
     match latech_pdf::execute_source(&mut engine) {
         Ok(execution) => Ok((
             execution.map,
@@ -454,24 +535,130 @@ fn run(
     }
 }
 
-/// Diagnostic execution stages ordinary TeX outputs but never publishes them.
-/// Format/index inputs cannot even become staged output destinations.
-struct DiagnosticFiles<'a> {
-    inner: LocalFiles,
-    protected: &'a [PathBuf],
+impl Context {
+    pub(super) fn files(
+        &self,
+        profile: &Profile,
+        buffers: &[(PathBuf, Arc<str>)],
+    ) -> Result<SourceFiles<'_>, String> {
+        let parent = profile
+            .root
+            .parent()
+            .ok_or("source diagnostic root has no parent")?;
+        let mut files = LocalFiles::new(parent);
+        for root in &self.roots {
+            files.add_root(root.clone());
+        }
+        for tree in &self.trees {
+            files.add_texmf_tree(Rc::clone(tree));
+        }
+        let mut overlays = HashMap::<String, Arc<str>>::new();
+        for (path, text) in buffers {
+            let identity = fs::canonicalize(path).or_else(|_| {
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("overlay has no parent"))?;
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| std::io::Error::other("overlay has no filename"))?;
+                Ok::<_, std::io::Error>(fs::canonicalize(parent)?.join(name))
+            });
+            // Editors can hold an unrelated, not-yet-created directory tree. Such
+            // a buffer cannot be reached by this local provider; leave ordinary
+            // input resolution to report absence if the job actually requests it.
+            let Ok(identity) = identity else {
+                continue;
+            };
+            let key = identity.to_string_lossy().into_owned();
+            #[cfg(windows)]
+            let key = key.to_ascii_lowercase();
+            if let Some(existing) = overlays.get(&key) {
+                if existing.as_ref() != text.as_ref() {
+                    return Err("conflicting open buffers refer to the same physical input".into());
+                }
+                continue;
+            }
+            files.overlay(&identity, Rc::<str>::from(text.as_ref()))?;
+            overlays.insert(key, Arc::clone(text));
+        }
+        for path in &profile.managed {
+            files.manage_output(&parent.join(path))?;
+        }
+        Ok(SourceFiles {
+            inner: files,
+            context: self,
+        })
+    }
+
+    pub(super) fn start_job<'job>(
+        &self,
+        profile: &Profile,
+        text: &'job str,
+        files: &'job mut SourceFiles<'_>,
+    ) -> Result<TexEngine<'job>, String> {
+        let mut engine = self
+            .format
+            .start_job_with_provider(text, &profile.root.to_string_lossy(), files)
+            .map_err(|error| error.message)?;
+        engine
+            .set_execution_token_budget(profile.tokens)
+            .map_err(str::to_owned)?;
+        engine
+            .enable_source_typesetting()
+            .map_err(|error| error.message)?;
+        Ok(engine)
+    }
 }
 
-impl InputProvider for DiagnosticFiles<'_> {
+pub(super) struct SourceFiles<'a> {
+    inner: LocalFiles,
+    context: &'a Context,
+}
+
+impl SourceFiles<'_> {
+    pub(super) fn paint(
+        &mut self,
+        job: &mut SourceExecution,
+        data: &SourceRenderData,
+        options: &SourcePaintOptions,
+    ) -> Result<SourcePaint, SourcePaintError> {
+        paint_source(job, data, options, |map, path, limit| {
+            self.inner.read_pdf_resource(map, path, limit)
+        })
+    }
+
+    pub(super) fn validate_outputs(
+        &mut self,
+        map: &SourceMap,
+        primary: &Path,
+    ) -> Result<(), String> {
+        if self.context.protects(primary) {
+            return Err("PDF output would overwrite the selected format or search index".into());
+        }
+        for file in &map.generated_files {
+            if self.context.protects(Path::new(&file.path)) {
+                return Err(
+                    "generated output would overwrite the selected format or search index".into(),
+                );
+            }
+            if !self.inner.managed_output(&file.path)? {
+                return Err(format!(
+                    "generated output {:?} requires a managedOutputs grant",
+                    file.path
+                ));
+            }
+        }
+        latech_host::validate_outputs(map, Some(primary))
+    }
+}
+
+impl InputProvider for SourceFiles<'_> {
     fn job_clock(&self) -> Option<latech_core::JobClock> {
         self.inner.job_clock()
     }
     fn output_path(&mut self, root: &str, requested: &str) -> Result<String, String> {
         let path = self.inner.output_path(root, requested)?;
-        if self
-            .protected
-            .iter()
-            .any(|protected| same_path(protected, Path::new(&path)))
-        {
+        if self.context.protects(Path::new(&path)) {
             return Err(
                 "diagnostic output would overwrite the selected format or search index".into(),
             );
@@ -553,7 +740,13 @@ fn notice(message: String) -> Diagnostic {
     }
 }
 
-fn diagnostic(root: &Uri, map: &SourceMap, error: &CompileError, warning: bool) -> Diagnostic {
+pub(super) fn diagnostic(
+    root: &Uri,
+    map: &SourceMap,
+    error: &CompileError,
+    warning: bool,
+    anchor_root: bool,
+) -> (Uri, Diagnostic) {
     let main = map.main_source().map_or(0, |source| source.span.start);
     let mut notes = Vec::new();
     let mut frozen = 0;
@@ -591,7 +784,7 @@ fn diagnostic(root: &Uri, map: &SourceMap, error: &CompileError, warning: bool) 
         message,
         notes,
     };
-    let mut diagnostic = execution_diagnostic(root, map, &error, warning, true).1;
+    let (uri, mut diagnostic) = execution_diagnostic(root, map, &error, warning, anchor_root);
     diagnostic.source = Some("latech source kernel".into());
-    diagnostic
+    (uri, diagnostic)
 }

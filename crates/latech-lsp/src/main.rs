@@ -24,7 +24,7 @@ mod json;
 mod compiler;
 mod protocol;
 mod server_transport;
-mod source_diagnostics;
+mod source_profile;
 mod uri;
 use compiler::CompileQueue;
 use json::ToJson;
@@ -1460,7 +1460,7 @@ struct CompileJob {
     generation: u64,
     raw: Vec<Diagnostic>,
     overlays: Vec<(PathBuf, Arc<str>)>,
-    source_profile: Option<Arc<source_diagnostics::Profile>>,
+    source_profile: Option<Arc<source_profile::Profile>>,
 }
 
 fn raw_diagnostics(
@@ -2524,9 +2524,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     });
     let command_output = output.clone();
-    let commands = commands::Worker::new(Arc::clone(&font), move |response| {
-        command_output.respond(response).is_ok()
-    });
+    let commands =
+        commands::Worker::new(Arc::clone(&font), compiler_queue.clone(), move |response| {
+            command_output.respond(response).is_ok()
+        });
     // All exits pass through cleanup, including initialization, framing errors,
     // EOF and a writer failure while the peer keeps standard input open.
     let result = (|| -> Result<latech_lsp_wire::NormalExit, Box<dyn Error>> {
@@ -2577,23 +2578,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 LifecycleAction::Dispatch => match message {
                     Message::Request(request) => {
                         if request.method == "workspace/executeCommand" {
-                            let source_selected =
-                                request.params.get("command").and_then(Value::as_str)
-                                    == Some("latech.compile")
-                                    && request
-                                        .params
-                                        .get("arguments")
-                                        .and_then(Value::as_array)
-                                        .and_then(|arguments| arguments.first())
-                                        .and_then(|argument| argument.get("uri"))
-                                        .and_then(Value::as_str)
-                                        .is_some_and(|uri| {
-                                            compiler_queue.source_profile(uri).is_some()
-                                        });
-                            if source_selected {
-                                output.respond(Response::new_err(request.id, ErrorCode::RequestFailed as i32,
-                                    "The configured source-format profile provides automatic execution diagnostics. Compile this root with latech source-pdf --format; source-profile LSP PDF publication is not supported.".into()))?;
-                            } else if let Err(response) = commands.submit(&documents, request) {
+                            if let Err(response) = commands.submit(&documents, request) {
                                 output.respond(response)?;
                             }
                         } else {
@@ -2604,15 +2589,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Message::Notification(message) => {
                         if message.method == "$/cancelRequest" {
                             commands.cancel(&message.params);
-                        } else if let Err(error) = notification(
-                            &output,
-                            &mut documents,
-                            message,
-                            &compiler_queue,
-                            &versions,
-                            &mut project,
-                        ) {
-                            eprintln!("latech-lsp: {error}");
+                        } else {
+                            let may_reload_source = matches!(
+                                message.method.as_str(),
+                                "workspace/didChangeConfiguration"
+                                    | "workspace/didChangeWatchedFiles"
+                            );
+                            if let Err(error) = notification(
+                                &output,
+                                &mut documents,
+                                message,
+                                &compiler_queue,
+                                &versions,
+                                &mut project,
+                            ) {
+                                eprintln!("latech-lsp: {error}");
+                            }
+                            if may_reload_source {
+                                commands.refresh_source();
+                            }
                         }
                     }
                     Message::Response(_) => {}

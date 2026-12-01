@@ -52,6 +52,6 @@ its pinned provenance are documented in [pstack](pstack.md).
 The standard `report` class now passes a real two-pass table-of-contents
 workload with native leader glue. A standard two-sided `book` also matches
 its two-pass DVI geometry, AUX, TOC, and raw text extraction. Kernel-backed
-editor diagnostics attach to one explicit root profile. Extend that profile to
-explicit editor PDF compilation and keep replaying integrated artifacts before
-publication.
+editor diagnostics and explicit PDF compilation share one configured source
+profile. Keep replaying real documents in the native CLI, LSP, and browser
+before publication.
