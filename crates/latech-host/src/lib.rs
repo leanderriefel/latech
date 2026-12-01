@@ -1,4 +1,7 @@
-use latech_core::{BinaryFileInfo, BinaryInputSource, InputProvider, InputSource, SourceMap};
+use latech_core::{
+    BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource,
+    MAX_SOURCE_TEXT_BYTES, SourceMap, SourceText,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -8,7 +11,7 @@ use std::{
 
 mod texmf;
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     sync::atomic::{AtomicU64, Ordering},
 };
 use texmf::TreeInputKind;
@@ -234,7 +237,7 @@ fn same_identity(left: &Path, right: &Path) -> bool {
 pub struct LocalFiles {
     roots: Vec<PathBuf>,
     texmf_trees: Vec<Rc<TexLiveTree>>,
-    cache: HashMap<PathBuf, Rc<str>>,
+    cache: HashMap<PathBuf, SourceText>,
     overlays: HashMap<PathBuf, Rc<str>>,
     binary_cache: HashMap<PathBuf, Rc<[u8]>>,
     managed_outputs: HashSet<PathBuf>,
@@ -392,12 +395,16 @@ impl LocalFiles {
             byte_len,
         }))
     }
-    fn text_at(&mut self, candidate: &Path) -> Result<Option<InputSource>, String> {
+    fn text_at(
+        &mut self,
+        candidate: &Path,
+        allow_raw: bool,
+    ) -> Result<Option<InputSnapshot>, String> {
         let path = identity(candidate)?;
         if let Some((path, text)) = self.overlay_source(&path) {
-            return Ok(Some(InputSource {
+            return Ok(Some(InputSnapshot {
                 path: path.to_string_lossy().into_owned(),
-                text: Rc::clone(text),
+                text: SourceText::utf8(Rc::clone(text)),
             }));
         }
         let metadata = match fs::metadata(&path) {
@@ -409,21 +416,80 @@ impl LocalFiles {
             return Err(format!("input is not a regular file: {}", path.display()));
         }
         let text = if let Some(text) = self.cache.get(&path) {
-            Rc::clone(text)
+            text.clone()
         } else {
             if metadata.len() > 16 * 1024 * 1024 {
                 return Err("input file exceeds 16 MiB".into());
             }
-            let text: Rc<str> = fs::read_to_string(&path)
-                .map_err(|error| format!("cannot read {}: {error}", path.display()))?
-                .into();
-            self.cache.insert(path.clone(), Rc::clone(&text));
+            let text = if allow_raw {
+                let mut bytes = Vec::new();
+                fs::File::open(&path)
+                    .and_then(|file| {
+                        file.take(MAX_SOURCE_TEXT_BYTES as u64 + 1)
+                            .read_to_end(&mut bytes)
+                    })
+                    .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+                SourceText::from_bytes(bytes)?
+            } else {
+                SourceText::utf8(
+                    fs::read_to_string(&path)
+                        .map_err(|error| format!("cannot read {}: {error}", path.display()))?,
+                )
+            };
+            self.cache.insert(path.clone(), text.clone());
             text
         };
-        Ok(Some(InputSource {
+        if !allow_raw && !text.is_utf8() {
+            return Err(format!(
+                "cannot read {}: stream did not contain valid UTF-8",
+                path.display()
+            ));
+        }
+        Ok(Some(InputSnapshot {
             path: path.to_string_lossy().into_owned(),
             text,
         }))
+    }
+
+    fn lookup_source(
+        &mut self,
+        parent: &str,
+        requested: &str,
+        allow_raw: bool,
+    ) -> Result<Option<InputSnapshot>, String> {
+        if let Some(data) = null_device_input(requested)? {
+            return Ok(Some(InputSnapshot {
+                path: "latech:device/windows/null".into(),
+                text: SourceText::from_bytes(data)?,
+            }));
+        }
+        let requested_name = requested;
+        let requested = Path::new(requested);
+        let mut candidates = vec![lookup_path(
+            Path::new(parent).parent().unwrap_or(Path::new(".")),
+            requested,
+        )];
+        candidates.extend(self.roots.iter().map(|root| lookup_path(root, requested)));
+        for candidate in candidates {
+            let mut alternatives = vec![candidate.clone()];
+            if candidate.extension().is_none() {
+                alternatives.push(candidate.with_extension("tex"));
+            }
+            for path in alternatives {
+                if let Some(source) = self.text_at(&path, allow_raw)? {
+                    return Ok(Some(source));
+                }
+            }
+        }
+        for index in 0..self.texmf_trees.len() {
+            if let Some(path) =
+                self.texmf_trees[index].resolve(requested_name, TreeInputKind::Text)?
+                && let Some(source) = self.text_at(&path, allow_raw)?
+            {
+                return Ok(Some(source));
+            }
+        }
+        Ok(None)
     }
 }
 impl InputProvider for LocalFiles {
@@ -523,41 +589,19 @@ impl InputProvider for LocalFiles {
             .ok_or_else(|| format!("input file {:?} not found relative to {parent}", requested))
     }
     fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
-        if let Some(data) = null_device_input(requested)? {
-            return Ok(Some(InputSource {
-                path: "latech:device/windows/null".into(),
-                text: String::from_utf8(data)
-                    .map_err(|error| format!("invalid null-device text: {error}"))?
-                    .into(),
-            }));
-        }
-        let requested_name = requested;
-        let requested = Path::new(requested);
-        let mut candidates = vec![lookup_path(
-            Path::new(parent).parent().unwrap_or(Path::new(".")),
-            requested,
-        )];
-        candidates.extend(self.roots.iter().map(|root| lookup_path(root, requested)));
-        for candidate in candidates {
-            let mut alternatives = vec![candidate.clone()];
-            if candidate.extension().is_none() {
-                alternatives.push(candidate.with_extension("tex"));
-            }
-            for path in alternatives {
-                if let Some(source) = self.text_at(&path)? {
-                    return Ok(Some(source));
-                }
-            }
-        }
-        for index in 0..self.texmf_trees.len() {
-            if let Some(path) =
-                self.texmf_trees[index].resolve(requested_name, TreeInputKind::Text)?
-                && let Some(source) = self.text_at(&path)?
-            {
-                return Ok(Some(source));
-            }
-        }
-        Ok(None)
+        Ok(self
+            .lookup_source(parent, requested, false)?
+            .map(|source| InputSource {
+                path: source.path,
+                text: Rc::clone(source.text.display_text()),
+            }))
+    }
+    fn try_load_source(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<InputSnapshot>, String> {
+        self.lookup_source(parent, requested, true)
     }
 }
 

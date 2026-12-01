@@ -78,13 +78,23 @@ export function updateBuild(build, project, openFile) {
     ["Status", states[build.status]],
     ["Root", build.path],
     ["Profile", build.profile],
+    ["Format", build.format],
+    ["PDF driver", build.driver],
+    ["TeX input mode", build.inputMode],
     ["Engine", build.backend?.label],
     ["Duration", build.elapsed != null ? Math.round(build.elapsed) + " ms" : ""],
   ];
   for (const [label, value] of fields) {
-    if (value) info.append(node("dt", "", label), node("dd", "", value));
+    if (!value) continue;
+    const field = node("div", "build-field");
+    field.append(node("dt", "", label), node("dd", "", value));
+    info.append(field);
   }
-  const paths = new Set((build.sourceMap?.sources ?? []).map(source => source.path));
+  const entries = build.sourceMap?.sources ?? [];
+  const generatedFiles = build.sourceMap?.generatedFiles ?? [];
+  const generatedPaths = new Set(generatedFiles.map(file => file.path));
+  const mainSource = build.sourceMap?.mainSource ?? 0;
+  const paths = new Set(entries.slice(mainSource).map(source => source.path).filter(path => !generatedPaths.has(path)));
   const sources = node("ul", "build-files");
   for (const path of paths) {
     const item = node("li");
@@ -98,7 +108,30 @@ export function updateBuild(build, project, openFile) {
     item.append(entry);
     sources.append(item);
   }
+  for (const generated of generatedFiles) {
+    const item = node("li", "build-file");
+    item.append(icon("paper"), generated.path + " · generated");
+    sources.append(item);
+  }
   panel.replaceChildren(info, sources);
+  if (mainSource > 0) {
+    const inherited = node("details", "build-disclosure");
+    inherited.append(node("summary", "", "Saved format inputs (" + mainSource + ")"));
+    const saved = node("ul", "build-files");
+    for (const source of entries.slice(0, mainSource)) {
+      const item = node("li", "build-file");
+      item.append(icon("code"), source.path);
+      saved.append(item);
+    }
+    inherited.append(saved);
+    panel.append(inherited);
+  }
+  if (build.texOutput?.length) {
+    const output = node("details", "build-disclosure");
+    output.append(node("summary", "", "TeX output (" + build.texOutput.length + ")"),
+      node("pre", "", build.texOutput.join("\n")));
+    panel.append(output);
+  }
 }
 
 function pdfLink(element, href) {
@@ -111,7 +144,7 @@ function pdfLink(element, href) {
   }
 }
 
-export function updatePreview(pdf, status) {
+export function updatePreview(pdf, status, blocked) {
   const state = byId("preview-state");
   state.dataset.state = status;
   const labels = {
@@ -121,7 +154,7 @@ export function updatePreview(pdf, status) {
     failed: pdf ? "Failed · previous PDF" : "Build failed",
     idle: "Waiting for a build",
   };
-  byId("preview-label").textContent = labels[status];
+  byId("preview-label").textContent = blocked ? "Setup required" : labels[status];
   byId("pdf-metadata").textContent = pdf ?
     (pdf.pageCount === 1 ? "1 page" : pdf.pageCount + " pages") + " · " + (pdf.bytes / 1024).toFixed(1) + " KiB" : "";
   pdfLink(byId("open-pdf"), pdf?.url);
@@ -150,8 +183,9 @@ export function updatePreview(pdf, status) {
     failed: ["No PDF was produced", "Open Problems for the compiler message and source location."],
     idle: ["No PDF yet", "Compile the root file to preview it here."],
   };
-  const [heading, text] = pdf ?
+  const [heading, text] = blocked ? [blocked.heading, ""] : pdf ?
     ["PDF ready", "Use the open or download button to view this PDF."] : message[status] ?? message.idle;
   byId("placeholder-heading").textContent = heading;
   byId("placeholder-text").textContent = text;
+  byId("placeholder-text").hidden = !text;
 }

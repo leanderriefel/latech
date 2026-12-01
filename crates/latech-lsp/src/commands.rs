@@ -287,7 +287,7 @@ fn execute(snapshot: &Snapshot, font: &Font<'_>, phase: &Mutex<Phase>) -> Comman
         compile_with_provider(&snapshot.text, &name, font, &mut files).map_err(|failure| {
             let at = failure
                 .source_map
-                .locate(failure.error.span)
+                .locate_display(failure.error.span)
                 .and_then(|(file, span)| {
                     Some((
                         file.path.as_str(),

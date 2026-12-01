@@ -20,6 +20,13 @@ struct State {
     texts: HashMap<usize, (usize, usize)>,
     bytes: usize,
     closed: bool,
+    sources: source_diagnostics::Settings,
+    reset_source: bool,
+}
+
+enum Work {
+    ClearSource,
+    Compile(CompileJob),
 }
 
 impl State {
@@ -47,6 +54,48 @@ struct Shared {
 pub(super) struct CompileQueue(Arc<Shared>);
 
 impl CompileQueue {
+    pub(super) fn source_profile(&self, uri: &str) -> Option<Arc<source_diagnostics::Profile>> {
+        self.0
+            .state
+            .lock()
+            .expect("compiler queue lock")
+            .sources
+            .profile(uri)
+    }
+
+    pub(super) fn configure_source(&self, params: &Value) -> Result<bool, String> {
+        let changed = {
+            let mut state = self.0.state.lock().expect("compiler queue lock");
+            let changed = state.sources.configure(params)?;
+            state.reset_source |= changed;
+            changed
+        };
+        if changed {
+            self.0.changed.notify_one();
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn source_context_changed(&self, params: &Value) -> Result<(), String> {
+        let profile = self
+            .0
+            .state
+            .lock()
+            .expect("compiler queue lock")
+            .sources
+            .current();
+        // Filesystem alias checks happen outside the application lock.
+        if let Some(profile) = profile
+            && profile.context_changed(params)
+        {
+            let mut state = self.0.state.lock().expect("compiler queue lock");
+            state.reset_source |= state.sources.reload(&profile)?;
+            drop(state);
+            self.0.changed.notify_one();
+        }
+        Ok(())
+    }
+
     pub(super) fn remove(&self, uri: &str) {
         self.0
             .state
@@ -56,7 +105,7 @@ impl CompileQueue {
         self.0.changed.notify_one();
     }
 
-    pub(super) fn submit(&self, job: CompileJob) -> Result<(), &'static str> {
+    pub(super) fn submit(&self, job: CompileJob) -> Result<(), (Box<CompileJob>, &'static str)> {
         let uri = job.uri.as_str().to_owned();
         let mut seen = HashSet::new();
         let texts: Vec<_> = std::iter::once(&job.text)
@@ -69,7 +118,7 @@ impl CompileQueue {
         let mut state = self.0.state.lock().expect("compiler queue lock");
         state.remove(&uri);
         if state.closed {
-            return Err("automatic compiler worker stopped");
+            return Err((Box::new(job), "automatic compiler worker stopped"));
         }
         let additional: usize = texts
             .iter()
@@ -79,9 +128,10 @@ impl CompileQueue {
         if state.pending.len() >= MAX_PENDING
             || additional > MAX_PENDING_BYTES.saturating_sub(state.bytes)
         {
-            return Err(
+            return Err((
+                Box::new(job),
                 "automatic compiler snapshot queue exceeds 64 MiB; analysis deferred until another edit or explicit compilation",
-            );
+            ));
         }
         for &(key, bytes) in &texts {
             let entry = state.texts.entry(key).or_insert((0, bytes));
@@ -100,11 +150,14 @@ impl CompileQueue {
         Ok(())
     }
 
-    fn next(&self) -> Option<CompileJob> {
+    fn next(&self) -> Option<Work> {
         let mut state = self.0.state.lock().expect("compiler queue lock");
         loop {
             if state.closed {
                 return None;
+            }
+            if std::mem::take(&mut state.reset_source) {
+                return Some(Work::ClearSource);
             }
             let next = state
                 .pending
@@ -114,7 +167,7 @@ impl CompileQueue {
             if let Some((uri, deadline)) = next {
                 let wait = deadline.saturating_duration_since(Instant::now());
                 if wait.is_zero() {
-                    return state.remove(&uri);
+                    return state.remove(&uri).map(Work::Compile);
                 }
                 state = self
                     .0
@@ -144,7 +197,15 @@ pub(super) fn run(
     output: Output,
     font: Arc<Font<'static>>,
 ) {
-    while let Some(mut job) = queue.next() {
+    let mut sources = source_diagnostics::Cache::default();
+    while let Some(work) = queue.next() {
+        let job = match work {
+            Work::ClearSource => {
+                sources.clear();
+                continue;
+            }
+            Work::Compile(job) => job,
+        };
         let key = job.uri.as_str().to_owned();
         if versions
             .lock()
@@ -155,17 +216,71 @@ pub(super) fn run(
         {
             continue;
         }
-        let diagnostics = compiler_diagnostics(&job, &font);
-        if diagnostics.is_empty() {
-            continue;
-        }
-        job.raw.extend(diagnostics);
-        let message = Message::Notification(Notification::new(
-            "textDocument/publishDiagnostics".into(),
-            PublishDiagnosticsParams::new(job.uri, job.raw, Some(job.version)).to_json(),
-        ));
-        if let Err(error) = output.publish_current(message, &versions, &key, job.generation) {
+        let mut source_report = job
+            .source_profile
+            .as_ref()
+            .map(|profile| sources.diagnose(&job, profile));
+        let diagnostics = match &mut source_report {
+            Some(report) => std::mem::take(&mut report.diagnostics),
+            None => compiler_diagnostics(&job, &font),
+        };
+        publish_result(job, diagnostics, source_report, &versions, &output);
+    }
+}
+
+/// A selected source root still completes when snapshot admission fails. Its
+/// captured text/overlays are released without entering the compiler worker.
+pub(super) fn rejected(job: CompileJob, error: &str, versions: &VersionMap, output: &Output) {
+    eprintln!("latech-lsp: {error}");
+    let Some(profile) = &job.source_profile else {
+        return;
+    };
+    let mut report = source_diagnostics::Report::configuration(
+        profile,
+        &format!("Source execution was not admitted: {error}"),
+    );
+    let diagnostics = std::mem::take(&mut report.diagnostics);
+    publish_result(job, diagnostics, Some(report), versions, output);
+}
+
+fn publish_result(
+    mut job: CompileJob,
+    diagnostics: Vec<Diagnostic>,
+    source_report: Option<source_diagnostics::Report>,
+    versions: &VersionMap,
+    output: &Output,
+) {
+    if diagnostics.is_empty() && source_report.is_none() {
+        return;
+    }
+    let diagnostic_count = diagnostics.len();
+    let key = job.uri.as_str();
+    job.raw.extend(diagnostics);
+    let message = Message::Notification(Notification::new(
+        "textDocument/publishDiagnostics".into(),
+        PublishDiagnosticsParams::new(job.uri.clone(), job.raw, Some(job.version)).to_json(),
+    ));
+    let published = match output.publish_current(message, versions, key, job.generation) {
+        Ok(false) => return,
+        Ok(true) => true,
+        Err(error) => {
             eprintln!("latech-lsp: automatic diagnostic publication failed: {error}");
+            false
+        }
+    };
+    if let Some(report) = source_report {
+        // Writer FIFO places this fence after the full diagnostics frame.
+        // The same generation guard suppresses obsolete completions too.
+        let complete = Message::Notification(Notification::new(
+            "latech/sourceDiagnosticsComplete".into(),
+            json!({"uri": key, "version": job.version, "generation": job.generation,
+                "profileRevision": report.revision, "formatIdentity": report.identity,
+                "inputMode": report.input_mode, "succeeded": report.succeeded,
+                "diagnosticsPublished": published, "compilerDiagnosticCount": diagnostic_count,
+                "pages": report.pages, "omittedDiagnostics": report.omitted}),
+        ));
+        if let Err(error) = output.publish_current(complete, versions, key, job.generation) {
+            eprintln!("latech-lsp: source diagnostic completion failed: {error}");
         }
     }
 }

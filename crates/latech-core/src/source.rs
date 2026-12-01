@@ -1,5 +1,5 @@
-/// Half-open byte offsets into an unchanged UTF-8 source snapshot. Classic
-/// input tokens can identify individual bytes inside a multibyte character.
+/// Half-open physical byte offsets into an unchanged source snapshot. Classic
+/// input tokens can identify arbitrary bytes, including inside UTF-8 characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: usize,
@@ -24,9 +24,17 @@ pub struct ExpansionTrace {
 #[derive(Debug, Clone)]
 pub struct SourceFile {
     pub path: String,
+    /// Original UTF-8 text, or the escaped display of a raw source snapshot.
+    /// SourceMap::source_bytes always returns the original physical input.
     pub text: std::rc::Rc<str>,
     pub span: Span,
     pub included_from: Option<Origin>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawSourceSnapshot {
+    pub source: usize,
+    pub text: crate::SourceText,
 }
 
 /// A byte input or file-metadata dependency, with its physical source call.
@@ -51,6 +59,9 @@ pub struct SourceMap {
     pub names: Vec<String>,
     pub expansions: Vec<ExpansionTrace>,
     pub sources: Vec<SourceFile>,
+    /// Original non-UTF-8 snapshots, indexed by their ordinary source identity.
+    /// The matching SourceFile.text is only their derived Unicode display.
+    pub raw_sources: Vec<RawSourceSnapshot>,
     /// This job's main input. A resumed format keeps its existing source spans
     /// and appends the new main file rather than relocating saved origins.
     pub main_source: usize,
@@ -99,7 +110,7 @@ impl SourceMap {
         }
     }
 
-    /// Resolve a global span to a file and a physical UTF-8 span in that file.
+    /// Resolve a global span to a file and a physical byte span in that file.
     pub fn locate(&self, span: Span) -> Option<(&SourceFile, Span)> {
         let index = self
             .sources
@@ -120,19 +131,84 @@ impl SourceMap {
 
     pub fn source_slice(&self, span: Span) -> Option<&str> {
         let (file, local) = self.locate(span)?;
-        file.text.get(local.start..local.end)
+        if self.raw_sources.is_empty() {
+            return file.text.get(local.start..local.end);
+        }
+        let source = self
+            .sources
+            .partition_point(|item| item.span.start <= span.start)
+            .checked_sub(1)?;
+        if let Some(raw) = self.raw_sources.iter().find(|raw| raw.source == source) {
+            std::str::from_utf8(raw.text.as_bytes().get(local.start..local.end)?).ok()
+        } else {
+            file.text.get(local.start..local.end)
+        }
     }
 
     /// Exact physical bytes, including spans inside a UTF-8 character.
     pub fn source_bytes(&self, span: Span) -> Option<&[u8]> {
         let (file, local) = self.locate(span)?;
-        file.text.as_bytes().get(local.start..local.end)
+        if self.raw_sources.is_empty() {
+            return file.text.as_bytes().get(local.start..local.end);
+        }
+        let source = self
+            .sources
+            .partition_point(|item| item.span.start <= span.start)
+            .checked_sub(1)?;
+        let bytes = self
+            .raw_sources
+            .iter()
+            .find(|raw| raw.source == source)
+            .map_or_else(|| file.text.as_bytes(), |raw| raw.text.as_bytes());
+        bytes.get(local.start..local.end)
+    }
+
+    pub fn source_text(&self, source: usize) -> Option<crate::SourceText> {
+        let file = self.sources.get(source)?;
+        Some(
+            self.raw_sources
+                .iter()
+                .find(|raw| raw.source == source)
+                .map_or_else(
+                    || crate::SourceText::utf8(std::rc::Rc::clone(&file.text)),
+                    |raw| raw.text.clone(),
+                ),
+        )
+    }
+
+    pub(crate) fn push_source(
+        &mut self,
+        path: String,
+        text: crate::SourceText,
+        span: Span,
+        included_from: Option<Origin>,
+    ) -> usize {
+        let source = self.sources.len();
+        self.sources.push(SourceFile {
+            path,
+            text: std::rc::Rc::clone(text.display_text()),
+            span,
+            included_from,
+        });
+        if !text.is_utf8() {
+            self.raw_sources.push(RawSourceSnapshot { source, text });
+        }
+        source
     }
 
     /// Resolve a byte span for Unicode display without changing stored origins.
     /// Individual classic input bytes display over their enclosing character.
     pub fn locate_display(&self, span: Span) -> Option<(&SourceFile, Span)> {
         let (file, mut local) = self.locate(span)?;
+        if !self.raw_sources.is_empty() {
+            let source = self
+                .sources
+                .partition_point(|item| item.span.start <= span.start)
+                .checked_sub(1)?;
+            if let Some(raw) = self.raw_sources.iter().find(|raw| raw.source == source) {
+                return Some((file, raw.text.display_span(local)?));
+            }
+        }
         while !file.text.is_char_boundary(local.start) {
             local.start -= 1;
         }

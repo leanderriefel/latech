@@ -44,12 +44,31 @@
           <select id="root-file" aria-label="Root file"></select>
           <span data-icon="chevron"></span>
         </label>
+        <label class="picker profile-picker">
+          <span>Profile</span>
+          <select id="build-profile" aria-label="Build profile">
+            <option value="article">Browser article</option>
+            <option value="source-format">Source format</option>
+          </select>
+          <span data-icon="chevron"></span>
+        </label>
         <button class="compile-button" id="compile" type="button" aria-keyshortcuts="Control+Enter Meta+Enter">
           <span data-icon="play"></span>
           <span id="compile-label">Compile PDF</span>
           <kbd id="compile-shortcut" aria-hidden="true">Ctrl ↵</kbd>
         </button>
       </div>
+    </div>
+
+    <div class="source-profile" id="source-profile" hidden>
+      <span data-icon="terminal"></span>
+      <div class="source-profile-copy">
+        <strong id="source-profile-name">Source format</strong>
+        <div id="source-profile-status">Checking engine support…</div>
+      </div>
+      <button class="secondary-button" id="manage-source-bundle" type="button" aria-haspopup="dialog">
+        <span data-icon="folder"></span><span id="manage-bundle-label">Load bundle</span>
+      </button>
     </div>
 
     <nav class="mobile-tabs" aria-label="Workspace panes">
@@ -179,6 +198,35 @@
         <button class="danger-button" value="delete">Delete file</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="bundle-dialog" id="bundle-dialog" aria-labelledby="bundle-heading">
+    <div class="dialog-heading">
+      <h2 id="bundle-heading">Source-format bundle</h2>
+      <form method="dialog"><button class="icon-button" title="Close bundle picker" aria-label="Close bundle picker"><span data-icon="close"></span></button></form>
+    </div>
+    <p class="dialog-note">Choose a local directory with <code>latech-source.json</code> and the files it names. Use a saved <code>.ltf</code> from the same Latech revision as this browser build.</p>
+    <details class="manifest-help">
+      <summary>Manifest format</summary>
+      <p>The <code>files</code> and <code>binaryFiles</code> objects map virtual paths to bundle-relative paths. The resources are loaded as bytes.</p>
+      <pre>{
+  "version": 1,
+  "name": "Local LaTeX format",
+  "format": "kernel.ltf",
+  "files": {"tex/article.cls": "article.cls"},
+  "binaryFiles": {"fonts/cmr10.pfb": "cmr10.pfb"},
+  "searchRoots": ["tex"],
+  "fontMap": {"cmr10": "fonts/cmr10.pfb"}
+}</pre>
+      <p>Include the dependencies your format and project use. Additional settings include <code>backend</code>, <code>psHeaders</code>, <code>encodings</code>, <code>managedOutputs</code>, <code>maxTokens</code>, <code>paper</code>, and <code>clock</code>.</p>
+    </details>
+    <p class="bundle-feedback" id="bundle-feedback" role="status">Bundle resources are kept in memory until you reload or close the workbench.</p>
+    <div class="dialog-actions">
+      <button class="secondary-button" id="choose-bundle-files" type="button">Select flat bundle files</button>
+      <button class="primary-button" id="choose-bundle-folder" type="button">Choose bundle folder</button>
+    </div>
+    <input type="file" id="bundle-folder-input" webkitdirectory multiple hidden>
+    <input type="file" id="bundle-files-input" multiple hidden>
   </dialog>
 </body>
 </html>

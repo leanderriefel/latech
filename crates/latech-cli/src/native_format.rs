@@ -1,7 +1,8 @@
 //! Explicit native format files. The engine owns the codec; this host owns
 //! bounded reads, input capabilities, initialization and atomic publication.
 use latech_core::{
-    BinarySource, MAX_NATIVE_FORMAT_BYTES, SourceMap, TexEngine, TexFormat, TexInputMode,
+    BinarySource, InputSnapshot, MAX_NATIVE_FORMAT_BYTES, SourceMap, SourceText, TexEngine,
+    TexFormat, TexInputMode,
 };
 use latech_host::{LocalFiles, TexLiveTree};
 use std::{
@@ -34,6 +35,25 @@ pub(super) fn read_source(path: &Path) -> Result<String, Box<dyn Error>> {
     Ok(source)
 }
 
+pub(super) fn read_source_snapshot(
+    path: &Path,
+    mode: TexInputMode,
+) -> Result<InputSnapshot, Box<dyn Error>> {
+    let text = if mode == TexInputMode::Unicode {
+        SourceText::utf8(read_source(path)?)
+    } else {
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(latech_core::MAX_SOURCE_TEXT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        SourceText::from_bytes(bytes)?
+    };
+    Ok(InputSnapshot {
+        path: path.to_string_lossy().into_owned(),
+        text,
+    })
+}
+
 pub(super) fn capture(
     init: &Path,
     roots: &[PathBuf],
@@ -41,7 +61,8 @@ pub(super) fn capture(
     budget: Option<usize>,
     mode: Option<TexInputMode>,
 ) -> Result<Captured, Box<dyn Error>> {
-    let source = read_source(init)?;
+    let mode = mode.unwrap_or_default();
+    let source = read_source_snapshot(init, mode)?;
     let mut files = LocalFiles::new(init.parent().ok_or("initialization has no parent")?);
     for root in roots {
         files.add_root(root.clone());
@@ -49,11 +70,7 @@ pub(super) fn capture(
     for tree in trees {
         files.add_texmf_tree(Rc::clone(tree));
     }
-    let mut engine =
-        TexEngine::initialization_with_provider(&source, &init.to_string_lossy(), &mut files);
-    if let Some(mode) = mode {
-        engine.set_input_mode(mode)?;
-    }
+    let mut engine = TexEngine::initialization_with_source(source, mode, &mut files)?;
     engine.enable_format_capture()?;
     if let Some(budget) = budget {
         engine.set_execution_token_budget(budget)?;

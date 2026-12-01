@@ -65,13 +65,30 @@ impl TexFormat {
         source: &'a str,
         path: &str,
     ) -> Result<TexEngine<'a>, CompileError> {
+        self.start_job_from_source(InputSnapshot {
+            path: path.to_owned(),
+            text: SourceText::utf8(source),
+        })
+    }
+
+    pub fn start_job_from_source<'a>(
+        &self,
+        source: InputSnapshot,
+    ) -> Result<TexEngine<'a>, CompileError> {
+        if self.input_mode == TexInputMode::Unicode && !source.text.is_utf8() {
+            return Err(self.source_map.error(
+                self.dump_origin,
+                "Unicode format requires a valid UTF-8 job snapshot",
+            ));
+        }
+        let source_len = source.text.len();
         if self.source_map.sources.len() >= MAX_INPUT_FILES {
             return Err(self.source_map.error(
                 self.dump_origin,
                 "format source count leaves no room for a new job",
             ));
         }
-        if source.len() > MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
+        if source_len > MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
             return Err(self.source_map.error(
                 self.dump_origin,
                 "format and new job exceed the source byte budget",
@@ -82,14 +99,14 @@ impl TexFormat {
             .sources
             .last()
             .map_or(Some(0), |file| file.span.end.checked_add(1))
-            .and_then(|base| base.checked_add(source.len()).map(|end| (base, end)))
+            .and_then(|base| base.checked_add(source_len).map(|end| (base, end)))
             .ok_or_else(|| {
                 self.source_map
                     .error(self.dump_origin, "format source address space overflow")
             })?;
         // Construction refreshes the clock and gives every transient subsystem
         // its normal empty state. No bootstrap source is executed here.
-        let mut engine = TexEngine::new(source);
+        let mut engine = TexEngine::from_source_text(source.text);
         engine.input_mode = self.input_mode;
         engine.input_mode_locked = true;
         engine.runtime = self.runtime.format_job();
@@ -109,16 +126,16 @@ impl TexFormat {
         engine.source_index = engine.source_map.sources.len();
         engine.source_map.main_source = engine.source_index;
         engine.source_base = base.0;
-        engine.source_map.sources.push(SourceFile {
-            path: path.to_owned(),
-            text: Rc::clone(&engine.source),
-            span: Span {
+        engine.source_map.push_source(
+            source.path,
+            engine.source.clone(),
+            Span {
                 start: base.0,
                 end: base.1,
             },
-            included_from: None,
-        });
-        engine.input_bytes = self.input_bytes + source.len();
+            None,
+        );
+        engine.input_bytes = self.input_bytes + source_len;
         engine.name_ids = self.name_ids.clone();
         engine.bindings = self.bindings.clone();
         engine.counts = self.counts.clone();
@@ -140,6 +157,20 @@ impl TexFormat {
     ) -> Result<TexEngine<'a>, CompileError> {
         let clock = provider.job_clock();
         let mut engine = self.start_job(source, path)?;
+        if let Some(clock) = clock {
+            engine.set_job_clock(clock);
+        }
+        engine.provider = Some(provider);
+        Ok(engine)
+    }
+
+    pub fn start_job_with_source<'a>(
+        &self,
+        source: InputSnapshot,
+        provider: &'a mut dyn InputProvider,
+    ) -> Result<TexEngine<'a>, CompileError> {
+        let clock = provider.job_clock();
+        let mut engine = self.start_job_from_source(source)?;
         if let Some(clock) = clock {
             engine.set_job_clock(clock);
         }

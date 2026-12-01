@@ -3644,8 +3644,8 @@ Both pages were inspected and the AUX matches reference TeX byte-for-byte.
 The first position difference already occurs in the pre-fix prefix. This
 configuration uses the kernel's English fallback because it lacks the German
 patterns. The full DVI geometry and extracted text differ from the reference.
-With the installed German patterns selected, initialization reaches their
-legacy 8-bit source and the current host rejects it at UTF-8 decoding.
+With the installed German patterns selected, that build stopped at UTF-8
+decoding of the legacy 8-bit pattern source.
 
 The framed LSP replay covers the five e-TeX font-character queries in hover
 and completion, in addition to retained protocol and output-pressure checks.
@@ -3667,3 +3667,28 @@ The shared native and WASM math renderer supports selective `\smash` with
 glyphs, horizontal advance and origins. Forty-eight native CLI and
 TypeScript/WASM cases agree on SVG, MathML and decoded PNG pixels. The
 installed amsmath reference confirms the selected dimension and spacing rules.
+
+## Physical source bytes and explicit kernel profiles (2026-12-01)
+
+Classic byte input accepts physical non-UTF-8 files during initialization and
+document execution. The original source offsets and input bytes survive
+format save and restore. Diagnostics use reversible display escaping and
+preserve the editor's UTF-16 locations. The local TeX Live German patterns
+load unchanged, including the legacy bytes in their source comments.
+
+With the installed English and German patterns, the unchanged exercise
+matches the reference's two pages and 3,107 ordered glyphs, including scaled
+point positions, sizes, and font identities. Its generated AUX matches
+reference TeX byte-for-byte. The comparison uses genuine Type1 resources and
+an explicit Unicode binding for the CM union glyphs.
+
+The explicit source-format LSP profile uses the saved kernel to diagnose a
+configured root and emits a completion notification per accepted analysis
+generation. Framed checks cover edits, resource refresh, load failures,
+byte diagnostics, and queue saturation.
+
+The browser source API loads the same native format and explicit virtual
+resources. A real installed-kernel article with amsmath generates exactly
+the native CLI's PDF and AUX through the TypeScript/WASM API. Workbench
+exposes the source profile through a local bundle and reports its backend
+and build provenance. The browser source job accepts UTF-8 project text.

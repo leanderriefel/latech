@@ -202,7 +202,8 @@ node scripts/web.mjs serve
 ```
 
 - **Workbench** edits a multi-file LaTeX project, navigates compiler
-  diagnostics, and previews or downloads the Rust/WASM-compiled PDF.
+  diagnostics, and previews or downloads the Rust/WASM-compiled PDF. Its
+  source-format profile accepts a saved kernel and supplied virtual resources.
   [Local Workbench](http://127.0.0.1:4173/workbench/).
 - **Fast Math** renders a smaller TeX math subset synchronously into native
   MathML. Use the playground or import `@latech/fast-math`.

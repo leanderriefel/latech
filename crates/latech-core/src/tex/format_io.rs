@@ -30,6 +30,7 @@ pub(crate) enum SharedKind {
     Macro,
     Body,
     Text,
+    SourceText,
     Box,
     BoxNodes,
     Glyphs,
@@ -305,6 +306,18 @@ impl Encoder {
         }
         Ok(())
     }
+
+    pub(super) fn source_text(&mut self, value: &crate::SourceText) -> Result<()> {
+        self.bool(!value.is_utf8())?;
+        if let Some(identity) = value.raw_identity() {
+            if self.shared(SharedKind::SourceText, identity)? {
+                self.bytes(value.as_bytes())?;
+            }
+            Ok(())
+        } else {
+            self.text(value.display_text())
+        }
+    }
 }
 
 pub(crate) struct Decoder<'a> {
@@ -319,6 +332,7 @@ pub(crate) struct Decoder<'a> {
     bodies: Vec<Option<Rc<[BodyItem]>>>,
     macros: Vec<Option<Rc<Macro>>>,
     texts: Vec<Option<Rc<str>>>,
+    source_texts: Vec<Option<crate::SourceText>>,
     primitives: Vec<Primitive>,
 }
 
@@ -336,6 +350,7 @@ impl<'a> Decoder<'a> {
             bodies: Vec::new(),
             macros: Vec::new(),
             texts: Vec::new(),
+            source_texts: Vec::new(),
             primitives: primitive_catalog(),
         }
     }
@@ -789,6 +804,42 @@ impl<'a> Decoder<'a> {
         let text: Rc<str> = Rc::from(value);
         self.texts[id] = Some(Rc::clone(&text));
         Ok(text)
+    }
+
+    pub(super) fn source_text(&mut self) -> Result<crate::SourceText> {
+        if !self.bool()? {
+            return Ok(crate::SourceText::utf8(self.text()?));
+        }
+        let (id, new) = self.shared_header()?;
+        if !new {
+            return self
+                .source_texts
+                .get(id)
+                .and_then(Option::as_ref)
+                .cloned()
+                .ok_or_else(|| "invalid raw source identity".into());
+        }
+        if id != self.source_texts.len() {
+            return self.fail("unordered raw source identity");
+        }
+        self.claim(size_of::<crate::SourceText>() + 16)?;
+        self.source_texts
+            .try_reserve(1)
+            .map_err(|_| "could not allocate raw source identities")?;
+        self.source_texts.push(None);
+        let bytes = self.bytes(super::MAX_INPUT_BYTES)?;
+        self.claim(
+            crate::SourceText::storage_bound(bytes.len())
+                .ok_or("raw source display allocation overflow")?,
+        )?;
+        let mut data = self.vector(bytes.len())?;
+        data.extend_from_slice(bytes);
+        let source = crate::SourceText::from_bytes(data)?;
+        if source.is_utf8() {
+            return self.fail("noncanonical raw source snapshot");
+        }
+        self.source_texts[id] = Some(source.clone());
+        Ok(source)
     }
 }
 

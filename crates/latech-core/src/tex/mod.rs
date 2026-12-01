@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::{CompileError, InputProvider, Origin, SourceFile, SourceMap, Span};
+use crate::{CompileError, InputProvider, InputSnapshot, Origin, SourceMap, SourceText, Span};
 
 mod alignment_tails;
 mod alignments;
@@ -80,15 +80,15 @@ pub const MAX_INPUT_DEPTH: usize = 32;
 pub const MAX_INPUT_FILES: usize = 256;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
-/// How immutable UTF-8 source snapshots enter the execution tokenizer.
+/// How immutable physical source snapshots enter the execution tokenizer.
 /// This affects physical input, not already-tokenized macro bodies or `char`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TexInputMode {
     /// Read Unicode scalar values, as used by the native article frontend.
     #[default]
     Unicode,
-    /// Read each physical UTF-8 byte as a classic TeX character 0..255.
-    /// Hosts still validate source snapshots as UTF-8 before execution.
+    /// Read each physical byte as a classic TeX character 0..255, including
+    /// non-UTF-8 snapshots supplied through the explicit source-input API.
     ClassicBytes,
 }
 
@@ -298,7 +298,7 @@ enum InputFrame {
         origin: Origin,
     },
     File {
-        source: Rc<str>,
+        source: SourceText,
         cursor: usize,
         limit: usize,
         base: usize,
@@ -455,7 +455,7 @@ pub struct TexEngine<'a> {
     literal_collection: bool,
     measurements: dimensions::State,
     latex: latex::State,
-    source: Rc<str>,
+    source: SourceText,
     input_mode: TexInputMode,
     input_mode_locked: bool,
     provider: Option<&'a mut dyn InputProvider>,
@@ -505,7 +505,20 @@ pub struct TexEngine<'a> {
 
 impl<'a> TexEngine<'a> {
     pub fn new(source: &'a str) -> Self {
-        let source: Rc<str> = Rc::from(source);
+        Self::from_source_text(SourceText::utf8(source))
+    }
+
+    fn from_source_text(source: SourceText) -> Self {
+        let mut source_map = SourceMap::default();
+        source_map.push_source(
+            "<memory>".into(),
+            source.clone(),
+            Span {
+                start: 0,
+                end: source.len(),
+            },
+            None,
+        );
         let mut engine = Self {
             alignments: alignments::State::default(),
             alignment_tails: alignment_tails::State::default(),
@@ -528,7 +541,7 @@ impl<'a> TexEngine<'a> {
             literal_collection: false,
             measurements: dimensions::State::default(),
             latex: latex::State::default(),
-            source: Rc::clone(&source),
+            source: source.clone(),
             input_mode: TexInputMode::Unicode,
             input_mode_locked: false,
             provider: None,
@@ -544,29 +557,7 @@ impl<'a> TexEngine<'a> {
             line_state: LineState::NewLine,
             ascii_catcodes: default_ascii_catcodes(),
             unicode_catcodes: HashMap::new(),
-            source_map: SourceMap {
-                main_source: 0,
-                stream_sources: Vec::new(),
-                generated_sources: Vec::new(),
-                managed_sources: Vec::new(),
-                generated_files: Vec::new(),
-                binary_sources: Vec::new(),
-                binary_main: 0,
-                metadata_sources: Vec::new(),
-                managed_metadata_sources: Vec::new(),
-                sources: vec![SourceFile {
-                    path: "<memory>".to_owned(),
-                    text: Rc::clone(&source),
-                    included_from: None,
-                    span: Span {
-                        start: 0,
-                        end: source.len(),
-                    },
-                }],
-                names: Vec::new(),
-                expansions: Vec::new(),
-                warnings: Vec::new(),
-            },
+            source_map,
             name_ids: HashMap::new(),
             bindings: bindings::Bindings::default(),
             counts: HashMap::new(),
@@ -916,6 +907,9 @@ impl<'a> TexEngine<'a> {
     /// Select physical input decoding before execution. Restored formats fix
     /// this mode for their jobs, including inputs and numbered read streams.
     pub fn set_input_mode(&mut self, mode: TexInputMode) -> Result<(), &'static str> {
+        if mode == TexInputMode::Unicode && !self.source.is_utf8() {
+            return Err("Unicode input requires a valid UTF-8 source snapshot");
+        }
         if mode == self.input_mode {
             return Ok(());
         }
@@ -948,6 +942,36 @@ impl<'a> TexEngine<'a> {
         let mut engine = Self::with_provider(source, path, provider);
         engine.configure_initialization();
         engine
+    }
+
+    /// Begin from physical bytes supplied by a host. Raw snapshots require an
+    /// explicit classic-byte mode; their display is never used for execution.
+    pub fn initialization_with_source(
+        source: InputSnapshot,
+        mode: TexInputMode,
+        provider: &'a mut dyn InputProvider,
+    ) -> Result<Self, CompileError> {
+        let mut engine = Self::from_source_text(source.text);
+        engine.source_map.sources[0].path = source.path;
+        if engine.source.len() > MAX_INPUT_BYTES {
+            return Err(engine.source_map.error(
+                engine.source_map.main_origin(),
+                "input source byte budget exceeded",
+            ));
+        }
+        if mode == TexInputMode::Unicode && !engine.source.is_utf8() {
+            return Err(engine.source_map.error(
+                engine.source_map.main_origin(),
+                "Unicode input requires a valid UTF-8 source snapshot",
+            ));
+        }
+        if let Some(clock) = provider.job_clock() {
+            engine.set_job_clock(clock);
+        }
+        engine.provider = Some(provider);
+        engine.input_mode = mode;
+        engine.configure_initialization();
+        Ok(engine)
     }
 
     pub fn source_map(&self) -> &SourceMap {
@@ -1761,23 +1785,29 @@ impl<'a> TexEngine<'a> {
             .then(|| builtin_input(name))
             .flatten();
         let loaded = match (name, native, staged) {
-            (_, _, Some(source)) => source,
+            (_, _, Some(source)) => source.into(),
             // The native article profile deliberately pins its own bootstrap.
-            ("latech-kernel.ltx", Some(source), None) => source,
+            ("latech-kernel.ltx", Some(source), None) => source.into(),
             (_, native, None) => {
                 match self
                     .provider
                     .as_mut()
-                    .map(|provider| provider.try_load(parent, name))
-                {
+                    .map(|provider| match self.input_mode {
+                        TexInputMode::ClassicBytes => provider.try_load_source(parent, name),
+                        TexInputMode::Unicode => provider
+                            .try_load(parent, name)
+                            .map(|source| source.map(Into::into)),
+                    }) {
                     Some(Ok(Some(source))) => source,
                     Some(Err(message)) => return Err(self.source_map.error(origin, message)),
-                    Some(Ok(None)) | None => native.ok_or_else(|| {
-                        self.source_map.error(
-                            origin,
-                            format!("input {name:?} was not found in the configured project"),
-                        )
-                    })?,
+                    Some(Ok(None)) | None => native
+                        .ok_or_else(|| {
+                            self.source_map.error(
+                                origin,
+                                format!("input {name:?} was not found in the configured project"),
+                            )
+                        })?
+                        .into(),
                 }
             }
         };
@@ -1817,7 +1847,7 @@ impl<'a> TexEngine<'a> {
                 .error(origin, "input expansion depth exceeded"));
         }
         self.frames.push(InputFrame::File {
-            source: Rc::clone(&self.source),
+            source: self.source.clone(),
             cursor: self.cursor,
             limit: self.source_limit,
             base: self.source_base,
@@ -1837,15 +1867,15 @@ impl<'a> TexEngine<'a> {
         self.source_limit = loaded.text.len();
         self.synthetic_endline_consumed = false;
         self.input_line = None;
-        self.source_map.sources.push(SourceFile {
-            path: loaded.path,
-            text: Rc::clone(&loaded.text),
-            included_from: Some(origin),
-            span: Span {
+        self.source_map.push_source(
+            loaded.path,
+            loaded.text.clone(),
+            Span {
                 start: self.source_base,
                 end: self.source_base + loaded.text.len(),
             },
-        });
+            Some(origin),
+        );
         if generated {
             self.source_map.generated_sources.push(self.source_index);
         }
@@ -4905,7 +4935,13 @@ impl<'a> TexEngine<'a> {
         }
         let (ch, end) = match self.input_mode {
             TexInputMode::Unicode => {
-                let ch = self.source.get(cursor..line.end)?.chars().next()?;
+                // Unicode entry points reject raw snapshots before scanning.
+                let ch = self
+                    .source
+                    .display_text()
+                    .get(cursor..line.end)?
+                    .chars()
+                    .next()?;
                 (ch, cursor + ch.len_utf8())
             }
             TexInputMode::ClassicBytes => {

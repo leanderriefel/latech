@@ -21,18 +21,21 @@ temporary fixtures, rendered comparisons, and process ownership logs under
 | `codex/native-font-tree-verified` | Native CFF PDF embedding, browser font handles, and explicit TeX Live tree lookup |
 | `codex/native-workspace-verified` | Eight local Rust packages, classic byte tokenization, e-TeX font queries, and native framed LSP |
 | `codex/native-formats-verified` | Native format save and restore, explicit space and display-mode fixes, and a two-page German source PDF |
+| `codex/source-resources-verified` | Explicit dvips font maps, two pinned upstream LaTeX2e passes, and shared native and WASM math dimensions |
 
 Use the installed-kernel article with amsmath and exact PDF/AUX comparisons for
 saved-format performance. Its saved-format and raw editor measurements are in
 [performance](PERFORMANCE.md). The full German exercise renders with explicit
-font and Unicode bindings. German-pattern initialization reaches a legacy
-8-bit input file that still requires physical byte support at the host boundary.
+font and Unicode bindings. With the installed German patterns and physical
+byte inputs enabled, its two pages match the reference's 3,107 ordered glyphs
+and exact AUX bytes.
 
 ## Browser tracks
 
 - The document workbench uses the Rust-backed browser package for analysis and
   compilation. Its worker owns interpreter state and passes results to the UI.
-  The source-format browser path takes explicit virtual files and font data.
+  The source-format profile takes a same-revision native format and explicit
+  virtual files and font data.
 - The standalone fast math package renders a documented TeX subset as MathML.
   Measure cold startup and equivalent warm rendering against a pinned KaTeX
   reference. Keep output and workload scope in every reported ratio.
@@ -46,8 +49,7 @@ Publish verified batches directly to `main`. Keep the local evidence and
 internal checkpoint history outside the public tree. The pstack import and
 its pinned provenance are documented in [pstack](pstack.md).
 
-The next compiler and editor checks are real legacy-encoded inputs and saved
-format replay, standard-class dotted leaders on a second table-of-contents
-pass, and opt-in kernel-backed editor diagnostics. Continue using independent
-worktrees for these paths and replay the integrated artifacts before moving
-the verified refs.
+The next compiler integration check is standard-class dotted leaders on a
+second table-of-contents pass. Kernel-backed editor diagnostics attach to one
+explicit root profile. Keep broadening full-source compatibility and replay
+integrated artifacts before moving the verified refs.

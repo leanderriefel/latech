@@ -24,8 +24,11 @@ identities and expansion-arena edges retain their exact addresses and ordering.
 The public name interner remains separate from printed names: TeX's private
 conditional relax can share a printed name with an ordinary control sequence.
 Unicode and classic byte input modes are explicit saved state. Byte-mode origins
-can address individual bytes inside a UTF-8 snapshot; display locations remain a
-separate presentation concern.
+can address arbitrary source bytes, including non-UTF-8 snapshots. Original
+bytes are serialized; escaped Unicode display text and its byte-position index
+are reconstructed under the decoder's allocation budget. UTF-8 snapshots keep
+their ordinary shared text representation. Display positions remain separate
+from exact physical provenance.
 
 Graph IDs preserve sharing by allocation identity, including equal objects that
 were distinct in the captured state. Loading allocates each shared object once
@@ -42,12 +45,20 @@ permission to overwrite them in a later job.
 
 ## Compatibility and bounded loading
 
-Version 1 uses explicit tags and fixed-width little-endian fields. Its header
+Version 2 uses explicit text/raw source tags and fixed-width little-endian fields. Its header
 contains a native signature, schema version, core implementation fingerprint,
-payload length and accidental-corruption check. The implementation fingerprint
-covers core Rust sources and the bundled resident-font bytes. A different core
-implementation requires rebuilding the format even if the package version has
-not changed. Rust object layouts and process pointers never appear on disk.
+payload length and accidental-corruption check. The fingerprint covers core
+Rust sources, including the Adobe glyph-name mapping, and the core and workspace
+Cargo manifests. It ignores one leading UTF-8 byte order mark in these files
+and folds CRLF to LF in Rust sources and manifests without multiline string
+delimiters. Manifests with those delimiters preserve their line endings because
+Cargo can retain them inside strings. The bundled font, native kernel and article
+class contribute their exact embedded bytes.
+
+Run `latech make-format` with the initialization source when the fingerprint
+changes, including when upgrading from the previous fingerprint algorithm.
+Fingerprint compatibility is independent of the package version. Rust object
+layouts and process pointers never appear on disk.
 
 The decoder rejects unknown tags, incompatible fingerprints, truncated or
 trailing data, inconsistent lengths, duplicate identities, invalid references,

@@ -90,7 +90,7 @@ impl TexEngine<'_> {
                             .find(|source| source.path == path)
                             .map(|source| crate::BinaryFileInfo {
                                 path,
-                                byte_len: source.text.len(),
+                                byte_len: source.span.end - source.span.start,
                             })
                     });
                     let info = if captured.is_some() {

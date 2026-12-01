@@ -99,6 +99,81 @@ For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), cop
 
 The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
+## Source-format PDFs
+
+`compileSourcePdf(request)` runs a TeX job from a saved Latech format and paints
+its actual shipouts. Create the `.ltf` with `latech make-format` at the matching
+core revision. The format supplies its saved input mode and initialization state.
+The caller supplies the job's source, packages, font resources and optional dvips
+headers through a virtual project. The format setup and supported TeX and dvips
+operations are documented in the [source PDF guide](../../docs/SOURCE-PDF.md).
+
+The following example assumes the caller has loaded a matching LaTeX snapshot,
+the article's class and package inputs in `texFiles`, and the TFM, PFB and header
+bytes in `resourceFiles`, keyed by their virtual paths.
+
+```typescript
+const engine = await createLatechMath();
+try {
+  if (!engine.supportsSourcePdf) throw new Error("Load a WASM build with source-format PDF support");
+  const document = engine.compileSourcePdf({
+    path: "main.tex",
+    source: String.raw`\documentclass{article}\begin{document}Hello from Latech.\end{document}`,
+    format: { path: "formats/latex.ltf", bytes: formatBytes },
+    files: texFiles,
+    binaryFiles: resourceFiles,
+    searchRoots: ["latex/base", "latex/l3backend", "fonts/tfm"],
+    fontMap: { cmr10: "fonts/type1/cmr10.pfb" },
+    backend: "dvips",
+    psHeaders: {
+      "tex.pro": "dvips/tex.pro",
+      "l3backend-dvips.pro": "dvips/l3backend-dvips.pro",
+    },
+    managedOutputs: ["main.aux"],
+  });
+  console.log(document.pdf, document.pageCount, document.sourceMap.generatedFiles);
+} finally {
+  engine.dispose();
+}
+```
+
+`source` and `files` values accept JavaScript strings or original UTF-8 bytes.
+`format.bytes` and `binaryFiles` values are `Uint8Array` views. TeX searches
+relative to the requesting file and then through up to 64 ordered `searchRoots`.
+The targets in `fontMap`, `encodings`, and `psHeaders` name exact resources
+relative to the virtual project root. Provide a PFB binding for each painted
+font and an encoding file where its slots require one. The caller reads or fetches
+every job input. The engine returns the output journal in `sourceMap.generatedFiles`.
+The caller decides whether to persist those files.
+
+Source-format jobs share the 1 MiB JSON control and 32 MiB result limits with
+the other APIs. Format, source and resource bytes use a separate 64 MiB job
+buffer, with up to 1,024 virtual files in addition to the main input and format.
+The token budget defaults to 2,000,000 and can be set up to 32,000,000 with
+`maxTokens`. `clock` defaults to one local Date snapshot, and optional `paper`
+fields set the dimensions and driver origin offsets in TeX scaled points.
+
+The result includes an independent PDF byte array, paper dimensions in PDF
+points, the saved `inputMode`, a diagnostic count, and `pages` with shipped box
+dimensions and origins. The compact `sourceMap` retains file locations from
+the saved format and current virtual project, warnings and generated files.
+Its `names` and `expansions` arrays are empty.
+Native failures throw `ParseError` with available path, span, editor range and
+notes. Older WASM modules report `supportsSourcePdf === false`. Calling the
+method on them throws a `ParseError` with code `sourcePdfUnavailable`. The
+module-level `compileSourcePdf` uses the engine loaded with `await init()`.
+
+Direct WASM callers can detect `latech_source_abi_version() === 1` and read the
+byte limit from `latech_max_source_input_len()`. Start the existing JSON request
+with `latech_input_begin(jsonLength)`, then call
+`latech_source_input_begin(jobByteLength)`. Both calls return 1 on success.
+After both allocations, write JSON at `latech_input_ptr()` and job bytes at
+`latech_source_input_ptr()`. Use operation `compileSourcePdf`, represent
+`format` as `{path, offset, byteLength}`, and represent each binary file as
+`{offset, byteLength}` within the job bytes. The main and virtual text inputs
+take those ranges or JSON strings. Call `latech_execute()` once, then read the
+ordinary JSON envelope and binary result. The upload belongs to that request.
+
 ## Native pixels
 
 `rasterizeGlyph(character, options)` returns an unhinted native TrueType/CFF1 glyph

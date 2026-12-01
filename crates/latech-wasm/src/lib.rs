@@ -6,6 +6,8 @@
 //! before starting another request. Do not mutate memory while executing Rust.
 //! The optional font upload has a separate initialized buffer. Font mutations
 //! also invalidate output; stop writing upload bytes before `font_commit`.
+//! The source PDF extension takes a separate, one-request byte bundle after
+//! `input_begin`. Reacquire memory views after both allocations and before copying.
 //!
 //! The only unsafe-code lint exceptions are the individual export-name attributes.
 //! There are no unsafe blocks, external imports, filesystem calls, or network calls.
@@ -22,6 +24,7 @@ use latech_core::{
 };
 use latech_json::{JsonError, JsonErrorKind, Limits, Number, Object, OutputLimit, Value};
 
+mod source_pdf;
 mod wire_number;
 
 const MAX_INPUT: usize = 1_048_576;
@@ -42,6 +45,7 @@ struct State {
     ready: bool,
     output: Vec<u8>,
     binary: Vec<u8>,
+    source_input: Option<Vec<u8>>,
     font_input: Vec<u8>,
     font_ready: bool,
     fonts: Vec<StoredFont>,
@@ -270,6 +274,7 @@ pub extern "C" fn latech_input_begin(length: u32) -> u32 {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.ready = false;
+        state.source_input = None;
         state.input.clear();
         state.output.clear();
         state.binary.clear();
@@ -333,6 +338,7 @@ pub extern "C" fn latech_execute() -> u32 {
             return 0;
         }
         state.ready = false;
+        let source_input = state.source_input.take();
         let request = match std::str::from_utf8(&state.input) {
             Ok(input) => match parse_request(input) {
                 Ok(value) => value,
@@ -346,7 +352,7 @@ pub extern "C" fn latech_execute() -> u32 {
                 return 0;
             }
         };
-        let response = match dispatch(&request, &state.fonts) {
+        let response = match dispatch(&request, &state.fonts, source_input.as_deref()) {
             Ok((response, binary)) => {
                 state.binary = binary;
                 Ok(response)
@@ -429,6 +435,7 @@ pub extern "C" fn latech_font_begin(length: u32) -> u32 {
         let mut state = state.borrow_mut();
         state.input.clear();
         state.ready = false;
+        state.source_input = None;
         state.output.clear();
         state.binary.clear();
         state.font_input = Vec::new();
@@ -607,7 +614,11 @@ fn bool_field(object: &Object, field: &str, default: bool) -> Result<bool, Bridg
     }
 }
 
-fn dispatch(request: &Value, fonts: &[StoredFont]) -> Result<(Value, Vec<u8>), BridgeError> {
+fn dispatch(
+    request: &Value,
+    fonts: &[StoredFont],
+    source_input: Option<&[u8]>,
+) -> Result<(Value, Vec<u8>), BridgeError> {
     let object = request
         .as_object()
         .ok_or_else(|| failure("request", "Request must be an object"))?;
@@ -615,6 +626,21 @@ fn dispatch(request: &Value, fonts: &[StoredFont]) -> Result<(Value, Vec<u8>), B
         .get("operation")
         .and_then(Value::as_str)
         .ok_or_else(|| failure("request", "operation must be a string"))?;
+    if operation == "compileSourcePdf" {
+        let bytes = source_input.ok_or_else(|| {
+            failure(
+                "protocol",
+                "Call latech_source_input_begin before compiling source PDF",
+            )
+        })?;
+        return source_pdf::compile(object, bytes);
+    }
+    if source_input.is_some() {
+        return Err(failure(
+            "protocol",
+            "Source input requires a compileSourcePdf request",
+        ));
+    }
     let source = object
         .get("source")
         .and_then(Value::as_str)
@@ -757,7 +783,7 @@ fn origin_json(map: &SourceMap, origin: Origin) -> JsonResult<Value> {
 
 fn ranged_location_json(map: &SourceMap, span: Span) -> JsonResult<Object> {
     let mut value = location_json(map, span)?;
-    if let Some((file, local)) = map.locate(span) {
+    if let Some((file, local)) = map.locate_display(span) {
         value.insert(
             "range".into(),
             range_json(&LineIndex::new(&file.text), local)?,
@@ -767,8 +793,32 @@ fn ranged_location_json(map: &SourceMap, span: Span) -> JsonResult<Object> {
 }
 
 fn map_json(map: &SourceMap) -> JsonResult<Object> {
+    map_json_with_expansions(map, true)
+}
+
+fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonResult<Object> {
+    let origin = |point: Origin| {
+        if include_expansions {
+            origin_json(map, point)
+        } else {
+            origin_json(
+                map,
+                Origin {
+                    expansion: None,
+                    ..point
+                },
+            )
+        }
+    };
     fields([
-        ("names", array(map.names.iter().map(|name| string(name)))?),
+        (
+            "names",
+            if include_expansions {
+                array(map.names.iter().map(|name| string(name)))?
+            } else {
+                Value::Array(Vec::new())
+            },
+        ),
         ("mainSource", map.main_source.into()),
         ("binaryMain", map.binary_main.into()),
         (
@@ -791,7 +841,7 @@ fn map_json(map: &SourceMap) -> JsonResult<Object> {
                     (
                         "includedFrom",
                         match file.included_from {
-                            Some(origin) => origin_json(map, origin)?,
+                            Some(included_from) => origin(included_from)?,
                             None => Value::Null,
                         },
                     ),
@@ -804,7 +854,7 @@ fn map_json(map: &SourceMap) -> JsonResult<Object> {
                 record([
                     ("path", string(&file.path)?),
                     ("byteLength", file.byte_len.into()),
-                    ("loadedFrom", origin_json(map, file.loaded_from)?),
+                    ("loadedFrom", origin(file.loaded_from)?),
                     ("metadataOnly", map.metadata_sources.contains(&index).into()),
                     (
                         "managed",
@@ -819,19 +869,23 @@ fn map_json(map: &SourceMap) -> JsonResult<Object> {
                 record([
                     ("path", string(&file.path)?),
                     ("text", string(&file.text)?),
-                    ("origin", origin_json(map, file.origin)?),
+                    ("origin", origin(file.origin)?),
                 ])
             }))?,
         ),
         (
             "expansions",
-            array(map.expansions.iter().map(|trace| {
-                record([
-                    ("call", origin_json(map, trace.call)?),
-                    ("definition", origin_json(map, trace.definition)?),
-                    ("name", trace.name.into()),
-                ])
-            }))?,
+            if include_expansions {
+                array(map.expansions.iter().map(|trace| {
+                    record([
+                        ("call", origin_json(map, trace.call)?),
+                        ("definition", origin_json(map, trace.definition)?),
+                        ("name", trace.name.into()),
+                    ])
+                }))?
+            } else {
+                Value::Array(Vec::new())
+            },
         ),
         (
             "warnings",
@@ -1167,6 +1221,14 @@ fn source_run_json(map: &SourceMap, run: &SourceRun) -> JsonResult<Value> {
 }
 
 fn project_error(error: CompileError, map: &SourceMap) -> BridgeError {
+    project_error_with_expansions(error, map, true)
+}
+
+fn project_error_with_expansions(
+    error: CompileError,
+    map: &SourceMap,
+    include_expansions: bool,
+) -> BridgeError {
     response_error((|| {
         let mut value = ranged_location_json(map, error.span)?;
         value.insert("code".into(), string("compile")?)?;
@@ -1179,9 +1241,36 @@ fn project_error(error: CompileError, map: &SourceMap) -> BridgeError {
                 Ok(Value::Object(value))
             }))?,
         )?;
-        value.insert("sourceMap".into(), Value::Object(map_json(map)?))?;
+        value.insert(
+            "sourceMap".into(),
+            Value::Object(map_json_with_expansions(map, include_expansions)?),
+        )?;
         record([("ok", Value::Bool(false)), ("error", Value::Object(value))])
     })())
+}
+
+fn job_clock(options: &Object) -> Result<Option<JobClock>, BridgeError> {
+    let Some(clock) = options.get("clock") else {
+        return Ok(None);
+    };
+    let clock = clock
+        .as_object()
+        .ok_or_else(|| failure("options", "clock must be an object"))?;
+    known_fields(clock, &["year", "month", "day", "time"])?;
+    let field = |name: &str| {
+        clock
+            .get(name)
+            .and_then(integer)
+            .ok_or_else(|| failure("options", format!("clock.{name} must be an integer")))
+    };
+    JobClock::new(
+        field("year")?,
+        field("month")?,
+        field("day")?,
+        field("time")?,
+    )
+    .map(Some)
+    .map_err(|message| failure("options", message))
 }
 
 fn compile_request(source: &str, options: &Object) -> Result<(Value, Vec<u8>), BridgeError> {
@@ -1193,26 +1282,8 @@ fn compile_request(source: &str, options: &Object) -> Result<(Value, Vec<u8>), B
     })
     .map_err(|error| failure("files", error))?;
     let mut files = MemoryFiles::new();
-    if let Some(clock) = options.get("clock") {
-        let clock = clock
-            .as_object()
-            .ok_or_else(|| failure("options", "clock must be an object"))?;
-        known_fields(clock, &["year", "month", "day", "time"])?;
-        let field = |name: &str| {
-            clock
-                .get(name)
-                .and_then(integer)
-                .ok_or_else(|| failure("options", format!("clock.{name} must be an integer")))
-        };
-        files.set_job_clock(
-            JobClock::new(
-                field("year")?,
-                field("month")?,
-                field("day")?,
-                field("time")?,
-            )
-            .map_err(|message| failure("options", message))?,
-        );
+    if let Some(clock) = job_clock(options)? {
+        files.set_job_clock(clock);
     }
     let mut file_count = 0;
     if let Some(file_values) = options.get("files") {

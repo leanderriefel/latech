@@ -1,0 +1,143 @@
+import {canonicalPath, fileName} from "./project.js";
+
+const manifestName = "latech-source.json";
+const maxManifestBytes = 1024 * 1024;
+const maxBundleBytes = 64 * 1024 * 1024;
+const maxResources = 1024;
+const options = [
+  "searchRoots", "fontMap", "encodings", "backend", "psHeaders", "managedOutputs", "maxTokens", "clock", "paper",
+];
+const manifestFields = new Set(["version", "name", "format", "files", "binaryFiles", ...options]);
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function checkedPath(value, name) {
+  if (typeof value !== "string") throw new Error(name + " must be a relative file path.");
+  try {
+    return canonicalPath(value);
+  } catch {
+    throw new Error(name + " must be relative to the bundle.");
+  }
+}
+
+function filesByPath(selected, folder) {
+  const files = new Map();
+  for (const file of selected) {
+    const relative = folder ? file.webkitRelativePath.split("/").slice(1).join("/") : file.name;
+    const path = checkedPath(relative, file.name);
+    if (files.has(path)) throw new Error("More than one selected file is named " + path + ".");
+    files.set(path, file);
+  }
+  return files;
+}
+
+function resourceMappings(mapping, label, files, claimed) {
+  if (mapping === undefined) return [];
+  if (!isRecord(mapping)) throw new Error(label + " must map virtual paths to selected files.");
+  return Object.entries(mapping).map(([virtual, relative]) => {
+    const virtualPath = checkedPath(virtual, label + " path");
+    const path = checkedPath(relative, virtualPath);
+    const file = files.get(path);
+    if (!file) throw new Error("Bundle file " + path + " is missing.");
+    if (claimed.has(virtualPath)) throw new Error("More than one bundle resource uses " + virtualPath + ".");
+    claimed.add(virtualPath);
+    return [virtualPath, file];
+  });
+}
+
+function bindings(manifest, key, resources) {
+  const value = manifest[key];
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new Error(key + " must map names to virtual resource paths.");
+  return Object.fromEntries(Object.entries(value).map(([name, path]) => {
+    const target = checkedPath(path, key + " binding " + name);
+    if (!resources.has(target)) throw new Error(key + " binding " + name + " refers to missing resource " + target + ".");
+    return [name, target];
+  }));
+}
+
+async function readManifest(file) {
+  if (file.size > maxManifestBytes) throw new Error(manifestName + " exceeds 1 MiB.");
+  let value;
+  try {
+    const decoder = new TextDecoder("utf-8", {fatal: true});
+    value = JSON.parse(decoder.decode(await file.arrayBuffer()));
+  } catch {
+    throw new Error(manifestName + " must be valid UTF-8 JSON.");
+  }
+  if (!isRecord(value) || value.version !== 1) throw new Error(manifestName + " must be a version 1 object.");
+  for (const key of Object.keys(value)) {
+    if (!manifestFields.has(key)) throw new Error("Unknown manifest field " + key + ".");
+  }
+  if (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) {
+    throw new Error("name must be a nonempty string.");
+  }
+  if (value.backend !== undefined && value.backend !== "native" && value.backend !== "dvips") {
+    throw new Error("backend must be native or dvips.");
+  }
+  return value;
+}
+
+export async function readSourceBundle(selected, folder) {
+  const files = filesByPath(selected, folder);
+  const manifestFile = files.get(manifestName);
+  if (!manifestFile) throw new Error("Choose a bundle containing " + manifestName + " at its root.");
+  const manifest = await readManifest(manifestFile);
+  const formatPath = checkedPath(manifest.format, "format");
+  if (!formatPath.toLowerCase().endsWith(".ltf")) throw new Error("The format must be a saved .ltf file.");
+  const formatFile = files.get(formatPath);
+  if (!formatFile || formatFile.size === 0) throw new Error("The saved format " + formatPath + " is missing or empty.");
+
+  const claimed = new Set();
+  const text = resourceMappings(manifest.files, "files", files, claimed);
+  const binary = resourceMappings(manifest.binaryFiles, "binaryFiles", files, claimed);
+  if (claimed.size > maxResources) throw new Error("A source bundle can contain up to 1024 virtual resources.");
+  let size = formatFile.size;
+  for (const [, file] of [...text, ...binary]) size += file.size;
+  if (size > maxBundleBytes) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
+
+  const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
+  for (const key of ["fontMap", "encodings", "psHeaders"]) {
+    if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
+  }
+  const loaded = new Map();
+  function bytes(file) {
+    if (!loaded.has(file)) {
+      loaded.set(file, file.arrayBuffer().then(buffer => new Uint8Array(buffer)));
+    }
+    return loaded.get(file);
+  }
+  async function contents(entries) {
+    return Object.fromEntries(await Promise.all(entries.map(async ([path, file]) => [path, await bytes(file)])));
+  }
+  const [formatBytes, textFiles, binaryFiles] = await Promise.all([bytes(formatFile), contents(text), contents(binary)]);
+  return {
+    name: manifest.name?.trim() ?? fileName(formatPath),
+    resourceCount: claimed.size,
+    format: {path: formatPath, bytes: formatBytes},
+    files: textFiles,
+    binaryFiles,
+    settings,
+  };
+}
+
+export function sourceJob(bundle, project) {
+  const {root, files} = project;
+  const text = new Map(Object.entries(bundle.files));
+  for (const [path, source] of files) {
+    if (text.has(path) || Object.hasOwn(bundle.binaryFiles, path)) {
+      throw new Error("Project file " + path + " also appears in the source-format bundle.");
+    }
+    if (path !== root) text.set(path, source);
+  }
+  return {
+    ...bundle.settings,
+    format: bundle.format,
+    path: root,
+    source: files.get(root),
+    files: Object.fromEntries(text),
+    binaryFiles: bundle.binaryFiles,
+  };
+}

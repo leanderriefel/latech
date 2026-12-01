@@ -1,5 +1,5 @@
 //! Filesystem-independent compiler inputs. Hosts own file access and policy.
-use crate::{CompileError, SourceMap};
+use crate::{CompileError, SourceMap, SourceText};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -58,6 +58,23 @@ pub struct InputSource {
     pub text: Rc<str>,
 }
 
+/// A physical TeX text snapshot. Raw bytes are available only to an explicitly
+/// selected classic-byte execution profile; legacy text loading stays UTF-8.
+#[derive(Debug, Clone)]
+pub struct InputSnapshot {
+    pub path: String,
+    pub text: SourceText,
+}
+
+impl From<InputSource> for InputSnapshot {
+    fn from(source: InputSource) -> Self {
+        Self {
+            path: source.path,
+            text: SourceText::utf8(source.text),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BinaryInputSource {
     pub path: String,
@@ -92,6 +109,16 @@ pub trait InputProvider {
     fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
         self.load(parent, requested).map(Some)
     }
+    /// Physical text lookup for classic-byte execution. Existing providers keep
+    /// their exact UTF-8 behavior until they explicitly implement raw snapshots.
+    fn try_load_source(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<InputSnapshot>, String> {
+        self.try_load(parent, requested)
+            .map(|source| source.map(Into::into))
+    }
     fn load_binary(&mut self, _parent: &str, requested: &str) -> Result<BinaryInputSource, String> {
         Err(format!(
             "binary input {requested:?} is not available from this provider"
@@ -122,7 +149,7 @@ pub trait InputProvider {
 #[derive(Default)]
 pub struct MemoryFiles {
     clock: Option<JobClock>,
-    files: HashMap<String, Rc<str>>,
+    files: HashMap<String, SourceText>,
     binary_files: HashMap<String, Rc<[u8]>>,
     managed_outputs: HashSet<String>,
 }
@@ -146,7 +173,13 @@ impl MemoryFiles {
     }
     pub fn insert(&mut self, path: &str, text: impl Into<Rc<str>>) -> Result<(), String> {
         let path = normalize_path(path)?;
-        self.files.insert(path, text.into());
+        self.files.insert(path, SourceText::utf8(text));
+        Ok(())
+    }
+    pub fn insert_bytes(&mut self, path: &str, bytes: impl Into<Vec<u8>>) -> Result<(), String> {
+        let path = normalize_path(path)?;
+        self.files
+            .insert(path, SourceText::from_bytes(bytes.into())?);
         Ok(())
     }
     pub fn insert_binary(&mut self, path: &str, data: impl Into<Rc<[u8]>>) -> Result<(), String> {
@@ -247,6 +280,26 @@ impl InputProvider for MemoryFiles {
             .ok_or_else(|| format!("input file {requested:?} was not found relative to {parent:?}"))
     }
     fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
+        self.try_load_source(parent, requested)?
+            .map(|source| {
+                if !source.text.is_utf8() {
+                    return Err(format!(
+                        "input file {:?} is not valid UTF-8; classic byte input is required",
+                        source.path
+                    ));
+                }
+                Ok(InputSource {
+                    path: source.path,
+                    text: Rc::clone(source.text.display_text()),
+                })
+            })
+            .transpose()
+    }
+    fn try_load_source(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<InputSnapshot>, String> {
         let requested = requested.replace('\\', "/");
         let directory = parent
             .rsplit_once('/')
@@ -259,9 +312,9 @@ impl InputProvider for MemoryFiles {
         let path = normalize_path(&joined)?;
         for candidate in [path.clone(), format!("{path}.tex")] {
             if let Some(text) = self.files.get(&candidate) {
-                return Ok(Some(InputSource {
+                return Ok(Some(InputSnapshot {
                     path: candidate,
-                    text: Rc::clone(text),
+                    text: text.clone(),
                 }));
             }
         }

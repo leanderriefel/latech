@@ -5,7 +5,7 @@ use super::{
     BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, MAX_INPUT_FILES,
     Macro, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, Undo,
 };
-use crate::{CompileError, GeneratedFile, InputSource, Origin, SourceFile, Span};
+use crate::{CompileError, GeneratedFile, InputSnapshot, InputSource, Origin, SourceText, Span};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -374,9 +374,10 @@ impl TexEngine<'_> {
 
     fn stream_source(
         &mut self,
-        loaded: InputSource,
+        loaded: InputSnapshot,
         origin: Origin,
     ) -> Result<usize, CompileError> {
+        let loaded_len = loaded.text.len();
         if self.source_map.sources.len() >= MAX_INPUT_FILES {
             return Err(self.source_map.error(origin, "input file count exceeded"));
         }
@@ -392,15 +393,15 @@ impl TexEngine<'_> {
             .map_or(0, |file| file.span.end + 1);
         let index = self.source_map.sources.len();
         self.input_bytes += loaded.text.len();
-        self.source_map.sources.push(SourceFile {
-            path: loaded.path,
-            span: Span {
+        self.source_map.push_source(
+            loaded.path,
+            loaded.text,
+            Span {
                 start: base,
-                end: base + loaded.text.len(),
+                end: base + loaded_len,
             },
-            text: loaded.text,
-            included_from: Some(origin),
-        });
+            Some(origin),
+        );
         self.source_map.stream_sources.push(index);
         Ok(index)
     }
@@ -430,16 +431,20 @@ impl TexEngine<'_> {
             })
         };
         let loaded = if let Some(file) = staged_file {
-            Some(InputSource {
+            Some(InputSnapshot {
                 path: self.streams.files[file].path.clone(),
-                text: Rc::from(self.streams.files[file].text.as_str()),
+                text: SourceText::utf8(self.streams.files[file].text.as_str()),
             })
         } else {
             let root = &self.source_map.sources[self.source_map.main_source].path;
             match self.provider.as_mut() {
-                Some(provider) => provider
-                    .try_load(root, name)
-                    .map_err(|message| self.source_map.error(origin, message))?,
+                Some(provider) => match self.input_mode {
+                    super::TexInputMode::ClassicBytes => provider.try_load_source(root, name),
+                    super::TexInputMode::Unicode => provider
+                        .try_load(root, name)
+                        .map(|source| source.map(Into::into)),
+                }
+                .map_err(|message| self.source_map.error(origin, message))?,
                 None => None,
             }
         };
@@ -512,7 +517,7 @@ impl TexEngine<'_> {
                     path: output.path.clone(),
                     text: Rc::from(output.text.as_str()),
                 };
-                stream.source = self.stream_source(loaded, origin)?;
+                stream.source = self.stream_source(loaded.into(), origin)?;
             }
         }
         let result =
@@ -552,14 +557,21 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Vec<TexToken>, CompileError> {
         let file = &self.source_map.sources[stream.source];
-        let text = Rc::clone(&file.text);
+        let text = self
+            .source_map
+            .source_text(stream.source)
+            .expect("recorded stream source");
         let base = file.span.start;
         let mut tokens = Vec::new();
         let mut depth = 0_usize;
         loop {
             let at_eof = stream.cursor >= text.len();
             let start = stream.cursor.min(text.len());
-            if self.input_mode == super::TexInputMode::Unicode && !text.is_char_boundary(start) {
+            if self.input_mode == super::TexInputMode::Unicode
+                && !text
+                    .as_utf8()
+                    .is_some_and(|text| text.is_char_boundary(start))
+            {
                 return Err(self.source_map.error(
                     origin,
                     "a rewritten stream left the read position inside a UTF-8 character",
@@ -592,10 +604,12 @@ impl TexEngine<'_> {
                 let mut cursor = start;
                 while cursor < end {
                     let ch = match self.input_mode {
-                        super::TexInputMode::Unicode => text[cursor..end]
-                            .chars()
-                            .next()
-                            .expect("nonempty Unicode read line"),
+                        super::TexInputMode::Unicode => {
+                            text.as_utf8().expect("Unicode source snapshot")[cursor..end]
+                                .chars()
+                                .next()
+                                .expect("nonempty Unicode read line")
+                        }
                         super::TexInputMode::ClassicBytes => char::from(text.as_bytes()[cursor]),
                     };
                     let next = cursor
@@ -640,7 +654,7 @@ impl TexEngine<'_> {
                 }
             } else {
                 let saved = (
-                    Rc::clone(&self.source),
+                    self.source.clone(),
                     self.source_base,
                     self.source_limit,
                     self.source_index,
@@ -649,7 +663,7 @@ impl TexEngine<'_> {
                     self.synthetic_endline_consumed,
                     self.input_line,
                 );
-                self.source = Rc::clone(&text);
+                self.source = text.clone();
                 self.source_base = base;
                 self.source_limit = next;
                 self.source_index = stream.source;

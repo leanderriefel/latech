@@ -1,3 +1,5 @@
+import { checkSourcePayload, isRecord, RequestError } from "./source-request.js";
+
 const MAX_PROJECT_BYTES = 1_048_576;
 const MAX_FILES = 1024;
 const encoder = new TextEncoder();
@@ -19,19 +21,6 @@ function getEngine() {
     throw error;
   });
   return enginePromise;
-}
-
-class RequestError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
-
-function isRecord(value) {
-  if (value === null || typeof value !== "object") return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function isRequestId(id) {
@@ -61,6 +50,14 @@ function checkPath(path, budget) {
 function readJob(message) {
   if (!isRecord(message) || !isRequestId(message.id)) {
     throw new RequestError("request", "Every engine request needs a numeric or string id");
+  }
+  if (message.type === "probe") return { type: message.type };
+  if (message.type === "compile-source") {
+    const request = message.request;
+    checkSourcePayload(request);
+    const path = request.path === undefined ? "main.tex" : request.path;
+    checkPath(request.format.path, checkPath(path, MAX_PROJECT_BYTES));
+    return { type: message.type, path, request };
   }
   const { type, source, path = "main.tex", files, displayMode } = message;
   if (!["analyze", "compile", "math"].includes(type)) {
@@ -100,7 +97,28 @@ function warnings(sourceMap, path) {
   }));
 }
 
-function runJob(engine, { type, source, path, files, displayMode }) {
+function supportsSourcePdf(engine) {
+  return engine.supportsSourcePdf === true && typeof engine.compileSourcePdf === "function";
+}
+
+function runJob(engine, { type, source, path, files, displayMode, request }) {
+  if (type === "probe") {
+    return { backend: ready, supportsSourcePdf: supportsSourcePdf(engine) };
+  }
+  if (type === "compile-source") {
+    if (!supportsSourcePdf(engine)) {
+      throw new RequestError("sourcePdfUnavailable", "This Latech WASM module does not support source-format PDF compilation");
+    }
+    const { diagnostics: diagnosticCount, ...result } = engine.compileSourcePdf(request);
+    return {
+      ...result,
+      path,
+      diagnostics: warnings(result.sourceMap, path),
+      diagnosticCount,
+      backend: ready,
+      profile: { mode: "source-format", formatPath: request.format.path, backend: request.backend ?? "native" },
+    };
+  }
   if (type === "analyze") {
     const result = engine.analyze(source);
     const diagnostics = result.diagnostics.map((diagnostic) => ({ ...diagnostic, path }));
@@ -141,16 +159,21 @@ async function respond(message) {
 
   try {
     const result = runJob(loaded.engine, job);
-    const transfer = job.type === "compile" ? [result.pdf.buffer] : [];
+    const transfer = result.pdf ? [result.pdf.buffer] : [];
     self.postMessage({ id, ok: true, result }, transfer);
   } catch (error) {
     if (error instanceof loaded.ParseError) {
       const { code, message, span, localSpan, range, notes, sourceMap, inputOffset } = error;
+      const path = job.type === "compile-source" && code === "format" ? job.request.format.path : job.path;
       const diagnostics = [
-        { code, message, severity: "error", path: error.path ?? job.path, span, localSpan, range, notes, inputOffset },
+        { code, message, severity: "error", path: error.path ?? path, span, localSpan, range, notes, inputOffset },
         ...warnings(sourceMap, job.path),
       ];
       replyError(id, code, message, { diagnostics, sourceMap, backend: ready });
+      return;
+    }
+    if (error instanceof RequestError || (job.type === "compile-source" && error instanceof TypeError)) {
+      replyError(id, error.code ?? "request", error.message, { backend: ready });
       return;
     }
     enginePromise = undefined;

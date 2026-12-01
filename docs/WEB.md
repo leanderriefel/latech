@@ -28,6 +28,40 @@ The preview serves the app files and their generated runtime modules on
 to choose a different port, or use `0` to let the OS choose one. The server
 prints both URLs and its process ID. Press Ctrl+C when finished.
 
+## Source-format Workbench projects
+
+The Workbench's **Source format** profile takes a saved native `.ltf` from the
+same core revision and a local resource bundle. In that profile the worker
+executes the saved kernel and paints its shipouts with the Rust PDF backend.
+Its build details identify the format and the chosen renderer. The bundle stays
+in the page's memory, so selecting the profile after a reload requires loading
+the bundle again.
+
+Try a two-page job that uses rules and an output routine:
+
+```powershell
+cargo build --release --locked -p latech-cli
+New-Item -ItemType Directory -Force target/workbench-example
+./target/release/latech make-format examples/format/init.tex -o target/workbench-example/kernel.ltf
+'{"version":1,"name":"Two rule pages","format":"kernel.ltf"}' |
+  Set-Content -Encoding utf8 target/workbench-example/latech-source.json
+node scripts/web.mjs build workbench
+node scripts/web.mjs serve
+```
+
+In Workbench, open **File actions**, import `examples/format/pages.tex`, and
+select it as the root. Choose **Source format** and **Load bundle**, then
+use **Select flat bundle files** to select both files in
+`target/workbench-example`. Choose **Compile PDF**.
+
+For installed LaTeX projects, the bundle manifest can map virtual path names to
+relative bundle files in `files` and `binaryFiles`. Supply TeX resources in
+`files`, and font metrics, Type1 programs, encodings, and dvips headers in
+`binaryFiles`. Set `searchRoots`, `fontMap`, `encodings`, `backend`, and
+`psHeaders` as required by the job. The source job inherits the input mode of
+the format. Read the [source-format API](../packages/latech-math/README.md)
+for the available options and resource limits.
+
 ## Fast Math benchmark
 
 The local benchmark compares the same 144 supported expressions against

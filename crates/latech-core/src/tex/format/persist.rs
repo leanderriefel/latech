@@ -2,10 +2,10 @@
 //! deliberately stay outside this codec.
 use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION, MAX_NATIVE_FORMAT_BYTES};
 use super::*;
-use crate::{BinarySource, ExpansionTrace};
+use crate::{BinarySource, ExpansionTrace, RawSourceSnapshot, SourceFile};
 
 const MAGIC: &[u8; 8] = b"LTFMT\0\r\n";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const HEADER_BYTES: usize = 8 + 4 + 32 + 8 + 16;
 const ABI: &str = env!("LATECH_NATIVE_FORMAT_ABI");
 
@@ -144,6 +144,9 @@ impl TexFormat {
             _ => return reader.fail("unknown stored input character mode"),
         };
         read_source_map(reader)?;
+        if input_mode == TexInputMode::Unicode && !reader.source_map.raw_sources.is_empty() {
+            return reader.fail("Unicode format contains a raw source snapshot");
+        }
         let fonts = fonts::State::decode_format(reader)?;
         let characters = characters::State::decode_format(reader)?;
         let measurements = dimensions::State::decode_format(reader)?;
@@ -248,7 +251,9 @@ impl TexFormat {
             .source_map
             .sources
             .iter()
-            .try_fold(0usize, |total, file| total.checked_add(file.text.len()))
+            .try_fold(0usize, |total, file| {
+                total.checked_add(file.span.end - file.span.start)
+            })
             .and_then(|total| {
                 reader
                     .source_map
@@ -338,9 +343,10 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
         writer.string(name)?;
     }
     writer.usize(map.sources.len())?;
-    for file in &map.sources {
+    for (index, file) in map.sources.iter().enumerate() {
         writer.string(&file.path)?;
-        writer.text(&file.text)?;
+        let source = map.source_text(index).ok_or("missing source snapshot")?;
+        writer.source_text(&source)?;
         writer.usize(file.span.start)?;
         writer.usize(file.span.end)?;
         writer.bool(file.included_from.is_some())?;
@@ -386,21 +392,24 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         return reader.fail("native format has no source provenance");
     }
     let mut sources = reader.vector(count)?;
+    let mut raw_sources = reader.vector(count)?;
     let mut base = 0usize;
     let mut total_bytes = 0usize;
-    for _ in 0..count {
+    for index in 0..count {
         let path = reader.string()?;
-        let text = reader.text()?;
+        let snapshot = reader.source_text()?;
+        let text = Rc::clone(snapshot.display_text());
+        let physical_len = snapshot.len();
         let span = Span {
             start: reader.usize()?,
             end: reader.usize()?,
         };
         total_bytes = total_bytes
-            .checked_add(text.len())
+            .checked_add(physical_len)
             .ok_or("native format source byte overflow")?;
         if total_bytes > MAX_INPUT_BYTES
             || span.start != base
-            || span.end.checked_sub(span.start) != Some(text.len())
+            || span.end.checked_sub(span.start) != Some(physical_len)
         {
             return reader.fail("invalid immutable source span");
         }
@@ -419,8 +428,15 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
             span,
             included_from,
         });
+        if !snapshot.is_utf8() {
+            raw_sources.push(RawSourceSnapshot {
+                source: index,
+                text: snapshot,
+            });
+        }
     }
     reader.source_map.sources = sources;
+    reader.source_map.raw_sources = raw_sources;
     let main_source = reader.usize()?;
     if main_source >= count {
         return reader.fail("invalid format main source");

@@ -1,8 +1,8 @@
 //! Host policy and publication for real source-profile shipout PDFs.
 use latech_core::{
-    BinarySource, InputProvider, ProjectError, ShippedItem, SourceMap, TexEngine, TexFontSnapshot,
-    TexFontSource, TexInputMode, TexTokenKind, Type1Encoding, Type1Font,
-    glyph_name_to_unicode_strict, glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
+    BinarySource, InputProvider, ProjectError, SourceMap, TexEngine, TexFontSnapshot,
+    TexFontSource, TexInputMode, Type1Encoding, Type1Font, glyph_name_to_unicode_strict,
+    glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
 };
 use latech_host::{LocalFiles, TexLiveTree};
 use latech_pdf::{
@@ -20,7 +20,7 @@ use std::{
 
 mod font_map;
 
-const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--managed-output path] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\nSource execution and real shipouts; font-program bindings are explicit. --dvips-map reads supplied PFB and literal ReEncodeFont records for otherwise unbound TFM names. --format restores an explicitly selected native snapshot for this engine revision; it is exclusive with --init and inherits its saved input mode. Search roots and output grants are supplied by the current command. Input defaults to Unicode scalars; classic-bytes passes physical UTF-8 bytes through TeX catcodes. Source files must still be valid UTF-8. --texmf-tree parses directory/ls-R once for init and job: local/-I roots precede ordered trees, text searches tex/latex then tex/generic, and TFM metrics search fonts/tfm. Equal-tier collisions require disambiguation; database names match exactly. This bounded LaTeX policy does not read kpathsea configuration, scan directories, or discover graphics/font programs. The optional bounded dvips backend executes supplied tex.pro and discovered header programs, then actual page/paint procedures; tex.pro requires an explicit --ps-header capability. General PostScript fonts, IO and other special forms are unsupported. Unimplemented executed operations fail before PDF/AUX publication. See docs/SOURCE-PDF.md.\n";
+const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--managed-output path] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\nSource execution and real shipouts; font-program bindings are explicit. --dvips-map reads supplied PFB and literal ReEncodeFont records for otherwise unbound TFM names. --format restores an explicitly selected native snapshot for this engine revision; it is exclusive with --init and inherits its saved input mode. Search roots and output grants are supplied by the current command. Input defaults to Unicode scalars; classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. --texmf-tree parses directory/ls-R once for init and job: local/-I roots precede ordered trees, text searches tex/latex then tex/generic, and TFM metrics search fonts/tfm. Equal-tier collisions require disambiguation; database names match exactly. This bounded LaTeX policy does not read kpathsea configuration, scan directories, or discover graphics/font programs. The optional bounded dvips backend executes supplied tex.pro and discovered header programs, then actual page/paint procedures; tex.pro requires an explicit --ps-header capability. General PostScript fonts, IO and other special forms are unsupported. Unimplemented executed operations fail before PDF/AUX publication. See docs/SOURCE-PDF.md.\n";
 
 struct Config {
     input: PathBuf,
@@ -221,67 +221,24 @@ struct Executed {
 }
 
 fn execute(engine: &mut TexEngine<'_>) -> Result<Executed, ProjectError> {
-    let result = (|| {
-        while let Some(token) = engine.next()? {
-            if !super::initialization_output_allowed(engine, token.kind) {
-                let description = match token.kind {
-                    TexTokenKind::Control(id) => format!("control sequence \\{}", engine.name(id)),
-                    kind => format!("{kind:?}"),
-                };
-                return Err(engine.source_map().error(
-                    token.origin,
-                    format!("source PDF execution left unsupported document output: {description}"),
-                ));
-            }
+    let mut execution = latech_pdf::execute_source(engine)?;
+    let render = match execution.prepare_render_data(engine) {
+        Ok(render) => render,
+        Err(error) => {
+            return Err(ProjectError {
+                error,
+                source_map: Box::new(execution.map),
+            });
         }
-        let mut pages = SourcePdfPages::new(engine.take_shipped_pages());
-        let mut needed = BTreeMap::<u16, BTreeSet<char>>::new();
-        for page_index in 0..pages.pages().len() {
-            let items = pages
-                .display_list(page_index)
-                .map_err(|error| engine.source_map().error(error.origin, error.message))?;
-            for item in items.iter() {
-                if let ShippedItem::Glyph {
-                    font,
-                    character,
-                    components,
-                    ..
-                } = item
-                {
-                    let chars = needed.entry(*font).or_default();
-                    chars.insert(*character);
-                    if let Some(parts) = components {
-                        chars.extend(parts.iter().map(|part| part.character));
-                    }
-                }
-            }
-        }
-        let mut fonts = BTreeMap::new();
-        for &id in needed.keys() {
-            let font = engine.font_snapshot(id).ok_or_else(|| {
-                engine.source_map().error(
-                    engine.source_map().main_origin(),
-                    format!("shipout references unknown font ID {id}"),
-                )
-            })?;
-            fonts.insert(id, font);
-        }
-        Ok((pages, fonts, needed))
-    })();
-    match result {
-        Ok((pages, fonts, needed)) => Ok(Executed {
-            pages,
-            fonts,
-            needed,
-            diagnostics: engine.diagnostic_count(),
-            paragraphs: engine.paragraph_statistics(),
-            map: engine.take_source_map(),
-        }),
-        Err(error) => Err(ProjectError {
-            error,
-            source_map: Box::new(engine.take_source_map()),
-        }),
-    }
+    };
+    Ok(Executed {
+        pages: execution.pages,
+        fonts: render.fonts,
+        needed: render.needed,
+        map: execution.map,
+        diagnostics: execution.diagnostics,
+        paragraphs: execution.paragraphs,
+    })
 }
 
 fn report(error: &ProjectError) {
@@ -559,7 +516,17 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     if let Some(path) = &mut config.format {
         *path = fs::canonicalize(&path)?;
     }
-    let source = super::native_format::read_source(&config.input)?;
+    // Explicit initialization already has a known mode. Validate its main
+    // input before spending work constructing the format. A saved format must
+    // first supply its inherited mode before raw input can be interpreted.
+    let source = if config.format.is_none() {
+        Some(super::native_format::read_source_snapshot(
+            &config.input,
+            config.input_mode.unwrap_or_default(),
+        )?)
+    } else {
+        None
+    };
     let parent = config.input.parent().ok_or("job input has no parent")?;
     let mut files = LocalFiles::new(parent);
     for root in &config.roots {
@@ -572,13 +539,17 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         files.manage_output(&parent.join(path))?;
     }
     let initialized = initialize(&config, &mut files)?;
+    let mode = initialized.as_ref().map_or_else(
+        || config.input_mode.unwrap_or_default(),
+        |init| init.format.input_mode(),
+    );
+    let source = match source {
+        Some(source) => source,
+        None => super::native_format::read_source_snapshot(&config.input, mode)?,
+    };
     let mut job = {
         let mut engine = if let Some(init) = &initialized {
-            match init.format.start_job_with_provider(
-                &source,
-                &config.input.to_string_lossy(),
-                &mut files,
-            ) {
+            match init.format.start_job_with_source(source, &mut files) {
                 Ok(engine) => engine,
                 Err(error) => {
                     super::report_project_error(init.format.source_map(), &error);
@@ -586,11 +557,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                 }
             }
         } else {
-            TexEngine::initialization_with_provider(
-                &source,
-                &config.input.to_string_lossy(),
-                &mut files,
-            )
+            TexEngine::initialization_with_source(source, mode, &mut files)?
         };
         if let Some(mode) = config.input_mode {
             engine.set_input_mode(mode)?;
@@ -616,7 +583,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
             for (index, source) in job.map.sources.iter().enumerate() {
                 if index > job.map.main_source
                     && same_path(&source.path, &generated.path)
-                    && source.text.as_ref() == generated.text
+                    && job.map.source_bytes(source.span) == Some(generated.text.as_bytes())
                     && !job.map.generated_sources.contains(&index)
                 {
                     job.map.generated_sources.push(index);

@@ -16,6 +16,7 @@ mod math_render;
 mod project;
 mod raster_png;
 mod source;
+mod source_text;
 mod syntax;
 mod tex;
 mod tex_box_render;
@@ -38,14 +39,15 @@ pub use math_raster::{
 };
 pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
 pub use project::{
-    BinaryFileInfo, BinaryInputSource, InputProvider, InputSource, JobClock, MemoryFiles,
-    ProjectError,
+    BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
+    MemoryFiles, ProjectError,
 };
 pub use raster_png::encode_png_rgba;
 pub use source::{
     BinarySource, CompileError, ExpansionTrace, GeneratedFile, LineIndex, Origin, Position,
-    SourceFile, SourceMap, SourceRun, Span, TraceNote,
+    RawSourceSnapshot, SourceFile, SourceMap, SourceRun, Span, TraceNote,
 };
+pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
 pub use syntax::{Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse};
 pub use tex::{
     CatCode, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET, MAX_EXPANSION_DEPTH,

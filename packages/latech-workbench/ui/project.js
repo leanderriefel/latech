@@ -155,7 +155,8 @@ export function openProject(example) {
     files.has(example.root) ? example.root : files.keys().next().value;
   const active = hadFiles && files.has(saved.active) ? saved.active : root;
   const tabs = hadFiles && Array.isArray(saved.tabs) ? saved.tabs.filter(path => files.has(path)) : [];
-  return {id: example.id, name: example.name, files, root, active, tabs: [...new Set([...tabs, active])]};
+  const profile = saved?.profile === "source-format" ? "source-format" : "article";
+  return {id: example.id, name: example.name, files, root, active, tabs: [...new Set([...tabs, active])], profile};
 }
 
 export function saveProject(project) {
@@ -165,6 +166,7 @@ export function saveProject(project) {
       root: project.root,
       active: project.active,
       tabs: project.tabs,
+      profile: project.profile,
     }));
     localStorage.setItem(storagePrefix + ".active", JSON.stringify(project.id));
     return true;

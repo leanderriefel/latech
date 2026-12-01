@@ -98,19 +98,27 @@ expand environment paths, scan directories, or discover graphics/font programs.
 Both `make-format` and `source-pdf` support these explicit trees.
 
 `--input-mode classic-bytes` selects the classic TeX input boundary for both
-initialization and its restored job: each physical UTF-8 byte is a character
+initialization and its restored job: each physical byte is a character
 0..255 before lazy `^^` decoding and category lookup. Use this with unchanged
 8-bit LaTeX kernels and their `inputenc`/UTF-8 macros. The default `unicode` mode
 continues to read Unicode scalar values for existing native and extended uses.
 Already scanned macro tokens retain their values and categories in both modes.
 Formats retain their selected mode and reject a conflicting override.
 
-Source snapshots, includes, virtual files and numbered read streams must still
-be valid UTF-8 at the host boundary. This option does not transcode, replace or
-accept raw non-UTF-8 files; `^^hh` can represent any individual TeX byte. Raw
-byte-backed source files require a separate host/source-map extension. Stored
-origins retain exact physical byte ranges, including individual UTF-8 bytes;
-Unicode diagnostic positions cover the enclosing source character.
+Classic mode also accepts non-UTF-8 main files, includes and numbered read
+streams through the physical-source provider API. `MemoryFiles::insert_bytes`
+supplies the same input boundary for virtual files. Execution retains every
+original byte; it never guesses an encoding or scans a transcoded display.
+Unicode mode and the existing text provider APIs remain strict UTF-8.
+
+Source maps keep physical bytes and spans separately from display text. A
+non-UTF-8 snapshot displays valid UTF-8 runs unchanged and invalid bytes as
+`^^hh`, with an indexed mapping to valid Unicode diagnostic positions. The
+16 MiB physical input limit bounds its display to at most 64 MiB and its
+byte-to-display index to approximately 3 MiB. UTF-8 snapshots keep the original
+shared-string path without that index. Native formats retain the physical
+bytes and rebuild the display index under the decoder's allocation budget.
+Generated outputs remain bounded text/`^^` output, not arbitrary binary writes.
 
 ## Explicit dvips resources and native procedure transport
 

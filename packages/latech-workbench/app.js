@@ -2,24 +2,32 @@ import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {activeExample, canonicalPath, checkPathAvailable, examples, fileName, fileTree, openProject, saveProject} from "./ui/project.js";
+import {readSourceBundle, sourceJob} from "./ui/source-bundle.js";
 
 const byId = id => document.getElementById(id);
 const rootSelect = byId("root-file");
+const profileSelect = byId("build-profile");
 const compileButton = byId("compile");
 const fileMenu = byId("file-menu");
 const examplesDialog = byId("examples-dialog");
 const fileDialog = byId("file-dialog");
 const deleteDialog = byId("delete-dialog");
+const bundleDialog = byId("bundle-dialog");
 const filePath = byId("file-path");
 const sourceExtensions = /\.(?:tex|sty|cls|bib|ltx|def|cfg|clo|bst|txt|fd|dtx|ins)$/i;
-const articleProfile = "Browser article";
+const profileNames = {article: "Browser article", "source-format": "Source format"};
 
 let project = openProject(activeExample());
 const collapsedFolders = new Set();
 let workerModule;
 let engine;
 let backend;
+let sourceCapability = "checking";
+let sourceBundle;
+let probePending = false;
+let bundleLoadRequest = 0;
 let build = null;
+let renderedBuild;
 let pdf = null;
 let revision = 0;
 let buildRequest = 0;
@@ -45,8 +53,11 @@ function status(message, error = false) {
 function setEngineState(value) {
   if (value) backend = value;
   const name = byId("engine-status");
-  name.textContent = backend?.state === "ready" ? "Article profile · WebAssembly" :
-    backend?.state === "unavailable" ? "Engine unavailable" : "Starting WebAssembly…";
+  if (backend?.state === "ready") {
+    name.textContent = profileNames[project.profile] + " · WebAssembly";
+  } else {
+    name.textContent = backend?.state === "unavailable" ? "Engine unavailable" : "Starting WebAssembly…";
+  }
 }
 
 async function request(type, payload) {
@@ -54,6 +65,58 @@ async function request(type, payload) {
   const {createEngineClient} = await workerModule;
   engine ??= createEngineClient();
   return engine.request(type, payload);
+}
+
+function sourceProfileIssue() {
+  if (project.profile !== "source-format") return null;
+  if (sourceCapability === "checking") {
+    return {heading: "Checking engine support", text: "WebAssembly is loading in this browser."};
+  }
+  if (sourceCapability === "unsupported") {
+    return {heading: "Source format unavailable", text: "This WebAssembly build does not provide source-format compilation."};
+  }
+  if (sourceCapability === "unavailable") {
+    return {heading: "Engine could not start", text: "Retry the engine to check source-format support."};
+  }
+  if (!sourceBundle) {
+    return {heading: "Bundle required", text: "Load a local source-format bundle to compile this project."};
+  }
+  return null;
+}
+
+function renderSourceProfile() {
+  const active = project.profile === "source-format";
+  byId("source-profile").hidden = !active;
+  setEngineState();
+  if (!active) return;
+  const issue = sourceProfileIssue();
+  byId("source-profile-name").textContent = sourceBundle?.name ?? "Source-format bundle";
+  byId("source-profile-status").textContent = issue?.text ??
+    sourceBundle.format.path + " · " + (sourceBundle.settings.backend ?? "native") +
+    " · " + sourceBundle.resourceCount + (sourceBundle.resourceCount === 1 ? " resource" : " resources");
+  byId("manage-source-bundle").disabled = sourceCapability === "checking" || sourceCapability === "unsupported";
+  byId("manage-bundle-label").textContent = sourceCapability === "unavailable" ? "Retry engine" :
+    sourceBundle ? "Change bundle" : "Load bundle";
+}
+
+async function probeEngine() {
+  if (probePending) return;
+  probePending = true;
+  sourceCapability = "checking";
+  renderBuild();
+  try {
+    const result = await request("probe");
+    setEngineState(result.backend);
+    sourceCapability = result.supportsSourcePdf ? "ready" : "unsupported";
+  } catch (error) {
+    setEngineState(error.backend);
+    sourceCapability = error.code === "request" ? "unsupported" : "unavailable";
+  } finally {
+    probePending = false;
+    renderBuild();
+    const issue = sourceProfileIssue();
+    if (issue) status(issue.text);
+  }
 }
 
 function storeProject() {
@@ -217,6 +280,7 @@ function renderProject() {
   const options = Array.from(project.files.keys()).sort().map(path => new Option(path, path));
   rootSelect.replaceChildren(...options);
   rootSelect.value = project.root;
+  profileSelect.value = project.profile;
   editor.open(project.active, project.files.get(project.active));
   renderTabs();
 }
@@ -267,15 +331,22 @@ function scheduleAnalysis() {
 
 function renderBuild() {
   const waiting = build?.status === "working";
-  compileButton.disabled = waiting;
+  const blocked = sourceProfileIssue();
+  compileButton.disabled = waiting || Boolean(blocked);
+  compileButton.setAttribute("aria-busy", waiting);
   byId("compile-label").textContent = waiting ? "Compiling…" : "Compile PDF";
   let state = "idle";
-  if (waiting) state = "working";
+  if (blocked) state = "blocked";
+  else if (waiting) state = "working";
   else if (build?.status === "failed" && build.revision === revision) state = "failed";
   else if (pdf?.revision === revision) state = "ready";
-  else if (pdf || revision) state = "stale";
-  updatePreview(pdf, state);
-  updateBuild(build, project, openFile);
+  else if (pdf || build?.status === "obsolete") state = "stale";
+  updatePreview(pdf, state, blocked);
+  if (build !== renderedBuild) {
+    updateBuild(build, project, openFile);
+    renderedBuild = build;
+  }
+  renderSourceProfile();
 }
 
 function sourceChanged() {
@@ -284,7 +355,15 @@ function sourceChanged() {
   saveSoon();
   scheduleAnalysis();
   renderBuild();
-  if (build?.status !== "working") status("Source changed. Compile to update the PDF.");
+  if (build?.status !== "working") status(sourceProfileIssue()?.text ?? "Source changed. Compile to update the PDF.");
+}
+
+function clearBuild() {
+  ++buildRequest;
+  build = null;
+  compilerDiagnostics = [];
+  if (pdf) URL.revokeObjectURL(pdf.url);
+  pdf = null;
 }
 
 function replacePdf(output, path) {
@@ -295,27 +374,58 @@ function replacePdf(output, path) {
   if (previous) URL.revokeObjectURL(previous.url);
 }
 
+function reportCompilation(diagnostics) {
+  const texOutput = [];
+  compilerDiagnostics = [];
+  for (const diagnostic of diagnostics) {
+    const message = diagnostic.message;
+    const write = /^TeX write(?: \(log\))?: /.exec(message);
+    if (diagnostic.severity === "warning" && write && !/\bwarning\b/i.test(message)) {
+      texOutput.push(message.slice(write[0].length));
+    } else {
+      compilerDiagnostics.push({...diagnostic, kind: "Compiler"});
+    }
+  }
+  return texOutput;
+}
+
 async function compile() {
   if (build?.status === "working") return;
+  const issue = sourceProfileIssue();
+  if (issue) {
+    status(issue.text);
+    return;
+  }
   const id = ++buildRequest;
   const path = project.root;
-  const source = project.files.get(path);
-  const files = Object.fromEntries(Array.from(project.files).filter(([filename]) => filename !== path));
+  const profile = project.profile;
+  const sourceFormat = profile === "source-format";
   const submitted = revision;
   const start = performance.now();
-  build = {status: "working", path, revision: submitted, profile: articleProfile, backend};
+  build = {status: "working", path, revision: submitted, profile: profileNames[profile], backend};
+  if (sourceFormat) {
+    build.format = sourceBundle.format.path;
+    build.driver = sourceBundle.settings.backend ?? "native";
+  }
   compilerDiagnostics = [];
   renderBuild();
   renderProblems();
   status("Compiling " + path + "…");
   try {
-    const result = await request("compile", {source, path, files});
+    const result = sourceFormat ? await request("compile-source", sourceJob(sourceBundle, project)) :
+      await request("compile", {
+        source: project.files.get(path), path,
+        files: Object.fromEntries(Array.from(project.files).filter(([filename]) => filename !== path)),
+      });
     if (id !== buildRequest) return;
     setEngineState(result.backend);
     if (submitted === revision) {
       replacePdf(result, path);
-      compilerDiagnostics = (result.diagnostics ?? []).map(item => ({...item, kind: "Compiler"}));
-      build = {...build, status: "compiled", elapsed: performance.now() - start, backend, sourceMap: result.sourceMap};
+      const texOutput = reportCompilation(result.diagnostics ?? []);
+      build = {
+        ...build, status: "compiled", elapsed: performance.now() - start, backend,
+        sourceMap: result.sourceMap, inputMode: result.inputMode, texOutput,
+      };
       status("Compiled " + path + ".");
     } else {
       build = {...build, status: "obsolete", elapsed: performance.now() - start, backend};
@@ -326,8 +436,8 @@ async function compile() {
     setEngineState(error.backend ?? {label: "Latech WASM", state: backend?.state ?? "unavailable"});
     if (submitted === revision) {
       const diagnostics = error.diagnostics?.length ? error.diagnostics : [{message: error.message, code: error.code, severity: "error"}];
-      compilerDiagnostics = diagnostics.map(item => ({...item, kind: "Compiler"}));
-      build = {...build, status: "failed", elapsed: performance.now() - start, backend, sourceMap: error.sourceMap};
+      const texOutput = reportCompilation(diagnostics);
+      build = {...build, status: "failed", elapsed: performance.now() - start, backend, sourceMap: error.sourceMap, texOutput};
       setOutput("problems");
       status("Build failed. See Problems for details.", true);
     } else {
@@ -339,17 +449,55 @@ async function compile() {
   renderBuild();
 }
 
+function changeProfile() {
+  project.profile = profileSelect.value;
+  clearBuild();
+  sourceChanged();
+  if (!sourceProfileIssue()) status(profileNames[project.profile] + " profile selected. Compile to preview.");
+}
+
+function bundleFeedback(text, error = false) {
+  const feedback = byId("bundle-feedback");
+  feedback.textContent = text;
+  feedback.dataset.tone = error ? "error" : "neutral";
+}
+
+function manageBundle() {
+  if (sourceCapability === "unavailable") {
+    void probeEngine();
+    return;
+  }
+  bundleFeedback(sourceBundle ? "Current bundle " + sourceBundle.name + "." :
+    "Bundle resources are kept in memory until you reload or close the workbench.");
+  bundleDialog.showModal();
+}
+
+async function importBundle(input, folder) {
+  const selected = Array.from(input.files);
+  input.value = "";
+  if (!selected.length) return;
+  const id = ++bundleLoadRequest;
+  bundleFeedback("Reading local bundle…");
+  try {
+    const bundle = await readSourceBundle(selected, folder);
+    if (id !== bundleLoadRequest || !bundleDialog.open) return;
+    sourceBundle = bundle;
+    bundleDialog.close();
+    clearBuild();
+    sourceChanged();
+    status("Loaded " + bundle.name + ". Compile to preview.");
+  } catch (error) {
+    if (id === bundleLoadRequest && bundleDialog.open) bundleFeedback(error.message, true);
+  }
+}
+
 function selectExample(example) {
   examplesDialog.close();
   if (project.id === example.id) return;
   storeProject();
   project = openProject(example);
   revision = 0;
-  ++buildRequest;
-  build = null;
-  compilerDiagnostics = [];
-  if (pdf) URL.revokeObjectURL(pdf.url);
-  pdf = null;
+  clearBuild();
   collapsedFolders.clear();
   editor.reset();
   setPane("source");
@@ -357,6 +505,7 @@ function selectExample(example) {
   renderProject();
   storeProject();
   scheduleAnalysis();
+  renderBuild();
   void compile();
 }
 
@@ -505,6 +654,14 @@ installIcons();
 if (/Mac|iPhone|iPad/.test(navigator.platform)) byId("compile-shortcut").textContent = "⌘ ↵";
 byId("open-examples").addEventListener("click", showExamples);
 compileButton.addEventListener("click", compile);
+profileSelect.addEventListener("change", changeProfile);
+byId("manage-source-bundle").addEventListener("click", manageBundle);
+bundleDialog.addEventListener("close", () => { ++bundleLoadRequest; });
+for (const [action, picker, folder] of [["choose-bundle-folder", "bundle-folder-input", true], ["choose-bundle-files", "bundle-files-input", false]]) {
+  const input = byId(picker);
+  byId(action).addEventListener("click", () => input.click());
+  input.addEventListener("change", () => importBundle(input, folder));
+}
 byId("view-problems").addEventListener("click", showProblems);
 rootSelect.addEventListener("change", () => {
   project.root = rootSelect.value;
@@ -559,4 +716,5 @@ window.addEventListener("pagehide", event => {
 renderProject();
 storeProject();
 scheduleAnalysis();
+void probeEngine();
 void compile();

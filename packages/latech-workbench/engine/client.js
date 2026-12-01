@@ -1,3 +1,5 @@
+import { checkSourcePayload, RequestError } from "./source-request.js";
+
 export class EngineRequestError extends Error {
   constructor({ message, code, diagnostics = [], sourceMap, backend }, options) {
     super(message, options);
@@ -67,12 +69,20 @@ export function createEngineClient() {
         }
         const id = ++sequence;
         try {
+          let message;
+          if (type === "compile-source") {
+            checkSourcePayload(input);
+            message = { id, type, request: input };
+          } else {
+            message = { ...input, type, id };
+          }
           const instance = getWorker();
           pending.set(id, { resolve, reject });
-          instance.postMessage({ ...input, type, id });
+          instance.postMessage(message);
         } catch (error) {
           pending.delete(id);
-          const code = worker ? "workerProtocol" : "workerUnavailable";
+          const workerCode = worker ? "workerProtocol" : "workerUnavailable";
+          const code = error instanceof RequestError ? error.code : workerCode;
           reject(new EngineRequestError({ code, message: error.message }, { cause: error }));
         }
       });

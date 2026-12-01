@@ -24,6 +24,7 @@ mod json;
 mod compiler;
 mod protocol;
 mod server_transport;
+mod source_diagnostics;
 mod uri;
 use compiler::CompileQueue;
 use json::ToJson;
@@ -1459,6 +1460,7 @@ struct CompileJob {
     generation: u64,
     raw: Vec<Diagnostic>,
     overlays: Vec<(PathBuf, Arc<str>)>,
+    source_profile: Option<Arc<source_diagnostics::Profile>>,
 }
 
 fn raw_diagnostics(
@@ -1525,8 +1527,9 @@ fn publish_document(
     publish(output, uri.clone(), Some(document.version), raw.clone())?;
     // The compiler is intentionally separate from raw-source diagnostics. It
     // executes TeX category codes and may do substantially more work than parse.
-    if document.compiler_candidate
-        && let Err(error) = compiler.submit(CompileJob {
+    let source_profile = compiler.source_profile(uri.as_str());
+    if (source_profile.is_some() || document.compiler_candidate)
+        && let Err((job, error)) = compiler.submit(CompileJob {
             uri,
             text: Arc::clone(&document.text),
             version: document.version,
@@ -1536,9 +1539,10 @@ fn publish_document(
                 .iter()
                 .filter_map(|(uri, doc)| Some((file_uri_path(uri).ok()?, Arc::clone(&doc.text))))
                 .collect(),
+            source_profile,
         })
     {
-        eprintln!("latech-lsp: {error}");
+        compiler::rejected(*job, error, versions, output);
     }
     Ok(())
 }
@@ -1553,7 +1557,7 @@ fn indexed_range(index: &LineIndex<'_>, span: Span) -> Option<Range> {
 }
 
 fn execution_location(root: &Uri, map: &SourceMap, span: Span) -> Option<Location> {
-    let (file, local) = map.locate(span)?;
+    let (file, local) = map.locate_display(span)?;
     let uri = if map.is_main_source(file) {
         root.clone()
     } else if file.path.starts_with("latech:") {
@@ -1682,7 +1686,11 @@ fn refresh_roots(
     project: &Project,
 ) -> Result<(), Box<dyn Error>> {
     for (uri, document) in documents {
-        if uri != except && (except.is_empty() || project.connected(uri, except)) {
+        if uri != except
+            && (except.is_empty()
+                || project.connected(uri, except)
+                || compiler.source_profile(uri).is_some())
+        {
             publish_document(
                 output,
                 uri.parse()?,
@@ -1706,6 +1714,16 @@ fn notification(
     project: &mut Project,
 ) -> Result<(), Box<dyn Error>> {
     match message.method.as_str() {
+        "workspace/didChangeConfiguration" => {
+            match compiler.configure_source(&message.params) {
+                Ok(true) => refresh_roots(output, documents, compiler, versions, "", project)?,
+                Ok(false) => {},
+                Err(error) => output.send(Message::Notification(Notification::new(
+                    "window/logMessage".into(),
+                    json!({"type": 1, "message": format!("Source diagnostic settings rejected; the previous profile remains active: {error}")}),
+                )))?,
+            }
+        }
         "textDocument/didOpen" => {
             let params = DidOpenTextDocumentParams::decode(message.params)?;
             let doc = params.text_document;
@@ -1778,6 +1796,7 @@ fn notification(
             refresh_roots(output, documents, compiler, versions, uri.as_str(), project)?;
         }
         "workspace/didChangeWatchedFiles" => {
+            compiler.source_context_changed(&message.params)?;
             project.refresh(documents);
             refresh_roots(output, documents, compiler, versions, "", project)?;
         }
@@ -2484,6 +2503,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "selectionRangeProvider": true,
         "foldingRangeProvider": true,
         "executeCommandProvider": {"commands": ["latech.compile"]},
+        "experimental": {"sourceDiagnostics": {"maxProfiles": 1, "completionNotification": "latech/sourceDiagnosticsComplete"}},
         "semanticTokensProvider": {"legend": {"tokenTypes": ["keyword", "comment", "operator", "parameter"], "tokenModifiers": []}, "full": true},
         "codeActionProvider": true,
     });
@@ -2557,7 +2577,23 @@ fn main() -> Result<(), Box<dyn Error>> {
                 LifecycleAction::Dispatch => match message {
                     Message::Request(request) => {
                         if request.method == "workspace/executeCommand" {
-                            if let Err(response) = commands.submit(&documents, request) {
+                            let source_selected =
+                                request.params.get("command").and_then(Value::as_str)
+                                    == Some("latech.compile")
+                                    && request
+                                        .params
+                                        .get("arguments")
+                                        .and_then(Value::as_array)
+                                        .and_then(|arguments| arguments.first())
+                                        .and_then(|argument| argument.get("uri"))
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|uri| {
+                                            compiler_queue.source_profile(uri).is_some()
+                                        });
+                            if source_selected {
+                                output.respond(Response::new_err(request.id, ErrorCode::RequestFailed as i32,
+                                    "The configured source-format profile provides automatic execution diagnostics. Compile this root with latech source-pdf --format; source-profile LSP PDF publication is not supported.".into()))?;
+                            } else if let Err(response) = commands.submit(&documents, request) {
                                 output.respond(response)?;
                             }
                         } else {

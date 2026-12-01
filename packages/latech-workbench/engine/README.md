@@ -6,8 +6,10 @@ the worker and reject outstanding requests.
 
 | Request type | Input | Result |
 | --- | --- | --- |
+| `probe` | None | Backend status and `supportsSourcePdf`, which reports availability of the saved source-format compiler. |
 | `analyze` | `source`, optional `path` | Raw source analysis with symbols, syntax nodes, and editor diagnostics. This operation scans the active buffer using ordinary LaTeX categories. |
-| `compile` | `source`, optional `path` and `files` | `pdf` as a transferred `Uint8Array`, page dimensions and count, compiler diagnostics, and the native `sourceMap`. The current browser compiler uses the Latech WASM compatibility implementation. |
+| `compile` | `source`, optional `path` and `files` | `pdf` as a transferred `Uint8Array`, page dimensions and count, compiler diagnostics, and the native `sourceMap` from the compatibility compiler. |
+| `compile-source` | The adapter's `SourcePdfRequest` with an explicit saved Latech format and its virtual project resources | Transferred PDF, page metadata, input mode, diagnostics, native source map, and the format path and render backend in `profile`. |
 | `math` | `source`, optional `path` and `displayMode` | SVG, MathML, metrics, and the native `sourceMap` from the expression renderer. |
 
 Build the adapter from the repository with `scripts/build-wasm.ps1`. Serve its
@@ -17,10 +19,13 @@ once and reuses the successful instance. The worker retries a failed WASM
 fetch or instantiation on the next job and replaces an instance after an
 unexpected execution failure.
 
-The worker's direct API accepts `{ id, type, source, path?, files?, displayMode? }`,
-with a safe integer or a nonempty string of up to 128 characters as the ID.
+The direct worker API accepts `{ id, type, source, path?, files?, displayMode? }`
+for compatibility compilation, analysis, and math. Send `{ id, type: "probe" }`
+for capabilities and `{ id, type: "compile-source", request }` for source-format
+compilation. Use a safe integer or a nonempty string of up to 128 characters
+as the ID.
 It replies with `{ id, ok: true, result }` or `{ id, ok: false, error }`.
-Successful results include `path`, `diagnostics`, and
+Successful jobs include `path`, `diagnostics`, and
 `backend: { id: "latech-wasm", label: "Latech WASM", state: "ready" }`.
 The client rejects failed requests with an `EngineRequestError` that preserves
 the worker error's message, code, diagnostics, optional source map, and backend
@@ -30,10 +35,27 @@ status. An initialization or unexpected execution failure reports backend state
 Project paths are case-sensitive and use canonical, project-relative paths
 with forward slashes. The default path is `main.tex`. The engine compiles
 `source` as that path and resolves includes from the supplied virtual text
-files. Each request carries up to 1,024 auxiliary entries and 1 MiB of UTF-8
-text and paths. The WASM bridge also applies its own 1 MiB serialized request
-limit. Source maps can report generated artifacts for the current job. Each
-compile starts from a fresh virtual project.
+files. Compatibility requests carry up to 1,024 auxiliary entries and 1 MiB
+of UTF-8 text and paths. The WASM bridge also applies its own 1 MiB serialized
+request limit.
+
+Source-format compilation restores the supplied `format: { path, bytes }`
+and takes all TeX and binary resources from the job. The adapter's
+`SourcePdfRequest` describes the compiler inputs and binding options. Supply
+class and package text in `files` and font, encoding, and PostScript resources
+in `binaryFiles`. A successful source-format job reports
+`profile: { mode: "source-format", formatPath, backend }` and has the native
+diagnostic count in `diagnosticCount` alongside the warning diagnostics.
+An older module returns `supportsSourcePdf: false` and rejects source-format
+requests with `sourcePdfUnavailable`.
+
+The source-format job has a 64 MiB uploaded-data limit, a 1 MiB metadata
+limit, and a combined limit of 1,024 virtual text and binary files. The
+worker client snapshots inputs through structured cloning, preserving the
+caller's buffers. Byte views use unshared backing buffers. The client also
+applies the 64 MiB limit to the sum of unique backing buffer sizes and source
+text code-unit counts. Each compile starts from a fresh virtual project. The
+source map reports any generated artifacts.
 
 Diagnostic spans are half-open UTF-8 byte offsets. Diagnostic ranges use
 zero-based UTF-16 line and character positions. Compiler errors can include

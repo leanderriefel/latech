@@ -5,6 +5,10 @@ uses the core crate's recoverable raw-source syntax tree for editing features an
 the separate, category-aware compiler for compile diagnostics. The editor view is
 useful while a buffer is incomplete; it does not prove that the buffer compiles.
 
+For automatic execution diagnostics with an explicitly saved source kernel, see
+[LSP-SOURCE.md](LSP-SOURCE.md). That optional profile executes one selected root
+with fresh job inputs and grants, retaining a worker-local decoded format.
+
 Build it with `cargo build -p latech-lsp --locked`. Configure your editor to
 start `C:/path/to/latech/target/debug/latech-lsp.exe` on Windows, or the absolute
 path to `target/debug/latech-lsp` on Unix, with no arguments. The process speaks

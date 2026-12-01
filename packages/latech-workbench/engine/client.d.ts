@@ -1,0 +1,82 @@
+import type {
+  Analysis,
+  CompiledPdf,
+  CompiledSourcePdf,
+  Diagnostic,
+  ErrorNote,
+  RenderedMath,
+  SourceMap,
+  SourcePdfRequest,
+} from "../../latech-math/dist/index.js";
+
+export type { SourcePdfRequest } from "../../latech-math/dist/index.js";
+
+export interface EngineBackend {
+  id: "latech-wasm";
+  label: "Latech WASM";
+  state: "ready" | "unavailable";
+}
+
+export interface EngineDiagnostic extends ErrorNote {
+  code: string;
+  severity: Diagnostic["severity"];
+  path: string;
+  notes?: readonly ErrorNote[];
+  inputOffset?: number;
+}
+
+export interface EngineProbe {
+  backend: EngineBackend;
+  supportsSourcePdf: boolean;
+}
+
+interface LocatedResult {
+  backend: EngineBackend;
+  diagnostics: EngineDiagnostic[];
+  path: string;
+}
+
+interface EditorInput {
+  source: string;
+  path?: string;
+}
+
+export type AnalysisResult = Omit<Analysis, "diagnostics"> & LocatedResult;
+export type CompileResult = CompiledPdf & LocatedResult;
+export type MathResult = RenderedMath & LocatedResult;
+
+export interface SourceCompileResult extends Omit<CompiledSourcePdf, "diagnostics">, LocatedResult {
+  diagnosticCount: number;
+  profile: {
+    mode: "source-format";
+    formatPath: string;
+    backend: NonNullable<SourcePdfRequest["backend"]>;
+  };
+}
+
+interface EngineErrorDetails {
+  message: string;
+  code: string;
+  diagnostics?: EngineDiagnostic[];
+  sourceMap?: SourceMap;
+  backend?: EngineBackend;
+}
+
+export class EngineRequestError extends Error {
+  constructor(details: EngineErrorDetails, options?: ErrorOptions);
+  readonly code: string;
+  readonly diagnostics: EngineDiagnostic[];
+  readonly sourceMap: SourceMap | undefined;
+  readonly backend: EngineBackend | undefined;
+}
+
+export interface EngineClient {
+  request(type: "probe"): Promise<EngineProbe>;
+  request(type: "analyze", input: EditorInput): Promise<AnalysisResult>;
+  request(type: "compile", input: EditorInput & { files?: Readonly<Record<string, string>> }): Promise<CompileResult>;
+  request(type: "compile-source", input: SourcePdfRequest): Promise<SourceCompileResult>;
+  request(type: "math", input: EditorInput & { displayMode?: boolean }): Promise<MathResult>;
+  dispose(): void;
+}
+
+export function createEngineClient(): EngineClient;

@@ -125,6 +125,52 @@ export interface CompiledPdf {
   sourceMap: SourceMap;
   pages?: LayoutPage[];
 }
+export interface SourcePdfPaper {
+  /** Paper dimensions and driver origin offsets, in TeX scaled points. */
+  widthSp?: number;
+  heightSp?: number;
+  offsetXSp?: number;
+  offsetYSp?: number;
+}
+export interface SourcePdfRequest {
+  /** Main TeX source as Unicode text or the original UTF-8 bytes. */
+  source: string | Uint8Array;
+  /** Virtual job path. Defaults to main.tex. */
+  path?: string;
+  /** Saved Latech snapshot for this core revision, with its virtual file identity. */
+  format: { path: string; bytes: Uint8Array };
+  /** Virtual TeX inputs, including classes and packages. */
+  files?: Readonly<Record<string, string | Uint8Array>>;
+  /** Virtual TFM, PFB, encoding, and PostScript resource bytes. */
+  binaryFiles?: Readonly<Record<string, Uint8Array>>;
+  /** Ordered virtual directories searched after the requesting file's directory. */
+  searchRoots?: readonly string[];
+  /** Maps a TeX font name, metric path, or @fontId to an explicit virtual PFB path. */
+  fontMap?: Readonly<Record<string, string>>;
+  /** Maps a TeX font binding to its virtual dvips encoding file path. */
+  encodings?: Readonly<Record<string, string>>;
+  backend?: "native" | "dvips";
+  /** Maps PostScript header names to virtual resource paths for the dvips backend. */
+  psHeaders?: Readonly<Record<string, string>>;
+  /** Virtual text output paths explicitly allowed to replace a prior job artifact. */
+  managedOutputs?: readonly string[];
+  maxTokens?: number;
+  clock?: JobClock;
+  paper?: SourcePdfPaper;
+}
+export interface SourcePdfPage {
+  /** Shipped TeX box dimensions and captured TeX offsets, in scaled points. */
+  widthSp: number; heightSp: number; depthSp: number; hOffsetSp: number; vOffsetSp: number;
+  nodeCount: number;
+  origin: Origin;
+}
+export interface CompiledSourcePdf extends Pick<CompiledPdf, "pdf" | "pageCount" | "pageWidth" | "pageHeight" | "sourceMap"> {
+  /** The source input mode saved in the selected format. */
+  inputMode: "unicode" | "classic-bytes";
+  diagnostics: number;
+  /** Captured semantic shipouts, in PDF page order. */
+  pages: SourcePdfPage[];
+}
 export interface Diagnostic { span: Span; range: Range | null; severity: "error" | "warning"; code: string; message: string }
 export interface SyntaxNode {
   kind: string; name?: string; span: Span; parent: number | null; children: number[];
@@ -190,11 +236,28 @@ interface FontExports extends NativeExports {
   latech_font_commit(): number;
   latech_font_release(id: number): number;
 }
+interface SourcePdfExports extends NativeExports {
+  latech_source_abi_version(): number;
+  latech_max_source_input_len(): number;
+  latech_source_input_begin(length: number): number;
+  latech_source_input_ptr(): number;
+}
+interface SourceByteRange { offset: number; byteLength: number }
+interface SourceInputPart extends SourceByteRange { label: string; data: string | Uint8Array }
+interface SourceInput {
+  native: SourcePdfExports;
+  maxBytes: number;
+  byteLength: number;
+  parts: SourceInputPart[];
+}
 type LoadedFontResult = Omit<LoadedFont, "disposed" | "dispose"> & { id: number };
 type Envelope<T> = { ok: true; result: T } | { ok: false; error: EngineError };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const MAX_OUTPUT = 33_554_432;
+const MAX_SOURCE_FILES = 1024;
+const MAX_SOURCE_ROOTS = 64;
+const MAX_SOURCE_TOKENS = 32_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
 const exportedFunctions = [
   "latech_abi_version", "latech_max_input_len", "latech_input_begin", "latech_input_ptr",
@@ -205,6 +268,15 @@ const fontExportedFunctions = [
   "latech_font_abi_version", "latech_max_font_bytes", "latech_font_begin",
   "latech_font_input_ptr", "latech_font_commit", "latech_font_release",
 ] as const;
+const sourcePdfExportedFunctions = [
+  "latech_source_abi_version", "latech_max_source_input_len",
+  "latech_source_input_begin", "latech_source_input_ptr",
+] as const;
+const sourcePdfRequestFields = [
+  "source", "path", "format", "files", "binaryFiles", "searchRoots", "fontMap",
+  "encodings", "backend", "psHeaders", "managedOutputs", "maxTokens", "clock", "paper",
+] as const;
+const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
 
 function objectOptions(value: unknown, fields: readonly string[]): Record<string, unknown> {
   if (value === undefined) return {};
@@ -222,12 +294,15 @@ function optionalBoolean(options: Record<string, unknown>, key: string): boolean
   if (value !== undefined && typeof value !== "boolean") throw new TypeError(`${key} must be a boolean`);
   return value;
 }
-function stringRecord(value: unknown, label: string): Record<string, string> | undefined {
+function stringRecord(value: unknown, label: string, maxEntries = Infinity): Record<string, string> | undefined {
   if (value === undefined) return undefined;
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError(`${label} must be an object of strings`);
   }
   const entries = Object.entries(value);
+  if (entries.length > maxEntries) {
+    throw new ParseError({ code: "inputLimit", message: `${label} exceeds the ${maxEntries} binding limit`, notes: [] });
+  }
   for (const [key, item] of entries) {
     if (typeof item !== "string") throw new TypeError(`${label}[${JSON.stringify(key)}] must be a string`);
   }
@@ -265,6 +340,151 @@ function jobClock(value: unknown): JobClock {
   }
   return { year, month, day, time };
 }
+function requestLimit(maxInput: number): ParseError {
+  return new ParseError({ code: "inputLimit", message: `Request exceeds the ${maxInput} byte bridge limit`, notes: [] });
+}
+function checkSourceMetadata(request: Record<string, unknown>, maxInput: number): void {
+  // A lower bound before stringify. Escaping and UTF-8 are checked after serialization.
+  let size = 0;
+  const count = (value: unknown) => {
+    if (typeof value === "string") size += value.length + 2;
+    else if (Array.isArray(value)) {
+      size += value.length + 1;
+      if (size > maxInput) throw requestLimit(maxInput);
+      for (const item of value) count(item);
+    } else if (value !== null && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        if (item === undefined) continue;
+        size += key.length + 3;
+        count(item);
+      }
+    } else size += 1;
+    if (size > maxInput) throw requestLimit(maxInput);
+  };
+  count(request);
+}
+function sourceUtf8Length(value: string, label: string, available: number): number {
+  let length = value.length;
+  // Every UTF-16 code unit contributes at least one UTF-8 byte.
+  for (let index = 0; index < value.length && length <= available; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) continue;
+    if (code < 0x800) length++;
+    else if (code < 0xd800 || code > 0xdfff) length += 2;
+    else {
+      const next = value.charCodeAt(index + 1);
+      if (code > 0xdbff || !(next >= 0xdc00 && next <= 0xdfff)) {
+        throw new TypeError(`${label} must contain valid Unicode text`);
+      }
+      length += 2;
+      index++;
+    }
+  }
+  return length;
+}
+function sourceStringList(value: unknown, label: string, maxItems: number): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new TypeError(`${label} must be an array of strings`);
+  const length = value.length;
+  if (length > maxItems) throw new ParseError({ code: "inputLimit", message: `${label} exceeds the ${maxItems} item limit`, notes: [] });
+  const strings: string[] = [];
+  for (let index = 0; index < length; index++) {
+    const item: unknown = value[index];
+    if (typeof item !== "string") throw new TypeError(`${label}[${index}] must be a string`);
+    strings.push(item);
+  }
+  return strings;
+}
+function sourceFileRecord(value: unknown, label: string): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new TypeError(`${label} must be an object`);
+  return value as Record<string, unknown>;
+}
+function sourcePaper(value: unknown): SourcePdfPaper | undefined {
+  if (value === undefined) return undefined;
+  const checked = objectOptions(value, sourcePaperFields);
+  const paper: SourcePdfPaper = {};
+  for (const name of sourcePaperFields) {
+    const setting = checked[name];
+    if (setting === undefined) continue;
+    if (typeof setting !== "number" || !Number.isSafeInteger(setting)) throw new TypeError(`paper.${name} must be an integer`);
+    paper[name] = setting;
+  }
+  return paper;
+}
+function sourcePdfPlan(request: unknown, native: SourcePdfExports): { manifest: Record<string, unknown>; input: SourceInput } {
+  const checked = objectOptions(request, sourcePdfRequestFields);
+  const path = checked.path;
+  if (path !== undefined && typeof path !== "string") throw new TypeError("path must be a string");
+  const format = objectOptions(checked.format, ["path", "bytes"]);
+  const formatPath = format.path;
+  if (typeof formatPath !== "string") throw new TypeError("format.path must be a string");
+  const backend = checked.backend;
+  if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
+  const maxTokens = checked.maxTokens;
+  if (maxTokens !== undefined && (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_SOURCE_TOKENS)) {
+    throw new TypeError(`maxTokens must be an integer in 1..${MAX_SOURCE_TOKENS}`);
+  }
+  const maxBytes = native.latech_max_source_input_len();
+  if (!Number.isInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid Latech source input limit");
+  const maxInput = native.latech_max_input_len();
+  const input: SourceInput = { native, maxBytes, byteLength: 0, parts: [] };
+  const add = (value: unknown, label: string, allowText = false): SourceByteRange => {
+    const remaining = maxBytes - input.byteLength;
+    let data: string | Uint8Array;
+    let byteLength: number;
+    if (allowText && typeof value === "string") {
+      data = value;
+      byteLength = sourceUtf8Length(value, label, remaining);
+    } else if (value instanceof Uint8Array) {
+      // Capture the exact view, including subarray offsets and Node Buffer views.
+      data = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      byteLength = data.byteLength;
+    } else {
+      throw new TypeError(`${label} must be ${allowText ? "a string or a Uint8Array" : "a Uint8Array"}`);
+    }
+    if (byteLength > remaining) {
+      throw new ParseError({ code: "inputLimit", message: `Source PDF inputs exceed the ${maxBytes} byte job limit at ${label}`, notes: [] });
+    }
+    const offset = input.byteLength;
+    input.byteLength += byteLength;
+    if (byteLength > 0) input.parts.push({ offset, byteLength, label, data });
+    return { offset, byteLength };
+  };
+  const files = sourceFileRecord(checked.files, "files");
+  const binaryFiles = sourceFileRecord(checked.binaryFiles, "binaryFiles");
+  const textPaths = Object.keys(files);
+  const binaryPaths = Object.keys(binaryFiles);
+  if (textPaths.length + binaryPaths.length > MAX_SOURCE_FILES) {
+    throw new ParseError({ code: "inputLimit", message: `Source PDF projects are limited to ${MAX_SOURCE_FILES} virtual input files`, notes: [] });
+  }
+  const manifest = {
+    operation: "compileSourcePdf",
+    path,
+    format: { path: formatPath, ...add(format.bytes, "format.bytes") },
+    source: add(checked.source, "source", true),
+    files: Object.fromEntries(textPaths.map(name => [name, add(files[name], name, true)])),
+    binaryFiles: Object.fromEntries(binaryPaths.map(name => [name, add(binaryFiles[name], name)])),
+    searchRoots: sourceStringList(checked.searchRoots, "searchRoots", MAX_SOURCE_ROOTS),
+    fontMap: stringRecord(checked.fontMap, "fontMap", MAX_SOURCE_FILES),
+    encodings: stringRecord(checked.encodings, "encodings", MAX_SOURCE_FILES),
+    backend,
+    psHeaders: stringRecord(checked.psHeaders, "psHeaders", MAX_SOURCE_FILES),
+    managedOutputs: sourceStringList(checked.managedOutputs, "managedOutputs", MAX_SOURCE_FILES),
+    maxTokens,
+    clock: jobClock(checked.clock),
+    paper: sourcePaper(checked.paper),
+  };
+  checkSourceMetadata(manifest, maxInput);
+  // Both native begin calls can grow memory or invalidate an earlier range.
+  const memory = native.memory.buffer;
+  for (const part of input.parts) {
+    if (typeof part.data === "string") continue;
+    if (part.data.byteLength !== part.byteLength) throw new TypeError(`${part.label} became detached or resized`);
+    if (part.data.buffer === memory) part.data = new Uint8Array(part.data);
+  }
+  return { manifest, input };
+}
 function mathOptions(options: Record<string, unknown>): MathOptions {
   const result: MathOptions = {};
   const displayMode = optionalBoolean(options, "displayMode");
@@ -293,6 +513,7 @@ function escapeHtml(value: string): string {
 /** One isolated, synchronous native engine. Create another instance for another worker. */
 export class LatechMath {
   private readonly native: NativeExports;
+  private readonly sourceNative: SourcePdfExports | undefined;
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -304,7 +525,14 @@ export class LatechMath {
     }
     this.native = exports as unknown as NativeExports;
     if (this.native.latech_abi_version() !== 1) throw new Error("Unsupported Latech WASM ABI version");
+    const sourceNative = this.native as SourcePdfExports;
+    if (sourcePdfExportedFunctions.every(name => typeof sourceNative[name] === "function") && sourceNative.latech_source_abi_version() === 1) {
+      this.sourceNative = sourceNative;
+    }
   }
+
+  /** Whether this WASM module supports the optional source-format PDF ABI. */
+  get supportsSourcePdf(): boolean { return this.sourceNative !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {
     const buffer = this.native.memory.buffer;
@@ -342,18 +570,32 @@ export class LatechMath {
     return { result: envelope.result, binary };
   }
 
-  private request<T>(request: Record<string, unknown>): { result: T; binary: Uint8Array } {
-    return this.run(() => {
-      const encoded = encoder.encode(JSON.stringify(request));
-      const maxInput = this.native.latech_max_input_len();
-      if (encoded.byteLength > maxInput) {
-        throw new ParseError({ code: "inputLimit", message: `Request exceeds the ${maxInput} byte bridge limit`, notes: [] });
+  private executeRequest<T>(request: Record<string, unknown>, sourceInput?: SourceInput): { result: T; binary: Uint8Array } {
+    const maxInput = this.native.latech_max_input_len();
+    const json = JSON.stringify(request);
+    if (json.length > maxInput) throw requestLimit(maxInput);
+    const encoded = encoder.encode(json);
+    if (encoded.byteLength > maxInput) throw requestLimit(maxInput);
+    if (this.native.latech_input_begin(encoded.byteLength) !== 1) throw new Error("Could not allocate the Latech request buffer");
+    if (sourceInput) {
+      const { native, byteLength, maxBytes, parts } = sourceInput;
+      if (native.latech_source_input_begin(byteLength) !== 1) return this.response<T>();
+      const upload = this.bytes(native.latech_source_input_ptr(), byteLength, maxBytes);
+      for (const part of parts) {
+        if (typeof part.data === "string") {
+          encoder.encodeInto(part.data, upload.subarray(part.offset, part.offset + part.byteLength));
+        } else {
+          upload.set(part.data, part.offset);
+        }
       }
-      if (this.native.latech_input_begin(encoded.byteLength) !== 1) throw new Error("Could not allocate the Latech request buffer");
-      this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
-      this.native.latech_execute();
-      return this.response<T>();
-    });
+    }
+    this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
+    this.native.latech_execute();
+    return this.response<T>();
+  }
+
+  private request<T>(request: Record<string, unknown>): { result: T; binary: Uint8Array } {
+    return this.run(() => this.executeRequest<T>(request));
   }
 
   private fontId(font: unknown): number | undefined {
@@ -455,6 +697,19 @@ export class LatechMath {
     return { ...result, pdf: binary };
   }
 
+  /** Execute a saved source format with the virtual inputs for this job. */
+  compileSourcePdf(request: SourcePdfRequest): CompiledSourcePdf {
+    return this.run(() => {
+      const native = this.sourceNative;
+      if (!native) {
+        throw new ParseError({ code: "sourcePdfUnavailable", message: "This Latech WASM module does not support source-format PDF compilation", notes: [] });
+      }
+      const { manifest, input } = sourcePdfPlan(request, native);
+      const { result, binary } = this.executeRequest<Omit<CompiledSourcePdf, "pdf">>(manifest, input);
+      return { ...result, pdf: binary };
+    });
+  }
+
   analyze(source: string, options?: AnalyzeOptions): Analysis {
     if (typeof source !== "string") throw new TypeError("source must be a string");
     const checked = objectOptions(options, ["includeTokens"]);
@@ -529,6 +784,7 @@ export function renderMath(source: string, options?: MathOptions): RenderedMath 
 export function renderToString(source: string, options?: RenderOptions): string { return initialized().renderToString(source, options); }
 export function render(source: string, element: Element, options?: RenderOptions): void { initialized().render(source, element, options); }
 export function compilePdf(source: string, options?: CompileOptions): CompiledPdf { return initialized().compilePdf(source, options); }
+export function compileSourcePdf(request: SourcePdfRequest): CompiledSourcePdf { return initialized().compileSourcePdf(request); }
 export function analyze(source: string, options?: AnalyzeOptions): Analysis { return initialized().analyze(source, options); }
 export function rasterizeGlyph(character: string, options?: RasterGlyphOptions): RasterizedGlyph { return initialized().rasterizeGlyph(character, options); }
 export function rasterizeMath(source: string, options?: RasterMathOptions): RasterizedMath { return initialized().rasterizeMath(source, options); }
