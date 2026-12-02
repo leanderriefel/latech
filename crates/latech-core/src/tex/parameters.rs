@@ -21,7 +21,7 @@ const GLUE_BASE: u16 = 43000;
 const MUGLUE_BASE: u16 = 44000;
 pub(super) const OUTPUT_ROUTINE: u16 = 45007;
 pub(super) const SPLIT_MAX_DEPTH: u16 = DIMENSION_BASE + 5;
-pub(super) const SPLIT_TOP_SKIP: u16 = GLUE_BASE + 8;
+pub(super) const SPLIT_TOP_SKIP: u16 = GlueParameter::SplitTop.index();
 pub(super) const LANGUAGE: u16 = INTEGER_BASE + 30;
 pub(super) const TRACING_RESTORES: u16 = INTEGER_BASE + 29;
 pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
@@ -148,27 +148,74 @@ const DIMENSION_SPECS: &[(&str, u16)] = &[
     ("emergencystretch", DIMENSION_BASE + 15),
 ];
 
-const GLUE_SPECS: &[(&str, u16)] = &[
-    ("lineskip", 40011),
-    ("baselineskip", 40010),
-    ("spaceskip", 40014),
-    ("xspaceskip", 40015),
-    ("parskip", GLUE_BASE),
-    ("abovedisplayskip", GLUE_BASE + 1),
-    ("belowdisplayskip", GLUE_BASE + 2),
-    ("abovedisplayshortskip", GLUE_BASE + 3),
-    ("belowdisplayshortskip", GLUE_BASE + 4),
-    ("leftskip", GLUE_BASE + 5),
-    ("rightskip", GLUE_BASE + 6),
-    ("topskip", GLUE_BASE + 7),
-    ("splittopskip", SPLIT_TOP_SKIP),
-    ("tabskip", TAB_SKIP),
-    ("parfillskip", GLUE_BASE + 10),
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub(crate) enum GlueParameter {
+    Baseline = 40010,
+    Line = 40011,
+    Space = 40014,
+    ExtraSpace = 40015,
+    Paragraph = GLUE_BASE,
+    AboveDisplay = GLUE_BASE + 1,
+    BelowDisplay = GLUE_BASE + 2,
+    AboveDisplayShort = GLUE_BASE + 3,
+    BelowDisplayShort = GLUE_BASE + 4,
+    Left = GLUE_BASE + 5,
+    Right = GLUE_BASE + 6,
+    Top = GLUE_BASE + 7,
+    SplitTop = GLUE_BASE + 8,
+    Tab = GLUE_BASE + 9,
+    ParagraphFill = GLUE_BASE + 10,
+    ThinMu = MUGLUE_BASE,
+    MediumMu = MUGLUE_BASE + 1,
+    ThickMu = MUGLUE_BASE + 2,
+}
+
+const GLUE_SPECS: &[(&str, GlueParameter)] = &[
+    ("lineskip", GlueParameter::Line),
+    ("baselineskip", GlueParameter::Baseline),
+    ("spaceskip", GlueParameter::Space),
+    ("xspaceskip", GlueParameter::ExtraSpace),
+    ("parskip", GlueParameter::Paragraph),
+    ("abovedisplayskip", GlueParameter::AboveDisplay),
+    ("belowdisplayskip", GlueParameter::BelowDisplay),
+    ("abovedisplayshortskip", GlueParameter::AboveDisplayShort),
+    ("belowdisplayshortskip", GlueParameter::BelowDisplayShort),
+    ("leftskip", GlueParameter::Left),
+    ("rightskip", GlueParameter::Right),
+    ("topskip", GlueParameter::Top),
+    ("splittopskip", GlueParameter::SplitTop),
+    ("tabskip", GlueParameter::Tab),
+    ("parfillskip", GlueParameter::ParagraphFill),
+];
+const MUGLUE_SPECS: &[(&str, GlueParameter)] = &[
+    ("thinmuskip", GlueParameter::ThinMu),
+    ("medmuskip", GlueParameter::MediumMu),
+    ("thickmuskip", GlueParameter::ThickMu),
 ];
 
-pub(super) const TAB_SKIP: u16 = GLUE_BASE + 9;
+pub(super) const TAB_SKIP: u16 = GlueParameter::Tab.index();
 
-const MUGLUE_NAMES: &[&str] = &["thinmuskip", "medmuskip", "thickmuskip"];
+impl GlueParameter {
+    pub(super) const fn index(self) -> u16 {
+        self as u16
+    }
+
+    pub(super) fn from_index(index: u16) -> Option<Self> {
+        GLUE_SPECS
+            .iter()
+            .chain(MUGLUE_SPECS)
+            .find_map(|&(_, parameter)| (parameter.index() == index).then_some(parameter))
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        GLUE_SPECS
+            .iter()
+            .chain(MUGLUE_SPECS)
+            .find_map(|&(name, parameter)| (parameter == self).then_some(name))
+            .expect("named glue parameter")
+    }
+}
 
 impl TexEngine<'_> {
     /// Restricted vertical splitting consumes these parameters in both
@@ -210,15 +257,17 @@ impl TexEngine<'_> {
         }
         self.bind_parameter("pdfimageresolution", Command::Integer(PDF_IMAGE_RESOLUTION));
         self.bind_parameter("pdfoutput", Command::Integer(PDF_OUTPUT));
-        for (kind, specs) in [
-            (RegisterKind::Dimen, DIMENSION_SPECS),
-            (RegisterKind::Skip, GLUE_SPECS),
-        ] {
-            for &(name, index) in specs {
-                self.clear_measurement(kind, index);
-                if index >= DIMENSION_BASE {
-                    self.bind_parameter(name, Command::Measurement(kind, index));
-                }
+        for &(name, index) in DIMENSION_SPECS {
+            self.clear_measurement(RegisterKind::Dimen, index);
+            if index >= DIMENSION_BASE {
+                self.bind_parameter(name, Command::Measurement(RegisterKind::Dimen, index));
+            }
+        }
+        for &(name, parameter) in GLUE_SPECS {
+            let index = parameter.index();
+            self.clear_measurement(RegisterKind::Skip, index);
+            if index >= GLUE_BASE {
+                self.bind_parameter(name, Command::Measurement(RegisterKind::Skip, index));
             }
         }
         for (name, index) in [
@@ -227,9 +276,11 @@ impl TexEngine<'_> {
         ] {
             self.bind_parameter(name, Command::Measurement(RegisterKind::Dimen, index));
         }
-        for (offset, &name) in MUGLUE_NAMES.iter().enumerate() {
-            let index = MUGLUE_BASE + offset as u16;
-            self.bind_parameter(name, Command::Measurement(RegisterKind::Muskip, index));
+        for &(name, parameter) in MUGLUE_SPECS {
+            self.bind_parameter(
+                name,
+                Command::Measurement(RegisterKind::Muskip, parameter.index()),
+            );
         }
         // These values are zero in INITEX; a format such as plain/LaTeX later
         // establishes 45, -1, and a preferred printing newline character.

@@ -107,6 +107,25 @@ pub(super) fn rename_vacant(source: &Path, destination: &Path) -> io::Result<()>
     }
 }
 
+/// Publish a restored file only if the destination is vacant. Return the
+/// recovery name when linking leaves a second name for the file. Keep that
+/// name so a later replacement of the destination leaves a recovery copy.
+pub(super) fn restore_vacant<'a>(
+    source: &'a Path,
+    destination: &Path,
+) -> io::Result<Option<&'a Path>> {
+    #[cfg(windows)]
+    {
+        rename_vacant(source, destination)?;
+        Ok(None)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(source, destination)?;
+        Ok(Some(source))
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::{File, Metadata, Path, io};

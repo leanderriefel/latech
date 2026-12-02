@@ -1232,15 +1232,22 @@ impl TexEngine<'_> {
             let token = self
                 .next_nonspace_expanded()?
                 .ok_or_else(|| self.source_map.error(origin, "missing measurement unit"))?;
-            if let Some((source_kind, value)) = self.internal_measurement(token, origin)? {
-                self.check_measurement_units(kind, source_kind, token.origin)?;
+            let unit_width = match self.internal_measurement(token, origin)? {
+                Some((source_kind, value)) => {
+                    self.check_measurement_units(kind, source_kind, token.origin)?;
+                    Some(value.width)
+                }
+                None if kind != RegisterKind::Muskip => self.internal_integer(token)?,
+                None => None,
+            };
+            if let Some(unit_width) = unit_width {
                 // TeX's internal-unit path jumps directly to attach_sign. An
                 // optional-space probe here would expand the next command
                 // before the destination assignment has taken effect.
                 trailing_space = false;
                 coefficient
                     .scaled()
-                    .checked_mul(value.width)
+                    .checked_mul(unit_width)
                     .map(|value| value / UNITY)
             } else {
                 self.unread(token);

@@ -5,6 +5,7 @@
 //! saves and destructive extraction follow TeX's assignment levels.
 
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
+use super::parameters::GlueParameter;
 use super::{
     CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
 };
@@ -72,6 +73,7 @@ pub(crate) struct FontGlyph {
 #[derive(Clone, Debug)]
 pub(crate) enum GlueKind {
     Normal,
+    Parameter(GlueParameter),
     ConditionalMath,
     Leaders(Box<super::leaders::Leaders>),
 }
@@ -166,6 +168,14 @@ impl BoxNode {
         Self::Glue {
             spec,
             kind: GlueKind::Normal,
+            origin,
+        }
+    }
+
+    pub(super) fn parameter_glue(parameter: GlueParameter, spec: Glue, origin: Origin) -> Self {
+        Self::Glue {
+            spec,
+            kind: GlueKind::Parameter(parameter),
             origin,
         }
     }
@@ -791,7 +801,11 @@ impl TexEngine<'_> {
                     } else {
                         0
                     };
-                    nodes.push(BoxNode::glue(top_skip, origin));
+                    nodes.push(BoxNode::parameter_glue(
+                        GlueParameter::SplitTop,
+                        top_skip,
+                        origin,
+                    ));
                     nodes.extend(source[index..].iter().cloned());
                     break;
                 }
@@ -1755,7 +1769,11 @@ impl TexEngine<'_> {
                 } else {
                     0
                 };
-                nodes.push(BoxNode::glue(top_skip, origin));
+                nodes.push(BoxNode::parameter_glue(
+                    GlueParameter::SplitTop,
+                    top_skip,
+                    origin,
+                ));
             }
             let start = nodes.len();
             nodes.extend(source.nodes[first..].iter().cloned());
@@ -2058,8 +2076,8 @@ impl TexEngine<'_> {
                         .last()
                         .expect("active space builder")
                         .spacefactor;
-                    let spec = self.box_space_glue(factor, token.origin)?;
-                    self.append_box_node(BoxNode::glue(spec, token.origin), token.origin)?;
+                    let space = self.box_space_node(factor, token.origin)?;
+                    self.append_box_node(space, token.origin)?;
                 }
             }
             TexTokenKind::Control(id) if self.name(id) == "par" => {
@@ -2067,8 +2085,8 @@ impl TexEngine<'_> {
             }
             TexTokenKind::Control(id) if self.name(id) == " " => {
                 self.require_builder_axis(true, token.origin)?;
-                let spec = self.box_space_glue(1_000, token.origin)?;
-                self.append_box_node(BoxNode::glue(spec, token.origin), token.origin)?;
+                let space = self.box_space_node(1_000, token.origin)?;
+                self.append_box_node(space, token.origin)?;
             }
             TexTokenKind::Control(id) => {
                 return Err(self.source_map.error(
@@ -2252,13 +2270,23 @@ impl TexEngine<'_> {
         self.append_box_node_raw(node, origin)
     }
 
-    pub(super) fn box_space_glue(&self, factor: i64, origin: Origin) -> Result<Glue, CompileError> {
-        let extended = self.measurement_value(RegisterKind::Skip, 40015);
+    pub(super) fn box_space_node(
+        &self,
+        factor: i64,
+        origin: Origin,
+    ) -> Result<BoxNode, CompileError> {
+        let extended =
+            self.measurement_value(RegisterKind::Skip, GlueParameter::ExtraSpace.index());
         if factor >= 2_000 && nonzero_glue(extended) {
-            return Ok(extended);
+            return Ok(BoxNode::parameter_glue(
+                GlueParameter::ExtraSpace,
+                extended,
+                origin,
+            ));
         }
-        let custom = self.measurement_value(RegisterKind::Skip, 40014);
-        let mut spec = if nonzero_glue(custom) {
+        let custom = self.measurement_value(RegisterKind::Skip, GlueParameter::Space.index());
+        let is_custom = nonzero_glue(custom);
+        let mut spec = if is_custom {
             custom
         } else {
             self.box_font_space()
@@ -2268,7 +2296,11 @@ impl TexEngine<'_> {
         }
         spec.stretch.amount = self.box_scaled_flex(spec.stretch.amount, factor, 1_000, origin)?;
         spec.shrink.amount = self.box_scaled_flex(spec.shrink.amount, 1_000, factor, origin)?;
-        Ok(spec)
+        Ok(if is_custom && factor == 1_000 {
+            BoxNode::parameter_glue(GlueParameter::Space, spec, origin)
+        } else {
+            BoxNode::glue(spec, origin)
+        })
     }
 
     fn box_scaled_flex(
@@ -2426,15 +2458,10 @@ impl TexEngine<'_> {
             if !self.runtime.native_bootstrap {
                 let previous = self.source_prevdepth();
                 if previous > IGNORE_DEPTH {
-                    let mut baseline = self.measurement_value(RegisterKind::Skip, 40010);
-                    let gap = baseline.width - previous - value.height;
-                    let limit = self.measurement_value(RegisterKind::Dimen, 40012).width;
-                    if gap < limit {
-                        baseline = self.measurement_value(RegisterKind::Skip, 40011);
-                    } else {
-                        baseline.width = gap;
-                    }
-                    self.enqueue_source_node(BoxNode::glue(baseline, origin), origin)?;
+                    self.enqueue_source_node(
+                        self.interline_glue(previous, value.height, origin),
+                        origin,
+                    )?;
                 }
                 self.set_source_prevdepth(value.depth);
                 self.enqueue_source_node(
@@ -2467,15 +2494,7 @@ impl TexEngine<'_> {
         {
             let previous = self.boxes.active.last().expect("builder exists").prevdepth;
             if previous > IGNORE_DEPTH {
-                let mut baseline = self.measurement_value(RegisterKind::Skip, 40010);
-                let gap = baseline.width - previous - value.height;
-                let limit = self.measurement_value(RegisterKind::Dimen, 40012).width;
-                if gap < limit {
-                    baseline = self.measurement_value(RegisterKind::Skip, 40011);
-                } else {
-                    baseline.width = gap;
-                }
-                self.append_box_node(BoxNode::glue(baseline, origin), origin)?;
+                self.append_box_node(self.interline_glue(previous, value.height, origin), origin)?;
             }
             self.boxes
                 .active
@@ -2501,6 +2520,26 @@ impl TexEngine<'_> {
             self.append_box_node_raw(node, origin)?;
         }
         Ok(())
+    }
+
+    fn interline_glue(&self, previous_depth: i64, height: i64, origin: Origin) -> BoxNode {
+        let baseline = self.measurement_value(RegisterKind::Skip, GlueParameter::Baseline.index());
+        let gap = baseline.width - previous_depth - height;
+        let limit = self.measurement_value(RegisterKind::Dimen, 40012).width;
+        let (parameter, spec) = if gap < limit {
+            let parameter = GlueParameter::Line;
+            let spec = self.measurement_value(RegisterKind::Skip, parameter.index());
+            (parameter, spec)
+        } else {
+            (
+                GlueParameter::Baseline,
+                Glue {
+                    width: gap,
+                    ..baseline
+                },
+            )
+        };
+        BoxNode::parameter_glue(parameter, spec, origin)
     }
 
     fn append_rule(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
@@ -3410,6 +3449,16 @@ mod format {
                     encoder.u8(16)?;
                     encoder.origin(*origin)?;
                 }
+                BoxNode::Glue {
+                    spec,
+                    kind: GlueKind::Parameter(parameter),
+                    origin,
+                } => {
+                    encoder.u8(17)?;
+                    encoder.u16(parameter.index())?;
+                    encode_glue(encoder, *spec)?;
+                    encoder.origin(*origin)?;
+                }
                 BoxNode::Glue { spec, kind, origin } => {
                     encoder.u8(2)?;
                     encode_glue(encoder, *spec)?;
@@ -3990,6 +4039,12 @@ mod format {
                     origin: decoder.origin()?,
                 },
                 16 => BoxNode::conditional_math_glue(decoder.origin()?),
+                17 => {
+                    let Some(parameter) = GlueParameter::from_index(decoder.u16()?) else {
+                        return decoder.fail("invalid box glue parameter");
+                    };
+                    BoxNode::parameter_glue(parameter, decode_glue(decoder)?, decoder.origin()?)
+                }
                 _ => return decoder.fail("invalid box node kind"),
             };
             Ok((node, summary.at_depth(depth)?))

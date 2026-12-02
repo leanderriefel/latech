@@ -8,6 +8,7 @@ use super::TexEngine;
 use super::boxes::{BoxKind, BoxNode, Builder, FontGlyph, GlueKind, Packing, TexBox};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::fonts::MathFontSize;
+use super::parameters::GlueParameter;
 use crate::{CompileError, Origin};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -1623,10 +1624,10 @@ impl TexEngine<'_> {
                     let code = SPACING[before as usize * 8 + class as usize];
                     let glue = match code {
                         b'0' => None,
-                        b'1' if style.0 < 4 => Some(44000),
-                        b'2' => Some(44000),
-                        b'3' if style.0 < 4 => Some(44001),
-                        b'4' if style.0 < 4 => Some(44002),
+                        b'1' if style.0 < 4 => Some(GlueParameter::ThinMu),
+                        b'2' => Some(GlueParameter::ThinMu),
+                        b'3' if style.0 < 4 => Some(GlueParameter::MediumMu),
+                        b'4' if style.0 < 4 => Some(GlueParameter::ThickMu),
                         b'1' | b'3' | b'4' => None,
                         _ => {
                             return Err(self.source_map.error(
@@ -1635,10 +1636,11 @@ impl TexEngine<'_> {
                             ));
                         }
                     };
-                    if let Some(index) = glue {
-                        output.push(BoxNode::glue(
+                    if let Some(parameter) = glue {
+                        output.push(BoxNode::parameter_glue(
+                            parameter,
                             self.math_glue(
-                                self.measurement_value(RegisterKind::Muskip, index),
+                                self.measurement_value(RegisterKind::Muskip, parameter.index()),
                                 style,
                                 item.origin,
                             )?,

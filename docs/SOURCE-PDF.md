@@ -367,6 +367,34 @@ nonempty payload and both attributes before publication. The backend preserves
 the packet bytes supplied by the producer, including XML whitespace and a BOM.
 This explicit stream takes precedence over UUID-generated metadata.
 
+Use `mark {Catalog} << /Lang (en-GB) /PageMode /UseOutlines >> /PUT pdfmark`
+to declare British English and request the outlines panel. `/Lang` accepts a
+PDF text string containing a syntactically well-formed language tag or an
+explicit empty string for unknown language. The writer emits the ASCII tag
+with the supplied case. `/PageMode` accepts `/UseNone`, `/UseOutlines`,
+`/UseThumbs`, `/FullScreen`, `/UseOC`, and `/UseAttachments`. The last value
+assigned to each key takes effect. `/DOCVIEW` and catalog `/PUT` share the
+same page mode. [PDF 1.7 catalog specification](https://udp.adobe.io/document-services/docs/assets/35e4369068f86065372c18787171a17e/PDF_ISO_32000-1.pdf#page=82) · [RFC 5646 language tags](https://www.rfc-editor.org/rfc/rfc5646#section-2.1)
+
+The dvips backend can attach associated files to a PDF 2.0 catalog. Declare
+an `/EmbeddedFile` stream with a MIME `/Subtype` and `/Params` containing its
+`/ModDate`, `/Size`, and `/CheckSum`. The payload write has the form
+`mark {stream} (basename) (r) file /PUT pdfmark`. It uses the original bytes
+of a uniquely named input read by TeX's file checksum primitive in the same
+job. The file must have been available through the job's input search. The
+backend checks the declared length and 16-byte digest against that read.
+`/ModDate` uses PDF date syntax, with optional trailing date and time fields
+and the final apostrophe used by stock pdfTeX. Each payload is limited to
+4 MiB.
+
+A named `/Filespec` dictionary supplies `/F`, `/UF`, and `/AFRelationship
+/Supplement`. `/UF` is a PDF text string containing a bare filename. Its
+`/EF` dictionary points both names to the same embedded stream. Fill a named
+array of FileSpec references with `/PUTINTERVAL` and
+attach it with `mark {Catalog} << /AF {files} >> /PUT pdfmark`. The catalog
+keeps that order. Each attached FileSpec and stream must be complete, and
+`/AF` must resolve to a named array without empty slots or duplicate references.
+
 On an active page, `pdfmark` can open a marked-content sequence with
 `mark /tag /BMC pdfmark` or `mark /tag << /MCID 0 >> /BDC pdfmark`.
 `mark /EMC pdfmark` closes the innermost sequence. Glyphs, rules and
@@ -425,7 +453,7 @@ Shipout preserves glyph positions but loses semantic spaces at word and
 line breaks, and the backend validates only the supported structure links.
 Graph-only documents can therefore expose concatenated words to structure
 readers. Artifact records reachable only through `/IDTree`, attribute
-revisions, file-backed streams and other stream types remain unsupported.
+revisions, and other stream types remain unsupported.
 
 ### PDF 2.0 structure namespaces
 
@@ -1281,11 +1309,19 @@ name vacant.
 After a returned filesystem failure, Latech attempts to restore the previous
 files in reverse order. A conflict, access error, or uncertain file identity
 can prevent recovery. The error names any retained recovery files. Windows
-moves refuse to overwrite an occupied name. Other platforms check that the
-name is vacant before renaming, leaving a short race with concurrent writers.
+restores with a move that refuses occupied names. Other platforms link the
+backup to the vacant path and keep the recovery link. A file is restored when
+its move or link succeeds. The recovery link keeps the file available if
+another process later replaces the output path. While both names refer to the
+same file, in-place edits affect both. If the filesystem or permissions prevent
+linking, Latech preserves the backup and reports incomplete rollback. Forward
+moves on those platforms still check for a vacant name before renaming, leaving
+a short race with concurrent writers.
+
 If the process exits during publication, the destination files and sibling
-backups can reflect a partial update. If cleanup retains a backup, the CLI prints a
-warning and LSP returns it in the compile response's `publicationWarnings` field.
+backups can reflect a partial update. After successful publication, the CLI
+warns about any backup left during cleanup. LSP includes these warnings in the
+compile response's `publicationWarnings` field.
 
 Latech compares file identity, bytes, and available metadata during rollback.
 The metadata check covers Windows file attributes and Unix mode, owner, and

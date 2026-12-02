@@ -150,7 +150,7 @@ impl ListDisplay<'_, '_> {
                 }
                 Ok(())
             }
-            MathNode::Passthrough(node, _) => self.node(node, None),
+            MathNode::Passthrough(node, _) => self.node(node),
             MathNode::Style(style) => self.escaped(match style.0 / 2 {
                 0 => "displaystyle",
                 1 => "textstyle",

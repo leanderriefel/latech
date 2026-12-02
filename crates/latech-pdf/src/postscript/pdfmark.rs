@@ -2,8 +2,8 @@ use super::{Draw, Value, Vm, number};
 use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
-        Destination, DocumentView, Link, LinkTarget, NamedAnnotation, Outline, PdfMark,
-        SourcePdfMarks, View,
+        Destination, DocumentView, Link, LinkTarget, NamedAnnotation, Outline, PageMode, PdfMark,
+        SourcePdfMarks, View, structure::AttachmentInputs,
     },
 };
 use std::collections::BTreeMap;
@@ -14,11 +14,15 @@ mod structure;
 pub(super) struct PdfMarkOutput {
     page_index: Option<usize>,
     pending: SourcePdfMarks,
+    attachment_inputs: AttachmentInputs,
 }
 
 impl Vm {
-    pub(crate) fn enable_pdf_marks(&mut self) {
-        self.pdf_marks = Some(PdfMarkOutput::default());
+    pub(crate) fn enable_pdf_marks(&mut self, attachment_inputs: AttachmentInputs) {
+        self.pdf_marks = Some(PdfMarkOutput {
+            attachment_inputs,
+            ..PdfMarkOutput::default()
+        });
     }
 
     pub(crate) fn set_pdf_mark_page(&mut self, page_index: Option<usize>) {
@@ -308,16 +312,7 @@ impl Vm {
     }
 
     fn document_view(&self, mut fields: Fields<'_>) -> Result<(PdfMark, usize), String> {
-        let mode = fields
-            .0
-            .remove("PageMode")
-            .map(|value| {
-                choice(
-                    value,
-                    &["UseNone", "UseOutlines", "UseThumbs", "FullScreen"],
-                )
-            })
-            .transpose()?;
+        let mode = fields.0.remove("PageMode").map(page_mode).transpose()?;
         let destination = match (fields.0.remove("Page"), fields.0.remove("View")) {
             (Some(page), Some(view)) => Some(Destination {
                 page_index: page_number(page)?,
@@ -415,6 +410,11 @@ fn name(value: &Value) -> Result<&str, String> {
         Value::Name(n, false) => Ok(n),
         _ => Err("pdfmark requires a literal name".into()),
     }
+}
+
+fn page_mode(value: &Value) -> Result<PageMode, String> {
+    let mode = name(value).map_err(|_| "pdfmark /PageMode requires a literal name")?;
+    PageMode::from_name(mode).ok_or_else(|| format!("unsupported pdfmark /PageMode /{mode}"))
 }
 
 fn choice(value: &Value, options: &[&'static str]) -> Result<&'static str, String> {

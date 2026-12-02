@@ -320,7 +320,13 @@ pub struct PublicationError {
     operation: &'static str,
     path: Option<PathBuf>,
     cause: io::Error,
-    recovery: Option<Vec<String>>,
+    recovery: Option<Recovery>,
+}
+
+#[derive(Debug, Default)]
+struct Recovery {
+    issues: Vec<String>,
+    links: Vec<String>,
 }
 
 impl PublicationError {
@@ -353,14 +359,14 @@ impl fmt::Display for PublicationError {
             write!(out, " output {}", path.display())?;
         }
         write!(out, ": {}", self.cause)?;
-        if let Some(issues) = &self.recovery {
-            if issues.is_empty() {
+        if let Some(recovery) = &self.recovery {
+            if recovery.issues.is_empty() {
                 write!(out, ". Output publication rolled back.")?;
             } else {
                 write!(out, ". Output publication rollback incomplete.")?;
-                for issue in issues {
-                    write!(out, " {issue}")?;
-                }
+            }
+            for detail in recovery.issues.iter().chain(&recovery.links) {
+                write!(out, " {detail}")?;
             }
         }
         Ok(())

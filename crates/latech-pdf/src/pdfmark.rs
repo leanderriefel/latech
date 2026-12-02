@@ -4,8 +4,12 @@ use crate::Pdf;
 use crate::source::allocate_id;
 use std::{collections::BTreeMap, io::Write};
 
+mod catalog;
+pub(crate) mod date;
 pub(crate) mod structure;
-use structure::{ObjectName, StructureMark, StructureTree};
+pub(crate) mod text;
+pub(super) use catalog::{DocumentLanguage, PageMode};
+use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
 #[doc(hidden)]
@@ -94,6 +98,7 @@ pub(super) enum PdfMark {
     Outline(Outline),
     Info(BTreeMap<&'static str, Vec<u8>>),
     DocumentView(DocumentView),
+    Catalog(CatalogMark),
     Structure(StructureMark),
 }
 
@@ -134,8 +139,23 @@ pub(super) struct Outline {
 
 #[derive(Default)]
 pub(super) struct DocumentView {
-    pub mode: Option<&'static str>,
+    pub mode: Option<PageMode>,
     pub destination: Option<Destination>,
+}
+
+impl DocumentView {
+    fn apply(&mut self, update: Self) {
+        self.mode = update.mode.or(self.mode);
+        if let Some(destination) = update.destination {
+            self.destination = Some(destination);
+        }
+    }
+}
+
+pub(super) struct CatalogMark {
+    pub links: CatalogLinks,
+    pub language: Option<DocumentLanguage>,
+    pub view: DocumentView,
 }
 
 #[derive(Default)]
@@ -145,6 +165,7 @@ pub(super) struct MarkWriter {
     outlines: Vec<Outline>,
     info: BTreeMap<&'static str, Vec<u8>>,
     view: DocumentView,
+    language: Option<DocumentLanguage>,
     structure: StructureTree,
     document_uuid: Option<DeviceUuid>,
 }
@@ -204,13 +225,17 @@ impl MarkWriter {
                 }
                 PdfMark::Outline(outline) => self.outlines.push(outline),
                 PdfMark::Info(info) => self.info.extend(info),
-                PdfMark::DocumentView(view) => {
-                    if view.mode.is_some() {
-                        self.view.mode = view.mode;
+                PdfMark::DocumentView(view) => self.view.apply(view),
+                PdfMark::Catalog(CatalogMark {
+                    links,
+                    language,
+                    view,
+                }) => {
+                    self.structure.link_catalog(links)?;
+                    if let Some(language) = language {
+                        self.language = Some(language);
                     }
-                    if view.destination.is_some() {
-                        self.view.destination = view.destination;
-                    }
+                    self.view.apply(view);
                 }
             }
         }
@@ -334,7 +359,11 @@ impl MarkWriter {
             put!(catalog, " /Outlines {root} 0 R");
         }
         if let Some(mode) = self.view.mode {
-            put!(catalog, " /PageMode /{mode}");
+            put!(catalog, " /PageMode /{}", mode.name());
+        }
+        if let Some(language) = self.language {
+            catalog.extend_from_slice(b" /Lang ");
+            string(&mut catalog, language.as_bytes());
         }
         if let Some(destination) = self.view.destination {
             catalog.extend_from_slice(b" /OpenAction ");

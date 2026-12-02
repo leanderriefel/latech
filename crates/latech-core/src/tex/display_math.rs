@@ -3,6 +3,7 @@ use super::TexEngine;
 use super::boxes::{BoxKind, BoxNode, Builder, GlueKind, GlueSign, NoBreakNodes, Packing, TexBox};
 use super::dimensions::RegisterKind;
 use super::fonts::MathFontSize;
+use super::parameters::GlueParameter;
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -17,13 +18,13 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         self.append_display_penalty(self.count_value(41011), origin)?;
-        self.append_display_skip(43001, origin)?;
+        self.append_display_skip(GlueParameter::AboveDisplay, origin)?;
         for node in nodes {
             self.append_box_node_raw(node, origin)?;
         }
         self.activate_alignment_tail(tail);
         self.append_display_penalty(self.count_value(41012), origin)?;
-        self.append_display_skip(43002, origin)?;
+        self.append_display_skip(GlueParameter::BelowDisplay, origin)?;
         if let Some(builder) = self.boxes.active.last_mut() {
             builder.prevdepth = previous_depth;
         } else {
@@ -185,8 +186,14 @@ impl TexEngine<'_> {
         }
         self.append_display_penalty(self.count_value(41011), origin)?;
         let normal = displacement + indent <= predisplay || left;
-        let above = if normal { 43001 } else { 43003 };
-        let below = if normal { 43002 } else { 43004 };
+        let (above, below) = if normal {
+            (GlueParameter::AboveDisplay, GlueParameter::BelowDisplay)
+        } else {
+            (
+                GlueParameter::AboveDisplayShort,
+                GlueParameter::BelowDisplayShort,
+            )
+        };
         if left && number_width == 0 {
             self.emit_box(
                 Rc::clone(&number.as_ref().expect("left number").0),
@@ -262,9 +269,17 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn append_display_skip(&mut self, index: u16, origin: Origin) -> Result<(), CompileError> {
+    fn append_display_skip(
+        &mut self,
+        parameter: GlueParameter,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         self.append_box_node_raw(
-            BoxNode::glue(self.measurement_value(RegisterKind::Skip, index), origin),
+            BoxNode::parameter_glue(
+                parameter,
+                self.measurement_value(RegisterKind::Skip, parameter.index()),
+                origin,
+            ),
             origin,
         )
     }

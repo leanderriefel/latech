@@ -6,17 +6,20 @@ use std::{
     rc::Rc,
 };
 
+mod associated_files;
 mod class_map;
 mod id_tree;
 mod namespaces;
 mod roles;
 
+use associated_files::StreamObject;
+pub(crate) use associated_files::{
+    AttachmentInput, AttachmentInputs, EmbeddedFileAttributes, FileSpec,
+};
 pub(crate) use class_map::{ClassAttribute, ClassAttributes, ClassMap, ElementClasses};
 
 pub(crate) use id_tree::{IdTreeContents, IdTreeNode, StructureId};
-pub(crate) use namespaces::{
-    DirectOrNamed, MAX_NAMESPACE_ENTRIES, NamespaceDictionary, PdfTextString,
-};
+pub(crate) use namespaces::{DirectOrNamed, MAX_NAMESPACE_ENTRIES, NamespaceDictionary};
 use namespaces::{NamespaceRegistry, write_references};
 pub(crate) use roles::{ElementRole, RoleMap, RoleTarget, StructureRole};
 use roles::{RoleResolver, StandardNamespace};
@@ -38,16 +41,20 @@ pub(crate) enum StructureMark {
         references: Vec<ObjectName>,
     },
     StreamData(ObjectName, Vec<u8>),
-    Catalog {
-        root: Option<ObjectName>,
-        mark_info: Option<ObjectName>,
-        metadata: Option<ObjectName>,
-    },
+    EmbeddedFileAttributes(ObjectName, EmbeddedFileAttributes),
+    EmbeddedFileData(ObjectName, AttachmentInput),
     Page {
         index: usize,
         parents: u32,
         tabs: bool,
     },
+}
+
+pub(crate) struct CatalogLinks {
+    pub root: Option<ObjectName>,
+    pub mark_info: Option<ObjectName>,
+    pub metadata: Option<ObjectName>,
+    pub associated_files: Option<ObjectName>,
 }
 
 pub(crate) enum StructureObject {
@@ -70,6 +77,7 @@ pub(crate) enum StructureObject {
     RoleMap(RoleMap),
     Namespace(NamespaceDictionary),
     ClassMap(ClassMap),
+    FileSpec(FileSpec),
     ObjectReference {
         annotation: ObjectName,
         page: usize,
@@ -93,10 +101,7 @@ pub(crate) enum ParentTreeEntry {
 enum NamedObject {
     Dictionary(Option<StructureObject>),
     Array(Vec<Option<ObjectName>>),
-    Stream {
-        data: Vec<u8>,
-        metadata_attributes: bool,
-    },
+    Stream(StreamObject),
     Annotation {
         id: u32,
         page: usize,
@@ -117,6 +122,7 @@ pub(super) struct StructureTree {
     root: Option<ObjectName>,
     mark_info: Option<ObjectName>,
     metadata: Option<ObjectName>,
+    associated_files: Option<ObjectName>,
     page_parents: HashMap<usize, u32>,
     coverage: HashMap<usize, PageContentCoverage>,
 }
@@ -128,10 +134,9 @@ impl StructureTree {
                 let object = match kind {
                     NamedObjectKind::Dictionary => NamedObject::Dictionary(None),
                     NamedObjectKind::Array => NamedObject::Array(Vec::new()),
-                    NamedObjectKind::Stream => NamedObject::Stream {
-                        data: Vec::new(),
-                        metadata_attributes: false,
-                    },
+                    NamedObjectKind::Stream => {
+                        NamedObject::Stream(StreamObject::Undeclared(Vec::new()))
+                    }
                 };
                 self.define(name, object)?;
             }
@@ -156,43 +161,56 @@ impl StructureTree {
                 }
             }
             StructureMark::StreamData(name, bytes) => {
-                let NamedObject::Stream { data, .. } = self.target(&name, "PUT")? else {
+                let NamedObject::Stream(stream) = self.target(&name, "PUT")? else {
                     return Err(format!(
                         "byte-string /PUT for {name} requires a /stream object"
                     ));
                 };
-                if data.is_empty() {
-                    *data = bytes;
-                } else {
-                    data.extend_from_slice(&bytes);
-                }
+                stream.append(&name, bytes)?;
             }
-            StructureMark::Catalog {
-                root,
-                mark_info,
-                metadata,
-            } => {
-                if let Some(name) = root
-                    && self.root.replace(name).is_some()
-                {
-                    return Err("duplicate catalog /StructTreeRoot".into());
-                }
-                if let Some(name) = mark_info
-                    && self.mark_info.replace(name).is_some()
-                {
-                    return Err("duplicate catalog /MarkInfo".into());
-                }
-                if let Some(name) = metadata
-                    && self.metadata.replace(name).is_some()
-                {
-                    return Err("duplicate catalog /Metadata".into());
-                }
+            StructureMark::EmbeddedFileAttributes(name, attributes) => {
+                let NamedObject::Stream(stream) = self.target(&name, "PUT")? else {
+                    return Err(format!(
+                        "embedded file attributes for {name} require a /stream object"
+                    ));
+                };
+                stream.set_embedded_attributes(&name, attributes)?;
+            }
+            StructureMark::EmbeddedFileData(name, input) => {
+                let NamedObject::Stream(stream) = self.target(&name, "PUT")? else {
+                    return Err(format!("file /PUT for {name} requires a /stream object"));
+                };
+                stream.set_embedded_data(&name, input)?;
             }
             StructureMark::Page { index, parents, .. } => {
                 if self.page_parents.insert(index, parents).is_some() {
                     return Err(format!("duplicate /StructParents on page {}", index + 1));
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn link_catalog(&mut self, links: CatalogLinks) -> Result<(), String> {
+        if let Some(name) = links.root
+            && self.root.replace(name).is_some()
+        {
+            return Err("duplicate catalog /StructTreeRoot".into());
+        }
+        if let Some(name) = links.mark_info
+            && self.mark_info.replace(name).is_some()
+        {
+            return Err("duplicate catalog /MarkInfo".into());
+        }
+        if let Some(name) = links.metadata
+            && self.metadata.replace(name).is_some()
+        {
+            return Err("duplicate catalog /Metadata".into());
+        }
+        if let Some(name) = links.associated_files
+            && self.associated_files.replace(name).is_some()
+        {
+            return Err("duplicate catalog /AF".into());
         }
         Ok(())
     }
@@ -205,13 +223,7 @@ impl StructureTree {
                 }
                 *body = Some(object);
             }
-            (
-                NamedObject::Stream {
-                    metadata_attributes,
-                    ..
-                },
-                StructureObject::RoleMap(fields),
-            ) => {
+            (NamedObject::Stream(stream), StructureObject::RoleMap(fields)) => {
                 let is_name = |key, expected| matches!(fields.0.get(key), Some(RoleTarget::Name(role)) if role.as_str() == expected);
                 if !is_name("Type", "Metadata") {
                     return Err(
@@ -232,10 +244,7 @@ impl StructureTree {
                 if !is_name("Subtype", "XML") {
                     return Err("unsupported /PUT pdfmark metadata /Subtype: expected /XML".into());
                 }
-                if *metadata_attributes {
-                    return Err(format!("duplicate metadata attribute /PUT for {name}"));
-                }
-                *metadata_attributes = true;
+                stream.set_metadata(name)?;
             }
             _ => {
                 return Err(format!(
@@ -385,7 +394,12 @@ impl StructureTree {
         Ok(parents)
     }
 
-    fn validate(&self, root: &ObjectName, page_count: usize) -> Result<PdfVersion, String> {
+    fn validate<'a>(
+        &'a self,
+        root: &'a ObjectName,
+        page_count: usize,
+        mut seen: HashSet<&'a ObjectName>,
+    ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
             parent_tree,
@@ -400,7 +414,7 @@ impl StructureTree {
         let StructureObject::ParentTree(entries) = self.object(parent_tree)? else {
             return Err("/ParentTree must reference a number tree with /Nums".into());
         };
-        let mut seen = HashSet::from([root, parent_tree]);
+        seen.extend([root, parent_tree]);
         let role_map = role_map
             .as_ref()
             .map(|map| map.bind(self, &mut seen, "/RoleMap"))
@@ -555,18 +569,14 @@ impl StructureTree {
         catalog: &mut Vec<u8>,
     ) -> Result<(), String> {
         if let Some(name) = &self.metadata {
-            let NamedObject::Stream {
-                data,
-                metadata_attributes,
-            } = self.named_object(name)?
-            else {
+            let NamedObject::Stream(stream) = self.named_object(name)? else {
                 return Err("catalog /Metadata must reference a /stream object".into());
             };
-            if !metadata_attributes {
+            let StreamObject::Metadata(data) = stream else {
                 return Err(format!(
                     "catalog /Metadata stream {name} requires /Type /Metadata and /Subtype /XML"
                 ));
-            }
+            };
             if data.is_empty() {
                 return Err(format!("catalog /Metadata stream {name} has no data"));
             }
@@ -578,8 +588,9 @@ impl StructureTree {
             },
             None => false,
         };
+        let associated = self.associated_objects()?;
         if let Some(root) = &self.root {
-            pdf.require_version(self.validate(root, pages.len())?);
+            pdf.require_version(self.validate(root, pages.len(), associated)?);
             if let Some(page) = (0..pages.len())
                 .find(|page| self.coverage.get(page).is_some_and(|c| c.overlapping_paint))
             {
@@ -593,9 +604,16 @@ impl StructureTree {
                 return Err("linked pdfmark structure requires a catalog /StructTreeRoot".into());
             }
             for (name, index) in &self.indices {
-                if Some(name) != self.metadata.as_ref() && Some(name) != self.mark_info.as_ref() {
+                if Some(name) != self.metadata.as_ref()
+                    && Some(name) != self.mark_info.as_ref()
+                    && !associated.contains(name)
+                {
                     return Err(match self.bodies[*index] {
-                        NamedObject::Stream { .. } => {
+                        NamedObject::Stream(StreamObject::Embedded { .. })
+                        | NamedObject::Dictionary(Some(StructureObject::FileSpec(_))) => {
+                            format!("pdfmark attachment {name} is unreachable from catalog /AF")
+                        }
+                        NamedObject::Stream(_) => {
                             format!("pdfmark stream {name} is unreachable from catalog /Metadata")
                         }
                         NamedObject::Dictionary(_) | NamedObject::Array(_) => {
@@ -645,6 +663,10 @@ impl StructureTree {
         if let Some(name) = &self.metadata {
             put!(catalog, " /Metadata {} 0 R", id(name));
         }
+        if let Some(name) = &self.associated_files {
+            pdf.require_version(PdfVersion::V2_0);
+            put!(catalog, " /AF {} 0 R", id(name));
+        }
 
         let mut body = Vec::new();
         for (slot, object) in self.bodies.into_iter().enumerate() {
@@ -654,19 +676,14 @@ impl StructureTree {
                 NamedObject::Array(slots) => {
                     let references = slots
                         .iter()
-                        .map(|slot| slot.as_ref().expect("all namespace array slots validated"));
+                        .map(|slot| slot.as_ref().expect("all named array slots validated"));
                     write_references(&mut body, references, id);
                     body.push(b'\n');
                     pdf.object(ids[slot], &body);
                     continue;
                 }
-                NamedObject::Stream { data, .. } => {
-                    pdf.stream_with_entries(
-                        ids[slot],
-                        &data,
-                        None,
-                        b" /Type /Metadata /Subtype /XML",
-                    );
+                NamedObject::Stream(stream) => {
+                    stream.write(pdf, ids[slot], &mut body);
                     continue;
                 }
                 NamedObject::Annotation { .. } => continue,
@@ -751,6 +768,7 @@ impl StructureTree {
                 StructureObject::RoleMap(map) => map.write(&mut body, id),
                 StructureObject::Namespace(namespace) => namespace.write(&mut body, id),
                 StructureObject::ClassMap(classes) => classes.write(&mut body),
+                StructureObject::FileSpec(spec) => spec.write(&mut body, id),
                 StructureObject::ObjectReference { annotation, page } => {
                     put!(
                         body,

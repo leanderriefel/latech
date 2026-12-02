@@ -24,6 +24,7 @@ enum Value {
     Name(Rc<str>, bool),
     Operator(Rc<str>),
     String(usize, usize, usize),
+    PdfmarkFile(Rc<str>),
     Array(usize, bool),
     Dict(usize),
     PageDevice(usize),
@@ -1045,12 +1046,14 @@ impl Vm {
                     Value::Dict(_) | Value::PageDevice(_) => "dicttype",
                     Value::Save(_) => "savetype",
                     Value::Mark => "marktype",
+                    Value::PdfmarkFile(_) => "filetype",
                 };
                 self.charge(kind.len() + 24)?;
                 self.push(Value::Name(kind.into(), false))?;
             }
             "search" => self.search()?,
             "pdfmark" => self.pdfmark()?,
+            "file" => self.pdfmark_file_operand()?,
             "currentpagedevice" => self.current_page_device()?,
             "setpagedevice" => self.set_page_device()?,
             "cvn" => {

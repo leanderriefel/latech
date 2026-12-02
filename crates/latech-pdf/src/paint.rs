@@ -142,20 +142,23 @@ pub fn paint_source<Files: InputProvider>(
             None,
         ),
         SourceBackend::Dvips { headers, eps } => {
-            let mut backend = DvipsBackend::new(NamedPostScript {
-                headers,
-                eps,
-                files,
-                map: &mut job.map,
-                read: |files: &mut Files, map: &mut SourceMap, resource: PdfResource<'_>| {
-                    let loaded = load(files, map, resource, Some(MAX_DVIPS_RESOURCE_BYTES))?;
-                    let resource = require_resource(resource, loaded)?;
-                    if resource.data.len() > MAX_DVIPS_RESOURCE_BYTES {
-                        return Err("PostScript resource exceeds 4 MiB".into());
-                    }
-                    Ok(resource.data.to_vec())
+            let mut backend = DvipsBackend::with_attachment_inputs(
+                NamedPostScript {
+                    headers,
+                    eps,
+                    files,
+                    map: &mut job.map,
+                    read: |files: &mut Files, map: &mut SourceMap, resource: PdfResource<'_>| {
+                        let loaded = load(files, map, resource, Some(MAX_DVIPS_RESOURCE_BYTES))?;
+                        let resource = require_resource(resource, loaded)?;
+                        if resource.data.len() > MAX_DVIPS_RESOURCE_BYTES {
+                            return Err("PostScript resource exceeds 4 MiB".into());
+                        }
+                        Ok(resource.data.to_vec())
+                    },
                 },
-            });
+                job.pages.attachment_inputs.clone(),
+            );
             let rendered = job
                 .pages
                 .paint_with_specials(&borrowed, options.paper, &mut backend);

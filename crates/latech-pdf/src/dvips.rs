@@ -3,7 +3,7 @@
 use crate::{
     MAX_PAGE_POINTS, SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule,
     SourcePdfOptions, SourceSpecial, SourceSpecialHandler,
-    pdfmark::{McidKind, PageContentCoverage, SourcePdfMarks},
+    pdfmark::{McidKind, PageContentCoverage, SourcePdfMarks, structure::AttachmentInputs},
     postscript::{Draw, Vm},
 };
 use latech_core::{Origin, ShippedPage};
@@ -61,6 +61,7 @@ impl<F: FnMut(&str) -> Result<Vec<u8>, String>> SourceBackendResources for F {
 /// This deliberately does not claim general dvips or PostScript compatibility.
 pub struct DvipsBackend<R> {
     resources: R,
+    attachment_inputs: AttachmentInputs,
     vm: Vm,
     loaded: BTreeSet<String>,
     included_files: BTreeMap<String, PostScriptFile>,
@@ -140,8 +141,16 @@ impl MarkedContentPage {
 
 impl<R: SourceBackendResources> DvipsBackend<R> {
     pub fn new(resources: R) -> Self {
+        Self::with_attachment_inputs(resources, AttachmentInputs::default())
+    }
+
+    pub(crate) fn with_attachment_inputs(
+        resources: R,
+        attachment_inputs: AttachmentInputs,
+    ) -> Self {
         Self {
             resources,
+            attachment_inputs,
             vm: Vm::new(),
             loaded: BTreeSet::new(),
             included_files: BTreeMap::new(),
@@ -354,7 +363,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
     }
     fn begin_document(&mut self) -> Result<(), String> {
         self.vm = Vm::new();
-        self.vm.enable_pdf_marks();
+        self.vm.enable_pdf_marks(self.attachment_inputs.clone());
         self.vm.native_device(SP_TO_BP);
         let [width, height] = self.options.configured_size_sp();
         self.vm.native_page(width as f64, height as f64)?;

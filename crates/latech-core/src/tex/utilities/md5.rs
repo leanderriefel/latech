@@ -17,6 +17,14 @@ struct FileDigest {
 }
 
 impl TexEngine<'_> {
+    /// Immutable file inputs whose checksums this TeX job computed.
+    pub fn checksummed_file_inputs(&self) -> impl Iterator<Item = (&str, &Rc<[u8]>, [u8; 16])> {
+        self.md5_digests
+            .0
+            .iter()
+            .map(|(path, file)| (path.as_str(), &file.input, file.sum))
+    }
+
     pub(super) fn expand_md5(&mut self, origin: Origin) -> Result<(), CompileError> {
         let file = self.scan_keyword("file", origin, |_| true)?;
         let text = self.utility_string(origin, StringArgument::Md5)?;

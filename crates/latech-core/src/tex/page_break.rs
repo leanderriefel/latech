@@ -9,6 +9,7 @@
 
 use super::boxes::{BoxKind, BoxNode};
 use super::dimensions::{Glue, MAX_DIMENSION};
+use super::parameters::GlueParameter;
 use super::vertical_break::InfiniteShrink;
 use crate::{CompileError, Origin};
 use std::collections::{BTreeMap, VecDeque};
@@ -384,7 +385,8 @@ impl State {
             .try_reserve(2)
             .map_err(|_| failure(origin, "could not allocate page top skip"))?;
         self.pending.push_front(node);
-        self.pending.push_front(BoxNode::glue(spec, origin));
+        self.pending
+            .push_front(BoxNode::parameter_glue(GlueParameter::Top, spec, origin));
         Ok(())
     }
 

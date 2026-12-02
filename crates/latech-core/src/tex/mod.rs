@@ -3098,108 +3098,7 @@ impl<'a> TexEngine<'a> {
         if let Some((_, value)) = self.internal_measurement(token, origin)? {
             return Ok(if negative { -value.width } else { value.width });
         }
-        if let Some(value) = self.math_character_meaning(token.kind) {
-            return Ok(if negative {
-                -i64::from(value)
-            } else {
-                i64::from(value)
-            });
-        }
-        if let Some(Primitive::Runtime(command)) = self.primitive_meaning(token.kind)
-            && let Some(value) = self.runtime_integer(command)
-        {
-            return Ok(if negative { -value } else { value });
-        }
-        if let Some(Primitive::Character(command)) = self.primitive_meaning(token.kind)
-            && command.internal_integer()
-        {
-            let value = self.character_internal_integer(command, token.origin)?;
-            return Ok(if negative { -value } else { value });
-        }
-        if let Some(Primitive::Stream(command)) = self.primitive_meaning(token.kind)
-            && let Some(value) = self.stream_internal_integer(command)
-        {
-            return Ok(if negative { -value } else { value });
-        }
-        if let Some(Primitive::Font(command)) = self.primitive_meaning(token.kind)
-            && command.internal_integer()
-        {
-            let value = self.font_internal_integer(command, token.origin)?;
-            return Ok(if negative { -value } else { value });
-        }
-        if let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind)
-            && command.internal_integer()
-        {
-            let value = self.box_internal_integer(command, token.origin)?;
-            return Ok(if negative { -value } else { value });
-        }
-        if let Some(Primitive::Page(command)) = self.primitive_meaning(token.kind)
-            && command.integer()
-        {
-            let value = self.page_integer(command);
-            return Ok(if negative { -value } else { value });
-        }
-        if let Some(Primitive::Image(images::Command::Integer(integer))) =
-            self.primitive_meaning(token.kind)
-        {
-            let value = self.images.integer(integer);
-            return Ok(if negative { -value } else { value });
-        }
-        if let Some(index) = self.count_meaning(token.kind) {
-            let value = self.count_value(index);
-            return if negative {
-                value
-                    .checked_neg()
-                    .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))
-            } else {
-                Ok(value)
-            };
-        }
-        if self.primitive_meaning(token.kind) == Some(Primitive::Count) {
-            let index = self.read_count_index(token.origin, MissingNumber::Fatal)?;
-            let value = self.count_value(index);
-            return if negative {
-                value
-                    .checked_neg()
-                    .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))
-            } else {
-                Ok(value)
-            };
-        }
-        let internal = if let Some(value) = self.character_code(token.kind) {
-            Some(i64::from(value))
-        } else if self.primitive_meaning(token.kind) == Some(Primitive::Catcode) {
-            let scalar = self.read_integer(token.origin)?;
-            let ch = u32::try_from(scalar)
-                .ok()
-                .and_then(char::from_u32)
-                .ok_or_else(|| {
-                    self.source_map
-                        .error(token.origin, "invalid category-code character")
-                })?;
-            Some(self.catcode(ch) as i64)
-        } else if let Some(Primitive::Extra(command)) = self.primitive_meaning(token.kind) {
-            if command.internal_integer() {
-                Some(self.extra_integer_value(command, token.origin)?)
-            } else {
-                None
-            }
-        } else if let Some(Primitive::Expansion(command)) = self.primitive_meaning(token.kind) {
-            if command.internal_integer() {
-                Some(self.expansion_integer(command))
-            } else {
-                None
-            }
-        } else if let Some(Primitive::Dimension(command)) = self.primitive_meaning(token.kind) {
-            if command.internal_integer() {
-                Some(self.dimension_integer_value(command, token.origin)?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some(value) = internal {
+        if let Some(value) = self.internal_integer(token)? {
             return if negative {
                 value
                     .checked_neg()
@@ -3281,6 +3180,61 @@ impl<'a> TexEngine<'a> {
             return Ok(0);
         }
         Ok(if negative { -value } else { value })
+    }
+
+    fn internal_integer(&mut self, token: TexToken) -> Result<Option<i64>, CompileError> {
+        if let Some(value) = self.math_character_meaning(token.kind) {
+            return Ok(Some(i64::from(value)));
+        }
+        let origin = token.origin;
+        let value = match self.primitive_meaning(token.kind) {
+            Some(Primitive::Runtime(command)) => return Ok(self.runtime_integer(command)),
+            Some(Primitive::Character(command)) if command.internal_integer() => {
+                self.character_internal_integer(command, origin)?
+            }
+            Some(Primitive::Stream(command)) => return Ok(self.stream_internal_integer(command)),
+            Some(Primitive::Font(command)) if command.internal_integer() => {
+                self.font_internal_integer(command, origin)?
+            }
+            Some(Primitive::Box(command)) if command.internal_integer() => {
+                self.box_internal_integer(command, origin)?
+            }
+            Some(Primitive::Page(command)) if command.integer() => self.page_integer(command),
+            Some(Primitive::Image(images::Command::Integer(integer))) => {
+                self.images.integer(integer)
+            }
+            Some(Primitive::Count) => {
+                let index = self.read_count_index(origin, MissingNumber::Fatal)?;
+                self.count_value(index)
+            }
+            Some(Primitive::Catcode) => {
+                let scalar = self.read_integer(origin)?;
+                let ch = u32::try_from(scalar)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| {
+                        self.source_map
+                            .error(origin, "invalid category-code character")
+                    })?;
+                self.catcode(ch) as i64
+            }
+            Some(Primitive::Extra(command)) if command.internal_integer() => {
+                self.extra_integer_value(command, origin)?
+            }
+            Some(Primitive::Expansion(command)) if command.internal_integer() => {
+                self.expansion_integer(command)
+            }
+            Some(Primitive::Dimension(command)) if command.internal_integer() => {
+                self.dimension_integer_value(command, origin)?
+            }
+            _ => {
+                if let Some(index) = self.count_meaning(token.kind) {
+                    return Ok(Some(self.count_value(index)));
+                }
+                return Ok(self.character_code(token.kind).map(i64::from));
+            }
+        };
+        Ok(Some(value))
     }
 
     fn character_code(&self, kind: TexTokenKind) -> Option<u32> {

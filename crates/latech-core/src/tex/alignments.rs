@@ -6,7 +6,7 @@
 
 use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
-use super::parameters::TAB_SKIP;
+use super::parameters::{GlueParameter, TAB_SKIP};
 use super::{
     CatCode, GroupKind, InputFrame, Key, MAX_EXPANSION_DEPTH, Meaning, Primitive, TexEngine,
     TexToken, TexTokenKind,
@@ -247,6 +247,10 @@ fn brace_change(kind: TexTokenKind) -> i64 {
     }
 }
 
+fn tabskip_node(spec: Glue, origin: Origin) -> BoxNode {
+    BoxNode::parameter_glue(GlueParameter::Tab, spec, origin)
+}
+
 fn alignment_builder(kind: BoxKind, body_depth: usize, prevdepth: i64) -> Builder {
     Builder {
         mode_entry: Default::default(),
@@ -266,13 +270,6 @@ fn alignment_builder(kind: BoxKind, body_depth: usize, prevdepth: i64) -> Builde
 }
 
 impl TexEngine<'_> {
-    pub(super) fn activity_tabskip(&self, builder: usize) -> bool {
-        self.alignments.frames.iter().any(|frame| {
-            builder == frame.list_builder + 1
-                && matches!(frame.phase, Phase::Prefix | Phase::Cell | Phase::Suffix)
-        })
-    }
-
     pub(super) fn execute_alignment_command(
         &mut self,
         command: Command,
@@ -585,7 +582,7 @@ impl TexEngine<'_> {
         // init_row's auxiliary field is unused until the next span nest.
         builder.spacefactor = 0;
         self.boxes.active.push(builder);
-        self.append_box_node_raw(BoxNode::glue(initial, origin), origin)?;
+        self.append_box_node_raw(tabskip_node(initial, origin), origin)?;
         self.start_alignment_span(0, origin)
     }
 
@@ -756,7 +753,7 @@ impl TexEngine<'_> {
                 },
                 origin,
             )?;
-            self.append_box_node_raw(BoxNode::glue(after, origin), origin)?;
+            self.append_box_node_raw(tabskip_node(after, origin), origin)?;
             if delimiter == Delimiter::Row {
                 return self.finish_alignment_row(origin);
             }
@@ -908,7 +905,7 @@ impl TexEngine<'_> {
             alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
         prototype
             .nodes
-            .push(BoxNode::glue(frame.initial_skip, frame.origin));
+            .push(tabskip_node(frame.initial_skip, frame.origin));
         for column in &frame.columns {
             alignment_work(&mut self.alignments.work, &self.source_map, origin)?;
             let mut empty = TexBox::empty(orientation.entry_kind(), 0, origin);
@@ -920,12 +917,12 @@ impl TexEngine<'_> {
             });
             prototype
                 .nodes
-                .push(BoxNode::glue(column.after, column.after_origin));
+                .push(tabskip_node(column.after, column.after_origin));
         }
         let prototype = self.pack_box(prototype, frame.packing, MAX_DIMENSION, origin)?;
         let mut replacements = BTreeMap::new();
         for row in frame.rows {
-            let mut nodes = vec![BoxNode::glue(frame.initial_skip, row.provisional.origin)];
+            let mut nodes = vec![tabskip_node(frame.initial_skip, row.provisional.origin)];
             for cell in row.cells {
                 alignment_work(&mut self.alignments.work, &self.source_map, cell.origin)?;
                 let first_width = frame.columns[cell.start]
@@ -947,7 +944,7 @@ impl TexEngine<'_> {
                         .width
                         .expect("resolved alignment width");
                     target += next_width;
-                    blanks.push(BoxNode::glue(column.after, column.after_origin));
+                    blanks.push(tabskip_node(column.after, column.after_origin));
                     let mut empty = TexBox::empty(orientation.entry_kind(), 0, cell.origin);
                     orientation.set_extent(&mut empty, next_width);
                     blanks.push(BoxNode::Box {
@@ -976,7 +973,7 @@ impl TexEngine<'_> {
                 });
                 nodes.extend(blanks);
                 let after = &frame.columns[cell.start + cell.columns - 1];
-                nodes.push(BoxNode::glue(after.after, after.after_origin));
+                nodes.push(tabskip_node(after.after, after.after_origin));
             }
             let mut header = (*row.provisional).clone();
             header.unresolved_alignment = false;

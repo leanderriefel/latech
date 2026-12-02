@@ -2,7 +2,7 @@
 use super::boxes::{BoxKind, BoxNode, GlueKind, TexBox};
 use super::diagnostics::BoxError;
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
-use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, TRACING_OUTPUT};
+use super::parameters::{GlueParameter, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, TRACING_OUTPUT};
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::ListCoordinates;
 use super::specials::ShippedSpecial;
@@ -467,7 +467,7 @@ impl TexEngine<'_> {
             let settings = super::page_break::Settings {
                 goal: self.measurement_value(RegisterKind::Dimen, 42003).width,
                 max_depth: self.measurement_value(RegisterKind::Dimen, 42004).width,
-                top_skip: self.measurement_value(RegisterKind::Skip, 43007),
+                top_skip: self.measurement_value(RegisterKind::Skip, GlueParameter::Top.index()),
                 origin,
             };
             // The planner freezes class box/skip information only when first

@@ -172,7 +172,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             } else {
                 None
             };
-            self.builder(builder, language, self.engine.activity_tabskip(index))?;
+            self.builder(builder, language)?;
         }
         self.suspended_math_at(0, in_output)?;
         if in_output {
@@ -182,7 +182,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 None,
             )?;
             self.write_str(" (\\output routine)")?;
-            self.nodes(&self.engine.page.output_nodes, None)?;
+            self.nodes(&self.engine.page.output_nodes)?;
             self.vertical_aux(
                 self.engine.source_prevdepth(),
                 self.engine.page.output_prev_graf,
@@ -190,13 +190,13 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             self.suspended_math_at(0, false)?;
         }
         if let Some(builder) = &self.engine.boxes.paragraphs.suspended {
-            self.builder(builder, languages.next().copied(), false)?;
+            self.builder(builder, languages.next().copied())?;
         }
         self.mode(SemanticMode::Vertical, ModeEntry::Outer, None)?;
         let (page, pending) = self.engine.page.builder.activity_lists();
         if !page.is_empty() {
             self.write_str("\n### current page:")?;
-            self.nodes(page, None)?;
+            self.nodes(page)?;
             let dimension = |index| {
                 self.engine
                     .page
@@ -215,7 +215,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         }
         if !pending.is_empty() {
             self.write_str("\n### recent contributions:")?;
-            self.nodes(pending, None)?;
+            self.nodes(pending)?;
         }
         self.vertical_aux(self.engine.page.prevdepth, self.engine.page.prev_graf)
     }
@@ -227,12 +227,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         Ok(())
     }
 
-    fn builder(
-        &mut self,
-        builder: &Builder,
-        language: Option<Language>,
-        tabskip: bool,
-    ) -> fmt::Result {
+    fn builder(&mut self, builder: &Builder, language: Option<Language>) -> fmt::Result {
         let mode = if builder.paragraph {
             SemanticMode::Horizontal
         } else if builder.kind == BoxKind::Horizontal {
@@ -241,7 +236,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             SemanticMode::InternalVertical
         };
         self.mode(mode, builder.mode_entry, language)?;
-        self.nodes(&builder.nodes, tabskip.then_some("tabskip"))?;
+        self.nodes(&builder.nodes)?;
         if builder.kind == BoxKind::Horizontal {
             write!(self, "\nspacefactor {}", builder.spacefactor)?;
             if builder.paragraph && builder.language > 0 {
@@ -306,11 +301,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         Ok(())
     }
 
-    fn nodes<'a>(
-        &mut self,
-        nodes: impl IntoIterator<Item = &'a BoxNode>,
-        glue_parameter: Option<&str>,
-    ) -> fmt::Result {
+    fn nodes<'a>(&mut self, nodes: impl IntoIterator<Item = &'a BoxNode>) -> fmt::Result {
         let nodes = nodes.into_iter().flat_map(|node| {
             let replace: &[BoxNode] = match node {
                 BoxNode::Discretionary { replace, .. } => replace,
@@ -318,7 +309,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             };
             std::iter::once(node).chain(replace)
         });
-        self.list(nodes, |display, node| display.node(node, glue_parameter))
+        self.list(nodes, Self::node)
     }
 
     fn list<T>(
@@ -363,7 +354,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         self.write_str(name)
     }
 
-    fn node(&mut self, node: &BoxNode, glue_parameter: Option<&str>) -> fmt::Result {
+    fn node(&mut self, node: &BoxNode) -> fmt::Result {
         match node {
             BoxNode::Glyph(glyph) => {
                 self.escaped(self.engine.font_identifier(glyph.font))?;
@@ -405,13 +396,13 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             }
             BoxNode::Glue {
                 spec,
-                kind: GlueKind::Normal,
+                kind: kind @ (GlueKind::Normal | GlueKind::Parameter(_)),
                 ..
             } => {
                 self.escaped("glue")?;
-                if let Some(parameter) = glue_parameter {
+                if let GlueKind::Parameter(parameter) = kind {
                     self.write_char('(')?;
-                    self.escaped(parameter)?;
+                    self.escaped(parameter.name())?;
                     self.write_char(')')?;
                 }
                 self.write_char(' ')?;
@@ -468,8 +459,8 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 if !replace.is_empty() {
                     write!(self, " replacing {}", replace.len())?;
                 }
-                self.nested('.', |display| display.nodes(pre.iter(), None))?;
-                self.nested('|', |display| display.nodes(post.iter(), None))
+                self.nested('.', |display| display.nodes(pre.iter()))?;
+                self.nested('|', |display| display.nodes(post.iter()))
             }
             BoxNode::Language { value, .. } => {
                 self.escaped("setlanguage")?;
@@ -488,7 +479,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             }
             BoxNode::Adjustment { value, pre, .. } => {
                 self.escaped(if *pre { "vadjust pre" } else { "vadjust" })?;
-                self.nested('.', |display| display.nodes(value.nodes.iter(), None))
+                self.nested('.', |display| display.nodes(value.nodes.iter()))
             }
             BoxNode::Insertion {
                 class,
@@ -510,7 +501,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                     ",{}); float cost {float_cost}",
                     print_scaled(*split_max_depth)
                 )?;
-                self.nested('.', |display| display.nodes(value.nodes.iter(), None))
+                self.nested('.', |display| display.nodes(value.nodes.iter()))
             }
             BoxNode::DeferredOutput(output) => match output {
                 DeferredOutput::Open { index, name, .. } => {
@@ -609,7 +600,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         if shift != 0 {
             write!(self, ", shifted {}", print_scaled(shift))?;
         }
-        self.nested('.', |display| display.nodes(value.nodes.iter(), None))
+        self.nested('.', |display| display.nodes(value.nodes.iter()))
     }
 
     fn glue(&mut self, spec: Glue, unit: &str) -> fmt::Result {

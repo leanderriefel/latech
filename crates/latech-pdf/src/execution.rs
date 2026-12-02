@@ -1,6 +1,7 @@
 //! Host-independent source execution. Providers supply inputs; callers own file
 //! publication, visual font bindings and backend selection.
 use crate::SourcePdfPages;
+use crate::pdfmark::structure::AttachmentInputs;
 use latech_core::{
     CatCode, CompileError, Origin, ParagraphStatistics, ProjectError, ShippedItem, SourceMap,
     TexEngine, TexFontSnapshot, TexOutputMode, TexTokenKind,
@@ -63,6 +64,7 @@ impl SourceExecution {
             })?;
             fonts.insert(id, font);
         }
+        self.pages.attachment_inputs = AttachmentInputs::new(engine.checksummed_file_inputs());
         Ok(SourceRenderData { fonts, needed })
     }
 }

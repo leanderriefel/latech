@@ -1,4 +1,5 @@
 use super::{NamedObject, ObjectName, RoleMap, RoleTarget, StructureObject, StructureTree, string};
+use crate::pdfmark::text::PdfTextString;
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry};
 use std::io::Write;
 
@@ -20,61 +21,6 @@ pub(crate) struct NamespaceDictionary {
     pub role_map: Option<DirectOrNamed<RoleMap>>,
 }
 
-pub(crate) struct PdfTextString {
-    bytes: Box<[u8]>,
-    text: Box<str>,
-}
-
-impl PdfTextString {
-    pub(crate) fn new(bytes: &[u8]) -> Result<Self, String> {
-        let text = if let Some(utf8) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
-            std::str::from_utf8(utf8)
-                .map_err(|_| "pdfmark namespace /NS contains invalid UTF-8")?
-                .to_owned()
-        } else if let Some(utf16) = bytes.strip_prefix(b"\xFE\xFF") {
-            let (words, tail) = utf16.as_chunks::<2>();
-            if !tail.is_empty() {
-                return Err(
-                    "pdfmark namespace /NS contains an incomplete UTF-16BE code unit".into(),
-                );
-            }
-            char::decode_utf16(words.iter().copied().map(u16::from_be_bytes))
-                .collect::<Result<String, _>>()
-                .map_err(|_| "pdfmark namespace /NS contains invalid UTF-16BE")?
-        } else {
-            let mut text = String::with_capacity(bytes.len() * 3);
-            for &byte in bytes {
-                text.push(pdf_doc_char(byte).ok_or_else(|| {
-                    format!(
-                        "pdfmark namespace /NS contains undefined PDFDocEncoding byte {byte:#04X}"
-                    )
-                })?);
-            }
-            text
-        };
-        Ok(Self {
-            bytes: bytes.into(),
-            text: text.into_boxed_str(),
-        })
-    }
-}
-
-fn pdf_doc_char(byte: u8) -> Option<char> {
-    // ISO 32000-2 Table D.3 defines the differences from Latin-1.
-    const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
-    const SYMBOLS: [char; 31] = [
-        '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’', '‚',
-        '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž',
-    ];
-    Some(match byte {
-        0x18..=0x1F => ACCENTS[usize::from(byte - 0x18)],
-        0x80..=0x9E => SYMBOLS[usize::from(byte - 0x80)],
-        0xA0 => '€',
-        0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x17 | 0x7F | 0x9F | 0xAD => return None,
-        _ => char::from(byte),
-    })
-}
-
 impl NamespaceDictionary {
     pub(super) fn write(&self, body: &mut Vec<u8>, id: impl Fn(&ObjectName) -> u32) {
         body.extend_from_slice(b"<<");
@@ -82,7 +28,7 @@ impl NamespaceDictionary {
             body.extend_from_slice(b" /Type /Namespace");
         }
         body.extend_from_slice(b" /NS ");
-        string(body, &self.identifier.bytes);
+        string(body, self.identifier.as_bytes());
         if let Some(map) = &self.role_map {
             body.extend_from_slice(b" /RoleMapNS ");
             map.write(body, id);
@@ -208,7 +154,7 @@ impl<'a> NamespaceRegistry<'a> {
                 }
             }
             reachable.insert(name);
-            let identifier = namespace.identifier.text.as_ref();
+            let identifier = namespace.identifier.as_str();
             let next = NamespaceIdentity(identities.len());
             let identity = *identities.entry(identifier).or_insert(next);
             slot.insert(BoundNamespace {

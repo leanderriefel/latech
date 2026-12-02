@@ -2,7 +2,7 @@
 //! are explicit caller inputs; source character slots are never Unicode guesses.
 
 use super::{MAX_PAGE_POINTS, Pdf, hex_u16, pdf_name};
-use crate::pdfmark::{MarkWriter, SourcePdfMarks};
+use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
 use crate::source_images::{FormImports, PageImages};
@@ -34,6 +34,7 @@ const MAX_RETAINED_CONTENT_BYTES: usize = 1024 * 1024;
 pub struct SourcePdfPages {
     pages: Vec<ShippedPage>,
     cache: DisplayLists,
+    pub(crate) attachment_inputs: AttachmentInputs,
 }
 
 impl SourcePdfPages {
@@ -41,6 +42,7 @@ impl SourcePdfPages {
         Self {
             pages,
             cache: DisplayLists::default(),
+            attachment_inputs: AttachmentInputs::default(),
         }
     }
 

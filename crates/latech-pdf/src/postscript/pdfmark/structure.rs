@@ -1,11 +1,14 @@
-use super::{Fields, PdfMark, Value, Vm, name, page_number};
+use super::{Fields, PdfMark, Value, Vm, name, page_mode, page_number};
 use crate::pdfmark::structure::{
-    DirectOrNamed, ElementRole, IdTreeContents, IdTreeNode, MAX_NAMESPACE_ENTRIES, NamedObjectKind,
-    NamespaceDictionary, ObjectName, ParentTreeEntry, PdfTextString, RoleMap, RoleTarget,
+    CatalogLinks, DirectOrNamed, ElementRole, IdTreeContents, IdTreeNode, MAX_NAMESPACE_ENTRIES,
+    NamedObjectKind, NamespaceDictionary, ObjectName, ParentTreeEntry, RoleMap, RoleTarget,
     StructureId, StructureKid, StructureMark, StructureObject, StructureRole,
 };
+use crate::pdfmark::text::PdfTextString;
+use crate::pdfmark::{CatalogMark, DocumentLanguage, DocumentView};
 use std::{cmp::Ordering, collections::BTreeMap, rc::Rc};
 
+mod associated_files;
 mod class_map;
 
 type Dictionary = BTreeMap<Rc<str>, Value>;
@@ -46,7 +49,7 @@ impl Vm {
         let end = index
             .checked_add(values.len())
             .filter(|&end| end <= MAX_NAMESPACE_ENTRIES)
-            .ok_or("pdfmark /PUTINTERVAL exceeds 65536 namespace array entries")?;
+            .ok_or("pdfmark /PUTINTERVAL exceeds 65536 named array entries")?;
         // Reserve budget for the snapshot and any gaps the interval can allocate.
         let bytes = end * size_of::<Option<ObjectName>>() + values.len() * size_of::<ObjectName>();
         self.check_allocation(bytes)?;
@@ -68,7 +71,7 @@ impl Vm {
     ) -> Result<Option<(PdfMark, usize)>, String> {
         let [target, value] = args else {
             return Err(
-                "/PUT pdfmark requires a named reference and a dictionary or byte string".into(),
+                "/PUT pdfmark requires a named reference and a dictionary, byte string or checked file".into(),
             );
         };
         let target = self.structure_reference(target)?;
@@ -82,33 +85,28 @@ impl Vm {
                     data.len(),
                 )));
             }
-            _ => return Err("/PUT pdfmark requires a dictionary or byte string".into()),
+            Value::PdfmarkFile(filename) => {
+                let target = user_object_name(target)?;
+                let input = self
+                    .pdf_marks
+                    .as_ref()
+                    .expect("native document transport")
+                    .attachment_inputs
+                    .get(filename)?;
+                return Ok(Some((
+                    PdfMark::Structure(StructureMark::EmbeddedFileData(target, input.clone())),
+                    input.bytes.len(),
+                )));
+            }
+            _ => {
+                return Err(
+                    "/PUT pdfmark requires a dictionary, byte string or checked file".into(),
+                );
+            }
         };
         let (mark, bytes) = match target.as_ref() {
             "Catalog" if fields.is_empty() => return Ok(None),
-            "Catalog" => {
-                check_keys(fields, &["StructTreeRoot", "MarkInfo", "Metadata"])?;
-                let root = fields
-                    .get("StructTreeRoot")
-                    .map(|value| self.structure_object_name(value))
-                    .transpose()?;
-                let mark_info = fields
-                    .get("MarkInfo")
-                    .map(|value| self.structure_object_name(value))
-                    .transpose()?;
-                let metadata = fields
-                    .get("Metadata")
-                    .map(|value| self.structure_object_name(value))
-                    .transpose()?;
-                (
-                    StructureMark::Catalog {
-                        root,
-                        mark_info,
-                        metadata,
-                    },
-                    0,
-                )
-            }
+            "Catalog" => return self.catalog_put(fields).map(Some),
             "ThisPage" => {
                 let index = current_page.ok_or("{ThisPage} /PUT must run on an active page")?;
                 check_keys(fields, &["StructParents", "Tabs"])?;
@@ -130,6 +128,56 @@ impl Vm {
             _ => self.named_dictionary_put(user_object_name(target)?, fields)?,
         };
         Ok(Some((PdfMark::Structure(mark), bytes)))
+    }
+
+    fn catalog_put(&self, fields: &Dictionary) -> Result<(PdfMark, usize), String> {
+        check_keys(
+            fields,
+            &[
+                "StructTreeRoot",
+                "MarkInfo",
+                "Metadata",
+                "AF",
+                "Lang",
+                "PageMode",
+            ],
+        )?;
+        let reference = |key: &str| {
+            fields
+                .get(key)
+                .map(|value| self.structure_object_name(value))
+                .transpose()
+        };
+        let links = CatalogLinks {
+            root: reference("StructTreeRoot")?,
+            mark_info: reference("MarkInfo")?,
+            metadata: reference("Metadata")?,
+            associated_files: reference("AF")?,
+        };
+        let mode = fields.get("PageMode").map(page_mode).transpose()?;
+        let mut bytes = 0;
+        let language = if let Some(value) = fields.get("Lang") {
+            let raw = self
+                .pdfmark_string(value)
+                .map_err(|_| "pdfmark catalog /Lang requires a PDF text string")?;
+            bytes = raw.len() * 4;
+            self.check_allocation(bytes)?;
+            Some(DocumentLanguage::from_pdf_text(raw)?)
+        } else {
+            None
+        };
+        let view = DocumentView {
+            mode,
+            destination: None,
+        };
+        Ok((
+            PdfMark::Catalog(CatalogMark {
+                links,
+                language,
+                view,
+            }),
+            bytes,
+        ))
     }
 
     fn named_dictionary_put(
@@ -159,6 +207,8 @@ impl Vm {
         }
         let kind = fields.get("Type").map(name).transpose()?;
         let (object, bytes) = match kind {
+            Some("EmbeddedFile") => return self.embedded_file_attributes(target, fields),
+            Some("Filespec") => self.file_spec(fields)?,
             Some("Namespace") => self.namespace_dictionary(fields)?,
             None if matches!(fields.get("NS"), Some(Value::String(..))) => {
                 self.namespace_dictionary(fields)?
@@ -294,7 +344,7 @@ impl Vm {
         self.check_allocation(bytes)?;
         let namespace = NamespaceDictionary {
             has_type: fields.contains_key("Type"),
-            identifier: PdfTextString::new(raw_identifier)?,
+            identifier: PdfTextString::new(raw_identifier, "pdfmark namespace /NS")?,
             role_map,
         };
         Ok((StructureObject::Namespace(namespace), bytes))

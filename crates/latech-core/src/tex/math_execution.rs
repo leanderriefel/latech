@@ -478,15 +478,8 @@ impl TexEngine<'_> {
             Some(Primitive::ExplicitSpace) => {
                 // WEB mmode+ex_space uses current-font/spaceskip normal
                 // interword glue, without mu scaling or spacefactor changes.
-                let spec = self.box_space_glue(1_000, token.origin)?;
-                self.push_math_node(
-                    MathNode::Glue {
-                        spec,
-                        mu: false,
-                        origin: token.origin,
-                    },
-                    token.origin,
-                )?;
+                let space = self.box_space_node(1_000, token.origin)?;
+                self.append_source_math_passthrough(space, token.origin)?;
                 Ok(true)
             }
             Some(Primitive::Insertion(command)) => {

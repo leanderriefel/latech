@@ -2,12 +2,12 @@
 //! Native article parsing and token inspection retain their separate contracts.
 use super::boxes::{BoxKind, BoxNode, Builder, Command, Packing, TexBox};
 use super::dimensions::{Glue, RegisterKind};
+use super::parameters::GlueParameter;
 use super::*;
 
 const IGNORE_DEPTH: i64 = -65_536_000;
 const EVERY_PAR: u16 = 45003;
 const PAR_INDENT: u16 = 42000;
-const PAR_SKIP: u16 = 43000;
 const MAX_PAR_SHAPE: usize = 32_767;
 const MAX_RECONSTITUTION_WORK: usize = 16_000_000;
 
@@ -425,7 +425,11 @@ impl TexEngine<'_> {
         );
         if insert_skip {
             self.append_box_node(
-                BoxNode::glue(self.measurement_value(RegisterKind::Skip, PAR_SKIP), origin),
+                BoxNode::parameter_glue(
+                    GlueParameter::Paragraph,
+                    self.measurement_value(RegisterKind::Skip, GlueParameter::Paragraph.index()),
+                    origin,
+                ),
                 origin,
             )?;
         }
@@ -596,13 +600,13 @@ impl TexEngine<'_> {
                     .last()
                     .expect("paragraph checked")
                     .spacefactor;
-                let spec = self.box_space_glue(factor, token.origin)?;
-                self.append_box_node(BoxNode::glue(spec, token.origin), token.origin)?;
+                let space = self.box_space_node(factor, token.origin)?;
+                self.append_box_node(space, token.origin)?;
                 Ok(true)
             }
             _ if control_space => {
-                let spec = self.box_space_glue(1_000, token.origin)?;
-                self.append_box_node(BoxNode::glue(spec, token.origin), token.origin)?;
+                let space = self.box_space_node(1_000, token.origin)?;
+                self.append_box_node(space, token.origin)?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -891,13 +895,14 @@ impl TexEngine<'_> {
         } else {
             nodes.push(protected_end);
         }
-        nodes.push(BoxNode::glue(
-            self.measurement_value(RegisterKind::Skip, 43010),
+        nodes.push(BoxNode::parameter_glue(
+            GlueParameter::ParagraphFill,
+            self.measurement_value(RegisterKind::Skip, GlueParameter::ParagraphFill.index()),
             origin,
         ));
         let (mut widths, mut breaks) = self.source_paragraph_candidates(&nodes, origin)?;
-        let left = self.measurement_value(RegisterKind::Skip, 43005);
-        let right = self.measurement_value(RegisterKind::Skip, 43006);
+        let left = self.measurement_value(RegisterKind::Skip, GlueParameter::Left.index());
+        let right = self.measurement_value(RegisterKind::Skip, GlueParameter::Right.index());
         let background = self
             .paragraph_glue_metrics(left, origin)?
             .checked_add(self.paragraph_glue_metrics(right, origin)?)
@@ -1031,7 +1036,7 @@ impl TexEngine<'_> {
                         .error(origin, "unable to allocate paragraph line")
                 })?;
             if left != Glue::default() {
-                content.push(BoxNode::glue(left, origin));
+                content.push(BoxNode::parameter_glue(GlueParameter::Left, left, origin));
             }
             content.extend(post.iter().cloned());
             content.extend(body.iter().cloned());
@@ -1043,7 +1048,7 @@ impl TexEngine<'_> {
                 });
             }
             content.extend(pre.iter().cloned());
-            content.push(BoxNode::glue(right, origin));
+            content.push(BoxNode::parameter_glue(GlueParameter::Right, right, origin));
             let value = self.pack_box(
                 Builder {
                     mode_entry: Default::default(),

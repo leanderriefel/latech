@@ -1,4 +1,4 @@
-use super::{NEXT, PublicationError, platform};
+use super::{NEXT, PublicationError, Recovery, platform};
 use crate::{output_identity, same_identity};
 use std::{
     fs::{self, File, Metadata, OpenOptions},
@@ -82,7 +82,7 @@ impl Destination {
         ))
     }
 
-    fn restore(&self, file: &Scratch) -> io::Result<()> {
+    fn restore(&self, file: &Scratch, recovery: &mut Recovery) -> io::Result<()> {
         self.directory.check()?;
         let found = require_file(&file.path)?;
         if !file
@@ -91,7 +91,24 @@ impl Destination {
         {
             return Err(conflict("recovery file changed"));
         }
-        platform::rename_vacant(&file.path, &self.path)
+        #[cfg(not(windows))]
+        if found.id.is_none() {
+            return Err(conflict(
+                "cannot confirm the recovery file identity for linking",
+            ));
+        }
+        if let Some(path) = platform::restore_vacant(&file.path, &self.path)? {
+            self.directory.check()?;
+            if !found.same_object(require_file(&self.path)?) {
+                return Err(conflict("recovery destination changed after linking"));
+            }
+            recovery.links.push(format!(
+                "Recovery link retained at {} for {}.",
+                path.display(),
+                self.requested.display(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -339,21 +356,21 @@ impl<'a> Entry<'a> {
         Ok(())
     }
 
-    fn rollback(&self, issues: &mut Vec<String>) {
+    fn rollback(&self, recovery: &mut Recovery) {
         let target = &self.destination;
         match &self.change {
-            Change::Staged => self.stage.cleanup(target, issues),
+            Change::Staged => self.stage.cleanup(target, &mut recovery.issues),
             Change::OriginalMoved(saved) => {
-                if let Err(error) = target.restore(saved) {
-                    self.recovery_issue(error, &[saved], issues);
+                if let Err(error) = target.restore(saved, recovery) {
+                    self.recovery_issue(error, &[saved], &mut recovery.issues);
                 }
-                self.stage.cleanup(target, issues);
+                self.stage.cleanup(target, &mut recovery.issues);
             }
-            Change::Installed(saved) => self.rollback_install(saved.as_ref(), issues),
+            Change::Installed(saved) => self.rollback_install(saved.as_ref(), recovery),
         }
     }
 
-    fn rollback_install(&self, saved: Option<&Scratch>, issues: &mut Vec<String>) {
+    fn rollback_install(&self, saved: Option<&Scratch>, recovery: &mut Recovery) {
         let target = &self.destination;
         let mut captured = None;
         let result = (|| {
@@ -385,12 +402,12 @@ impl<'a> Entry<'a> {
             let found = require_file(&displaced.path)?;
             displaced.stamp = Some(found);
             if let Err(error) = verify_payload(displaced, expected, self.bytes) {
-                target.restore(displaced)?;
+                target.restore(displaced, recovery)?;
                 captured = None;
                 return Err(error);
             }
             if let Some(saved) = saved {
-                target.restore(saved)?;
+                target.restore(saved, recovery)?;
             } else if current_file(&target.path)?.is_some() {
                 return Err(conflict("destination became occupied during recovery"));
             }
@@ -399,9 +416,9 @@ impl<'a> Entry<'a> {
         if let Err(error) = result {
             let retained = [saved, captured.as_ref()];
             let retained: Vec<_> = retained.into_iter().flatten().collect();
-            self.recovery_issue(error, &retained, issues);
+            self.recovery_issue(error, &retained, &mut recovery.issues);
         } else if let Some(displaced) = captured {
-            displaced.cleanup(target, issues);
+            displaced.cleanup(target, &mut recovery.issues);
         }
     }
 
@@ -448,16 +465,16 @@ pub(super) fn publish(
     payloads: Vec<(Destination, &[u8])>,
 ) -> Result<Vec<String>, PublicationError> {
     let mut entries = Vec::with_capacity(payloads.len());
-    let mut issues = Vec::new();
+    let mut recovery = Recovery::default();
     for (destination, bytes) in payloads {
-        match Entry::stage(destination, bytes, &mut issues) {
+        match Entry::stage(destination, bytes, &mut recovery.issues) {
             Ok(entry) => entries.push(entry),
             Err(mut failure) => {
                 for entry in entries.iter().rev() {
-                    entry.rollback(&mut issues);
+                    entry.rollback(&mut recovery);
                 }
-                if !issues.is_empty() {
-                    failure.recovery = Some(issues);
+                if !recovery.issues.is_empty() {
+                    failure.recovery = Some(recovery);
                 }
                 return Err(failure);
             }
@@ -467,17 +484,17 @@ pub(super) fn publish(
     for entry in &mut entries {
         if let Err(mut failure) = entry.install() {
             for entry in entries.iter().rev() {
-                entry.rollback(&mut issues);
+                entry.rollback(&mut recovery);
             }
-            failure.recovery = Some(issues);
+            failure.recovery = Some(recovery);
             return Err(failure);
         }
     }
 
     for entry in &entries {
         if let Change::Installed(Some(saved)) = &entry.change {
-            saved.cleanup(&entry.destination, &mut issues);
+            saved.cleanup(&entry.destination, &mut recovery.issues);
         }
     }
-    Ok(issues)
+    Ok(recovery.issues)
 }
