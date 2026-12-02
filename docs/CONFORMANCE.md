@@ -64,8 +64,9 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. Reviewed two-pass adapters cover 18 LaTeX2e base cases and five
-AMSMath cases. The other 1,935 upstream entries still await execution
+follow it. One-pass source-format adapters cover seven more LaTeX3 cases.
+Reviewed two-pass adapters cover 18 LaTeX2e base cases and five AMSMath cases.
+The other 1,928 upstream entries still await execution
 adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -113,6 +114,44 @@ error came from the extracted loader and that no document tokens remain.
 ```powershell
 python scripts/conformance.py --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
+
+The `l3build-latex3-format` adapter checks seven macro tests in a one-pass DVI
+source-format replay. It extracts expl3 with the pinned `l3.ins` and uses the
+LaTeX base, Unicode data, and regression support bundled in the same LaTeX3
+revision. The live pdfTeX oracle loads the pinned `latex.ini`. Latech loads the
+same `latex.ltx` with classic byte input. Each engine must exit zero with one
+complete log frame and match the original pdfTeX `.tlg` through the pinned
+normalizer. Native replay also checks for residual tokens and grants only the
+case's own auxiliary file where needed. A separate stock `pdflatex.ini` oracle
+run matched these same baselines.
+
+- `m3clist006` checks comma-list reversal, including empty and grouped items.
+- `m3fp-logic003` checks the stopping conditions of floating-point loops.
+- `m3keyval005` checks key-value callbacks and early termination.
+- `m3regex013` checks a category-sensitive regular expression.
+- `m3seq009` checks seeded sequence shuffling and local and global scoping.
+- `m3str002` checks Unicode case folding and string category codes.
+- `m3tl014` checks token-list ranges, including negative indices.
+
+```powershell
+python scripts/conformance.py --suite upstream `
+  --case upstream.latex3.m3clist006.691279ca61b8 `
+  --case upstream.latex3.m3fp-logic003.3b65a4923ae5 `
+  --case upstream.latex3.m3keyval005.8bc2736076b6 `
+  --case upstream.latex3.m3regex013.b992e86d0e7b `
+  --case upstream.latex3.m3seq009.c4fca24a2407 `
+  --case upstream.latex3.m3str002.d02b701675e5 `
+  --case upstream.latex3.m3tl014.b514ec0123c1 `
+  --strict --reference --reference-bin D:/texlive/2026/bin/windows `
+  --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+```
+
+On `5ff8acf`, the native stock `pdflatex.ini` stopped at the `true` page
+dimension in `pdftexconfig.tex`. A native PDF-mode source replay also left
+compression commands unexecuted and selected the LuaTeX backend in four cases.
+`m3plain001` reached the expansion provenance limit while loading expl3.
+`m3file002` reached the end of the DVI replay but omitted the file-open
+markers at baseline line 7. These two fixtures remain unadapted.
 
 The LaTeX2e base contracts are also explicitly opt-in. The adapter
 unpacks the pinned base and firstaid sources, uses that repository's pinned expl3,

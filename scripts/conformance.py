@@ -46,10 +46,15 @@ class Latex2eSuite(NamedTuple):
     module: str
     cases: dict[str, Latex2eCase]
     package: Latex2ePackage | None = None
+    upstream: str = "latex2e"
+    checkruns: int = 2
 
     @property
     def configuration(self):
-        return f"{self.module}/build.lua + build-config.lua"
+        configuration = f"{self.module}/build.lua + build-config.lua"
+        if self.upstream == "latex3":
+            configuration += " (DVI source-format replay)"
+        return configuration
 
     def review(self, source):
         if source.parent.as_posix() == f"{self.module}/testfiles":
@@ -91,6 +96,15 @@ LATEX2E_SUITES = {
         tuple(f"{module}.sty" for module in AMSMATH_DOCSTRIP_MODULES),
         ("amsfonts/cmextra",),
     )),
+    "l3build-latex3-format": Latex2eSuite("l3kernel", {
+        "m3clist006.lvt": Latex2eCase(("m3clist006.aux",)),
+        "m3fp-logic003.lvt": Latex2eCase(("m3fp-logic003.aux",)),
+        "m3keyval005.lvt": Latex2eCase(("m3keyval005.aux",)),
+        "m3regex013.lvt": Latex2eCase(("m3regex013.aux",)),
+        "m3seq009.lvt": Latex2eCase(("m3seq009.aux",)),
+        "m3str002.lvt": Latex2eCase(),
+        "m3tl014.lvt": Latex2eCase(),
+    }, upstream="latex3", checkruns=1),
 }
 PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", *LATEX2E_SUITES}
 
@@ -825,7 +839,11 @@ class Latex2eRuntime:
         self.package_files = []
         self.binary = str(args.binary)
         self.timeout = args.timeout
-        roots = [self.runtime / name for name in ("base", "firstaid", "expl3", "unicode")]
+        if suite.upstream == "latex3":
+            directories = ("expl3", "format-support", "base", "unicode", "pdftex", "pdftex-config", "latex-config")
+        else:
+            directories = ("base", "firstaid", "expl3", "unicode")
+        roots = [self.runtime / name for name in directories]
         self.native_options = [value for root in roots + metrics for value in ("-I", str(root))]
         self.native_options += ["--max-tokens", str(max_tokens)]
         self.tex_environment = dict(LATEX2E_ENVIRONMENT, TEXINPUTS=os.pathsep.join(map(str, [Path("."), *roots])),
@@ -855,9 +873,13 @@ class Latex2eRuntime:
             evidence["processes"].append(report_value(process))
             return process
 
-        for stage, driver, inputs in (("base", "unpack.ins", [self.runtime / "base"]),
-                                       ("firstaid", "firstaid.ins", [self.runtime / "firstaid", self.runtime / "base"])):
-            process = run([self.programs["tex"], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver],
+        if self.suite.upstream == "latex3":
+            unpack_steps = (("expl3", "pdftex", "l3.ins", [Path(".")]),)
+        else:
+            unpack_steps = (("base", "tex", "unpack.ins", [self.runtime / "base"]),
+                            ("firstaid", "tex", "firstaid.ins", [self.runtime / "firstaid", self.runtime / "base"]))
+        for stage, engine, driver, inputs in unpack_steps:
+            process = run([self.programs[engine], "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", driver],
                           self.runtime / stage, stage + "-unpack", dict(LATEX2E_ENVIRONMENT, TEXINPUTS=os.pathsep.join(map(str, inputs))))
             if process_limit(process):
                 return process_limit(process), "upstream extraction exceeded its process bound"
@@ -884,9 +906,13 @@ class Latex2eRuntime:
 
         reference_dir = self.reference_format.parent
         shutil.copytree(self.runtime / "job-support", reference_dir)
-        (reference_dir / "init.tex").write_text("\\input latex.ltx\n", encoding="ascii")
+        if self.suite.upstream == "latex3":
+            reference_init = "latex.ini"
+        else:
+            reference_init = "init.tex"
+            (reference_dir / reference_init).write_text("\\input latex.ltx\n", encoding="ascii")
         process = run([self.programs["pdftex"], "-ini", "-etex", "-interaction=nonstopmode", "-halt-on-error",
-                       "-no-shell-escape", "-jobname=latex-reference", "init.tex"],
+                       "-no-shell-escape", "-jobname=latex-reference", reference_init],
                       reference_dir, "reference-init", self.tex_environment)
         if process_limit(process):
             return process_limit(process), "reference kernel initialization exceeded its process bound"
@@ -897,7 +923,8 @@ class Latex2eRuntime:
         native_dir.mkdir()
         wrapper = native_dir / "init.tex"
         wrapper.write_text("\\input latex.ltx\n", encoding="ascii")
-        process = run([self.binary, "make-format", str(wrapper), "-o", str(self.native_format), *self.native_options],
+        native_mode = ["--input-mode", "classic-bytes"] if self.suite.upstream == "latex3" else []
+        process = run([self.binary, "make-format", str(wrapper), "-o", str(self.native_format), *native_mode, *self.native_options],
                       native_dir, "native-init")
         if process_limit(process):
             return process_limit(process), "pinned native kernel initialization exceeded its process bound"
@@ -907,15 +934,16 @@ class Latex2eRuntime:
         for name, path in (("referenceFormat", self.reference_format), ("nativeFormat", self.native_format)):
             evidence[name] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
-        self.normalizer.write_text('''maxprintline=9999
+        exit_codes = ",".join(f"tonumber(arg[{i}])" for i in range(4, 4 + self.suite.checkruns))
+        self.normalizer.write_text(f'''maxprintline=9999
 stdengine="pdftex"
-asciiengines={"pdftex"}
+asciiengines={{"pdftex"}}
 recordstatus=false
-checkruns=2
+checkruns={self.suite.checkruns}
 os_newline="\\n"
 package.path=arg[1] .. "/?.lua;" .. package.path
 dofile(arg[1] .. "/l3build-check.lua")
-rewrite_log(arg[2],arg[3],"pdftex",{tonumber(arg[4]),tonumber(arg[5])})
+rewrite_log(arg[2],arg[3],"pdftex",{{{exit_codes}}})
 ''', encoding="ascii")
         return "PASS", None
 
@@ -929,24 +957,25 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
     suite = LATEX2E_SUITES[case["profile"]]
     source_path = Path(case["sourcePath"])
     review = suite.review(source_path)
-    if (review is None or not case["catalogEntry"] or case.get("upstream") != "latex2e"
-            or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != 2
+    if (review is None or not case["catalogEntry"] or case.get("upstream") != suite.upstream
+            or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != suite.checkruns
             or config.get("configuration") != suite.configuration):
-        raise ContractError(f"{case['profile']} requires a reviewed two-pass case under {suite.configuration}")
+        raise ContractError(f"{case['profile']} requires a reviewed {suite.checkruns}-pass case under {suite.configuration}")
     if case.get("managed_outputs", []) != list(review.managed_outputs):
         raise ContractError("pinned LaTeX2e case has different managed output grants than its review")
     if config.get("typeset", False) is not review.typeset:
         raise ContractError("pinned LaTeX2e case has a different replay mode than its review")
-    pinned_source = Path("target/conformance/upstream/latex2e") / source_path
+    pinned_source = Path("target/conformance/upstream") / suite.upstream / source_path
     if (Path(case["path"]) != pinned_source
             or Path(case["expectedfile"]) not in (pinned_source.with_suffix(".tlg"), pinned_source.with_suffix(".pdftex.tlg"))):
         raise ContractError("reviewed LaTeX2e source and baseline must use their pinned paths")
     pdftex = reference_program(case, args)
     programs = {"pdftex": pdftex}
-    for name in ("tex", "texlua"):
+    companions = ("texlua",) if suite.upstream == "latex3" else ("tex", "texlua")
+    for name in companions:
         programs[name] = str(Path(pdftex).parent / (name + (".exe" if os.name == "nt" else ""))) if pdftex else None
     if not all(path and Path(path).is_file() for path in programs.values()):
-        return dict(result, status="SKIP", reason="requested pdftex, tex and texlua companion programs are unavailable")
+        return dict(result, status="SKIP", reason="requested TeX programs are unavailable: " + ", ".join(programs))
     programs = {name: str(Path(path).absolute()) for name, path in programs.items()}
     metric_dirs = ("cm", "latex-fonts", "knuth-lib")
     if suite.package:
@@ -975,7 +1004,7 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
         runtime = Latex2eRuntime(setup_dir, args, programs, metrics, case["max_tokens"], suite)
         latex_runtimes[key] = runtime, runtime.prepare(trees)
     runtime, setup = latex_runtimes[key]
-    result["context"] = {"configuration": config["configuration"], "checkruns": 2,
+    result["context"] = {"configuration": config["configuration"], "checkruns": suite.checkruns,
                          "scope": "complete normalized source-event transcript under pinned real kernel; no PDF contract",
                          "sourceSha256": case["sha256"], "baselineSha256": case["expectedSha256"],
                          "runtimeManifest": setup["runtimeManifest"],
@@ -998,8 +1027,9 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
 
     def normalize(raw, label, exits):
         output = directory / (label + ".tlg")
+        exit_codes = exits + [0] * (suite.checkruns - len(exits))
         process = run([programs["texlua"], str(runtime.normalizer), str(runtime.runtime / "normalizer"),
-                       str(raw), str(output), *map(str, (exits + [0, 0])[:2])], directory, label + "-normalize")
+                       str(raw), str(output), *map(str, exit_codes)], directory, label + "-normalize")
         return process, output.read_text(encoding="utf-8") if process["exit"] == 0 and output.is_file() else None
 
     observations = {"referencePasses": [], "nativePasses": []}
@@ -1024,7 +1054,7 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
             raise ContractError("pinned LaTeX2e job support contains a managed auxiliary output")
         reference_log = workspace / (pinned_source.stem + ".log")
         exits = []
-        for iteration in (1, 2):
+        for iteration in range(1, suite.checkruns + 1):
             label = f"{role}-{iteration}"
             if role == "reference":
                 reference_log.unlink(missing_ok=True)

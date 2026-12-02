@@ -65,6 +65,12 @@ engines must report the single group-loading error, continue past `TIMO`, exit
 1, and match the complete original `.tlg`. See the
 [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
 
+The `l3build-latex3-format` adapter uses the pinned LaTeX3 vendor kernel and
+fresh DocStrip extraction for a one-pass DVI source replay. The catalog records
+the original tests, pdfTeX baselines, initialization files, regression support,
+Unicode data, and licenses. Both engines must exit zero and match the full
+original normalized log. See the [local replay command](../docs/CONFORMANCE.md#pinned-upstream-inputs).
+
 The reviewed LaTeX2e base cases use their pinned kernel, firstaid, expl3,
 Unicode, and validation support. The `l3build-latex2e-base` adapter verifies
 and extracts one runtime for cases with identical inputs in a run. It builds
