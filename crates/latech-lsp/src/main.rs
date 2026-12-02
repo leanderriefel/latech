@@ -1,6 +1,7 @@
 //! LSP editor features over the shared raw-source syntax tree. Compiler
 //! diagnostics come from the separate, category-aware execution path.
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     error::Error,
     fs,
@@ -12,8 +13,8 @@ use std::{
 };
 
 use latech_core::{
-    BUNDLED_FONT, CompileError, Font, LineIndex, NodeKind, Severity, SourceMap, Span, SymbolKind,
-    SyntaxTree, TokenKind, compile_with_provider, parse,
+    BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, NodeKind, Severity, SourceMap,
+    Span, SymbolKind, SyntaxTree, TokenKind, compile_with_provider, parse,
 };
 use latech_json::{Object as Map, Value};
 use latech_lsp_wire::{
@@ -1293,12 +1294,19 @@ struct Document {
     line_starts: Vec<usize>,
     compiler_candidate: bool,
     semantic_token_identity: Rc<()>,
+    bibliography_overlay: Option<Rc<str>>,
+    citation_syntax: OnceCell<CitationSyntax>,
 }
 
 impl Document {
     fn new(text: String, version: i32) -> Self {
+        Self::with_language(text, version, false)
+    }
+
+    fn with_language(text: String, version: i32, bibliography: bool) -> Self {
         let text: Arc<str> = text.into();
-        let syntax = parse(&text);
+        let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
+        let syntax = parse(if bibliography { "" } else { &text });
         let regions = SyntaxRegions::new(&syntax);
         let line_starts = line_starts(&text);
         let compiler_candidate = project::literal_article_candidate(&text, &syntax);
@@ -1310,7 +1318,24 @@ impl Document {
             line_starts,
             compiler_candidate,
             semantic_token_identity: Rc::new(()),
+            bibliography_overlay,
+            citation_syntax: OnceCell::new(),
         }
+    }
+
+    fn is_bibliography(&self) -> bool {
+        self.bibliography_overlay.is_some()
+    }
+
+    fn overlay_text(&self) -> Rc<str> {
+        self.bibliography_overlay
+            .clone()
+            .unwrap_or_else(|| Rc::from(self.text.as_ref()))
+    }
+
+    fn citations(&self) -> &CitationSyntax {
+        self.citation_syntax
+            .get_or_init(|| self.syntax.citation_syntax(&self.text))
     }
 
     /// Strict UTF-16 position conversion, including CRLF, lone CR and surrogate pairs.
@@ -1320,26 +1345,11 @@ impl Document {
     }
 
     fn range(&self, span: Span) -> Option<Range> {
-        let start = self.position(span.start)?;
-        let end = self.position(span.end)?;
-        Some(Range::new(
-            Position::new(start.line, start.character),
-            Position::new(end.line, end.character),
-        ))
+        source_range(&self.text, &self.line_starts, span)
     }
 
     fn position(&self, offset: usize) -> Option<Position> {
-        if offset > self.text.len() || !self.text.is_char_boundary(offset) {
-            return None;
-        }
-        let line = self.line_starts.partition_point(|&start| start <= offset) - 1;
-        let character = self.text[self.line_starts[line]..offset]
-            .encode_utf16()
-            .count();
-        Some(Position::new(
-            u32::try_from(line).ok()?,
-            u32::try_from(character).ok()?,
-        ))
+        source_position(&self.text, &self.line_starts, offset)
     }
 
     fn symbol_at(&self, offset: usize) -> Option<usize> {
@@ -1351,6 +1361,25 @@ impl Document {
             .min_by_key(|(_, s)| (s.span.end - s.span.start, s.kind == SymbolKind::Section))
             .map(|(index, _)| index)
     }
+}
+
+fn source_range(text: &str, lines: &[usize], span: Span) -> Option<Range> {
+    Some(Range::new(
+        source_position(text, lines, span.start)?,
+        source_position(text, lines, span.end)?,
+    ))
+}
+
+fn source_position(text: &str, lines: &[usize], offset: usize) -> Option<Position> {
+    if offset > text.len() || !text.is_char_boundary(offset) {
+        return None;
+    }
+    let line = lines.partition_point(|&start| start <= offset) - 1;
+    let character = text[lines[line]..offset].encode_utf16().count();
+    Some(Position::new(
+        u32::try_from(line).ok()?,
+        u32::try_from(character).ok()?,
+    ))
 }
 
 fn utf16_offset(text: &str, position: Position) -> Option<usize> {
@@ -1461,11 +1490,16 @@ fn apply_changes(
         }
     }
     document.text = candidate.into();
-    document.syntax = parse(&document.text);
-    document.regions = SyntaxRegions::new(&document.syntax);
     document.line_starts = line_starts(&document.text);
-    document.compiler_candidate =
-        project::literal_article_candidate(&document.text, &document.syntax);
+    if let Some(overlay) = &mut document.bibliography_overlay {
+        *overlay = Rc::from(document.text.as_ref());
+    } else {
+        document.syntax = parse(&document.text);
+        document.regions = SyntaxRegions::new(&document.syntax);
+        document.citation_syntax = OnceCell::new();
+        document.compiler_candidate =
+            project::literal_article_candidate(&document.text, &document.syntax);
+    }
     true
 }
 
@@ -1511,6 +1545,7 @@ fn raw_diagnostics(
                 ..Diagnostic::default()
             })
         })
+        .chain(project.citation_diagnostics(uri, document))
         .collect()
 }
 
@@ -1713,6 +1748,7 @@ fn refresh_roots(
         if uri != except
             && (except.is_empty()
                 || project.connected(uri, except)
+                || project.citation_related(uri, except)
                 || compiler.source_profile(uri).is_some())
         {
             publish_document(
@@ -1739,13 +1775,30 @@ fn notification(
 ) -> Result<(), Box<dyn Error>> {
     match message.method.as_str() {
         "workspace/didChangeConfiguration" => {
-            match compiler.configure_source(&message.params) {
-                Ok(true) => refresh_roots(output, documents, compiler, versions, "", project)?,
-                Ok(false) => {},
+            let mut changed = match compiler.configure_source(&message.params) {
+                Ok(true) => {
+                    project.set_citation_root(&message.params);
+                    true
+                }
+                Ok(false) => false,
+                Err(error) => {
+                    output.send(Message::Notification(Notification::new(
+                        "window/logMessage".into(),
+                        json!({"type": 1, "message": format!("Source diagnostic settings rejected; the previous profile remains active: {error}")}),
+                    )))?;
+                    false
+                }
+            };
+            match project.configure_bibliography(&message.params) {
+                Ok(applied) => changed |= applied,
                 Err(error) => output.send(Message::Notification(Notification::new(
                     "window/logMessage".into(),
-                    json!({"type": 1, "message": format!("Source diagnostic settings rejected; the previous profile remains active: {error}")}),
+                    json!({"type": 1, "message": format!("Bibliography settings rejected: {error}")}),
                 )))?,
+            }
+            if changed {
+                project.refresh_citations(documents);
+                refresh_roots(output, documents, compiler, versions, "", project)?;
             }
         }
         "textDocument/didOpen" => {
@@ -1760,8 +1813,13 @@ fn notification(
             {
                 return Err("open document exceeds server source limits".into());
             }
-            documents.insert(uri.as_str().into(), Document::new(doc.text, doc.version));
+            let bibliography = project::is_bibliography(&uri, &doc.language_id);
+            documents.insert(
+                uri.as_str().into(),
+                Document::with_language(doc.text, doc.version, bibliography),
+            );
             project.refresh(documents);
+            project.refresh_citations(documents);
             if let Some(document) = documents.get(uri.as_str()) {
                 publish_document(
                     output,
@@ -1792,6 +1850,7 @@ fn notification(
             }
             doc.version = params.text_document.version;
             project.refresh(documents);
+            project.refresh_citations(documents);
             if let Some(document) = documents.get(uri.as_str()) {
                 publish_document(
                     output,
@@ -1816,12 +1875,15 @@ fn notification(
             documents.remove(uri.as_str());
             compiler.remove(uri.as_str());
             project.refresh(documents);
+            project.refresh_citations(documents);
             publish(output, uri.clone(), None, Vec::new())?;
             refresh_roots(output, documents, compiler, versions, uri.as_str(), project)?;
         }
         "workspace/didChangeWatchedFiles" => {
             compiler.source_context_changed(&message.params)?;
+            project.watch_bibliography(&message.params);
             project.refresh(documents);
+            project.refresh_citations(documents);
             refresh_roots(output, documents, compiler, versions, "", project)?;
         }
         _ => {}
@@ -2398,6 +2460,15 @@ fn handle_request(
         );
     };
     let params = &request.params;
+    if let Some(position) = position_param(params)
+        && let Some(result) =
+            project.citation_request(documents, uri, position, &request.method, params)
+    {
+        return match result {
+            Ok(value) => Response::new_ok(request.id, value),
+            Err(message) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, message),
+        };
+    }
     let previous_result_id = if request.method == semantic_tokens::DELTA_METHOD {
         let Some(result_id) = params.get("previousResultId").and_then(Value::as_str) else {
             return Response::new_err(
@@ -2580,6 +2651,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                             }
                         } else {
                             project.refresh(&documents);
+                            if project.citation_request_needs_refresh(
+                                &documents,
+                                &request.method,
+                                &request.params,
+                            ) {
+                                project.refresh_citations(&documents);
+                            }
                             output.respond(handle_request(
                                 &documents,
                                 &project,

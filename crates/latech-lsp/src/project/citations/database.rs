@@ -1,0 +1,352 @@
+use std::{fs::File, io::Read, time::SystemTime};
+
+use latech_host::bibtex::{self, MAX_INPUT_BYTES, index_entries};
+
+use super::*;
+
+const MAX_INDEXED_ENTRIES: usize = 200_000;
+type CatalogSignature = Vec<(String, bool, u64)>;
+
+#[derive(Default)]
+pub(super) struct CrossDuplicates {
+    pub(super) by_file: HashMap<String, Vec<CrossDuplicate>>,
+}
+
+pub(super) struct CrossDuplicate {
+    pub(super) span: Span,
+    pub(super) other: Definition,
+}
+
+#[derive(Default)]
+pub(super) struct Databases {
+    current: HashMap<String, Database>,
+    previous: HashMap<String, Database>,
+    bytes: usize,
+    entries: usize,
+    next_revision: u64,
+    cross_cache: HashMap<CatalogSignature, Rc<CrossDuplicates>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Editor,
+    Disk(Option<DiskStamp>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DiskStamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl DiskStamp {
+    fn new(metadata: &fs::Metadata) -> Option<Self> {
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
+}
+
+/// Invalid UTF-8 bytes stay available to the byte-oriented index. Locations
+/// require a UTF-8 client snapshot so their columns refer to the displayed text.
+enum Contents {
+    Text(Arc<str>, Vec<usize>),
+    Bytes(Vec<u8>),
+}
+
+impl Contents {
+    fn from_bytes(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                let lines = line_starts(&text);
+                Self::Text(text.into(), lines)
+            }
+            Err(error) => Self::Bytes(error.into_bytes()),
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text, _) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
+pub(super) struct Database {
+    origin: Origin,
+    revision: u64,
+    contents: Contents,
+    pub(super) uri: String,
+    pub(super) entries: Vec<Entry>,
+    folded: BTreeMap<String, Vec<usize>>,
+    exact: BTreeMap<String, Vec<usize>>,
+    pub(super) diagnostics: Vec<bibtex::Diagnostic>,
+    pub(super) complete: bool,
+    pub(super) classic_duplicates: Vec<(Span, Span)>,
+    pub(super) exact_duplicates: Vec<(Span, Span)>,
+}
+
+pub(super) struct Entry {
+    pub(super) spelling: String,
+    pub(super) span: Span,
+}
+
+impl Database {
+    fn new(uri: String, path: &Path, contents: Contents, origin: Origin, revision: u64) -> Self {
+        let bytes = contents.bytes();
+        let indexed = index_entries(path, bytes);
+        let mut folded = BTreeMap::<String, Vec<usize>>::new();
+        let mut exact = BTreeMap::<String, Vec<usize>>::new();
+        let mut entries = Vec::new();
+        let mut complete = indexed.complete;
+        for entry in indexed.entries {
+            let span = entry.key_span;
+            let Ok(key) = std::str::from_utf8(&bytes[span.start..span.end]) else {
+                continue;
+            };
+            if key.len() > MAX_KEY_BYTES {
+                complete = false;
+                continue;
+            }
+            folded
+                .entry(key.to_ascii_lowercase())
+                .or_default()
+                .push(entries.len());
+            exact.entry(key.to_owned()).or_default().push(entries.len());
+            entries.push(Entry {
+                spelling: key.to_owned(),
+                span,
+            });
+        }
+        let repeats = |keys: &BTreeMap<String, Vec<usize>>| {
+            keys.values()
+                .flat_map(|group| {
+                    group
+                        .iter()
+                        .skip(1)
+                        .map(|&index| (entries[group[0]].span, entries[index].span))
+                })
+                .take(MAX_DIAGNOSTICS)
+                .collect::<Vec<_>>()
+        };
+        let classic_duplicates = repeats(&folded);
+        let exact_duplicates = repeats(&exact);
+        Self {
+            origin,
+            revision,
+            contents,
+            uri,
+            entries,
+            folded,
+            exact,
+            diagnostics: indexed.diagnostics,
+            complete,
+            classic_duplicates,
+            exact_duplicates,
+        }
+    }
+
+    pub(super) fn keys(&self, classic: bool) -> &BTreeMap<String, Vec<usize>> {
+        if classic { &self.folded } else { &self.exact }
+    }
+
+    pub(super) fn range(&self, span: Span) -> Option<Range> {
+        match &self.contents {
+            Contents::Text(text, lines) => source_range(text, lines, span),
+            Contents::Bytes(_) => None,
+        }
+    }
+
+    pub(super) fn entry_at(&self, position: Position) -> Option<&Entry> {
+        let Contents::Text(text, lines) = &self.contents else {
+            return None;
+        };
+        let start = *lines.get(position.line as usize)?;
+        let offset = utf16_line_offset(text, start, position.character)?;
+        let i = self
+            .entries
+            .partition_point(|entry| entry.span.end <= offset);
+        self.entries
+            .get(i)
+            .filter(|entry| entry.span.start <= offset)
+    }
+}
+
+impl Databases {
+    pub(super) fn begin(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+        self.bytes = 0;
+        self.entries = 0;
+    }
+
+    pub(super) fn finish(&mut self) {
+        self.previous.clear();
+        self.cross_cache
+            .retain(|_, group| Rc::strong_count(group) > 1);
+    }
+
+    pub(super) fn invalidate_disk(&mut self) {
+        self.current
+            .retain(|_, database| database.origin == Origin::Editor);
+    }
+
+    pub(super) fn invalidate_paths(&mut self, paths: &HashSet<String>) {
+        self.current.retain(|identity, database| {
+            database.origin == Origin::Editor || !paths.contains(identity)
+        });
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.current.is_empty()
+    }
+
+    pub(super) fn get(&self, identity: &str) -> Option<&Database> {
+        self.current.get(identity)
+    }
+
+    pub(super) fn cross_duplicates(
+        &mut self,
+        files: &BTreeMap<String, bool>,
+    ) -> Rc<CrossDuplicates> {
+        if files.len() < 2 {
+            return Rc::default();
+        }
+        let signature = files
+            .iter()
+            .filter_map(|(uri, classic)| {
+                Some((uri.clone(), *classic, self.current.get(uri)?.revision))
+            })
+            .collect::<CatalogSignature>();
+        if let Some(cached) = self.cross_cache.get(&signature) {
+            return Rc::clone(cached);
+        }
+        let mut duplicates = CrossDuplicates::default();
+        for (uri, classic) in files {
+            let Some(database) = self
+                .current
+                .get(uri)
+                .filter(|database| database.origin == Origin::Editor)
+            else {
+                continue;
+            };
+            let mut found = Vec::new();
+            for entry in &database.entries {
+                let key = entry.spelling.to_ascii_lowercase();
+                let other = files
+                    .iter()
+                    .filter(|(candidate, _)| *candidate != uri)
+                    .find_map(|(candidate, candidate_classic)| {
+                        let database = self.current.get(candidate)?;
+                        let fold = *classic || *candidate_classic;
+                        let key = if fold { &key } else { &entry.spelling };
+                        let first = *database.keys(fold).get(key)?.first()?;
+                        let matching = &database.entries[first];
+                        Some(Definition::Database(candidate.clone(), matching.span))
+                    });
+                if let Some(other) = other {
+                    found.push(CrossDuplicate {
+                        span: entry.span,
+                        other,
+                    });
+                    if found.len() == MAX_DIAGNOSTICS {
+                        break;
+                    }
+                }
+            }
+            if !found.is_empty() {
+                duplicates.by_file.insert(uri.clone(), found);
+            }
+        }
+        let duplicates = Rc::new(duplicates);
+        self.cross_cache.insert(signature, Rc::clone(&duplicates));
+        duplicates
+    }
+
+    pub(super) fn load(
+        &mut self,
+        identity: &str,
+        uri: &str,
+        path: &Path,
+        document: Option<&Document>,
+    ) -> Result<&Database, String> {
+        if self.current.contains_key(identity) {
+            return Ok(&self.current[identity]);
+        }
+        if self.current.len() >= MAX_FILES {
+            return Err("open bibliography index reached its file limit".into());
+        }
+        let max_bytes = MAX_OPEN_BYTES
+            .saturating_sub(self.bytes)
+            .min(MAX_INPUT_BYTES);
+        let previous = self.previous.remove(identity);
+        let mut next_revision = || {
+            self.next_revision = self
+                .next_revision
+                .checked_add(1)
+                .expect("bibliography revision exhausted");
+            self.next_revision
+        };
+        let mut database = if let Some(document) = document {
+            if document.text.len() > max_bytes {
+                return Err("bibliography snapshot exceeds the editor byte limit".into());
+            }
+            previous
+                .filter(|snapshot| {
+                    snapshot.origin == Origin::Editor
+                        && matches!(&snapshot.contents, Contents::Text(text, _) if Arc::ptr_eq(text, &document.text))
+                })
+                .unwrap_or_else(|| {
+                    Database::new(
+                        uri.to_owned(),
+                        path,
+                        Contents::Text(Arc::clone(&document.text), document.line_starts.clone()),
+                        Origin::Editor,
+                        next_revision(),
+                    )
+                })
+        } else {
+            let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+            if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+                return Err(
+                    "bibliography snapshot is not a regular file within the editor byte limit"
+                        .into(),
+                );
+            }
+            let stamp = DiskStamp::new(&metadata);
+            if let Some(snapshot) = previous
+                .filter(|snapshot| stamp.is_some() && snapshot.origin == Origin::Disk(stamp))
+            {
+                snapshot
+            } else {
+                let file = File::open(path).map_err(|error| error.to_string())?;
+                let mut bytes = Vec::new();
+                (&file)
+                    .take(max_bytes as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| error.to_string())?;
+                if bytes.len() > max_bytes {
+                    return Err("bibliography snapshot exceeds the editor byte limit".into());
+                }
+                let observed = file.metadata().ok().as_ref().and_then(DiskStamp::new);
+                let version = (stamp == observed).then_some(stamp).flatten();
+                Database::new(
+                    uri.to_owned(),
+                    path,
+                    Contents::from_bytes(bytes),
+                    Origin::Disk(version),
+                    next_revision(),
+                )
+            }
+        };
+        if database.entries.len() > MAX_INDEXED_ENTRIES - self.entries {
+            return Err("open bibliography index reached its citation entry limit".into());
+        }
+        database.uri = uri.to_owned();
+        self.bytes += database.contents.bytes().len();
+        self.entries += database.entries.len();
+        self.current.insert(identity.to_owned(), database);
+        Ok(&self.current[identity])
+    }
+}

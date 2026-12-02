@@ -5,6 +5,9 @@ use super::*;
 use latech_core::InputProvider;
 use std::collections::HashSet;
 
+mod citations;
+pub(super) use citations::is_bibliography;
+
 const MAX_FILES: usize = 128;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
@@ -67,6 +70,7 @@ pub(super) struct Project {
     incomplete: HashSet<String>,
     source_ends: HashMap<String, usize>,
     binding_sources: HashMap<String, Arc<str>>,
+    citations: citations::Bibliographies,
 }
 
 fn key(uri: &str) -> String {
@@ -104,7 +108,11 @@ impl Project {
 
     pub(super) fn refresh(&mut self, open: &HashMap<String, Document>) {
         let previous_aliases = std::mem::take(&mut self.aliases);
-        self.aliases = open.keys().map(|uri| (key(uri), uri.clone())).collect();
+        self.aliases = open
+            .iter()
+            .filter(|(_, document)| !document.is_bibliography())
+            .map(|(uri, _)| (key(uri), uri.clone()))
+            .collect();
         self.previous_edges = std::mem::take(&mut self.edges);
         let previous_incomplete = std::mem::take(&mut self.incomplete);
         let previous_source_ends = std::mem::take(&mut self.source_ends);
@@ -123,7 +131,7 @@ impl Project {
         let mut overlays = latech_host::LocalFiles::new(Path::new("."));
         for (uri, document) in open {
             if let Ok(path) = file_uri_path(uri) {
-                let _ = overlays.overlay(&path, document.text.as_ref());
+                let _ = overlays.overlay(&path, document.overlay_text());
             }
         }
         for seed in &seeds {
@@ -539,7 +547,7 @@ impl Project {
     }
 
     pub(super) fn document_links(&self, document: &Document, uri: &str) -> Value {
-        let links: Vec<_> = self
+        let mut links: Vec<_> = self
             .edges
             .get(&key(uri))
             .into_iter()
@@ -551,6 +559,7 @@ impl Project {
                 Some(json!({"range": document.range(edge.span)?, "target": target}))
             })
             .collect();
+        links.extend(self.citation_links(document, uri));
         json!(links)
     }
 

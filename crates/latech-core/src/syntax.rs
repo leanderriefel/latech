@@ -8,6 +8,12 @@ use std::ops::Range;
 
 use crate::{Diagnostic, Lexer, Severity, Span, Token, TokenKind};
 
+mod citations;
+pub use citations::{
+    BibItem, BibliographyKind, BibliographyResource, CitationCall, CitationSlot, CitationSlotKind,
+    CitationSyntax,
+};
+
 pub type NodeId = usize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

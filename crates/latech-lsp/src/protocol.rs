@@ -194,7 +194,7 @@ impl ToJson for PublishDiagnosticsParams {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TextDocumentItem {
     pub(super) uri: Uri,
-    language_id: String,
+    pub(super) language_id: String,
     pub(super) version: i32,
     pub(super) text: String,
 }

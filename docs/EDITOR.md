@@ -69,6 +69,7 @@ followed by another valid frame, while invalid framing ends the connection.
 | Document and workspace symbols | Sections, macro/environment definitions, and labels. Workspace search covers open documents only, case-insensitive, with at most 256 results. |
 | Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
 | Semantic tokens | Full and delta UTF-16 results for raw-source commands, comments, operators, and parameters. |
+| Citation keys | Completion, definition, and references for literal citations, bibliography resources, and inline bibliography items. |
 | Code actions | Quick fixes for obvious unmatched braces/brackets and environment endings. |
 | `latech.compile` | Explicit PDF generation from captured open buffers on a bounded FIFO worker, to a caller-specified absolute output path. |
 
@@ -76,6 +77,30 @@ Semantic token deltas edit the previous result's encoded integer array. The
 server sends full tokens when the previous result ID is unavailable. The cache
 holds up to 64 results and up to 8 MiB of token data across documents. Full
 replies near the JSON node limit omit the result ID.
+
+### Citation keys
+
+Open a root document to establish its directed bibliography scope. Literal
+inputs contribute citation calls, bibliography filenames, and inline
+`\bibitem` keys. A shared input can belong to multiple roots. Its definition
+request returns a target when those roots agree on the same entry.
+The configured source diagnostics root contributes its TeX include paths and
+indexes, including when its text is on disk and only a child buffer is open.
+
+The server uses the BibTeX job directory first, then explicit search directories,
+then explicit TeX Live indexes. For additional search paths, send
+`workspace/didChangeConfiguration` with
+`settings.latech.bibliography.includeDirectories` and
+`settings.latech.bibliography.texmfTrees` as arrays of absolute directories.
+`\bibliography` accepts the implicit `.bib` suffix.
+`\addbibresource` uses its literal local filename. Only supported literal
+resource options participate in the editor index.
+
+Open database buffers override matching disk files. Closing a buffer restores
+disk selection. Watched-file updates refresh changed database snapshots.
+Classic BibTeX lookup uses ASCII case folding and reports unique spelling
+differences. Inline and BibLaTeX keys use their exact spelling. Ambiguous keys
+report related definitions. Missing-key warnings require a complete scope.
 
 Raw diagnostics are published on each accepted open/change. A cached raw-source
 hint recognizes a complete literal top-level `\documentclass` (including optional

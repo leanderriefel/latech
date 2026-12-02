@@ -1,8 +1,27 @@
+use std::{path::Path, sync::Arc};
+
+use latech_core::Span;
+
 use super::super::{Failure, InputFile, Location, ScanResult, horizontal_space};
 
 pub(super) struct Scanner<'a> {
-    input: &'a InputFile,
+    path: &'a Arc<Path>,
+    bytes: &'a [u8],
     offset: usize,
+}
+
+pub(super) enum RecordType<'a> {
+    Comment,
+    String,
+    Preamble,
+    Entry(Token<'a>),
+}
+
+pub(super) enum Record<'a> {
+    Comment,
+    String(u8),
+    Preamble(u8),
+    Entry { kind: Token<'a>, close: u8 },
 }
 
 pub(super) struct Token<'a> {
@@ -17,11 +36,23 @@ pub(super) enum Atom<'a> {
 
 impl<'a> Scanner<'a> {
     pub(super) fn new(input: &'a InputFile) -> Self {
-        Self { input, offset: 0 }
+        Self::from_bytes(&input.path, &input.bytes)
+    }
+
+    pub(super) fn from_bytes(path: &'a Arc<Path>, bytes: &'a [u8]) -> Self {
+        Self {
+            path,
+            bytes,
+            offset: 0,
+        }
+    }
+
+    pub(super) fn offset(&self) -> usize {
+        self.offset
     }
 
     pub(super) fn next_record(&mut self) -> bool {
-        let Some(next) = self.input.bytes[self.offset..]
+        let Some(next) = self.bytes[self.offset..]
             .iter()
             .position(|&byte| byte == b'@')
         else {
@@ -29,6 +60,62 @@ impl<'a> Scanner<'a> {
         };
         self.offset += next + 1;
         true
+    }
+
+    pub(super) fn record(&mut self) -> ScanResult<Record<'a>> {
+        let kind = self.record_type()?;
+        self.record_after_type(kind)
+    }
+
+    pub(super) fn record_type(&mut self) -> ScanResult<RecordType<'a>> {
+        let kind = self.identifier(b"{(", "BIB record type")?;
+        Ok(if kind.bytes.eq_ignore_ascii_case(b"comment") {
+            RecordType::Comment
+        } else if kind.bytes.eq_ignore_ascii_case(b"string") {
+            RecordType::String
+        } else if kind.bytes.eq_ignore_ascii_case(b"preamble") {
+            RecordType::Preamble
+        } else {
+            RecordType::Entry(kind)
+        })
+    }
+
+    pub(super) fn record_after_type(&mut self, kind: RecordType<'a>) -> ScanResult<Record<'a>> {
+        Ok(match kind {
+            RecordType::Comment => Record::Comment,
+            RecordType::String => Record::String(self.open_record()?),
+            RecordType::Preamble => Record::Preamble(self.open_record()?),
+            RecordType::Entry(kind) => Record::Entry {
+                kind,
+                close: self.open_record()?,
+            },
+        })
+    }
+
+    pub(super) fn recover_line_record(
+        &mut self,
+        start: usize,
+        replay_bytes: &mut usize,
+    ) -> ScanResult<()> {
+        // A malformed delimited value may have consumed the rest of the file.
+        let mut line_start = false;
+        for (relative, &byte) in self.bytes[start..self.offset].iter().enumerate() {
+            if line_start && byte == b'@' {
+                let position = start + relative;
+                let replay = self.offset - position;
+                if replay > *replay_bytes {
+                    return Err(Failure::limit(
+                        self.location(position, position + 1),
+                        "bibliography index recovery limit exceeded",
+                    ));
+                }
+                *replay_bytes -= replay;
+                self.offset = position;
+                break;
+            }
+            line_start = matches!(byte, b'\r' | b'\n') || (line_start && horizontal_space(byte));
+        }
+        Ok(())
     }
 
     pub(super) fn identifier(&mut self, delimiters: &[u8], kind: &str) -> ScanResult<Token<'a>> {
@@ -50,7 +137,7 @@ impl<'a> Scanner<'a> {
         Ok(self.token(start, self.offset))
     }
 
-    pub(super) fn open_record(&mut self) -> ScanResult<u8> {
+    fn open_record(&mut self) -> ScanResult<u8> {
         self.skip_white();
         let close = match self.peek() {
             Some(b'{') => b'}',
@@ -81,6 +168,12 @@ impl<'a> Scanner<'a> {
         Ok(self.token(start, self.offset))
     }
 
+    pub(super) fn entry_body_starts(&mut self, close: u8) -> bool {
+        self.skip_white();
+        self.peek()
+            .is_some_and(|byte| byte == b',' || byte == close)
+    }
+
     pub(super) fn next_field(&mut self, close: u8) -> ScanResult<Option<Token<'a>>> {
         self.skip_white();
         if self.consume(close) {
@@ -96,7 +189,20 @@ impl<'a> Scanner<'a> {
         Ok(Some(field))
     }
 
-    pub(super) fn atom(&mut self, close: u8) -> ScanResult<Atom<'a>> {
+    pub(super) fn value_atoms(
+        &mut self,
+        close: u8,
+        mut consume: impl FnMut(Atom<'a>) -> ScanResult<()>,
+    ) -> ScanResult<()> {
+        loop {
+            consume(self.atom(close)?)?;
+            if !self.another_atom()? {
+                return Ok(());
+            }
+        }
+    }
+
+    fn atom(&mut self, close: u8) -> ScanResult<Atom<'a>> {
         self.skip_white();
         let start = self.offset;
         match self.peek() {
@@ -113,7 +219,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    pub(super) fn another_atom(&mut self) -> ScanResult<bool> {
+    fn another_atom(&mut self) -> ScanResult<bool> {
         self.skip_white();
         if self.peek().is_none() {
             return Err(self.error("unexpected end of BIB file after value"));
@@ -146,16 +252,23 @@ impl<'a> Scanner<'a> {
         Err(self.error("unexpected end of BIB file in delimited value"))
     }
 
+    pub(super) fn location(&self, start: usize, end: usize) -> Location {
+        Location {
+            path: Arc::clone(self.path),
+            span: Span { start, end },
+        }
+    }
+
     fn token(&self, start: usize, end: usize) -> Token<'a> {
         Token {
-            bytes: &self.input.bytes[start..end],
-            location: self.input.location(start, end),
+            bytes: &self.bytes[start..end],
+            location: self.location(start, end),
         }
     }
 
     fn error(&self, message: impl Into<String>) -> Failure {
-        let end = (self.offset + 1).min(self.input.bytes.len());
-        Failure::syntax(self.input.location(self.offset, end), message)
+        let end = (self.offset + 1).min(self.bytes.len());
+        Failure::syntax(self.location(self.offset, end), message)
     }
 
     fn expect(&mut self, byte: u8, message: &str) -> ScanResult<()> {
@@ -177,7 +290,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn peek(&self) -> Option<u8> {
-        self.input.bytes.get(self.offset).copied()
+        self.bytes.get(self.offset).copied()
     }
 
     fn skip_white(&mut self) {

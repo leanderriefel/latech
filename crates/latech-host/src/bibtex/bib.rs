@@ -1,3 +1,4 @@
+mod index;
 mod syntax;
 
 use std::{
@@ -10,7 +11,8 @@ use super::{
     AuxPlan, Diagnostics, Failure, InputFile, JobLog, Location, MAX_CITATIONS, Outcome, Reference,
     ScanResult, Severity, log::SourceLines, show,
 };
-use syntax::{Atom, Scanner, Token, white};
+pub use index::{EntryIndex, IndexedEntry, index_entries};
+use syntax::{Atom, Record, RecordType, Scanner, Token, white};
 
 const MAX_VALUE_BYTES: usize = 1024 * 1024;
 const MAX_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
@@ -233,9 +235,7 @@ impl<'a> DatabaseReader<'a> {
             .is_some()
             .then(|| DatabaseSource::new(file));
         while scanner.next_record() {
-            let kind = scanner.identifier(b"{(", "BIB record type");
-            let result = kind.and_then(|kind| self.record(&mut scanner, kind, source.as_mut()));
-            if let Err(failure) = result {
+            if let Err(failure) = self.record(&mut scanner, source.as_mut()) {
                 if failure.stops_job() {
                     return Err(failure);
                 }
@@ -265,23 +265,18 @@ impl<'a> DatabaseReader<'a> {
     fn record(
         &mut self,
         scanner: &mut Scanner<'_>,
-        kind: Token<'_>,
         mut source: Option<&mut DatabaseSource<'_>>,
     ) -> ScanResult<()> {
-        let name = kind.bytes.to_ascii_lowercase();
-        if name == b"comment" {
-            return Ok(());
-        }
+        let kind = scanner.record_type()?;
         if let Some(source) = &mut source {
-            source.kind = if matches!(name.as_slice(), b"string" | b"preamble") {
-                b"command"
-            } else {
-                b"entry"
+            source.kind = match &kind {
+                RecordType::Entry(_) => b"entry",
+                _ => b"command",
             };
         }
-        let close = scanner.open_record()?;
-        match name.as_slice() {
-            b"string" => {
+        match scanner.record_after_type(kind)? {
+            Record::Comment => Ok(()),
+            Record::String(close) => {
                 let name = scanner.identifier(b"=", "BIB string name")?;
                 let folded = name.bytes.to_ascii_lowercase();
                 // A malformed definition leaves the macro bound to its own name.
@@ -292,7 +287,7 @@ impl<'a> DatabaseReader<'a> {
                 }
                 scanner.close_record(close)
             }
-            b"preamble" => {
+            Record::Preamble(close) => {
                 if let Some(value) = self.value(scanner, close, true, None, source)? {
                     if self.preambles.len() == MAX_PREAMBLES {
                         return Err(Failure::limit(
@@ -304,7 +299,9 @@ impl<'a> DatabaseReader<'a> {
                 }
                 scanner.close_record(close)
             }
-            _ => self.entry(scanner, name, close, source),
+            Record::Entry { kind, close } => {
+                self.entry(scanner, kind.bytes.to_ascii_lowercase(), close, source)
+            }
         }
     }
 
@@ -371,8 +368,7 @@ impl<'a> DatabaseReader<'a> {
     ) -> ScanResult<Option<Value>> {
         let mut location: Option<Location> = None;
         let mut bytes = Vec::new();
-        loop {
-            let atom = scanner.atom(close)?;
+        scanner.value_atoms(close, |atom| {
             if store {
                 let part = match &atom {
                     Atom::Text(part) | Atom::Macro(part) => part,
@@ -412,10 +408,8 @@ impl<'a> DatabaseReader<'a> {
                     }
                 }
             }
-            if !scanner.another_atom()? {
-                break;
-            }
-        }
+            Ok(())
+        })?;
         let Some(location) = location else {
             return Ok(None);
         };

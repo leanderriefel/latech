@@ -69,7 +69,10 @@ pub use source::{
     SourceRun, Span, TexLogMessage, TraceNote,
 };
 pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
-pub use syntax::{Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse};
+pub use syntax::{
+    BibItem, BibliographyKind, BibliographyResource, CitationCall, CitationSlot, CitationSlotKind,
+    CitationSyntax, Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse,
+};
 pub use tex::{
     CatCode, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET, MAX_EXPANSION_DEPTH,
     MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES, MAX_TOKEN_BUDGET,

@@ -1,19 +1,21 @@
 use std::{
     collections::HashSet,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
 
-use crate::{
-    TexLiveTree, lookup_path, missing_input, publication::publish_byte_files, texmf::TreeInputKind,
-};
+use crate::publication::publish_byte_files;
 
 use super::{
     Diagnostic, InputFile, JobLog, MAX_INPUT_BYTES, Reference, Severity, StyleOutput,
-    auxiliary::read_aux_recorded, bib::read_databases_recorded, input_error,
-    log::LOG_LIMIT_MESSAGE, style::run_style_recorded,
+    auxiliary::read_aux_recorded,
+    bib::read_databases_recorded,
+    input_error,
+    log::LOG_LIMIT_MESSAGE,
+    lookup::{BibliographyLookup, Kind, requested_name, require_regular_file},
+    style::run_style_recorded,
 };
 
 pub struct FileJob<'a> {
@@ -136,61 +138,19 @@ pub fn write_bibliography(job: FileJob<'_>) -> io::Result<Publication> {
     })
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Aux,
-    Database,
-    Style,
-}
-
-impl Kind {
-    fn extension(self) -> Option<&'static str> {
-        match self {
-            Self::Aux => None,
-            Self::Database => Some("bib"),
-            Self::Style => Some("bst"),
-        }
-    }
-
-    fn tree_kind(self) -> Option<TreeInputKind> {
-        match self {
-            Self::Aux => None,
-            Self::Database => Some(TreeInputKind::Bib),
-            Self::Style => Some(TreeInputKind::Bst),
-        }
-    }
-}
-
 struct Files {
-    roots: Vec<PathBuf>,
-    trees: Vec<TexLiveTree>,
+    root: PathBuf,
+    lookup: BibliographyLookup,
     inputs: HashSet<PathBuf>,
 }
 
 impl Files {
     fn new(parent: &Path, job: &FileJob<'_>) -> io::Result<Self> {
-        let mut roots = vec![parent.to_owned()];
-        for directory in job.include_directories {
-            let path = fs::canonicalize(directory)?;
-            if !path.is_dir() {
-                return Err(io::Error::other(format!(
-                    "bibliography include path is not a directory: {}",
-                    path.display()
-                )));
-            }
-            roots.push(path);
-        }
-        let mut trees = Vec::new();
-        let mut inputs = HashSet::new();
-        for directory in job.texmf_trees {
-            let tree =
-                TexLiveTree::from_bibliography_directory(directory).map_err(io::Error::other)?;
-            inputs.insert(fs::canonicalize(tree.root().join("ls-R"))?);
-            trees.push(tree);
-        }
+        let lookup = BibliographyLookup::new(job.include_directories, job.texmf_trees)?;
+        let inputs = lookup.index_paths().map(Path::to_path_buf).collect();
         Ok(Self {
-            roots,
-            trees,
+            root: parent.to_owned(),
+            lookup,
             inputs,
         })
     }
@@ -202,40 +162,18 @@ impl Files {
         limit: usize,
     ) -> io::Result<InputFile> {
         let name = requested_name(&reference.name, kind)?;
-        let requested = Path::new(&name);
-        if requested.is_absolute() {
-            return self.open(fs::canonicalize(requested)?, &name, limit);
-        }
-        for directory in &self.roots {
-            let candidate = lookup_path(directory, requested);
-            match fs::canonicalize(&candidate) {
-                Ok(path) if path.is_dir() => continue,
-                Ok(path) => return self.open(path, &name, limit),
-                Err(error) if missing_input(&error, &candidate) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        if let (Some(kind), Some(requested)) = (kind.tree_kind(), requested.to_str()) {
-            for tree in &self.trees {
-                if let Some(path) = tree.resolve(requested, kind).map_err(io::Error::other)? {
-                    return self.open(path, &name, limit);
-                }
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{} was not found", requested.display()),
-        ))
+        let Some(candidate) = self.lookup.select(&self.root, &name, kind, None)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} was not found", Path::new(&name).display()),
+            ));
+        };
+        self.open(candidate.into_path(), &name, limit)
     }
 
     fn open(&mut self, path: PathBuf, name: &OsStr, limit: usize) -> io::Result<InputFile> {
         self.inputs.insert(path.clone());
-        if !fs::metadata(&path)?.is_file() {
-            return Err(io::Error::other(format!(
-                "bibliography input is not a regular file: {}",
-                path.display()
-            )));
-        }
+        require_regular_file(&path)?;
         let mut bytes = Vec::new();
         fs::File::open(&path)?
             .take(limit as u64 + 1)
@@ -243,38 +181,5 @@ impl Files {
         let mut input = InputFile::new(path, bytes);
         input.logical_name = Some(name.as_encoded_bytes().to_vec());
         Ok(input)
-    }
-}
-
-fn requested_name(name: &[u8], kind: Kind) -> io::Result<OsString> {
-    if name.is_empty() || name.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid bibliography filename",
-        ));
-    }
-    let mut name = filename(name)?.to_os_string();
-    if let Some(extension) = kind.extension()
-        && !Path::new(&name)
-            .extension()
-            .is_some_and(|value| value.eq_ignore_ascii_case(extension))
-    {
-        name.push(".");
-        name.push(extension);
-    }
-    Ok(name)
-}
-
-fn filename(name: &[u8]) -> io::Result<&OsStr> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Ok(OsStr::from_bytes(name))
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(name)
-            .map(OsStr::new)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 }

@@ -233,7 +233,7 @@ fn account_text(value: &str, bytes: &mut usize) -> Result<(), String> {
     Ok(())
 }
 
-fn paths(
+pub(super) fn paths(
     value: Option<&Value>,
     limit: usize,
     absolute: bool,

@@ -4,6 +4,7 @@ mod auxiliary;
 mod bib;
 mod files;
 mod log;
+mod lookup;
 mod style;
 
 use std::{
@@ -17,8 +18,11 @@ use latech_core::Span;
 use log::JobLog;
 
 pub use auxiliary::{AuxPlan, read_aux};
-pub use bib::{Entry, ReadData, ReadSchema, Value, read_databases};
+pub use bib::{
+    Entry, EntryIndex, IndexedEntry, ReadData, ReadSchema, Value, index_entries, read_databases,
+};
 pub use files::{FileJob, JobStatus, Publication, write_bibliography};
+pub use lookup::{BibliographyLookup, DatabaseName};
 pub use style::{StyleOutput, run_style};
 
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
