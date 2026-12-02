@@ -1,5 +1,7 @@
 use super::{Fields, PdfMark, Value, Vm, name, page_number};
-use crate::pdfmark::structure::{ObjectName, StructureKid, StructureMark, StructureObject};
+use crate::pdfmark::structure::{
+    NamedObjectKind, ObjectName, StructureKid, StructureMark, StructureObject,
+};
 use std::{cmp::Ordering, collections::BTreeMap, rc::Rc};
 
 type Dictionary = BTreeMap<Rc<str>, Value>;
@@ -11,11 +13,13 @@ impl Vm {
     pub(super) fn structure_define(&self, args: &[Value]) -> Result<(PdfMark, usize), String> {
         let mut fields = Fields::new(args)?;
         let object = self.structure_object_name(fields.require("_objdef")?)?;
-        if name(fields.require("type")?)? != "dict" {
-            return Err("unsupported /OBJ pdfmark type: expected /dict".into());
-        }
+        let kind = match name(fields.require("type")?)? {
+            "dict" => NamedObjectKind::Dictionary,
+            "stream" => NamedObjectKind::Stream,
+            _ => return Err("unsupported /OBJ pdfmark type: expected /dict or /stream".into()),
+        };
         fields.finish()?;
-        Ok((PdfMark::Structure(StructureMark::Define(object)), 0))
+        Ok((PdfMark::Structure(StructureMark::Define(object, kind)), 0))
     }
 
     pub(super) fn structure_put(
@@ -23,15 +27,28 @@ impl Vm {
         args: &[Value],
         current_page: Option<usize>,
     ) -> Result<Option<(PdfMark, usize)>, String> {
-        let [target, Value::Dict(id)] = args else {
-            return Err("/PUT pdfmark requires a named reference and a dictionary".into());
+        let [target, value] = args else {
+            return Err(
+                "/PUT pdfmark requires a named reference and a dictionary or byte string".into(),
+            );
         };
         let target = self.structure_reference(target)?;
-        let fields = &self.dictionaries[*id].value;
+        let fields = match value {
+            Value::Dict(id) => &self.dictionaries[*id].value,
+            Value::String(..) => {
+                let target = user_object_name(target)?;
+                let data = self.pdfmark_string(value)?;
+                return Ok(Some((
+                    PdfMark::Structure(StructureMark::StreamData(target, data.to_vec())),
+                    data.len(),
+                )));
+            }
+            _ => return Err("/PUT pdfmark requires a dictionary or byte string".into()),
+        };
         let (mark, bytes) = match target.as_ref() {
             "Catalog" if fields.is_empty() => return Ok(None),
             "Catalog" => {
-                check_keys(fields, &["StructTreeRoot", "MarkInfo"])?;
+                check_keys(fields, &["StructTreeRoot", "MarkInfo", "Metadata"])?;
                 let root = fields
                     .get("StructTreeRoot")
                     .map(|value| self.structure_object_name(value))
@@ -40,7 +57,18 @@ impl Vm {
                     .get("MarkInfo")
                     .map(|value| self.structure_object_name(value))
                     .transpose()?;
-                (StructureMark::Catalog { root, mark_info }, 0)
+                let metadata = fields
+                    .get("Metadata")
+                    .map(|value| self.structure_object_name(value))
+                    .transpose()?;
+                (
+                    StructureMark::Catalog {
+                        root,
+                        mark_info,
+                        metadata,
+                    },
+                    0,
+                )
             }
             "ThisPage" => {
                 let index = current_page.ok_or("{ThisPage} /PUT must run on an active page")?;
@@ -60,20 +88,17 @@ impl Vm {
                     0,
                 )
             }
-            _ => {
-                let object_name = user_object_name(target)?;
-                let (object, bytes) = self.structure_dictionary(fields)?;
-                (StructureMark::Put(object_name, object), bytes)
-            }
+            _ => self.named_dictionary_put(user_object_name(target)?, fields)?,
         };
         Ok(Some((PdfMark::Structure(mark), bytes)))
     }
 
-    fn structure_dictionary(
+    fn named_dictionary_put(
         &self,
+        target: ObjectName,
         fields: &Dictionary,
-    ) -> Result<(StructureObject, usize), String> {
-        match fields.get("Type").map(name).transpose()? {
+    ) -> Result<(StructureMark, usize), String> {
+        let (object, bytes) = match fields.get("Type").map(name).transpose()? {
             Some("StructTreeRoot") => {
                 check_keys(fields, &["Type", "K", "ParentTree"])?;
                 let parent_tree = self.structure_object_name(required(fields, "ParentTree")?)?;
@@ -83,7 +108,7 @@ impl Vm {
                     .map(|value| self.structure_object_name(value))
                     .collect::<Result<Vec<_>, _>>()?;
                 let bytes = kids.capacity() * size_of::<ObjectName>();
-                Ok((StructureObject::Root { kids, parent_tree }, bytes))
+                (StructureObject::Root { kids, parent_tree }, bytes)
             }
             Some("StructElem") => {
                 check_keys(fields, &["Type", "S", "P", "K"])?;
@@ -98,22 +123,30 @@ impl Vm {
                         .collect::<Result<_, _>>()?;
                 }
                 let bytes = kids.capacity() * size_of::<StructureKid>();
-                Ok((StructureObject::Element { role, parent, kids }, bytes))
+                (StructureObject::Element { role, parent, kids }, bytes)
             }
-            Some(kind) => Err(format!("unsupported /PUT pdfmark dictionary /Type /{kind}")),
+            Some("Metadata") => {
+                check_keys(fields, &["Type", "Subtype"])?;
+                if name(required(fields, "Subtype")?)? != "XML" {
+                    return Err("unsupported /PUT pdfmark metadata /Subtype: expected /XML".into());
+                }
+                return Ok((StructureMark::MetadataAttributes(target), 0));
+            }
+            Some(kind) => return Err(format!("unsupported /PUT pdfmark dictionary /Type /{kind}")),
             None if fields.contains_key("Nums") => {
                 check_keys(fields, &["Nums"])?;
-                self.structure_parent_tree(required(fields, "Nums")?)
+                self.structure_parent_tree(required(fields, "Nums")?)?
             }
             None if fields.contains_key("Marked") => {
                 check_keys(fields, &["Marked"])?;
                 let Value::Bool(marked) = required(fields, "Marked")? else {
                     return Err("/PUT pdfmark /MarkInfo /Marked requires a boolean".into());
                 };
-                Ok((StructureObject::MarkInfo { marked: *marked }, 0))
+                (StructureObject::MarkInfo { marked: *marked }, 0)
             }
-            None => Err("unsupported /PUT pdfmark named dictionary".into()),
-        }
+            None => return Err("unsupported /PUT pdfmark named dictionary".into()),
+        };
+        Ok((StructureMark::Put(target, object), bytes))
     }
 
     fn structure_children<'a>(&'a self, value: &'a Value) -> &'a [Value] {

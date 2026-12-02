@@ -8,12 +8,20 @@ use std::{
 
 pub(crate) type ObjectName = Rc<str>;
 
+pub(crate) enum NamedObjectKind {
+    Dictionary,
+    Stream,
+}
+
 pub(crate) enum StructureMark {
-    Define(ObjectName),
+    Define(ObjectName, NamedObjectKind),
     Put(ObjectName, StructureObject),
+    StreamData(ObjectName, Vec<u8>),
+    MetadataAttributes(ObjectName),
     Catalog {
         root: Option<ObjectName>,
         mark_info: Option<ObjectName>,
+        metadata: Option<ObjectName>,
     },
     Page {
         index: usize,
@@ -43,12 +51,21 @@ pub(crate) enum StructureKid {
     Content { page: usize, mcid: u32 },
 }
 
+enum NamedObject {
+    Dictionary(Option<StructureObject>),
+    Stream {
+        data: Vec<u8>,
+        metadata_attributes: bool,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct StructureTree {
     indices: HashMap<ObjectName, usize>,
-    bodies: Vec<Option<StructureObject>>,
+    bodies: Vec<NamedObject>,
     root: Option<ObjectName>,
     mark_info: Option<ObjectName>,
+    metadata: Option<ObjectName>,
     page_parents: HashMap<usize, u32>,
     coverage: HashMap<usize, PageContentCoverage>,
 }
@@ -56,27 +73,64 @@ pub(super) struct StructureTree {
 impl StructureTree {
     pub(super) fn collect(&mut self, mark: StructureMark) -> Result<(), String> {
         match mark {
-            StructureMark::Define(name) => match self.indices.entry(name) {
+            StructureMark::Define(name, kind) => match self.indices.entry(name) {
                 Entry::Vacant(slot) => {
                     slot.insert(self.bodies.len());
-                    self.bodies.push(None);
+                    self.bodies.push(match kind {
+                        NamedObjectKind::Dictionary => NamedObject::Dictionary(None),
+                        NamedObjectKind::Stream => NamedObject::Stream {
+                            data: Vec::new(),
+                            metadata_attributes: false,
+                        },
+                    });
                 }
                 Entry::Occupied(slot) => {
                     return Err(format!("duplicate /_objdef for {}", slot.key()));
                 }
             },
             StructureMark::Put(name, object) => {
-                let index = self
-                    .indices
-                    .get(&name)
-                    .ok_or_else(|| format!("/PUT for {name} precedes its /_objdef"))?;
-                let body = &mut self.bodies[*index];
+                let NamedObject::Dictionary(body) = self.target(&name, "PUT")? else {
+                    return Err(format!(
+                        "dictionary /PUT for {name} requires a /dict object"
+                    ));
+                };
                 if body.is_some() {
                     return Err(format!("duplicate /PUT for structure object {name}"));
                 }
                 *body = Some(object);
             }
-            StructureMark::Catalog { root, mark_info } => {
+            StructureMark::StreamData(name, bytes) => {
+                let NamedObject::Stream { data, .. } = self.target(&name, "PUT")? else {
+                    return Err(format!(
+                        "byte-string /PUT for {name} requires a /stream object"
+                    ));
+                };
+                if data.is_empty() {
+                    *data = bytes;
+                } else {
+                    data.extend_from_slice(&bytes);
+                }
+            }
+            StructureMark::MetadataAttributes(name) => {
+                let NamedObject::Stream {
+                    metadata_attributes,
+                    ..
+                } = self.target(&name, "PUT")?
+                else {
+                    return Err(format!(
+                        "metadata attribute /PUT for {name} requires a /stream object"
+                    ));
+                };
+                if *metadata_attributes {
+                    return Err(format!("duplicate metadata attribute /PUT for {name}"));
+                }
+                *metadata_attributes = true;
+            }
+            StructureMark::Catalog {
+                root,
+                mark_info,
+                metadata,
+            } => {
                 if let Some(name) = root
                     && self.root.replace(name).is_some()
                 {
@@ -86,6 +140,11 @@ impl StructureTree {
                     && self.mark_info.replace(name).is_some()
                 {
                     return Err("duplicate catalog /MarkInfo".into());
+                }
+                if let Some(name) = metadata
+                    && self.metadata.replace(name).is_some()
+                {
+                    return Err("duplicate catalog /Metadata".into());
                 }
             }
             StructureMark::Page { index, parents, .. } => {
@@ -101,14 +160,35 @@ impl StructureTree {
         self.coverage.insert(index, coverage);
     }
 
-    fn object(&self, name: &ObjectName) -> Result<&StructureObject, String> {
+    pub(super) fn has_explicit_metadata(&self) -> bool {
+        self.metadata.is_some()
+    }
+
+    fn target(&mut self, name: &ObjectName, operator: &str) -> Result<&mut NamedObject, String> {
+        let index = self
+            .indices
+            .get(name)
+            .ok_or_else(|| format!("/{operator} for {name} precedes its /_objdef"))?;
+        Ok(&mut self.bodies[*index])
+    }
+
+    fn named_object(&self, name: &ObjectName) -> Result<&NamedObject, String> {
         let index = self
             .indices
             .get(name)
             .ok_or_else(|| format!("undefined pdfmark structure object {name}"))?;
-        self.bodies[*index]
-            .as_ref()
-            .ok_or_else(|| format!("pdfmark structure object {name} has no /PUT body"))
+        Ok(&self.bodies[*index])
+    }
+
+    fn object(&self, name: &ObjectName) -> Result<&StructureObject, String> {
+        match self.named_object(name)? {
+            NamedObject::Dictionary(body) => body
+                .as_ref()
+                .ok_or_else(|| format!("pdfmark structure object {name} has no /PUT body")),
+            NamedObject::Stream { .. } => Err(format!(
+                "pdfmark structure reference {name} must be a /dict object"
+            )),
+        }
     }
 
     fn content_parents<'a>(
@@ -192,6 +272,9 @@ impl StructureTree {
         if let Some(name) = &self.mark_info {
             seen.insert(name);
         }
+        if let Some(name) = &self.metadata {
+            seen.insert(name);
+        }
         let mut parents = self.content_parents(entries, page_count)?;
         if parents.is_empty() {
             return Err("pdfmark structure tree has no marked content".into());
@@ -241,6 +324,23 @@ impl StructureTree {
         next: &mut u32,
         catalog: &mut Vec<u8>,
     ) -> Result<(), String> {
+        if let Some(name) = &self.metadata {
+            let NamedObject::Stream {
+                data,
+                metadata_attributes,
+            } = self.named_object(name)?
+            else {
+                return Err("catalog /Metadata must reference a /stream object".into());
+            };
+            if !metadata_attributes {
+                return Err(format!(
+                    "catalog /Metadata stream {name} requires /Type /Metadata and /Subtype /XML"
+                ));
+            }
+            if data.is_empty() {
+                return Err(format!("catalog /Metadata stream {name} has no data"));
+            }
+        }
         let marked = match &self.mark_info {
             Some(name) => match self.object(name)? {
                 StructureObject::MarkInfo { marked } => *marked,
@@ -258,13 +358,22 @@ impl StructureTree {
                     page + 1
                 ));
             }
-        } else if !self.page_parents.is_empty()
-            || self
-                .indices
-                .keys()
-                .any(|name| Some(name) != self.mark_info.as_ref())
-        {
-            return Err("linked pdfmark structure requires a catalog /StructTreeRoot".into());
+        } else {
+            if !self.page_parents.is_empty() {
+                return Err("linked pdfmark structure requires a catalog /StructTreeRoot".into());
+            }
+            for (name, index) in &self.indices {
+                if Some(name) != self.metadata.as_ref() && Some(name) != self.mark_info.as_ref() {
+                    return Err(match self.bodies[*index] {
+                        NamedObject::Stream { .. } => {
+                            format!("pdfmark stream {name} is unreachable from catalog /Metadata")
+                        }
+                        NamedObject::Dictionary(_) => {
+                            "linked pdfmark structure requires a catalog /StructTreeRoot".into()
+                        }
+                    });
+                }
+            }
         }
         if marked {
             for page in 0..pages.len() {
@@ -295,10 +404,25 @@ impl StructureTree {
         if let Some(name) = &self.mark_info {
             put!(catalog, " /MarkInfo {} 0 R", id(name));
         }
+        if let Some(name) = &self.metadata {
+            put!(catalog, " /Metadata {} 0 R", id(name));
+        }
 
         let mut body = Vec::new();
         for (slot, object) in self.bodies.into_iter().enumerate() {
             body.clear();
+            let object = match object {
+                NamedObject::Dictionary(body) => body,
+                NamedObject::Stream { data, .. } => {
+                    pdf.stream_with_entries(
+                        ids[slot],
+                        &data,
+                        None,
+                        b" /Type /Metadata /Subtype /XML",
+                    );
+                    continue;
+                }
+            };
             match object.expect("all structure objects validated") {
                 StructureObject::Root { kids, parent_tree } => {
                     put!(

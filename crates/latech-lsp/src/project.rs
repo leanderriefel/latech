@@ -517,6 +517,22 @@ impl Project {
         super::location(document, self.uri(&target.uri), target.symbol)
     }
 
+    pub(super) fn document_links(&self, document: &Document, uri: &str) -> Value {
+        let links: Vec<_> = self
+            .edges
+            .get(&key(uri))
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| {
+                let target = self.uri(&edge.target);
+                // The resolver can also return virtual inputs, such as the Windows null device.
+                file_uri_path(target).ok()?;
+                Some(json!({"range": document.range(edge.span)?, "target": target}))
+            })
+            .collect();
+        json!(links)
+    }
+
     pub(super) fn definition(
         &self,
         open: &HashMap<String, Document>,

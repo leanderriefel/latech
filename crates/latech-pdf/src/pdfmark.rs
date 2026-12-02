@@ -252,8 +252,9 @@ impl MarkWriter {
         }
 
         let mut catalog = Vec::new();
+        let explicit_metadata = self.structure.has_explicit_metadata();
         self.structure.finish(&mut pdf, pages, next, &mut catalog)?;
-        if let Some(uuid) = self.document_uuid {
+        if !explicit_metadata && let Some(uuid) = self.document_uuid {
             uuid.write_xmp(&mut pdf, &mut catalog, next)?;
         }
         if !self.destinations.is_empty() {

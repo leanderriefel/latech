@@ -286,12 +286,31 @@ described below.
 During setup before the first paint or page, `setpagedevice` accepts `/DocumentUUID` and
 `/InstanceUUID` strings containing 1–39 ASCII letters, digits, periods,
 underscores or hyphens. `currentpagedevice` supports `get` and `known`
-for these two keys. An explicit `/DocumentUUID` writes an XML metadata stream
-with `xmpMM:DocumentID` equal to `uuid:` followed by the assigned value.
+for these two keys. When the input supplies no catalog metadata, an explicit
+`/DocumentUUID` writes an XML metadata stream with `xmpMM:DocumentID` equal
+to `uuid:` followed by the assigned value.
 `/InstanceUUID` is available for PostScript readback. This matches the fields
 Ghostscript 10.07.0 generates for these settings in default PDF 1.7 output.
 The PDF trailer ID is independent of the two device settings. Page-time
-device changes and user-supplied catalog metadata require additional support.
+device changes require additional support.
+
+Given a PostScript byte string `packet` containing the document's XMP,
+declare a named stream, write its payload and attributes, and attach it
+to the catalog.
+
+```postscript
+mark /_objdef {xmp} /type /stream /OBJ pdfmark
+mark {xmp} packet /PUT pdfmark
+mark {xmp} << /Type /Metadata /Subtype /XML >> /PUT pdfmark
+mark {Catalog} << /Metadata {xmp} >> /PUT pdfmark
+```
+
+Successive string writes append their evaluated bytes in order. The metadata
+attributes may precede the data,
+and the catalog may refer to a stream declared later. The stream must have a
+nonempty payload and both attributes before publication. The backend preserves
+the packet bytes supplied by the producer, including XML whitespace and a BOM.
+This explicit stream takes precedence over UUID-generated metadata.
 
 On an active page, `pdfmark` can open a marked-content sequence with
 `mark /tag /BMC pdfmark` or `mark /tag << /MCID 0 >> /BDC pdfmark`.
@@ -332,7 +351,7 @@ Shipout preserves glyph positions but loses semantic spaces at word and
 line breaks, and the backend validates only the supported structure links.
 Graph-only documents can therefore expose concatenated words to structure
 readers. Namespaces, role and class maps, ID trees, annotation object
-references and named streams remain unsupported.
+references, file-backed streams and other stream types remain unsupported.
 
 Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
 figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`

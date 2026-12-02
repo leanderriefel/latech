@@ -391,13 +391,13 @@ impl Vm {
                         .to_digit(16)
                         .ok_or("PostScript syntaxerror: invalid hex string")?
                         as u8;
+                    if bytes.len() == 65535 {
+                        return Err("PostScript hex string exceeds 65535 bytes".into());
+                    }
                     if let Some(h) = high.take() {
                         bytes.push(h * 16 + digit);
                     } else {
                         high = Some(digit);
-                    }
-                    if bytes.len() > 65535 {
-                        return Err("PostScript hex string exceeds 65535 bytes".into());
                     }
                 }
                 if let Some(h) = high {

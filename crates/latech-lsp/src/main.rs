@@ -2463,6 +2463,7 @@ fn handle_request(
         "textDocument/prepareRename" => {
             position_param(params).map(|pos| project.prepare_rename(documents, uri, pos))
         }
+        "textDocument/documentLink" => Some(project.document_links(document, uri)),
         "textDocument/documentSymbol" => Some(document_symbols(document)),
         "textDocument/selectionRange" => params
             .get("positions")
@@ -2518,6 +2519,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "completionProvider": {"triggerCharacters": ["\\", "{"]},
         "definitionProvider": true, "referencesProvider": true,
         "renameProvider": {"prepareProvider": true},
+        "documentLinkProvider": {"resolveProvider": false},
         "documentSymbolProvider": true,
         "workspaceSymbolProvider": true,
         "selectionRangeProvider": true,

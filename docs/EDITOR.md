@@ -65,6 +65,7 @@ followed by another valid frame, while invalid framing ends the connection.
 | Diagnostics | Immediate raw syntax/lint diagnostics; a later compiler error for candidate article documents. Compiler trace notes appear as `relatedInformation`. |
 | Hover and completion | Built-in and shared math command descriptions, document macro references, and local/imported definitions; command, environment, and label name completion. Custom macro/environment suggestions require a prior visible definition; imported macros use conservative execution order. Completion is suppressed inside comments and verbatim regions. |
 | Definition, references, prepare rename, rename | Best-effort macros, labels, and environments across literal connected dependencies, plus input/package filename navigation. Rename returns versioned edits for open files and unversioned edits for unopened files; ambiguous or uncertain bindings are refused. |
+| Document links | Filename ranges link directly to resolved local inputs, classes, and packages. |
 | Document and workspace symbols | Sections, macro/environment definitions, and labels. Workspace search covers open documents only, case-insensitive, with at most 256 results. |
 | Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
 | Semantic tokens | Full-document raw token categories: commands, comments, operators, and parameters. |
@@ -94,6 +95,12 @@ Class/package navigation follows literal `\documentclass`, `\LoadClass`,
 skipped as arguments rather than mistaken for project edges. Embedded kernel/class
 sources have virtual `latech:` URIs in related locations. Explicit PDF results
 include a `warnings` array with physical paths and file-local ranges.
+
+Document links use the same project graph as filename navigation, with a separate
+UTF-16 range for each filename in a package list. They also cover literal
+`\input` and `\include` arguments. Open buffers take precedence over disk files.
+Embedded resources, dynamic filenames, and unresolved paths are omitted.
+
 Edits, closes, and watched-file notifications refresh connected article roots.
 The diagnostic worker is single-threaded and cannot interrupt a compile already
 running; it discards stale results before publication. Explicit PDF commands
