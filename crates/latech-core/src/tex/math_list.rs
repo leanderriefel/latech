@@ -449,7 +449,7 @@ impl TexEngine<'_> {
     /// WEB overbar has both a top padding kern and the rule itself of
     /// thickness `thickness`; the supplied clearance is below the rule.
     fn math_overbar(
-        &self,
+        &mut self,
         nucleus: TexBox,
         clearance: i64,
         thickness: i64,
@@ -489,7 +489,7 @@ impl TexEngine<'_> {
     /// WEB make_under packs the nucleus, clearance and running rule in that
     /// order, then restores the nucleus height and adds a thickness of depth.
     fn math_underbar(
-        &self,
+        &mut self,
         nucleus: TexBox,
         thickness: i64,
         origin: Origin,
@@ -674,9 +674,11 @@ impl TexEngine<'_> {
                 self.math_delimiter_char_box(font, character, Some(initial), origin)?
             }
         } else {
-            let mut value = self.math_pack(Vec::new(), BoxKind::Horizontal, origin)?;
-            value.width = self.measurement_value(RegisterKind::Dimen, 42007).width;
-            value
+            TexBox::empty(
+                BoxKind::Horizontal,
+                self.measurement_value(RegisterKind::Dimen, 42007).width,
+                origin,
+            )
         };
         let shift = self.math_dimension(
             math_half(value.height - value.depth) - self.math_parameter(2, style, 22),
@@ -699,6 +701,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<TexBox, CompileError> {
         let mut glyph = self.font_glyph(font, char::from(character), origin)?;
+        self.math_dimension(glyph.width, origin)?;
         let width = self.math_dimension(glyph.width + glyph.italic, origin)?;
         let (height, depth) = (glyph.height, glyph.depth);
         let components = logical.map(|character| FontGlyph {
@@ -715,8 +718,8 @@ impl TexEngine<'_> {
             right_boundary_hit: false,
         });
         glyph.components = Some(components.into_iter().collect::<Vec<_>>().into());
-        let mut value = self.math_pack(vec![BoxNode::Glyph(glyph)], BoxKind::Horizontal, origin)?;
-        value.width = width;
+        let mut value = TexBox::empty(BoxKind::Horizontal, width, origin);
+        value.nodes = Rc::from([BoxNode::Glyph(glyph)]);
         value.height = height;
         value.depth = depth;
         Ok(value)
@@ -1080,7 +1083,7 @@ impl TexEngine<'_> {
     }
 
     fn math_pack(
-        &self,
+        &mut self,
         nodes: Vec<BoxNode>,
         kind: BoxKind,
         origin: Origin,
@@ -1089,7 +1092,7 @@ impl TexEngine<'_> {
     }
 
     fn math_pack_to(
-        &self,
+        &mut self,
         nodes: Vec<BoxNode>,
         kind: BoxKind,
         packing: Packing,
@@ -1559,6 +1562,10 @@ impl TexEngine<'_> {
                     max_depth = max_depth.max(value.depth);
                 }
             }
+        } else if previous.is_some() {
+            // WEB's natural hpack updates last_badness even when no fences
+            // need its dimensions.
+            self.boxes.last_badness = 0;
         }
         let mut output = Vec::new();
         let mut previous = None;
@@ -1856,7 +1863,7 @@ impl TexEngine<'_> {
     /// the nucleus participates. Replacing it with half the width difference
     /// would give incorrect positions in such a list.
     fn math_rebox(
-        &self,
+        &mut self,
         mut value: TexBox,
         width: i64,
         origin: Origin,

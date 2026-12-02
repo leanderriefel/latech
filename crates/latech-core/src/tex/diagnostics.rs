@@ -1,9 +1,10 @@
-//! Headless TeX xray and explicit errors. Reports remain ordered with execution messages.
+//! Headless TeX xray and recoverable errors. Reports remain ordered with execution messages.
 //! Diagnostic context uses live scanner state, never reconstructed source edits.
 
 use super::primitives::Command;
 use super::{
-    BodyItem, CatCode, InputFrame, Key, Macro, Meaning, Primitive, TexEngine, TexTokenKind,
+    BodyItem, CatCode, InputFrame, Key, Macro, Meaning, MissingNumber, Primitive, TexEngine,
+    TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin, RecoveredTexError, SourceText};
 
@@ -19,6 +20,34 @@ const FIRST_ERROR_HELP: &str = concat!(
     "and deduce the truth by order and method.\n",
 );
 const REPEATED_ERROR_HELP: &str = "(That was another \\errmessage.)\n";
+const BAD_MATH_CHARACTER_HELP: &str = concat!(
+    "A mathchar number must be between 0 and 32767.\n",
+    "I changed this one to zero.\n",
+);
+
+const FONT_SCALE_HELP: &str = "The magnification ratio must be between 1 and 32768.";
+const MISSING_NUMBER_HELP: &str = concat!(
+    "A number should have been here; I inserted `0'.\n",
+    "(If you can't figure out why I needed to see a number,\n",
+    "look up `weird error' in the index to The TeXbook.)\n",
+);
+
+const ILLEGAL_MODE_HELP: &str = concat!(
+    "Sorry, but I'm not programmed to handle this case;\n",
+    "I'll just pretend that you didn't ask for it.\n",
+    "If you're in the wrong mode, you might be able to\n",
+    "return to the right one by typing `I}' or `I$' or `I\\par'.\n",
+);
+
+pub(super) enum IntegerRangeError {
+    MathCharacter(i64),
+    FontScale(i64),
+}
+
+enum RecoverableError {
+    ErrMessage(String),
+    BuiltIn { message: String, help: &'static str },
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ErrorRecovery {
@@ -54,7 +83,7 @@ impl TexEngine<'_> {
         self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))
     }
 
-    /// Intentional TeX diagnostic reports and explicit errors that continued
+    /// Intentional TeX diagnostic reports and errors that continued
     /// through the diagnostic handler. A completed job can still have errors.
     pub fn diagnostic_count(&self) -> usize {
         self.diagnostic_reports
@@ -67,24 +96,128 @@ impl TexEngine<'_> {
     pub(super) fn execute_errmessage(&mut self, origin: Origin) -> Result<(), CompileError> {
         let recovery = self.runtime.active_error_recovery();
         let message = self.extra_message(origin, recovery.is_some())?;
-        let Some(mut recovery) = recovery else {
+        let Some(recovery) = recovery else {
             let mut error = self
                 .source_map
                 .error(origin, format!("TeX error: {message}"));
             self.attach_error_help(&mut error);
             return Err(error);
         };
+        self.report_recovered_error(RecoverableError::ErrMessage(message), recovery, origin)
+    }
 
+    pub(super) fn recover_integer_range_error(
+        &mut self,
+        error: IntegerRangeError,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let (value, message, fail_fast, help) = match error {
+            IntegerRangeError::MathCharacter(value) => (
+                value,
+                "Bad mathchar",
+                "math character value must be 0..32767",
+                BAD_MATH_CHARACTER_HELP,
+            ),
+            IntegerRangeError::FontScale(value) => (
+                value,
+                "Illegal magnification has been changed to 1000",
+                "font scale must be in 1..32768",
+                FONT_SCALE_HELP,
+            ),
+        };
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, fail_fast))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("{message} ({value})"),
+                help,
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn missing_number_recovery(
+        &self,
+        missing_number: MissingNumber,
+    ) -> Option<ErrorRecovery> {
+        match missing_number {
+            MissingNumber::Fatal => None,
+            MissingNumber::Recover => self.runtime.active_error_recovery(),
+        }
+    }
+
+    pub(super) fn report_missing_number(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Missing number, treated as zero".into(),
+                help: MISSING_NUMBER_HELP,
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn recover_excess_glue_order(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, "glue order exceeds filll"))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Illegal unit of measure (replaced by filll)".into(),
+                help: "I dddon't go any higher than filll.",
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_illegal_mode(
+        &mut self,
+        token: TexToken,
+        recovery: ErrorRecovery,
+    ) -> Result<(), CompileError> {
+        let command = self.token_meaning(token.kind)?;
+        let mode = self.semantic_mode().name();
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("You can't use `{command}' in {mode} mode"),
+                help: ILLEGAL_MODE_HELP,
+            },
+            recovery,
+            token.origin,
+        )
+    }
+
+    fn report_recovered_error(
+        &mut self,
+        error: RecoverableError,
+        mut recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         recovery.errors += 1;
         let limit_reached = recovery.errors == ERROR_LIMIT;
-        let custom_help = if limit_reached {
-            None
-        } else {
-            self.error_help(true)
-        };
         let newlinechar = self.integer_parameters[5];
         let byte_print = self.diagnostic_byte_print();
-        let message = diagnostic_literal_lf(message, newlinechar);
+        let (message, builtin_help) = match error {
+            RecoverableError::ErrMessage(message) => {
+                (diagnostic_literal_lf(message, newlinechar), None)
+            }
+            RecoverableError::BuiltIn { message, help } => (message, Some(help)),
+        };
+        let explicit = builtin_help.is_none();
+        let custom_help = if explicit && !limit_reached {
+            self.error_help(true)
+        } else {
+            None
+        };
         let mut text = print_diagnostic(&format!("! {message}."), newlinechar, byte_print);
         if !text.ends_with('\n') {
             text.push('\n');
@@ -100,11 +233,11 @@ impl TexEngine<'_> {
             text.push_str(&print_diagnostic(&help, newlinechar, byte_print));
             text.push('\n');
         } else if !limit_reached {
-            let help = if recovery.long_help_seen {
+            let help = builtin_help.unwrap_or(if recovery.long_help_seen {
                 REPEATED_ERROR_HELP
             } else {
                 FIRST_ERROR_HELP
-            };
+            });
             for line in help.lines() {
                 if !text.ends_with('\n') {
                     text.push('\n');
@@ -112,7 +245,7 @@ impl TexEngine<'_> {
                 text.push_str(&print_diagnostic(line, newlinechar, byte_print));
             }
             text.push('\n');
-            recovery.long_help_seen = true;
+            recovery.long_help_seen |= explicit;
         }
         self.charge_printed_diagnostic(text.len(), origin)?;
 
@@ -307,7 +440,7 @@ impl TexEngine<'_> {
         let register = if let Some(index) = self.tok_meaning(first.kind) {
             Some(index)
         } else if self.primitive_meaning(first.kind) == Some(Primitive::Extra(Command::Toks)) {
-            Some(self.read_token_index(first.origin)?)
+            Some(self.read_token_index(first.origin, MissingNumber::Fatal)?)
         } else {
             None
         };

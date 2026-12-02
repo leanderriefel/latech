@@ -437,6 +437,10 @@ const BUILTINS: &[(&str, &str)] = &[
         "INITEX/restored source formats only: read or assign the final box depth currently held by the page builder. Native article PDFs use a separate renderer.",
     ),
     (
+        "badness",
+        "Read the integer badness of the most recently packed TeX box. Use \\the\\badness to print it. An overfull box has badness 1000000.",
+    ),
+    (
         "lastpenalty",
         "INITEX/restored source formats only: read the final list node's penalty, or zero when it is not a penalty. Native article PDFs use a separate renderer.",
     ),

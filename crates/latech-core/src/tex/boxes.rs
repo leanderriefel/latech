@@ -28,6 +28,31 @@ pub(crate) enum BoxKind {
     Top,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SemanticMode {
+    None,
+    Vertical,
+    InternalVertical,
+    Horizontal,
+    RestrictedHorizontal,
+    DisplayMath,
+    Math,
+}
+
+impl SemanticMode {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::None => "no",
+            Self::Vertical => "vertical",
+            Self::InternalVertical => "internal vertical",
+            Self::Horizontal => "horizontal",
+            Self::RestrictedHorizontal => "restricted horizontal",
+            Self::DisplayMath => "display math",
+            Self::Math => "math",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct FontGlyph {
     pub(crate) font: u16,
@@ -277,6 +302,24 @@ pub(crate) struct TexBox {
     pub(crate) origin: Origin,
 }
 
+impl TexBox {
+    pub(super) fn empty(kind: BoxKind, width: i64, origin: Origin) -> Self {
+        Self {
+            nesting: 1,
+            adjusted_marks: false,
+            unresolved_alignment: false,
+            alignment_tail: None,
+            kind,
+            width,
+            height: 0,
+            depth: 0,
+            nodes: Rc::from([]),
+            glue_set: GlueSet::default(),
+            origin,
+        }
+    }
+}
+
 pub(super) struct MigratedBox {
     pub(super) value: Rc<TexBox>,
     pub(super) before: Vec<BoxNode>,
@@ -301,6 +344,7 @@ pub(super) struct Builder {
 pub(super) struct State {
     pub(super) registers: HashMap<u16, Rc<TexBox>>,
     next: u16,
+    pub(super) last_badness: i64,
     pub(super) active: Vec<Builder>,
     pub(super) paragraphs: super::paragraph::State,
     output: VecDeque<Rc<TexBox>>,
@@ -315,6 +359,7 @@ impl Default for State {
         Self {
             registers: HashMap::new(),
             next: 10,
+            last_badness: 0,
             active: Vec::new(),
             paragraphs: super::paragraph::State::default(),
             output: VecDeque::new(),
@@ -334,6 +379,7 @@ impl State {
         Self {
             registers: self.registers.clone(),
             next: self.next,
+            last_badness: 0,
             active: Vec::new(),
             paragraphs: self.paragraphs.clone_for_format(),
             output: VecDeque::new(),
@@ -368,6 +414,7 @@ pub(super) enum Command {
     Wd,
     Ht,
     Dp,
+    Badness,
     Ifvoid,
     Ifhbox,
     Ifvbox,
@@ -456,7 +503,7 @@ impl Command {
     pub(super) fn internal_integer(self) -> bool {
         matches!(
             self,
-            Self::Spacefactor | Self::Sfcode | Self::Parshape | Self::Prevgraf
+            Self::Spacefactor | Self::Sfcode | Self::Parshape | Self::Prevgraf | Self::Badness
         )
     }
 
@@ -650,7 +697,7 @@ impl TexEngine<'_> {
         Ok(())
     }
     pub(super) fn pack_page_nodes(
-        &self,
+        &mut self,
         nodes: Vec<BoxNode>,
         target: i64,
         max_depth: i64,
@@ -790,29 +837,6 @@ impl TexEngine<'_> {
         }
         Ok(nodes)
     }
-    pub(super) fn empty_page_end_box(&self, origin: Origin) -> Result<Rc<TexBox>, CompileError> {
-        self.pack_box(
-            Builder {
-                kind: BoxKind::Horizontal,
-                paragraph: false,
-                adjusted_marks: false,
-                nodes: Vec::new(),
-                word: Vec::new(),
-                word_left_boundary: true,
-                language: 0,
-                prevdepth: IGNORE_DEPTH,
-                prev_graf: 0,
-                spacefactor: 1_000,
-                body_depth: 0,
-                packing_max_depth: 0,
-            },
-            Packing::To(self.measurement_value(RegisterKind::Dimen, 42002).width),
-            0,
-            origin,
-        )
-        .map(Rc::new)
-    }
-
     pub(super) fn register_initialization_mode_primitives(&mut self) {
         for (name, command) in [
             ("ifhmode", Command::Ifhmode),
@@ -934,6 +958,7 @@ impl TexEngine<'_> {
             ("wd", Command::Wd),
             ("ht", Command::Ht),
             ("dp", Command::Dp),
+            ("badness", Command::Badness),
             ("ifvoid", Command::Ifvoid),
             ("ifhbox", Command::Ifhbox),
             ("ifvbox", Command::Ifvbox),
@@ -1019,6 +1044,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<i64, CompileError> {
         match command {
+            Command::Badness => Ok(self.boxes.last_badness),
             Command::Prevgraf => Ok(self.paragraph_prev_graf()),
             Command::Parshape => Ok(self.boxes.paragraphs.shape.len() as i64),
             Command::Sfcode => {
@@ -1113,6 +1139,28 @@ impl TexEngine<'_> {
             })
     }
 
+    pub(super) fn semantic_mode(&self) -> SemanticMode {
+        if self.in_output_expansion() {
+            return SemanticMode::None;
+        }
+        if self.in_source_math() {
+            return if self.in_outer_display_math() {
+                SemanticMode::DisplayMath
+            } else {
+                SemanticMode::Math
+            };
+        }
+        match self.boxes.active.last() {
+            Some(builder) if builder.paragraph => SemanticMode::Horizontal,
+            Some(builder) if builder.kind == BoxKind::Horizontal => {
+                SemanticMode::RestrictedHorizontal
+            }
+            Some(_) => SemanticMode::InternalVertical,
+            None if self.page.output_active => SemanticMode::InternalVertical,
+            None => SemanticMode::Vertical,
+        }
+    }
+
     pub(super) fn box_condition(
         &mut self,
         command: Command,
@@ -1122,28 +1170,23 @@ impl TexEngine<'_> {
             command,
             Command::Ifhmode | Command::Ifvmode | Command::Ifmmode | Command::Ifinner
         ) {
-            if self.in_output_expansion() {
-                return Ok(false);
-            }
-            // The unformatted profile starts in outer vertical mode. Its
-            // supported mode transitions include boxes, output routines and
-            // opted-in source paragraphs. Full math modes remain unfinished.
-            // Do not expose this profile's
-            // mode queries as working controls in the article renderer.
-            let kind = self.boxes.active.last().map(|builder| builder.kind);
-            if self.in_source_math() {
-                return Ok(command == Command::Ifmmode
-                    || (command == Command::Ifinner && !self.in_outer_display_math()));
-            }
+            let mode = self.semantic_mode();
             return Ok(match command {
-                Command::Ifhmode => kind == Some(BoxKind::Horizontal),
-                Command::Ifvmode => kind != Some(BoxKind::Horizontal),
-                Command::Ifmmode => false,
-                Command::Ifinner => self
-                    .boxes
-                    .active
-                    .last()
-                    .map_or(self.page.output_active, |builder| !builder.paragraph),
+                Command::Ifhmode => matches!(
+                    mode,
+                    SemanticMode::Horizontal | SemanticMode::RestrictedHorizontal
+                ),
+                Command::Ifvmode => matches!(
+                    mode,
+                    SemanticMode::Vertical | SemanticMode::InternalVertical
+                ),
+                Command::Ifmmode => matches!(mode, SemanticMode::DisplayMath | SemanticMode::Math),
+                Command::Ifinner => matches!(
+                    mode,
+                    SemanticMode::InternalVertical
+                        | SemanticMode::RestrictedHorizontal
+                        | SemanticMode::Math
+                ),
                 _ => unreachable!("mode conditional"),
             });
         }
@@ -1239,6 +1282,9 @@ impl TexEngine<'_> {
                 .error(origin, "global prefix must precede a box assignment"));
         }
         match command {
+            Command::Badness => Err(self
+                .source_map
+                .error(origin, "badness requires an internal-value context")),
             Command::Leaders | Command::Cleaders | Command::Xleaders => {
                 self.execute_leaders(command, origin)
             }
@@ -1792,7 +1838,7 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn pack_vertical_nodes(
-        &self,
+        &mut self,
         nodes: Vec<BoxNode>,
         packing: Packing,
         max_depth: i64,
@@ -1907,19 +1953,7 @@ impl TexEngine<'_> {
                 .error(opening.origin, "box body requires an opening brace"));
         }
         let boundary = self.group_depth();
-        // WEB uses adjusted_hbox_group only for a directly appended hbox in
-        // vertical mode. Stored boxes and hboxes inside horizontal lists keep
-        // their own marks. Outer article/page mode remains a separate boundary.
-        let adjusted_marks = kind == BoxKind::Horizontal
-            && !self.callbacks.box_assignment
-            && self
-                .boxes
-                .active
-                .last()
-                .is_none_or(|parent| parent.kind != BoxKind::Horizontal);
-        // WEB chooses the hbox group from box_context and the outer mode.
-        // A shipout/assignment is not an appended box; shifts preserve that
-        // context. This metadata does not alter the existing mark extraction.
+        // WEB uses adjusted_hbox_group for hboxes appended in vertical mode.
         let group_type = match kind {
             BoxKind::Horizontal
                 if appended
@@ -1936,6 +1970,7 @@ impl TexEngine<'_> {
             BoxKind::Vertical => 4,
             BoxKind::Top => 5,
         };
+        let adjusted_marks = group_type == 3;
         // Packing dimensions and the opening token were scanned in the outer
         // mode. Only the box body enters an independent restricted nest.
         let suspended_math = self.suspend_source_math();
@@ -2684,12 +2719,24 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn pack_box(
-        &self,
+        &mut self,
         builder: Builder,
         packing: Packing,
         boxmaxdepth: i64,
         origin: Origin,
     ) -> Result<TexBox, CompileError> {
+        let (value, badness) = self.layout_box(builder, packing, boxmaxdepth, origin)?;
+        self.boxes.last_badness = badness;
+        Ok(value)
+    }
+
+    pub(super) fn layout_box(
+        &self,
+        builder: Builder,
+        packing: Packing,
+        boxmaxdepth: i64,
+        origin: Origin,
+    ) -> Result<(TexBox, i64), CompileError> {
         let freeze_tail = self.alignment_builder_owns_tail(&builder);
         let horizontal = builder.kind == BoxKind::Horizontal;
         let mut width = 0;
@@ -2698,7 +2745,7 @@ impl TexEngine<'_> {
         let mut stretch = [0_i64; 4];
         let mut shrink = [0_i64; 4];
         let mut nesting = 1;
-        let mut adjusted_marks = false;
+        let mut migrated_nodes = 0;
         for node in NoBreakNodes::new(&builder.nodes, horizontal) {
             let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
             match node {
@@ -2816,9 +2863,9 @@ impl TexEngine<'_> {
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. } => {}
-                BoxNode::Mark { .. } => adjusted_marks = builder.adjusted_marks,
+                BoxNode::Mark { .. } => migrated_nodes += usize::from(builder.adjusted_marks),
                 BoxNode::Adjustment { value, .. } | BoxNode::Insertion { value, .. } => {
-                    adjusted_marks = builder.adjusted_marks;
+                    migrated_nodes += usize::from(builder.adjusted_marks);
                     nesting = nesting.max(value.nesting + 1);
                     if nesting > MAX_BOX_DEPTH {
                         return Err(self
@@ -2843,11 +2890,24 @@ impl TexEngine<'_> {
         };
         let delta = self.box_sum(target, -natural, origin)?;
         let mut glue_set = GlueSet::default();
+        let mut badness = 0;
         if delta != 0 {
             let values = if delta > 0 { stretch } else { shrink };
-            if let Some(order) = (0..4).rev().find(|&order| values[order] != 0) {
-                let total = values[order];
-                let requested = delta.abs();
+            let order = (1..4).rev().find(|&order| values[order] != 0).unwrap_or(0);
+            let total = values[order];
+            let requested = delta.abs();
+            let overfull = delta < 0 && order == 0 && requested > total;
+            if order == 0 && builder.nodes.len() > migrated_nodes {
+                badness = if overfull {
+                    1_000_000
+                } else {
+                    i64::from(
+                        super::line_break::badness(requested, total)
+                            .expect("absolute box delta is nonnegative"),
+                    )
+                };
+            }
+            if total != 0 {
                 glue_set = GlueSet {
                     sign: if delta > 0 {
                         GlueSign::Stretch
@@ -2855,11 +2915,7 @@ impl TexEngine<'_> {
                         GlueSign::Shrink
                     },
                     order: order as u8,
-                    numerator: if delta < 0 && order == 0 && requested > total {
-                        total
-                    } else {
-                        requested
-                    },
+                    numerator: if overfull { total } else { requested },
                     denominator: total,
                 };
             }
@@ -2879,9 +2935,9 @@ impl TexEngine<'_> {
                 height = first_height;
             }
         }
-        let value = TexBox {
+        let mut value = TexBox {
             nesting,
-            adjusted_marks,
+            adjusted_marks: migrated_nodes != 0,
             unresolved_alignment: false,
             alignment_tail: None,
             kind: builder.kind,
@@ -2893,11 +2949,9 @@ impl TexEngine<'_> {
             origin,
         };
         if freeze_tail {
-            self.snapshot_alignment_box(Rc::new(value), origin)
-                .map(|value| (*value).clone())
-        } else {
-            Ok(value)
+            value = (*self.snapshot_alignment_box(Rc::new(value), origin)?).clone();
         }
+        Ok((value, badness))
     }
 
     fn box_sum(&self, left: i64, right: i64, origin: Origin) -> Result<i64, CompileError> {
@@ -4109,6 +4163,7 @@ mod format {
             Ok(Self {
                 registers,
                 next,
+                last_badness: 0,
                 active: Vec::new(),
                 paragraphs: super::super::paragraph::State::decode_format(decoder)?,
                 output: VecDeque::new(),

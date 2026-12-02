@@ -162,8 +162,11 @@ impl State {
     }
 }
 impl TexEngine<'_> {
-    /// Opt in before execution. Only a successfully scanned explicit \errmessage
-    /// can continue, and only while the live interaction mode is noninteractive.
+    /// Opt in before execution to continue in a live noninteractive mode
+    /// after a well-formed `\errmessage`, an out-of-range value for
+    /// `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register
+    /// index in a shorthand definition, a glue order above `filll`, or
+    /// a standalone last-item query.
     /// A snapshot retains its interaction value without retaining host opt-in.
     pub fn enable_error_recovery(&mut self, mode: TexInteractionMode) -> Result<(), &'static str> {
         if self.raw_tokens != 0 || self.runtime.finished {

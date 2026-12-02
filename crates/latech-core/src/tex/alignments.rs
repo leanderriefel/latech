@@ -177,7 +177,6 @@ pub(super) struct State {
     pub(super) frozen: FrozenControls,
     work: usize,
     display: Option<Display>,
-    converted_alias: Option<(TexToken, TexTokenKind)>,
 }
 
 fn alignment_work(
@@ -919,12 +918,7 @@ impl TexEngine<'_> {
         });
         for column in &frame.columns {
             alignment_work(&mut self.alignments.work, &self.source_map, origin)?;
-            let mut empty = self.pack_box(
-                alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH),
-                Packing::Natural,
-                MAX_DIMENSION,
-                origin,
-            )?;
+            let mut empty = TexBox::empty(orientation.entry_kind(), 0, origin);
             orientation.set_extent(&mut empty, column.width.expect("resolved alignment width"));
             prototype.nodes.push(BoxNode::Box {
                 value: Rc::new(empty),
@@ -971,16 +965,7 @@ impl TexEngine<'_> {
                         spec: column.after,
                         origin: column.after_origin,
                     });
-                    let mut empty = self.pack_box(
-                        alignment_builder(
-                            orientation.entry_kind(),
-                            self.group_depth(),
-                            IGNORE_DEPTH,
-                        ),
-                        Packing::Natural,
-                        MAX_DIMENSION,
-                        cell.origin,
-                    )?;
+                    let mut empty = TexBox::empty(orientation.entry_kind(), 0, cell.origin);
                     orientation.set_extent(&mut empty, next_width);
                     blanks.push(BoxNode::Box {
                         value: Rc::new(empty),
@@ -992,7 +977,8 @@ impl TexEngine<'_> {
                 let mut builder =
                     alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
                 builder.nodes = cell.value.nodes.to_vec();
-                let mut value = self.pack_box(
+                // WEB sets the glue in the unset cell without another pack.
+                let (mut value, _) = self.layout_box(
                     builder,
                     Packing::To(target),
                     orientation.entry_max_depth(),
@@ -1222,28 +1208,12 @@ impl TexEngine<'_> {
 
     /// Only literal brace tokens affect WEB align_state. A control sequence
     /// let to a brace keeps its control-token identity and does not count.
-    pub(super) fn alignment_back_token(&mut self, mut token: TexToken) -> TexToken {
+    pub(super) fn alignment_back_token(&mut self, token: TexToken) -> TexToken {
+        let token = self.restore_token_alias(token);
         if self.alignment_active() {
-            if let Some((original, converted)) = self.alignments.converted_alias
-                && token.origin == original.origin
-                && token.kind == converted
-            {
-                token = original;
-                self.alignments.converted_alias = None;
-            }
             self.alignments.raw_state -= brace_change(token.kind);
         }
         token
-    }
-
-    pub(super) fn alignment_record_alias(&mut self, original: TexToken, converted: TexTokenKind) {
-        if self.alignment_active() {
-            self.alignments.converted_alias = Some((original, converted));
-        }
-    }
-
-    pub(super) fn alignment_clear_alias(&mut self) {
-        self.alignments.converted_alias = None;
     }
 
     pub(super) fn alignment_begin_rescan(&mut self) -> i64 {
@@ -1266,7 +1236,7 @@ impl TexEngine<'_> {
         mut frozen: bool,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        for token in &mut tokens {
+        for token in tokens.iter_mut().rev() {
             let original = self.alignment_back_token(*token);
             if original.kind != token.kind {
                 frozen = false;

@@ -71,6 +71,12 @@ mod token_lists;
 mod utilities;
 mod vertical_break;
 
+#[derive(Clone, Copy)]
+enum MissingNumber {
+    Fatal,
+    Recover,
+}
+
 /// Maximum nested replacement/argument frames. Tail expansion is separately
 /// bounded by `MAX_UNPRODUCTIVE_EXPANSIONS`.
 pub const MAX_EXPANSION_DEPTH: usize = 128;
@@ -263,6 +269,22 @@ enum Primitive {
     Include,
     Makeatletter,
     Makeatother,
+}
+
+impl Primitive {
+    fn is_last_item_query(self) -> bool {
+        matches!(
+            self,
+            Self::Box(boxes::Command::Badness)
+                | Self::Stream(streams::Command::Inputlineno)
+                | Self::Page(
+                    page::Command::Lastpenalty
+                        | page::Command::Lastkern
+                        | page::Command::Lastskip
+                        | page::Command::Lastnodetype
+                )
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -493,6 +515,7 @@ pub struct TexEngine<'a> {
     lookahead_frozen: bool,
     raw_frozen: bool,
     raw_noexpand: bool,
+    converted_alias: Option<(TexToken, TexTokenKind)>,
     /// Last completed token frame, retained only until the next raw read for
     /// diagnostic context. It is not pending execution or saved format state.
     diagnostic_frame: Option<InputFrame>,
@@ -584,6 +607,7 @@ impl<'a> TexEngine<'a> {
             lookahead_frozen: false,
             raw_frozen: false,
             raw_noexpand: false,
+            converted_alias: None,
             diagnostic_frame: None,
             diagnostic_backup: None,
             diagnostic_reports: 0,
@@ -1199,6 +1223,16 @@ impl<'a> TexEngine<'a> {
                 continue;
             }
             if !frozen
+                && let Some(recovery) = self.runtime.active_error_recovery()
+                && self
+                    .primitive_meaning(token.kind)
+                    .is_some_and(Primitive::is_last_item_query)
+            {
+                self.box_execution_boundary(token.origin)?;
+                self.report_illegal_mode(token, recovery)?;
+                continue;
+            }
+            if !frozen
                 && let Some(Primitive::Alignment(command)) = self.primitive_meaning(token.kind)
             {
                 if command == alignments::Command::Halign && self.in_source_paragraph() {
@@ -1597,7 +1631,7 @@ impl<'a> TexEngine<'a> {
             Primitive::Let => self.assign_let(global, origin),
             Primitive::Catcode => self.assign_catcode(global, origin),
             Primitive::Count => {
-                let index = self.read_count_index(origin)?;
+                let index = self.read_count_index(origin, MissingNumber::Fatal)?;
                 self.assign_count(index, global, origin)
             }
             Primitive::Newcount => self.new_count(origin),
@@ -2189,19 +2223,15 @@ impl<'a> TexEngine<'a> {
                     self.expand(key, token.origin, definition)?;
                 }
                 Some(Meaning::Token(kind)) => {
-                    if !self.collecting_definition_tokens() {
-                        self.alignment_record_alias(token, kind);
+                    // Saved token lists retain the control token so later
+                    // rebinding remains visible.
+                    if self.collecting_definition_tokens() {
+                        return Ok(Some((token, true)));
                     }
+                    self.converted_alias = Some((token, kind));
                     return Ok(Some((
                         TexToken {
-                            // A saved token list retains the control token,
-                            // even when its current unexpandable meaning is a
-                            // character. Later rebinding must remain visible.
-                            kind: if self.collecting_definition_tokens() {
-                                token.kind
-                            } else {
-                                kind
-                            },
+                            kind,
                             origin: token.origin,
                         },
                         true,
@@ -2998,13 +3028,21 @@ impl<'a> TexEngine<'a> {
     }
 
     fn read_integer(&mut self, origin: Origin) -> Result<i64, CompileError> {
+        self.scan_integer(origin, MissingNumber::Fatal)
+    }
+
+    fn scan_integer(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+    ) -> Result<i64, CompileError> {
         if self.number_depth >= MAX_EXPANSION_DEPTH {
             return Err(self
                 .source_map
                 .error(origin, "integer scanning depth exceeded"));
         }
         self.number_depth += 1;
-        let result = self.read_integer_inner(origin);
+        let result = self.read_integer_inner(origin, missing_number);
         self.number_depth -= 1;
         result.and_then(|value| {
             if (-MAX_TEX_INTEGER..=MAX_TEX_INTEGER).contains(&value) {
@@ -3017,7 +3055,11 @@ impl<'a> TexEngine<'a> {
         })
     }
 
-    fn read_integer_inner(&mut self, origin: Origin) -> Result<i64, CompileError> {
+    fn read_integer_inner(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+    ) -> Result<i64, CompileError> {
         let mut token = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing integer"))?;
@@ -3033,6 +3075,11 @@ impl<'a> TexEngine<'a> {
                 .ok_or_else(|| self.source_map.error(origin, "missing integer digits"))?;
         }
         if self.raw_noexpand {
+            if let Some(recovery) = self.missing_number_recovery(missing_number) {
+                self.unread(token);
+                self.report_missing_number(recovery, origin)?;
+                return Ok(0);
+            }
             return Err(self.source_map.error(
                 token.origin,
                 "noexpanded control sequence is not an integer",
@@ -3097,7 +3144,7 @@ impl<'a> TexEngine<'a> {
             };
         }
         if self.primitive_meaning(token.kind) == Some(Primitive::Count) {
-            let index = self.read_count_index(token.origin)?;
+            let index = self.read_count_index(token.origin, MissingNumber::Fatal)?;
             let value = self.count_value(index);
             return if negative {
                 value
@@ -3215,7 +3262,11 @@ impl<'a> TexEngine<'a> {
             token = next;
         }
         if !found {
-            return Err(self.source_map.error(origin, "expected integer digits"));
+            let Some(recovery) = self.missing_number_recovery(missing_number) else {
+                return Err(self.source_map.error(origin, "expected integer digits"));
+            };
+            self.report_missing_number(recovery, origin)?;
+            return Ok(0);
         }
         Ok(if negative { -value } else { value })
     }
@@ -3288,8 +3339,12 @@ impl<'a> TexEngine<'a> {
         self.counts.get(&index).copied().unwrap_or(0)
     }
 
-    fn read_count_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        let number = self.read_integer(origin)?;
+    fn read_count_index(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+    ) -> Result<u16, CompileError> {
+        let number = self.scan_integer(origin, missing_number)?;
         u16::try_from(number)
             .ok()
             .filter(|index| *index <= 32767)
@@ -3304,7 +3359,7 @@ impl<'a> TexEngine<'a> {
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing count register"))?;
         if self.primitive_meaning(token.kind) == Some(Primitive::Count) {
-            self.read_count_index(token.origin)
+            self.read_count_index(token.origin, MissingNumber::Fatal)
         } else {
             self.count_meaning(token.kind).ok_or_else(|| {
                 self.source_map
@@ -4516,6 +4571,18 @@ impl<'a> TexEngine<'a> {
         id
     }
 
+    fn restore_token_alias(&mut self, token: TexToken) -> TexToken {
+        if let Some((original, converted)) = self.converted_alias
+            && token.origin == original.origin
+            && token.kind == converted
+        {
+            self.converted_alias = None;
+            original
+        } else {
+            token
+        }
+    }
+
     fn unread(&mut self, token: TexToken) {
         debug_assert!(self.lookahead.is_none());
         let token = self.alignment_back_token(token);
@@ -4540,7 +4607,7 @@ impl<'a> TexEngine<'a> {
 
     fn next_raw(&mut self) -> Result<Option<TexToken>, CompileError> {
         loop {
-            self.alignment_clear_alias();
+            self.converted_alias = None;
             let Some(token) = self.next_raw_inner()? else {
                 return Ok(None);
             };

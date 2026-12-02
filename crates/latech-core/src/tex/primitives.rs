@@ -6,7 +6,7 @@
 
 use super::{
     BodyItem, CatCode, InputFrame, Key, MAX_EXPANSION_DEPTH, MAX_TEX_INTEGER, Macro, Meaning,
-    Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
+    MissingNumber, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -97,8 +97,12 @@ impl TexEngine<'_> {
             .unwrap_or_else(|| Rc::from([]))
     }
 
-    pub(super) fn read_token_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        let value = self.read_integer(origin)?;
+    pub(super) fn read_token_index(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+    ) -> Result<u16, CompileError> {
+        let value = self.scan_integer(origin, missing_number)?;
         u16::try_from(value)
             .ok()
             .filter(|index| *index <= 32767)
@@ -132,7 +136,7 @@ impl TexEngine<'_> {
         let value = if let Some(source) = self.tok_meaning(first.kind) {
             self.tok_value(source)
         } else if self.primitive_meaning(first.kind) == Some(Primitive::Extra(Command::Toks)) {
-            let source = self.read_token_index(first.origin)?;
+            let source = self.read_token_index(first.origin, MissingNumber::Fatal)?;
             self.tok_value(source)
         } else if matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
             // TeX expands while seeking the opening group, then stores the
@@ -194,7 +198,7 @@ impl TexEngine<'_> {
         let register = if let Some(index) = self.tok_meaning(first.kind) {
             Some(index)
         } else if self.primitive_meaning(first.kind) == Some(Primitive::Extra(Command::Toks)) {
-            Some(self.read_token_index(first.origin)?)
+            Some(self.read_token_index(first.origin, MissingNumber::Fatal)?)
         } else {
             None
         };
@@ -373,13 +377,13 @@ impl TexEngine<'_> {
                 let target = self.extra_target("\\countdef", origin)?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
                 self.consume_optional_equals()?;
-                let index = self.read_count_index(origin)?;
+                let index = self.read_count_index(origin, MissingNumber::Recover)?;
                 self.assign_meaning(target, Meaning::CountRegister(index), global);
                 Ok(())
             }
             Command::Futurelet => self.extra_futurelet(origin, global),
             Command::Toks => {
-                let index = self.read_token_index(origin)?;
+                let index = self.read_token_index(origin, MissingNumber::Fatal)?;
                 self.assign_toks(index, global, origin)
             }
             Command::Newtoks => {
@@ -399,7 +403,7 @@ impl TexEngine<'_> {
                 let target = self.extra_target("\\toksdef", origin)?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
                 self.consume_optional_equals()?;
-                let index = self.read_token_index(origin)?;
+                let index = self.read_token_index(origin, MissingNumber::Recover)?;
                 self.assign_meaning(target, Meaning::TokenRegister(index), global);
                 Ok(())
             }

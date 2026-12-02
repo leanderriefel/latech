@@ -68,7 +68,7 @@ pub struct GeneratedFile {
     pub origin: Origin,
 }
 
-/// An explicit TeX error with its printed context, mapped to the source call.
+/// A recovered TeX error with its printed context, mapped to the source call.
 #[derive(Debug, Clone)]
 pub struct RecoveredTexError {
     pub diagnostic: CompileError,
@@ -121,7 +121,7 @@ pub struct SourceMap {
     pub warnings: Vec<CompileError>,
     /// Log-only writes in execution order, with the same provenance as warnings.
     pub log_messages: Vec<TexLogMessage>,
-    /// Explicit errors retained by an opted-in job, even if it later failed.
+    /// Recovered errors retained by an opted-in job, even if it later failed.
     pub recovered_errors: Vec<RecoveredTexError>,
 }
 

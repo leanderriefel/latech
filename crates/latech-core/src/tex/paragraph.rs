@@ -1,6 +1,6 @@
 //! Genuine source paragraph mode and its bridge to optimal line breaking.
 //! Native article parsing and token inspection retain their separate contracts.
-use super::boxes::{BoxKind, BoxNode, Builder, Command, Packing};
+use super::boxes::{BoxKind, BoxNode, Builder, Command, Packing, TexBox};
 use super::dimensions::{Glue, RegisterKind};
 use super::*;
 
@@ -395,28 +395,12 @@ impl TexEngine<'_> {
     }
 
     fn append_paragraph_indent(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let value = self.pack_box(
-            Builder {
-                kind: BoxKind::Horizontal,
-                paragraph: false,
-                adjusted_marks: false,
-                nodes: Vec::new(),
-                word: Vec::new(),
-                word_left_boundary: true,
-                language: 0,
-                prevdepth: IGNORE_DEPTH,
-                prev_graf: 0,
-                spacefactor: 1_000,
-                body_depth: 0,
-                packing_max_depth: 0,
-            },
-            Packing::To(
-                self.measurement_value(RegisterKind::Dimen, PAR_INDENT)
-                    .width,
-            ),
-            0,
+        let value = TexBox::empty(
+            BoxKind::Horizontal,
+            self.measurement_value(RegisterKind::Dimen, PAR_INDENT)
+                .width,
             origin,
-        )?;
+        );
         self.emit_box(Rc::new(value), 0, origin)
     }
 

@@ -1,5 +1,5 @@
 //! Source-profile TeX page execution, separate from native article layout.
-use super::boxes::{BoxNode, TexBox};
+use super::boxes::{BoxKind, BoxNode, TexBox};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
@@ -618,10 +618,14 @@ impl TexEngine<'_> {
                 .error(origin, "missing original stop token for page completion")
         })?;
         self.push_replay(vec![token], false, origin)?;
-        let empty = self.empty_page_end_box(origin)?;
+        let empty = TexBox::empty(
+            BoxKind::Horizontal,
+            self.measurement_value(RegisterKind::Dimen, 42002).width,
+            origin,
+        );
         self.enqueue_source_node(
             BoxNode::Box {
-                value: empty,
+                value: Rc::new(empty),
                 shift: 0,
                 origin,
             },

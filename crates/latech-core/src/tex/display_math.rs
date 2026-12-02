@@ -93,7 +93,7 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn pack_display_nodes(
-        &self,
+        &mut self,
         nodes: Vec<BoxNode>,
         packing: Packing,
         origin: Origin,

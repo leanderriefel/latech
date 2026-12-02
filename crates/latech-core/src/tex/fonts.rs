@@ -1,6 +1,7 @@
 //! Native font identities and TeX font metrics. A TFM never substitutes a visual face.
 
 use super::boxes::FontGlyph;
+use super::diagnostics::IntegerRangeError;
 use super::dimensions::{Flex, Glue};
 use super::format_io::{Decoder, Encoder, Result as FormatResult, SharedKind};
 use super::{
@@ -1012,11 +1013,15 @@ impl TexEngine<'_> {
                     self.read_dimension(origin)?
                 } else if self.measurement_keyword("scaled", origin)? {
                     let scale = self.read_integer(origin)?;
-                    if !(1..=32768).contains(&scale) {
-                        return Err(self
-                            .source_map
-                            .error(origin, "font scale must be in 1..32768"));
-                    }
+                    let scale = if (1..=32768).contains(&scale) {
+                        scale
+                    } else {
+                        self.recover_integer_range_error(
+                            IntegerRangeError::FontScale(scale),
+                            origin,
+                        )?;
+                        1000
+                    };
                     ((i128::from(design) * i128::from(scale)) / 1000) as i64
                 } else {
                     design

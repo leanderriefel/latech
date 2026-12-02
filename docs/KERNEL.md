@@ -341,19 +341,27 @@ execution. Run it with the same initialization file through `run-format`.
 
 Source execution includes `\show`, `\showthe` and e-TeX `\showtokens`.
 These append ordered diagnostics with source provenance and continue the job.
-Opted-in execution also continues after a well-formed `\errmessage` in
-nonstop, scroll or batch mode. The live interaction value controls each error,
-so `\errorstopmode` restores immediate failure. The report includes the
-expanded message, live input context, and literal `\errhelp` or default help.
+Opted-in execution continues in nonstop, scroll, or batch mode after a
+well-formed `\errmessage` or an out-of-range value for `\mathchar`,
+`\mathchardef`, or `\font ... scaled`. The engine reports the bad value and
+substitutes zero for a math character or 1000 for a font scale. It also reports a
+missing index and uses register zero in `\countdef`, `\dimendef`, `\skipdef`,
+`\muskipdef`, and `\toksdef`. For stretch or shrink above `filll`, the engine
+reports each excess `l` and uses `filll`. A standalone `\badness`, `\inputlineno`,
+`\lastpenalty`, `\lastkern`, `\lastskip`, or `\lastnodetype` reports the current
+mode and execution continues. The live interaction value controls each error,
+so `\errorstopmode` restores immediate failure. Reports include live input
+context and help.
+`\errmessage` prints the expanded message and uses `\errhelp` when set.
 The CLI includes the transcript in stderr diagnostics, including in batch mode.
 Terminal output and log-only writes retain their execution order and source
 locations. Each job allows 4,096 log-only writes. Document jobs apply the
 256-message count to structured warnings and informational diagnostics. All
 retained notice text and expansion notes share a 16 MiB storage budget.
 The stock `latexrelease` package uses log-only writes for its rollback decisions.
-The 100th explicit error terminates an opted-in job. Show commands use their
+The 100th recoverable error terminates an opted-in job. Show commands use their
 existing diagnostic budget. `TexEngine::diagnostic_count` exposes the job's error history,
-and `SourceMap::recovered_errors` retains reported explicit errors.
+and `SourceMap::recovered_errors` retains the reported errors.
 Source CLI commands publish otherwise completed results and exit nonzero after
 these diagnostics. Scanner failures, unsupported executed operations, and
 resource limits still stop execution. Terminal prompts and print suppression

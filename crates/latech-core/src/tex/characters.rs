@@ -5,6 +5,7 @@
 //! Unicode scalar mappings, consistent with this engine's input character
 //! model; they do not silently apply Rust's Unicode case-folding tables.
 
+use super::diagnostics::IntegerRangeError;
 use super::{
     CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
 };
@@ -690,9 +691,8 @@ impl TexEngine<'_> {
     fn read_math_character(&mut self, origin: Origin) -> Result<u16, CompileError> {
         let value = self.read_integer(origin)?;
         if !(0..=MAX_MATH_CHARACTER).contains(&value) {
-            return Err(self
-                .source_map
-                .error(origin, "math character value must be 0..32767"));
+            self.recover_integer_range_error(IntegerRangeError::MathCharacter(value), origin)?;
+            return Ok(0);
         }
         Ok(value as u16)
     }

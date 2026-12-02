@@ -1141,7 +1141,10 @@ from both phases. Document outputs cannot replace retained initialization inputs
 Rendering and destination validation finish before publication. A failed render
 preserves the previous PDF and auxiliary files. Successful publication is atomic
 per file. `--interaction=nonstopmode` or `--interaction=scrollmode` enables
-headless continuation after an explicit `\errmessage` in the document job.
+headless continuation after a well-formed `\errmessage`, an out-of-range value
+for `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register index
+in a shorthand definition, a glue order above `filll`, or a standalone
+last-item query in the document job.
 A completed opt-in job can publish PDF and auxiliary files and returns a nonzero
 status when it issued an error. Format initialization uses the default
 fail-fast policy. A fatal execution error preserves existing outputs.

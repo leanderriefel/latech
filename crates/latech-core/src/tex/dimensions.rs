@@ -5,8 +5,8 @@
 
 use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
 use super::{
-    CatCode, InputFrame, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
-    TexTokenKind,
+    CatCode, InputFrame, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
+    TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::{collections::HashMap, num::NonZeroU32};
@@ -800,8 +800,12 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn read_measurement_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        u16::try_from(self.read_integer(origin)?)
+    fn read_measurement_index(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+    ) -> Result<u16, CompileError> {
+        u16::try_from(self.scan_integer(origin, missing_number)?)
             .ok()
             .filter(|index| *index <= MAX_REGISTER)
             .ok_or_else(|| {
@@ -823,7 +827,10 @@ impl TexEngine<'_> {
             Some(Primitive::Dimension(Command::Muskip)) => RegisterKind::Muskip,
             _ => return Ok(None),
         };
-        Ok(Some((kind, self.read_measurement_index(token.origin)?)))
+        Ok(Some((
+            kind,
+            self.read_measurement_index(token.origin, MissingNumber::Fatal)?,
+        )))
     }
 
     pub(super) fn internal_measurement(
@@ -959,7 +966,7 @@ impl TexEngine<'_> {
         };
         match command {
             Command::Dimen | Command::Skip | Command::Muskip => {
-                let index = self.read_measurement_index(origin)?;
+                let index = self.read_measurement_index(origin, MissingNumber::Fatal)?;
                 self.assign_measurement(kind, index, global, origin)
             }
             Command::Dimendef | Command::Skipdef | Command::Muskipdef => {
@@ -970,7 +977,7 @@ impl TexEngine<'_> {
                 let target = self.target_key(token, "measurement register definition")?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
                 self.consume_optional_equals()?;
-                let index = self.read_measurement_index(origin)?;
+                let index = self.read_measurement_index(origin, MissingNumber::Recover)?;
                 self.assign_meaning(target, Meaning::MeasurementRegister(kind, index), global);
                 Ok(())
             }
@@ -1193,9 +1200,10 @@ impl TexEngine<'_> {
         let amount = if infinite && self.measurement_keyword("fil", origin)? {
             order = 1;
             while self.measurement_keyword("l", origin)? {
-                order += 1;
-                if order > 3 {
-                    return Err(self.source_map.error(origin, "glue order exceeds filll"));
+                if order == 3 {
+                    self.recover_excess_glue_order(origin)?;
+                } else {
+                    order += 1;
                 }
             }
             coefficient
@@ -1358,9 +1366,7 @@ impl TexEngine<'_> {
         keyword: &str,
         origin: Origin,
     ) -> Result<bool, CompileError> {
-        self.scan_keyword(keyword, origin, |code| {
-            matches!(code, CatCode::Letter | CatCode::Other)
-        })
+        self.scan_keyword(keyword, origin, |_| true)
     }
 
     pub(super) fn scan_keyword(
@@ -1382,6 +1388,7 @@ impl TexEngine<'_> {
                 }
                 return Ok(false);
             };
+            let token = self.restore_token_alias(token);
             let matches = matches!(token.kind, TexTokenKind::Character(ch, catcode) if matches_catcode(catcode) && ch.eq_ignore_ascii_case(&expected));
             consumed.push(token);
             if !matches {

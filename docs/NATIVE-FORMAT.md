@@ -35,8 +35,11 @@ Use `run-format init.tex job.tex` to run a fresh initialization and job in the
 same process.
 
 Pass `--interaction=nonstopmode` or `--interaction=scrollmode` to keep running
-after a well-formed `\errmessage`. A completed replay can publish authorized
-auxiliary files and exits with status 1 when it reports a recovered error.
+after a well-formed `\errmessage`, an out-of-range value for `\mathchar`,
+`\mathchardef`, or `\font ... scaled`, a missing register index in a shorthand
+definition, a glue order above `filll`, or a standalone last-item query.
+A completed replay can publish authorized auxiliary files and exits with
+status 1 when it reports a recovered error.
 
 ## Retained state and job boundaries
 
