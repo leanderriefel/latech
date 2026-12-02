@@ -269,10 +269,19 @@ interface SourceFormatExports extends SourcePdfExports {
   latech_source_format_abi_version(): number;
   latech_source_format_release(id: number): number;
 }
+interface SourceFormatUploadExports extends SourceFormatExports {
+  latech_source_format_upload_abi_version(): number;
+  latech_max_source_format_input_len(): number;
+  latech_source_format_input_begin(length: number): number;
+}
+type SourceUploadPlan =
+  | { kind: "job"; native: SourcePdfExports; retainedBytes?: number }
+  | { kind: "largeFormat"; native: SourceFormatUploadExports };
 interface SourceByteRange { offset: number; byteLength: number }
 interface SourceInputPart extends SourceByteRange { label: string; data: string | Uint8Array }
 interface SourceInput {
-  native: SourcePdfExports;
+  begin(length: number): number;
+  pointer(): number;
   maxBytes: number;
   byteLength: number;
   parts: SourceInputPart[];
@@ -446,10 +455,23 @@ function supportsSourceFormat(native: SourcePdfExports): native is SourceFormatE
     && native.latech_source_format_abi_version() === 1;
 }
 
-function sourceUpload(native: SourcePdfExports, retainedBytes = 0) {
-  const maxBytes = native.latech_max_source_input_len();
+function supportsSourceFormatUpload(native: SourceFormatExports): native is SourceFormatUploadExports {
+  return "latech_source_format_upload_abi_version" in native && typeof native.latech_source_format_upload_abi_version === "function"
+    && "latech_max_source_format_input_len" in native && typeof native.latech_max_source_format_input_len === "function"
+    && "latech_source_format_input_begin" in native && typeof native.latech_source_format_input_begin === "function"
+    && native.latech_source_format_upload_abi_version() === 1;
+}
+
+function sourceUpload(plan: SourceUploadPlan) {
+  const native = plan.native;
+  const maxBytes = plan.kind === "job" ? native.latech_max_source_input_len() : plan.native.latech_max_source_format_input_len();
   if (!Number.isInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid Latech source input limit");
-  const input: SourceInput = { native, maxBytes, byteLength: 0, parts: [] };
+  const retainedBytes = plan.kind === "job" ? plan.retainedBytes ?? 0 : 0;
+  const input: SourceInput = {
+    begin: plan.kind === "job" ? native.latech_source_input_begin : plan.native.latech_source_format_input_begin,
+    pointer: native.latech_source_input_ptr,
+    maxBytes, byteLength: 0, parts: [],
+  };
   function add(value: unknown, label: string, allowText = false): SourceByteRange {
     const remaining = maxBytes - retainedBytes - input.byteLength;
     let data: string | Uint8Array;
@@ -465,7 +487,8 @@ function sourceUpload(native: SourcePdfExports, retainedBytes = 0) {
       throw new TypeError(`${label} must be ${allowText ? "a string or a Uint8Array" : "a Uint8Array"}`);
     }
     if (byteLength > remaining) {
-      throw new ParseError({ code: "inputLimit", message: `Source PDF inputs exceed the ${maxBytes} byte job limit at ${label}`, notes: [] });
+      const kind = plan.kind === "job" ? "job" : "retained format";
+      throw new ParseError({ code: "inputLimit", message: `Source PDF inputs exceed the ${maxBytes} byte ${kind} limit at ${label}`, notes: [] });
     }
     const offset = input.byteLength;
     input.byteLength += byteLength;
@@ -493,7 +516,7 @@ function sourceFormatOptions(value: unknown) {
   return { path, bytes: format.bytes };
 }
 
-function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { id: number; byteLength: number }) {
+function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { id: number; jobBytes: number }) {
   const checked = objectOptions(request, retained ? sourcePdfJobFields : sourcePdfRequestFields);
   const path = checked.path;
   if (path !== undefined && typeof path !== "string") throw new TypeError("path must be a string");
@@ -511,7 +534,7 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { 
   if (textPaths.length + binaryPaths.length > MAX_SOURCE_FILES) {
     throw new ParseError({ code: "inputLimit", message: `Source PDF projects are limited to ${MAX_SOURCE_FILES} virtual input files`, notes: [] });
   }
-  const { add, finish } = sourceUpload(native, retained?.byteLength);
+  const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
   return finish({
     operation: "compileSourcePdf",
     path,
@@ -562,6 +585,7 @@ export class LatechMath {
   private readonly native: NativeExports;
   private readonly sourceNative: SourcePdfExports | undefined;
   private readonly sourceFormatNative: SourceFormatExports | undefined;
+  private readonly sourceFormatUpload: SourceFormatUploadExports | undefined;
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -576,7 +600,10 @@ export class LatechMath {
     const sourceNative = this.native as SourcePdfExports;
     if (sourcePdfExportedFunctions.every(name => typeof sourceNative[name] === "function") && sourceNative.latech_source_abi_version() === 1) {
       this.sourceNative = sourceNative;
-      if (supportsSourceFormat(sourceNative)) this.sourceFormatNative = sourceNative;
+      if (supportsSourceFormat(sourceNative)) {
+        this.sourceFormatNative = sourceNative;
+        if (supportsSourceFormatUpload(sourceNative)) this.sourceFormatUpload = sourceNative;
+      }
     }
   }
 
@@ -628,9 +655,9 @@ export class LatechMath {
     if (encoded.byteLength > maxInput) throw requestLimit(maxInput);
     if (this.native.latech_input_begin(encoded.byteLength) !== 1) throw new Error("Could not allocate the Latech request buffer");
     if (sourceInput) {
-      const { native, byteLength, maxBytes, parts } = sourceInput;
-      if (native.latech_source_input_begin(byteLength) !== 1) return this.response<T>();
-      const upload = this.bytes(native.latech_source_input_ptr(), byteLength, maxBytes);
+      const { begin, pointer, byteLength, maxBytes, parts } = sourceInput;
+      if (begin(byteLength) !== 1) return this.response<T>();
+      const upload = this.bytes(pointer(), byteLength, maxBytes);
       for (const part of parts) {
         if (typeof part.data === "string") {
           encoder.encodeInto(part.data, upload.subarray(part.offset, part.offset + part.byteLength));
@@ -760,7 +787,7 @@ export class LatechMath {
     return this.compileSourceJob(request);
   }
 
-  private compileSourceJob(request: SourcePdfRequest | SourcePdfJob, retained?: { id: number; byteLength: number }): CompiledSourcePdf {
+  private compileSourceJob(request: SourcePdfRequest | SourcePdfJob, retained?: { id: number; jobBytes: number }): CompiledSourcePdf {
     return this.run(() => {
       const native = this.sourceNative;
       if (!native) {
@@ -778,13 +805,15 @@ export class LatechMath {
     if (!native) {
       throw new ParseError({ code: "sourceFormatUnavailable", message: "This Latech WASM module does not support retained source formats", notes: [] });
     }
-    const { path, byteLength, id } = this.run(() => {
-      const { add, finish } = sourceUpload(native);
+    const { path, byteLength, id, jobBytes } = this.run(() => {
       const { path, bytes } = sourceFormatOptions(format);
+      const large = bytes instanceof Uint8Array && bytes.byteLength > native.latech_max_source_input_len()
+        ? this.sourceFormatUpload : undefined;
+      const { add, finish } = sourceUpload(large ? {kind: "largeFormat", native: large} : {kind: "job", native});
       const descriptor = { path, ...add(bytes, "format.bytes") };
       const { manifest, input } = finish({ operation: "loadSourceFormat", format: descriptor });
       const { result } = this.executeRequest<{ id: number }>(manifest, input);
-      return { path, byteLength: descriptor.byteLength, id: result.id };
+      return { path, byteLength: descriptor.byteLength, id: result.id, jobBytes: large ? 0 : descriptor.byteLength };
     });
     let released = false;
     const engine = this;
@@ -793,7 +822,7 @@ export class LatechMath {
       get disposed() { return released || engine.disposed; },
       compileSourcePdf(request: SourcePdfJob) {
         if (released) throw new ParseError({ code: "formatHandle", message: "This source format has been released", notes: [] });
-        return engine.compileSourceJob(request, { id, byteLength });
+        return engine.compileSourceJob(request, { id, jobBytes });
       },
       dispose() {
         if (released) return;

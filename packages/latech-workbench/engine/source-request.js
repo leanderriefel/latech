@@ -1,4 +1,9 @@
-const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
+export const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
+export const MAX_RETAINED_FORMAT_BYTES = 96 * 1024 * 1024;
+
+export function retainedFormatCharge(byteLength) {
+  return byteLength <= MAX_SOURCE_BYTES ? byteLength : 0;
+}
 const MAX_SOURCE_FILES = 1024;
 
 export class RequestError extends Error {
@@ -53,10 +58,26 @@ function sourceBudget(retainedBytes = 0) {
 
 export function checkSourceFormat(format) {
   checkFormatPath(format);
+  if (Object.hasOwn(format, "file")) {
+    if (Object.keys(format).some(key => key !== "path" && key !== "file") || !(format.file instanceof Blob)) {
+      throw new RequestError("request", "A source format file must be a Blob with a virtual path");
+    }
+    if (format.file.size > MAX_RETAINED_FORMAT_BYTES) {
+      throw new RequestError("inputLimit", "Retained format exceeds the 96 MiB upload limit");
+    }
+    return;
+  }
   if (Object.keys(format).some(key => key !== "path" && key !== "bytes")) {
     throw new RequestError("request", "A source format can only contain path and bytes");
   }
-  sourceBudget()(format.bytes, "format.bytes");
+  const bytes = format.bytes;
+  if (bytes instanceof Uint8Array && bytes.buffer instanceof ArrayBuffer && bytes.byteLength > MAX_SOURCE_BYTES) {
+    if (bytes.byteLength > MAX_RETAINED_FORMAT_BYTES || bytes.buffer.byteLength > MAX_RETAINED_FORMAT_BYTES) {
+      throw new RequestError("inputLimit", "Retained format or its backing buffer exceeds the 96 MiB upload limit");
+    }
+    return;
+  }
+  sourceBudget()(bytes, "format.bytes");
 }
 
 // Bound the source data before structured cloning. The adapter checks exact
@@ -77,7 +98,7 @@ export function checkSourcePayload(request, retainedBytes) {
     throw new RequestError("inputLimit", `Source-format projects are limited to ${MAX_SOURCE_FILES} virtual input files`);
   }
 
-  const count = sourceBudget(retainedBytes);
+  const count = sourceBudget(retainedFormatCharge(retainedBytes ?? 0));
   if (retainedBytes === undefined) count(format.bytes, "format.bytes");
   count(source, "source", true);
   for (const path of sources) count(files[path], `Source file ${JSON.stringify(path)}`, true);

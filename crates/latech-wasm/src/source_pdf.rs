@@ -24,6 +24,8 @@ use crate::{
 };
 
 const MAX_SOURCE_INPUT: usize = 64 * 1024 * 1024;
+const MAX_FORMAT_INPUT: usize = 96 * 1024 * 1024;
+const MAX_FORMAT_DECODE_ALLOCATION: usize = 128 * 1024 * 1024;
 const MAX_SOURCE_TOKENS: usize = 32_000_000;
 const MAX_SEARCH_ROOTS: usize = 64;
 
@@ -45,12 +47,46 @@ pub extern "C" fn latech_max_source_input_len() -> u32 {
     MAX_SOURCE_INPUT as u32
 }
 
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_format_upload_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_max_source_format_input_len() -> u32 {
+    MAX_FORMAT_INPUT as u32
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UploadKind {
+    Job,
+    LargeFormat,
+}
+
+pub(super) struct SourceInput {
+    pub(super) kind: UploadKind,
+    pub(super) bytes: Vec<u8>,
+}
+
 /// Allocate the initialized byte bundle for the pending JSON request. A failed
 /// allocation cancels the request. Execute, reset, another request or another
 /// upload ends the lifetime of the returned memory view.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_input_begin(length: u32) -> u32 {
+    begin_upload(length as usize, UploadKind::Job)
+}
+
+/// Stage a large format separately from any job sources or resources.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_format_input_begin(length: u32) -> u32 {
+    begin_upload(length as usize, UploadKind::LargeFormat)
+}
+
+fn begin_upload(length: usize, kind: UploadKind) -> u32 {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.source_input = None;
@@ -62,13 +98,22 @@ pub extern "C" fn latech_source_input_begin(length: u32) -> u32 {
                 "protocol",
                 "Call latech_input_begin before source input begin",
             )
-        } else if length as usize > MAX_SOURCE_INPUT {
+        } else if kind == UploadKind::Job && length > MAX_SOURCE_INPUT {
             failure("inputLimit", "Source upload exceeds the 64 MiB limit")
-        } else if bytes.try_reserve_exact(length as usize).is_err() {
+        } else if kind == UploadKind::LargeFormat && length > MAX_FORMAT_INPUT {
+            failure(
+                "inputLimit",
+                "Retained format exceeds the 96 MiB upload limit",
+            )
+        } else if kind == UploadKind::LargeFormat && length <= MAX_SOURCE_INPUT {
+            failure("protocol", "Use the job upload for formats up to 64 MiB")
+        } else if kind == UploadKind::LargeFormat && state.source_format.is_some() {
+            failure("formatLimit", "Only one source format can be retained")
+        } else if bytes.try_reserve_exact(length).is_err() {
             failure("allocation", "Could not allocate the source upload buffer")
         } else {
-            bytes.resize(length as usize, 0);
-            state.source_input = Some(bytes);
+            bytes.resize(length, 0);
+            state.source_input = Some(SourceInput { kind, bytes });
             return 1;
         };
         state.ready = false;
@@ -85,7 +130,7 @@ pub extern "C" fn latech_source_input_ptr() -> usize {
             .borrow()
             .source_input
             .as_ref()
-            .map_or(0, |bytes| bytes.as_ptr() as usize)
+            .map_or(0, |upload| upload.bytes.as_ptr() as usize)
     })
 }
 
@@ -98,7 +143,7 @@ pub extern "C" fn latech_source_input_byte(index: u32, byte: u32) -> u32 {
         if let Some(target) = state
             .source_input
             .as_mut()
-            .and_then(|bytes| bytes.get_mut(index as usize))
+            .and_then(|upload| upload.bytes.get_mut(index as usize))
             && let Ok(byte) = u8::try_from(byte)
         {
             *target = byte;
@@ -192,6 +237,7 @@ pub(super) struct StoredFormat {
     id: u32,
     path: String,
     byte_len: usize,
+    upload_kind: UploadKind,
     format: Rc<TexFormat>,
 }
 
@@ -214,16 +260,26 @@ fn uploaded_format<'a>(
     Ok((path, upload.range(descriptor, "format")?))
 }
 
-fn decode_format(path: &str, bytes: &[u8]) -> Result<Rc<TexFormat>, BridgeError> {
-    TexFormat::from_bytes(bytes)
+fn decode_format(
+    path: &str,
+    bytes: &[u8],
+    upload_kind: UploadKind,
+) -> Result<Rc<TexFormat>, BridgeError> {
+    let decoded = match upload_kind {
+        UploadKind::Job => TexFormat::from_bytes(bytes),
+        UploadKind::LargeFormat => {
+            TexFormat::from_bytes_with_allocation_limit(bytes, MAX_FORMAT_DECODE_ALLOCATION)
+        }
+    };
+    decoded
         .map(Rc::new)
         .map_err(|message| failure("format", format!("{path:?}: {message}")))
 }
 
-pub(super) fn load_format(state: &mut State, options: &Object, bytes: Option<&[u8]>) -> u32 {
+pub(super) fn load_format(state: &mut State, options: &Object, input: Option<SourceInput>) -> u32 {
     let parsed = (|| {
         known_fields(options, &["operation", "format"])?;
-        let bytes = bytes.ok_or_else(|| {
+        let input = input.ok_or_else(|| {
             failure(
                 "protocol",
                 "Call latech_source_input_begin before loading a source format",
@@ -235,11 +291,23 @@ pub(super) fn load_format(state: &mut State, options: &Object, bytes: Option<&[u
             .filter(|_| state.source_format.is_none())
             .ok_or_else(|| failure("formatLimit", "Only one source format can be retained"))?;
         let mut upload = Upload {
-            bytes,
-            remaining: MAX_SOURCE_INPUT,
+            bytes: &input.bytes,
+            remaining: match input.kind {
+                UploadKind::Job => MAX_SOURCE_INPUT,
+                UploadKind::LargeFormat => MAX_FORMAT_INPUT,
+            },
         };
         let (path, data) = uploaded_format(options, &mut upload)?;
-        let format = decode_format(&path, data)?;
+        let byte_len = data.len();
+        if input.kind == UploadKind::LargeFormat && byte_len != input.bytes.len() {
+            return Err(failure(
+                "protocol",
+                "A retained format must occupy the entire format upload",
+            ));
+        }
+        let format = decode_format(&path, data, input.kind)?;
+        let upload_kind = input.kind;
+        drop(input);
         let response = record([
             ("ok", Value::Bool(true)),
             ("result", record([("id", id.into())])?),
@@ -248,7 +316,8 @@ pub(super) fn load_format(state: &mut State, options: &Object, bytes: Option<&[u
             StoredFormat {
                 id,
                 path,
-                byte_len: data.len(),
+                byte_len,
+                upload_kind,
                 format,
             },
             response,
@@ -311,7 +380,7 @@ impl FormatReference<'_> {
 
     fn decode(&self) -> Result<Rc<TexFormat>, BridgeError> {
         match self {
-            Self::Uploaded(path, bytes) => decode_format(path, bytes),
+            Self::Uploaded(path, bytes) => decode_format(path, bytes, UploadKind::Job),
             Self::Retained(stored) => Ok(Rc::clone(&stored.format)),
         }
     }
@@ -405,7 +474,12 @@ pub(super) fn compile(
         let stored = stored
             .filter(|format| u64::from(format.id) == id)
             .ok_or_else(|| failure("formatHandle", "Unknown or released source format handle"))?;
-        input.remaining -= stored.byte_len;
+        if stored.upload_kind == UploadKind::Job {
+            input.remaining = input
+                .remaining
+                .checked_sub(stored.byte_len)
+                .ok_or_else(|| failure("inputLimit", "Format exceeds the 64 MiB job limit"))?;
+        }
         if bytes.len() > input.remaining {
             return Err(failure(
                 "inputLimit",
@@ -414,6 +488,12 @@ pub(super) fn compile(
         }
         FormatReference::Retained(stored)
     } else {
+        if stored.is_some_and(|format| format.upload_kind == UploadKind::LargeFormat) {
+            return Err(failure(
+                "formatLimit",
+                "Release the large retained format before compiling an inline format",
+            ));
+        }
         let (path, data) = uploaded_format(options, &mut input)?;
         FormatReference::Uploaded(path, data)
     };

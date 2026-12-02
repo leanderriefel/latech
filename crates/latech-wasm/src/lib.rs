@@ -45,7 +45,7 @@ struct State {
     ready: bool,
     output: Vec<u8>,
     binary: Vec<u8>,
-    source_input: Option<Vec<u8>>,
+    source_input: Option<source_pdf::SourceInput>,
     source_format: Option<source_pdf::StoredFormat>,
     // Keep identifiers across reset so stale handles are never reused.
     last_source_format_id: u32,
@@ -370,9 +370,24 @@ pub extern "C" fn latech_execute() -> u32 {
             return 0;
         };
         if operation == "loadSourceFormat" {
-            return source_pdf::load_format(&mut state, object, source_input.as_deref());
+            return source_pdf::load_format(&mut state, object, source_input);
         }
-        let response = match dispatch(object, operation, &state, source_input.as_deref()) {
+        if source_input
+            .as_ref()
+            .is_some_and(|upload| upload.kind == source_pdf::UploadKind::LargeFormat)
+        {
+            save_output(
+                &mut state,
+                failure(
+                    "protocol",
+                    "A large format upload requires loadSourceFormat",
+                )
+                .into_value(),
+            );
+            return 0;
+        }
+        let bytes = source_input.as_ref().map(|upload| upload.bytes.as_slice());
+        let response = match dispatch(object, operation, &state, bytes) {
             Ok((response, binary)) => {
                 state.binary = binary;
                 Ok(response)

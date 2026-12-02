@@ -13,7 +13,7 @@ pub(crate) type Result<T> = std::result::Result<T, String>;
 
 /// A bounded on-disk input, separate from the decoded allocation budget.
 pub const MAX_NATIVE_FORMAT_BYTES: usize = 256 * 1024 * 1024;
-const MAX_DECODE_ALLOCATION: usize = 512 * 1024 * 1024;
+pub(super) const MAX_DECODE_ALLOCATION: usize = 512 * 1024 * 1024;
 const MAX_SHARED_OBJECTS: usize = 2_000_000;
 pub(crate) const MAX_COLLECTION: usize = 16_000_000;
 // Even the widest validated TFM fix_word at the maximum font size is below
@@ -329,6 +329,7 @@ pub(crate) struct Decoder<'a> {
     bytes: &'a [u8],
     cursor: usize,
     allocation: usize,
+    allocation_limit: usize,
     shared_objects: usize,
     pub(crate) source_map: SourceMap,
     font_count: usize,
@@ -347,6 +348,7 @@ impl<'a> Decoder<'a> {
             bytes,
             cursor: 0,
             allocation: 0,
+            allocation_limit: MAX_DECODE_ALLOCATION,
             shared_objects: 0,
             source_map: SourceMap::default(),
             font_count: 0,
@@ -357,6 +359,10 @@ impl<'a> Decoder<'a> {
             texts: Vec::new(),
             source_texts: Vec::new(),
         }
+    }
+    pub(super) fn with_allocation_limit(mut self, bytes: usize) -> Self {
+        self.allocation_limit = bytes.min(MAX_DECODE_ALLOCATION);
+        self
     }
     pub(crate) fn finish(&self) -> Result<()> {
         if self.cursor != self.bytes.len() {
@@ -434,8 +440,14 @@ impl<'a> Decoder<'a> {
             .allocation
             .checked_add(bytes)
             .ok_or("native format allocation overflow")?;
-        if self.allocation > MAX_DECODE_ALLOCATION {
-            return self.fail("decoded allocation budget exceeds 512 MiB");
+        if self.allocation > self.allocation_limit {
+            if self.allocation_limit == MAX_DECODE_ALLOCATION {
+                return self.fail("decoded allocation budget exceeds 512 MiB");
+            }
+            return self.fail(&format!(
+                "decoded allocation budget exceeds {} bytes",
+                self.allocation_limit
+            ));
         }
         Ok(())
     }

@@ -57,6 +57,15 @@ applies the 64 MiB limit to the sum of unique backing buffer sizes and source
 text code-unit counts. Each compile starts from a fresh virtual project. The
 source map reports any generated artifacts.
 
+Use `client.loadSourceFormat({ path, bytes })` or pass `{ path, file }` with a
+local `Blob` to retain a format and compile jobs with its handle. The worker
+reads the blob before decoding. Large bundles use this path so the workbench
+can keep the selected file without a full JavaScript copy in the editor.
+Retained snapshots over 64 MiB and up to 96 MiB use a dedicated format upload
+on supported modules. Source and resources for those jobs share their own
+64 MiB limit. Release the handle before replacing it and dispose the client to
+terminate the worker.
+
 Diagnostic spans are half-open UTF-8 byte offsets. Diagnostic ranges use
 zero-based UTF-16 line and character positions. Compiler errors can include
 the virtual dependency path, file-local span, and related notes. IDs correlate

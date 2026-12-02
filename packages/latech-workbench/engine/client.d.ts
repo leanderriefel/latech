@@ -78,7 +78,7 @@ export interface EngineClient {
   request(type: "compile", input: EditorInput & { files?: Readonly<Record<string, string>> }): Promise<CompileResult>;
   request(type: "compile-source", input: SourcePdfRequest): Promise<SourceCompileResult>;
   request(type: "math", input: EditorInput & { displayMode?: boolean }): Promise<MathResult>;
-  loadSourceFormat(format: SourcePdfRequest["format"]): Promise<EngineSourceFormat>;
+  loadSourceFormat(format: SourcePdfRequest["format"] | { path: string; file: Blob }): Promise<EngineSourceFormat>;
   dispose(): void;
 }
 

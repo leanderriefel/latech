@@ -75,7 +75,10 @@ async function request(type, payload) {
 }
 
 async function compileSourceBundle(input, id) {
-  if (!supportsSourceFormatHandles) return request("compile-source", input);
+  if (!supportsSourceFormatHandles) {
+    if (Object.hasOwn(input.format, "file")) throw new Error("Large bundles require retained source-format support.");
+    return request("compile-source", input);
+  }
   const {format, ...job} = input;
   const preparing = preparedSourceFormat ??= (async () => {
     await releasingSourceFormat;

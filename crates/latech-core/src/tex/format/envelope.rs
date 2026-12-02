@@ -86,7 +86,10 @@ impl Metadata {
     }
 }
 
-pub(super) fn read(bytes: &[u8]) -> Result<(Metadata, Decoder<'_>), String> {
+pub(super) fn read(
+    bytes: &[u8],
+    allocation_limit: usize,
+) -> Result<(Metadata, Decoder<'_>), String> {
     if bytes.len() > MAX_NATIVE_FORMAT_BYTES {
         return Err("native format exceeds 256 MiB".into());
     }
@@ -151,7 +154,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Metadata, Decoder<'_>), String> {
             producer,
             stored: Some(stored),
         },
-        Decoder::new(payload, opcode_order),
+        Decoder::new(payload, opcode_order).with_allocation_limit(allocation_limit),
     ))
 }
 

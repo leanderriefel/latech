@@ -156,8 +156,17 @@ paints the same original bytes. Supply `special.pro` in `psHeaders`. Direct
 `PSfile` specials can also use an EPS in `binaryFiles`.
 
 Source-format jobs share the 1 MiB JSON control and 32 MiB result limits with
-the other APIs. Format, source and resource bytes use a separate 64 MiB job
-buffer, with up to 1,024 virtual files in addition to the main input and format.
+the other APIs. Inline jobs and retained formats up to 64 MiB share a 64 MiB
+budget for the format, source and resources. The project can supply up to
+1,024 virtual files in addition to the main input and format.
+
+Call `loadSourceFormat({ path, bytes })` to reuse a decoded format. With the
+large-format ABI it also accepts snapshots over 64 MiB and up to 96 MiB under a
+128 MiB decoded allocation budget. Jobs using a large retained handle have a
+separate 64 MiB budget for source and resources. Release the handle before
+loading another format or compiling an inline format. Run large workloads in a
+dedicated worker and terminate it when finished to release its WASM memory.
+
 The token budget defaults to 2,000,000 and can be set up to 32,000,000 with
 `maxTokens`. `clock` defaults to one local Date snapshot, and optional `paper`
 fields use TeX scaled points. Each supplied paper dimension overrides that
@@ -186,6 +195,15 @@ After both allocations, write JSON at `latech_input_ptr()` and job bytes at
 `{offset, byteLength}` within the job bytes. The main and virtual text inputs
 take those ranges or JSON strings. Call `latech_execute()` once, then read the
 ordinary JSON envelope and binary result. The upload belongs to that request.
+
+For large retained formats, detect
+`latech_source_format_upload_abi_version() === 1` and get the format byte limit
+from `latech_max_source_format_input_len()`. After `latech_input_begin`, stage
+only the format with `latech_source_format_input_begin(length)`. Write the
+format at `latech_source_input_ptr()` and execute `loadSourceFormat` with a
+descriptor covering the whole upload. The response supplies an ID. Send that
+ID as `format` in subsequent `compileSourcePdf` jobs and release it with
+`latech_source_format_release(id)`.
 
 ## Native pixels
 

@@ -119,7 +119,7 @@ function supportsSourcePdf(engine) {
   return engine.supportsSourcePdf === true && typeof engine.compileSourcePdf === "function";
 }
 
-function runJob(loaded, { type, source, path, files, displayMode, request, format, formatId }) {
+async function runJob(loaded, { type, source, path, files, displayMode, request, format, formatId }) {
   const { engine, retained } = loaded;
   if (type === "probe") {
     return { backend: ready, supportsSourcePdf: supportsSourcePdf(engine), supportsSourceFormatHandles: engine.supportsSourceFormatHandles === true };
@@ -131,9 +131,30 @@ function runJob(loaded, { type, source, path, files, displayMode, request, forma
     if (lastFormatId === Number.MAX_SAFE_INTEGER) {
       throw new RequestError("formatLimit", "The source format handle limit was reached");
     }
-    const snapshot = engine.loadSourceFormat(format);
-    loaded.retained = { id: ++lastFormatId, snapshot };
-    return { formatId: lastFormatId, path: snapshot.path, byteLength: snapshot.byteLength };
+    if (loaded.retained || loaded.readingFormat) {
+      throw new RequestError("formatLimit", "Only one source format can be retained");
+    }
+    const active = enginePromise;
+    loaded.readingFormat = true;
+    try {
+      if (Object.hasOwn(format, "file")) {
+        let bytes;
+        try {
+          bytes = new Uint8Array(await format.file.arrayBuffer());
+        } catch {
+          throw new RequestError("allocation", "Could not read the selected source format");
+        }
+        if (enginePromise !== active) {
+          throw new RequestError("formatHandle", "The source format belongs to a stopped worker");
+        }
+        format = { path: format.path, bytes };
+      }
+      const snapshot = engine.loadSourceFormat(format);
+      loaded.retained = { id: ++lastFormatId, snapshot };
+      return { formatId: lastFormatId, path: snapshot.path, byteLength: snapshot.byteLength };
+    } finally {
+      loaded.readingFormat = false;
+    }
   }
   const useRetained = type === "compile-source-with-format";
   if (useRetained || type === "release-source-format") {
@@ -202,7 +223,7 @@ async function respond(message) {
   }
 
   try {
-    const result = runJob(loaded, job);
+    const result = await runJob(loaded, job);
     const transfer = result?.pdf ? [result.pdf.buffer] : [];
     self.postMessage({ id, ok: true, result }, transfer);
   } catch (error) {

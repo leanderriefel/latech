@@ -1,6 +1,6 @@
 //! Exact, portable native snapshots. Host file lookup and publication policy
 //! deliberately stay outside this codec.
-use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION};
+use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION, MAX_DECODE_ALLOCATION};
 use super::*;
 use crate::{
     BinarySource, ExpansionTrace, ExpansionTraces, RawSourceSnapshot, SourceFile,
@@ -23,7 +23,15 @@ impl TexFormat {
     /// malformed graphs and corrupt or trailing bytes. Loading runs no source.
     /// The caller decides when changed dependencies require a fresh capture.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let (metadata, mut reader) = envelope::read(bytes)?;
+        Self::from_bytes_with_allocation_limit(bytes, MAX_DECODE_ALLOCATION)
+    }
+
+    /// Restore a format under a caller's tighter decoded allocation budget.
+    pub fn from_bytes_with_allocation_limit(
+        bytes: &[u8],
+        allocation_limit: usize,
+    ) -> Result<Self, String> {
+        let (metadata, mut reader) = envelope::read(bytes, allocation_limit)?;
         let format = Self::decode_payload(&mut reader, metadata)?;
         reader.finish()?;
         Ok(format)

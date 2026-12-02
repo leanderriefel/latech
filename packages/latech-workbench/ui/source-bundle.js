@@ -1,8 +1,8 @@
+import {MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, retainedFormatCharge} from "../engine/source-request.js";
 import {canonicalPath, fileName} from "./project.js";
 
 const manifestName = "latech-source.json";
 const maxManifestBytes = 1024 * 1024;
-const maxBundleBytes = 64 * 1024 * 1024;
 const maxResources = 1024;
 const options = [
   "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
@@ -117,14 +117,17 @@ export async function readSourceBundle(selected, folder) {
   if (!formatPath.toLowerCase().endsWith(".ltf")) throw new Error("The format must be a saved .ltf file.");
   const formatFile = files.get(formatPath);
   if (!formatFile || formatFile.size === 0) throw new Error("The saved format " + formatPath + " is missing or empty.");
+  if (formatFile.size > MAX_RETAINED_FORMAT_BYTES) throw new Error("The retained format exceeds 96 MiB.");
 
   const claimed = new Set();
   const text = resourceMappings(manifest.files, "files", files, claimed);
   const binary = resourceMappings(manifest.binaryFiles, "binaryFiles", files, claimed);
   if (claimed.size > maxResources) throw new Error("A source bundle can contain up to 1024 virtual resources.");
-  let size = formatFile.size;
-  for (const [, file] of [...text, ...binary]) size += file.size;
-  if (size > maxBundleBytes) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
+  const formatCharge = retainedFormatCharge(formatFile.size);
+  let resourceBytes = 0;
+  for (const [, file] of [...text, ...binary]) resourceBytes += file.size;
+  const jobBytes = formatCharge + resourceBytes;
+  if (jobBytes > MAX_SOURCE_BYTES) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
 
   const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
   const managedOutputs = managedOutputPaths(manifest.managedOutputs);
@@ -142,12 +145,16 @@ export async function readSourceBundle(selected, folder) {
   async function contents(entries) {
     return Object.fromEntries(await Promise.all(entries.map(async ([path, file]) => [path, await bytes(file)])));
   }
-  const [formatBytes, textFiles, binaryFiles] = await Promise.all([bytes(formatFile), contents(text), contents(binary)]);
+  const formatInput = formatCharge === 0
+    ? Promise.resolve({path: formatPath, file: formatFile})
+    : bytes(formatFile).then(data => ({path: formatPath, bytes: data}));
+  const [format, textFiles, binaryFiles] = await Promise.all([formatInput, contents(text), contents(binary)]);
   return {
     name: manifest.name?.trim() ?? fileName(formatPath),
     resourceCount: claimed.size,
-    byteLength: size,
-    format: {path: formatPath, bytes: formatBytes},
+    byteLength: formatFile.size + resourceBytes,
+    jobBytes,
+    format,
     files: textFiles,
     binaryFiles,
     managedOutputs,
@@ -184,11 +191,11 @@ export function sourceJob(bundle, project, journal = new Map()) {
 
 function fitsSourceJob(bundle, project, files) {
   if (bundle.resourceCount + project.files.size - 1 + files.size > maxResources) return false;
-  let bytes = bundle.byteLength;
+  let bytes = bundle.jobBytes;
   for (const text of [...project.files.values(), ...files.values()]) {
-    if (text.length > maxBundleBytes - bytes) return false;
+    if (text.length > MAX_SOURCE_BYTES - bytes) return false;
     bytes += new Blob([text]).size;
-    if (bytes > maxBundleBytes) return false;
+    if (bytes > MAX_SOURCE_BYTES) return false;
   }
   return true;
 }
