@@ -183,18 +183,8 @@ impl TexEngine<'_> {
         }
     }
 
-    pub(super) fn seal_alignment_tail_special(
-        &mut self,
-        special: &super::specials::Special,
-    ) -> Option<bool> {
-        let id = self.current_alignment_tail()?;
-        Some(match self.alignment_tails.tails[id].nodes.last_mut() {
-            Some(BoxNode::Special(saved)) if saved.origin == special.origin => {
-                *saved = special.clone();
-                true
-            }
-            _ => false,
-        })
+    pub(super) fn alignment_tail_node_mut(&mut self, id: usize) -> Option<&mut BoxNode> {
+        self.alignment_tails.tails[id].nodes.last_mut()
     }
 
     /// A live reference is an engine-local ID, never a mutable stored box.

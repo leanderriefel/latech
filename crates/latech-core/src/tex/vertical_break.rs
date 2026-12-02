@@ -133,6 +133,7 @@ pub(super) fn select(
                 | BoxNode::Insertion { .. }
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
+                | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. },
             ) => None,
             Some(
@@ -234,6 +235,7 @@ fn precedes_break(node: &BoxNode) -> bool {
             | BoxNode::Insertion { .. }
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
+            | BoxNode::PdfGraphics { .. }
             | BoxNode::Language { .. }
             | BoxNode::Image { .. }
     )

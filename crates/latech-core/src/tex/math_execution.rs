@@ -1562,6 +1562,14 @@ impl TexEngine<'_> {
             }
         })
     }
+    pub(super) fn source_math_box_tail_mut(&mut self) -> Option<&mut BoxNode> {
+        let frame = self.math.frames.last_mut()?;
+        if let Some(MathNode::Passthrough(node, _)) = frame.nodes.last_mut() {
+            Some(node)
+        } else {
+            None
+        }
+    }
     pub(super) fn source_math_tail_glue(&self) -> (RegisterKind, Glue) {
         match self.source_math_tail() {
             Some(MathNode::Glue { spec, mu, .. }) => (

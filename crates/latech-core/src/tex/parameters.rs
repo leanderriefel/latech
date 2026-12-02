@@ -28,6 +28,7 @@ pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
 pub(super) const TRACING_SCAN_TOKENS: u16 = INTEGER_BASE + 48;
 pub(super) const IGNORE_PRIMITIVE_ERROR: u16 = INTEGER_BASE + 50;
 pub(super) const PDF_IMAGE_RESOLUTION: u16 = INTEGER_BASE + 51;
+pub(super) const PDF_OUTPUT: u16 = INTEGER_BASE + 52;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
 pub(super) const PDF_PAGE_WIDTH: u16 = DIMENSION_BASE + 16;
@@ -203,6 +204,7 @@ impl TexEngine<'_> {
             self.bind_parameter(name, Command::Integer(index));
         }
         self.bind_parameter("pdfimageresolution", Command::Integer(PDF_IMAGE_RESOLUTION));
+        self.bind_parameter("pdfoutput", Command::Integer(PDF_OUTPUT));
         for (kind, specs) in [
             (RegisterKind::Dimen, DIMENSION_SPECS),
             (RegisterKind::Skip, GLUE_SPECS),

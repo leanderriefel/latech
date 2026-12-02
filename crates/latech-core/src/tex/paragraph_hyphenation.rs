@@ -128,6 +128,7 @@ impl TexEngine<'_> {
                 }
                 | BoxNode::Special(_)
                 | BoxNode::Image { .. }
+                | BoxNode::PdfGraphics { .. }
                 | BoxNode::DeferredOutput(_) => {}
                 _ => return Ok(None),
             }
@@ -245,6 +246,7 @@ impl TexEngine<'_> {
                 | BoxNode::Insertion { .. }
                 | BoxNode::Special(_)
                 | BoxNode::Image { .. }
+                | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::DeferredOutput(_) => break,
                 _ => return Ok(None),

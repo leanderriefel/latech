@@ -4,6 +4,7 @@
 use super::{MAX_PAGE_POINTS, Pdf, hex_u16, pdf_name};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks};
 use crate::raster::{PageImages, RasterImages};
+use crate::source_graphics::PdfGraphicsState;
 use latech_core::{
     Origin, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, Type1Font,
     Type1Program,
@@ -291,6 +292,11 @@ pub trait SourceSpecialHandler {
     fn preflight(&mut self, _special: SourceSpecial<'_>) -> Result<(), String> {
         Ok(())
     }
+    /// Native PDF matrix operations require one consistent page graphics state.
+    /// A handler that emits independent objects such as annotations cannot use it.
+    fn preflight_pdf_graphics(&mut self, _origin: Origin) -> Result<(), String> {
+        Err("pdfTeX graphics transforms require the native PDF backend".into())
+    }
     fn end_preflight(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -346,6 +352,10 @@ pub fn render_source(
 
 pub(crate) struct RejectSpecials;
 impl SourceSpecialHandler for RejectSpecials {
+    fn preflight_pdf_graphics(&mut self, _origin: Origin) -> Result<(), String> {
+        Ok(())
+    }
+
     fn render(&mut self, special: SourceSpecial<'_>, _: &mut Vec<u8>) -> Result<(), String> {
         let preview = special
             .payload
@@ -469,6 +479,9 @@ fn render_cached(
             return Err("source PDF exceeds the 2000000-item limit".into());
         }
         for item in items.iter() {
+            if let ShippedItem::PdfGraphics { origin, .. } = item {
+                special_handler.preflight_pdf_graphics(*origin)?;
+            }
             if let ShippedItem::Special {
                 payload,
                 x_sp,
@@ -678,6 +691,7 @@ fn render_cached(
             width_bp: geometry.width,
             height_bp: geometry.height,
         };
+        let mut graphics = PdfGraphicsState::new();
         special_handler.begin_page(paint_page, &mut content)?;
         for item in items.iter() {
             match item {
@@ -818,6 +832,15 @@ fn render_cached(
                     )?;
                 }
                 ShippedItem::Language { .. } | ShippedItem::MathBoundary { .. } => {}
+                ShippedItem::PdfGraphics {
+                    operation,
+                    x_sp,
+                    y_sp,
+                    ..
+                } => {
+                    let point = geometry.position(*x_sp, *y_sp)?;
+                    graphics.write(*operation, point, &mut content)?;
+                }
                 ShippedItem::Special {
                     payload,
                     x_sp,

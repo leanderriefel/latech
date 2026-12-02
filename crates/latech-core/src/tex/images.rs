@@ -72,8 +72,13 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         match command {
-            Command::Register => self.register_png(origin),
+            Command::Register => {
+                self.check_pdf_output("pdfximage", origin)?;
+                self.start_pdf_output(origin)?;
+                self.register_png(origin)
+            }
             Command::Reference => {
+                self.check_pdf_output("pdfrefximage", origin)?;
                 let id = self.read_integer(origin)?;
                 let image = usize::try_from(id - 1)
                     .ok()

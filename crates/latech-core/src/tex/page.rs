@@ -2,6 +2,9 @@
 use super::boxes::{BoxNode, TexBox};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
+use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
+use super::shipout::ListCoordinates;
+use super::specials::ShippedSpecial;
 use super::*;
 
 const IGNORE_DEPTH: i64 = -65_536_000;
@@ -9,6 +12,58 @@ const OUTPUT_PENALTY: u16 = 41038;
 const MAX_DEAD_CYCLES: u16 = 41039;
 const MAX_SHIPOUTS: usize = 10_000;
 const MAX_SHIPOUT_NODE_WORK: usize = 2_000_000;
+const MAX_PDF_GRAPHICS_SAVES: usize = 64;
+
+#[derive(Default)]
+struct ShipoutEffects {
+    specials: Vec<ShippedSpecial>,
+    pdf_saves: Vec<GraphicsSave>,
+}
+
+struct GraphicsSave {
+    origin: Origin,
+    point: [i64; 2],
+}
+
+impl ShipoutEffects {
+    fn pdf_graphics(
+        &mut self,
+        operation: PdfGraphicsOperand,
+        origin: Origin,
+        [x, y]: [i64; 2],
+    ) -> Result<Option<[i64; 2]>, &'static str> {
+        match operation.map_err(|error| error.message())? {
+            PdfGraphicsOperation::Save => {
+                if self.pdf_saves.len() >= MAX_PDF_GRAPHICS_SAVES {
+                    return Err("PDF graphics save depth exceeds 64");
+                }
+                self.pdf_saves
+                    .try_reserve(1)
+                    .map_err(|_| "could not allocate PDF graphics saves")?;
+                self.pdf_saves.push(GraphicsSave {
+                    origin,
+                    point: [x, y],
+                });
+            }
+            PdfGraphicsOperation::Restore => {
+                let saved = self
+                    .pdf_saves
+                    .pop()
+                    .ok_or("unmatched \\pdfrestore on the shipped page")?;
+                let [saved_x, saved_y] = saved.point;
+                let [dx, dy] = [
+                    x.checked_sub(saved_x)
+                        .ok_or("PDF graphics position overflow")?,
+                    y.checked_sub(saved_y)
+                        .ok_or("PDF graphics position overflow")?,
+                ];
+                return Ok(([dx, dy] != [0, 0]).then_some([dx, dy]));
+            }
+            PdfGraphicsOperation::SetMatrix(_) => {}
+        }
+        Ok(None)
+    }
+}
 
 /// A shipped source-profile page, retaining its immutable semantic box tree.
 /// Painting of arbitrary TFM faces is a separate backend integration step.
@@ -25,13 +80,13 @@ pub struct ShippedPage {
     pub pdf_page_dimensions_sp: Option<[i64; 2]>,
     pub origin: Origin,
     pub(crate) value: Rc<TexBox>,
-    specials: Vec<super::specials::ShippedSpecial>,
+    specials: Vec<ShippedSpecial>,
 }
 impl ShippedPage {
     pub fn node_count(&self) -> usize {
         self.value.nodes.len()
     }
-    pub fn specials(&self) -> &[super::specials::ShippedSpecial] {
+    pub fn specials(&self) -> &[ShippedSpecial] {
         &self.specials
     }
 }
@@ -616,6 +671,7 @@ impl TexEngine<'_> {
         !self.runtime.native_bootstrap && (!self.page.builder.is_empty() || self.page.output_active)
     }
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
+        self.fix_shipout_mode(origin)?;
         let value = self.snapshot_alignment_box(value, origin)?;
         if self.page.shipped.len() >= MAX_SHIPOUTS {
             return Err(self.source_map.error(origin, "shipout page limit exceeded"));
@@ -625,15 +681,19 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "shipped page dimensions exceed TeX's maximum"));
         }
-        let pdf_page_dimensions_sp = match (
-            self.measurements.assigned_dimension(PDF_PAGE_WIDTH),
-            self.measurements.assigned_dimension(PDF_PAGE_HEIGHT),
-        ) {
-            (None, None) => None,
-            (width, height) => Some([width.unwrap_or_default(), height.unwrap_or_default()]),
-        };
-        let mut specials = Vec::new();
-        self.execute_shipout_nodes(&value, 0, &mut specials, false)?;
+        let width = self.measurements.assigned_dimension(PDF_PAGE_WIDTH);
+        let height = self.measurements.assigned_dimension(PDF_PAGE_HEIGHT);
+        let pdf_mode = matches!(self.fixed_output_mode(), Some((TexOutputMode::Pdf, _)));
+        let pdf_page_dimensions_sp = (pdf_mode || width.is_some() || height.is_some())
+            .then(|| [width.unwrap_or_default(), height.unwrap_or_default()]);
+        let mut effects = ShipoutEffects::default();
+        self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
+        if let Some(saved) = effects.pdf_saves.last() {
+            return Err(self.source_map.error(
+                saved.origin,
+                "unmatched \\pdfsave at the end of the shipped page",
+            ));
+        }
         self.page.shipped.try_reserve(1).map_err(|_| {
             self.source_map
                 .error(origin, "could not allocate shipped page")
@@ -651,7 +711,7 @@ impl TexEngine<'_> {
             depth_sp: value.depth,
             origin,
             value,
-            specials,
+            specials: effects.specials,
         });
         self.page.dead_cycles = 0;
         Ok(())
@@ -659,8 +719,9 @@ impl TexEngine<'_> {
     fn execute_shipout_nodes(
         &mut self,
         value: &TexBox,
+        point: [i64; 2],
         depth: usize,
-        specials: &mut Vec<super::specials::ShippedSpecial>,
+        effects: &mut ShipoutEffects,
         doing_leaders: bool,
     ) -> Result<(), CompileError> {
         if depth > 64 {
@@ -669,11 +730,10 @@ impl TexEngine<'_> {
                 .error(value.origin, "shipout box nesting limit exceeded"));
         }
         let horizontal = value.kind == super::boxes::BoxKind::Horizontal;
-        let (mut pen, mut total, mut rounded) = (0_i64, 0_i64, 0_i64);
-        for node in super::boxes::NoBreakNodes::new(
-            &value.nodes,
-            value.kind == super::boxes::BoxKind::Horizontal,
-        ) {
+        let coordinates = ListCoordinates::new(value, point)
+            .map_err(|error| self.source_map.error(error.origin, error.message))?;
+        let (mut pen, mut total, mut rounded) = (coordinates.start(), 0_i64, 0_i64);
+        for node in super::boxes::NoBreakNodes::new(&value.nodes, horizontal) {
             let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
             self.page.shipout_work += 1;
             if self.page.shipout_work > MAX_SHIPOUT_NODE_WORK {
@@ -690,15 +750,38 @@ impl TexEngine<'_> {
                 }
                 BoxNode::Special(value) => {
                     let special = self.serialize_special(value)?;
-                    specials.try_reserve(1).map_err(|_| {
+                    effects.specials.try_reserve(1).map_err(|_| {
                         self.source_map
                             .error(value.origin, "could not allocate shipped special list")
                     })?;
-                    specials.push(special);
+                    effects.specials.push(special);
                     0
                 }
-                BoxNode::Box { value, .. } => {
-                    self.execute_shipout_nodes(value, depth + 1, specials, doing_leaders)?;
+                BoxNode::PdfGraphics { operation, origin } => {
+                    if let Some([dx, dy]) = effects
+                        .pdf_graphics(*operation, *origin, coordinates.at(pen))
+                        .map_err(|error| self.source_map.error(*origin, error))?
+                    {
+                        // pdfTeX prints both signed displacements as unsigned SP.
+                        self.queue_execution_message(
+                            *origin,
+                            format!(
+                                "Misplaced \\pdfrestore by ({}sp, {}sp)",
+                                dx as u32, dy as u32
+                            ),
+                        )?;
+                    }
+                    0
+                }
+                BoxNode::Box {
+                    value,
+                    shift,
+                    origin,
+                } => {
+                    let point = coordinates
+                        .child(pen, value, *shift, *origin)
+                        .map_err(|error| self.source_map.error(error.origin, error.message))?;
+                    self.execute_shipout_nodes(value, point, depth + 1, effects, doing_leaders)?;
                     if horizontal {
                         value.width
                     } else {
@@ -725,17 +808,26 @@ impl TexEngine<'_> {
                                     .error(*origin, "shipout leader extent overflow")
                             })?
                         };
-                        let copies =
-                            super::leaders::positions(leaders.kind, pen, 0, advance, extent)
-                                .map_err(|message| self.source_map.error(*origin, message))?;
-                        for _ in copies {
+                        let copies = super::leaders::positions(
+                            leaders.kind,
+                            pen,
+                            coordinates.start(),
+                            advance,
+                            extent,
+                        )
+                        .map_err(|message| self.source_map.error(*origin, message))?;
+                        for at in copies {
                             self.page.shipout_work += 1;
                             if self.page.shipout_work > MAX_SHIPOUT_NODE_WORK {
                                 return Err(self
                                     .source_map
                                     .error(*origin, "shipout leader repetition limit exceeded"));
                             }
-                            self.execute_shipout_nodes(child, depth + 1, specials, true)?;
+                            let point =
+                                coordinates.child(at, child, 0, *origin).map_err(|error| {
+                                    self.source_map.error(error.origin, error.message)
+                                })?;
+                            self.execute_shipout_nodes(child, point, depth + 1, effects, true)?;
                         }
                     }
                     advance

@@ -42,10 +42,39 @@ impl TexEngine<'_> {
             origin,
         })?;
         self.retain_special_trace(origin, origin)?;
+        let tokens =
+            self.scan_braced_whatsit_tokens_inner(origin, "special", MAX_SPECIAL_TOKENS)?;
+        for saved in tokens.iter().map(|token| token.origin) {
+            self.retain_special_trace(saved, origin)?;
+        }
+        self.seal_special_node(Special {
+            tokens: tokens.into(),
+            origin,
+        })
+    }
+
+    pub(super) fn scan_braced_whatsit_tokens(
+        &mut self,
+        origin: Origin,
+        context: &str,
+        limit: usize,
+    ) -> Result<Vec<TexToken>, CompileError> {
+        self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
+            engine.scan_braced_whatsit_tokens_inner(origin, context, limit)
+        })
+    }
+
+    fn scan_braced_whatsit_tokens_inner(
+        &mut self,
+        origin: Origin,
+        context: &str,
+        limit: usize,
+    ) -> Result<Vec<TexToken>, CompileError> {
         let opening = loop {
-            let token = self
-                .next_nonspace_expanded()?
-                .ok_or_else(|| self.source_map.error(origin, "missing braced special text"))?;
+            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, format!("missing braced {context} text"))
+            })?;
             // scan_left_brace ignores relaxation commands before the brace.
             if self.primitive_meaning(token.kind) != Some(Primitive::Relax) {
                 break token;
@@ -55,26 +84,24 @@ impl TexEngine<'_> {
             opening.kind,
             TexTokenKind::Character(_, CatCode::BeginGroup)
         ) {
-            return Err(self
-                .source_map
-                .error(opening.origin, "special text must begin with a group"));
+            return Err(self.source_map.error(
+                opening.origin,
+                format!("{context} text must begin with a group"),
+            ));
         }
-        let tokens = self.collect_live_expanded_list_limited(
+        self.collect_live_expanded_list_limited(
             origin,
             true,
-            "special expansion",
-            MAX_SPECIAL_TOKENS,
-        )?;
-        for saved in std::iter::once(origin).chain(tokens.iter().map(|token| token.origin)) {
-            self.retain_special_trace(saved, origin)?;
-        }
-        self.seal_special_node(Special {
-            tokens: tokens.into(),
-            origin,
-        })
+            &format!("{context} expansion"),
+            limit,
+        )
     }
 
-    fn retain_special_trace(&mut self, saved: Origin, origin: Origin) -> Result<(), CompileError> {
+    pub(super) fn retain_special_trace(
+        &mut self,
+        saved: Origin,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         if let Some(trace) = saved.expansion
             && !self.page.special_traces.contains(&trace)
         {

@@ -65,12 +65,22 @@ metric data and dependency identities survive restoration. Without `--init` or `
 the job starts with INITEX catcodes and zeroed format parameters. The example
 therefore sets its grouping and macro-parameter catcodes explicitly.
 
+The scoped integer `\pdfoutput` reads as zero before any assignment. Positive
+values select native PDF output. An explicit nonpositive value requires
+`--backend dvips`, which paints supported DVI operations into PDF. When the
+register is unset at the first page or image registration, the host's configured
+backend handles legacy source. Each shipout checks the integer fixed by the
+first page or image registration. A saved format retains the register value,
+and each restored job acquires its own output lock. PDF mode derives unspecified
+paper dimensions from the shipped box and driver offsets.
+
 ## Place a PNG image
 
 Save this source as `figure.tex` beside `figure.png`.
 
 ```tex
 \catcode123=1 \catcode125=2
+\pdfoutput=1
 \pdfximage width 72pt {figure.png}
 \shipout\hbox{\pdfrefximage\pdflastximage}
 \end
@@ -90,6 +100,49 @@ The native PDF backend preserves grayscale, RGB, indexed color, and
 transparency. For Workbench or the WASM API, include the PNG in
 `binaryFiles`. The compiler reports a diagnostic for non-PNG formats,
 unsupported PNG color profiles, and per-image PDF attributes.
+
+## Scale or rotate PDF content
+
+Use `\pdfsave` and `\pdfrestore` to delimit a graphics state on a
+shipped page. `\pdfsetmatrix{a b c d}` takes four space-separated
+decimal coefficients and applies them around the current TeX reference
+point. Later glyphs, rules, and images paint through that matrix. TeX
+box dimensions continue to control layout.
+
+This example paints a 36 pt image at 1.5 times its original size. The
+zero-width box keeps the save and restore at the same reference point.
+
+```tex
+\catcode123=1 \catcode125=2
+\pdfximage width 36pt {figure.png}
+\shipout\hbox{\pdfsave\pdfsetmatrix{1.5 0 0 1.5}
+  \hbox to 0pt{\pdfrefximage\pdflastximage\hss}\pdfrestore}
+\end
+```
+
+Compile this source with the same `source-pdf` command as the PNG example.
+
+## Use the stock LaTeX PDF graphics driver
+
+When capturing an installed LaTeX kernel for PDF output, use `pdf-init.tex`
+as the initialization source. The saved job hook selects expl3's pdfTeX
+backend before LaTeX reads the document class.
+
+```tex
+\pdfoutput=1
+\begingroup
+\catcode123=1 \catcode125=2
+\global\everyjob{\RequirePackage[backend=pdftex]{expl3}}
+\endgroup
+\input latex.ltx
+```
+
+Pass `--input-mode classic-bytes` to `make-format` for this installed kernel.
+Supply the TeX Live tree and the English-only hyphenation configuration
+described above. With the saved format, an article using stock `graphicx`
+can include a local PNG at its natural size or with width and angle options.
+Supply the font programs and grant the document's auxiliary outputs when
+running `source-pdf`.
 
 ## Save initialization for later processes
 

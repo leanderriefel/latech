@@ -2,8 +2,8 @@
 //! publication, visual font bindings and backend selection.
 use crate::SourcePdfPages;
 use latech_core::{
-    CatCode, CompileError, ParagraphStatistics, ProjectError, ShippedItem, SourceMap, TexEngine,
-    TexFontSnapshot, TexTokenKind,
+    CatCode, CompileError, Origin, ParagraphStatistics, ProjectError, ShippedItem, SourceMap,
+    TexEngine, TexFontSnapshot, TexOutputMode, TexTokenKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// No font programs are loaded and no generated files or PDF are published.
 pub struct SourceExecution {
     pub pages: SourcePdfPages,
+    pub output_mode: Option<(TexOutputMode, Origin)>,
     pub map: SourceMap,
     pub diagnostics: usize,
     pub paragraphs: ParagraphStatistics,
@@ -93,6 +94,7 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
     match result {
         Ok(()) => Ok(SourceExecution {
             pages: SourcePdfPages::new(engine.take_shipped_pages()),
+            output_mode: engine.fixed_output_mode(),
             diagnostics: engine.diagnostic_count(),
             paragraphs: engine.paragraph_statistics(),
             map: engine.take_source_map(),

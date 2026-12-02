@@ -4,8 +4,9 @@ use crate::{
     SourceGlyphMapping, SourcePdfOptions, SourceRenderData, SourceType1Font,
 };
 use latech_core::{
-    BinaryInputSource, Origin, SourceMap, TexFontSnapshot, TexFontSource, Type1Encoding, Type1Font,
-    glyph_name_to_unicode_strict, glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
+    BinaryInputSource, Origin, SourceMap, TexFontSnapshot, TexFontSource, TexOutputMode,
+    Type1Encoding, Type1Font, glyph_name_to_unicode_strict, glyph_name_to_unicode_zapf_strict,
+    parse_type1_encoding,
 };
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -60,6 +61,23 @@ pub fn paint_source(
             message: "source execution produced no shipped pages".into(),
             origin: None,
         });
+    }
+    if let Some((mode, origin)) = job.output_mode {
+        let message = match (mode, &options.backend) {
+            (TexOutputMode::Dvi, SourceBackend::Native) => {
+                Some("nonpositive \\pdfoutput requires the dvips backend")
+            }
+            (TexOutputMode::Pdf, SourceBackend::Dvips { .. }) => {
+                Some("positive \\pdfoutput requires the native PDF backend")
+            }
+            _ => None,
+        };
+        if let Some(message) = message {
+            return Err(SourcePaintError::Pdf {
+                message: message.into(),
+                origin: Some(origin),
+            });
+        }
     }
     let fonts = paint_fonts(data, options, |path| load(&mut job.map, path, None))
         .map_err(SourcePaintError::Font)?;

@@ -158,8 +158,10 @@ buffer, with up to 1,024 virtual files in addition to the main input and format.
 The token budget defaults to 2,000,000 and can be set up to 32,000,000 with
 `maxTokens`. `clock` defaults to one local Date snapshot, and optional `paper`
 fields use TeX scaled points. Each supplied paper dimension overrides that
-axis. Native shipouts otherwise use their active `\pdfpagewidth` and
-`\pdfpageheight` parameters or A4 when neither has been assigned.
+axis. Native shipouts use their active `\pdfpagewidth` and `\pdfpageheight`
+parameters. Positive `\pdfoutput` derives unset paper dimensions from the
+shipout and offsets. A native job with no source paper settings or explicit
+output mode uses A4.
 
 The result includes an independent PDF byte array, the first MediaBox's width
 and height in PDF points, the saved `inputMode`, a diagnostic count, and `pages`

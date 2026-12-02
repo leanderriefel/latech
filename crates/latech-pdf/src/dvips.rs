@@ -275,6 +275,11 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         Ok(())
     }
 
+    fn preflight_pdf_graphics(&mut self, origin: Origin) -> Result<(), String> {
+        self.failure_origin = Some(origin);
+        Err("pdfTeX graphics transforms are unavailable with the dvips backend".into())
+    }
+
     fn end_preflight(&mut self) -> Result<(), String> {
         self.colors.finish()?;
         if let Some(origin) = self.special_origin {

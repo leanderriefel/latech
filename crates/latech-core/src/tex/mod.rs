@@ -44,12 +44,16 @@ mod math_list;
 mod outer;
 mod page;
 mod page_break;
+mod pdf_graphics;
+pub use pdf_graphics::{PdfGraphicsOperation, PdfTransform};
 mod paragraph;
 mod paragraph_hyphenation;
 pub use page::ShippedPage;
 pub use paragraph::ParagraphStatistics;
 pub use specials::ShippedSpecial;
 mod parameters;
+mod pdf_output;
+pub use pdf_output::TexOutputMode;
 mod primitives;
 mod provenance;
 mod pseudo_input;
@@ -196,6 +200,7 @@ enum Primitive {
     Box(boxes::Command),
     Page(page::Command),
     Image(images::Command),
+    PdfGraphics(pdf_graphics::Command),
     Mark(marks::Command),
     Insertion(insertions::Command),
     Alignment(alignments::Command),
@@ -444,6 +449,7 @@ pub struct TexEngine<'a> {
     boxes: boxes::State,
     marks: marks::State,
     page: page::State,
+    output_lock: Option<pdf_output::OutputLock>,
     images: images::State,
     hyphenation: hyphenation::State,
     integer_parameters: [i64; 6],
@@ -533,6 +539,7 @@ impl<'a> TexEngine<'a> {
             boxes: boxes::State::default(),
             marks: marks::State::default(),
             page: page::State::default(),
+            output_lock: None,
             images: images::State::default(),
             hyphenation: hyphenation::State::default(),
             integer_parameters: [92, 0, 13, 45, -1, 0],
@@ -1267,6 +1274,11 @@ impl<'a> TexEngine<'a> {
                     self.execute_image(command, token.origin)?;
                     continue;
                 }
+                if let Some(Primitive::PdfGraphics(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_pdf_graphics(command, token.origin)?;
+                    continue;
+                }
                 if let Some(value) = self.math_character_meaning(token.kind) {
                     if let Some(token) = self.emit_token(TexToken {
                         kind: TexTokenKind::MathCharacter(value),
@@ -1540,6 +1552,7 @@ impl<'a> TexEngine<'a> {
             Primitive::Font(command) => self.execute_font(command, origin, global),
             Primitive::Box(command) => self.execute_box(command, origin, global),
             Primitive::Page(command) => self.execute_page(command, origin),
+            Primitive::PdfGraphics(command) => self.execute_pdf_graphics(command, origin),
             Primitive::Mark(command) => self.execute_mark(command, origin),
             Primitive::Insertion(command) => self.execute_insertion(command, origin),
             Primitive::Alignment(command) => self.execute_alignment_command(command, origin),
@@ -3314,8 +3327,13 @@ impl<'a> TexEngine<'a> {
 
     fn set_count_value(&mut self, index: u16, value: i64, global: bool) {
         self.save_equivalent(SavedKey::Count(index), global, |engine| {
-            let previous = engine.count_value(index);
-            (previous != value).then_some(SavedValue::Count(index, previous))
+            let previous = engine.counts.get(&index).copied();
+            let previous = if index == parameters::PDF_OUTPUT {
+                previous
+            } else {
+                Some(previous.unwrap_or_default())
+            };
+            (previous != Some(value)).then_some(SavedValue::Count(index, previous))
         });
         self.counts.insert(index, value);
     }

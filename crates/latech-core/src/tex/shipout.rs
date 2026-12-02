@@ -2,6 +2,7 @@
 use super::boxes::{BoxKind, BoxNode, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
+use super::pdf_graphics::PdfGraphicsOperation;
 use crate::{Origin, PngImage};
 use std::fmt;
 use std::rc::Rc;
@@ -65,6 +66,13 @@ pub enum ShippedItem {
         y_sp: i64,
         origin: Origin,
     },
+    /// A native PDF operation at its TeX reference point.
+    PdfGraphics {
+        operation: PdfGraphicsOperation,
+        x_sp: i64,
+        y_sp: i64,
+        origin: Origin,
+    },
     /// Exact bytes frozen during this shipout, including position and order.
     /// A backend must interpret or reject them; this API does not paint specials.
     Special {
@@ -120,6 +128,51 @@ fn sub(a: i64, b: i64, origin: Origin) -> Result<i64, ShippedLayoutError> {
         .ok_or_else(|| fail(origin, "shipped list coordinate overflow"))
 }
 
+pub(super) struct ListCoordinates {
+    horizontal: bool,
+    start: [i64; 2],
+}
+
+impl ListCoordinates {
+    pub(super) fn new(value: &TexBox, [x, baseline]: [i64; 2]) -> Result<Self, ShippedLayoutError> {
+        let horizontal = value.kind == BoxKind::Horizontal;
+        let y = if horizontal {
+            baseline
+        } else {
+            sub(baseline, value.height, value.origin)?
+        };
+        Ok(Self {
+            horizontal,
+            start: [x, y],
+        })
+    }
+
+    pub(super) fn start(&self) -> i64 {
+        self.start[usize::from(!self.horizontal)]
+    }
+
+    pub(super) fn at(&self, pen: i64) -> [i64; 2] {
+        let mut point = self.start;
+        point[usize::from(!self.horizontal)] = pen;
+        point
+    }
+
+    pub(super) fn child(
+        &self,
+        pen: i64,
+        child: &TexBox,
+        shift: i64,
+        origin: Origin,
+    ) -> Result<[i64; 2], ShippedLayoutError> {
+        let [x, y] = self.at(pen);
+        if self.horizontal {
+            Ok([x, add(y, shift, origin)?])
+        } else {
+            Ok([add(x, shift, origin)?, add(y, child.height, origin)?])
+        }
+    }
+}
+
 struct Walker<'a> {
     page: &'a ShippedPage,
     items: Vec<ShippedItem>,
@@ -157,11 +210,8 @@ impl Walker<'_> {
             ));
         }
         let horizontal = value.kind == BoxKind::Horizontal;
-        let mut pen = if horizontal {
-            x
-        } else {
-            sub(baseline, value.height, value.origin)?
-        };
+        let coordinates = ListCoordinates::new(value, [x, baseline])?;
+        let mut pen = coordinates.start();
         let (mut total, mut rounded) = (0, 0);
         for node in NoBreakNodes::new(&value.nodes, horizontal) {
             let node = node.map_err(|(origin, message)| fail(origin, message))?;
@@ -271,13 +321,14 @@ impl Walker<'_> {
                                 } else {
                                     add(child.height, child.depth, *origin)?
                                 };
-                                let anchor = if horizontal {
-                                    x
-                                } else {
-                                    sub(baseline, value.height, *origin)?
-                                };
-                                let copies = positions(leaders.kind, pen, anchor, advance, extent)
-                                    .map_err(|message| fail(*origin, message))?;
+                                let copies = positions(
+                                    leaders.kind,
+                                    pen,
+                                    coordinates.start(),
+                                    advance,
+                                    extent,
+                                )
+                                .map_err(|message| fail(*origin, message))?;
                                 for at in copies {
                                     self.work += 1;
                                     if self.work > MAX_ITEMS {
@@ -286,16 +337,8 @@ impl Walker<'_> {
                                             "shipped leader repetition limit exceeded",
                                         ));
                                     }
-                                    if horizontal {
-                                        self.walk(child, at, baseline, nesting + 1)?;
-                                    } else {
-                                        self.walk(
-                                            child,
-                                            x,
-                                            add(at, child.height, *origin)?,
-                                            nesting + 1,
-                                        )?;
-                                    }
+                                    let [x, baseline] = coordinates.child(at, child, 0, *origin)?;
+                                    self.walk(child, x, baseline, nesting + 1)?;
                                 }
                             }
                             LeaderBody::Rule {
@@ -363,14 +406,25 @@ impl Walker<'_> {
                     shift,
                     origin,
                 } => {
-                    if horizontal {
-                        self.walk(child, pen, add(baseline, *shift, *origin)?, nesting + 1)?;
-                        pen = add(pen, child.width, *origin)?;
+                    let [x, baseline] = coordinates.child(pen, child, *shift, *origin)?;
+                    self.walk(child, x, baseline, nesting + 1)?;
+                    pen = if horizontal {
+                        add(pen, child.width, *origin)?
                     } else {
-                        pen = add(pen, child.height, *origin)?;
-                        self.walk(child, add(x, *shift, *origin)?, pen, nesting + 1)?;
-                        pen = add(pen, child.depth, *origin)?;
-                    }
+                        add(baseline, child.depth, *origin)?
+                    };
+                }
+                BoxNode::PdfGraphics { operation, origin } => {
+                    let [x_sp, y_sp] = coordinates.at(pen);
+                    self.push(
+                        ShippedItem::PdfGraphics {
+                            operation: operation.map_err(|error| fail(*origin, error.message()))?,
+                            x_sp,
+                            y_sp,
+                            origin: *origin,
+                        },
+                        *origin,
+                    )?;
                 }
                 BoxNode::Special(value) => {
                     let special =

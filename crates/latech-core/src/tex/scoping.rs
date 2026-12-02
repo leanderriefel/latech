@@ -50,7 +50,7 @@ pub(super) enum SavedValue {
     IntegerParameter(usize, i64),
     Meaning(Key, Option<Meaning>),
     Catcode(char, CatCode),
-    Count(u16, i64),
+    Count(u16, Option<i64>),
     Toks(u16, Rc<[TexToken]>),
     Measurement(SavedMeasurement),
     MeasurementFont(i64, i64, bool),
@@ -100,9 +100,14 @@ impl SavedValue {
             Self::Box(index, previous) => engine.store_box(index, previous),
             Self::IntegerParameter(index, previous) => engine.integer_parameters[index] = previous,
             Self::Catcode(ch, previous) => engine.set_catcode(ch, previous),
-            Self::Count(index, previous) => {
-                engine.counts.insert(index, previous);
-            }
+            Self::Count(index, previous) => match previous {
+                Some(value) => {
+                    engine.counts.insert(index, value);
+                }
+                None => {
+                    engine.counts.remove(&index);
+                }
+            },
             Self::Toks(index, previous) => {
                 engine.toks.insert(index, previous);
             }

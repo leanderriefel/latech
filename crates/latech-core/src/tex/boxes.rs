@@ -112,6 +112,10 @@ pub(crate) enum BoxNode {
     },
     DeferredOutput(super::streams::DeferredOutput),
     Special(super::specials::Special),
+    PdfGraphics {
+        operation: super::pdf_graphics::PdfGraphicsOperand,
+        origin: Origin,
+    },
     Language {
         value: super::paragraph::Language,
         origin: Origin,
@@ -508,34 +512,34 @@ impl TexEngine<'_> {
         &mut self,
         special: super::specials::Special,
     ) -> Result<(), CompileError> {
-        if let Some(sealed) = self.seal_alignment_tail_special(&special) {
-            return if sealed {
-                Ok(())
-            } else {
-                Err(self.source_map.error(
-                    special.origin,
-                    "special operand changed its linked alignment list",
-                ))
-            };
-        }
-        let tail = if let Some(builder) = self.boxes.active.last_mut() {
-            builder.nodes.last_mut()
-        } else if self.page.output_active {
-            self.page.output_nodes.last_mut()
-        } else {
-            self.page.builder.pending_tail_mut()
-        };
-        match tail {
+        let linked = self.current_alignment_tail().is_some();
+        match self.current_list_tail_mut() {
             Some(BoxNode::Special(saved)) if saved.origin == special.origin => {
                 *saved = special;
                 Ok(())
             }
             _ => Err(self.source_map.error(
                 special.origin,
-                "special operand changed its construction list",
+                if linked {
+                    "special operand changed its linked alignment list"
+                } else {
+                    "special operand changed its construction list"
+                },
             )),
         }
     }
+    pub(super) fn current_list_tail_mut(&mut self) -> Option<&mut BoxNode> {
+        if let Some(id) = self.current_alignment_tail() {
+            self.alignment_tail_node_mut(id)
+        } else if let Some(builder) = self.boxes.active.last_mut() {
+            builder.nodes.last_mut()
+        } else if self.page.output_active {
+            self.page.output_nodes.last_mut()
+        } else {
+            self.page.builder.pending_tail_mut()
+        }
+    }
+
     pub(super) fn append_deferred_output(
         &mut self,
         operation: super::streams::DeferredOutput,
@@ -750,6 +754,7 @@ impl TexEngine<'_> {
                 | BoxNode::Insertion { .. }
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
+                | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::Image { .. } => nodes.push(node.clone()),
                 BoxNode::Box { .. } | BoxNode::Rule { .. } => {
@@ -1687,6 +1692,7 @@ impl TexEngine<'_> {
                 | BoxNode::Insertion { .. }
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
+                | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::Image { .. } => leading_marks += 1,
                 BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {}
@@ -1719,6 +1725,7 @@ impl TexEngine<'_> {
                                 | BoxNode::Insertion { .. }
                                 | BoxNode::DeferredOutput(_)
                                 | BoxNode::Special(_)
+                                | BoxNode::PdfGraphics { .. }
                                 | BoxNode::Language { .. }
                                 | BoxNode::Image { .. }
                         )
@@ -2807,6 +2814,7 @@ impl TexEngine<'_> {
                 BoxNode::Penalty { .. }
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
+                | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. } => {}
                 BoxNode::Mark { .. } => adjusted_marks = builder.adjusted_marks,
                 BoxNode::Adjustment { value, .. } | BoxNode::Insertion { value, .. } => {
@@ -3552,6 +3560,11 @@ mod format {
                 BoxNode::Image { .. } => {
                     return Err("images in saved format boxes are unsupported".into());
                 }
+                BoxNode::PdfGraphics { operation, origin } => {
+                    encoder.u8(14)?;
+                    super::super::pdf_graphics::encode(encoder, *operation)?;
+                    encoder.origin(*origin)?;
+                }
                 BoxNode::Language { value, origin } => {
                     if !(1..=63).contains(&value.left_min) || !(1..=63).contains(&value.right_min) {
                         return Err(
@@ -3974,6 +3987,10 @@ mod format {
                         origin: decoder.origin()?,
                     }
                 }
+                14 => BoxNode::PdfGraphics {
+                    operation: super::super::pdf_graphics::decode(decoder)?,
+                    origin: decoder.origin()?,
+                },
                 _ => return decoder.fail("invalid box node kind"),
             };
             Ok((node, summary.at_depth(depth)?))

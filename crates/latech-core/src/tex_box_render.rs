@@ -312,6 +312,12 @@ impl Painter<'_, '_, '_> {
                         "PNG image placement requires source-profile shipout",
                     ));
                 }
+                BoxNode::PdfGraphics { origin, .. } => {
+                    return Err(self.engine.source_map().error(
+                        *origin,
+                        "pdfTeX graphics transforms require the native source PDF backend",
+                    ));
+                }
                 BoxNode::Special(value) => {
                     return Err(self.engine.source_map().error(value.origin, "TeX special backend interpretation is not implemented by native box painting"));
                 }
