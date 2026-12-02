@@ -278,15 +278,59 @@ and the ordinary color and backend resources, stock `hyperref` in dvips mode
 can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
 bookmarks, document metadata and opening views. The backend accepts `/Fit` and
 `/XYZ` views and three-number annotation borders. It rejects nested bookmarks,
-other annotation actions, forms and nonempty catalog modifications.
+other annotation actions and forms. Supported catalog structure entries are
+described below.
+
+During setup before the first paint or page, `setpagedevice` accepts `/DocumentUUID` and
+`/InstanceUUID` strings containing 1–39 ASCII letters, digits, periods,
+underscores or hyphens. `currentpagedevice` supports `get` and `known`
+for these two keys. An explicit `/DocumentUUID` writes an XML metadata stream
+with `xmpMM:DocumentID` equal to `uuid:` followed by the assigned value.
+`/InstanceUUID` is available for PostScript readback. This matches the fields
+Ghostscript 10.07.0 generates for these settings in default PDF 1.7 output.
+The PDF trailer ID is independent of the two device settings. Page-time
+device changes and user-supplied catalog metadata require additional support.
 
 On an active page, `pdfmark` can open a marked-content sequence with
 `mark /tag /BMC pdfmark` or `mark /tag << /MCID 0 >> /BDC pdfmark`.
 `mark /EMC pdfmark` closes the innermost sequence. Glyphs, rules and
 PostScript painting retain their order inside each sequence. Each page must
 close its sequences and use each nonnegative integer MCID at most once.
-The BDC property dictionary currently accepts only `/MCID`. Structure-tree
-objects, parent-tree links and `{ThisPage}` updates require additional support.
+The BDC property dictionary currently accepts only `/MCID`.
+
+To link marked content into a document structure tree, declare named
+dictionaries with `mark /_objdef {name} /type /dict /OBJ pdfmark` and give
+each dictionary one body with `/PUT`. Bodies can refer to objects declared
+later. The native PDF 1.7 profile supports the following links.
+
+- Set `/StructParents` on `{ThisPage}`, optionally with `/Tabs /S`.
+- Give the `/StructTreeRoot` its top-level children in `/K` and its number
+  tree in `/ParentTree`. Each `/StructElem` names a standard role in `/S`,
+  its parent in `/P`, and its children in reading order in `/K`.
+- A content child such as `<< /Type /MCR /Pg {Page1} /MCID 0 >>` refers
+  to marked content in the page stream. The parent tree's flat `/Nums`
+  array maps each page's `/StructParents` key to an array of element
+  references indexed by MCID. Use `null` for unused slots.
+- Point `{Catalog}` at the named `/StructTreeRoot`.
+
+Before publishing, the writer follows the tree, checks child and parent
+links in both directions, and verifies each content reference against the
+page's emitted MCIDs and parent-tree entry. The writer rejects a parent-tree
+entry that links an artifact to a structure element. Missing or unreachable
+objects, cycles and conflicting ownership also fail the job.
+A linked MCID cannot contain paint owned by a nested artifact or another
+MCID. Structure readers can attribute that paint to the enclosing element.
+Nested scopes that add no paint and ordinary BMC tags that inherit their
+enclosing scope's ownership are supported.
+
+A named catalog `/MarkInfo` dictionary can explicitly set `/Marked false`,
+with or without a structure tree. Omitting `/MarkInfo` leaves it absent.
+Declaring `/Marked true` fails.
+Shipout preserves glyph positions but loses semantic spaces at word and
+line breaks, and the backend validates only the supported structure links.
+Graph-only documents can therefore expose concatenated words to structure
+readers. Namespaces, role and class maps, ID trees, annotation object
+references and named streams remain unsupported.
 
 Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
 figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`

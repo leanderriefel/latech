@@ -7,6 +7,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod structure;
+
 #[derive(Default)]
 pub(super) struct PdfMarkOutput {
     page_index: Option<usize>,
@@ -23,6 +25,12 @@ impl Vm {
             .as_mut()
             .expect("native dvips enables pdfmark")
             .page_index = page_index;
+    }
+
+    pub(super) fn pdf_mark_page_active(&self) -> bool {
+        self.pdf_marks
+            .as_ref()
+            .is_some_and(|output| output.page_index.is_some())
     }
 
     pub(crate) fn take_pdf_marks(&mut self) -> SourcePdfMarks {
@@ -63,26 +71,13 @@ impl Vm {
             "OUT" => Some(self.outline(Fields::new(args)?)?),
             "DOCINFO" => Some(self.document_info(Fields::new(args)?)?),
             "DOCVIEW" => Some(self.document_view(Fields::new(args)?)?),
-            "PUT" => {
-                if !matches!(
-                    args,
-                    [Value::Array(tag, true), Value::Dict(id)]
-                        if matches!(self.arrays[*tag].value.as_slice(),
-                            [Value::Name(n, true)] if n.as_ref() == "Catalog")
-                            && self.dictionaries[*id].value.is_empty()
-                ) {
-                    return Err(
-                        "unsupported /PUT pdfmark: only an empty {Catalog} dictionary is supported"
-                            .into(),
-                    );
-                }
-                None
-            }
+            "OBJ" => Some(self.structure_define(args)?),
+            "PUT" => self.structure_put(args, output.page_index)?,
             _ => return Err(format!("unsupported pdfmark type /{kind}")),
         };
         if let Some((mark, bytes)) = mark {
             self.charge(std::mem::size_of::<PdfMark>() * 2 + bytes)?;
-            self.pdf_marks.as_mut().unwrap().pending.0.push(mark);
+            self.pdf_marks.as_mut().unwrap().pending.marks.push(mark);
         }
         self.stack.truncate(start);
         Ok(())

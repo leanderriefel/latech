@@ -3,8 +3,10 @@
 //! unsupported executed operators and external IO are errors.
 use std::{collections::BTreeMap, rc::Rc};
 
+mod device;
 mod graphics;
 mod pdfmark;
+use device::PageDevice;
 pub(super) use graphics::Draw;
 use graphics::{Graphics, Mask, Saved};
 
@@ -24,6 +26,7 @@ enum Value {
     String(usize, usize, usize),
     Array(usize, bool),
     Dict(usize),
+    PageDevice(usize),
     Save(usize),
     Mark,
 }
@@ -53,6 +56,7 @@ pub(super) struct Vm {
     work: usize,
     bytes: usize,
     graphics: Graphics,
+    page_device: PageDevice,
     pdf_marks: Option<pdfmark::PdfMarkOutput>,
     saves: Vec<Option<Saved>>,
     tasks: Vec<Task>,
@@ -60,6 +64,17 @@ pub(super) struct Vm {
 
 impl Vm {
     pub(super) fn new() -> Self {
+        let strings = vec![
+            Composite {
+                global: true,
+                value: b"LaTeCH bounded native source PDF backend".to_vec(),
+            },
+            Composite {
+                global: false,
+                value: Vec::new(),
+            },
+        ];
+        let page_device = PageDevice::new(Value::String(strings.len() - 1, 0, 0));
         let mut vm = Self {
             stack: Vec::new(),
             dictionaries: Vec::new(),
@@ -67,12 +82,13 @@ impl Vm {
                 global: true,
                 value: Vec::new(),
             }],
-            strings: Vec::new(),
+            strings,
             dictionary_stack: vec![0, 2, 1],
             global: false,
             work: 0,
             bytes: 0,
             graphics: Graphics::new(),
+            page_device,
             pdf_marks: None,
             saves: Vec::new(),
             tasks: Vec::new(),
@@ -94,10 +110,6 @@ impl Vm {
         ] {
             vm.dictionaries[0].value.insert(name.into(), value);
         }
-        vm.strings.push(Composite {
-            global: true,
-            value: b"LaTeCH bounded native source PDF backend".to_vec(),
-        });
         vm.dictionaries[0].value.insert(
             "product".into(),
             Value::String(0, 0, vm.strings[0].value.len()),
@@ -179,13 +191,17 @@ impl Vm {
             .iter()
             .rev()
             .find_map(|id| self.dictionaries[*id].value.get(key).cloned())
-            .or_else(|| operator(key).then(|| Value::Operator(key.into())))
+            .or_else(|| self.has_operator(key).then(|| Value::Operator(key.into())))
+    }
+    fn has_operator(&self, name: &str) -> bool {
+        operator(name) || (name == "currentpagedevice" && self.pdf_marks.is_some())
     }
     fn global_value(&self, value: &Value) -> bool {
         match value {
             Value::Array(id, _) => self.arrays[*id].global,
             Value::String(id, ..) => self.strings[*id].global,
             Value::Dict(id) => self.dictionaries[*id].global,
+            Value::PageDevice(_) => false,
             _ => true,
         }
     }
@@ -628,7 +644,7 @@ impl Vm {
                         .rev()
                         .find(|id| {
                             self.dictionaries[**id].value.contains_key(&key)
-                                || (**id == 0 && operator(&key))
+                                || (**id == 0 && self.has_operator(&key))
                         })
                         .copied()
                 } else {
@@ -654,7 +670,7 @@ impl Vm {
                     .rev()
                     .find(|id| self.dictionaries[**id].value.contains_key(&key))
                     .copied()
-                    .or_else(|| operator(&key).then_some(0));
+                    .or_else(|| self.has_operator(&key).then_some(0));
                 if let Some(id) = found {
                     self.push(Value::Dict(id))?;
                     self.push(Value::Bool(true))?;
@@ -665,19 +681,23 @@ impl Vm {
             "known" | "undef" => {
                 let raw = self.pop()?;
                 let key = self.key(raw)?;
-                let Value::Dict(id) = self.pop()? else {
-                    return Err("PostScript typecheck: dictionary required".into());
-                };
-                if name == "known" {
-                    self.push(Value::Bool(
+                match (self.pop()?, name) {
+                    (Value::Dict(id), "known") => self.push(Value::Bool(
                         self.dictionaries[id].value.contains_key(&key)
-                            || (id == 0 && operator(&key)),
-                    ))?;
-                } else {
-                    if id == 0 {
+                            || (id == 0 && self.has_operator(&key)),
+                    ))?,
+                    (Value::PageDevice(id), "known") => {
+                        self.page_device.get(id, &key)?;
+                        self.push(Value::Bool(true))?;
+                    }
+                    (Value::Dict(0), _) => {
                         return Err("PostScript invalidaccess: systemdict is read-only".into());
                     }
-                    self.dictionaries[id].value.remove(&key);
+                    (Value::PageDevice(_), _) => return Err(device::READ_ONLY.into()),
+                    (Value::Dict(id), _) => {
+                        self.dictionaries[id].value.remove(&key);
+                    }
+                    _ => return Err("PostScript typecheck: dictionary required".into()),
                 }
             }
             "put" => {
@@ -689,6 +709,7 @@ impl Vm {
                         let key = self.key(key)?;
                         self.store(id, key, value)?;
                     }
+                    Value::PageDevice(_) => return Err(device::READ_ONLY.into()),
                     Value::Array(id, _) => {
                         let Value::Int(i) = key else {
                             return Err("PostScript typecheck: integer index required".into());
@@ -741,10 +762,12 @@ impl Vm {
                             .get(&key)
                             .cloned()
                             .or_else(|| {
-                                (id == 0 && operator(&key)).then(|| Value::Operator(key.clone()))
+                                (id == 0 && self.has_operator(&key))
+                                    .then(|| Value::Operator(key.clone()))
                             })
                             .ok_or("PostScript undefined dictionary key")?
                     }
+                    Value::PageDevice(id) => self.page_device.get(id, &self.key(key)?)?.clone(),
                     Value::Array(id, _) => {
                         let Value::Int(i) = key else {
                             return Err("PostScript typecheck: integer index required".into());
@@ -828,6 +851,7 @@ impl Vm {
                         return Err("PostScript systemdict enumeration is not implemented".into());
                     }
                     Value::Dict(id) => self.dictionaries[id].value.len(),
+                    Value::PageDevice(_) => return Err(device::NO_ENUMERATION.into()),
                     Value::Name(n, _) => n.len(),
                     _ => return Err("PostScript typecheck: length".into()),
                 };
@@ -875,6 +899,9 @@ impl Vm {
             "forall" => {
                 let p = self.procedure()?;
                 let v = self.pop()?;
+                if matches!(v, Value::PageDevice(_)) {
+                    return Err(device::NO_ENUMERATION.into());
+                }
                 if !matches!(v, Value::Array(..) | Value::String(..)) {
                     return Err("PostScript forall supports arrays/strings only".into());
                 }
@@ -1005,7 +1032,7 @@ impl Vm {
                     Value::Operator(_) => "operatortype",
                     Value::String(..) => "stringtype",
                     Value::Array(..) => "arraytype",
-                    Value::Dict(_) => "dicttype",
+                    Value::Dict(_) | Value::PageDevice(_) => "dicttype",
                     Value::Save(_) => "savetype",
                     Value::Mark => "marktype",
                 };
@@ -1014,6 +1041,8 @@ impl Vm {
             }
             "search" => self.search()?,
             "pdfmark" => self.pdfmark()?,
+            "currentpagedevice" => self.current_page_device()?,
+            "setpagedevice" => self.set_page_device()?,
             "cvn" => {
                 let Value::String(id, start, len) = self.pop()? else {
                     return Err("PostScript typecheck: cvn".into());

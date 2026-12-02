@@ -889,11 +889,11 @@ fn render_cached(
         put!(body, " >> /Contents {content_id} 0 R");
         page_images.write_group(&mut body);
         let page_marks = special_handler.take_pdf_marks();
-        if !page_marks.0.is_empty() {
+        if !page_marks.is_empty() {
             marks.get_or_insert_with(MarkWriter::default).collect(
                 page_marks,
                 &mut next_id,
-                Some(&mut body),
+                Some((page_index, &mut body)),
             )?;
         }
         body.extend_from_slice(b" >>\n");
@@ -906,7 +906,7 @@ fn render_cached(
     }
     special_handler.end_document()?;
     let last_marks = special_handler.take_pdf_marks();
-    if !last_marks.0.is_empty() {
+    if !last_marks.is_empty() {
         marks
             .get_or_insert_with(MarkWriter::default)
             .collect(last_marks, &mut next_id, None)?;

@@ -4,9 +4,89 @@ use crate::Pdf;
 use crate::source::allocate_id;
 use std::{collections::BTreeMap, io::Write};
 
+pub(crate) mod structure;
+use structure::{StructureMark, StructureTree};
+
 #[derive(Default)]
 #[doc(hidden)]
-pub struct SourcePdfMarks(pub(super) Vec<PdfMark>);
+pub struct SourcePdfMarks {
+    pub(super) marks: Vec<PdfMark>,
+    pub(super) coverage: PageContentCoverage,
+    pub(super) document_uuid: Option<DeviceUuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeviceUuid(String);
+
+impl DeviceUuid {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if !(1..=39).contains(&bytes.len())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err("unsupported setpagedevice UUID: expected 1..39 ASCII letters, digits, periods, underscores or hyphens".into());
+        }
+        Ok(Self(
+            String::from_utf8(bytes.to_vec()).expect("validated ASCII UUID"),
+        ))
+    }
+
+    fn write_xmp(
+        &self,
+        pdf: &mut Pdf,
+        catalog: &mut Vec<u8>,
+        next: &mut u32,
+    ) -> Result<(), String> {
+        let id = allocate_id(next)?;
+        let packet = format!(
+            concat!(
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n",
+                "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
+                "<rdf:Description rdf:about=\"\" xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" ",
+                "xmpMM:DocumentID=\"uuid:{}\"/>\n</rdf:RDF>\n</x:xmpmeta>\n"
+            ),
+            self.0
+        );
+        pdf.stream_with_entries(
+            id,
+            packet.as_bytes(),
+            None,
+            b" /Type /Metadata /Subtype /XML",
+        );
+        put!(catalog, " /Metadata {id} 0 R");
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum McidKind {
+    Content,
+    Artifact,
+}
+
+#[derive(Default)]
+pub(super) struct PageContentCoverage {
+    pub mcids: BTreeMap<u32, McidKind>,
+    pub unowned_paint: bool,
+    pub ambiguous_text: bool,
+    pub overlapping_paint: bool,
+}
+
+impl PageContentCoverage {
+    fn is_empty(&self) -> bool {
+        self.mcids.is_empty()
+            && !self.unowned_paint
+            && !self.ambiguous_text
+            && !self.overlapping_paint
+    }
+}
+
+impl SourcePdfMarks {
+    pub(super) fn is_empty(&self) -> bool {
+        self.marks.is_empty() && self.coverage.is_empty() && self.document_uuid.is_none()
+    }
+}
 
 pub(super) enum PdfMark {
     Link(Link),
@@ -14,6 +94,7 @@ pub(super) enum PdfMark {
     Outline(Outline),
     Info(BTreeMap<&'static str, Vec<u8>>),
     DocumentView(DocumentView),
+    Structure(StructureMark),
 }
 
 pub(super) struct Link {
@@ -57,6 +138,8 @@ pub(super) struct MarkWriter {
     outlines: Vec<Outline>,
     info: BTreeMap<&'static str, Vec<u8>>,
     view: DocumentView,
+    structure: StructureTree,
+    document_uuid: Option<DeviceUuid>,
 }
 
 impl MarkWriter {
@@ -64,11 +147,36 @@ impl MarkWriter {
         &mut self,
         marks: SourcePdfMarks,
         next: &mut u32,
-        page_body: Option<&mut Vec<u8>>,
+        mut page: Option<(usize, &mut Vec<u8>)>,
     ) -> Result<(), String> {
         let first = self.links.len();
-        for mark in marks.0 {
+        if let Some(uuid) = marks.document_uuid {
+            self.document_uuid = Some(uuid);
+        }
+        if !marks.coverage.is_empty() {
+            let (index, _) = page.as_ref().ok_or("PDF paint outside a native page")?;
+            self.structure.record_coverage(*index, marks.coverage);
+        }
+        for mark in marks.marks {
             match mark {
+                PdfMark::Structure(mark) => {
+                    if let StructureMark::Page {
+                        index,
+                        parents,
+                        tabs,
+                    } = &mark
+                    {
+                        let (_, body) = page
+                            .as_mut()
+                            .filter(|(p, _)| p == index)
+                            .ok_or("pdfmark {ThisPage} requires its active native page")?;
+                        put!(body, " /StructParents {parents}");
+                        if *tabs {
+                            body.extend_from_slice(b" /Tabs /S");
+                        }
+                    }
+                    self.structure.collect(mark)?;
+                }
                 PdfMark::Link(link) => self.links.push((allocate_id(next)?, link)),
                 PdfMark::Destination(name, destination) => {
                     if self.destinations.len() >= 4095 {
@@ -96,7 +204,7 @@ impl MarkWriter {
             if links.len() > 8191 {
                 return Err("PDF /Annots exceeds the 8191-link page limit".into());
             }
-            let body = page_body.ok_or("PDF link emitted outside a native page")?;
+            let (_, body) = page.ok_or("PDF link emitted outside a native page")?;
             body.extend_from_slice(b" /Annots [");
             for (id, _) in links {
                 put!(body, " {id} 0 R");
@@ -144,6 +252,10 @@ impl MarkWriter {
         }
 
         let mut catalog = Vec::new();
+        self.structure.finish(&mut pdf, pages, next, &mut catalog)?;
+        if let Some(uuid) = self.document_uuid {
+            uuid.write_xmp(&mut pdf, &mut catalog, next)?;
+        }
         if !self.destinations.is_empty() {
             let id = allocate_id(next)?;
             body.clear();

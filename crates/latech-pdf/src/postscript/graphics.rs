@@ -14,7 +14,7 @@ pub(crate) enum Draw {
     EndMarkedContent,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Segment {
     Move([f64; 2]),
     Line([f64; 2]),
@@ -22,13 +22,13 @@ enum Segment {
     Close,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Clip {
     path: Vec<Segment>,
     even_odd: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct NativeGlyph {
     capability: usize,
     slot: u8,
@@ -36,7 +36,7 @@ struct NativeGlyph {
     base: [f64; 2],
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Dash {
     // PostScript returns the original array from currentdash, while the
     // stroke pattern uses the numbers captured when setdash executed.
@@ -45,7 +45,7 @@ struct Dash {
     phase: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct State {
     ctm: Matrix,
     point: Option<[f64; 2]>,
@@ -91,6 +91,7 @@ pub(super) struct Saved {
     dictionaries: Vec<Composite<BTreeMap<Rc<str>, Value>>>,
     arrays: Vec<Composite<Vec<Value>>>,
     strings: Vec<Composite<Vec<u8>>>,
+    page_device_snapshots: usize,
     state: State,
     stack: Vec<State>,
 }
@@ -102,6 +103,7 @@ pub(super) struct Graphics {
     stack: Vec<State>,
     output_scale: f64,
     draws: Vec<(usize, Draw)>,
+    drew: bool,
     showpages: usize,
     glyph_generation: usize,
     active_glyph: Option<usize>,
@@ -128,12 +130,17 @@ impl Graphics {
             stack: Vec::new(),
             output_scale: 1.,
             draws: Vec::new(),
+            drew: false,
             showpages: 0,
             glyph_generation: 0,
             active_glyph: None,
             revision: 0,
             encapsulated: false,
         }
+    }
+
+    pub(super) fn permits_device_setup(&self) -> bool {
+        !self.drew && self.stack.is_empty() && self.state == State::new(self.default)
     }
 }
 
@@ -211,6 +218,7 @@ impl Vm {
         figure.run(source)?;
         self.work = figure.work;
         self.bytes = figure.bytes;
+        self.graphics.drew |= figure.graphics.drew;
         self.graphics.draws.append(&mut figure.graphics.draws);
         Ok(())
     }
@@ -404,6 +412,7 @@ impl Vm {
         };
         self.charge(bytes + std::mem::size_of::<(usize, Draw)>())?;
         self.graphics.draws.push((self.graphics.showpages, draw));
+        self.graphics.drew = true;
         Ok(())
     }
 
@@ -720,6 +729,7 @@ impl Vm {
                     dictionaries: self.dictionaries.clone(),
                     arrays: self.arrays.clone(),
                     strings: self.strings.clone(),
+                    page_device_snapshots: self.page_device.snapshot_count(),
                     state: self.graphics.state.clone(),
                     stack: self.graphics.stack.clone(),
                 };
@@ -740,6 +750,7 @@ impl Vm {
                     Value::Dict(i) => *i < saved.dictionaries.len() || self.dictionaries[*i].global,
                     Value::Array(i, _) => *i < saved.arrays.len() || self.arrays[*i].global,
                     Value::String(i, ..) => *i < saved.strings.len() || self.strings[*i].global,
+                    Value::PageDevice(i) => *i < saved.page_device_snapshots,
                     Value::Save(i) => *i < id,
                     _ => true,
                 };
@@ -782,6 +793,8 @@ impl Vm {
                 }
                 self.graphics.state = saved.state;
                 self.graphics.stack = saved.stack;
+                self.page_device
+                    .restore_snapshots(saved.page_device_snapshots);
                 for later in &mut self.saves[id..] {
                     *later = None;
                 }

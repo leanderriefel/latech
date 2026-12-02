@@ -3,7 +3,7 @@
 use crate::{
     SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule, SourcePdfOptions,
     SourceSpecial, SourceSpecialHandler,
-    pdfmark::SourcePdfMarks,
+    pdfmark::{McidKind, PageContentCoverage, SourcePdfMarks},
     postscript::{Draw, Vm},
 };
 use latech_core::Origin;
@@ -66,8 +66,60 @@ pub struct DvipsBackend<R> {
 
 #[derive(Default)]
 struct MarkedContentPage {
-    openings: Vec<Option<Origin>>,
-    mcids: BTreeSet<u32>,
+    openings: Vec<ContentScope>,
+    coverage: PageContentCoverage,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ContentScope {
+    origin: Option<Origin>,
+    owner: Option<McidKind>,
+    inside_competing_owner: bool,
+}
+
+impl MarkedContentPage {
+    fn scope(&self) -> ContentScope {
+        self.openings.last().copied().unwrap_or_default()
+    }
+
+    fn begin(
+        &mut self,
+        tag: &str,
+        mcid: Option<u32>,
+        origin: Option<Origin>,
+    ) -> Result<(), String> {
+        use McidKind::{Artifact, Content};
+        let parent = self.scope();
+        let declared = if tag == "Artifact" {
+            Some(Artifact)
+        } else {
+            mcid.map(|_| Content)
+        };
+        let owner = if parent.owner == Some(Artifact) {
+            parent.owner
+        } else {
+            declared.or(parent.owner)
+        };
+        if let (Some(mcid), Some(kind)) = (mcid, owner)
+            && self.coverage.mcids.insert(mcid, kind).is_some()
+        {
+            return Err(format!("duplicate pdfmark /MCID {mcid} on this page"));
+        }
+        self.openings.push(ContentScope {
+            origin,
+            owner,
+            inside_competing_owner: parent.inside_competing_owner
+                || (parent.owner == Some(Content) && declared.is_some()),
+        });
+        Ok(())
+    }
+
+    fn paint(&mut self, glyph: bool) {
+        let scope = self.scope();
+        self.coverage.unowned_paint |= scope.owner.is_none();
+        self.coverage.ambiguous_text |= glyph && scope.owner != Some(McidKind::Artifact);
+        self.coverage.overlapping_paint |= scope.inside_competing_owner;
+    }
 }
 
 impl<R: SourceBackendResources> DvipsBackend<R> {
@@ -156,16 +208,13 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
             }
             match draw {
                 Draw::BeginMarkedContent { tag, mcid } => {
+                    self.marked_content.begin(&tag, mcid, self.failure_origin)?;
                     let tag = crate::pdf_name(&tag);
                     if let Some(mcid) = mcid {
-                        if !self.marked_content.mcids.insert(mcid) {
-                            return Err(format!("duplicate pdfmark /MCID {mcid} on this page"));
-                        }
                         writeln!(content, "/{tag} << /MCID {mcid} >> BDC").unwrap();
                     } else {
                         writeln!(content, "/{tag} BMC").unwrap();
                     }
-                    self.marked_content.openings.push(self.failure_origin);
                 }
                 Draw::EndMarkedContent => {
                     self.marked_content
@@ -174,8 +223,12 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
                         .ok_or("/EMC pdfmark without an open marked-content sequence")?;
                     content.extend_from_slice(b"EMC\n");
                 }
-                Draw::Graphics(bytes) => content.extend_from_slice(&bytes),
+                Draw::Graphics(bytes) => {
+                    self.marked_content.paint(false);
+                    content.extend_from_slice(&bytes);
+                }
                 Draw::Glyph { prefix, matrix } => {
+                    self.marked_content.paint(true);
                     let glyph = glyph.ok_or(
                         "PostScript emitted a glyph outside its explicit native font capability",
                     )?;
@@ -447,8 +500,8 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             return Err("PostScript eop must emit exactly one page".into());
         }
         self.emit(None, content)?;
-        if let Some(origin) = self.marked_content.openings.last() {
-            self.failure_origin = *origin;
+        if let Some(scope) = self.marked_content.openings.last() {
+            self.failure_origin = scope.origin;
             return Err("unclosed pdfmark marked-content sequence at end of page".into());
         }
         self.vm.set_pdf_mark_page(None);
@@ -471,7 +524,10 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
     }
 
     fn take_pdf_marks(&mut self) -> SourcePdfMarks {
-        self.vm.take_pdf_marks()
+        let mut marks = self.vm.take_pdf_marks();
+        marks.coverage = std::mem::take(&mut self.marked_content.coverage);
+        marks.document_uuid = self.vm.take_document_uuid();
+        marks
     }
 
     fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String> {
