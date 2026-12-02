@@ -166,7 +166,8 @@ impl TexEngine<'_> {
     /// after a well-formed `\errmessage`, an out-of-range value for
     /// `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register
     /// index in a shorthand definition, a glue order above `filll`, or
-    /// a standalone last-item query.
+    /// a standalone last-item query. During initialization, this also recovers
+    /// from bad `\patterns` tokens, nonletters, and duplicates.
     /// A snapshot retains its interaction value without retaining host opt-in.
     pub fn enable_error_recovery(&mut self, mode: TexInteractionMode) -> Result<(), &'static str> {
         if self.raw_tokens != 0 || self.runtime.finished {

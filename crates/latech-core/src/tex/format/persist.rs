@@ -4,7 +4,7 @@ use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION, MAX_NATIVE_FORMA
 use super::*;
 use crate::{
     BinarySource, ExpansionTrace, ExpansionTraces, RawSourceSnapshot, SourceFile,
-    source::MAX_FORMAT_TRACE_ENTRIES,
+    source::{DefinitionIndex, MAX_FORMAT_TRACE_ENTRIES},
 };
 
 const MAGIC: &[u8; 8] = b"LTFMT\0\r\n";
@@ -510,26 +510,30 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
     }
     reader.source_map.main_source = main_source;
     let count = reader.count(MAX_FORMAT_TRACE_ENTRIES, 44)?;
-    let trace_bytes = count * std::mem::size_of::<ExpansionTrace>();
+    let trace_bytes = ExpansionTraces::decode_budget(count);
     reader.claim(trace_bytes)?;
     let mut expansions = ExpansionTraces::with_capacity(count)?;
-    for index in 0..count {
-        let call = reader.raw_origin()?;
-        let definition = reader.raw_origin()?;
-        let name = reader.name_id()?;
-        if call.expansion.is_some_and(|id| id as usize >= index)
-            || definition.expansion.is_some_and(|id| id as usize >= index)
-        {
-            return reader.fail("non-ancestral expansion provenance edge");
+    {
+        let mut definitions = DefinitionIndex::default();
+        for index in 0..count {
+            let call = reader.raw_origin()?;
+            let definition = reader.raw_origin()?;
+            let name = reader.name_id()?;
+            if call.expansion.is_some_and(|id| id as usize >= index)
+                || definition.expansion.is_some_and(|id| id as usize >= index)
+            {
+                return reader.fail("non-ancestral expansion provenance edge");
+            }
+            expansions.push(
+                ExpansionTrace {
+                    call,
+                    definition,
+                    name,
+                },
+                &mut definitions,
+                trace_bytes,
+            )?;
         }
-        expansions.push(
-            ExpansionTrace {
-                call,
-                definition,
-                name,
-            },
-            trace_bytes,
-        )?;
     }
     reader.source_map.expansions = expansions;
     let count = reader.count(2048, 36)?;

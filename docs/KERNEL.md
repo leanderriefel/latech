@@ -683,7 +683,10 @@ INITEX executes `\patterns` and `\hyphenation`. Global language tables use curre
 lccodes, live macro expansion, period sentinels, alternating digit weights and
 TeX's 63-symbol truncation. Protected macros expand in this scanner. Exceptions
 override patterns, including an empty break list; later exceptions replace earlier
-ones. Duplicate nonzero patterns are located fatal errors in this headless engine.
+ones. A bad pattern token, zero lccode, or duplicate pattern stops execution by
+default. With noninteractive recovery enabled, `\patterns` skips the bad token,
+keeps a zero lccode as a boundary marker, or replaces the old pattern weights.
+Each recovery reports an error.
 Effective table languages clamp values outside 1–255 to zero; the stored
 `\language` integer stays unchanged.
 
@@ -762,13 +765,15 @@ metadata is additional. Oversized or excess snapshots use transient indexes.
 This keeps distinct generated snapshots separate even when they share a path,
 and preserves message order and output publication behavior.
 
-Expansion provenance stores byte spans and ancestry links in compact immutable
-records. Document execution allocates separate call entries and limits the
-combined reserved capacity for records and wide spans to the space of one
-million unpacked records. Initialization also caps saved provenance at one million entries.
-It shares identical source contexts and reuses a completed self tail context
-when no pending execution state refers to it. Live nested calls retain
-distinct contexts.
+Expansion provenance preserves call IDs in creation order. Native jobs share
+exact macro definitions by name, byte span, and ancestry. WASM uses packed
+inline records to fit dense definitions within its 36 MB trace budget. Each
+arena counts packed records, wide span endpoints, and any definition lookup
+against the space of one million unpacked records. Format snapshots store
+expanded records and cap initialization provenance at one million entries.
+Expansion provenance shares identical source contexts and reuses a completed
+self tail context when no pending execution state refers to it. Live nested
+calls retain distinct contexts.
 Local macro/control, count, category and token-register assignments save one
 original value per identity per scope. Nested groups save independently, and
 global assignments update the saved values so later local changes restore the

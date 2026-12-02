@@ -9,7 +9,7 @@
 use super::{InputFrame, TexEngine};
 use crate::{
     CompileError, ExpansionTrace, Origin,
-    source::{MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES},
+    source::{DefinitionIndex, MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES},
 };
 use std::collections::HashMap;
 
@@ -23,6 +23,7 @@ struct Identity {
 #[derive(Default)]
 pub(super) struct State {
     identities: HashMap<Identity, u32>,
+    definitions: DefinitionIndex,
 }
 
 impl TexEngine<'_> {
@@ -48,6 +49,7 @@ impl TexEngine<'_> {
                     definition,
                     name,
                 },
+                &mut self.provenance.definitions,
                 MAX_TRACE_BYTES,
             )
             .map_err(|message| self.source_map.error(call, message))

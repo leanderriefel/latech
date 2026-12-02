@@ -5,8 +5,9 @@
 //! sorted-edge trie retains integer weights and immutable definition origins.
 //! Paragraph eligibility and font-aware reconstitution have separate owners.
 
+use super::diagnostics::PatternError;
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
-use crate::{CompileError, Origin, TraceNote};
+use crate::{CompileError, Origin};
 use std::collections::HashMap;
 
 const MAX_WORD: usize = 63;
@@ -419,7 +420,13 @@ impl TexEngine<'_> {
                 let item_origin = first.unwrap_or(origin);
                 match command {
                     Command::Patterns if !letters.is_empty() => {
-                        self.insert_hyphenation_pattern(lang, &letters, &mut values, item_origin)?;
+                        self.insert_hyphenation_pattern(
+                            lang,
+                            &letters,
+                            &mut values,
+                            item_origin,
+                            token.origin,
+                        )?;
                     }
                     Command::Exceptions if letters.len() > 1 => {
                         if !self
@@ -460,7 +467,6 @@ impl TexEngine<'_> {
                 first = None;
                 continue;
             }
-            first.get_or_insert(token.origin);
             let character = match token.kind {
                 TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => character,
                 _ if command == Command::Exceptions && !self.raw_noexpand => {
@@ -477,12 +483,17 @@ impl TexEngine<'_> {
                             .error(token.origin, "improper hyphenation exception token"));
                     }
                 }
+                _ if command == Command::Patterns => {
+                    self.recover_pattern_error(PatternError::BadToken, token.origin)?;
+                    continue;
+                }
                 _ => {
                     return Err(self
                         .source_map
                         .error(token.origin, "bad hyphenation pattern token"));
                 }
             };
+            first.get_or_insert(token.origin);
             if command == Command::Exceptions && character == '-' {
                 if letters.len() < MAX_WORD {
                     positions |= 1_u64 << letters.len();
@@ -498,11 +509,15 @@ impl TexEngine<'_> {
             }
             let lowercase = if command == Command::Patterns && character == '.' {
                 '\0'
+            } else if let Some(lowercase) = self.hyphenation_lowercase(character) {
+                lowercase
+            } else if command == Command::Patterns {
+                self.recover_pattern_error(PatternError::Nonletter, token.origin)?;
+                '\0'
             } else {
-                self.hyphenation_lowercase(character).ok_or_else(|| {
-                    self.source_map
-                        .error(token.origin, "hyphenation character has zero lccode")
-                })?
+                return Err(self
+                    .source_map
+                    .error(token.origin, "hyphenation character has zero lccode"));
             };
             // TeX consumes but truncates symbols after its 63-symbol bound.
             if letters.len() < MAX_WORD {
@@ -519,6 +534,7 @@ impl TexEngine<'_> {
         letters: &[char],
         values: &mut [u8],
         origin: Origin,
+        delimiter: Origin,
     ) -> Result<(), CompileError> {
         if letters.first() == Some(&'\0') {
             values[0] = 0;
@@ -533,23 +549,23 @@ impl TexEngine<'_> {
                 .insert_edge(node, character)
                 .map_err(|message| self.source_map.error(origin, message))?;
         }
-        if let Some(previous) = &self.hyphenation.nodes[node].weights {
-            let mut error = self
-                .source_map
-                .error(origin, "duplicate hyphenation pattern");
-            error.notes.push(TraceNote {
-                span: previous.origin.span,
-                message: "previous nonzero pattern defined here".into(),
-            });
-            return Err(error);
+        let previous = self.hyphenation.nodes[node]
+            .weights
+            .as_ref()
+            .map(|weights| weights.origin);
+        if let Some(previous) = previous {
+            self.recover_pattern_error(PatternError::Duplicate { origin, previous }, delimiter)?;
         }
-        if values.iter().any(|&weight| weight != 0) {
-            self.hyphenation.nodes[node].weights = Some(Weights {
-                values: values.to_vec(),
-                origin,
-            });
-            self.hyphenation.patterns += 1;
+        let weights = values.iter().any(|&weight| weight != 0).then(|| Weights {
+            values: values.to_vec(),
+            origin,
+        });
+        match (previous, weights.as_ref()) {
+            (None, Some(_)) => self.hyphenation.patterns += 1,
+            (Some(_), None) => self.hyphenation.patterns -= 1,
+            _ => {}
         }
+        self.hyphenation.nodes[node].weights = weights;
         Ok(())
     }
 }

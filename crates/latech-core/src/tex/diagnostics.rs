@@ -6,7 +6,7 @@ use super::{
     BodyItem, CatCode, InputFrame, Key, Macro, Meaning, MissingNumber, Primitive, TexEngine,
     TexToken, TexTokenKind,
 };
-use crate::{CompileError, Origin, RecoveredTexError, SourceText};
+use crate::{CompileError, Origin, RecoveredTexError, SourceText, TraceNote};
 
 const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
 const MAX_JOB_DIAGNOSTIC_BYTES: usize = 16 * 1024 * 1024;
@@ -42,6 +42,12 @@ const ILLEGAL_MODE_HELP: &str = concat!(
 pub(super) enum IntegerRangeError {
     MathCharacter(i64),
     FontScale(i64),
+}
+
+pub(super) enum PatternError {
+    BadToken,
+    Nonletter,
+    Duplicate { origin: Origin, previous: Origin },
 }
 
 enum RecoverableError {
@@ -177,6 +183,46 @@ impl TexEngine<'_> {
             recovery,
             origin,
         )
+    }
+
+    pub(super) fn recover_pattern_error(
+        &mut self,
+        error: PatternError,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if let Some(recovery) = self.runtime.active_error_recovery() {
+            let message = match error {
+                PatternError::BadToken => format!("Bad {}patterns", self.escape_prefix()),
+                PatternError::Nonletter => "Nonletter".into(),
+                PatternError::Duplicate { .. } => "Duplicate pattern".into(),
+            };
+            return self.report_recovered_error(
+                RecoverableError::BuiltIn {
+                    message,
+                    help: "(See Appendix H.)",
+                },
+                recovery,
+                origin,
+            );
+        }
+        Err(match error {
+            PatternError::BadToken => self
+                .source_map
+                .error(origin, "bad hyphenation pattern token"),
+            PatternError::Nonletter => self
+                .source_map
+                .error(origin, "hyphenation character has zero lccode"),
+            PatternError::Duplicate { origin, previous } => {
+                let mut error = self
+                    .source_map
+                    .error(origin, "duplicate hyphenation pattern");
+                error.notes.push(TraceNote {
+                    span: previous.span,
+                    message: "previous nonzero pattern defined here".into(),
+                });
+                error
+            }
+        })
     }
 
     pub(super) fn report_illegal_mode(

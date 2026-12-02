@@ -1,6 +1,6 @@
 mod expansions;
 pub use expansions::ExpansionTraces;
-pub(crate) use expansions::{MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES};
+pub(crate) use expansions::{DefinitionIndex, MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES};
 
 pub(crate) const SCANTOKENS_SOURCE_PREFIX: &str = "latech:scantokens/";
 
