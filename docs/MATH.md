@@ -33,7 +33,7 @@ macro definitions; see [its API documentation](../packages/latech-math/README.md
 | Accents | Hats/tildes, bars, vectors, dots, breve/check/acute/grave, over/underlines, arrows, braces, `overset`/`underset`/`stackrel` |
 | Tables | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `gathered`, `substack`; `array` with literal l/c/r column alignment |
 | Layout helpers | Explicit math spacing, bounded dimensions in `hspace`/`kern`/`mkern`/`mskip`, `phantom`/`hphantom`/`vphantom`, `smash` with optional t/b selection, `boxed`/`fbox`, negation and atom-class overrides |
-| Styles and text | Display/text/script/scriptscript styles; `mathrm`, `mathit`, `mathbf`, `boldsymbol`, `mathnormal`; literal `text`/`mbox` |
+| Styles and text | Display/text/script/scriptscript styles and `mathchoice`; `mathrm`, `mathit`, `mathbf`, `boldsymbol`, `mathnormal`; literal `text`/`mbox` |
 | Symbols | Greek, relations, binary operators, arrows, delimiters, logic, set symbols, dots, and native composites for common missing glyphs |
 
 `latech_core::math_commands()` exposes the registry for tooling. Registration does
@@ -47,6 +47,12 @@ MATH variants. These approximations need further typography work.
 
 Duplicate scripts, unmatched delimiters/environments, missing arguments, invalid
 dimensions, unsupported commands/glyphs, and resource limits return source errors.
+`\mathchoice{display}{text}{script}{scriptscript}` parses all four branches and
+renders the branch for the current math style. Fractions, scripts, and explicit
+style declarations can change which branch applies. Ordinary matrix cells use text
+style, `smallmatrix` cells use script style, and `aligned` and `gathered` cells use
+display style. The bodies of `\boxed`, `\overbrace`, and `\underbrace` also use
+display style.
 MathML/SVG text is XML-escaped. Macro errors retain invocation and definition notes. Native composed symbols
 extract as constituent glyphs/rules in PDF; semantic MathML retains the intended
 operator. Phantom content reserves geometry without painting its source text.

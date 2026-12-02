@@ -1267,19 +1267,23 @@ impl<'a> TexEngine<'a> {
             if !frozen {
                 if let Some(primitive) = self.primitive_meaning(token.kind) {
                     self.check_native_primitive_callback(primitive, token.origin)?;
-                }
-                if self.primitive_meaning(token.kind) == Some(Primitive::ExplicitSpace) {
-                    // This is TeX's unexpandable ex_space command, including
-                    // let aliases. The existing text/box consumers take its
-                    // canonical token; source math consumes it above.
-                    let id = self.intern(" ");
-                    if let Some(token) = self.emit_token(TexToken {
-                        kind: TexTokenKind::Control(id),
-                        origin: token.origin,
-                    })? {
-                        return Ok(Some(token));
+                    // Frontends consume these commands by name. Resolve let
+                    // aliases here after source math has handled primitives.
+                    let canonical_name = match primitive {
+                        Primitive::ExplicitSpace => Some(" "),
+                        Primitive::Math(math_execution::Command::Choice) => Some("mathchoice"),
+                        _ => None,
+                    };
+                    if let Some(name) = canonical_name {
+                        let id = self.intern(name);
+                        if let Some(token) = self.emit_token(TexToken {
+                            kind: TexTokenKind::Control(id),
+                            origin: token.origin,
+                        })? {
+                            return Ok(Some(token));
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 if let Some(Primitive::Callback(command)) = self.primitive_meaning(token.kind) {
                     self.box_execution_boundary(token.origin)?;

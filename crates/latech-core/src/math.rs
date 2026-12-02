@@ -152,6 +152,8 @@ enum MathStyle {
     ScriptScript,
 }
 impl MathStyle {
+    const CHOICE_ORDER: [Self; 4] = [Self::Display, Self::Text, Self::Script, Self::ScriptScript];
+
     fn mathml(self, body: &str) -> String {
         let display = self == Self::Display;
         let level = match self {
@@ -650,6 +652,7 @@ const COMMANDS: &[&str] = &[
     "textstyle",
     "scriptstyle",
     "scriptscriptstyle",
+    "mathchoice",
     "limits",
     "nolimits",
     "displaylimits",
@@ -793,7 +796,8 @@ struct Parser<'a, 'f> {
     cursor: usize,
     depth: usize,
     map: &'a SourceMap,
-    font: &'f Font<'f>,
+    // Unselected choices still parse, without looking up glyphs.
+    font: Option<&'f Font<'f>>,
     style: MathStyle,
     variant: Variant,
     // CFF has no glyf header bounds. Cache only its decoded ink bounds for this
@@ -828,23 +832,28 @@ impl Parser<'_, '_> {
             |token| self.error(token.origin, message),
         )
     }
-    fn glyph_bounds(&self, id: u16, origin: Origin) -> Result<[f32; 4], CompileError> {
-        if self.font.outline_format() == FontOutlineFormat::TrueType {
-            return glyph_bounds(self.font, id)
+    fn glyph_bounds(
+        &self,
+        font: &Font<'_>,
+        id: u16,
+        origin: Origin,
+    ) -> Result<[f32; 4], CompileError> {
+        if font.outline_format() == FontOutlineFormat::TrueType {
+            return glyph_bounds(font, id)
                 .ok_or_else(|| self.error(origin, "invalid TrueType mathematical glyph bounds"));
         }
         let mut cache = self.cff_bounds.borrow_mut();
         if let Some(bounds) = cache.0.get(&id) {
             return Ok(*bounds);
         }
-        let outline = self.font.outline(id).map_err(|message| {
+        let outline = font.outline(id).map_err(|message| {
             self.error(origin, format!("CFF mathematical glyph outline: {message}"))
         })?;
         let points = cache.1 + outline.point_count();
         if points > 2 * 1024 * 1024 {
             return Err(self.error(origin, "math CFF bounds outline point limit exceeded"));
         }
-        let units = f32::from(self.font.units_per_em());
+        let units = f32::from(font.units_per_em());
         let bounds = if outline.is_empty() {
             [0.0; 4]
         } else {
@@ -858,6 +867,9 @@ impl Parser<'_, '_> {
         Ok(bounds)
     }
     fn glyph(&self, raw: char, origin: Origin, atom_class: Class) -> Result<MathBox, CompileError> {
+        let Some(font) = self.font else {
+            return Ok(MathBox::default());
+        };
         if raw.is_control() || matches!(raw as u32, 0x300..=0x36f | 0x590..=0x8ff) {
             return Err(self.error(
                 origin,
@@ -885,7 +897,7 @@ impl Parser<'_, '_> {
                 ),
             ));
         }
-        let Some(glyph) = self.font.glyph(c) else {
+        let Some(glyph) = font.glyph(c) else {
             if let Some(value) = self.constructed(c, origin, atom_class)? {
                 return Ok(value);
             }
@@ -902,7 +914,7 @@ impl Parser<'_, '_> {
                 ),
             ));
         };
-        let bounds = self.glyph_bounds(glyph.id, origin)?;
+        let bounds = self.glyph_bounds(font, glyph.id, origin)?;
         let em = self.style.em();
         let text = c.to_string();
         let range = Span {
@@ -957,7 +969,7 @@ impl Parser<'_, '_> {
                 x_scale: 1.0,
                 y_scale: 1.0,
             }],
-            width: f32::from(glyph.advance) / f32::from(self.font.units_per_em()) * em,
+            width: f32::from(glyph.advance) / f32::from(font.units_per_em()) * em,
             height: bounds[3].max(0.0) * em,
             depth: (-bounds[1]).max(0.0) * em,
             mathml: format!(
@@ -1427,6 +1439,10 @@ impl Parser<'_, '_> {
                         self.fraction(&name, token.origin)
                     }
                     "sqrt" => self.radical(token.origin),
+                    "mathchoice" => Err(self.error(
+                        token.origin,
+                        "\\mathchoice in a math argument requires a braced subformula",
+                    )),
                     "left" => self.paired(token.origin),
                     "right" | "middle" => Err(self.error(
                         token.origin,
@@ -1563,7 +1579,8 @@ impl Parser<'_, '_> {
                         Ok(Atom::new(value, Class::Ord))
                     }
                     "smash" => self.smash(token.origin),
-                    "boxed" | "fbox" => self.boxed(token.origin),
+                    "boxed" => self.boxed(MathStyle::Display),
+                    "fbox" => self.boxed(self.style),
                     "not" => self.negated(token.origin),
                     "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose"
                     | "mathpunct" | "mathinner" => {
@@ -1639,7 +1656,9 @@ impl Parser<'_, '_> {
                 value.append(self.space(self.style.em() / 6.0, origin));
             } else {
                 let mut glyph = self.glyph(c, origin, Class::Op)?;
-                glyph.pieces[0].italic = false;
+                if let Some(piece) = glyph.pieces.first_mut() {
+                    piece.italic = false;
+                }
                 value.append(glyph);
             }
         }
@@ -1771,7 +1790,9 @@ impl Parser<'_, '_> {
         let body = self.argument()?;
         let em = self.style.em();
         let mut root = self.glyph('√', origin, Class::Ord)?;
-        root.pieces[0].italic = false;
+        if let Some(piece) = root.pieces.first_mut() {
+            piece.italic = false;
+        }
         let bar_y = body.height + em * 0.09;
         let bottom = -body.depth - em * 0.03;
         let root_extent = (root.height + root.depth).max(em * 0.1);
@@ -1958,10 +1979,20 @@ impl Parser<'_, '_> {
         ))
     }
     fn accent(&mut self, name: &str, origin: Origin) -> Result<Atom, CompileError> {
-        let body = self.argument()?;
-        let em = self.style.em();
+        let brace = matches!(name, "overbrace" | "underbrace");
+        let body_style = if brace {
+            MathStyle::Display
+        } else {
+            self.style
+        };
+        let mut body = self.argument_style(body_style)?;
+        if body_style != self.style {
+            body.mathml = body_style.mathml(&body.mathml);
+        }
+        let em = body_style.em();
         let under = name.starts_with("under");
         let line = matches!(name, "overline" | "underline" | "bar");
+        let wide = name.starts_with("wide") || name.contains("arrow");
         let c = match name {
             "hat" | "widehat" => 'ˆ',
             "tilde" | "widetilde" => '˜',
@@ -1978,9 +2009,9 @@ impl Parser<'_, '_> {
             _ => '¯',
         };
         let mut accent = MathBox::default();
-        if name.ends_with("brace") {
-            accent = self.brace(body.width.max(em * 0.4), under, origin);
-        } else if !line {
+        if brace {
+            accent = Self::brace(body.width.max(em * 0.4), em, under, origin);
+        } else if !line && let Some(font) = self.font {
             let count = match name {
                 "ddot" => 2,
                 "dddot" => 3,
@@ -1993,8 +2024,8 @@ impl Parser<'_, '_> {
             for piece in &mut accent.pieces {
                 piece.italic = false;
             }
-            let id = self.font.glyph(c).expect("accent glyph validated").id;
-            let bottom = self.glyph_bounds(id, origin)?[1] * em;
+            let id = font.glyph(c).expect("accent glyph validated").id;
+            let bottom = self.glyph_bounds(font, id, origin)?[1] * em;
             // Accent glyphs sit high on their own baseline. Normalize their
             // ink bottom before stacking them, otherwise dots/hats float far
             // above the expression despite its correct box dimensions.
@@ -2003,8 +2034,6 @@ impl Parser<'_, '_> {
             }
             accent.height = (accent.height - bottom).max(0.0);
             accent.depth = 0.0;
-            let wide =
-                name.starts_with("wide") || name.contains("arrow") || name.ends_with("brace");
             if wide && accent.width > 0.0 {
                 let horizontal = (body.width / accent.width).max(1.0);
                 accent = accent.stretch(horizontal, 1.0);
@@ -2037,7 +2066,7 @@ impl Parser<'_, '_> {
             "<{tag} {}=\"true\">{}<mo stretchy=\"{}\">{}</mo></{tag}>",
             if under { "accentunder" } else { "accent" },
             body.mathml,
-            line || name.starts_with("wide") || name.contains("arrow") || name.ends_with("brace"),
+            line || wide || brace,
             escape_xml(&mark)
         );
         let mut value = MathBox {
@@ -2069,19 +2098,14 @@ impl Parser<'_, '_> {
         Ok(Atom {
             value,
             class: Class::Ord,
-            limits: if name.ends_with("brace") {
-                Limits::Always
-            } else {
-                Limits::Never
-            },
+            limits: if brace { Limits::Always } else { Limits::Never },
             style: self.style,
         })
     }
-    fn brace(&self, width: f32, under: bool, origin: Origin) -> MathBox {
+    fn brace(width: f32, em: f32, under: bool, origin: Origin) -> MathBox {
         // A native thin brace contour, sampled into the same rectangular
         // geometry used by PDF and SVG. This is independent of the regular
         // text font, which lacks the Unicode horizontal-brace glyphs.
-        let em = self.style.em();
         let extent = em * 0.22;
         let thickness = em * 0.028;
         let marker = if under { '}' } else { '{' };
@@ -2257,7 +2281,9 @@ impl Parser<'_, '_> {
                 _ => return Err(self.error(token.origin, "unsupported token in mathematical text")),
             };
             let mut glyph = self.glyph(c, token.origin, Class::Ord)?;
-            glyph.pieces[0].italic = false;
+            if let Some(piece) = glyph.pieces.first_mut() {
+                piece.italic = false;
+            }
             value.append(glyph);
         }
         Err(self.error(origin, "unclosed mathematical text argument"))
@@ -2347,8 +2373,11 @@ impl Parser<'_, '_> {
         }
         Ok(result)
     }
-    fn boxed(&mut self, _origin: Origin) -> Result<Atom, CompileError> {
-        let body = self.argument()?;
+    fn boxed(&mut self, body_style: MathStyle) -> Result<Atom, CompileError> {
+        let mut body = self.argument_style(body_style)?;
+        if body_style != self.style {
+            body.mathml = body_style.mathml(&body.mathml);
+        }
         let em = self.style.em();
         let pad = em * 0.18;
         let width = body.width + pad * 2.0;
@@ -2443,32 +2472,19 @@ impl Parser<'_, '_> {
         origin: Origin,
         substack: bool,
     ) -> Result<MathBox, CompileError> {
-        if !matches!(
-            name,
-            "matrix"
-                | "pmatrix"
-                | "bmatrix"
-                | "Bmatrix"
-                | "vmatrix"
-                | "Vmatrix"
-                | "cases"
-                | "aligned"
-                | "gathered"
-                | "smallmatrix"
-                | "substack"
-                | "array"
-        ) {
-            return Err(self.error(
-                origin,
-                format!("unsupported mathematical environment {name:?}"),
-            ));
-        }
-        if name == "smallmatrix" {
-            self.style = MathStyle::Script;
-        }
-        if matches!(name, "cases" | "array") {
-            self.style = MathStyle::Text;
-        }
+        let surrounding_style = self.style;
+        self.style = match name {
+            "aligned" | "gathered" => MathStyle::Display,
+            "smallmatrix" | "substack" => MathStyle::Script,
+            "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" | "cases"
+            | "array" => MathStyle::Text,
+            _ => {
+                return Err(self.error(
+                    origin,
+                    format!("unsupported mathematical environment {name:?}"),
+                ));
+            }
+        };
         self.skip_spaces();
         if matches!(name, "aligned" | "gathered" | "array") && self.peek_char('[') {
             return Err(self.error(
@@ -2717,7 +2733,9 @@ impl Parser<'_, '_> {
         }
         mathml.push_str("</mtable>");
         value.mathml = mathml;
-        if matches!(name, "smallmatrix" | "substack" | "cases" | "array") {
+        if self.style != surrounding_style
+            || matches!(name, "smallmatrix" | "substack" | "cases" | "array")
+        {
             value.mathml = self.style.mathml(&value.mathml);
         }
         let fences = match name {
@@ -2783,17 +2801,68 @@ impl Parser<'_, '_> {
         value.mathml = format!("<mrow>{}</mrow>", value.mathml);
         value
     }
+    fn math_choice(
+        &mut self,
+        origin: Origin,
+        initial_style: MathStyle,
+        atoms: &mut Vec<Atom>,
+    ) -> Result<(), CompileError> {
+        if self.depth >= MAX_MATH_NESTING {
+            return Err(self.error(origin, "math nesting limit exceeded"));
+        }
+        let style = self.style;
+        let font = self.font;
+        let mut selected_style = style;
+        let mut discarded = Vec::new();
+        self.depth += 1;
+        for branch in MathStyle::CHOICE_ORDER {
+            self.skip_spaces();
+            let open =
+                self.tokens.get(self.cursor).copied().ok_or_else(|| {
+                    self.error(origin, "math choice requires four braced branches")
+                })?;
+            if !matches!(open.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+                return Err(self.error(open.origin, "math choice branch requires an opening brace"));
+            }
+            self.cursor += 1;
+            self.style = branch;
+            let stop = Stop::Group(open.origin);
+            if branch == style {
+                self.font = font;
+                // TeX splices these atoms into the enclosing list, so their
+                // spacing classes and style declarations still apply there.
+                self.sequence_atoms(stop, initial_style, atoms)?;
+                selected_style = self.style;
+            } else {
+                self.font = None;
+                self.sequence_atoms(stop, branch, &mut discarded)?;
+                discarded.clear();
+            }
+            self.cursor += 1;
+        }
+        self.depth -= 1;
+        self.style = selected_style;
+        self.font = font;
+        Ok(())
+    }
+
     fn sequence(&mut self, stop: Stop) -> Result<MathBox, CompileError> {
         let style = self.style;
         let variant = self.variant;
-        let result = self.sequence_inner(stop);
+        let mut atoms = Vec::new();
+        let result = self.sequence_atoms(stop, style, &mut atoms);
         self.style = style;
         self.variant = variant;
-        result
+        result?;
+        Ok(self.compose(atoms))
     }
-    fn sequence_inner(&mut self, stop: Stop) -> Result<MathBox, CompileError> {
-        let initial_style = self.style;
-        let mut atoms = Vec::new();
+
+    fn sequence_atoms(
+        &mut self,
+        stop: Stop,
+        initial_style: MathStyle,
+        atoms: &mut Vec<Atom>,
+    ) -> Result<(), CompileError> {
         while let Some(token) = self.tokens.get(self.cursor).copied() {
             let name = self.name(token);
             let closing_group = matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup));
@@ -2810,7 +2879,7 @@ impl Parser<'_, '_> {
                 Stop::Substack(_) => cell_separator || closing_group,
             };
             if matched {
-                return Ok(self.compose(atoms));
+                return Ok(());
             }
             if closing_group {
                 return Err(self.error(token.origin, "unexpected closing math group"));
@@ -2819,20 +2888,38 @@ impl Parser<'_, '_> {
                 self.cursor += 1;
                 continue;
             }
-            if let Some(
-                name @ ("displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle"),
-            ) = name
-            {
-                self.style = match name {
-                    "displaystyle" => MathStyle::Display,
-                    "textstyle" => MathStyle::Text,
-                    "scriptstyle" => MathStyle::Script,
-                    _ => MathStyle::ScriptScript,
-                };
+            let style = match name {
+                Some("displaystyle") => Some(MathStyle::Display),
+                Some("textstyle") => Some(MathStyle::Text),
+                Some("scriptstyle") => Some(MathStyle::Script),
+                Some("scriptscriptstyle") => Some(MathStyle::ScriptScript),
+                Some("mathchoice") => {
+                    self.cursor += 1;
+                    self.math_choice(token.origin, initial_style, atoms)?;
+                    continue;
+                }
+                _ => None,
+            };
+            if let Some(style) = style {
+                self.style = style;
                 self.cursor += 1;
                 continue;
             }
-            let mut base = self.atom_context(true)?;
+            let mut base = if matches!(
+                token.kind,
+                TexTokenKind::Character(_, CatCode::Superscript | CatCode::Subscript)
+                    | TexTokenKind::Character('\'', CatCode::Other)
+            ) {
+                Atom::new(
+                    MathBox {
+                        mathml: "<mrow/>".into(),
+                        ..MathBox::default()
+                    },
+                    Class::Ord,
+                )
+            } else {
+                self.atom_context(true)?
+            };
             let mut upper: Option<MathBox> = None;
             let mut lower: Option<MathBox> = None;
             self.skip_spaces();
@@ -2902,7 +2989,7 @@ impl Parser<'_, '_> {
             }
         }
         match stop {
-            Stop::Eof => Ok(self.compose(atoms)),
+            Stop::Eof => Ok(()),
             Stop::Group(origin) => Err(self.error(origin, "unclosed mathematical group")),
             Stop::Paired(origin) => Err(self.error(origin, "left delimiter has no matching right")),
             Stop::Bracket(origin) => Err(self.error(origin, "unclosed mathematical root index")),
@@ -2978,7 +3065,7 @@ pub(crate) fn parse_with_display(
         cursor: 0,
         depth: 0,
         map,
-        font,
+        font: Some(font),
         style: if display {
             MathStyle::Display
         } else {
