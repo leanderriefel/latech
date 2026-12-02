@@ -136,9 +136,10 @@ unhinted: TrueType instruction bytecode is validated for bounds but not executed
 
 `Font::outline` decodes simple/composite TrueType contours, implied quadratic
 points, affine/point attachments and inherited composite metrics. `Font::rasterize`
-exposes individual glyph RGBA images. `encode_png_rgba` supplies native CRC,
-Adler and stored-DEFLATE PNG serialization without image or compression libraries.
-PNG output is deliberately uncompressed beyond the DEFLATE framing.
+exposes individual glyph RGBA images. `encode_png_rgba` writes lossless PNG
+with a native zlib and fixed-Huffman DEFLATE encoder. Small or
+incompressible inputs can use stored blocks. No image or compression library
+is required.
 
 Glyph rasters allow 4096 pixels per side/four million pixels. Whole expressions
 allow 16,384 per side/16 million pixels, 16,384 glyphs/rules, two million retained

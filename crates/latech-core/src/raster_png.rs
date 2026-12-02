@@ -1,7 +1,7 @@
 //! Native PNG encoding and decoding.
 
 mod decoder;
-use crate::deflate::adler32;
+use crate::deflate::encode_zlib;
 
 pub use decoder::{
     MAX_PNG_INPUT_BYTES, PngColor, PngError, PngImage, PngPixelDimensions, PngTransparency,
@@ -64,18 +64,7 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
         filtered.push(0); // Filter type None.
         filtered.extend_from_slice(row);
     }
-    let mut zlib = Vec::with_capacity(filtered.len() + filtered.len() / 65535 * 5 + 16);
-    zlib.extend_from_slice(&[0x78, 0x01]);
-    let blocks = filtered.chunks(65_535);
-    let count = blocks.len();
-    for (i, block) in blocks.enumerate() {
-        zlib.push(u8::from(i + 1 == count)); // Stored block, byte-aligned.
-        let len = block.len() as u16;
-        zlib.extend_from_slice(&len.to_le_bytes());
-        zlib.extend_from_slice(&(!len).to_le_bytes());
-        zlib.extend_from_slice(block);
-    }
-    zlib.extend_from_slice(&adler32(&filtered).to_be_bytes());
+    let zlib = encode_zlib(&filtered);
     let mut output = Vec::with_capacity(zlib.len() + 57);
     output.extend_from_slice(SIGNATURE);
     let mut header = [0_u8; 13];

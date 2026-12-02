@@ -1,0 +1,193 @@
+//! Zlib framing with fixed-Huffman DEFLATE and a stored-block fallback.
+
+use super::{DISTANCES, END_OF_BLOCK, LENGTH_EXTRA, LENGTHS, adler32};
+
+const STORED_BLOCK: usize = 65_535;
+const WINDOW: usize = 32_768;
+const MAX_MATCH: usize = 258;
+const MIN_MATCH: usize = 4;
+const HEADER: [u8; 2] = [0x78, 0x01];
+
+pub(crate) fn encode_zlib(input: &[u8]) -> Vec<u8> {
+    let stored_size = input.len() + input.len().max(1).div_ceil(STORED_BLOCK) * 5 + 6;
+    let compressed = if (256..=u32::MAX as usize).contains(&input.len())
+        && (input.len() <= 16 * 1024 || has_short_repeats(input))
+    {
+        fixed_block(input, stored_size)
+    } else {
+        None
+    };
+    let mut output = compressed.unwrap_or_else(|| stored_blocks(input, stored_size));
+    output.extend_from_slice(&adler32(input).to_be_bytes());
+    output
+}
+
+fn stored_blocks(input: &[u8], capacity: usize) -> Vec<u8> {
+    let mut output = Vec::with_capacity(capacity);
+    output.extend_from_slice(&HEADER);
+    for start in (0..input.len().max(1)).step_by(STORED_BLOCK) {
+        let end = (start + STORED_BLOCK).min(input.len());
+        let length = (end - start) as u16;
+        output.push(u8::from(end == input.len()));
+        output.extend_from_slice(&length.to_le_bytes());
+        output.extend_from_slice(&(!length).to_le_bytes());
+        output.extend_from_slice(&input[start..end]);
+    }
+    output
+}
+
+fn fixed_block(input: &[u8], stored_size: usize) -> Option<Vec<u8>> {
+    let mut writer = BitWriter {
+        output: Vec::with_capacity(input.len().min(16 * 1024)),
+        pending: 0,
+        bits: 0,
+    };
+    writer.output.extend_from_slice(&HEADER);
+    writer.write(0b011, 3);
+
+    let buckets = (input.len() / 4).clamp(256, WINDOW).next_power_of_two();
+    let hash_shift = u32::BITS - buckets.trailing_zeros();
+    let mut positions = vec![0_u32; buckets];
+    let mut current = 0;
+    while let Some(bytes) = input[current..].first_chunk::<MIN_MATCH>() {
+        if writer.output.len() + 5 >= stored_size {
+            return None;
+        }
+        let bucket = hash(*bytes, hash_shift);
+        let previous = std::mem::replace(&mut positions[bucket], current as u32 + 1);
+        if previous != 0 {
+            let previous = previous as usize - 1;
+            let distance = current - previous;
+            if distance <= WINDOW && input[previous..previous + MIN_MATCH] == *bytes {
+                let length = match_length(input, previous, current);
+                writer.write_match(length, distance);
+                current += length;
+                if let Some(tail) = input[current - 1..].first_chunk::<MIN_MATCH>() {
+                    positions[hash(*tail, hash_shift)] = current as u32;
+                }
+                continue;
+            }
+        }
+        writer.symbol(usize::from(bytes[0]));
+        current += 1;
+    }
+    for &byte in &input[current..] {
+        writer.symbol(usize::from(byte));
+    }
+    writer.symbol(END_OF_BLOCK);
+    if writer.bits != 0 {
+        writer.output.push(writer.pending as u8);
+    }
+    (writer.output.len() + 4 < stored_size).then_some(writer.output)
+}
+
+// Sampling bounds the failed search cost on high-entropy rasters.
+fn has_short_repeats(input: &[u8]) -> bool {
+    const SAMPLE: usize = 512;
+    let last = input.len() - SAMPLE;
+    for offset in [0, last / 2, last] {
+        let mut seen = [0_u64; 256];
+        for bytes in input[offset..offset + SAMPLE].windows(MIN_MATCH) {
+            let bytes = *bytes.first_chunk::<MIN_MATCH>().expect("sample window");
+            let value = u64::from(u32::from_le_bytes(bytes)) + 1;
+            let position = hash(bytes, 24);
+            if std::mem::replace(&mut seen[position], value) == value {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn hash(bytes: [u8; MIN_MATCH], shift: u32) -> usize {
+    (u32::from_le_bytes(bytes).wrapping_mul(0x9e37_79b1) >> shift) as usize
+}
+
+fn match_length(input: &[u8], previous: usize, current: usize) -> usize {
+    let limit = (input.len() - current).min(MAX_MATCH);
+    let earlier = &input[previous + MIN_MATCH..previous + limit];
+    let later = &input[current + MIN_MATCH..current + limit];
+    let mut length = MIN_MATCH;
+    let left = earlier.chunks_exact(8);
+    let right = later.chunks_exact(8);
+    for (a, b) in left.clone().zip(right.clone()) {
+        let diff = u64::from_le_bytes(a.try_into().expect("eight-byte chunk"))
+            ^ u64::from_le_bytes(b.try_into().expect("eight-byte chunk"));
+        if diff != 0 {
+            return length + diff.trailing_zeros() as usize / 8;
+        }
+        length += 8;
+    }
+    length
+        + left
+            .remainder()
+            .iter()
+            .zip(right.remainder())
+            .take_while(|(a, b)| a == b)
+            .count()
+}
+
+const fn length_codes() -> [u8; MAX_MATCH + 1] {
+    let mut codes = [0; MAX_MATCH + 1];
+    let mut length = 3;
+    let mut code = 0;
+    while length <= MAX_MATCH {
+        if code + 1 < LENGTHS.len() && length == LENGTHS[code + 1] {
+            code += 1;
+        }
+        codes[length] = code as u8;
+        length += 1;
+    }
+    codes
+}
+const LENGTH_CODES: [u8; MAX_MATCH + 1] = length_codes();
+
+struct BitWriter {
+    output: Vec<u8>,
+    pending: u32,
+    bits: u8,
+}
+
+impl BitWriter {
+    fn write(&mut self, value: u16, count: u8) {
+        self.pending |= u32::from(value) << self.bits;
+        self.bits += count;
+        while self.bits >= 8 {
+            self.output.push(self.pending as u8);
+            self.pending >>= 8;
+            self.bits -= 8;
+        }
+    }
+
+    fn huffman(&mut self, code: u16, width: u8) {
+        self.write(code.reverse_bits() >> (16 - width), width);
+    }
+
+    fn symbol(&mut self, value: usize) {
+        let (code, width) = match value {
+            0..=143 => (0x30 + value, 8),
+            144..=255 => (0x190 + value - 144, 9),
+            256..=279 => (value - 256, 7),
+            280..=287 => (0xc0 + value - 280, 8),
+            _ => unreachable!("fixed Huffman literal/length symbol"),
+        };
+        self.huffman(code as u16, width);
+    }
+
+    fn write_match(&mut self, length: usize, distance: usize) {
+        let index = usize::from(LENGTH_CODES[length]);
+        self.symbol(257 + index);
+        self.write((length - LENGTHS[index]) as u16, LENGTH_EXTRA[index]);
+
+        let offset = distance - 1;
+        let code = if offset < 4 {
+            offset
+        } else {
+            let high_bit = offset.ilog2();
+            (2 * high_bit) as usize + (offset >> (high_bit - 1) & 1)
+        };
+        self.huffman(code as u16, 5);
+        let extra = (code as u8 / 2).saturating_sub(1);
+        self.write((distance - DISTANCES[code]) as u16, extra);
+    }
+}
