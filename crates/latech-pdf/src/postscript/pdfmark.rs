@@ -2,7 +2,8 @@ use super::{Draw, Value, Vm, number};
 use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
-        Destination, DocumentView, Link, LinkTarget, Outline, PdfMark, SourcePdfMarks, View,
+        Destination, DocumentView, Link, LinkTarget, NamedAnnotation, Outline, PdfMark,
+        SourcePdfMarks, View,
     },
 };
 use std::collections::BTreeMap;
@@ -125,6 +126,14 @@ impl Vm {
         if name(fields.require("Subtype")?)? != "Link" {
             return Err("unsupported /ANN pdfmark subtype: expected /Link".into());
         }
+        let annotation = match (fields.0.remove("_objdef"), fields.0.remove("StructParent")) {
+            (Some(object), Some(parent)) => Some(NamedAnnotation {
+                name: self.structure_object_name(object)?,
+                struct_parent: structure::nonnegative(parent, "StructParent")?,
+            }),
+            (None, None) => None,
+            _ => return Err("/ANN pdfmark requires /_objdef and /StructParent together".into()),
+        };
         let rect = self.numeric_array(fields.require("Rect")?)?;
         let rect = self.pdfmark_rect(rect)?;
         if rect[0] >= rect[2] || rect[1] >= rect[3] {
@@ -138,12 +147,19 @@ impl Vm {
                 if border.into_iter().any(|n| n < 0.) {
                     return Err("pdfmark /Border must have nonnegative components".into());
                 }
-                self.pdfmark_border(border)
+                if annotation.is_none() {
+                    return self.pdfmark_border(border);
+                }
+                for component in border {
+                    checked_pdf_number(component)?;
+                }
+                Ok(border)
             })
             .transpose()?;
         let color = fields
             .0
-            .remove("Color")
+            .remove("C")
+            .or_else(|| fields.0.remove("Color"))
             .map(|value| {
                 let rgb = self.numeric_array(value)?;
                 if rgb.into_iter().any(|n| !(0. ..=1.).contains(&n)) {
@@ -163,12 +179,8 @@ impl Vm {
                 let len = name.len();
                 (LinkTarget::Named(name), len)
             }
-            (None, Some(value)) => {
-                let uri = self.link_uri(value)?;
-                let len = uri.len();
-                (LinkTarget::Uri(uri), len)
-            }
-            _ => return Err("/ANN pdfmark requires exactly one /Dest or URI /Action".into()),
+            (None, Some(value)) => self.link_action(value)?,
+            _ => return Err("/ANN pdfmark requires exactly one of /Dest and /Action".into()),
         };
         fields.finish()?;
         Ok((
@@ -178,16 +190,25 @@ impl Vm {
                 color,
                 highlight,
                 target,
+                annotation,
             }),
             bytes,
         ))
     }
 
-    fn link_uri(&self, value: &Value) -> Result<Vec<u8>, String> {
-        if let Value::Dict(id) = value {
+    fn link_action(&self, value: &Value) -> Result<(LinkTarget, usize), String> {
+        if let Value::Dict(id) = value
+            && self.dictionaries[*id].value.len() == 2
+        {
             let fields = &self.dictionaries[*id].value;
-            if fields.len() == 2
-                && fields.get("Subtype").and_then(|v| name(v).ok()) == Some("URI")
+            if fields.get("S").and_then(|v| name(v).ok()) == Some("GoTo")
+                && let Some(dest) = fields.get("D")
+            {
+                let name = self.destination_name(dest)?;
+                let len = name.len();
+                return Ok((LinkTarget::GoTo(name), len));
+            }
+            if fields.get("Subtype").and_then(|v| name(v).ok()) == Some("URI")
                 && let Some(uri) = fields.get("URI")
             {
                 let uri = self.pdfmark_string(uri)?;
@@ -198,12 +219,12 @@ impl Vm {
                         .any(|s| scheme.eq_ignore_ascii_case(s))
                     && uri.iter().all(|b| b.is_ascii_graphic())
                 {
-                    return Ok(uri.to_vec());
+                    return Ok((LinkTarget::Uri(uri.to_vec()), uri.len()));
                 }
                 return Err("pdfmark URI must be an ASCII http, https, or mailto URI".into());
             }
         }
-        Err("unsupported pdfmark /Action: expected a URI action dictionary".into())
+        Err("unsupported pdfmark /Action: expected a URI or named /GoTo action dictionary".into())
     }
 
     fn destination(

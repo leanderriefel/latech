@@ -1,12 +1,12 @@
 //! Explicit native dvips procedure transport. Resources are capabilities supplied
 //! by the host; PostScript programs have no filesystem or process access.
 use crate::{
-    SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule, SourcePdfOptions,
-    SourceSpecial, SourceSpecialHandler,
+    MAX_PAGE_POINTS, SourcePaintGlyph, SourcePaintImage, SourcePaintPage, SourcePaintRule,
+    SourcePdfOptions, SourceSpecial, SourceSpecialHandler,
     pdfmark::{McidKind, PageContentCoverage, SourcePdfMarks},
     postscript::{Draw, Vm},
 };
-use latech_core::Origin;
+use latech_core::{Origin, ShippedPage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::rc::Rc;
@@ -291,18 +291,6 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
         ])
     }
 
-    fn paper(&self, payload: &[u8]) -> Result<bool, String> {
-        let Some([width, height]) = parse_paper(payload)? else {
-            return Ok(false);
-        };
-        if [width, height] != self.options.configured_size_sp() {
-            return Err(format!(
-                "dvips papersize declaration requires matching --paper-sp {width} {height}; changing configured PDF page geometry from a special is not implemented"
-            ));
-        }
-        Ok(true)
-    }
-
     fn color(
         &mut self,
         program: &Program,
@@ -327,6 +315,36 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
 }
 
 impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
+    fn resolve_document_paper(
+        &mut self,
+        pages: &[ShippedPage],
+        mut options: SourcePdfOptions,
+    ) -> Result<SourcePdfOptions, String> {
+        let configured = (options.page_width_sp.is_some() || options.page_height_sp.is_some())
+            .then(|| options.configured_size_sp());
+        self.failure_origin = None;
+        for special in pages.iter().flat_map(ShippedPage::specials) {
+            let Some(arguments) = paper_arguments(&special.payload) else {
+                continue;
+            };
+            self.failure_origin = Some(special.origin);
+            validate_special_bytes(&special.payload)?;
+            let [width, height] = parse_paper(arguments)?;
+            if let Some(size) = configured {
+                if size != [width, height] {
+                    return Err(format!(
+                        "dvips papersize declaration requires matching --paper-sp {width} {height}"
+                    ));
+                }
+            } else {
+                options.page_width_sp = Some(width);
+                options.page_height_sp = Some(height);
+            }
+        }
+        self.failure_origin = None;
+        Ok(options)
+    }
+
     fn use_pdf_page_dimensions(&self) -> bool {
         false
     }
@@ -369,7 +387,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         if let Some(header) = parse_header(special.payload)? {
             self.load(header)?;
         } else if !self.colors.preflight(special.payload, special.origin)?
-            && !self.paper(special.payload)?
+            && paper_arguments(special.payload).is_none()
         {
             if let Some(code) = inline_prolog(special.payload) {
                 self.charge_resource(
@@ -583,7 +601,9 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             if let Some(program) = program {
                 self.color(&program, false, content)?;
             }
-        } else if !self.paper(special.payload)? && inline_prolog(special.payload).is_none() {
+        } else if paper_arguments(special.payload).is_none()
+            && inline_prolog(special.payload).is_none()
+        {
             let [x, y] = self.position(special.x_bp, special.y_bp)?;
             self.vm.call("a", &[x, y])?;
             match parse_page_special(special.payload)? {
@@ -680,26 +700,24 @@ fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
     if let Some(inclusion) = Inclusion::parse(payload)? {
         return Ok(PageSpecial::File(inclusion));
     }
-    Err("unsupported dvips special: expected header, color/background, matching papersize, PSfile, ! prolog, ps: program or quote program".into())
+    Err("unsupported dvips special: expected header, color/background, papersize, PSfile, ! prolog, ps: program or quote program".into())
 }
 
-fn parse_paper(payload: &[u8]) -> Result<Option<[i64; 2]>, String> {
-    let Some(mut rest) = trim(payload).strip_prefix(b"papersize") else {
-        return Ok(None);
-    };
-    if !rest
-        .first()
-        .is_some_and(|b| *b == b'=' || b.is_ascii_whitespace())
-    {
-        return Ok(None);
-    }
-    rest = trim(rest);
-    rest = trim(rest.strip_prefix(b"=").unwrap_or(rest));
+fn paper_arguments(payload: &[u8]) -> Option<&[u8]> {
+    let rest = payload.trim_ascii_start().strip_prefix(b"papersize")?;
+    rest.first()
+        .is_none_or(|b| *b == b'=' || b.is_ascii_whitespace())
+        .then_some(rest)
+}
+
+fn parse_paper(arguments: &[u8]) -> Result<[i64; 2], String> {
+    let rest = arguments.trim_ascii_start();
+    let rest = rest.strip_prefix(b"=").unwrap_or(rest);
     let text = std::str::from_utf8(rest).map_err(|_| "dvips papersize must be ASCII")?;
     let (width, height) = text
         .split_once(',')
         .ok_or("dvips papersize requires width,height with explicit units")?;
-    Ok(Some([paper_dimension(width)?, paper_dimension(height)?]))
+    Ok([paper_dimension(width)?, paper_dimension(height)?])
 }
 
 fn paper_dimension(text: &str) -> Result<i64, String> {
@@ -757,6 +775,11 @@ fn paper_dimension(text: &str) -> Result<i64, String> {
     if !(1..=0x40000000).contains(&value) {
         return Err("dvips paper dimension exceeds positive 30-bit bound".into());
     }
+    if value as f64 * SP_TO_BP > f64::from(MAX_PAGE_POINTS) {
+        return Err(format!(
+            "dvips paper dimension exceeds {MAX_PAGE_POINTS} big points"
+        ));
+    }
     Ok(value)
 }
 
@@ -798,7 +821,7 @@ fn braced<'a>(s: &mut &'a [u8]) -> Result<&'a [u8], String> {
     Err("unclosed dvips header argument".into())
 }
 
-fn parse_header(payload: &[u8]) -> Result<Option<Header<'_>>, String> {
+fn validate_special_bytes(payload: &[u8]) -> Result<(), String> {
     if payload.len() > 1024 * 1024 {
         return Err("dvips special exceeds 1 MiB".into());
     }
@@ -808,6 +831,11 @@ fn parse_header(payload: &[u8]) -> Result<Option<Header<'_>>, String> {
                 .into(),
         );
     }
+    Ok(())
+}
+
+fn parse_header(payload: &[u8]) -> Result<Option<Header<'_>>, String> {
+    validate_special_bytes(payload)?;
     let payload = trim(payload);
     let Some(mut rest) = payload.strip_prefix(b"header") else {
         return Ok(None);

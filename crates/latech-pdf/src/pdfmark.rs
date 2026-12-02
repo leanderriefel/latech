@@ -5,7 +5,7 @@ use crate::source::allocate_id;
 use std::{collections::BTreeMap, io::Write};
 
 pub(crate) mod structure;
-use structure::{StructureMark, StructureTree};
+use structure::{ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
 #[doc(hidden)]
@@ -103,11 +103,18 @@ pub(super) struct Link {
     pub color: Option<[f64; 3]>,
     pub highlight: Option<&'static str>,
     pub target: LinkTarget,
+    pub annotation: Option<NamedAnnotation>,
+}
+
+pub(super) struct NamedAnnotation {
+    pub name: ObjectName,
+    pub struct_parent: u32,
 }
 
 pub(super) enum LinkTarget {
     Named(Vec<u8>),
     Uri(Vec<u8>),
+    GoTo(Vec<u8>),
 }
 
 pub(super) struct Destination {
@@ -177,7 +184,16 @@ impl MarkWriter {
                     }
                     self.structure.collect(mark)?;
                 }
-                PdfMark::Link(link) => self.links.push((allocate_id(next)?, link)),
+                PdfMark::Link(link) => {
+                    let id = allocate_id(next)?;
+                    if let Some(annotation) = &link.annotation {
+                        let (page, _) = page
+                            .as_ref()
+                            .ok_or("PDF link emitted outside a native page")?;
+                        self.structure.record_annotation(annotation, id, *page)?;
+                    }
+                    self.links.push((id, link));
+                }
                 PdfMark::Destination(name, destination) => {
                     if self.destinations.len() >= 4095 {
                         return Err("PDF /Dests exceeds the 4095-name limit".into());
@@ -236,6 +252,9 @@ impl MarkWriter {
             if let Some(highlight) = link.highlight {
                 put!(body, " /H /{highlight}");
             }
+            if let Some(annotation) = link.annotation {
+                put!(body, " /StructParent {}", annotation.struct_parent);
+            }
             match link.target {
                 LinkTarget::Named(name) => {
                     body.extend_from_slice(b" /Dest ");
@@ -244,6 +263,17 @@ impl MarkWriter {
                 LinkTarget::Uri(uri) => {
                     body.extend_from_slice(b" /A << /S /URI /URI ");
                     string(&mut body, &uri);
+                    body.extend_from_slice(b" >>");
+                }
+                LinkTarget::GoTo(name) => {
+                    if !self.destinations.contains_key(&name) {
+                        return Err(format!(
+                            "undefined /GoTo destination {:?}",
+                            String::from_utf8_lossy(&name)
+                        ));
+                    }
+                    body.extend_from_slice(b" /A << /S /GoTo /D ");
+                    string(&mut body, &name);
                     body.extend_from_slice(b" >>");
                 }
             }

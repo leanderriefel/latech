@@ -1,10 +1,19 @@
-use super::{McidKind, PageContentCoverage};
+use super::{McidKind, NamedAnnotation, PageContentCoverage, string};
 use crate::{Pdf, pdf_name, source::allocate_id};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     io::Write,
     rc::Rc,
 };
+
+mod class_map;
+mod id_tree;
+mod roles;
+
+pub(crate) use class_map::{ClassAttribute, ClassAttributes, ClassMap, ElementClasses};
+
+pub(crate) use id_tree::{IdTreeContents, IdTreeNode, StructureId};
+pub(crate) use roles::{RoleMap, StructureRole};
 
 pub(crate) type ObjectName = Rc<str>;
 
@@ -34,21 +43,38 @@ pub(crate) enum StructureObject {
     Root {
         kids: Vec<ObjectName>,
         parent_tree: ObjectName,
+        id_tree: Option<ObjectName>,
+        role_map: Option<ObjectName>,
+        class_map: Option<ObjectName>,
     },
     Element {
-        role: Rc<str>,
+        role: StructureRole,
         parent: ObjectName,
         kids: Vec<StructureKid>,
+        identifier: Option<StructureId>,
+        classes: Option<ElementClasses>,
     },
-    ParentTree(BTreeMap<u32, Vec<Option<ObjectName>>>),
+    IdTree(IdTreeNode),
+    RoleMap(RoleMap),
+    ClassMap(ClassMap),
+    ObjectReference {
+        annotation: ObjectName,
+        page: usize,
+    },
+    ParentTree(BTreeMap<u32, ParentTreeEntry>),
     MarkInfo {
         marked: bool,
     },
 }
 
 pub(crate) enum StructureKid {
-    Element(ObjectName),
+    Reference(ObjectName),
     Content { page: usize, mcid: u32 },
+}
+
+pub(crate) enum ParentTreeEntry {
+    Page(Vec<Option<ObjectName>>),
+    Annotation(ObjectName),
 }
 
 enum NamedObject {
@@ -57,6 +83,17 @@ enum NamedObject {
         data: Vec<u8>,
         metadata_attributes: bool,
     },
+    Annotation {
+        id: u32,
+        page: usize,
+        struct_parent: u32,
+    },
+}
+
+#[derive(Default)]
+struct ParentOwners<'a> {
+    content: HashMap<(usize, u32), &'a ObjectName>,
+    annotations: HashMap<u32, &'a ObjectName>,
 }
 
 #[derive(Default)]
@@ -73,21 +110,16 @@ pub(super) struct StructureTree {
 impl StructureTree {
     pub(super) fn collect(&mut self, mark: StructureMark) -> Result<(), String> {
         match mark {
-            StructureMark::Define(name, kind) => match self.indices.entry(name) {
-                Entry::Vacant(slot) => {
-                    slot.insert(self.bodies.len());
-                    self.bodies.push(match kind {
-                        NamedObjectKind::Dictionary => NamedObject::Dictionary(None),
-                        NamedObjectKind::Stream => NamedObject::Stream {
-                            data: Vec::new(),
-                            metadata_attributes: false,
-                        },
-                    });
-                }
-                Entry::Occupied(slot) => {
-                    return Err(format!("duplicate /_objdef for {}", slot.key()));
-                }
-            },
+            StructureMark::Define(name, kind) => {
+                let object = match kind {
+                    NamedObjectKind::Dictionary => NamedObject::Dictionary(None),
+                    NamedObjectKind::Stream => NamedObject::Stream {
+                        data: Vec::new(),
+                        metadata_attributes: false,
+                    },
+                };
+                self.define(name, object)?;
+            }
             StructureMark::Put(name, object) => {
                 let NamedObject::Dictionary(body) = self.target(&name, "PUT")? else {
                     return Err(format!(
@@ -160,8 +192,35 @@ impl StructureTree {
         self.coverage.insert(index, coverage);
     }
 
+    pub(super) fn record_annotation(
+        &mut self,
+        annotation: &NamedAnnotation,
+        id: u32,
+        page: usize,
+    ) -> Result<(), String> {
+        self.define(
+            annotation.name.clone(),
+            NamedObject::Annotation {
+                id,
+                page,
+                struct_parent: annotation.struct_parent,
+            },
+        )
+    }
+
     pub(super) fn has_explicit_metadata(&self) -> bool {
         self.metadata.is_some()
+    }
+
+    fn define(&mut self, name: ObjectName, object: NamedObject) -> Result<(), String> {
+        match self.indices.entry(name) {
+            Entry::Vacant(slot) => {
+                slot.insert(self.bodies.len());
+                self.bodies.push(object);
+                Ok(())
+            }
+            Entry::Occupied(slot) => Err(format!("duplicate /_objdef for {}", slot.key())),
+        }
     }
 
     fn target(&mut self, name: &ObjectName, operator: &str) -> Result<&mut NamedObject, String> {
@@ -185,17 +244,17 @@ impl StructureTree {
             NamedObject::Dictionary(body) => body
                 .as_ref()
                 .ok_or_else(|| format!("pdfmark structure object {name} has no /PUT body")),
-            NamedObject::Stream { .. } => Err(format!(
+            NamedObject::Stream { .. } | NamedObject::Annotation { .. } => Err(format!(
                 "pdfmark structure reference {name} must be a /dict object"
             )),
         }
     }
 
-    fn content_parents<'a>(
+    fn parent_owners<'a>(
         &self,
-        entries: &'a BTreeMap<u32, Vec<Option<ObjectName>>>,
+        entries: &'a BTreeMap<u32, ParentTreeEntry>,
         page_count: usize,
-    ) -> Result<HashMap<(usize, u32), &'a ObjectName>, String> {
+    ) -> Result<ParentOwners<'a>, String> {
         let mut pages_by_key = HashMap::new();
         for (&page, &key) in &self.page_parents {
             if page >= page_count {
@@ -219,10 +278,17 @@ impl StructureTree {
             }
         }
 
-        let mut parents = HashMap::new();
-        for (key, slots) in entries {
+        let mut parents = ParentOwners::default();
+        for (&key, entry) in entries {
+            let slots = match entry {
+                ParentTreeEntry::Page(slots) => slots,
+                ParentTreeEntry::Annotation(owner) => {
+                    parents.annotations.insert(key, owner);
+                    continue;
+                }
+            };
             let page = pages_by_key
-                .remove(key)
+                .remove(&key)
                 .ok_or_else(|| format!("no page has /StructParents {key}"))?;
             let mut marked = self
                 .coverage
@@ -234,7 +300,7 @@ impl StructureTree {
                 let entry = marked.next_if(|(mcid, _)| **mcid as usize == slot);
                 match (owner, entry) {
                     (Some(owner), Some((&mcid, McidKind::Content))) => {
-                        parents.insert((page, mcid), owner);
+                        parents.content.insert((page, mcid), owner);
                     }
                     (Some(_), Some((mcid, McidKind::Artifact))) => {
                         return Err(format!(
@@ -262,43 +328,130 @@ impl StructureTree {
     }
 
     fn validate(&self, root: &ObjectName, page_count: usize) -> Result<(), String> {
-        let StructureObject::Root { kids, parent_tree } = self.object(root)? else {
+        let StructureObject::Root {
+            kids,
+            parent_tree,
+            id_tree,
+            role_map,
+            class_map,
+        } = self.object(root)?
+        else {
             return Err("catalog /StructTreeRoot must reference a structure tree root".into());
         };
         let StructureObject::ParentTree(entries) = self.object(parent_tree)? else {
             return Err("/ParentTree must reference a number tree with /Nums".into());
         };
         let mut seen = HashSet::from([root, parent_tree]);
+        let role_map = if let Some(name) = role_map {
+            let StructureObject::RoleMap(map) = self.object(name)? else {
+                return Err("/RoleMap must reference a dictionary of structure role names".into());
+            };
+            seen.insert(name);
+            Some(map)
+        } else {
+            None
+        };
+        let classes_by_name = if let Some(name) = class_map {
+            let StructureObject::ClassMap(classes) = self.object(name)? else {
+                return Err("/ClassMap must reference an attribute class dictionary".into());
+            };
+            seen.insert(name);
+            Some(classes)
+        } else {
+            None
+        };
         if let Some(name) = &self.mark_info {
             seen.insert(name);
         }
         if let Some(name) = &self.metadata {
             seen.insert(name);
         }
-        let mut parents = self.content_parents(entries, page_count)?;
-        if parents.is_empty() {
-            return Err("pdfmark structure tree has no marked content".into());
+        let mut parents = self.parent_owners(entries, page_count)?;
+        if parents.content.is_empty() && parents.annotations.is_empty() {
+            return Err("pdfmark structure tree has no marked content or annotations".into());
         }
+        let mut identifiers = HashMap::new();
         let mut pending: Vec<_> = kids.iter().map(|kid| (root, kid)).collect();
         while let Some((owner, name)) = pending.pop() {
             if !seen.insert(name) {
                 return Err(format!("cycle or repeated /K reference to {name}"));
             }
-            let StructureObject::Element { parent, kids, .. } = self.object(name)? else {
-                return Err(format!(
-                    "structure /K reference {name} must be a /StructElem"
-                ));
+            let (role, parent, kids, identifier, classes) = match self.object(name)? {
+                StructureObject::Element {
+                    role,
+                    parent,
+                    kids,
+                    identifier,
+                    classes,
+                } => (role, parent, kids, identifier, classes),
+                StructureObject::ObjectReference { annotation, page } if owner != root => {
+                    let NamedObject::Annotation {
+                        page: actual_page,
+                        struct_parent,
+                        ..
+                    } = self.named_object(annotation)?
+                    else {
+                        return Err(format!(
+                            "/OBJR {name} /Obj {annotation} must reference a named annotation"
+                        ));
+                    };
+                    if page != actual_page {
+                        return Err(format!(
+                            "/OBJR {name} names page {} but annotation {annotation} belongs to page {}",
+                            page + 1,
+                            actual_page + 1
+                        ));
+                    }
+                    if !seen.insert(annotation) {
+                        return Err(format!("repeated /OBJR for annotation {annotation}"));
+                    }
+                    if parents.annotations.remove(struct_parent) != Some(owner) {
+                        return Err(format!(
+                            "annotation {annotation} /StructParent {struct_parent} must map to its owner {owner} in /ParentTree"
+                        ));
+                    }
+                    continue;
+                }
+                _ => {
+                    return Err(format!(
+                        "structure /K reference {name} must be a /StructElem or an /OBJR child of one"
+                    ));
+                }
             };
             if parent != owner {
                 return Err(format!(
                     "structure element {name} has /P {parent}, expected {owner}"
                 ));
             }
+            if !role.is_standard() && !role_map.is_some_and(|map| map.contains(role)) {
+                return Err(format!(
+                    "unsupported pdfmark /StructElem role /{} without a standard /RoleMap target",
+                    role.as_str(),
+                ));
+            }
+            if let Some(identifier) = identifier {
+                if id_tree.is_none() {
+                    return Err(format!(
+                        "structure element {name} has /ID without an /IDTree"
+                    ));
+                }
+                if let Some(other) = identifiers.insert(identifier.as_ref(), name) {
+                    return Err(format!(
+                        "structure elements {name} and {other} share an /ID"
+                    ));
+                }
+            }
+            if let Some(classes) = classes {
+                let map = classes_by_name.ok_or_else(|| {
+                    format!("structure element {name} has /C without a /ClassMap")
+                })?;
+                classes.validate(map, name)?;
+            }
             for kid in kids {
                 match kid {
-                    StructureKid::Element(child) => pending.push((name, child)),
+                    StructureKid::Reference(child) => pending.push((name, child)),
                     StructureKid::Content { page, mcid } => {
-                        if parents.remove(&(*page, *mcid)) != Some(name) {
+                        if parents.content.remove(&(*page, *mcid)) != Some(name) {
                             return Err(format!(
                                 "element {name} has an unmatched or repeated /MCR for page {} /MCID {mcid}",
                                 page + 1
@@ -308,8 +461,14 @@ impl StructureTree {
                 }
             }
         }
-        if !parents.is_empty() {
+        if !parents.content.is_empty() {
             return Err("/ParentTree contains marked content without a matching /MCR".into());
+        }
+        if !parents.annotations.is_empty() {
+            return Err("/ParentTree contains an annotation entry without a matching /OBJR".into());
+        }
+        if let Some(id_tree) = id_tree {
+            self.validate_id_tree(id_tree, &mut seen, identifiers)?;
         }
         if seen.len() != self.indices.len() {
             return Err("pdfmark structure object is unreachable from the catalog".into());
@@ -371,6 +530,9 @@ impl StructureTree {
                         NamedObject::Dictionary(_) => {
                             "linked pdfmark structure requires a catalog /StructTreeRoot".into()
                         }
+                        NamedObject::Annotation { .. } => format!(
+                            "linked pdfmark annotation {name} requires a catalog /StructTreeRoot"
+                        ),
                     });
                 }
             }
@@ -394,8 +556,13 @@ impl StructureTree {
             }
             return Err("unsupported /Marked true: native pdfmark cannot verify Tagged PDF conformance for this structure tree".into());
         }
-        let ids = (0..self.bodies.len())
-            .map(|_| allocate_id(next))
+        let ids = self
+            .bodies
+            .iter()
+            .map(|object| match object {
+                NamedObject::Annotation { id, .. } => Ok(*id),
+                _ => allocate_id(next),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let id = |name: &ObjectName| ids[self.indices[name]];
         if let Some(root) = &self.root {
@@ -422,9 +589,16 @@ impl StructureTree {
                     );
                     continue;
                 }
+                NamedObject::Annotation { .. } => continue,
             };
             match object.expect("all structure objects validated") {
-                StructureObject::Root { kids, parent_tree } => {
+                StructureObject::Root {
+                    kids,
+                    parent_tree,
+                    id_tree,
+                    role_map,
+                    class_map,
+                } => {
                     put!(
                         body,
                         "<< /Type /StructTreeRoot /ParentTree {} 0 R /K [",
@@ -434,17 +608,32 @@ impl StructureTree {
                         put!(body, " {} 0 R", id(&child));
                     }
                     body.extend_from_slice(b" ]");
+                    if let Some(root) = id_tree {
+                        put!(body, " /IDTree {} 0 R", id(&root));
+                    }
+                    if let Some(map) = role_map {
+                        put!(body, " /RoleMap {} 0 R", id(&map));
+                    }
+                    if let Some(map) = class_map {
+                        put!(body, " /ClassMap {} 0 R", id(&map));
+                    }
                 }
-                StructureObject::Element { role, parent, kids } => {
+                StructureObject::Element {
+                    role,
+                    parent,
+                    kids,
+                    identifier,
+                    classes,
+                } => {
                     put!(
                         body,
                         "<< /Type /StructElem /S /{} /P {} 0 R /K [",
-                        pdf_name(&role),
+                        pdf_name(role.as_str()),
                         id(&parent)
                     );
                     for kid in kids {
                         match kid {
-                            StructureKid::Element(child) => put!(body, " {} 0 R", id(&child)),
+                            StructureKid::Reference(child) => put!(body, " {} 0 R", id(&child)),
                             StructureKid::Content { page, mcid } => {
                                 put!(
                                     body,
@@ -455,18 +644,42 @@ impl StructureTree {
                         }
                     }
                     body.extend_from_slice(b" ]");
+                    if let Some(identifier) = identifier {
+                        body.extend_from_slice(b" /ID ");
+                        string(&mut body, &identifier);
+                    }
+                    if let Some(classes) = classes {
+                        classes.write(&mut body);
+                    }
+                }
+                StructureObject::IdTree(node) => node.write(&mut body, id),
+                StructureObject::RoleMap(map) => map.write(&mut body),
+                StructureObject::ClassMap(classes) => classes.write(&mut body),
+                StructureObject::ObjectReference { annotation, page } => {
+                    put!(
+                        body,
+                        "<< /Type /OBJR /Obj {} 0 R /Pg {} 0 R",
+                        id(&annotation),
+                        pages[page].0
+                    );
                 }
                 StructureObject::ParentTree(entries) => {
                     body.extend_from_slice(b"<< /Nums [");
-                    for (key, slots) in entries {
-                        put!(body, " {key} [");
-                        for owner in slots {
-                            match owner {
-                                Some(owner) => put!(body, " {} 0 R", id(&owner)),
-                                None => body.extend_from_slice(b" null"),
+                    for (key, entry) in entries {
+                        put!(body, " {key}");
+                        match entry {
+                            ParentTreeEntry::Page(slots) => {
+                                body.extend_from_slice(b" [");
+                                for owner in slots {
+                                    match owner {
+                                        Some(owner) => put!(body, " {} 0 R", id(&owner)),
+                                        None => body.extend_from_slice(b" null"),
+                                    }
+                                }
+                                body.extend_from_slice(b" ]");
                             }
+                            ParentTreeEntry::Annotation(owner) => put!(body, " {} 0 R", id(&owner)),
                         }
-                        body.extend_from_slice(b" ]");
                     }
                     body.extend_from_slice(b" ]");
                 }

@@ -1,8 +1,11 @@
 use super::{Fields, PdfMark, Value, Vm, name, page_number};
 use crate::pdfmark::structure::{
-    NamedObjectKind, ObjectName, StructureKid, StructureMark, StructureObject,
+    IdTreeContents, IdTreeNode, NamedObjectKind, ObjectName, ParentTreeEntry, RoleMap, StructureId,
+    StructureKid, StructureMark, StructureObject, StructureRole,
 };
 use std::{cmp::Ordering, collections::BTreeMap, rc::Rc};
+
+mod class_map;
 
 type Dictionary = BTreeMap<Rc<str>, Value>;
 
@@ -98,22 +101,76 @@ impl Vm {
         target: ObjectName,
         fields: &Dictionary,
     ) -> Result<(StructureMark, usize), String> {
-        let (object, bytes) = match fields.get("Type").map(name).transpose()? {
+        if let Some((classes, bytes)) = self.structure_class_map(fields)? {
+            return Ok((
+                StructureMark::Put(target, StructureObject::ClassMap(classes)),
+                bytes,
+            ));
+        }
+        let kind = fields.get("Type").map(name).transpose()?;
+        let name_values = fields
+            .values()
+            .all(|value| matches!(value, Value::Name(_, false)));
+        let (object, bytes) = match kind {
+            Some("Metadata")
+                if !name_values
+                    || fields
+                        .keys()
+                        .all(|key| matches!(key.as_ref(), "Type" | "Subtype")) =>
+            {
+                check_keys(fields, &["Type", "Subtype"])?;
+                if name(required(fields, "Subtype")?)? != "XML" {
+                    return Err("unsupported /PUT pdfmark metadata /Subtype: expected /XML".into());
+                }
+                return Ok((StructureMark::MetadataAttributes(target), 0));
+            }
+            _ if name_values => self.structure_role_map(fields)?,
             Some("StructTreeRoot") => {
-                check_keys(fields, &["Type", "K", "ParentTree"])?;
+                check_keys(
+                    fields,
+                    &["Type", "K", "ParentTree", "IDTree", "RoleMap", "ClassMap"],
+                )?;
                 let parent_tree = self.structure_object_name(required(fields, "ParentTree")?)?;
+                let id_tree = fields
+                    .get("IDTree")
+                    .map(|value| self.structure_object_name(value))
+                    .transpose()?;
+                let role_map = fields
+                    .get("RoleMap")
+                    .map(|value| self.structure_object_name(value))
+                    .transpose()?;
+                let class_map = fields
+                    .get("ClassMap")
+                    .map(|value| self.structure_object_name(value))
+                    .transpose()?;
                 let kids = self
                     .structure_children(required(fields, "K")?)
                     .iter()
                     .map(|value| self.structure_object_name(value))
                     .collect::<Result<Vec<_>, _>>()?;
                 let bytes = kids.capacity() * size_of::<ObjectName>();
-                (StructureObject::Root { kids, parent_tree }, bytes)
+                (
+                    StructureObject::Root {
+                        kids,
+                        parent_tree,
+                        id_tree,
+                        role_map,
+                        class_map,
+                    },
+                    bytes,
+                )
             }
             Some("StructElem") => {
-                check_keys(fields, &["Type", "S", "P", "K"])?;
-                let role = standard_role(required(fields, "S")?)?;
+                check_keys(fields, &["Type", "S", "P", "K", "ID", "C"])?;
+                let Value::Name(role, false) = required(fields, "S")? else {
+                    return Err("pdfmark /StructElem /S requires a literal name".into());
+                };
+                let role = StructureRole::new(role)?;
                 let parent = self.structure_object_name(required(fields, "P")?)?;
+                let identifier = fields
+                    .get("ID")
+                    .map(|value| self.pdfmark_string(value).map(StructureId::from))
+                    .transpose()?;
                 let mut kids = Vec::new();
                 if let Some(value) = fields.get("K") {
                     kids = self
@@ -122,20 +179,39 @@ impl Vm {
                         .map(|value| self.structure_kid(value))
                         .collect::<Result<_, _>>()?;
                 }
-                let bytes = kids.capacity() * size_of::<StructureKid>();
-                (StructureObject::Element { role, parent, kids }, bytes)
+                let classes = fields
+                    .get("C")
+                    .map(|value| self.structure_classes(value))
+                    .transpose()?;
+                let bytes = kids.capacity() * size_of::<StructureKid>()
+                    + identifier.as_ref().map_or(0, |id| id.len())
+                    + classes
+                        .as_ref()
+                        .map_or(0, |classes| classes.allocated_bytes());
+                (
+                    StructureObject::Element {
+                        role,
+                        parent,
+                        kids,
+                        identifier,
+                        classes,
+                    },
+                    bytes,
+                )
             }
-            Some("Metadata") => {
-                check_keys(fields, &["Type", "Subtype"])?;
-                if name(required(fields, "Subtype")?)? != "XML" {
-                    return Err("unsupported /PUT pdfmark metadata /Subtype: expected /XML".into());
-                }
-                return Ok((StructureMark::MetadataAttributes(target), 0));
+            Some("OBJR") => {
+                check_keys(fields, &["Type", "Obj", "Pg"])?;
+                let annotation = self.structure_object_name(required(fields, "Obj")?)?;
+                let page = self.structure_page_reference(required(fields, "Pg")?, "OBJR")?;
+                (StructureObject::ObjectReference { annotation, page }, 0)
             }
             Some(kind) => return Err(format!("unsupported /PUT pdfmark dictionary /Type /{kind}")),
             None if fields.contains_key("Nums") => {
                 check_keys(fields, &["Nums"])?;
                 self.structure_parent_tree(required(fields, "Nums")?)?
+            }
+            None if fields.contains_key("Names") || fields.contains_key("Kids") => {
+                self.structure_id_tree(fields)?
             }
             None if fields.contains_key("Marked") => {
                 check_keys(fields, &["Marked"])?;
@@ -149,6 +225,93 @@ impl Vm {
         Ok((StructureMark::Put(target, object), bytes))
     }
 
+    fn structure_role_map(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {
+        let bytes = fields.len() * 96;
+        self.check_allocation(bytes)?;
+        let mappings = fields
+            .iter()
+            .map(|(role, target)| {
+                let Value::Name(target, false) = target else {
+                    return Err("pdfmark /RoleMap values must be literal names".into());
+                };
+                Ok((StructureRole::new(role)?, StructureRole::new(target)?))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok((StructureObject::RoleMap(RoleMap::new(mappings)?), bytes))
+    }
+
+    fn structure_id_tree(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {
+        check_keys(fields, &["Names", "Kids", "Limits"])?;
+        let limits = fields
+            .get("Limits")
+            .map(|value| {
+                let [first, last] = self.pdfmark_array(value)? else {
+                    return Err("pdfmark /IDTree /Limits requires two byte strings".to_owned());
+                };
+                let first = self.pdfmark_string(first)?;
+                let last = self.pdfmark_string(last)?;
+                if first > last {
+                    return Err("pdfmark /IDTree /Limits is in descending order".into());
+                }
+                Ok([first, last])
+            })
+            .transpose()?;
+        let limit_bytes = limits.map_or(0, |[first, last]| first.len() + last.len());
+
+        let (contents, bytes) = match (fields.get("Names"), fields.get("Kids")) {
+            (Some(value), None) => self.structure_id_tree_names(value, limit_bytes)?,
+            (None, Some(value)) => {
+                let children = self.pdfmark_array(value)?;
+                if children.is_empty() {
+                    return Err("pdfmark /IDTree /Kids requires at least one child".into());
+                }
+                let bytes = limit_bytes + children.len() * size_of::<ObjectName>();
+                self.check_allocation(bytes)?;
+                let children = children
+                    .iter()
+                    .map(|child| self.structure_object_name(child))
+                    .collect::<Result<Vec<_>, _>>()?;
+                (IdTreeContents::Kids(children), bytes)
+            }
+            _ => return Err("pdfmark /IDTree node requires exactly one of /Names or /Kids".into()),
+        };
+        let node = IdTreeNode {
+            limits: limits.map(|limits| limits.map(StructureId::from)),
+            contents,
+        };
+        Ok((StructureObject::IdTree(node), bytes))
+    }
+
+    fn structure_id_tree_names(
+        &self,
+        value: &Value,
+        limit_bytes: usize,
+    ) -> Result<(IdTreeContents, usize), String> {
+        let (pairs, remainder) = self.pdfmark_array(value)?.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(
+                "pdfmark /IDTree /Names requires byte string and element reference pairs".into(),
+            );
+        }
+        let mut bytes = limit_bytes + pairs.len() * size_of::<(StructureId, ObjectName)>();
+        self.check_allocation(bytes)?;
+        let mut entries = Vec::with_capacity(pairs.len());
+        let mut previous_key = None;
+        for [key, owner] in pairs {
+            let key = self.pdfmark_string(key)?;
+            if previous_key.is_some_and(|previous| previous >= key) {
+                return Err(
+                    "pdfmark /IDTree /Names keys must be in strictly ascending byte order".into(),
+                );
+            }
+            previous_key = Some(key);
+            bytes += key.len();
+            self.check_allocation(bytes)?;
+            entries.push((key.into(), self.structure_object_name(owner)?));
+        }
+        Ok((IdTreeContents::Names(entries), bytes))
+    }
+
     fn structure_children<'a>(&'a self, value: &'a Value) -> &'a [Value] {
         match value {
             Value::Array(id, false) => &self.arrays[*id].value,
@@ -158,58 +321,68 @@ impl Vm {
 
     fn structure_kid(&self, value: &Value) -> Result<StructureKid, String> {
         let Value::Dict(id) = value else {
-            return Ok(StructureKid::Element(self.structure_object_name(value)?));
+            return Ok(StructureKid::Reference(self.structure_object_name(value)?));
         };
         let fields = &self.dictionaries[*id].value;
         check_keys(fields, &["Type", "Pg", "MCID"])?;
         if name(required(fields, "Type")?)? != "MCR" {
             return Err("unsupported /PUT pdfmark /K dictionary: expected /MCR".into());
         }
-        let page = self.structure_reference(required(fields, "Pg")?)?;
-        let page = page_digits(page)
+        let page = self.structure_page_reference(required(fields, "Pg")?, "MCR")?;
+        let mcid = nonnegative(required(fields, "MCID")?, "MCID")?;
+        Ok(StructureKid::Content { page, mcid })
+    }
+
+    fn structure_page_reference(&self, value: &Value, kind: &str) -> Result<usize, String> {
+        let page = self.structure_reference(value)?;
+        page_digits(page)
             .filter(|digits| !digits.starts_with('0'))
             .and_then(|digits| digits.parse::<i32>().ok())
             .and_then(|number| page_number(&Value::Int(number)).ok())
-            .ok_or("pdfmark /MCR /Pg requires canonical {PageN} in 1..10000")?;
-        let mcid = nonnegative(required(fields, "MCID")?, "MCID")?;
-        Ok(StructureKid::Content { page, mcid })
+            .ok_or_else(|| format!("pdfmark /{kind} /Pg requires canonical {{PageN}} in 1..10000"))
     }
 
     fn structure_parent_tree(&self, value: &Value) -> Result<(StructureObject, usize), String> {
         let (pairs, remainder) = self.pdfmark_array(value)?.as_chunks::<2>();
         if !remainder.is_empty() {
-            return Err("pdfmark /Nums requires page key and parent array pairs".into());
+            return Err("pdfmark /Nums requires key and parent entry pairs".into());
         }
         let mut rows = BTreeMap::new();
         let mut previous_key = None;
         let mut slots = 0;
         let mut bytes = 0;
-        for [key, values] in pairs {
-            let key = nonnegative(key, "Nums page key")?;
+        for [key, value] in pairs {
+            let key = nonnegative(key, "Nums key")?;
             match previous_key.map(|previous| key.cmp(&previous)) {
                 Some(Ordering::Equal) => {
-                    return Err(format!("duplicate pdfmark /Nums page key {key}"));
+                    return Err(format!("duplicate pdfmark /Nums key {key}"));
                 }
                 Some(Ordering::Less) => {
-                    return Err("pdfmark /Nums page keys must be in ascending order".into());
+                    return Err("pdfmark /Nums keys must be in ascending order".into());
                 }
                 _ => {}
             }
             previous_key = Some(key);
-            let values = self.pdfmark_array(values)?;
-            slots += values.len();
-            if slots > MAX_PARENT_TREE_SLOTS {
-                return Err("pdfmark /Nums exceeds 65536 parent array entries".into());
-            }
-            let parents = values
-                .iter()
-                .map(|value| match value {
-                    Value::Null => Ok(None),
-                    _ => self.structure_object_name(value).map(Some),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            bytes += parents.capacity() * size_of::<Option<ObjectName>>() + 96;
-            rows.insert(key, parents);
+            let entry = if let Value::Array(id, false) = value {
+                let values = &self.arrays[*id].value;
+                slots += values.len();
+                if slots > MAX_PARENT_TREE_SLOTS {
+                    return Err("pdfmark /Nums exceeds 65536 parent array entries".into());
+                }
+                let parents = values
+                    .iter()
+                    .map(|value| match value {
+                        Value::Null => Ok(None),
+                        _ => self.structure_object_name(value).map(Some),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                bytes += parents.capacity() * size_of::<Option<ObjectName>>();
+                ParentTreeEntry::Page(parents)
+            } else {
+                ParentTreeEntry::Annotation(self.structure_object_name(value)?)
+            };
+            bytes += 96;
+            rows.insert(key, entry);
         }
         Ok((StructureObject::ParentTree(rows), bytes))
     }
@@ -225,7 +398,7 @@ impl Vm {
         Err("pdfmark requires a {name} object reference".into())
     }
 
-    fn structure_object_name(&self, value: &Value) -> Result<ObjectName, String> {
+    pub(super) fn structure_object_name(&self, value: &Value) -> Result<ObjectName, String> {
         user_object_name(self.structure_reference(value)?)
     }
 }
@@ -246,7 +419,7 @@ fn page_digits(name: &str) -> Option<&str> {
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn nonnegative(value: &Value, key: &str) -> Result<u32, String> {
+pub(super) fn nonnegative(value: &Value, key: &str) -> Result<u32, String> {
     if let Value::Int(number) = value
         && let Ok(number) = u32::try_from(*number)
     {
@@ -266,65 +439,4 @@ fn check_keys(fields: &Dictionary, allowed: &[&str]) -> Result<(), String> {
         return Err(format!("unsupported /PUT pdfmark dictionary key /{key}"));
     }
     Ok(())
-}
-
-fn standard_role(value: &Value) -> Result<Rc<str>, String> {
-    const ROLES: &[&str] = &[
-        "Document",
-        "Part",
-        "Art",
-        "Sect",
-        "Div",
-        "BlockQuote",
-        "Caption",
-        "TOC",
-        "TOCI",
-        "Index",
-        "NonStruct",
-        "Private",
-        "H",
-        "H1",
-        "H2",
-        "H3",
-        "H4",
-        "H5",
-        "H6",
-        "P",
-        "L",
-        "LI",
-        "Lbl",
-        "LBody",
-        "Table",
-        "TR",
-        "TH",
-        "TD",
-        "THead",
-        "TBody",
-        "TFoot",
-        "Span",
-        "Quote",
-        "Note",
-        "Reference",
-        "BibEntry",
-        "Code",
-        "Link",
-        "Annot",
-        "Ruby",
-        "RB",
-        "RT",
-        "RP",
-        "Warichu",
-        "WT",
-        "WP",
-        "Figure",
-        "Formula",
-        "Form",
-    ];
-    let Value::Name(role, false) = value else {
-        return Err("pdfmark /StructElem /S requires a literal name".into());
-    };
-    if !ROLES.contains(&role.as_ref()) {
-        return Err(format!("unsupported pdfmark /StructElem role /{role}"));
-    }
-    Ok(role.clone())
 }

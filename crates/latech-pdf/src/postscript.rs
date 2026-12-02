@@ -133,14 +133,19 @@ impl Vm {
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), String> {
-        self.bytes = self
+        self.bytes = self.check_allocation(bytes)?;
+        Ok(())
+    }
+
+    fn check_allocation(&self, bytes: usize) -> Result<usize, String> {
+        let total = self
             .bytes
             .checked_add(bytes)
             .ok_or("PostScript allocation overflow")?;
-        if self.bytes > MAX_BYTES {
+        if total > MAX_BYTES {
             return Err("PostScript exceeds 16 MiB cumulative allocation budget".into());
         }
-        Ok(())
+        Ok(total)
     }
 
     fn push(&mut self, value: Value) -> Result<(), String> {

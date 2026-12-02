@@ -310,20 +310,26 @@ programs may preserve save state across adjacent specials, as used by pict2e.
 Draws carry their VM page-submission index; painting after a page's `showpage`
 is rejected instead of being appended to that already submitted native page.
 The `ps::` positioning variants, `plotfile`, and shell-command specials are
-unsupported. A `papersize=width,height` declaration is accepted only when it
-matches the configured `--paper-sp` dimensions. Dimensions use dvips's integer
-unit conversion and decimal precision. A mismatch reports the required
-scaled-point pair.
+unsupported.
+
+When no paper dimensions are configured, the last shipped
+`papersize=width,height` special sets the size of every page. This is the
+special emitted by the stock `geometry` package with its `dvips` driver.
+If either axis is configured, every declaration must match the configured pair,
+using A4 for an omitted axis. A mismatch reports the required scaled-point pair.
+Dimensions use dvips's integer unit conversion and decimal precision. Each
+dimension must have an explicit unit. Both converted dimensions must be
+positive and at most 14,400 big points.
 
 Inline `!` prologs execute in the bounded VM before page one. With `special.pro`
 and the ordinary color and backend resources, stock `hyperref` in dvips mode
 can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
 bookmarks, document metadata and opening views. A flat bookmark accepts a named
 `/Dest`, including the bookmark package's explicit `/Action /GoTo` form.
-The backend accepts `/Fit` and
-`/XYZ` views and three-number annotation borders. It rejects nested bookmarks,
-other annotation actions and forms. Supported catalog structure entries are
-described below.
+The backend accepts `/Fit` and `/XYZ` views and three-number annotation
+borders. Link annotations can use `/Action << /S /GoTo /D (name) >>` to
+refer to a named destination defined in the document. Nested bookmarks,
+other annotation actions and forms remain unsupported.
 
 During setup before the first paint or page, `setpagedevice` accepts `/DocumentUUID` and
 `/InstanceUUID` strings containing 1–39 ASCII letters, digits, periods,
@@ -368,12 +374,32 @@ later. The native PDF 1.7 profile supports the following links.
 
 - Set `/StructParents` on `{ThisPage}`, optionally with `/Tabs /S`.
 - Give the `/StructTreeRoot` its top-level children in `/K` and its number
-  tree in `/ParentTree`. Each `/StructElem` names a standard role in `/S`,
-  its parent in `/P`, and its children in reading order in `/K`.
+  tree in `/ParentTree`. Each `/StructElem` names its role in `/S`, its parent
+  in `/P`, and its children in reading order in `/K`.
+- Custom roles require a named `/RoleMap` dictionary referenced by the root.
+  Fill it with name pairs such as `<< /CustomHeading /H1 >>`. Every mapping
+  chain must terminate at a standard PDF 1.7 role. The PDF preserves the
+  original role names and dictionary entries. PDF 2.0 structure namespaces
+  require separate support.
 - A content child such as `<< /Type /MCR /Pg {Page1} /MCID 0 >>` refers
   to marked content in the page stream. The parent tree's flat `/Nums`
   array maps each page's `/StructParents` key to an array of element
   references indexed by MCID. Use `null` for unused slots.
+- Give identified structure elements a byte-string `/ID`. The root's `/IDTree`
+  maps each ID to the matching element in the `/K` hierarchy. A name tree node
+  contains either `/Names` key-reference pairs or `/Kids` references in byte-key
+  order. Non-root nodes declare their first and last byte keys with `/Limits`.
+- A named link annotation pairs `/_objdef {link}` with an integer
+  `/StructParent` in its `/ANN` mark. Its `/Border` values use PDF points.
+  Give its owning element a `/K`
+  reference to a named `<< /Type /OBJR /Obj {link} /Pg {Page1} >>`
+  dictionary. Map the annotation's `/StructParent` key to the owning
+  element in `/Nums`. The annotation must belong to the referenced page.
+- Attach a named `/ClassMap` to the root to define shared structure attributes.
+  Supported attributes are table `/ColSpan` and `/Scope` and layout `/TextAlign`.
+  Each class contains a dictionary or an ordered array of dictionaries.
+  A structure element selects classes by name in `/C`. The writer keeps the
+  order of a class list and requires every class name to exist in the map.
 - Point `{Catalog}` at the named `/StructTreeRoot`.
 
 Before publishing, the writer follows the tree, checks child and parent
@@ -392,8 +418,8 @@ Declaring `/Marked true` fails.
 Shipout preserves glyph positions but loses semantic spaces at word and
 line breaks, and the backend validates only the supported structure links.
 Graph-only documents can therefore expose concatenated words to structure
-readers. Namespaces, role and class maps, ID trees, annotation object
-references, file-backed streams and other stream types remain unsupported.
+readers. Artifact records reachable only through `/IDTree`, attribute
+revisions, file-backed streams and other stream types remain unsupported.
 
 Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
 figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`
@@ -1177,16 +1203,17 @@ A zero axis uses the corresponding box extent plus twice the effective offset.
 The vertical extent includes box depth.
 
 `--paper-sp width height` overrides the page dimensions in integer scaled points.
-The dvips backend uses this configured paper or A4. `--offset-sp x y` sets the
-driver origin in scaled points. Each page adds its own `\hoffset` and `\voffset`,
+The dvips backend uses A4 when neither the caller nor a shipped `papersize`
+special supplies dimensions. `--offset-sp x y` sets the driver origin in
+scaled points. Each page adds its own `\hoffset` and `\voffset`,
 captured at shipout. Display-list coordinates are relative to the shipped box.
 
 The default backend rejects every source special before publication. With
 `--backend dvips`, explicit header capabilities execute their actual PostScript
 programs and supported paint procedures. This includes the real LaTeX backend's
 `header=l3backend-dvips.pro`; the request is never discarded to render an article.
-Page `ps:` and quote programs and matching explicit paper declarations use the
-bounded protocol described above. Other special forms remain unsupported.
+Page `ps:` and quote programs and paper declarations use the bounded protocol
+described above. Other special forms remain unsupported.
 Rust backend authors can explicitly
 implement `SourceSpecialHandler`; a successful handler must implement the complete
 special and lifecycle it accepts.

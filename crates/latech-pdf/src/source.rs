@@ -276,6 +276,15 @@ pub struct SourcePaintImage<'a> {
 /// balanced graphics/text/marked-content state and must not write PDF objects.
 /// No handler is installed by default; unsupported specials are errors.
 pub trait SourceSpecialHandler {
+    /// Resolve document-wide paper from shipped data before computing page
+    /// coordinates or loading document resources.
+    fn resolve_document_paper(
+        &mut self,
+        _pages: &[ShippedPage],
+        options: SourcePdfOptions,
+    ) -> Result<SourcePdfOptions, String> {
+        Ok(options)
+    }
     /// Use the pdfTeX paper parameters captured on each page. Drivers
     /// with their own paper policy can select configured paper instead.
     fn use_pdf_page_dimensions(&self) -> bool {
@@ -447,6 +456,7 @@ fn render_cached(
     if fonts.len() > MAX_FONTS {
         return Err("source PDF exceeds the font binding limit".into());
     }
+    let options = special_handler.resolve_document_paper(pages, options)?;
     let use_pdf_page_dimensions = special_handler.use_pdf_page_dimensions();
     let page_geometry = pages
         .iter()
