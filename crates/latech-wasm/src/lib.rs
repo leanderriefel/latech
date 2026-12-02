@@ -442,6 +442,12 @@ pub extern "C" fn latech_font_abi_version() -> u32 {
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
+pub extern "C" fn latech_compile_pdf_font_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "C" fn latech_max_font_bytes() -> u32 {
     MAX_FONT_BYTES as u32
 }
@@ -760,9 +766,10 @@ fn dispatch(
                     "binaryFiles",
                     "clock",
                     "includeLayout",
+                    "font",
                 ],
             )?;
-            compile_request(source, object)
+            compile_request(source, object, fonts)
         }
         "analyze" => {
             known_fields(object, &["operation", "source", "includeTokens"])?;
@@ -1302,7 +1309,11 @@ fn job_clock(options: &Object) -> Result<Option<JobClock>, BridgeError> {
     .map_err(|message| failure("options", message))
 }
 
-fn compile_request(source: &str, options: &Object) -> Result<(Value, Vec<u8>), BridgeError> {
+fn compile_request(
+    source: &str,
+    options: &Object,
+    fonts: &[StoredFont],
+) -> Result<(Value, Vec<u8>), BridgeError> {
     let include_layout = bool_field(options, "includeLayout", false)?;
     let path = MemoryFiles::normalize_path(match options.get("path") {
         None => "main.tex",
@@ -1380,7 +1391,11 @@ fn compile_request(source: &str, options: &Object) -> Result<(Value, Vec<u8>), B
     files
         .insert(&path, source)
         .map_err(|error| failure("files", error))?;
-    let font = Font::bundled().map_err(|error| failure("font", error))?;
+    let supplied = supplied_font(options.get("font"), fonts)?;
+    let font = match supplied.as_ref() {
+        Some(font) => font,
+        None => Font::bundled().map_err(|message| failure("font", message))?,
+    };
     let document = compile_with_provider(source, &path, font, &mut files)
         .map_err(|failure| project_error(failure.error, &failure.source_map))?;
     for file in &document.source_map.generated_files {

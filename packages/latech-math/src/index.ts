@@ -104,6 +104,8 @@ export interface CompileOptions {
   /** Job date and minutes after midnight; defaults to one local Date snapshot. */
   clock?: JobClock;
   includeLayout?: boolean;
+  /** Face loaded by this engine for layout and PDF embedding. Defaults to bundled Libertinus. */
+  font?: LoadedFont;
 }
 export interface JobClock { year: number; month: number; day: number; time: number }
 export interface SourceRun { output: Span; origin: Origin; linear: boolean }
@@ -241,6 +243,7 @@ interface NativeExports {
   latech_binary_ptr(): number;
   latech_binary_len(): number;
   latech_reset(): void;
+  latech_compile_pdf_font_abi_version?(): number;
 }
 interface FontExports extends NativeExports {
   latech_font_abi_version(): number;
@@ -726,13 +729,21 @@ export class LatechMath {
 
   compilePdf(source: string, options?: CompileOptions): CompiledPdf {
     if (typeof source !== "string") throw new TypeError("source must be a string");
-    const checked = objectOptions(options, ["path", "files", "binaryFiles", "clock", "includeLayout"]);
+    const checked = objectOptions(options, ["path", "files", "binaryFiles", "clock", "includeLayout", "font"]);
     if (checked.path !== undefined && typeof checked.path !== "string") throw new TypeError("path must be a string");
+    const font = this.fontId(checked.font);
+    if (font !== undefined && (
+      typeof this.native.latech_compile_pdf_font_abi_version !== "function" ||
+      this.native.latech_compile_pdf_font_abi_version() !== 1
+    )) {
+      throw new Error("This Latech WASM module does not support supplied fonts for PDF compilation");
+    }
     const { result, binary } = this.request<Omit<CompiledPdf, "pdf">>({
       operation: "compilePdf", source, path: checked.path,
       files: stringRecord(checked.files, "files"), binaryFiles: binaryRecord(checked.binaryFiles),
       clock: jobClock(checked.clock),
       includeLayout: optionalBoolean(checked, "includeLayout"),
+      font,
     });
     return { ...result, pdf: binary };
   }

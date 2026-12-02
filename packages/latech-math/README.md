@@ -218,11 +218,11 @@ renderer selector exposes vector and native pixel paths with accessible MathML.
 
 ## Supplied fonts
 
-Upload an optional static TrueType (`glyf`) or OpenType CFF1 font once, then use
-its handle with `renderMath`, `renderToString`, `render`, `rasterizeGlyph`, or
-`rasterizeMath`. Each engine owns its handles; a disposed or foreign handle is
-rejected. Omit `font` to use bundled Libertinus. Fonts do not change `compilePdf`
-or the TeX virtual-file font mechanism.
+Upload a static TrueType (`glyf`) or OpenType CFF1 font once, then pass its handle
+as `font` to `compilePdf`, `renderMath`, `renderToString`, `render`,
+`rasterizeGlyph`, or `rasterizeMath`. Omit `font` to use bundled Libertinus.
+Each engine rejects disposed handles and handles from other engines.
+`compilePdf` uses one face for document layout and PDF embedding.
 
 ```typescript
 const response = await fetch("/fonts/my-static-face.otf");
@@ -233,6 +233,7 @@ try {
   const vector = engine.renderMath(String.raw`\frac{a^2+b}{c}`, { font });
   const pixels = engine.rasterizeMath(String.raw`\frac{a^2+b}{c}`, { font, pixelsPerEm: 48 });
   const letter = engine.rasterizeGlyph("a", { font, pixelsPerEm: 48 });
+  const document = engine.compilePdf(String.raw`\begin{document}$x_1^2$\end{document}`, { font });
 } finally {
   font.dispose();
 }
@@ -246,8 +247,8 @@ usable. `font.dispose()` releases that font's native bytes and is idempotent;
 `engine.dispose()` releases all handles. The module-level `loadFont` function
 uses the current engine created by `init()`.
 
-Fonts are validated at upload. Their borrowed metadata is parsed once again
-for each render request, then shared by all glyphs in that expression. This
+The engine validates fonts at upload and parses the retained bytes once per
+render or PDF request. All glyphs in the request share the parsed face. This
 keeps ownership safe without leaks or self-referential allocations; it does
 not promise cached parse setup or a rendering speedup. Glyph contours retain
 the existing per-expression reuse. Coverage and embedding-permission checks
@@ -268,5 +269,6 @@ inside `options` for `renderMath`/`rasterizeMath`. Call
 or the eight handles fails with `fontLimit`. IDs are not reused after release
 or `latech_reset`. Reset frees pending/stored fonts. A new request cancels a
 pending font upload, and a new font upload cancels a pending JSON request.
-The original JSON ABI and default result payloads are unchanged; older modules
-remain usable through the wrapper until `loadFont` is requested.
+For `compilePdf` with a supplied font, check that
+`latech_compile_pdf_font_abi_version() === 1` and send the handle ID in the
+top-level `font` field. Older modules can still compile with the bundled font.
