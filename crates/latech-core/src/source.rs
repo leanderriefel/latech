@@ -52,6 +52,14 @@ pub struct BinarySource {
     pub loaded_from: Origin,
 }
 
+/// One binary dependency used only as a checksum input in the active job.
+#[derive(Debug, Clone, Copy)]
+pub struct ChecksumSource {
+    pub index: usize,
+    /// The provider allowed a staged replacement of this exact output.
+    pub managed: bool,
+}
+
 /// Staged TeX text output. Hosts persist it only after a successful job.
 #[derive(Debug, Clone)]
 pub struct GeneratedFile {
@@ -92,8 +100,10 @@ pub struct SourceMap {
     /// Binary-source indices recording only file metadata, without byte input.
     pub metadata_sources: Vec<usize>,
     /// Metadata-only dependencies explicitly authorized as managed job outputs.
-    /// Actual byte inputs never acquire this capability.
     pub managed_metadata_sources: Vec<usize>,
+    /// Checksummed byte inputs and their replacement eligibility for this job.
+    /// Captured formats retain the binary provenance and drop this eligibility.
+    pub checksum_sources: Vec<ChecksumSource>,
     /// Source snapshots read through streams rather than executed by input.
     pub stream_sources: Vec<usize>,
     /// Appended source indices of in-memory `\scantokens` files, in source order.
@@ -116,6 +126,52 @@ pub struct SourceMap {
 }
 
 impl SourceMap {
+    /// Whether this dependency records a file query with no ordinary binary use.
+    pub fn is_binary_query(&self, index: usize) -> bool {
+        self.metadata_sources.contains(&index)
+            || self
+                .checksum_sources
+                .iter()
+                .any(|source| source.index == index)
+    }
+
+    /// Whether an exact staged output was authorized to replace this dependency.
+    pub fn is_managed_binary_source(&self, index: usize) -> bool {
+        (self.metadata_sources.contains(&index) && self.managed_metadata_sources.contains(&index))
+            || self
+                .checksum_sources
+                .iter()
+                .any(|source| source.index == index && source.managed)
+    }
+
+    pub(crate) fn mark_checksum_source(&mut self, index: usize) {
+        self.protect_binary_source(index);
+        self.checksum_sources.push(ChecksumSource {
+            index,
+            managed: false,
+        });
+    }
+
+    pub(crate) fn manage_binary_query(&mut self, index: usize) {
+        if let Some(checksum) = self
+            .checksum_sources
+            .iter_mut()
+            .find(|source| source.index == index)
+        {
+            checksum.managed = true;
+        } else if !self.managed_metadata_sources.contains(&index) {
+            self.managed_metadata_sources.push(index);
+        }
+    }
+
+    /// Change an existing dependency to a protected ordinary byte input.
+    pub fn protect_binary_source(&mut self, index: usize) {
+        self.metadata_sources.retain(|&source| source != index);
+        self.managed_metadata_sources
+            .retain(|&source| source != index);
+        self.checksum_sources.retain(|source| source.index != index);
+    }
+
     pub(crate) fn push_log_message(&mut self, diagnostic: CompileError) {
         self.log_messages.push(TexLogMessage {
             diagnostic,

@@ -539,7 +539,7 @@ fn result(snapshot: &Snapshot, compiled: Compiled) -> Value {
             "byteLength": file.byte_len, "loadedFrom": location,
             "expansion": file.loaded_from.expansion,
             "metadataOnly": map.metadata_sources.contains(&index),
-            "managed": map.managed_metadata_sources.contains(&index)})
+            "managed": map.is_managed_binary_source(index)})
         })
         .collect();
     let generated_files: Vec<_> = map

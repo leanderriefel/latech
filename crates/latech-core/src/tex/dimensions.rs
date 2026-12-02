@@ -1358,6 +1358,17 @@ impl TexEngine<'_> {
         keyword: &str,
         origin: Origin,
     ) -> Result<bool, CompileError> {
+        self.scan_keyword(keyword, origin, |code| {
+            matches!(code, CatCode::Letter | CatCode::Other)
+        })
+    }
+
+    pub(super) fn scan_keyword(
+        &mut self,
+        keyword: &str,
+        origin: Origin,
+        matches_catcode: impl Fn(CatCode) -> bool,
+    ) -> Result<bool, CompileError> {
         let mut consumed = Vec::with_capacity(keyword.len());
         for expected in keyword.chars() {
             let token = if consumed.is_empty() {
@@ -1371,7 +1382,7 @@ impl TexEngine<'_> {
                 }
                 return Ok(false);
             };
-            let matches = matches!(token.kind, TexTokenKind::Character(ch, CatCode::Letter | CatCode::Other) if ch.eq_ignore_ascii_case(&expected));
+            let matches = matches!(token.kind, TexTokenKind::Character(ch, catcode) if matches_catcode(catcode) && ch.eq_ignore_ascii_case(&expected));
             consumed.push(token);
             if !matches {
                 self.back_replay(consumed, false, origin)?;

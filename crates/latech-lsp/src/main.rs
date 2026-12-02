@@ -219,6 +219,14 @@ const BUILTINS: &[(&str, &str)] = &[
         "pdffilesize",
         "Expand a file's raw byte length; a missing file expands to no tokens. File metadata remains a tracked dependency.",
     ),
+    (
+        "mdfivesum",
+        "Expand the uppercase MD5 of an expanded token string, or use file{...} to hash a file's raw bytes.",
+    ),
+    (
+        "pdfmdfivesum",
+        "Expand the uppercase MD5 of an expanded token string, or use file{...} to hash a file's raw bytes.",
+    ),
     ("ifx", "Compare two unexpanded token meanings."),
     (
         "ifincsname",

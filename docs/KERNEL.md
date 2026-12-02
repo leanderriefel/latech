@@ -63,7 +63,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | EOF hooks and rescanning | Scoped `\everyeof` runs once at natural physical or `\scantokens` EOF. Rescanned lines use live catcodes and `\endlinechar` with a synthetic source span linked to the call site. Forced physical EOF and terminal document checks suppress hooks. |
 | Job metadata | Scoped year/month/day/time, expanded `\jobname`, frozen creation-date aliases, disabled shell-capability query, and experimental e-TeX compatibility metadata; validated host clocks can reproduce jobs |
 | Source formats | Explicit INITEX dump capture, independent in-memory restored jobs and one-time `\everyjob`; persistent disk format encoding remains unfinished |
-| String/file utilities | `\strcmp`/`\pdfstrcmp` and `\filesize`/`\pdffilesize`; missing size queries expand empty, and metadata-only queries avoid bulk reads |
+| String/file utilities | `\strcmp` and `\pdfstrcmp` compare expanded strings. `\filesize` and `\pdffilesize` query file byte lengths. `\mdfivesum` and `\pdfmdfivesum` hash expanded strings or raw file bytes. |
 | Fonts | `\font` with design size / `at` / `scaled`, stable font tokens, scoped selectors, `\fontname`, `\fontdimen`, `\hyphenchar`, `\skewchar`, and scoped defaults; native TFM loading and exact TeX fixed-point scaling; `\iffontchar` and `\fontcharwd` / `\fontcharht` / `\fontchardp` / `\fontcharic` inspect source TFM characters |
 | Source math | Scoped family fonts, inline/display groups and hooks, paragraph/display continuation, equation numbers, encoded atoms, styles, mu spacing, scripts, TFM math ligatures/kerns, operators/limits, all six infix fractions, radicals, math accents, scoped left/right/middle fences, variable delimiter chains/recipes, shifted boxed fields, all four executed math-choice bodies and axis-centered internal vertical lists; remaining constructs reject explicitly |
 | Boxes | Scoped `\setbox`, `\newbox`, destructive `\box`, independent-header `\copy`, `\wd`/`\ht`/`\dp` and box conditions; restricted `\hbox`/`\vbox`/`\vtop`, natural / `to` / `spread` packing |
@@ -497,6 +497,26 @@ Earlier auxiliary text snapshots retain their source spans, while later reads
 execute the staged replacement. Size-only metadata probes honor the same explicit
 capability; byte-loaded fonts, saved-format dependencies, the main input and the
 primary PDF remain protected. Suffixes never grant replacement permission.
+
+Both MD5 names expand to 32 uppercase hexadecimal tokens with category
+code 12. The braced string is fully expanded and printed with TeX's
+string conversion rules. Classic-byte mode hashes the resulting bytes
+including NUL. Unicode mode encodes the string as UTF-8 and hashes the
+prefix before the first NUL. Expanded strings are limited to 1 MiB.
+
+An optional case-insensitive `file` keyword selects raw file input. Both
+modes end the filename at the first NUL. Classic-byte mode strips double
+quotes and requires the resulting filename bytes to be valid UTF-8 for
+the host. Unicode mode passes quotes through to the host. For a name
+without an extension, the engine tries `.tex` before the bare name.
+Closed staged outputs supply the exact bytes that Latech would publish,
+including its LF line endings. A still-open staged output raises a
+diagnostic. Missing files expand to no tokens. Empty files expand to the
+MD5 of zero bytes. Physical checksum reads count against the job's
+binary input limits. An explicit managed-output grant permits replacing
+the previous file after a checksum query. A primary PDF, a retained
+format input, or a file used as an ordinary binary resource stays protected.
+
 On Windows the native provider reads the real DOS null device for `NUL`/`nul:`
 and qualified aliases. Verbatim paths and names with extensions remain ordinary
 file probes; null-device output is explicitly unsupported.

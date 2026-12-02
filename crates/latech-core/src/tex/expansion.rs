@@ -165,15 +165,27 @@ impl TexEngine<'_> {
         control_space: bool,
         double_parameter: bool,
     ) {
+        let escape = u8::try_from(self.integer_parameters[0])
+            .ok()
+            .map(char::from);
+        self.append_write_token_with_escape(text, kind, control_space, double_parameter, escape);
+    }
+
+    pub(super) fn append_write_token_with_escape(
+        &self,
+        text: &mut String,
+        kind: TexTokenKind,
+        control_space: bool,
+        double_parameter: bool,
+        escape: Option<char>,
+    ) {
         match kind {
             TexTokenKind::MathCharacter(code) => {
-                text.push_str(&format!("{}mathchar\"{code:X}", self.escape_prefix()));
+                text.extend(escape);
+                text.push_str(&format!("mathchar\"{code:X}"));
             }
             TexTokenKind::Control(id) => {
                 let name = self.name(id);
-                let escape = u8::try_from(self.integer_parameters[0])
-                    .ok()
-                    .map(char::from);
                 text.extend(escape);
                 if name.is_empty() {
                     text.push_str("csname");
@@ -201,12 +213,13 @@ impl TexEngine<'_> {
             }
             TexTokenKind::Character(c, _) | TexTokenKind::Active(c) => text.push(c),
             TexTokenKind::Space => text.push(' '),
-            TexTokenKind::Font(id) => text.push_str(&format!(
-                "{}{}{}",
-                self.escape_prefix(),
-                self.font_identifier(id),
-                if control_space { " " } else { "" }
-            )),
+            TexTokenKind::Font(id) => {
+                text.extend(escape);
+                text.push_str(self.font_identifier(id));
+                if control_space {
+                    text.push(' ');
+                }
+            }
         }
     }
     fn conversion_text(&mut self, text: &str, origin: Origin) -> Result<(), CompileError> {

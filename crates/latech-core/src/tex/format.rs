@@ -209,6 +209,7 @@ impl TexEngine<'_> {
         })?;
         self.check_format_boundary(origin)?;
         let mut source_map = self.source_map.clone();
+        source_map.checksum_sources.clear();
         source_map.generated_files.clear();
         source_map.warnings.clear();
         source_map.log_messages.clear();

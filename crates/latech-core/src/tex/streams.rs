@@ -125,15 +125,30 @@ impl TexEngine<'_> {
         name: &str,
         origin: Origin,
     ) -> Result<Option<InputSource>, CompileError> {
-        if self.streams.files.is_empty() {
-            return Ok(None);
-        }
-        // Input lookup does not require a writable output identity (for
-        // example, a host null device). The provider still handles the read.
-        let Ok(path) = self.stream_output_path(name, origin) else {
-            return Ok(None);
-        };
-        let Some(&index) = self.streams.file_ids.get(&path) else {
+        Ok(self
+            .closed_staged_output(name, origin)?
+            .map(|file| InputSource {
+                path: file.path.clone(),
+                text: Rc::from(file.text.as_str()),
+            }))
+    }
+
+    pub(super) fn staged_output_bytes(
+        &mut self,
+        name: &str,
+        origin: Origin,
+    ) -> Result<Option<&[u8]>, CompileError> {
+        Ok(self
+            .closed_staged_output(name, origin)?
+            .map(|file| file.text.as_bytes()))
+    }
+
+    fn closed_staged_output(
+        &mut self,
+        name: &str,
+        origin: Origin,
+    ) -> Result<Option<&OutputFile>, CompileError> {
+        let Some(index) = self.staged_output_index(name, origin) else {
             return Ok(None);
         };
         if self.streams.outputs.contains(&Some(index)) {
@@ -142,11 +157,7 @@ impl TexEngine<'_> {
                 "input of a still-open output file is unsupported; close its output stream first",
             ));
         }
-        let file = &self.streams.files[index];
-        Ok(Some(InputSource {
-            path: file.path.clone(),
-            text: Rc::from(file.text.as_str()),
-        }))
+        Ok(Some(&self.streams.files[index]))
     }
 
     pub(super) fn staged_output_size(
@@ -154,18 +165,19 @@ impl TexEngine<'_> {
         name: &str,
         origin: Origin,
     ) -> Result<Option<usize>, CompileError> {
-        if self.streams.files.is_empty() {
-            return Ok(None);
-        }
-        let Ok(path) = self.stream_output_path(name, origin) else {
-            return Ok(None);
-        };
         Ok(self
-            .streams
-            .file_ids
-            .get(&path)
-            .map(|&file| self.streams.files[file].text.len()))
+            .staged_output_index(name, origin)
+            .map(|file| self.streams.files[file].text.len()))
     }
+
+    fn staged_output_index(&mut self, name: &str, origin: Origin) -> Option<usize> {
+        if self.streams.files.is_empty() {
+            return None;
+        }
+        let path = self.stream_output_path(name, origin).ok()?;
+        self.streams.file_ids.get(&path).copied()
+    }
+
     pub(super) fn register_stream_primitives(&mut self) {
         for (name, command) in [
             ("openin", Command::Openin),
@@ -888,14 +900,13 @@ impl TexEngine<'_> {
                 .then_some(index)
             })
             .collect();
-        let metadata: Vec<_> = self
+        let file_queries: Vec<_> = self
             .source_map
             .binary_sources
             .iter()
             .enumerate()
             .filter_map(|(index, source)| {
-                (source.path == path && self.source_map.metadata_sources.contains(&index))
-                    .then_some(index)
+                (source.path == path && self.source_map.is_binary_query(index)).then_some(index)
             })
             .collect();
         let protected = inputs
@@ -909,9 +920,9 @@ impl TexEngine<'_> {
                 .any(|(index, source)| {
                     source.path == path
                         && (index < self.source_map.binary_main
-                            || !self.source_map.metadata_sources.contains(&index))
+                            || !self.source_map.is_binary_query(index))
                 });
-        let has_input = !inputs.is_empty() || !metadata.is_empty();
+        let has_input = !inputs.is_empty() || !file_queries.is_empty();
         let managed = if !has_input || protected || self.runtime.native_bootstrap {
             false
         } else {
@@ -934,10 +945,8 @@ impl TexEngine<'_> {
                 self.source_map.managed_sources.push(source);
             }
         }
-        for source in metadata {
-            if !self.source_map.managed_metadata_sources.contains(&source) {
-                self.source_map.managed_metadata_sources.push(source);
-            }
+        for source in file_queries {
+            self.source_map.manage_binary_query(source);
         }
         self.streams.outputs[index] = None;
         let file = if let Some(&file) = self.streams.file_ids.get(&path) {

@@ -1,4 +1,4 @@
-//! Expandable string comparison and raw file metadata, without engine spoofing.
+//! Expandable string and file utilities.
 //!
 //! Token strings use TeX's current escape character, control-word separators,
 //! and literal parameter printing. Physical classic-byte input retains its
@@ -8,6 +8,9 @@ use super::{CatCode, Key, MAX_INPUT_FILES, Meaning, Primitive, TexEngine, TexTok
 use crate::{BinarySource, CompileError, Origin};
 use std::cmp::Ordering;
 
+mod md5;
+pub(super) use md5::FileDigests;
+
 const MAX_STRING_BYTES: usize = 1024 * 1024;
 const MAX_FILENAME_BYTES: usize = 4096;
 
@@ -15,6 +18,13 @@ const MAX_FILENAME_BYTES: usize = 4096;
 pub(super) enum Command {
     Filesize,
     Strcmp,
+    Md5,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StringArgument {
+    Utility,
+    Md5,
 }
 
 impl TexEngine<'_> {
@@ -24,6 +34,8 @@ impl TexEngine<'_> {
             ("filesize", Command::Filesize),
             ("pdfstrcmp", Command::Strcmp),
             ("strcmp", Command::Strcmp),
+            ("pdfmdfivesum", Command::Md5),
+            ("mdfivesum", Command::Md5),
         ] {
             let id = self.intern(name);
             self.bindings.insert(
@@ -38,10 +50,11 @@ impl TexEngine<'_> {
         command: Command,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let first = self.utility_string(origin)?;
         match command {
+            Command::Md5 => self.expand_md5(origin),
             Command::Strcmp => {
-                let second = self.utility_string(origin)?;
+                let first = self.utility_string(origin, StringArgument::Utility)?;
+                let second = self.utility_string(origin, StringArgument::Utility)?;
                 self.push_decimal(
                     match first.as_bytes().cmp(second.as_bytes()) {
                         Ordering::Less => -1,
@@ -52,6 +65,7 @@ impl TexEngine<'_> {
                 )
             }
             Command::Filesize => {
+                let first = self.utility_string(origin, StringArgument::Utility)?;
                 // The reference file lookup strips quotes, even unmatched or
                 // internal ones; spaces retain their literal significance.
                 let name = self.host_filename(first.replace('"', ""), origin)?;
@@ -148,30 +162,68 @@ impl TexEngine<'_> {
         )
     }
 
-    fn utility_string(&mut self, origin: Origin) -> Result<String, CompileError> {
+    fn utility_string(
+        &mut self,
+        origin: Origin,
+        argument: StringArgument,
+    ) -> Result<String, CompileError> {
         self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
-            engine.utility_string_inner(origin)
+            engine.utility_string_inner(origin, argument)
         })
     }
 
-    fn utility_string_inner(&mut self, origin: Origin) -> Result<String, CompileError> {
-        let first = self.next_nonspace_expanded()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing braced string argument")
-        })?;
+    fn utility_string_inner(
+        &mut self,
+        origin: Origin,
+        argument: StringArgument,
+    ) -> Result<String, CompileError> {
+        let first = loop {
+            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing braced string argument")
+            })?;
+            if argument != StringArgument::Md5
+                || !matches!(
+                    self.primitive_meaning(token.kind),
+                    Some(Primitive::Relax | Primitive::NoexpandRelax)
+                )
+            {
+                break token;
+            }
+        };
         if !matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
             return Err(self.source_map.error(
                 first.origin,
                 "utility string argument must begin with a group",
             ));
         }
-        let tokens = self.collect_live_expanded_list(origin, true, "utility string expansion")?;
+        let tokens = self.collect_live_expanded_list_limited(
+            origin,
+            true,
+            "utility string expansion",
+            MAX_STRING_BYTES,
+        )?;
+        let escape_code = self.integer_parameters[0];
+        let unicode_md5 =
+            argument == StringArgument::Md5 && self.input_mode == super::TexInputMode::Unicode;
+        let escape = if unicode_md5 {
+            u32::try_from(escape_code).ok().and_then(char::from_u32)
+        } else {
+            u8::try_from(escape_code).ok().map(char::from)
+        };
+        let classic_md5 =
+            argument == StringArgument::Md5 && self.input_mode == super::TexInputMode::ClassicBytes;
         let mut text = String::new();
+        let mut bytes = 0;
         for token in tokens {
-            // String-pool conversion retains control characters; the human
-            // diagnostic printer's ^^ escapes must not alter comparison data.
-            text.push_str(&self.converted_write_token(token.kind, true, true));
-            if text.len() > MAX_STRING_BYTES {
+            let start = text.len();
+            self.append_write_token_with_escape(&mut text, token.kind, true, true, escape);
+            bytes += if classic_md5 {
+                text[start..].chars().count()
+            } else {
+                text.len() - start
+            };
+            if bytes > MAX_STRING_BYTES {
                 return Err(self
                     .source_map
                     .error(origin, "utility string exceeds 1 MiB"));

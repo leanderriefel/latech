@@ -99,8 +99,8 @@ pub trait InputProvider {
     }
     /// Whether this exact output identity is a caller-declared job artifact.
     /// Source execution may read an earlier immutable snapshot and then stage a
-    /// replacement of such a file. Ordinary inputs are protected by default;
-    /// main/format and binary inputs remain protected even when this returns true.
+    /// replacement of such a file, including after a size or checksum query.
+    /// Main and format inputs and ordinary binary reads stay protected.
     /// A host publishing outputs must also validate aliases of protected inputs.
     fn managed_output(&mut self, _path: &str) -> Result<bool, String> {
         Ok(false)
@@ -130,6 +130,15 @@ pub trait InputProvider {
         requested: &str,
     ) -> Result<Option<BinaryInputSource>, String> {
         self.load_binary(parent, requested).map(Some)
+    }
+    /// Locate the contents of a file query with the host's raw byte policy.
+    /// The caller supplies one complete filename candidate at a time.
+    fn try_load_file_bytes(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        self.try_load_binary(parent, requested)
     }
     fn file_size(
         &mut self,

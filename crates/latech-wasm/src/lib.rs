@@ -874,10 +874,7 @@ fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonRe
                     ("byteLength", file.byte_len.into()),
                     ("loadedFrom", origin(file.loaded_from)?),
                     ("metadataOnly", map.metadata_sources.contains(&index).into()),
-                    (
-                        "managed",
-                        map.managed_metadata_sources.contains(&index).into(),
-                    ),
+                    ("managed", map.is_managed_binary_source(index).into()),
                 ])
             }))?,
         ),

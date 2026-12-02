@@ -131,8 +131,7 @@ fn validate_output_batches(
                 .enumerate()
                 .filter(|(_, file)| !file.path.starts_with("latech:"))
                 .map(|(index, file)| {
-                    let managed = map.metadata_sources.contains(&index)
-                        && map.managed_metadata_sources.contains(&index);
+                    let managed = map.is_managed_binary_source(index);
                     output_identity(Path::new(&file.path)).map(|path| {
                         (
                             path,
@@ -241,6 +240,14 @@ pub struct LocalFiles {
     overlays: HashMap<PathBuf, Rc<str>>,
     binary_cache: HashMap<PathBuf, Rc<[u8]>>,
     managed_outputs: HashSet<PathBuf>,
+}
+
+const MAX_BINARY_INPUT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BinaryLookup {
+    Resource,
+    File,
 }
 
 // TeX's Windows platform probe uses the DOS null device, including `nul:`.
@@ -358,9 +365,7 @@ impl LocalFiles {
             let source = &mut map.binary_sources[index];
             source.byte_len = loaded.data.len();
             loaded.path.clone_from(&source.path);
-            map.metadata_sources.retain(|&source| source != index);
-            map.managed_metadata_sources
-                .retain(|&source| source != index);
+            map.protect_binary_source(index);
         } else {
             map.binary_sources.push(BinarySource {
                 path: loaded.path.clone(),
@@ -385,7 +390,11 @@ impl LocalFiles {
             .iter()
             .find(|(candidate, _)| same_identity(candidate, &path))
     }
-    fn binary_at(&mut self, candidate: &Path) -> Result<Option<BinaryInputSource>, String> {
+    fn binary_at(
+        &mut self,
+        candidate: &Path,
+        lookup: BinaryLookup,
+    ) -> Result<Option<BinaryInputSource>, String> {
         let path = identity(candidate)?;
         if let Some((path, text)) = self.overlay_source(&path) {
             return Ok(Some(BinaryInputSource {
@@ -398,6 +407,9 @@ impl LocalFiles {
             Err(error) if missing_input(&error, &path) => return Ok(None),
             Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
         };
+        if lookup == BinaryLookup::File && metadata.is_dir() {
+            return Ok(None);
+        }
         if !metadata.is_file() {
             return Err(format!(
                 "binary input is not a regular file: {}",
@@ -407,12 +419,20 @@ impl LocalFiles {
         let data = if let Some(data) = self.binary_cache.get(&path) {
             Rc::clone(data)
         } else {
-            if metadata.len() > 16 * 1024 * 1024 {
+            if metadata.len() > MAX_BINARY_INPUT_BYTES as u64 {
                 return Err("binary input exceeds 16 MiB".into());
             }
-            let data: Rc<[u8]> = fs::read(&path)
-                .map_err(|error| format!("cannot read {}: {error}", path.display()))?
-                .into();
+            let mut data = Vec::new();
+            fs::File::open(&path)
+                .and_then(|file| {
+                    file.take(MAX_BINARY_INPUT_BYTES as u64 + 1)
+                        .read_to_end(&mut data)
+                })
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            if data.len() > MAX_BINARY_INPUT_BYTES {
+                return Err("binary input exceeds 16 MiB".into());
+            }
+            let data: Rc<[u8]> = data.into();
             self.binary_cache.insert(path.clone(), Rc::clone(&data));
             data
         };
@@ -543,6 +563,46 @@ impl LocalFiles {
         }
         Ok(None)
     }
+
+    fn lookup_binary(
+        &mut self,
+        parent: &str,
+        requested: &str,
+        lookup: BinaryLookup,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        if let Some(data) = null_device_input(requested)? {
+            return Ok(Some(BinaryInputSource {
+                path: "latech:device/windows/null".into(),
+                data: data.into(),
+            }));
+        }
+        let requested_name = requested;
+        let requested = Path::new(requested);
+        let mut candidates = vec![lookup_path(
+            Path::new(parent).parent().unwrap_or(Path::new(".")),
+            requested,
+        )];
+        candidates.extend(self.roots.iter().map(|root| lookup_path(root, requested)));
+        for candidate in candidates {
+            if let Some(source) = self.binary_at(&candidate, lookup)? {
+                return Ok(Some(source));
+            }
+        }
+        let kind = match lookup {
+            BinaryLookup::Resource => Some(TreeInputKind::Tfm),
+            BinaryLookup::File => texmf::metadata_kind(requested_name),
+        };
+        if let Some(kind) = kind {
+            for index in 0..self.texmf_trees.len() {
+                if let Some(path) = self.texmf_trees[index].resolve(requested_name, kind)?
+                    && let Some(source) = self.binary_at(&path, lookup)?
+                {
+                    return Ok(Some(source));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 impl InputProvider for LocalFiles {
     fn managed_output(&mut self, path: &str) -> Result<bool, String> {
@@ -574,33 +634,14 @@ impl InputProvider for LocalFiles {
         parent: &str,
         requested: &str,
     ) -> Result<Option<BinaryInputSource>, String> {
-        if let Some(data) = null_device_input(requested)? {
-            return Ok(Some(BinaryInputSource {
-                path: "latech:device/windows/null".into(),
-                data: data.into(),
-            }));
-        }
-        let requested_name = requested;
-        let requested = Path::new(requested);
-        let mut candidates = vec![lookup_path(
-            Path::new(parent).parent().unwrap_or(Path::new(".")),
-            requested,
-        )];
-        candidates.extend(self.roots.iter().map(|root| lookup_path(root, requested)));
-        for candidate in candidates {
-            if let Some(source) = self.binary_at(&candidate)? {
-                return Ok(Some(source));
-            }
-        }
-        for index in 0..self.texmf_trees.len() {
-            if let Some(path) =
-                self.texmf_trees[index].resolve(requested_name, TreeInputKind::Tfm)?
-                && let Some(source) = self.binary_at(&path)?
-            {
-                return Ok(Some(source));
-            }
-        }
-        Ok(None)
+        self.lookup_binary(parent, requested, BinaryLookup::Resource)
+    }
+    fn try_load_file_bytes(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        self.lookup_binary(parent, requested, BinaryLookup::File)
     }
     fn file_size(
         &mut self,

@@ -711,6 +711,13 @@ impl InputProvider for SourceFiles<'_> {
     ) -> Result<Option<latech_core::BinaryInputSource>, String> {
         self.inner.try_load_binary(parent, requested)
     }
+    fn try_load_file_bytes(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<latech_core::BinaryInputSource>, String> {
+        self.inner.try_load_file_bytes(parent, requested)
+    }
     fn file_size(
         &mut self,
         parent: &str,

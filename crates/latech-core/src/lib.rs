@@ -51,9 +51,9 @@ pub use raster_png::{
     decode_png, encode_png_rgba,
 };
 pub use source::{
-    BinarySource, CompileError, ExpansionTrace, ExpansionTraces, GeneratedFile, LineIndex, Origin,
-    Position, RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap, SourceRun, Span,
-    TexLogMessage, TraceNote,
+    BinarySource, ChecksumSource, CompileError, ExpansionTrace, ExpansionTraces, GeneratedFile,
+    LineIndex, Origin, Position, RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap,
+    SourceRun, Span, TexLogMessage, TraceNote,
 };
 pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
 pub use syntax::{Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse};

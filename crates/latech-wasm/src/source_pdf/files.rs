@@ -171,9 +171,7 @@ impl ProjectFiles {
             .iter()
             .enumerate()
             .skip(map.binary_main)
-            .any(|(index, source)| {
-                source.path == resource.path && !map.metadata_sources.contains(&index)
-            })
+            .any(|(index, source)| source.path == resource.path && !map.is_binary_query(index))
         {
             map.binary_sources.push(BinarySource {
                 path: resource.path.clone(),
@@ -206,11 +204,7 @@ impl ProjectFiles {
             .binary_sources
             .iter()
             .enumerate()
-            .filter(|(index, _)| {
-                *index < map.binary_main
-                    || !map.metadata_sources.contains(index)
-                    || !map.managed_metadata_sources.contains(index)
-            })
+            .filter(|(index, _)| *index < map.binary_main || !map.is_managed_binary_source(*index))
             .map(|(_, file)| file.path.as_str());
         let protected: BTreeSet<_> = text
             .chain(binary)
