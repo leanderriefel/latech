@@ -1,6 +1,7 @@
 use std::{borrow::Cow, fmt};
 
-use super::{SIGNATURE, chunk_crc, deflate::inflate_zlib};
+use super::{SIGNATURE, chunk_crc, paeth};
+use crate::deflate::{InflateError, OutputSize, inflate_zlib};
 
 /// Maximum encoded size accepted by the native PNG decoder.
 pub const MAX_PNG_INPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -188,7 +189,20 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
         return Err(PngError::Unsupported("gAMA/cHRM color space without sRGB"));
     }
 
-    let filtered = inflate_zlib(&compressed, header.filtered_size())?;
+    // PNG permits unused bytes following the zlib stream in its final IDAT.
+    let filtered = inflate_zlib(&compressed, OutputSize::exact(header.filtered_size()), true)
+        .map_err(|error| match error {
+            InflateError::Invalid(message) => PngError::Invalid(message),
+            InflateError::Header => PngError::Invalid("invalid PNG zlib header"),
+            InflateError::Checksum => PngError::Invalid("PNG zlib Adler-32 mismatch"),
+            InflateError::Overrun => {
+                PngError::Invalid("inflated PNG data exceeds the scanline size")
+            }
+            InflateError::Short => {
+                PngError::Invalid("inflated PNG data is shorter than its scanlines")
+            }
+            InflateError::Allocation => PngError::Limit("cannot allocate PNG scanlines"),
+        })?;
     drop(compressed);
     let samples = decode_scanlines(&header, filtered)?;
     let (color, samples, transparency) = prepare_samples(&header, samples, palette, transparency)?;
@@ -574,21 +588,6 @@ fn unfilter(data: &mut [u8], row_size: usize, bpp: usize) -> Result<(), PngError
         above = row;
     }
     Ok(())
-}
-
-fn paeth(left: u8, up: u8, upper_left: u8) -> u8 {
-    let left_error = i16::from(up) - i16::from(upper_left);
-    let up_error = i16::from(left) - i16::from(upper_left);
-    let corner_error = (left_error + up_error).abs();
-    let left_error = left_error.abs();
-    let up_error = up_error.abs();
-    if left_error <= up_error && left_error <= corner_error {
-        left
-    } else if up_error <= corner_error {
-        up
-    } else {
-        upper_left
-    }
 }
 
 fn prepare_samples(

@@ -1,5 +1,3 @@
-use super::{PngError, adler32};
-
 const PREFIX_BITS: u8 = 9;
 const PREFIX_SIZE: usize = 1 << PREFIX_BITS;
 const MAX_CODE_BITS: usize = 15;
@@ -19,24 +17,62 @@ const CODE_LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
-const TRUNCATED: PngError = PngError::Invalid("truncated zlib stream");
-const OVERRUN: PngError = PngError::Invalid("inflated PNG data exceeds the scanline size");
+const TRUNCATED: InflateError = InflateError::Invalid("truncated zlib stream");
 
-pub(super) fn inflate_zlib(data: &[u8], expected: usize) -> Result<Vec<u8>, PngError> {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum InflateError {
+    Invalid(&'static str),
+    Header,
+    Checksum,
+    Overrun,
+    Short,
+    Allocation,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OutputSize {
+    minimum: usize,
+    limit: usize,
+}
+
+impl OutputSize {
+    pub(crate) const fn exact(length: usize) -> Self {
+        Self {
+            minimum: length,
+            ..Self::bounded(length)
+        }
+    }
+
+    pub(crate) const fn bounded(limit: usize) -> Self {
+        Self { minimum: 0, limit }
+    }
+}
+
+pub(crate) fn inflate_zlib(
+    data: &[u8],
+    size: OutputSize,
+    allow_trailing: bool,
+) -> Result<Vec<u8>, InflateError> {
+    let limit = size.limit;
+    let initial_capacity = if size.minimum == limit {
+        limit
+    } else {
+        limit.min(8192)
+    };
     let ([cmf, flags], deflate) = data.split_first_chunk::<2>().ok_or(TRUNCATED)?;
     if cmf & 15 != 8
         || cmf >> 4 > 7
         || u16::from_be_bytes([*cmf, *flags]) % 31 != 0
         || flags & 32 != 0
     {
-        return Err(PngError::Invalid("invalid PNG zlib header"));
+        return Err(InflateError::Header);
     }
     let window = 1 << ((cmf >> 4) + 8);
     let mut bits = Bits::new(deflate);
     let mut output = Vec::new();
     output
-        .try_reserve_exact(expected)
-        .map_err(|_| PngError::Limit("cannot allocate PNG scanlines"))?;
+        .try_reserve_exact(initial_capacity)
+        .map_err(|_| InflateError::Allocation)?;
     let mut fixed = None;
     loop {
         let last = bits.read(1)? != 0;
@@ -45,54 +81,60 @@ pub(super) fn inflate_zlib(data: &[u8], expected: usize) -> Result<Vec<u8>, PngE
                 let [a, b, na, nb] = *bits.aligned(4)?.first_chunk().ok_or(TRUNCATED)?;
                 let length = u16::from_le_bytes([a, b]);
                 if length != !u16::from_le_bytes([na, nb]) {
-                    return Err(PngError::Invalid("invalid stored DEFLATE block length"));
+                    return Err(InflateError::Invalid("invalid stored DEFLATE block length"));
                 }
                 let length = usize::from(length);
-                if length > expected - output.len() {
-                    return Err(OVERRUN);
-                }
+                reserve_output(&mut output, length, limit)?;
                 output.extend_from_slice(bits.aligned(length)?);
             }
             1 => {
                 let (literals, distances) = fixed.get_or_insert_with(Huffman::fixed);
-                decode_block(
-                    &mut bits,
-                    literals,
-                    distances,
-                    &mut output,
-                    expected,
-                    window,
-                )?;
+                decode_block(&mut bits, literals, distances, &mut output, limit, window)?;
             }
             2 => {
                 let (literals, distances) = dynamic_codes(&mut bits)?;
-                decode_block(
-                    &mut bits,
-                    &literals,
-                    &distances,
-                    &mut output,
-                    expected,
-                    window,
-                )?;
+                decode_block(&mut bits, &literals, &distances, &mut output, limit, window)?;
             }
-            _ => return Err(PngError::Invalid("reserved DEFLATE block type")),
+            _ => return Err(InflateError::Invalid("reserved DEFLATE block type")),
         }
         if last {
             break;
         }
     }
 
-    if output.len() != expected {
-        return Err(PngError::Invalid(
-            "inflated PNG data is shorter than its scanlines",
-        ));
+    if output.len() < size.minimum {
+        return Err(InflateError::Short);
     }
     let expected_checksum = u32::from_be_bytes(*bits.aligned(4)?.first_chunk().ok_or(TRUNCATED)?);
     if adler32(&output) != expected_checksum {
-        return Err(PngError::Invalid("PNG zlib Adler-32 mismatch"));
+        return Err(InflateError::Checksum);
     }
-    // PNG permits unused bytes following the zlib stream in the final IDAT.
+    if !allow_trailing && bits.offset != deflate.len() {
+        return Err(InflateError::Invalid("trailing bytes after zlib stream"));
+    }
     Ok(output)
+}
+
+#[inline]
+fn reserve_output(
+    output: &mut Vec<u8>,
+    additional: usize,
+    limit: usize,
+) -> Result<(), InflateError> {
+    if additional > limit - output.len() {
+        return Err(InflateError::Overrun);
+    }
+    if additional > output.capacity() - output.len() {
+        let capacity = output
+            .capacity()
+            .saturating_mul(2)
+            .max(output.len() + additional)
+            .min(limit);
+        output
+            .try_reserve_exact(capacity - output.len())
+            .map_err(|_| InflateError::Allocation)?;
+    }
+    Ok(())
 }
 
 fn decode_block(
@@ -100,15 +142,13 @@ fn decode_block(
     literals: &Huffman,
     distances: &Huffman,
     output: &mut Vec<u8>,
-    expected: usize,
+    limit: usize,
     window: usize,
-) -> Result<(), PngError> {
+) -> Result<(), InflateError> {
     loop {
         match literals.symbol(bits)? {
             byte @ 0..END_OF_BLOCK => {
-                if output.len() == expected {
-                    return Err(OVERRUN);
-                }
+                reserve_output(output, 1, limit)?;
                 output.push(byte as u8);
             }
             END_OF_BLOCK => return Ok(()),
@@ -118,17 +158,15 @@ fn decode_block(
                 let distance_code = distances.symbol(bits)?;
                 let base = DISTANCES
                     .get(distance_code)
-                    .ok_or(PngError::Invalid("reserved DEFLATE distance code"))?;
+                    .ok_or(InflateError::Invalid("reserved DEFLATE distance code"))?;
                 let extra = (distance_code as u8 / 2).saturating_sub(1);
                 let distance = base + bits.read(extra)?;
                 if distance > output.len() || distance > window {
-                    return Err(PngError::Invalid(
+                    return Err(InflateError::Invalid(
                         "DEFLATE distance exceeds the available window",
                     ));
                 }
-                if length > expected - output.len() {
-                    return Err(OVERRUN);
-                }
+                reserve_output(output, length, limit)?;
                 let start = output.len() - distance;
                 if distance >= length {
                     output.extend_from_within(start..start + length);
@@ -140,17 +178,23 @@ fn decode_block(
                     }
                 }
             }
-            _ => return Err(PngError::Invalid("reserved DEFLATE literal/length code")),
+            _ => {
+                return Err(InflateError::Invalid(
+                    "reserved DEFLATE literal/length code",
+                ));
+            }
         }
     }
 }
 
-fn dynamic_codes(bits: &mut Bits<'_>) -> Result<(Huffman, Huffman), PngError> {
+fn dynamic_codes(bits: &mut Bits<'_>) -> Result<(Huffman, Huffman), InflateError> {
     let literals = bits.read(5)? + 257;
     let distances = bits.read(5)? + 1;
     let length_codes = bits.read(4)? + 4;
     if literals > 286 {
-        return Err(PngError::Invalid("too many DEFLATE literal/length codes"));
+        return Err(InflateError::Invalid(
+            "too many DEFLATE literal/length codes",
+        ));
     }
     let mut lengths = [0; 19];
     for &index in &CODE_LENGTH_ORDER[..length_codes] {
@@ -166,12 +210,12 @@ fn dynamic_codes(bits: &mut Bits<'_>) -> Result<(Huffman, Huffman), PngError> {
             16 if offset != 0 => (lengths[offset - 1], bits.read(2)? + 3),
             17 => (0, bits.read(3)? + 3),
             18 => (0, bits.read(7)? + 11),
-            _ => return Err(PngError::Invalid("invalid DEFLATE code length repeat")),
+            _ => return Err(InflateError::Invalid("invalid DEFLATE code length repeat")),
         };
         let end = offset + count;
         lengths
             .get_mut(offset..end)
-            .ok_or(PngError::Invalid(
+            .ok_or(InflateError::Invalid(
                 "DEFLATE code length repeat exceeds its alphabet",
             ))?
             .fill(length);
@@ -201,7 +245,7 @@ struct Huffman {
 }
 
 impl Huffman {
-    fn new(lengths: &[u8], alphabet: Alphabet) -> Result<Self, PngError> {
+    fn new(lengths: &[u8], alphabet: Alphabet) -> Result<Self, InflateError> {
         let mut table = Self {
             prefixes: [0; PREFIX_SIZE],
             counts: [0; MAX_CODE_BITS + 1],
@@ -211,7 +255,7 @@ impl Huffman {
             longest: 0,
         };
         if alphabet == Alphabet::Literals && lengths[END_OF_BLOCK] == 0 {
-            return Err(PngError::Invalid("DEFLATE has no end-of-block code"));
+            return Err(InflateError::Invalid("DEFLATE has no end-of-block code"));
         }
         for &length in lengths {
             if length != 0 {
@@ -228,14 +272,14 @@ impl Huffman {
             let count = table.counts[length];
             remaining = remaining * 2 - i32::from(count);
             if remaining < 0 {
-                return Err(PngError::Invalid("oversubscribed DEFLATE Huffman code"));
+                return Err(InflateError::Invalid("oversubscribed DEFLATE Huffman code"));
             }
             table.first_code[length] =
                 (table.first_code[length - 1] + table.counts[length - 1]) << 1;
             table.first_symbol[length] = table.first_symbol[length - 1] + table.counts[length - 1];
         }
         if remaining != 0 && (table.longest != 1 || alphabet == Alphabet::CodeLengths) {
-            return Err(PngError::Invalid("incomplete DEFLATE Huffman code"));
+            return Err(InflateError::Invalid("incomplete DEFLATE Huffman code"));
         }
 
         let mut next = table.first_symbol;
@@ -270,7 +314,7 @@ impl Huffman {
         )
     }
 
-    fn symbol(&self, bits: &mut Bits<'_>) -> Result<usize, PngError> {
+    fn symbol(&self, bits: &mut Bits<'_>) -> Result<usize, InflateError> {
         bits.fill(PREFIX_BITS);
         let prefix = bits.buffer as usize & (PREFIX_SIZE - 1);
         let entry = self.prefixes[prefix];
@@ -292,7 +336,7 @@ impl Huffman {
                 ));
             }
         }
-        Err(PngError::Invalid("invalid DEFLATE Huffman symbol"))
+        Err(InflateError::Invalid("invalid DEFLATE Huffman symbol"))
     }
 }
 
@@ -324,7 +368,7 @@ impl<'a> Bits<'a> {
         }
     }
 
-    fn skip(&mut self, count: u8) -> Result<(), PngError> {
+    fn skip(&mut self, count: u8) -> Result<(), InflateError> {
         if count > self.count {
             return Err(TRUNCATED);
         }
@@ -333,14 +377,14 @@ impl<'a> Bits<'a> {
         Ok(())
     }
 
-    fn read(&mut self, count: u8) -> Result<usize, PngError> {
+    fn read(&mut self, count: u8) -> Result<usize, InflateError> {
         self.fill(count);
         let result = self.buffer & ((1 << count) - 1);
         self.skip(count)?;
         Ok(result as usize)
     }
 
-    fn aligned(&mut self, count: usize) -> Result<&'a [u8], PngError> {
+    fn aligned(&mut self, count: usize) -> Result<&'a [u8], InflateError> {
         // Huffman lookahead can already hold bytes past the next byte boundary.
         self.offset -= usize::from(self.count / 8);
         self.count = 0;
@@ -350,4 +394,17 @@ impl<'a> Bits<'a> {
         self.offset = end;
         Ok(bytes)
     }
+}
+
+pub(crate) fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for block in data.chunks(5552) {
+        for &byte in block {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= 65_521;
+        b %= 65_521;
+    }
+    (b << 16) | a
 }

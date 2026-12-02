@@ -5,6 +5,7 @@ mod article_parse;
 mod bundled_font;
 mod cff;
 mod content;
+mod deflate;
 mod font;
 mod font_outline;
 mod glyph_names;
@@ -13,6 +14,7 @@ mod lint;
 mod math;
 mod math_raster;
 mod math_render;
+mod pdf_input;
 mod project;
 mod raster;
 mod raster_jpeg;
@@ -40,6 +42,10 @@ pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
 };
 pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
+pub use pdf_input::{
+    EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PageGeometry, PdfPageImage,
+    SourceImage,
+};
 pub use project::{
     BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
     MemoryFiles, ProjectError,

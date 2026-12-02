@@ -249,7 +249,7 @@ impl TexEngine<'_> {
         if self.images.has_registrations() {
             return Err(self.source_map.error(
                 origin,
-                "cannot capture a format containing registered PNG images",
+                "cannot capture a format containing registered images",
             ));
         }
         if !self.groups.is_empty() || !self.conditionals.is_empty() || !self.saves.is_empty() {

@@ -53,6 +53,10 @@ impl RasterImage {
         }
     }
 
+    pub(crate) fn has_signature(bytes: &[u8]) -> bool {
+        bytes.starts_with(raster_png::SIGNATURE) || bytes.starts_with(raster_jpeg::SIGNATURE)
+    }
+
     pub(crate) fn read(requested: &str, data: Rc<[u8]>) -> Result<Self, String> {
         let extension = requested
             .rsplit_once('.')
@@ -74,7 +78,7 @@ impl RasterImage {
                 .map_err(|error| format!("JPEG image {requested:?}: {error}"));
         }
         Err(format!(
-            "unsupported raster image {requested:?}, expected PNG or JPEG"
+            "unsupported image {requested:?}, expected PDF, PNG or JPEG"
         ))
     }
 }

@@ -2,13 +2,15 @@ use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
 use super::parameters::PDF_IMAGE_RESOLUTION;
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
-use crate::{BinarySource, CompileError, Origin, RasterImage};
+use crate::pdf_input::{Budget, PageAttributes, PageBox, PageRequest, PdfInput};
+use crate::{BinaryInputSource, BinarySource, CompileError, Origin, RasterImage, SourceImage};
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 const MAX_IMAGES: usize = 4096;
 const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
-const MAX_FILENAME_BYTES: usize = 4096;
+const MAX_IMAGE_STRING_BYTES: usize = 4096;
 const SP_PER_100_INCH: i64 = 473_628_672;
 const MAX_RESOLUTION: i64 = 65_535;
 const MAX_NATURAL_INCHES: i64 = MAX_DIMENSION * 100 / SP_PER_100_INCH;
@@ -17,19 +19,44 @@ const MAX_NATURAL_INCHES: i64 = MAX_DIMENSION * 100 / SP_PER_100_INCH;
 pub(super) enum Command {
     Register,
     Reference,
+    Integer(ImageInteger),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ImageInteger {
     Last,
+    Pages,
+}
+
+impl ImageInteger {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Last => "pdflastximage",
+            Self::Pages => "pdflastximagepages",
+        }
+    }
+}
+
+enum LoadedImage {
+    Raster(RasterImage),
+    Pdf(Box<PdfInput>),
 }
 
 #[derive(Default)]
 pub(super) struct State {
     registered: Vec<Rc<RegisteredImage>>,
-    loaded: HashMap<String, RasterImage>,
+    loaded: HashMap<String, LoadedImage>,
     decoded_bytes: usize,
+    pdf_budget: Budget,
+    last_pages: u32,
 }
 
 impl State {
-    pub(super) fn last(&self) -> i64 {
-        self.registered.len() as i64
+    pub(super) fn integer(&self, integer: ImageInteger) -> i64 {
+        match integer {
+            ImageInteger::Last => self.registered.len() as i64,
+            ImageInteger::Pages => i64::from(self.last_pages),
+        }
     }
 
     pub(super) fn has_registrations(&self) -> bool {
@@ -39,7 +66,7 @@ impl State {
 
 #[derive(Debug)]
 pub(crate) struct RegisteredImage {
-    pub(crate) raster: RasterImage,
+    pub(crate) graphic: SourceImage,
     pub(crate) width: i64,
     pub(crate) height: i64,
     pub(crate) depth: i64,
@@ -56,7 +83,14 @@ impl TexEngine<'_> {
         for (name, command) in [
             ("pdfximage", Command::Register),
             ("pdfrefximage", Command::Reference),
-            ("pdflastximage", Command::Last),
+            (
+                ImageInteger::Last.name(),
+                Command::Integer(ImageInteger::Last),
+            ),
+            (
+                ImageInteger::Pages.name(),
+                Command::Integer(ImageInteger::Pages),
+            ),
         ] {
             let id = self.intern(name);
             let primitive = Primitive::Image(command);
@@ -75,13 +109,14 @@ impl TexEngine<'_> {
             Command::Register => {
                 self.check_pdf_output("pdfximage", origin)?;
                 self.start_pdf_output(origin)?;
-                self.register_raster(origin)
+                self.register_image(origin)
             }
             Command::Reference => {
                 self.check_pdf_output("pdfrefximage", origin)?;
                 let id = self.read_integer(origin)?;
-                let image = usize::try_from(id - 1)
-                    .ok()
+                let image = id
+                    .checked_sub(1)
+                    .and_then(|index| usize::try_from(index).ok())
                     .and_then(|index| self.images.registered.get(index))
                     .cloned()
                     .ok_or_else(|| {
@@ -97,87 +132,123 @@ impl TexEngine<'_> {
                     self.append_box_node(node, origin)
                 }
             }
-            Command::Last => Err(self
-                .source_map
-                .error(origin, "\\pdflastximage requires an internal-value context")),
+            Command::Integer(integer) => Err(self.source_map.error(
+                origin,
+                format!(r"\{} requires an internal-value context", integer.name()),
+            )),
         }
     }
 
-    fn register_raster(&mut self, origin: Origin) -> Result<(), CompileError> {
+    fn register_image(&mut self, origin: Origin) -> Result<(), CompileError> {
         if self.images.registered.len() == MAX_IMAGES {
             return Err(self
                 .source_map
                 .error(origin, "image registration limit exceeded"));
         }
-        let (mut width, mut height, mut depth) = (None, None, None);
-        loop {
-            let dimension = if self.measurement_keyword("width", origin)? {
-                &mut width
-            } else if self.measurement_keyword("height", origin)? {
-                &mut height
-            } else if self.measurement_keyword("depth", origin)? {
-                &mut depth
-            } else {
-                break;
-            };
-            *dimension = Some(self.read_dimension(origin)?);
-        }
-        for option in ["attr", "named"] {
-            if self.measurement_keyword(option, origin)? {
-                return Err(self.source_map.error(
-                    origin,
-                    format!("\\pdfximage {option} is unsupported for raster images"),
-                ));
-            }
-        }
-        if self.measurement_keyword("page", origin)? && self.read_integer(origin)? != 1 {
+        let sizes = self.scan_image_sizes(origin)?;
+        let attributes = if self.measurement_keyword("attr", origin)? {
+            Some(self.scan_image_text("image attributes", origin)?)
+        } else {
+            None
+        };
+        if self.measurement_keyword("named", origin)? {
             return Err(self
                 .source_map
-                .error(origin, "raster images have only page 1"));
+                .error(origin, r"\pdfximage named page selection is unsupported"));
         }
-        for option in [
-            "colorspace",
-            "mediabox",
-            "cropbox",
-            "bleedbox",
-            "trimbox",
-            "artbox",
-        ] {
-            if self.measurement_keyword(option, origin)? {
-                return Err(self.source_map.error(
-                    origin,
-                    format!("\\pdfximage {option} is unsupported for raster images"),
-                ));
-            }
-        }
-        let path = self.scan_image_filename(origin)?;
-        let raster = self.load_raster(&path, origin)?;
-        let [x_dpi, y_dpi] = self.raster_resolution(&raster, origin)?;
-        let [x, y] = raster.dimensions().map(i64::from);
-        let (width, height, depth) = match (width, height, depth) {
-            (None, None, depth) => {
-                let natural_height = scale(SP_PER_100_INCH, y, 100 * y_dpi);
-                if let Some(depth) = depth {
-                    (scale(natural_height, x, y), natural_height - depth, depth)
-                } else {
-                    (scale(SP_PER_100_INCH, x, 100 * x_dpi), natural_height, 0)
-                }
-            }
-            (None, Some(height), depth) => {
-                let depth = depth.unwrap_or(0);
-                (scale(height + depth, x, y), height, depth)
-            }
-            (Some(width), height, depth) => {
-                let depth = depth.unwrap_or(0);
-                let height = height.unwrap_or_else(|| scale(width, y, x) - depth);
-                (width, height, depth)
-            }
+        let page = if self.measurement_keyword("page", origin)? {
+            self.read_integer(origin)?
+        } else {
+            1
         };
+        if self.measurement_keyword("colorspace", origin)? {
+            return Err(self
+                .source_map
+                .error(origin, r"\pdfximage colorspace overrides are unsupported"));
+        }
+        let mut page_box = None;
+        for (selection, keyword) in PageBox::OPTIONS {
+            if self.measurement_keyword(keyword, origin)? {
+                page_box = Some((selection, keyword));
+                break;
+            }
+        }
+        let mut requested = self.scan_image_text("image filename", origin)?;
+        requested.retain(|character| character != '"');
+        if requested.is_empty() || requested.contains('\0') {
+            return Err(self
+                .source_map
+                .error(origin, "image filename must be nonempty and contain no NUL"));
+        }
+        let requested = self.host_filename(requested, origin)?;
+        let path = self.load_image(&requested, origin)?;
+        let error = |message| self.source_map.error(origin, message);
+        let (graphic, format, pages, natural, aspect) =
+            match self.images.loaded.get_mut(&path).expect("loaded image") {
+                LoadedImage::Pdf(document) => {
+                    let number = u32::try_from(page)
+                        .ok()
+                        .and_then(NonZeroU32::new)
+                        .ok_or_else(|| {
+                            error(format!(
+                                "PDF image {requested:?} needs a positive page number, got {page}"
+                            ))
+                        })?;
+                    let budget = &mut self.images.pdf_budget;
+                    let attributes = attributes
+                        .as_deref()
+                        .map(|text| PageAttributes::parse(text, budget))
+                        .transpose()
+                        .map_err(|detail| error(format!("PDF image {requested:?}: {detail}")))?
+                        .unwrap_or_default();
+                    let request = PageRequest {
+                        number,
+                        page_box: page_box.map(|(selection, _)| selection).unwrap_or_default(),
+                        attributes,
+                    };
+                    let image = document
+                        .page(request, budget)
+                        .map_err(|detail| error(format!("PDF image {requested:?}: {detail}")))?;
+                    let natural = image.geometry().natural_sp();
+                    (
+                        SourceImage::Pdf(image),
+                        "PDF",
+                        document.page_count(),
+                        natural,
+                        natural,
+                    )
+                }
+                LoadedImage::Raster(raster) => {
+                    if attributes.is_some() {
+                        return Err(error(
+                            r"\pdfximage attr is unsupported for raster images".into(),
+                        ));
+                    }
+                    if page != 1 {
+                        return Err(error("raster images have only page 1".into()));
+                    }
+                    if let Some((_, keyword)) = page_box {
+                        return Err(error(format!(
+                            r"\pdfximage {keyword} is unsupported for raster images"
+                        )));
+                    }
+                    let raster = raster.clone();
+                    let format = raster.format();
+                    let [x_dpi, y_dpi] = self.raster_resolution(&raster, origin)?;
+                    let [x, y] = raster.dimensions().map(i64::from);
+                    let natural = [
+                        scale(SP_PER_100_INCH, x, 100 * x_dpi),
+                        scale(SP_PER_100_INCH, y, 100 * y_dpi),
+                    ];
+                    (SourceImage::Raster(raster), format, 1, natural, [x, y])
+                }
+            };
+        let [width, height, depth] = sizes.fit(natural, aspect);
         let extent = height + depth;
         if width < 0 || extent < 0 {
             return Err(self.source_map.error(
                 origin,
-                format!("mirrored {} placement is unsupported", raster.format()),
+                format!("mirrored {format} placement is unsupported"),
             ));
         }
         if [width, height, depth, extent]
@@ -186,7 +257,7 @@ impl TexEngine<'_> {
         {
             return Err(self.source_map.error(
                 origin,
-                format!("{} image exceeds TeX's dimension range", raster.format()),
+                format!("{format} image exceeds TeX's dimension range"),
             ));
         }
         self.images.registered.try_reserve(1).map_err(|_| {
@@ -194,21 +265,38 @@ impl TexEngine<'_> {
                 .error(origin, "could not allocate image registration")
         })?;
         self.images.registered.push(Rc::new(RegisteredImage {
-            raster,
+            graphic,
             width,
             height,
             depth,
         }));
+        self.images.last_pages = pages;
         Ok(())
     }
 
-    fn scan_image_filename(&mut self, origin: Origin) -> Result<String, CompileError> {
+    fn scan_image_sizes(&mut self, origin: Origin) -> Result<ImageSizes, CompileError> {
+        let mut sizes = ImageSizes::default();
+        loop {
+            let dimension = if self.measurement_keyword("width", origin)? {
+                &mut sizes.width
+            } else if self.measurement_keyword("height", origin)? {
+                &mut sizes.height
+            } else if self.measurement_keyword("depth", origin)? {
+                &mut sizes.depth
+            } else {
+                return Ok(sizes);
+            };
+            *dimension = Some(self.read_dimension(origin)?);
+        }
+    }
+
+    fn scan_image_text(&mut self, argument: &str, origin: Origin) -> Result<String, CompileError> {
         self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
             let opening = loop {
                 let token = engine.next_nonspace_expanded()?.ok_or_else(|| {
                     engine
                         .source_map
-                        .error(origin, "missing braced \\pdfximage filename")
+                        .error(origin, format!("missing braced {argument}"))
                 })?;
                 if engine.primitive_meaning(token.kind) != Some(Primitive::Relax) {
                     break token;
@@ -220,87 +308,118 @@ impl TexEngine<'_> {
             ) {
                 return Err(engine.source_map.error(
                     opening.origin,
-                    "\\pdfximage requires a braced image filename",
+                    format!(r"\pdfximage requires a braced {argument}"),
                 ));
             }
             let tokens = engine.collect_live_expanded_list_limited(
                 origin,
                 true,
-                "image filename",
-                MAX_FILENAME_BYTES,
+                argument,
+                MAX_IMAGE_STRING_BYTES,
             )?;
-            let mut name = String::new();
+            let mut text = String::new();
             for token in tokens {
-                name.push_str(&engine.converted_write_token(token.kind, true, true));
-                if name.len() > MAX_FILENAME_BYTES {
+                text.push_str(&engine.converted_write_token(token.kind, true, true));
+                if text.len() > MAX_IMAGE_STRING_BYTES {
                     return Err(engine
                         .source_map
-                        .error(origin, "image filename exceeds 4096 bytes"));
+                        .error(origin, format!("{argument} exceeds 4096 bytes")));
                 }
             }
-            name.retain(|character| character != '"');
-            if name.is_empty() || name.contains('\0') {
-                return Err(engine
-                    .source_map
-                    .error(origin, "image filename must be nonempty and contain no NUL"));
-            }
-            engine.host_filename(name, origin)
+            Ok(text)
         })
     }
 
-    fn load_raster(
-        &mut self,
-        requested: &str,
-        origin: Origin,
-    ) -> Result<RasterImage, CompileError> {
+    fn load_image(&mut self, requested: &str, origin: Origin) -> Result<String, CompileError> {
         let parent = &self.source_map.sources[self.physical_source_index()].path;
         let loaded = self
             .provider
             .as_mut()
             .ok_or_else(|| {
                 self.source_map
-                    .error(origin, "raster image input requires an input provider")
+                    .error(origin, "image input requires an input provider")
             })?
             .load_binary(parent, requested)
             .map_err(|message| self.source_map.error(origin, message))?;
-        if let Some(image) = self.images.loaded.get(&loaded.path) {
-            return Ok(image.clone());
+        if self.images.loaded.contains_key(&loaded.path) {
+            return Ok(loaded.path);
         }
-        if self.source_map.binary_sources.len() >= super::MAX_INPUT_FILES {
-            return Err(self
-                .source_map
-                .error(origin, "binary input file count exceeded"));
-        }
-        if loaded.data.len() > super::MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
-            return Err(self
-                .source_map
-                .error(origin, "raster binary input byte budget exceeded"));
-        }
-        self.source_map.binary_sources.try_reserve(1).map_err(|_| {
-            self.source_map
-                .error(origin, "could not allocate raster input provenance")
-        })?;
-        self.input_bytes += loaded.data.len();
-        self.source_map.binary_sources.push(BinarySource {
-            path: loaded.path.clone(),
-            byte_len: loaded.data.len(),
-            loaded_from: origin,
-        });
-        let raster = RasterImage::read(requested, loaded.data)
-            .map_err(|message| self.source_map.error(origin, message))?;
-        let decoded_bytes = raster.decoded_bytes();
-        if decoded_bytes > MAX_DECODED_BYTES - self.images.decoded_bytes {
-            return Err(self
-                .source_map
-                .error(origin, "decoded PNG image byte budget exceeded"));
-        }
+        self.record_image_input(&loaded, origin)?;
+        let pdf = loaded.data.starts_with(b"%PDF-")
+            || (requested
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+                && !RasterImage::has_signature(&loaded.data));
+        let image = if pdf {
+            let doc =
+                PdfInput::read(loaded.data, &mut self.images.pdf_budget).map_err(|detail| {
+                    self.source_map
+                        .error(origin, format!("PDF image {requested:?}: {detail}"))
+                })?;
+            LoadedImage::Pdf(Box::new(doc))
+        } else {
+            let raster = RasterImage::read(requested, loaded.data)
+                .map_err(|message| self.source_map.error(origin, message))?;
+            let decoded_bytes = raster.decoded_bytes();
+            if decoded_bytes > MAX_DECODED_BYTES - self.images.decoded_bytes {
+                return Err(self
+                    .source_map
+                    .error(origin, "decoded PNG image byte budget exceeded"));
+            }
+            self.images.decoded_bytes += decoded_bytes;
+            LoadedImage::Raster(raster)
+        };
         self.images.loaded.try_reserve(1).map_err(|_| {
             self.source_map
-                .error(origin, "could not allocate raster image registry")
+                .error(origin, "could not allocate image input registry")
         })?;
-        self.images.decoded_bytes += decoded_bytes;
-        self.images.loaded.insert(loaded.path, raster.clone());
-        Ok(raster)
+        self.images.loaded.insert(loaded.path.clone(), image);
+        Ok(loaded.path)
+    }
+
+    fn record_image_input(
+        &mut self,
+        input: &BinaryInputSource,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let map = &mut self.source_map;
+        let len = input.data.len();
+        let existing = map
+            .binary_sources
+            .iter()
+            .enumerate()
+            .skip(map.binary_main)
+            .find(|(index, source)| {
+                source.path == input.path
+                    && (source.byte_len == len || map.metadata_sources.contains(index))
+            });
+        let charge = if existing.is_some_and(|(index, _)| !map.metadata_sources.contains(&index)) {
+            0
+        } else {
+            len
+        };
+        if charge > super::MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
+            return Err(map.error(origin, "image binary input byte budget exceeded"));
+        }
+        let source = BinarySource {
+            path: input.path.clone(),
+            byte_len: len,
+            loaded_from: origin,
+        };
+        if let Some((index, _)) = existing {
+            map.binary_sources[index] = source;
+            map.protect_binary_source(index);
+        } else {
+            if map.binary_sources.len() >= super::MAX_INPUT_FILES {
+                return Err(map.error(origin, "binary input file count exceeded"));
+            }
+            map.binary_sources
+                .try_reserve(1)
+                .map_err(|_| map.error(origin, "could not allocate image input provenance"))?;
+            map.binary_sources.push(source);
+        }
+        self.input_bytes += charge;
+        Ok(())
     }
 
     fn raster_resolution(
@@ -327,6 +446,38 @@ impl TexEngine<'_> {
         };
         self.queue_image_warning(origin, format!("{}: {warning}", image.format()))?;
         Ok(fallback)
+    }
+}
+
+#[derive(Default)]
+struct ImageSizes {
+    width: Option<i64>,
+    height: Option<i64>,
+    depth: Option<i64>,
+}
+
+impl ImageSizes {
+    fn fit(self, [natural_width, natural_height]: [i64; 2], [x, y]: [i64; 2]) -> [i64; 3] {
+        let Self {
+            width,
+            height,
+            depth,
+        } = self;
+        match (width, height, depth) {
+            (None, None, None) => [natural_width, natural_height, 0],
+            (None, None, Some(depth)) => {
+                [scale(natural_height, x, y), natural_height - depth, depth]
+            }
+            (None, Some(height), depth) => {
+                let depth = depth.unwrap_or(0);
+                [scale(height + depth, x, y), height, depth]
+            }
+            (Some(width), height, depth) => {
+                let depth = depth.unwrap_or(0);
+                let height = height.unwrap_or_else(|| scale(width, y, x) - depth);
+                [width, height, depth]
+            }
+        }
     }
 }
 

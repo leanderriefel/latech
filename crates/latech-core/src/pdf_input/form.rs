@@ -1,0 +1,455 @@
+use super::page::{PageGeometry, PageRecord, SourceGroup};
+use super::syntax::{Dictionary, Entry, SourceRef, Value, separator};
+use super::xref::{Blob, Objects, object_error};
+use super::{Budget, PageAttributes, PageRequest, PdfResult};
+use std::collections::{HashMap, hash_map::Entry as MapEntry};
+use std::io::Write;
+use std::rc::Rc;
+
+const MAX_FORM_OBJECTS: usize = 65_536;
+const FORM: ImportSlot = ImportSlot(0);
+
+/// A validated, closed PDF page Form and its referenced objects.
+#[derive(Debug)]
+pub struct PdfPageImage {
+    snapshot: Rc<()>,
+    geometry: PageGeometry,
+    source_group: Option<ImportSlot>,
+    objects: Box<[ImportObject]>,
+}
+
+impl PdfPageImage {
+    pub fn geometry(&self) -> &PageGeometry {
+        &self.geometry
+    }
+
+    pub fn form_slot(&self) -> ImportSlot {
+        FORM
+    }
+
+    pub fn source_group_slot(&self) -> Option<ImportSlot> {
+        self.source_group
+    }
+
+    pub fn objects(&self) -> impl ExactSizeIterator<Item = ImportObjectView<'_>> {
+        let snapshot = Rc::as_ptr(&self.snapshot);
+        self.objects
+            .iter()
+            .enumerate()
+            .map(move |(index, object)| ImportObjectView {
+                slot: ImportSlot(index),
+                object,
+                snapshot,
+            })
+    }
+}
+
+/// A dense object index local to one imported page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImportSlot(usize);
+
+impl ImportSlot {
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+
+/// The identity of a source object within its immutable input snapshot.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct ImportObjectKey {
+    snapshot: *const (),
+    reference: SourceRef,
+}
+
+pub struct ImportObjectView<'a> {
+    slot: ImportSlot,
+    object: &'a ImportObject,
+    snapshot: *const (),
+}
+
+pub enum EncodedBody<'a> {
+    Plain,
+    Stream(&'a [u8]),
+}
+
+impl<'a> ImportObjectView<'a> {
+    pub fn slot(&self) -> ImportSlot {
+        self.slot
+    }
+
+    pub fn source_identity(&self) -> Option<ImportObjectKey> {
+        self.object.reference.map(|reference| ImportObjectKey {
+            snapshot: self.snapshot,
+            reference,
+        })
+    }
+
+    pub fn encode(
+        self,
+        destinations: &[u32],
+        output: &mut Vec<u8>,
+    ) -> Result<EncodedBody<'a>, String> {
+        output
+            .try_reserve(self.object.encoded_size)
+            .map_err(|_| "could not allocate encoded PDF import object")?;
+        match &self.object.body {
+            ImportBody::Plain(value) => {
+                encode_value(value, destinations, output)?;
+                output.push(b'\n');
+                Ok(EncodedBody::Plain)
+            }
+            ImportBody::Stream { dictionary, bytes } => {
+                encode_entries(dictionary, destinations, output)?;
+                Ok(EncodedBody::Stream(bytes.bytes()))
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ImportObject {
+    reference: Option<SourceRef>,
+    encoded_size: usize,
+    body: ImportBody,
+}
+
+#[derive(Debug)]
+enum ImportBody {
+    Plain(Value<ImportSlot>),
+    Stream {
+        dictionary: Dictionary<ImportSlot>,
+        bytes: Blob,
+    },
+}
+
+pub(super) fn freeze(
+    snapshot: Rc<()>,
+    record: &PageRecord,
+    request: PageRequest,
+    objects: &mut Objects,
+    budget: &mut Budget,
+) -> PdfResult<PdfPageImage> {
+    let geometry = record.geometry(request.page_box, objects, budget)?;
+    let resources = record.resources(objects, budget)?;
+    let group = record.group(&resources, objects, budget)?;
+    let content = record.content(objects, budget)?;
+    let direct_group = matches!(group, Some(SourceGroup::Direct(_))).then_some(ImportSlot(1));
+    let mut import = Closure {
+        objects,
+        budget,
+        first_source: 1 + usize::from(direct_group.is_some()),
+        slots: HashMap::new(),
+        pending: Vec::new(),
+        frozen: Vec::new(),
+    };
+    let source_group = match &group {
+        Some(SourceGroup::Reference(reference)) => Some(import.slot(*reference)?),
+        _ => direct_group,
+    };
+
+    let mut entries = vec![
+        entry(b"Type", name(b"XObject")),
+        entry(b"Subtype", name(b"Form")),
+        entry(b"FormType", Value::Integer(1)),
+        entry(b"Resources", import.value(&resources)?),
+    ];
+    for (key, value) in geometry.form_entries() {
+        entries.push(entry(key, import.value(&value)?));
+    }
+    for (key, value) in [
+        (b"Filter".as_slice(), content.filter),
+        (b"DecodeParms", content.parameters),
+    ] {
+        if let Some(value) = value {
+            entries.push(entry(key, import.value(&value)?));
+        }
+    }
+    if let Some(slot) = source_group {
+        entries.push(entry(b"Group", Value::Ref(slot)));
+    } else if request.attributes == PageAttributes::Transparency {
+        entries.push(entry(
+            b"Group",
+            Value::Dict(Dictionary::from_ordered(vec![
+                entry(b"I", Value::Bool(false)),
+                entry(b"K", Value::Bool(false)),
+                entry(b"S", name(b"Transparency")),
+            ])),
+        ));
+    }
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    import.push(
+        None,
+        ImportBody::Stream {
+            dictionary: Dictionary::from_ordered(entries),
+            bytes: content.bytes,
+        },
+    )?;
+    if let Some(SourceGroup::Direct(dictionary)) = group {
+        let dictionary = import.dictionary(&dictionary, false)?;
+        import.push(None, ImportBody::Plain(Value::Dict(dictionary)))?;
+    }
+    let objects = import.finish()?;
+    Ok(PdfPageImage {
+        snapshot,
+        geometry,
+        source_group,
+        objects,
+    })
+}
+
+fn entry(key: &[u8], value: Value<ImportSlot>) -> Entry<ImportSlot> {
+    (Rc::from(key), value)
+}
+
+fn name(bytes: &[u8]) -> Value<ImportSlot> {
+    Value::Name(Rc::from(bytes))
+}
+
+struct Closure<'a> {
+    objects: &'a mut Objects,
+    budget: &'a mut Budget,
+    first_source: usize,
+    slots: HashMap<SourceRef, ImportSlot>,
+    pending: Vec<SourceRef>,
+    frozen: Vec<ImportObject>,
+}
+
+impl Closure<'_> {
+    fn slot(&mut self, reference: SourceRef) -> PdfResult<ImportSlot> {
+        match self.slots.entry(reference) {
+            MapEntry::Occupied(entry) => Ok(*entry.get()),
+            MapEntry::Vacant(entry) => {
+                let index = self.first_source + self.pending.len();
+                if index == MAX_FORM_OBJECTS {
+                    return Err("PDF page import object count exceeded".into());
+                }
+                self.budget
+                    .retain(size_of::<SourceRef>() * 2 + size_of::<ImportSlot>())?;
+                self.pending.push(reference);
+                Ok(*entry.insert(ImportSlot(index)))
+            }
+        }
+    }
+
+    fn finish(mut self) -> PdfResult<Box<[ImportObject]>> {
+        let mut cursor = 0;
+        while let Some(&reference) = self.pending.get(cursor) {
+            let body = self
+                .source_object(reference)
+                .map_err(|error| object_error(reference, error))?;
+            self.push(Some(reference), body)?;
+            cursor += 1;
+        }
+        Ok(self.frozen.into_boxed_slice())
+    }
+
+    fn source_object(&mut self, reference: SourceRef) -> PdfResult<ImportBody> {
+        let object = self.objects.required(reference, self.budget)?;
+        if let Some(bytes) = &object.stream {
+            let dictionary = object.dictionary()?;
+            self.objects.stream_filters(dictionary, self.budget)?;
+            Ok(ImportBody::Stream {
+                dictionary: self.dictionary(dictionary, true)?,
+                bytes: bytes.clone(),
+            })
+        } else {
+            Ok(ImportBody::Plain(self.value(&object.value)?))
+        }
+    }
+
+    fn value(&mut self, value: &Value) -> PdfResult<Value<ImportSlot>> {
+        self.budget.retain(size_of::<Value<ImportSlot>>())?;
+        Ok(match value {
+            Value::Null => Value::Null,
+            Value::Bool(value) => Value::Bool(*value),
+            Value::Integer(value) => Value::Integer(*value),
+            Value::Real(value) => Value::Real(Rc::clone(value)),
+            Value::Name(value) => Value::Name(Rc::clone(value)),
+            Value::String(value) => Value::String(Rc::clone(value)),
+            Value::Array(values) => Value::Array(
+                values
+                    .iter()
+                    .map(|value| self.value(value))
+                    .collect::<PdfResult<Vec<_>>>()?
+                    .into(),
+            ),
+            Value::Dict(dictionary) => Value::Dict(self.dictionary(dictionary, false)?),
+            Value::Ref(reference) => Value::Ref(self.slot(*reference)?),
+        })
+    }
+
+    fn dictionary(
+        &mut self,
+        dictionary: &Dictionary<SourceRef>,
+        stream: bool,
+    ) -> PdfResult<Dictionary<ImportSlot>> {
+        check_paint_dictionary(dictionary, stream)?;
+        let mut entries = Vec::new();
+        for (key, value) in dictionary.entries() {
+            if stream && key.as_ref() == b"Length" {
+                continue;
+            }
+            self.budget.retain(size_of::<Rc<[u8]>>())?;
+            entries.push((Rc::clone(key), self.value(value)?));
+        }
+        Ok(Dictionary::from_ordered(entries))
+    }
+
+    fn push(&mut self, reference: Option<SourceRef>, body: ImportBody) -> PdfResult<()> {
+        self.budget.retain(size_of::<ImportObject>())?;
+        let (encoded_size, stream_size) = match &body {
+            ImportBody::Plain(value) => (value_size(value) + 1, 0),
+            ImportBody::Stream { dictionary, bytes } => {
+                (entries_size(dictionary), bytes.bytes().len())
+            }
+        };
+        self.budget.expand(encoded_size + stream_size)?;
+        self.frozen.push(ImportObject {
+            reference,
+            encoded_size,
+            body,
+        });
+        Ok(())
+    }
+}
+
+fn check_paint_dictionary(dictionary: &Dictionary<SourceRef>, stream: bool) -> PdfResult<()> {
+    for name in [
+        b"Catalog".as_slice(),
+        b"Pages",
+        b"Page",
+        b"Annot",
+        b"Action",
+        b"Filespec",
+        b"EmbeddedFile",
+        b"ObjStm",
+        b"XRef",
+        b"OCG",
+        b"OCMD",
+    ] {
+        if dictionary.is_name(b"Type", name) {
+            return Err(format!(
+                "unsupported PDF paint object /Type /{}",
+                String::from_utf8_lossy(name)
+            ));
+        }
+    }
+    if stream {
+        if dictionary.is_name(b"Subtype", b"PS") {
+            return Err("PDF PostScript XObjects are unsupported".into());
+        }
+        for key in [b"Ref".as_slice(), b"OC", b"OPI", b"Alternates"] {
+            if dictionary.get(key).and_then(Value::optional).is_some() {
+                return Err(format!(
+                    "unsupported PDF paint stream feature /{}",
+                    String::from_utf8_lossy(key)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn entries_size(dictionary: &Dictionary<ImportSlot>) -> usize {
+    dictionary
+        .entries()
+        .iter()
+        .map(|(key, value)| 3 + key.len() * 3 + value_size(value))
+        .sum()
+}
+
+fn value_size(value: &Value<ImportSlot>) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Integer(_) => 20,
+        Value::Real(value) => value.len(),
+        Value::Name(value) => 1 + value.len() * 3,
+        Value::String(value) => 2 + value.len() * 2,
+        Value::Array(values) => {
+            2 + values
+                .iter()
+                .map(|value| 1 + value_size(value))
+                .sum::<usize>()
+        }
+        Value::Dict(dictionary) => 5 + entries_size(dictionary),
+        Value::Ref(_) => 14,
+    }
+}
+
+fn encode_entries(
+    dictionary: &Dictionary<ImportSlot>,
+    destinations: &[u32],
+    out: &mut Vec<u8>,
+) -> PdfResult<()> {
+    for (key, value) in dictionary.entries() {
+        out.push(b' ');
+        encode_name(key, out);
+        out.push(b' ');
+        encode_value(value, destinations, out)?;
+    }
+    Ok(())
+}
+
+fn encode_value(
+    value: &Value<ImportSlot>,
+    destinations: &[u32],
+    out: &mut Vec<u8>,
+) -> PdfResult<()> {
+    match value {
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(true) => out.extend_from_slice(b"true"),
+        Value::Bool(false) => out.extend_from_slice(b"false"),
+        Value::Integer(value) => write!(out, "{value}").expect("write to Vec"),
+        Value::Real(value) => out.extend_from_slice(value),
+        Value::Name(value) => encode_name(value, out),
+        Value::String(value) => {
+            out.push(b'<');
+            for &byte in value.iter() {
+                out.extend_from_slice(&hex_byte(byte));
+            }
+            out.push(b'>');
+        }
+        Value::Array(values) => {
+            out.push(b'[');
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    out.push(b' ');
+                }
+                encode_value(value, destinations, out)?;
+            }
+            out.push(b']');
+        }
+        Value::Dict(dictionary) => {
+            out.extend_from_slice(b"<<");
+            encode_entries(dictionary, destinations, out)?;
+            out.extend_from_slice(b" >>");
+        }
+        Value::Ref(slot) => {
+            let id = destinations
+                .get(slot.index())
+                .copied()
+                .filter(|&id| id != 0)
+                .ok_or("missing destination ID for imported PDF object")?;
+            write!(out, "{id} 0 R").expect("write to Vec");
+        }
+    }
+    Ok(())
+}
+
+fn encode_name(bytes: &[u8], out: &mut Vec<u8>) {
+    out.push(b'/');
+    for &byte in bytes {
+        if !(33..=126).contains(&byte) || separator(byte) || byte == b'#' {
+            out.push(b'#');
+            out.extend_from_slice(&hex_byte(byte));
+        } else {
+            out.push(byte);
+        }
+    }
+}
+
+fn hex_byte(byte: u8) -> [u8; 2] {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]
+}

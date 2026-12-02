@@ -3,11 +3,12 @@
 
 use super::{MAX_PAGE_POINTS, Pdf, hex_u16, pdf_name};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks};
-use crate::raster::{PageImages, RasterImages};
+use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
+use crate::source_images::{FormImports, PageImages};
 use latech_core::{
-    Origin, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, Type1Font,
-    Type1Program,
+    Origin, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage,
+    Type1Font, Type1Program,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -259,7 +260,7 @@ pub struct SourcePaintRule<'a> {
     pub origin: Origin,
 }
 
-/// One native raster placement in PDF big points, from the bottom-left.
+/// One native image placement in PDF big points, from the bottom-left.
 pub struct SourcePaintImage<'a> {
     pub x_bp: f64,
     pub y_bp: f64,
@@ -462,7 +463,8 @@ fn render_cached(
         }
     }
     let mut used: BTreeMap<u16, BTreeSet<GlyphKey<'_>>> = BTreeMap::new();
-    let mut images = RasterImages::default();
+    let mut rasters = RasterImages::default();
+    let mut forms = FormImports::default();
     let mut next_id = 3u32;
     special_handler.configure_document(options)?;
     special_handler.begin_document()?;
@@ -524,12 +526,16 @@ fn render_cached(
                     keys.insert(key);
                 }
             } else if let ShippedItem::Image { image, .. } = item {
-                images.register(image, &mut next_id)?;
+                match image {
+                    SourceImage::Raster(image) => rasters.register(image, &mut next_id)?,
+                    SourceImage::Pdf(page) => forms.register(page),
+                }
             }
         }
     }
 
     special_handler.end_preflight()?;
+    let forms = forms.allocate(&mut next_id)?;
     // Assign all objects before writing them; each 256-code bank gets its own
     // Encoding/ToUnicode while sharing the complete original font program.
     let mut prepared = BTreeMap::new();
@@ -665,7 +671,8 @@ fn render_cached(
     }
     tree.extend_from_slice(b" ] >>\n");
     pdf.object(2, &tree);
-    images.write(&mut pdf)?;
+    rasters.write(&mut pdf)?;
+    forms.write(&mut pdf)?;
     for font in prepared.values() {
         embed_font(&mut pdf, font)?;
     }
@@ -818,7 +825,16 @@ fn render_cached(
                         return Err("invalid source image dimensions".into());
                     }
                     native_pdf.clear();
-                    page_images.paint(&images, image, [x, y], [width, height], &mut native_pdf)?;
+                    let (resource, matrix) = match image {
+                        SourceImage::Raster(image) => {
+                            (rasters.resource(image)?, [width, 0.0, 0.0, height, x, y])
+                        }
+                        SourceImage::Pdf(page) => (
+                            forms.resource(page)?,
+                            page.geometry().placement([x, y], [width, height]),
+                        ),
+                    };
+                    page_images.paint(resource, matrix, &mut native_pdf);
                     special_handler.paint_image(
                         SourcePaintImage {
                             x_bp: x,

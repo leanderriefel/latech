@@ -25,6 +25,7 @@ mod postscript;
 mod raster;
 mod source;
 mod source_graphics;
+mod source_images;
 pub use dvips::{DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources};
 pub use execution::{SourceExecution, SourceRenderData, execute_source};
 pub use paint::{SourceBackend, SourcePaint, SourcePaintError, SourcePaintOptions, paint_source};

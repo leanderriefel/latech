@@ -1,7 +1,7 @@
 //! Native PNG encoding and decoding.
 
 mod decoder;
-mod deflate;
+use crate::deflate::adler32;
 
 pub use decoder::{
     MAX_PNG_INPUT_BYTES, PngColor, PngError, PngImage, PngPixelDimensions, PngTransparency,
@@ -37,19 +37,6 @@ fn chunk_crc(kind: &[u8; 4], data: &[u8]) -> u32 {
         CRC_TABLE[((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8)
     });
     !crc
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let (mut a, mut b) = (1_u32, 0_u32);
-    for block in data.chunks(5552) {
-        for &byte in block {
-            a += u32::from(byte);
-            b += a;
-        }
-        a %= 65_521;
-        b %= 65_521;
-    }
-    (b << 16) | a
 }
 
 fn chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -100,4 +87,19 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
     chunk(&mut output, b"IDAT", &zlib);
     chunk(&mut output, b"IEND", &[]);
     Ok(output)
+}
+
+pub(crate) fn paeth(left: u8, up: u8, upper_left: u8) -> u8 {
+    let left_error = i16::from(up) - i16::from(upper_left);
+    let up_error = i16::from(left) - i16::from(upper_left);
+    let corner_error = (left_error + up_error).abs();
+    let left_error = left_error.abs();
+    let up_error = up_error.abs();
+    if left_error <= up_error && left_error <= corner_error {
+        left
+    } else if up_error <= corner_error {
+        up
+    } else {
+        upper_left
+    }
 }

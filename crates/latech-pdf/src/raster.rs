@@ -1,6 +1,10 @@
-use crate::{Pdf, source::allocate_id};
+use crate::{
+    Pdf,
+    source::allocate_id,
+    source_images::{ImageGroup, ImageResource},
+};
 use latech_core::{JpegColor, JpegImage, PngColor, PngImage, PngTransparency, RasterImage};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::rc::Rc;
 
@@ -35,12 +39,6 @@ impl ColorModel {
             Self::Rgb => "/DeviceRGB",
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct ImageResource {
-    id: u32,
-    has_soft_mask: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -99,13 +97,7 @@ impl RasterImages {
                     id,
                     image: Rc::clone(image),
                 });
-                (
-                    ImageResource {
-                        id,
-                        has_soft_mask: false,
-                    },
-                    bytes,
-                )
+                (ImageResource { id, group: None }, bytes)
             }
         };
         self.by_image.insert(identity, resource);
@@ -155,7 +147,7 @@ impl RasterImages {
         };
         let resource = ImageResource {
             id: allocate_id(next_id)?,
-            has_soft_mask,
+            group: has_soft_mask.then_some(ImageGroup::RasterSoftMask),
         };
         self.objects.push(RasterObject::Png {
             id: resource.id,
@@ -172,6 +164,13 @@ impl RasterImages {
             return Err("source PDF embedded raster data exceed 256 MiB".into());
         }
         Ok(())
+    }
+
+    pub(super) fn resource(&self, image: &RasterImage) -> Result<ImageResource, String> {
+        self.by_image
+            .get(&image_identity(image))
+            .copied()
+            .ok_or_else(|| "source PDF image was not registered".into())
     }
 
     pub(super) fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
@@ -198,57 +197,6 @@ impl RasterImages {
             }
         }
         Ok(())
-    }
-}
-
-#[derive(Default)]
-pub(super) struct PageImages {
-    resources: BTreeSet<u32>,
-    has_soft_mask: bool,
-}
-
-impl PageImages {
-    pub(super) fn paint(
-        &mut self,
-        images: &RasterImages,
-        image: &RasterImage,
-        position: [f64; 2],
-        size: [f64; 2],
-        content: &mut Vec<u8>,
-    ) -> Result<(), String> {
-        let resource = images
-            .by_image
-            .get(&image_identity(image))
-            .ok_or("source PDF image was not registered")?;
-        self.resources.insert(resource.id);
-        self.has_soft_mask |= resource.has_soft_mask;
-        let [x, y] = position;
-        let [width, height] = size;
-        let id = resource.id;
-        put!(
-            content,
-            "q\n{width:.10} 0 0 {height:.10} {x:.10} {y:.10} cm\n/Im{id} Do\nQ\n"
-        );
-        Ok(())
-    }
-
-    pub(super) fn write_resources(&self, body: &mut Vec<u8>) {
-        if self.resources.is_empty() {
-            return;
-        }
-        body.extend_from_slice(b" /XObject <<");
-        for id in &self.resources {
-            put!(body, " /Im{id} {id} 0 R");
-        }
-        body.extend_from_slice(b" >>");
-    }
-
-    pub(super) fn write_group(&self, body: &mut Vec<u8>) {
-        if self.has_soft_mask {
-            body.extend_from_slice(
-                b" /Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true >>",
-            );
-        }
     }
 }
 

@@ -3129,8 +3129,10 @@ impl<'a> TexEngine<'a> {
             let value = self.page_integer(command);
             return Ok(if negative { -value } else { value });
         }
-        if self.primitive_meaning(token.kind) == Some(Primitive::Image(images::Command::Last)) {
-            let value = self.images.last();
+        if let Some(Primitive::Image(images::Command::Integer(integer))) =
+            self.primitive_meaning(token.kind)
+        {
+            let value = self.images.integer(integer);
             return Ok(if negative { -value } else { value });
         }
         if let Some(index) = self.count_meaning(token.kind) {
@@ -3308,7 +3310,10 @@ impl<'a> TexEngine<'a> {
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Font(command)) if command.internal_integer())
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Box(command)) if command.internal_integer())
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Page(command)) if command.integer())
-            || self.primitive_meaning(token.kind) == Some(Primitive::Image(images::Command::Last))
+            || matches!(
+                self.primitive_meaning(token.kind),
+                Some(Primitive::Image(images::Command::Integer(_)))
+            )
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Character(command)) if command.internal_integer())
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Stream(command)) if command.internal_integer())
         {

@@ -1,9 +1,9 @@
 # Executed source pages to PDF
 
 `source-pdf` executes actual TeX source, retains its shipped boxes and paints
-their positioned glyphs, rules, and raster images into a deterministic PDF. It
-uses the native Rust tokenizer, expansion engine, TFM interpreter, Type1
-reader, and PDF writer.
+their positioned glyphs, rules, raster images, and imported PDF pages into a
+deterministic PDF. It uses the native Rust tokenizer, expansion engine, TFM
+interpreter, Type1 reader, and PDF writer.
 It never calls an external TeX engine or font library. No dependency was added.
 
 Source paragraphs now use optimal TeX line breaking and genuine horizontal and
@@ -102,7 +102,40 @@ The PDF backend preserves PNG grayscale, RGB, indexed color, and transparency.
 It embeds the original bytes of 8-bit baseline, extended sequential, and
 progressive JPEGs with grayscale, RGB, or CMYK color. For Workbench or the WASM
 API, include the image in `binaryFiles`. The compiler reports a diagnostic for
-other formats, unsupported color profiles, and per-image PDF attributes.
+unsupported color profiles and `\pdfximage attr` on raster images.
+
+## Include a page from a PDF
+
+Save this source as `figure.tex` beside `chapter.pdf`. It places the last page
+using its CropBox.
+
+```tex
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfximage {chapter.pdf}
+\pdfximage page \pdflastximagepages cropbox {chapter.pdf}
+\shipout\hbox{\pdfrefximage\pdflastximage}
+\end
+```
+
+```powershell
+./target/release/latech source-pdf figure.tex --offset-sp 0 0 -o target/with-page.pdf
+```
+
+PDF page numbers start at 1. The default selection is page 1 and its CropBox.
+Use `mediabox`, `cropbox`, `bleedbox`, `trimbox`, or `artbox` before the filename.
+Latech respects the source page's rotation, which must be a multiple of 90
+degrees. To size the image box, put `width`, `height`, or `depth` before the page
+selection. `\pdflastximagepages` reads as zero before any image registration, then
+reports the source PDF's page count or 1 for a PNG or JPEG.
+
+Native PDF mode imports the drawing commands, fonts, and transparency as a
+Form XObject. It reads unencrypted PDF 1.0 through 1.7 with classic
+cross-reference tables or cross-reference streams, including Flate-compressed
+object streams. Latech reports diagnostics for encrypted PDFs, incremental
+or hybrid cross-references, named page selections, and paint resources that
+depend on unsupported catalog features. For Workbench or the WASM API, supply
+the source PDF in `binaryFiles`.
 
 ## Scale or rotate PDF content
 
@@ -142,10 +175,18 @@ backend before LaTeX reads the document class.
 
 Pass `--input-mode classic-bytes` to `make-format` for this installed kernel.
 Supply the TeX Live tree and the English-only hyphenation configuration
-described above. With the saved format, an article using stock `graphicx`
-can include a local PNG or JPEG at its natural size or with width and angle
-options. Supply the font programs and grant the document's auxiliary outputs
-when running `source-pdf`.
+described above. Build the saved format with the same Latech core revision
+used by the CLI, LSP, or WASM runtime.
+
+With that format, an article that loads stock `graphicx` can use
+`\includegraphics[page=2,pagebox=trimbox]{chapter.pdf}`. Use `width` and `angle`
+to scale and rotate included PDF, PNG, or JPEG images. For PDF input, the
+driver supplies a transparency group. A group declared by the PDF page takes
+precedence. Clipping a `viewport` or `trim` selection requires TeX box forms
+(`\pdfxform` and `\pdfrefxform`) and currently reports an error.
+
+Supply the font programs and grant the document's auxiliary outputs when
+running `source-pdf`.
 
 ## Save initialization for later processes
 

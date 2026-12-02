@@ -1,0 +1,186 @@
+mod filters;
+mod form;
+mod page;
+mod syntax;
+mod xref;
+
+pub use form::{EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PdfPageImage};
+pub(crate) use page::PageBox;
+pub use page::PageGeometry;
+
+use self::syntax::{Syntax, Value};
+use self::xref::{Objects, object_error};
+use crate::RasterImage;
+use std::collections::HashMap;
+use std::fmt;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+
+type PdfResult<T> = Result<T, String>;
+
+const MAX_JOB_DECODED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_JOB_STRUCTURE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DECODED_STREAM_BYTES: usize = 16 * 1024 * 1024;
+const MAX_JOB_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub enum SourceImage {
+    Raster(RasterImage),
+    Pdf(Rc<PdfPageImage>),
+}
+
+#[derive(Default)]
+pub(crate) struct Budget {
+    retained: usize,
+    decoded: usize,
+    expanded: usize,
+}
+
+impl Budget {
+    fn retain(&mut self, bytes: usize) -> PdfResult<()> {
+        if bytes > MAX_JOB_STRUCTURE_BYTES - self.retained {
+            return Err("PDF object and resource budget exceeded".into());
+        }
+        self.retained += bytes;
+        Ok(())
+    }
+
+    fn decode_limit(&self) -> usize {
+        (MAX_JOB_DECODED_BYTES - self.decoded).min(MAX_DECODED_STREAM_BYTES)
+    }
+
+    fn decoded(&mut self, bytes: usize) -> PdfResult<()> {
+        if bytes > self.decode_limit() {
+            return Err("PDF decoded stream byte budget exceeded".into());
+        }
+        self.decoded += bytes;
+        Ok(())
+    }
+
+    fn expand(&mut self, bytes: usize) -> PdfResult<()> {
+        if bytes > MAX_JOB_EXPANDED_BYTES - self.expanded {
+            return Err("PDF imported object output budget exceeded".into());
+        }
+        self.expanded += bytes;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum PageAttributes {
+    #[default]
+    None,
+    Transparency,
+}
+
+impl PageAttributes {
+    pub(crate) fn parse(text: &str, budget: &mut Budget) -> Result<Self, InputError> {
+        Self::parse_group(text, budget).map_err(InputError::Attributes)
+    }
+
+    fn parse_group(text: &str, budget: &mut Budget) -> PdfResult<Self> {
+        let entries = Syntax::new(text.as_bytes(), 0).attribute_entries(budget)?;
+        let group = match entries.entries() {
+            [] => return Ok(Self::None),
+            [(key, Value::Dict(group))] if key.as_ref() == b"Group" => group,
+            _ => return Err(r"expected only a transparency /Group in \pdfximage attr".into()),
+        };
+        if !group.is_name(b"S", b"Transparency")
+            || group
+                .entries()
+                .iter()
+                .any(|(name, value)| match name.as_ref() {
+                    b"S" => false,
+                    b"Type" => !group.is_name(b"Type", b"Group"),
+                    b"I" | b"K" => !matches!(value, Value::Bool(false)),
+                    _ => true,
+                })
+        {
+            return Err(
+                r"unsupported \pdfximage attr /Group, expected non-isolated transparency".into(),
+            );
+        }
+        Ok(Self::Transparency)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PageRequest {
+    pub(crate) number: NonZeroU32,
+    pub(crate) page_box: PageBox,
+    pub(crate) attributes: PageAttributes,
+}
+
+#[derive(Debug)]
+pub(crate) enum InputError {
+    Read(String),
+    Attributes(String),
+    Page { number: NonZeroU32, reason: String },
+}
+
+impl fmt::Display for InputError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(reason) | Self::Attributes(reason) => out.write_str(reason),
+            Self::Page { number, reason } => write!(out, "page {number}: {reason}"),
+        }
+    }
+}
+
+pub(crate) struct PdfInput {
+    snapshot: Rc<()>,
+    objects: Objects,
+    pages: Vec<page::PageRecord>,
+    plans: HashMap<PageRequest, Rc<PdfPageImage>>,
+}
+
+impl PdfInput {
+    pub(crate) fn read(bytes: Rc<[u8]>, budget: &mut Budget) -> Result<Self, InputError> {
+        let (mut objects, root) = Objects::open(bytes, budget).map_err(InputError::Read)?;
+        let pages = page::read_tree(&mut objects, root, budget).map_err(InputError::Read)?;
+        Ok(Self {
+            snapshot: Rc::new(()),
+            objects,
+            pages,
+            plans: HashMap::new(),
+        })
+    }
+
+    pub(crate) fn page_count(&self) -> u32 {
+        self.pages.len() as u32
+    }
+
+    pub(crate) fn page(
+        &mut self,
+        request: PageRequest,
+        budget: &mut Budget,
+    ) -> Result<Rc<PdfPageImage>, InputError> {
+        self.select(request, budget)
+            .map_err(|reason| InputError::Page {
+                number: request.number,
+                reason,
+            })
+    }
+
+    fn select(&mut self, request: PageRequest, budget: &mut Budget) -> PdfResult<Rc<PdfPageImage>> {
+        if let Some(page) = self.plans.get(&request) {
+            return Ok(Rc::clone(page));
+        }
+        let record = self
+            .pages
+            .get(request.number.get() as usize - 1)
+            .ok_or_else(|| format!("PDF contains only {} pages", self.page_count()))?;
+        let image = form::freeze(
+            Rc::clone(&self.snapshot),
+            record,
+            request,
+            &mut self.objects,
+            budget,
+        )
+        .map_err(|error| object_error(record.reference, error))?;
+        budget.retain(size_of::<PageRequest>() + size_of::<Rc<PdfPageImage>>())?;
+        let image = Rc::new(image);
+        self.plans.insert(request, Rc::clone(&image));
+        Ok(image)
+    }
+}
