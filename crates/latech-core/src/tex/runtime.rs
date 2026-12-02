@@ -165,9 +165,13 @@ impl TexEngine<'_> {
     /// Opt in before execution to continue in a live noninteractive mode
     /// after a well-formed `\errmessage`, an out-of-range value for
     /// `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register
-    /// index in a shorthand definition, a glue order above `filll`, or
-    /// a standalone last-item query. During initialization, this also recovers
-    /// from bad `\patterns` tokens, nonletters, and duplicates.
+    /// index in a shorthand definition, a glue order above `filll`,
+    /// a missing operand for `\number` or `\romannumeral`, a standalone last-item
+    /// query, an out-of-range file stream index, or a horizontal box in an
+    /// insertion class, infinite shrink on an insertion skip, or an occupied
+    /// box 255 before page output or after an output routine.
+    /// During initialization, this also recovers
+    /// from bad `\patterns` tokens, nonletters, duplicates, and late loads.
     /// A snapshot retains its interaction value without retaining host opt-in.
     pub fn enable_error_recovery(&mut self, mode: TexInteractionMode) -> Result<(), &'static str> {
         if self.raw_tokens != 0 || self.runtime.finished {
@@ -404,6 +408,7 @@ impl TexEngine<'_> {
                     ));
                 }
                 self.check_format_boundary(origin)?;
+                self.hyphenation.freeze_patterns();
                 self.runtime.dump_origin = Some(origin);
                 self.runtime.finished = true;
                 Ok(())

@@ -1,5 +1,5 @@
 use super::{McidKind, NamedAnnotation, PageContentCoverage, string};
-use crate::{Pdf, pdf_name, source::allocate_id};
+use crate::{Pdf, PdfVersion, pdf_name, source::allocate_id};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     io::Write,
@@ -8,25 +8,36 @@ use std::{
 
 mod class_map;
 mod id_tree;
+mod namespaces;
 mod roles;
 
 pub(crate) use class_map::{ClassAttribute, ClassAttributes, ClassMap, ElementClasses};
 
 pub(crate) use id_tree::{IdTreeContents, IdTreeNode, StructureId};
-pub(crate) use roles::{RoleMap, StructureRole};
+pub(crate) use namespaces::{
+    DirectOrNamed, MAX_NAMESPACE_ENTRIES, NamespaceDictionary, PdfTextString,
+};
+use namespaces::{NamespaceRegistry, write_references};
+pub(crate) use roles::{ElementRole, RoleMap, RoleTarget, StructureRole};
+use roles::{RoleResolver, StandardNamespace};
 
 pub(crate) type ObjectName = Rc<str>;
 
 pub(crate) enum NamedObjectKind {
     Dictionary,
+    Array,
     Stream,
 }
 
 pub(crate) enum StructureMark {
     Define(ObjectName, NamedObjectKind),
     Put(ObjectName, StructureObject),
+    PutInterval {
+        name: ObjectName,
+        index: usize,
+        references: Vec<ObjectName>,
+    },
     StreamData(ObjectName, Vec<u8>),
-    MetadataAttributes(ObjectName),
     Catalog {
         root: Option<ObjectName>,
         mark_info: Option<ObjectName>,
@@ -44,11 +55,12 @@ pub(crate) enum StructureObject {
         kids: Vec<ObjectName>,
         parent_tree: ObjectName,
         id_tree: Option<ObjectName>,
-        role_map: Option<ObjectName>,
+        role_map: Option<DirectOrNamed<RoleMap>>,
         class_map: Option<ObjectName>,
+        namespaces: Option<DirectOrNamed<Vec<ObjectName>>>,
     },
     Element {
-        role: StructureRole,
+        role: ElementRole,
         parent: ObjectName,
         kids: Vec<StructureKid>,
         identifier: Option<StructureId>,
@@ -56,6 +68,7 @@ pub(crate) enum StructureObject {
     },
     IdTree(IdTreeNode),
     RoleMap(RoleMap),
+    Namespace(NamespaceDictionary),
     ClassMap(ClassMap),
     ObjectReference {
         annotation: ObjectName,
@@ -79,6 +92,7 @@ pub(crate) enum ParentTreeEntry {
 
 enum NamedObject {
     Dictionary(Option<StructureObject>),
+    Array(Vec<Option<ObjectName>>),
     Stream {
         data: Vec<u8>,
         metadata_attributes: bool,
@@ -113,6 +127,7 @@ impl StructureTree {
             StructureMark::Define(name, kind) => {
                 let object = match kind {
                     NamedObjectKind::Dictionary => NamedObject::Dictionary(None),
+                    NamedObjectKind::Array => NamedObject::Array(Vec::new()),
                     NamedObjectKind::Stream => NamedObject::Stream {
                         data: Vec::new(),
                         metadata_attributes: false,
@@ -120,16 +135,25 @@ impl StructureTree {
                 };
                 self.define(name, object)?;
             }
-            StructureMark::Put(name, object) => {
-                let NamedObject::Dictionary(body) = self.target(&name, "PUT")? else {
-                    return Err(format!(
-                        "dictionary /PUT for {name} requires a /dict object"
-                    ));
+            StructureMark::Put(name, object) => self.put_dictionary(&name, object)?,
+            StructureMark::PutInterval {
+                name,
+                index,
+                references,
+            } => {
+                let NamedObject::Array(slots) = self.target(&name, "PUTINTERVAL")? else {
+                    return Err(format!("/PUTINTERVAL for {name} requires an /array object"));
                 };
-                if body.is_some() {
-                    return Err(format!("duplicate /PUT for structure object {name}"));
+                if !references.is_empty() {
+                    let end = index + references.len();
+                    if end > slots.len() {
+                        slots.reserve_exact(end - slots.len());
+                        slots.resize(end, None);
+                    }
+                    for (slot, reference) in slots[index..end].iter_mut().zip(references) {
+                        *slot = Some(reference);
+                    }
                 }
-                *body = Some(object);
             }
             StructureMark::StreamData(name, bytes) => {
                 let NamedObject::Stream { data, .. } = self.target(&name, "PUT")? else {
@@ -142,21 +166,6 @@ impl StructureTree {
                 } else {
                     data.extend_from_slice(&bytes);
                 }
-            }
-            StructureMark::MetadataAttributes(name) => {
-                let NamedObject::Stream {
-                    metadata_attributes,
-                    ..
-                } = self.target(&name, "PUT")?
-                else {
-                    return Err(format!(
-                        "metadata attribute /PUT for {name} requires a /stream object"
-                    ));
-                };
-                if *metadata_attributes {
-                    return Err(format!("duplicate metadata attribute /PUT for {name}"));
-                }
-                *metadata_attributes = true;
             }
             StructureMark::Catalog {
                 root,
@@ -183,6 +192,55 @@ impl StructureTree {
                 if self.page_parents.insert(index, parents).is_some() {
                     return Err(format!("duplicate /StructParents on page {}", index + 1));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn put_dictionary(&mut self, name: &ObjectName, object: StructureObject) -> Result<(), String> {
+        match (self.target(name, "PUT")?, object) {
+            (NamedObject::Dictionary(body), object) => {
+                if body.is_some() {
+                    return Err(format!("duplicate /PUT for structure object {name}"));
+                }
+                *body = Some(object);
+            }
+            (
+                NamedObject::Stream {
+                    metadata_attributes,
+                    ..
+                },
+                StructureObject::RoleMap(fields),
+            ) => {
+                let is_name = |key, expected| matches!(fields.0.get(key), Some(RoleTarget::Name(role)) if role.as_str() == expected);
+                if !is_name("Type", "Metadata") {
+                    return Err(
+                        "unsupported /PUT pdfmark stream attributes: expected /Type /Metadata"
+                            .into(),
+                    );
+                }
+                if let Some(key) = fields
+                    .0
+                    .keys()
+                    .find(|key| !matches!(key.as_str(), "Type" | "Subtype"))
+                {
+                    return Err(format!(
+                        "unsupported /PUT pdfmark dictionary key /{}",
+                        key.as_str()
+                    ));
+                }
+                if !is_name("Subtype", "XML") {
+                    return Err("unsupported /PUT pdfmark metadata /Subtype: expected /XML".into());
+                }
+                if *metadata_attributes {
+                    return Err(format!("duplicate metadata attribute /PUT for {name}"));
+                }
+                *metadata_attributes = true;
+            }
+            _ => {
+                return Err(format!(
+                    "dictionary /PUT for {name} requires a /dict object"
+                ));
             }
         }
         Ok(())
@@ -244,7 +302,7 @@ impl StructureTree {
             NamedObject::Dictionary(body) => body
                 .as_ref()
                 .ok_or_else(|| format!("pdfmark structure object {name} has no /PUT body")),
-            NamedObject::Stream { .. } | NamedObject::Annotation { .. } => Err(format!(
+            _ => Err(format!(
                 "pdfmark structure reference {name} must be a /dict object"
             )),
         }
@@ -327,13 +385,14 @@ impl StructureTree {
         Ok(parents)
     }
 
-    fn validate(&self, root: &ObjectName, page_count: usize) -> Result<(), String> {
+    fn validate(&self, root: &ObjectName, page_count: usize) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
             parent_tree,
             id_tree,
             role_map,
             class_map,
+            namespaces,
         } = self.object(root)?
         else {
             return Err("catalog /StructTreeRoot must reference a structure tree root".into());
@@ -342,15 +401,14 @@ impl StructureTree {
             return Err("/ParentTree must reference a number tree with /Nums".into());
         };
         let mut seen = HashSet::from([root, parent_tree]);
-        let role_map = if let Some(name) = role_map {
-            let StructureObject::RoleMap(map) = self.object(name)? else {
-                return Err("/RoleMap must reference a dictionary of structure role names".into());
-            };
-            seen.insert(name);
-            Some(map)
-        } else {
-            None
-        };
+        let role_map = role_map
+            .as_ref()
+            .map(|map| map.bind(self, &mut seen, "/RoleMap"))
+            .transpose()?;
+        let roles = RoleResolver::link(
+            role_map,
+            NamespaceRegistry::link(self, namespaces.as_ref(), &mut seen)?,
+        )?;
         let classes_by_name = if let Some(name) = class_map {
             let StructureObject::ClassMap(classes) = self.object(name)? else {
                 return Err("/ClassMap must reference an attribute class dictionary".into());
@@ -371,9 +429,12 @@ impl StructureTree {
             return Err("pdfmark structure tree has no marked content or annotations".into());
         }
         let mut identifiers = HashMap::new();
+        let mut hierarchy = HashSet::new();
+        let mut uses_pdf20_roles = false;
+        let mut document_root = false;
         let mut pending: Vec<_> = kids.iter().map(|kid| (root, kid)).collect();
         while let Some((owner, name)) = pending.pop() {
-            if !seen.insert(name) {
+            if !hierarchy.insert(name) {
                 return Err(format!("cycle or repeated /K reference to {name}"));
             }
             let (role, parent, kids, identifier, classes) = match self.object(name)? {
@@ -423,12 +484,11 @@ impl StructureTree {
                     "structure element {name} has /P {parent}, expected {owner}"
                 ));
             }
-            if !role.is_standard() && !role_map.is_some_and(|map| map.contains(role)) {
-                return Err(format!(
-                    "unsupported pdfmark /StructElem role /{} without a standard /RoleMap target",
-                    role.as_str(),
-                ));
-            }
+            let resolved = roles
+                .resolve(role)
+                .map_err(|detail| format!("structure element {name}: {detail}"))?;
+            uses_pdf20_roles |= resolved.namespace == StandardNamespace::Pdf20;
+            document_root |= owner == root && resolved.role.as_str() == "Document";
             if let Some(identifier) = identifier {
                 if id_tree.is_none() {
                     return Err(format!(
@@ -467,13 +527,24 @@ impl StructureTree {
         if !parents.annotations.is_empty() {
             return Err("/ParentTree contains an annotation entry without a matching /OBJR".into());
         }
+        if uses_pdf20_roles && (kids.len() != 1 || !document_root) {
+            return Err(
+                "PDF 2.0 structure roles require a single /Document element under /StructTreeRoot"
+                    .into(),
+            );
+        }
+        seen.extend(hierarchy);
         if let Some(id_tree) = id_tree {
             self.validate_id_tree(id_tree, &mut seen, identifiers)?;
         }
         if seen.len() != self.indices.len() {
             return Err("pdfmark structure object is unreachable from the catalog".into());
         }
-        Ok(())
+        Ok(if namespaces.is_some() {
+            PdfVersion::V2_0
+        } else {
+            PdfVersion::V1_7
+        })
     }
 
     pub(super) fn finish(
@@ -508,7 +579,7 @@ impl StructureTree {
             None => false,
         };
         if let Some(root) = &self.root {
-            self.validate(root, pages.len())?;
+            pdf.require_version(self.validate(root, pages.len())?);
             if let Some(page) = (0..pages.len())
                 .find(|page| self.coverage.get(page).is_some_and(|c| c.overlapping_paint))
             {
@@ -527,7 +598,7 @@ impl StructureTree {
                         NamedObject::Stream { .. } => {
                             format!("pdfmark stream {name} is unreachable from catalog /Metadata")
                         }
-                        NamedObject::Dictionary(_) => {
+                        NamedObject::Dictionary(_) | NamedObject::Array(_) => {
                             "linked pdfmark structure requires a catalog /StructTreeRoot".into()
                         }
                         NamedObject::Annotation { .. } => format!(
@@ -580,6 +651,15 @@ impl StructureTree {
             body.clear();
             let object = match object {
                 NamedObject::Dictionary(body) => body,
+                NamedObject::Array(slots) => {
+                    let references = slots
+                        .iter()
+                        .map(|slot| slot.as_ref().expect("all namespace array slots validated"));
+                    write_references(&mut body, references, id);
+                    body.push(b'\n');
+                    pdf.object(ids[slot], &body);
+                    continue;
+                }
                 NamedObject::Stream { data, .. } => {
                     pdf.stream_with_entries(
                         ids[slot],
@@ -598,6 +678,7 @@ impl StructureTree {
                     id_tree,
                     role_map,
                     class_map,
+                    namespaces,
                 } => {
                     put!(
                         body,
@@ -612,10 +693,18 @@ impl StructureTree {
                         put!(body, " /IDTree {} 0 R", id(&root));
                     }
                     if let Some(map) = role_map {
-                        put!(body, " /RoleMap {} 0 R", id(&map));
+                        body.extend_from_slice(b" /RoleMap ");
+                        map.write(&mut body, id);
                     }
                     if let Some(map) = class_map {
                         put!(body, " /ClassMap {} 0 R", id(&map));
+                    }
+                    if let Some(namespaces) = namespaces {
+                        body.extend_from_slice(b" /Namespaces ");
+                        match namespaces {
+                            DirectOrNamed::Direct(names) => write_references(&mut body, &names, id),
+                            DirectOrNamed::Named(name) => put!(body, "{} 0 R", id(&name)),
+                        }
                     }
                 }
                 StructureObject::Element {
@@ -627,23 +716,29 @@ impl StructureTree {
                 } => {
                     put!(
                         body,
-                        "<< /Type /StructElem /S /{} /P {} 0 R /K [",
-                        pdf_name(role.as_str()),
+                        "<< /Type /StructElem /S /{} /P {} 0 R",
+                        pdf_name(role.name.as_str()),
                         id(&parent)
                     );
-                    for kid in kids {
-                        match kid {
-                            StructureKid::Reference(child) => put!(body, " {} 0 R", id(&child)),
-                            StructureKid::Content { page, mcid } => {
-                                put!(
-                                    body,
-                                    " << /Type /MCR /Pg {} 0 R /MCID {mcid} >>",
-                                    pages[page].0
-                                );
+                    if let Some(namespace) = &role.namespace {
+                        put!(body, " /NS {} 0 R", id(namespace));
+                    }
+                    if !kids.is_empty() || pdf.version == PdfVersion::V1_7 {
+                        body.extend_from_slice(b" /K [");
+                        for kid in kids {
+                            match kid {
+                                StructureKid::Reference(child) => put!(body, " {} 0 R", id(&child)),
+                                StructureKid::Content { page, mcid } => {
+                                    put!(
+                                        body,
+                                        " << /Type /MCR /Pg {} 0 R /MCID {mcid} >>",
+                                        pages[page].0
+                                    );
+                                }
                             }
                         }
+                        body.extend_from_slice(b" ]");
                     }
-                    body.extend_from_slice(b" ]");
                     if let Some(identifier) = identifier {
                         body.extend_from_slice(b" /ID ");
                         string(&mut body, &identifier);
@@ -653,7 +748,8 @@ impl StructureTree {
                     }
                 }
                 StructureObject::IdTree(node) => node.write(&mut body, id),
-                StructureObject::RoleMap(map) => map.write(&mut body),
+                StructureObject::RoleMap(map) => map.write(&mut body, id),
+                StructureObject::Namespace(namespace) => namespace.write(&mut body, id),
                 StructureObject::ClassMap(classes) => classes.write(&mut body),
                 StructureObject::ObjectReference { annotation, page } => {
                     put!(

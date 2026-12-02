@@ -1,6 +1,7 @@
 //! Headless TeX xray and recoverable errors. Reports remain ordered with execution messages.
 //! Diagnostic context uses live scanner state, never reconstructed source edits.
 
+use super::boxes::TexBox;
 use super::primitives::Command;
 use super::{
     BodyItem, CatCode, InputFrame, Key, Macro, Meaning, MissingNumber, Primitive, TexEngine,
@@ -8,7 +9,7 @@ use super::{
 };
 use crate::{CompileError, Origin, RecoveredTexError, SourceText, TraceNote};
 
-const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
 const MAX_JOB_DIAGNOSTIC_BYTES: usize = 16 * 1024 * 1024;
 const HALF_ERROR_LINE: usize = 50;
 const ERROR_LINE: usize = 79;
@@ -26,10 +27,37 @@ const BAD_MATH_CHARACTER_HELP: &str = concat!(
 );
 
 const FONT_SCALE_HELP: &str = "The magnification ratio must be between 1 and 32768.";
+const FILE_STREAM_RANGE_HELP: &str = concat!(
+    "Since I expected to read a number between 0 and 15,\n",
+    "I changed this one to zero.",
+);
 const MISSING_NUMBER_HELP: &str = concat!(
     "A number should have been here; I inserted `0'.\n",
     "(If you can't figure out why I needed to see a number,\n",
     "look up `weird error' in the index to The TeXbook.)\n",
+);
+
+const INSERTION_BOX_HELP: &str = concat!(
+    "Tut tut: You're trying to \\insert into a\n",
+    "\\box register that now contains an \\hbox.\n",
+    "Proceed, and I'll discard its present contents.",
+);
+
+const OCCUPIED_OUTPUT_BOX_HELP: &str = concat!(
+    "You shouldn't use \\box255 except in \\output routines.\n",
+    "Proceed, and I'll discard its present contents.",
+);
+
+const UNUSED_OUTPUT_BOX_HELP: &str = concat!(
+    "Your \\output commands should empty \\box255,\n",
+    "e.g., by saying `\\shipout\\box255'.\n",
+    "Proceed; I'll discard its present contents.",
+);
+
+const INSERTION_SHRINK_HELP: &str = concat!(
+    "The correction glue for page breaking with insertions\n",
+    "must have finite shrinkability. But you may proceed,\n",
+    "since the offensive shrinkability has been made finite.",
 );
 
 const ILLEGAL_MODE_HELP: &str = concat!(
@@ -42,12 +70,20 @@ const ILLEGAL_MODE_HELP: &str = concat!(
 pub(super) enum IntegerRangeError {
     MathCharacter(i64),
     FontScale(i64),
+    FileStream(i64),
+}
+
+pub(super) enum BoxError {
+    InsertionClass,
+    OccupiedOutput,
+    UnusedOutput,
 }
 
 pub(super) enum PatternError {
     BadToken,
     Nonletter,
     Duplicate { origin: Origin, previous: Origin },
+    TooLate,
 }
 
 enum RecoverableError {
@@ -130,6 +166,12 @@ impl TexEngine<'_> {
                 "font scale must be in 1..32768",
                 FONT_SCALE_HELP,
             ),
+            IntegerRangeError::FileStream(value) => (
+                value,
+                "Bad number",
+                "file stream number must be 0..15",
+                FILE_STREAM_RANGE_HELP,
+            ),
         };
         let recovery = self
             .runtime
@@ -170,6 +212,82 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_box_error(
+        &mut self,
+        error: BoxError,
+        value: &TexBox,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let (message, fail_fast, help) = match error {
+            BoxError::InsertionClass => (
+                "Insertions can only be added to a vbox".into(),
+                "insertion class box must be vertical",
+                INSERTION_BOX_HELP,
+            ),
+            BoxError::OccupiedOutput => (
+                format!("{}box255 is not void", self.escape_prefix()),
+                "box 255 must be void before the output routine",
+                OCCUPIED_OUTPUT_BOX_HELP,
+            ),
+            BoxError::UnusedOutput => (
+                format!(
+                    "Output routine didn't use all of {}box255",
+                    self.escape_prefix()
+                ),
+                "output routine did not empty box 255",
+                UNUSED_OUTPUT_BOX_HELP,
+            ),
+        };
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, fail_fast))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )?;
+        let text = self.deleted_box_diagnostic(value, origin)?;
+        let text = print_diagnostic(
+            &text,
+            self.integer_parameters[5],
+            self.diagnostic_byte_print(),
+        );
+        self.charge_printed_diagnostic(text.len(), origin)?;
+        let online = self.count_value(super::parameters::TRACING_ONLINE) > 0;
+        let batch =
+            self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8;
+        if online && !batch {
+            self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))
+        } else {
+            self.queue_log_write(origin, format!("TeX diagnostic (log): {text}"))
+        }
+    }
+
+    pub(super) fn report_infinite_insertion_shrink(
+        &mut self,
+        class: u8,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map.error(
+                origin,
+                "infinite glue shrinkage inserted from insertion skip",
+            )
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!(
+                    "Infinite glue shrinkage inserted from {}skip{class}",
+                    self.escape_prefix(),
+                ),
+                help: INSERTION_SHRINK_HELP,
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_excess_glue_order(&mut self, origin: Origin) -> Result<(), CompileError> {
         let recovery = self
             .runtime
@@ -195,12 +313,15 @@ impl TexEngine<'_> {
                 PatternError::BadToken => format!("Bad {}patterns", self.escape_prefix()),
                 PatternError::Nonletter => "Nonletter".into(),
                 PatternError::Duplicate { .. } => "Duplicate pattern".into(),
+                PatternError::TooLate => format!("Too late for {}patterns", self.escape_prefix()),
+            };
+            let help = if matches!(error, PatternError::TooLate) {
+                "All patterns must be given before typesetting begins."
+            } else {
+                "(See Appendix H.)"
             };
             return self.report_recovered_error(
-                RecoverableError::BuiltIn {
-                    message,
-                    help: "(See Appendix H.)",
-                },
+                RecoverableError::BuiltIn { message, help },
                 recovery,
                 origin,
             );
@@ -212,6 +333,10 @@ impl TexEngine<'_> {
             PatternError::Nonletter => self
                 .source_map
                 .error(origin, "hyphenation character has zero lccode"),
+            PatternError::TooLate => self.source_map.error(
+                origin,
+                format!("Too late for {}patterns", self.escape_prefix()),
+            ),
             PatternError::Duplicate { origin, previous } => {
                 let mut error = self
                     .source_map
@@ -388,6 +513,40 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    pub(super) fn report_list_show(
+        &mut self,
+        mut body: String,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let online = self.count_value(super::parameters::TRACING_ONLINE) > 0;
+        let batch =
+            self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8;
+        let log_only = !online || batch;
+        let mut report = if log_only {
+            if batch {
+                "! OK.\n"
+            } else {
+                "! OK (see the transcript file).\n"
+            }
+            .to_owned()
+        } else {
+            body.push_str("\n\n! OK.\n");
+            std::mem::take(&mut body)
+        };
+        self.append_diagnostic_context(&mut report, origin)?;
+        let newlinechar = self.integer_parameters[5];
+        let byte_print = self.diagnostic_byte_print();
+        let report = print_diagnostic(&report, newlinechar, byte_print);
+        let body = print_diagnostic(&body, newlinechar, byte_print);
+        self.charge_printed_diagnostic(body.len() + report.len(), origin)?;
+        if log_only {
+            self.queue_log_write(origin, format!("TeX diagnostic (log): {body}"))?;
+        }
+        self.queue_terminal_output(origin, format!("TeX diagnostic: {report}"))?;
+        self.diagnostic_reports += 1;
+        Ok(())
+    }
+
     fn charge_printed_diagnostic(
         &mut self,
         bytes: usize,
@@ -545,7 +704,9 @@ impl TexEngine<'_> {
         let mut cursor = self.cursor;
         let mut input_line = self.input_line;
         let mut pseudo_input = self.pseudo_input.as_deref();
-        for frame in self.diagnostic_frame.iter().chain(self.frames.iter().rev()) {
+        let completed = self.diagnostic_frame.iter().map(|frame| (frame, true));
+        let pending = self.frames.iter().rev().map(|frame| (frame, false));
+        for (frame, completed) in completed.chain(pending) {
             let (label, before, after) = match frame {
                 InputFrame::Replay { tokens, index, .. } => {
                     let mut before = String::new();
@@ -595,11 +756,14 @@ impl TexEngine<'_> {
                     before.insert_str(0, &format!("{escape}notexpanded: "));
                     ("<recently read> ".to_owned(), before, String::new())
                 }
-                InputFrame::BackedUp { token } => (
-                    "<recently read> ".to_owned(),
-                    self.converted_token(token.kind, true, true),
-                    String::new(),
-                ),
+                InputFrame::BackedUp { token, .. } => {
+                    let token = self.converted_token(token.kind, true, true);
+                    if completed {
+                        ("<recently read> ".to_owned(), token, String::new())
+                    } else {
+                        ("<to be read again> ".to_owned(), String::new(), token)
+                    }
+                }
                 InputFrame::File {
                     source: parent,
                     cursor: parent_cursor,

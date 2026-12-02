@@ -1,4 +1,4 @@
-use super::{ObjectName, StructureObject, StructureTree, string};
+use super::{ObjectName, StructureKid, StructureObject, StructureTree, string};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
@@ -71,7 +71,33 @@ impl StructureTree {
                         ));
                     }
                     for (key, owner) in entries {
-                        if identifiers.remove(key.as_ref()) != Some(owner) {
+                        let linked = identifiers.remove(key.as_ref());
+                        if linked != Some(owner) {
+                            if linked.is_none()
+                                && let Ok(StructureObject::Element {
+                                    identifier: Some(identifier),
+                                    parent,
+                                    ..
+                                }) = self.object(owner)
+                                && identifier == key
+                            {
+                                let in_parent = match self.object(parent) {
+                                    Ok(StructureObject::Root { kids, .. }) => kids.contains(owner),
+                                    Ok(StructureObject::Element { kids, .. }) => kids.iter().any(|kid| {
+                                        matches!(kid, StructureKid::Reference(name) if name == owner)
+                                    }),
+                                    _ => false,
+                                };
+                                let reason = if in_parent {
+                                    "is outside the structure tree's /K hierarchy"
+                                } else {
+                                    "has no matching /K entry in its declared parent"
+                                };
+                                return Err(format!(
+                                    "pdfmark /IDTree /ID \"{}\" references detached /StructElem {owner} with /P {parent} which {reason}",
+                                    key.escape_ascii()
+                                ));
+                            }
                             return Err(format!(
                                 "pdfmark /IDTree /Names entry for {owner} must match its /ID on a linked /StructElem"
                             ));

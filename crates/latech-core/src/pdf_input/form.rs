@@ -1,7 +1,7 @@
 use super::page::{PageGeometry, PageRecord, SourceGroup};
 use super::syntax::{Dictionary, Entry, SourceRef, Value, separator};
 use super::xref::{Blob, Objects, object_error};
-use super::{Budget, PageAttributes, PageRequest, PdfResult};
+use super::{Budget, PageAttributes, PageRequest, PdfResult, Version};
 use std::collections::{HashMap, hash_map::Entry as MapEntry};
 use std::io::Write;
 use std::rc::Rc;
@@ -13,6 +13,7 @@ const FORM: ImportSlot = ImportSlot(0);
 #[derive(Debug)]
 pub struct PdfPageImage {
     snapshot: Rc<()>,
+    version: Version,
     geometry: PageGeometry,
     source_group: Option<ImportSlot>,
     objects: Box<[ImportObject]>,
@@ -21,6 +22,11 @@ pub struct PdfPageImage {
 impl PdfPageImage {
     pub fn geometry(&self) -> &PageGeometry {
         &self.geometry
+    }
+
+    /// Whether a PDF that embeds this Form must declare PDF 2.0.
+    pub fn requires_pdf_2_0(&self) -> bool {
+        self.version == Version::V2_0
     }
 
     pub fn form_slot(&self) -> ImportSlot {
@@ -124,6 +130,7 @@ enum ImportBody {
 
 pub(super) fn freeze(
     snapshot: Rc<()>,
+    version: Version,
     record: &PageRecord,
     request: PageRequest,
     objects: &mut Objects,
@@ -191,6 +198,7 @@ pub(super) fn freeze(
     let objects = import.finish()?;
     Ok(PdfPageImage {
         snapshot,
+        version,
         geometry,
         source_group,
         objects,

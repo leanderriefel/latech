@@ -42,6 +42,8 @@ pub(super) enum Command {
     Show,
     Showthe,
     Showtokens,
+    Showbox,
+    Showlists,
 }
 
 impl Command {
@@ -301,6 +303,8 @@ impl TexEngine<'_> {
             ("show", Command::Show),
             ("showthe", Command::Showthe),
             ("showtokens", Command::Showtokens),
+            ("showbox", Command::Showbox),
+            ("showlists", Command::Showlists),
         ] {
             let id = self.intern(name);
             self.bindings.insert(
@@ -331,6 +335,7 @@ impl TexEngine<'_> {
             Command::Show | Command::Showthe | Command::Showtokens => {
                 self.execute_show(command, origin)
             }
+            Command::Showbox | Command::Showlists => self.execute_list_show(command, origin),
             Command::Ignorespaces => {
                 while let Some((token, frozen)) = self.next_expanded_token()? {
                     if token.kind == TexTokenKind::Space {
@@ -438,7 +443,7 @@ impl TexEngine<'_> {
                 self.extra_push_string(&value, origin)
             }
             Command::Romannumeral => {
-                let value = self.read_integer(origin)?;
+                let value = self.scan_integer(origin, MissingNumber::Recover)?;
                 let result = self.extra_roman(value, false, origin)?;
                 self.extra_push_string(&result, origin)
             }

@@ -50,6 +50,7 @@ pub(super) struct State {
     nodes: Vec<Node>,
     exceptions: HashMap<(u8, Vec<char>), Exception>,
     patterns: usize,
+    patterns_frozen: bool,
 }
 
 impl Default for State {
@@ -58,11 +59,16 @@ impl Default for State {
             nodes: vec![Node::default()],
             exceptions: HashMap::new(),
             patterns: 0,
+            patterns_frozen: false,
         }
     }
 }
 
 impl State {
+    pub(super) fn freeze_patterns(&mut self) {
+        self.patterns_frozen = true;
+    }
+
     pub(super) fn encode_format(
         &self,
         e: &mut super::format_io::Encoder,
@@ -227,6 +233,7 @@ impl State {
             nodes,
             exceptions,
             patterns,
+            patterns_frozen: true,
         })
     }
 
@@ -374,29 +381,27 @@ impl TexEngine<'_> {
         command: Command,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        if command == Command::Patterns && !self.runtime.initialization {
-            return Err(self.source_map.error(
-                origin,
-                "hyphenation patterns can only be loaded during initialization",
-            ));
+        if command == Command::Patterns {
+            if !self.runtime.initialization {
+                return Err(self.source_map.error(
+                    origin,
+                    "hyphenation patterns can only be loaded during initialization",
+                ));
+            }
+            if self.hyphenation.patterns_frozen {
+                self.recover_pattern_error(PatternError::TooLate, origin)?;
+                return self.scan_restricted(
+                    super::outer::ScannerStatus::Absorbing,
+                    origin,
+                    |engine| {
+                        let opening = engine.read_hyphenation_opening(origin)?;
+                        engine.scan_body(opening, |_, _| Ok(())).map(|_| ())
+                    },
+                );
+            }
         }
         let lang = language(self.count_value(super::parameters::LANGUAGE));
-        let opening = loop {
-            let token = self
-                .next_nonspace_expanded()?
-                .ok_or_else(|| self.source_map.error(origin, "missing hyphenation group"))?;
-            if self.primitive_meaning(token.kind) == Some(Primitive::Relax)
-                || self.current_noexpand_relax(token.kind, self.raw_noexpand)
-            {
-                continue;
-            }
-            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-                return Err(self
-                    .source_map
-                    .error(token.origin, "hyphenation data requires a group"));
-            }
-            break token;
-        };
+        let opening = self.read_hyphenation_opening(origin)?;
         // Patterns select the language before scan_left_brace. Exceptions
         // select it afterward, since expandable opening tokens may change it.
         let lang = if command == Command::Exceptions {
@@ -410,10 +415,9 @@ impl TexEngine<'_> {
         let mut digit_sensed = false;
         let mut first = None;
         loop {
-            let (token, _) = self.next_expanded_token()?.ok_or_else(|| {
-                self.source_map
-                    .error(opening.origin, "unclosed hyphenation group")
-            })?;
+            let (token, _) = self
+                .next_expanded_token()?
+                .ok_or_else(|| self.source_map.error(opening, "unclosed hyphenation group"))?;
             if token.kind == TexTokenKind::Space
                 || matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
             {
@@ -525,6 +529,25 @@ impl TexEngine<'_> {
                 values.push(0);
                 digit_sensed = false;
             }
+        }
+    }
+
+    fn read_hyphenation_opening(&mut self, origin: Origin) -> Result<Origin, CompileError> {
+        loop {
+            let token = self
+                .next_nonspace_expanded()?
+                .ok_or_else(|| self.source_map.error(origin, "missing hyphenation group"))?;
+            if self.primitive_meaning(token.kind) == Some(Primitive::Relax)
+                || self.current_noexpand_relax(token.kind, self.raw_noexpand)
+            {
+                continue;
+            }
+            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+                return Err(self
+                    .source_map
+                    .error(token.origin, "hyphenation data requires a group"));
+            }
+            return Ok(token.origin);
         }
     }
 

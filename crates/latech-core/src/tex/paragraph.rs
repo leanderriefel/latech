@@ -50,7 +50,7 @@ pub(super) struct State {
     pub(super) enabled: bool,
     pub(super) shape: Rc<[(i64, i64)]>,
     pub(super) suspended: Option<Builder>,
-    languages: Vec<Language>,
+    pub(super) languages: Vec<Language>,
     statistics: ParagraphStatistics,
 }
 impl State {
@@ -204,9 +204,9 @@ impl TexEngine<'_> {
     pub fn paragraph_statistics(&self) -> ParagraphStatistics {
         self.boxes.paragraphs.statistics
     }
-    /// Enable ordinary source typesetting in this job. The native article
-    /// frontend and expansion inspectors deliberately consume emitted tokens;
-    /// callers select this execution contract explicitly before reading tokens.
+    /// Enable ordinary source typesetting at the job's outer level.
+    /// Explicit source boxes and alignment entries build their own lists.
+    /// Select outer typesetting before reading tokens.
     pub fn enable_source_typesetting(&mut self) -> Result<(), CompileError> {
         if self.runtime.native_bootstrap || self.in_box_builder() || self.runtime.finished {
             return Err(self.source_map.error(
@@ -241,9 +241,17 @@ impl TexEngine<'_> {
             .is_some_and(|builder| builder.paragraph)
     }
 
+    pub(super) fn typesets_paragraphs_here(&self) -> bool {
+        self.boxes.paragraphs.enabled
+            || (!self.runtime.native_bootstrap
+                && self.boxes.active.last().is_some_and(|builder| {
+                    builder.paragraph || builder.kind != BoxKind::Horizontal
+                }))
+    }
+
     pub(super) fn execute_paragraph_primitive_here(&self, command: Command) -> bool {
         !matches!(command, Command::Par | Command::Indent | Command::Noindent)
-            || self.boxes.paragraphs.enabled
+            || self.typesets_paragraphs_here()
             || (command == Command::Par && self.in_box_builder())
     }
 
@@ -428,6 +436,7 @@ impl TexEngine<'_> {
         self.request_page_build();
         let language = self.source_language(self.count_value(super::parameters::LANGUAGE));
         self.boxes.active.push(Builder {
+            mode_entry: self.current_mode_entry(),
             kind: BoxKind::Horizontal,
             paragraph: true,
             adjusted_marks: false,
@@ -453,7 +462,7 @@ impl TexEngine<'_> {
         token: TexToken,
         frozen: bool,
     ) -> Result<bool, CompileError> {
-        if !self.boxes.paragraphs.enabled || frozen {
+        if frozen || !self.typesets_paragraphs_here() {
             return Ok(false);
         }
         let primitive = self.primitive_meaning(token.kind);
@@ -548,7 +557,7 @@ impl TexEngine<'_> {
         &mut self,
         token: TexToken,
     ) -> Result<bool, CompileError> {
-        if !self.boxes.paragraphs.enabled {
+        if !self.typesets_paragraphs_here() {
             return Ok(false);
         }
         let vertical = self
@@ -686,6 +695,7 @@ impl TexEngine<'_> {
         self.set_paragraph_prev_graf(previous);
         let language = self.source_language(self.count_value(super::parameters::LANGUAGE));
         self.boxes.active.push(Builder {
+            mode_entry: self.current_mode_entry(),
             kind: BoxKind::Horizontal,
             paragraph: true,
             adjusted_marks: false,
@@ -965,6 +975,9 @@ impl TexEngine<'_> {
                 result
             }
             Ok(_) | Err(LineBreakError::NoFeasibleSolution) => {
+                if self.runtime.initialization {
+                    self.hyphenation.freeze_patterns();
+                }
                 if self.hyphenate_source_paragraph(&mut nodes, language, origin)? {
                     (widths, breaks) = self.source_paragraph_candidates(&nodes, origin)?;
                 }
@@ -1060,6 +1073,7 @@ impl TexEngine<'_> {
             });
             let value = self.pack_box(
                 Builder {
+                    mode_entry: Default::default(),
                     kind: BoxKind::Horizontal,
                     paragraph: false,
                     adjusted_marks: true,

@@ -1,6 +1,6 @@
 use super::filters;
 use super::syntax::{Dictionary, SourceRef, Syntax, Value, whitespace};
-use super::{Budget, PdfResult};
+use super::{Budget, PdfResult, Version};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry as OffsetEntry};
 use std::ops::Range;
@@ -60,12 +60,12 @@ pub(super) struct Objects {
 }
 
 impl Objects {
-    pub fn open(bytes: Rc<[u8]>, budget: &mut Budget) -> PdfResult<(Self, SourceRef)> {
+    pub fn open(bytes: Rc<[u8]>, budget: &mut Budget) -> PdfResult<(Self, SourceRef, Version)> {
         let header = bytes.get(..8).ok_or("missing PDF header")?;
         if !matches!(bytes.get(8), Some(b'\r' | b'\n')) || !header.starts_with(b"%PDF-") {
             return Err("invalid PDF header at byte 0".into());
         }
-        check_version(&header[5..])?;
+        let version = Version::parse(&header[5..])?;
         let (index, root) = read_index(&bytes, budget)?;
         Ok((
             Self {
@@ -77,6 +77,7 @@ impl Objects {
                 loading: HashSet::new(),
             },
             root,
+            version,
         ))
     }
 
@@ -356,16 +357,6 @@ struct Member {
 struct ObjectStream {
     data: Blob,
     members: Box<[Member]>,
-}
-
-pub(super) fn check_version(version: &[u8]) -> PdfResult<()> {
-    if !matches!(version, [b'1', b'.', b'0'..=b'7']) {
-        return Err(format!(
-            "unsupported PDF version {}; expected PDF 1.0 through 1.7",
-            String::from_utf8_lossy(version)
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn object_error(reference: SourceRef, reason: impl std::fmt::Display) -> String {
@@ -858,10 +849,6 @@ fn stream_range(syntax: &mut Syntax<'_>, length: usize) -> PdfResult<Range<usize
         syntax.offset += 2;
     } else if after.starts_with(b"\n") || after.starts_with(b"\r") {
         syntax.offset += 1;
-    } else if start != end && !matches!(syntax.bytes[end - 1], b'\r' | b'\n') {
-        return Err(
-            syntax.error("PDF stream /Length does not reach an end-of-line before endstream")
-        );
     }
     if !syntax.exact_keyword(b"endstream") {
         return Err(syntax.error("PDF stream /Length does not reach endstream"));

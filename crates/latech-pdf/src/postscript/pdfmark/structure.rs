@@ -1,7 +1,8 @@
 use super::{Fields, PdfMark, Value, Vm, name, page_number};
 use crate::pdfmark::structure::{
-    IdTreeContents, IdTreeNode, NamedObjectKind, ObjectName, ParentTreeEntry, RoleMap, StructureId,
-    StructureKid, StructureMark, StructureObject, StructureRole,
+    DirectOrNamed, ElementRole, IdTreeContents, IdTreeNode, MAX_NAMESPACE_ENTRIES, NamedObjectKind,
+    NamespaceDictionary, ObjectName, ParentTreeEntry, PdfTextString, RoleMap, RoleTarget,
+    StructureId, StructureKid, StructureMark, StructureObject, StructureRole,
 };
 use std::{cmp::Ordering, collections::BTreeMap, rc::Rc};
 
@@ -19,10 +20,45 @@ impl Vm {
         let kind = match name(fields.require("type")?)? {
             "dict" => NamedObjectKind::Dictionary,
             "stream" => NamedObjectKind::Stream,
-            _ => return Err("unsupported /OBJ pdfmark type: expected /dict or /stream".into()),
+            "array" => NamedObjectKind::Array,
+            _ => {
+                return Err(
+                    "unsupported /OBJ pdfmark type: expected /dict, /array, or /stream".into(),
+                );
+            }
         };
         fields.finish()?;
         Ok((PdfMark::Structure(StructureMark::Define(object, kind)), 0))
+    }
+
+    pub(super) fn structure_put_interval(
+        &self,
+        args: &[Value],
+    ) -> Result<(PdfMark, usize), String> {
+        let [target, offset, values] = args else {
+            return Err(
+                "/PUTINTERVAL pdfmark requires a named reference, an index, and an array".into(),
+            );
+        };
+        let name = self.structure_object_name(target)?;
+        let index = nonnegative(offset, "PUTINTERVAL index")? as usize;
+        let values = self.pdfmark_array(values)?;
+        let end = index
+            .checked_add(values.len())
+            .filter(|&end| end <= MAX_NAMESPACE_ENTRIES)
+            .ok_or("pdfmark /PUTINTERVAL exceeds 65536 namespace array entries")?;
+        // Reserve budget for the snapshot and any gaps the interval can allocate.
+        let bytes = end * size_of::<Option<ObjectName>>() + values.len() * size_of::<ObjectName>();
+        self.check_allocation(bytes)?;
+        let references = self.structure_references(values)?;
+        Ok((
+            PdfMark::Structure(StructureMark::PutInterval {
+                name,
+                index,
+                references,
+            }),
+            bytes,
+        ))
     }
 
     pub(super) fn structure_put(
@@ -107,48 +143,58 @@ impl Vm {
                 bytes,
             ));
         }
-        let kind = fields.get("Type").map(name).transpose()?;
-        let name_values = fields
-            .values()
-            .all(|value| matches!(value, Value::Name(_, false)));
-        let (object, bytes) = match kind {
-            Some("Metadata")
-                if !name_values
-                    || fields
-                        .keys()
-                        .all(|key| matches!(key.as_ref(), "Type" | "Subtype")) =>
-            {
-                check_keys(fields, &["Type", "Subtype"])?;
-                if name(required(fields, "Subtype")?)? != "XML" {
-                    return Err("unsupported /PUT pdfmark metadata /Subtype: expected /XML".into());
-                }
-                return Ok((StructureMark::MetadataAttributes(target), 0));
+        // A map key can have the same spelling as a dictionary field.
+        if fields.values().all(|value| match value {
+            Value::Name(_, false) => true,
+            Value::Array(id, false) => {
+                matches!(self.arrays[*id].value.first(), Some(Value::Name(_, false)))
             }
-            _ if name_values => self.structure_role_map(fields)?,
+            _ => false,
+        }) {
+            let (map, bytes) = self.structure_role_map(fields)?;
+            return Ok((
+                StructureMark::Put(target, StructureObject::RoleMap(map)),
+                bytes,
+            ));
+        }
+        let kind = fields.get("Type").map(name).transpose()?;
+        let (object, bytes) = match kind {
+            Some("Namespace") => self.namespace_dictionary(fields)?,
+            None if matches!(fields.get("NS"), Some(Value::String(..))) => {
+                self.namespace_dictionary(fields)?
+            }
             Some("StructTreeRoot") => {
                 check_keys(
                     fields,
-                    &["Type", "K", "ParentTree", "IDTree", "RoleMap", "ClassMap"],
+                    &[
+                        "Type",
+                        "K",
+                        "ParentTree",
+                        "IDTree",
+                        "RoleMap",
+                        "ClassMap",
+                        "Namespaces",
+                    ],
                 )?;
                 let parent_tree = self.structure_object_name(required(fields, "ParentTree")?)?;
                 let id_tree = fields
                     .get("IDTree")
                     .map(|value| self.structure_object_name(value))
                     .transpose()?;
-                let role_map = fields
-                    .get("RoleMap")
-                    .map(|value| self.structure_object_name(value))
-                    .transpose()?;
+                let (role_map, role_bytes) = self.role_map_source(fields.get("RoleMap"))?;
                 let class_map = fields
                     .get("ClassMap")
                     .map(|value| self.structure_object_name(value))
                     .transpose()?;
-                let kids = self
-                    .structure_children(required(fields, "K")?)
-                    .iter()
-                    .map(|value| self.structure_object_name(value))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let bytes = kids.capacity() * size_of::<ObjectName>();
+                let (namespaces, namespace_bytes) = fields
+                    .get("Namespaces")
+                    .map(|value| self.namespace_array(value))
+                    .transpose()?
+                    .map_or((None, 0), |(array, bytes)| (Some(array), bytes));
+                let kids =
+                    self.structure_references(self.structure_children(required(fields, "K")?))?;
+                let bytes =
+                    kids.capacity() * size_of::<ObjectName>() + role_bytes + namespace_bytes;
                 (
                     StructureObject::Root {
                         kids,
@@ -156,16 +202,23 @@ impl Vm {
                         id_tree,
                         role_map,
                         class_map,
+                        namespaces,
                     },
                     bytes,
                 )
             }
             Some("StructElem") => {
-                check_keys(fields, &["Type", "S", "P", "K", "ID", "C"])?;
+                check_keys(fields, &["Type", "S", "P", "K", "ID", "C", "NS"])?;
                 let Value::Name(role, false) = required(fields, "S")? else {
                     return Err("pdfmark /StructElem /S requires a literal name".into());
                 };
-                let role = StructureRole::new(role)?;
+                let role = ElementRole {
+                    name: StructureRole::new(role)?,
+                    namespace: fields
+                        .get("NS")
+                        .map(|value| self.structure_object_name(value))
+                        .transpose()?,
+                };
                 let parent = self.structure_object_name(required(fields, "P")?)?;
                 let identifier = fields
                     .get("ID")
@@ -225,19 +278,92 @@ impl Vm {
         Ok((StructureMark::Put(target, object), bytes))
     }
 
-    fn structure_role_map(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {
-        let bytes = fields.len() * 96;
+    fn namespace_dictionary(
+        &self,
+        fields: &Dictionary,
+    ) -> Result<(StructureObject, usize), String> {
+        if fields.contains_key("Schema") {
+            return Err("unsupported pdfmark /Namespace /Schema file specification".into());
+        }
+        check_keys(fields, &["Type", "NS", "RoleMapNS"])?;
+        let raw_identifier = self
+            .pdfmark_string(required(fields, "NS")?)
+            .map_err(|_| "pdfmark namespace /NS requires a text string")?;
+        let (role_map, map_bytes) = self.role_map_source(fields.get("RoleMapNS"))?;
+        let bytes = raw_identifier.len() * 4 + map_bytes;
+        self.check_allocation(bytes)?;
+        let namespace = NamespaceDictionary {
+            has_type: fields.contains_key("Type"),
+            identifier: PdfTextString::new(raw_identifier)?,
+            role_map,
+        };
+        Ok((StructureObject::Namespace(namespace), bytes))
+    }
+
+    fn namespace_array(
+        &self,
+        value: &Value,
+    ) -> Result<(DirectOrNamed<Vec<ObjectName>>, usize), String> {
+        if let Value::Array(id, false) = value {
+            let values = &self.arrays[*id].value;
+            if values.len() > MAX_NAMESPACE_ENTRIES {
+                return Err("pdfmark /Namespaces exceeds 65536 array entries".into());
+            }
+            let bytes = values.len() * size_of::<ObjectName>();
+            self.check_allocation(bytes)?;
+            Ok((
+                DirectOrNamed::Direct(self.structure_references(values)?),
+                bytes,
+            ))
+        } else {
+            Ok((DirectOrNamed::Named(self.structure_object_name(value)?), 0))
+        }
+    }
+
+    fn structure_references(&self, values: &[Value]) -> Result<Vec<ObjectName>, String> {
+        values
+            .iter()
+            .map(|value| self.structure_object_name(value))
+            .collect()
+    }
+
+    fn role_map_source(
+        &self,
+        value: Option<&Value>,
+    ) -> Result<(Option<DirectOrNamed<RoleMap>>, usize), String> {
+        match value {
+            None => Ok((None, 0)),
+            Some(Value::Dict(id)) => {
+                let (map, bytes) = self.structure_role_map(&self.dictionaries[*id].value)?;
+                Ok((Some(DirectOrNamed::Direct(map)), bytes))
+            }
+            Some(value) => Ok((
+                Some(DirectOrNamed::Named(self.structure_object_name(value)?)),
+                0,
+            )),
+        }
+    }
+
+    fn structure_role_map(&self, fields: &Dictionary) -> Result<(RoleMap, usize), String> {
+        let bytes = fields.len() * 2 * size_of::<(StructureRole, RoleTarget)>();
         self.check_allocation(bytes)?;
         let mappings = fields
             .iter()
             .map(|(role, target)| {
-                let Value::Name(target, false) = target else {
-                    return Err("pdfmark /RoleMap values must be literal names".into());
+                let target = match target {
+                    Value::Name(target, false) => RoleTarget::Name(StructureRole::new(target)?),
+                    Value::Array(id, false) => {
+                        let [Value::Name(target, false), namespace] = self.arrays[*id].value.as_slice() else {
+                            return Err("pdfmark /RoleMapNS tuple requires a literal name and a namespace reference".into());
+                        };
+                        RoleTarget::Qualified(StructureRole::new(target)?, self.structure_object_name(namespace)?)
+                    }
+                    _ => return Err("pdfmark role map values must be literal names or namespace tuples".into()),
                 };
-                Ok((StructureRole::new(role)?, StructureRole::new(target)?))
+                Ok((StructureRole::new(role)?, target))
             })
             .collect::<Result<_, String>>()?;
-        Ok((StructureObject::RoleMap(RoleMap::new(mappings)?), bytes))
+        Ok((RoleMap::new(mappings), bytes))
     }
 
     fn structure_id_tree(&self, fields: &Dictionary) -> Result<(StructureObject, usize), String> {

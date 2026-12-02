@@ -459,7 +459,14 @@ fn pdf_name_bytes(name: &[u8]) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PdfVersion {
+    V1_7,
+    V2_0,
+}
+
 struct Pdf {
+    version: PdfVersion,
     bytes: Vec<u8>,
     offsets: Vec<usize>,
 }
@@ -467,9 +474,14 @@ struct Pdf {
 impl Pdf {
     fn new() -> Self {
         Self {
+            version: PdfVersion::V1_7,
             bytes: b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec(),
             offsets: vec![0],
         }
+    }
+
+    fn require_version(&mut self, version: PdfVersion) {
+        self.version = self.version.max(version);
     }
 
     fn object(&mut self, number: u32, body: &[u8]) {
@@ -535,6 +547,10 @@ impl Pdf {
         if start as u64 > 9_999_999_999_u64 {
             return Err("PDF exceeds classic xref offset range".into());
         }
+        let file_id = (self.version == PdfVersion::V2_0).then(|| {
+            self.bytes[5..8].copy_from_slice(b"2.0");
+            file_identifier(&self.bytes)
+        });
         let count = self.offsets.len();
         put!(self.bytes, "xref\n0 {count}\n0000000000 65535 f \n");
         for offset in self.offsets.iter().skip(1) {
@@ -547,9 +563,32 @@ impl Pdf {
         if let Some(info) = info {
             put!(self.bytes, " /Info {info} 0 R");
         }
+        if let Some(file_id) = file_id {
+            let mut hex = Vec::with_capacity(32);
+            for &pair in file_id.as_chunks::<2>().0 {
+                hex_u16(&mut hex, u16::from_be_bytes(pair));
+            }
+            self.bytes.extend_from_slice(b" /ID [<");
+            self.bytes.extend_from_slice(&hex);
+            self.bytes.extend_from_slice(b"><");
+            self.bytes.extend_from_slice(&hex);
+            self.bytes.extend_from_slice(b">]");
+        }
         put!(self.bytes, " >>\nstartxref\n{start}\n%%EOF\n");
         Ok(self.bytes)
     }
+}
+
+fn file_identifier(bytes: &[u8]) -> [u8; 16] {
+    // FNV-1a 128, stored in the RFC 9923 byte order.
+    const OFFSET_BASIS: u128 = 0x6C62_272E_07BB_0142_62B8_2175_6295_C58D;
+    const PRIME: u128 = (1 << 88) + 0x13B;
+    bytes
+        .iter()
+        .fold(OFFSET_BASIS, |hash, &byte| {
+            (hash ^ u128::from(byte)).wrapping_mul(PRIME)
+        })
+        .to_le_bytes()
 }
 
 /// A one-page backend smoke example using a standard PDF font.

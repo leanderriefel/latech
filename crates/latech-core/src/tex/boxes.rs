@@ -327,6 +327,7 @@ pub(super) struct MigratedBox {
 }
 
 pub(super) struct Builder {
+    pub(super) mode_entry: super::list_diagnostics::ModeEntry,
     pub(super) kind: BoxKind,
     pub(super) paragraph: bool,
     pub(super) adjusted_marks: bool,
@@ -705,61 +706,11 @@ impl TexEngine<'_> {
     ) -> Result<Rc<TexBox>, CompileError> {
         self.pack_vertical_nodes(nodes, Packing::To(target), max_depth, origin)
     }
-    pub(super) fn page_output_box_is_void(&self) -> bool {
-        !self.boxes.registers.contains_key(&255)
-    }
-    pub(super) fn take_page_output_box(&mut self) -> Option<Rc<TexBox>> {
-        self.extract_box(255, false)
+    pub(super) fn page_output_box(&self) -> Option<Rc<TexBox>> {
+        self.boxes.registers.get(&255).cloned()
     }
     pub(super) fn store_page_output_box(&mut self, value: Option<Rc<TexBox>>) {
-        self.save_equivalent(SavedKey::Box(255), true, |_| None);
-        self.store_box(255, value);
-    }
-
-    pub(super) fn page_insertion_settings(
-        &self,
-        class: u8,
-        first: bool,
-        origin: Origin,
-    ) -> Result<super::page_break::InsertionSettings, super::page_break::BreakError> {
-        let error = |message| super::page_break::BreakError { origin, message };
-        let initial_height = if first {
-            match self.boxes.registers.get(&u16::from(class)) {
-                Some(value) if value.kind == BoxKind::Horizontal => {
-                    return Err(error("insertion class box must be vertical"));
-                }
-                Some(value) => value
-                    .height
-                    .checked_add(value.depth)
-                    .ok_or_else(|| error("insertion class box height arithmetic overflow"))?,
-                None => 0,
-            }
-        } else {
-            0
-        };
-        Ok(super::page_break::InsertionSettings {
-            factor: self.count_value(u16::from(class)),
-            limit: self
-                .measurement_value(RegisterKind::Dimen, u16::from(class))
-                .width,
-            skip: self.measurement_value(RegisterKind::Skip, u16::from(class)),
-            initial_height,
-            split_infinite_shrink: self.split_infinite_shrink(),
-        })
-    }
-
-    pub(super) fn insertion_box_value(
-        &self,
-        class: u8,
-        origin: Origin,
-    ) -> Result<Option<Rc<TexBox>>, CompileError> {
-        let value = self.boxes.registers.get(&u16::from(class));
-        if value.is_some_and(|value| value.kind == BoxKind::Horizontal) {
-            return Err(self
-                .source_map
-                .error(origin, "insertion class box must be vertical"));
-        }
-        Ok(value.cloned())
+        self.replace_box_preserving_level(255, value);
     }
 
     pub(super) fn charge_repacked_nodes(
@@ -776,7 +727,7 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    /// Direct vpack replacement preserves eq_level, like WEB vsplit/fire_up.
+    /// Internal box replacement preserves eq_level, like WEB vsplit and box_error.
     pub(super) fn replace_box_preserving_level(&mut self, index: u16, value: Option<Rc<TexBox>>) {
         self.store_box(index, value);
     }
@@ -1129,7 +1080,7 @@ impl TexEngine<'_> {
         self.boxes.registers.values().any(contains) || self.saves.saved_boxes().any(contains)
     }
 
-    fn read_box_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
+    pub(super) fn read_box_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
         u16::try_from(self.read_integer(origin)?)
             .ok()
             .filter(|index| *index <= MAX_REGISTER)
@@ -1846,6 +1797,7 @@ impl TexEngine<'_> {
     ) -> Result<Rc<TexBox>, CompileError> {
         self.pack_box(
             Builder {
+                mode_entry: Default::default(),
                 kind: BoxKind::Vertical,
                 paragraph: false,
                 adjusted_marks: false,
@@ -1892,6 +1844,7 @@ impl TexEngine<'_> {
         let suspended = self.suspend_source_math();
         let result = (|| {
             self.boxes.active.push(Builder {
+                mode_entry: self.current_mode_entry(),
                 kind: BoxKind::Vertical,
                 paragraph: false,
                 adjusted_marks: false,
@@ -1982,6 +1935,7 @@ impl TexEngine<'_> {
                 self.normal_source_paragraph();
             }
             self.boxes.active.push(Builder {
+                mode_entry: self.current_mode_entry(),
                 kind,
                 paragraph: false,
                 adjusted_marks,
@@ -2185,6 +2139,7 @@ impl TexEngine<'_> {
             .expect("discretionary group")
             .source_type = 10;
         self.boxes.active.push(Builder {
+            mode_entry: self.current_mode_entry(),
             kind: BoxKind::Horizontal,
             paragraph: false,
             adjusted_marks: false,

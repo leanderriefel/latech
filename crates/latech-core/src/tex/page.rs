@@ -1,5 +1,6 @@
 //! Source-profile TeX page execution, separate from native article layout.
 use super::boxes::{BoxKind, BoxNode, TexBox};
+use super::diagnostics::BoxError;
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
@@ -124,6 +125,7 @@ impl Command {
 pub(super) struct State {
     pub(super) builder: super::page_break::State,
     pub(super) output_active: bool,
+    pub(super) output_mode_entry: super::list_diagnostics::ModeEntry,
     suspended_math: Option<super::math_execution::SuspendedMath>,
     pub(super) output_nodes: Vec<BoxNode>,
     held_insertions: Vec<BoxNode>,
@@ -143,6 +145,7 @@ impl Default for State {
         Self {
             builder: super::page_break::State::default(),
             output_active: false,
+            output_mode_entry: Default::default(),
             suspended_math: None,
             output_nodes: Vec::new(),
             held_insertions: Vec::new(),
@@ -470,12 +473,14 @@ impl TexEngine<'_> {
             // The planner freezes class box/skip information only when first
             // encountered, and reads live count/dimen on later insertions.
             let mut builder = std::mem::take(&mut self.page.builder);
-            let planned = builder.pump(settings, |class, first, origin| {
-                self.page_insertion_settings(class, first, origin)
-            });
+            let planned = builder.pump(settings, self);
             self.page.builder = builder;
-            let Some(page) =
-                planned.map_err(|error| self.source_map.error(error.origin, error.message))?
+            let Some(page) = planned.map_err(|error| match error {
+                super::page_break::PumpError::Break(error) => {
+                    self.source_map.error(error.origin, error.message)
+                }
+                super::page_break::PumpError::Insertion(error) => error,
+            })?
             else {
                 return Ok(());
             };
@@ -484,18 +489,14 @@ impl TexEngine<'_> {
                 .builder
                 .prepend_remainder(page.remainder)
                 .map_err(|error| self.source_map.error(error.origin, error.message))?;
-            if !self.page_output_box_is_void() {
-                return Err(self
-                    .source_map
-                    .error(origin, "box 255 must be void before the output routine"));
-            }
+            self.set_count_value(OUTPUT_PENALTY, page.output_penalty, true);
+            self.ensure_void_output_box(BoxError::OccupiedOutput, origin)?;
             let (nodes, held) = self.extract_page_insertions(page.page, page.insertions, origin)?;
             self.page.builder.set_insert_penalties(held.len() as i64);
             self.page.held_insertions = held;
             self.update_page_marks(&nodes)?;
             let value = self.pack_page_nodes(nodes, page.goal, page.max_depth, origin)?;
             self.store_page_output_box(Some(value));
-            self.set_count_value(OUTPUT_PENALTY, page.output_penalty, true);
             let hook = self.tok_value(super::parameters::OUTPUT_ROUTINE);
             if hook.is_empty() {
                 let held = std::mem::take(&mut self.page.held_insertions);
@@ -503,8 +504,10 @@ impl TexEngine<'_> {
                     .builder
                     .prepend_remainder(held)
                     .map_err(|error| self.source_map.error(error.origin, error.message))?;
-                let value = self.take_page_output_box().expect("page box stored");
-                self.ship_source_box(value, origin)?;
+                let value = self.page_output_box().expect("page box stored");
+                let shipped = self.ship_source_box(value, origin);
+                self.store_page_output_box(None);
+                shipped?;
                 continue;
             }
             if self.page.dead_cycles >= self.count_value(MAX_DEAD_CYCLES) {
@@ -521,6 +524,18 @@ impl TexEngine<'_> {
             return Ok(());
         }
     }
+    fn ensure_void_output_box(
+        &mut self,
+        error: BoxError,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if let Some(value) = self.page_output_box() {
+            self.recover_box_error(error, &value, origin)?;
+            self.store_page_output_box(None);
+        }
+        Ok(())
+    }
+
     fn start_output_routine(
         &mut self,
         hook: Rc<[TexToken]>,
@@ -532,14 +547,14 @@ impl TexEngine<'_> {
                 .error(origin, "output routine input depth exceeded"));
         }
         if let Some(token) = self.lookahead.take() {
-            self.frames.push(InputFrame::Replay {
-                tokens: Rc::from([token]),
-                index: 0,
+            self.frames.push(InputFrame::BackedUp {
+                token,
                 frozen: self.lookahead_frozen,
             });
         }
         self.frames.push(InputFrame::OutputEnd { origin });
         self.page.output_active = true;
+        self.page.output_mode_entry = self.current_mode_entry();
         self.page.output_prevdepth = IGNORE_DEPTH;
         self.page.output_prev_graf = 0;
         self.begin_group(GroupKind::Output, origin);
@@ -579,16 +594,14 @@ impl TexEngine<'_> {
             ));
         }
         self.frames.pop();
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
         Ok(())
     }
     pub(super) fn finish_output_routine(&mut self, origin: Origin) -> Result<(), CompileError> {
-        if !self.page_output_box_is_void() {
-            return Err(self
-                .source_map
-                .error(origin, "output routine did not empty box 255"));
-        }
         self.page.output_active = false;
         self.page.builder.set_insert_penalties(0);
+        self.ensure_void_output_box(BoxError::UnusedOutput, origin)?;
         let nodes = std::mem::take(&mut self.page.output_nodes);
         self.page
             .builder

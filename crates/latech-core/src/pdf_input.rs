@@ -111,6 +111,25 @@ pub(crate) struct PageRequest {
     pub(crate) attributes: PageAttributes,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Version {
+    V1,
+    V2_0,
+}
+
+impl Version {
+    fn parse(bytes: &[u8]) -> PdfResult<Self> {
+        match bytes {
+            [b'1', b'.', b'0'..=b'7'] => Ok(Self::V1),
+            b"2.0" => Ok(Self::V2_0),
+            _ => Err(format!(
+                "unsupported PDF version {}; expected PDF 1.0 through 1.7 or 2.0",
+                String::from_utf8_lossy(bytes)
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum InputError {
     Read(String),
@@ -129,6 +148,7 @@ impl fmt::Display for InputError {
 
 pub(crate) struct PdfInput {
     snapshot: Rc<()>,
+    version: Version,
     objects: Objects,
     pages: Vec<page::PageRecord>,
     plans: HashMap<PageRequest, Rc<PdfPageImage>>,
@@ -136,10 +156,13 @@ pub(crate) struct PdfInput {
 
 impl PdfInput {
     pub(crate) fn read(bytes: Rc<[u8]>, budget: &mut Budget) -> Result<Self, InputError> {
-        let (mut objects, root) = Objects::open(bytes, budget).map_err(InputError::Read)?;
-        let pages = page::read_tree(&mut objects, root, budget).map_err(InputError::Read)?;
+        let (mut objects, root, header_version) =
+            Objects::open(bytes, budget).map_err(InputError::Read)?;
+        let (pages, version) = page::read_tree(&mut objects, root, header_version, budget)
+            .map_err(InputError::Read)?;
         Ok(Self {
             snapshot: Rc::new(()),
+            version,
             objects,
             pages,
             plans: HashMap::new(),
@@ -172,6 +195,7 @@ impl PdfInput {
             .ok_or_else(|| format!("PDF contains only {} pages", self.page_count()))?;
         let image = form::freeze(
             Rc::clone(&self.snapshot),
+            self.version,
             record,
             request,
             &mut self.objects,

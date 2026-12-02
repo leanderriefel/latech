@@ -1,6 +1,6 @@
 use super::syntax::{Dictionary, SourceRef, Value};
-use super::xref::{Blob, Objects, check_version, object_error};
-use super::{Budget, PdfResult};
+use super::xref::{Blob, Objects, object_error};
+use super::{Budget, PdfResult, Version};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -430,17 +430,21 @@ struct PageTree<'a> {
 pub(super) fn read_tree(
     objects: &mut Objects,
     root: SourceRef,
+    mut version: Version,
     budget: &mut Budget,
-) -> PdfResult<Vec<PageRecord>> {
+) -> PdfResult<(Vec<PageRecord>, Version)> {
     let catalog = objects.required(root, budget)?;
     let dictionary = catalog.dictionary()?;
     if catalog.stream.is_some() || !dictionary.is_name(b"Type", b"Catalog") {
         return Err(object_error(root, "expected a PDF document catalog"));
     }
-    if let Some(version) = dictionary.get(b"Version") {
-        match objects.resolve(version, budget)? {
+    if let Some(declared) = dictionary.get(b"Version") {
+        match objects.resolve(declared, budget)? {
             Value::Null => {}
-            Value::Name(name) => check_version(&name)?,
+            Value::Name(name) => {
+                let declared = Version::parse(&name).map_err(|error| object_error(root, error))?;
+                version = version.max(declared);
+            }
             _ => return Err(object_error(root, "invalid PDF catalog /Version")),
         }
     }
@@ -468,7 +472,7 @@ pub(super) fn read_tree(
     if tree.pages.is_empty() {
         return Err(object_error(*pages, "PDF page tree is empty"));
     }
-    Ok(tree.pages)
+    Ok((tree.pages, version))
 }
 
 impl PageTree<'_> {

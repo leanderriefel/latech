@@ -1,0 +1,617 @@
+//! Read-only inspection of the live semantic lists and retained box graphs.
+
+use super::boxes::{BoxKind, BoxNode, Builder, GlueSign, SemanticMode, TexBox};
+use super::diagnostics::MAX_DIAGNOSTIC_BYTES;
+use super::dimensions::{Glue, print_scaled};
+use super::leaders::{LeaderBody, LeaderKind};
+use super::paragraph::Language;
+use super::parameters::{SHOW_BOX_BREADTH, SHOW_BOX_DEPTH};
+use super::primitives::Command;
+use super::specials::SpecialText;
+use super::streams::DeferredOutput;
+use super::{TexEngine, TexToken};
+use crate::{CompileError, Origin, Span};
+use std::fmt::{self, Write};
+
+mod math;
+
+const MAX_DISPLAY_DEPTH: i64 = 64;
+const TOKEN_PREVIEW_BYTES: usize = 79;
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum ModeEntry {
+    #[default]
+    Outer,
+    Input(usize),
+    Pseudo(usize),
+}
+
+impl TexEngine<'_> {
+    pub(super) fn current_mode_entry(&self) -> ModeEntry {
+        if let Some(input) = &self.pseudo_input {
+            ModeEntry::Pseudo(input.line)
+        } else {
+            ModeEntry::Input(
+                self.source_base + self.input_line.map_or(self.cursor, |line| line.end),
+            )
+        }
+    }
+
+    pub(super) fn execute_list_show(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let index = if command == Command::Showbox {
+            Some(self.read_box_index(origin)?)
+        } else {
+            None
+        };
+        let mut display = ListDisplay::new(self);
+        let result = if let Some(index) = index {
+            display.register(index)
+        } else {
+            display.activities()
+        };
+        result.map_err(|_| {
+            self.source_map
+                .error(origin, "TeX list diagnostic exceeds 1 MiB")
+        })?;
+        self.report_list_show(display.text, origin)
+    }
+
+    pub(super) fn deleted_box_diagnostic(
+        &self,
+        value: &TexBox,
+        origin: Origin,
+    ) -> Result<String, CompileError> {
+        let mut display = ListDisplay::new(self);
+        display
+            .write_str("The following box has been deleted:")
+            .and_then(|_| display.single_box(value))
+            .map_err(|_| {
+                self.source_map
+                    .error(origin, "TeX list diagnostic exceeds 1 MiB")
+            })?;
+        Ok(display.text)
+    }
+}
+
+struct ListDisplay<'engine, 'source> {
+    engine: &'engine TexEngine<'source>,
+    text: String,
+    prefix: String,
+    escape: String,
+    depth: i64,
+    breadth: usize,
+}
+
+impl Write for ListDisplay<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if text.len() > MAX_DIAGNOSTIC_BYTES - self.text.len() {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(text);
+        Ok(())
+    }
+}
+
+impl<'engine, 'source> ListDisplay<'engine, 'source> {
+    fn new(engine: &'engine TexEngine<'source>) -> Self {
+        let breadth = engine.count_value(SHOW_BOX_BREADTH);
+        Self {
+            engine,
+            text: String::new(),
+            prefix: String::new(),
+            escape: engine.escape_prefix(),
+            depth: engine.count_value(SHOW_BOX_DEPTH).min(MAX_DISPLAY_DEPTH),
+            breadth: usize::try_from(breadth)
+                .ok()
+                .filter(|&value| value != 0)
+                .unwrap_or(5),
+        }
+    }
+
+    fn register(&mut self, index: u16) -> fmt::Result {
+        write!(self, "> \\box{index}=")?;
+        if let Some(value) = self.engine.boxes.registers.get(&index) {
+            self.single_box(value)
+        } else {
+            self.write_str("void")
+        }
+    }
+
+    fn single_box(&mut self, value: &TexBox) -> fmt::Result {
+        if self.depth < 0 {
+            self.write_str(" []")
+        } else {
+            self.node_line()?;
+            self.box_value(value, 0)
+        }
+    }
+
+    fn activities(&mut self) -> fmt::Result {
+        for list in self.engine.math.activities() {
+            self.math_activity(list)?;
+        }
+        let in_output = self.engine.page.output_active;
+        let mut languages = self.engine.boxes.paragraphs.languages.iter().rev();
+        for (index, builder) in self.engine.boxes.active.iter().enumerate().rev() {
+            self.suspended_math_at(index + 1, in_output)?;
+            let language = if builder.paragraph {
+                languages.next().copied()
+            } else {
+                None
+            };
+            self.builder(builder, language, self.engine.activity_tabskip(index))?;
+        }
+        self.suspended_math_at(0, in_output)?;
+        if in_output {
+            self.mode(
+                SemanticMode::InternalVertical,
+                self.engine.page.output_mode_entry,
+                None,
+            )?;
+            self.write_str(" (\\output routine)")?;
+            self.nodes(&self.engine.page.output_nodes, None)?;
+            self.vertical_aux(
+                self.engine.source_prevdepth(),
+                self.engine.page.output_prev_graf,
+            )?;
+            self.suspended_math_at(0, false)?;
+        }
+        if let Some(builder) = &self.engine.boxes.paragraphs.suspended {
+            self.builder(builder, languages.next().copied(), false)?;
+        }
+        self.mode(SemanticMode::Vertical, ModeEntry::Outer, None)?;
+        let (page, pending) = self.engine.page.builder.activity_lists();
+        if !page.is_empty() {
+            self.write_str("\n### current page:")?;
+            self.nodes(page, None)?;
+            let dimension = |index| {
+                self.engine
+                    .page
+                    .builder
+                    .dimension(index, self.engine.page.output_active)
+            };
+            write!(self, "\ntotal height {}", print_scaled(dimension(1)))?;
+            for (index, unit) in [(2, ""), (3, "fil"), (4, "fill"), (5, "filll"), (6, "")] {
+                let value = dimension(index);
+                if value != 0 {
+                    let sign = if index == 6 { "minus" } else { "plus" };
+                    write!(self, " {sign} {}{unit}", print_scaled(value))?;
+                }
+            }
+            write!(self, "\n goal height {}", print_scaled(dimension(0)))?;
+        }
+        if !pending.is_empty() {
+            self.write_str("\n### recent contributions:")?;
+            self.nodes(pending, None)?;
+        }
+        self.vertical_aux(self.engine.page.prevdepth, self.engine.page.prev_graf)
+    }
+
+    fn suspended_math_at(&mut self, box_depth: usize, in_output: bool) -> fmt::Result {
+        for list in self.engine.math.suspended_activities(box_depth, in_output) {
+            self.math_activity(list)?;
+        }
+        Ok(())
+    }
+
+    fn builder(
+        &mut self,
+        builder: &Builder,
+        language: Option<Language>,
+        tabskip: bool,
+    ) -> fmt::Result {
+        let mode = if builder.paragraph {
+            SemanticMode::Horizontal
+        } else if builder.kind == BoxKind::Horizontal {
+            SemanticMode::RestrictedHorizontal
+        } else {
+            SemanticMode::InternalVertical
+        };
+        self.mode(mode, builder.mode_entry, language)?;
+        self.nodes(&builder.nodes, tabskip.then_some("tabskip"))?;
+        if builder.kind == BoxKind::Horizontal {
+            write!(self, "\nspacefactor {}", builder.spacefactor)?;
+            if builder.paragraph && builder.language > 0 {
+                write!(self, ", current language {}", builder.language)?;
+            }
+            Ok(())
+        } else {
+            self.vertical_aux(builder.prevdepth, builder.prev_graf)
+        }
+    }
+
+    fn mode(
+        &mut self,
+        mode: SemanticMode,
+        entry: ModeEntry,
+        language: Option<Language>,
+    ) -> fmt::Result {
+        write!(self, "\n### {} mode", mode.name())?;
+        let line = match entry {
+            ModeEntry::Outer => Some(0),
+            ModeEntry::Input(at) => self
+                .engine
+                .source_map
+                .locate_display(Span { start: at, end: at })
+                .map(|(file, local)| {
+                    let mut line = 1;
+                    let mut previous_cr = false;
+                    for byte in file.text.as_bytes()[..local.start].iter().copied() {
+                        line += usize::from(byte == b'\r' || byte == b'\n' && !previous_cr);
+                        previous_cr = byte == b'\r';
+                    }
+                    line
+                }),
+            ModeEntry::Pseudo(line) => Some(line),
+        };
+        if let Some(line) = line {
+            write!(self, " entered at line {line}")?;
+        }
+        if let Some(language) = language
+            && (language.language, language.left_min, language.right_min) != (0, 2, 3)
+        {
+            write!(
+                self,
+                " (language{}:hyphenmin{},{})",
+                language.language, language.left_min, language.right_min
+            )?;
+        }
+        Ok(())
+    }
+
+    fn vertical_aux(&mut self, prevdepth: i64, lines: i64) -> fmt::Result {
+        self.write_str("\nprevdepth ")?;
+        if prevdepth <= -65_536_000 {
+            self.write_str("ignored")?;
+        } else {
+            self.write_str(&print_scaled(prevdepth))?;
+        }
+        if lines != 0 {
+            let plural = if lines == 1 { "" } else { "s" };
+            write!(self, ", prevgraf {lines} line{plural}")?;
+        }
+        Ok(())
+    }
+
+    fn nodes<'a>(
+        &mut self,
+        nodes: impl IntoIterator<Item = &'a BoxNode>,
+        glue_parameter: Option<&str>,
+    ) -> fmt::Result {
+        let nodes = nodes.into_iter().flat_map(|node| {
+            let replace: &[BoxNode] = match node {
+                BoxNode::Discretionary { replace, .. } => replace,
+                _ => &[],
+            };
+            std::iter::once(node).chain(replace)
+        });
+        self.list(nodes, |display, node| display.node(node, glue_parameter))
+    }
+
+    fn list<T>(
+        &mut self,
+        items: impl Iterator<Item = T>,
+        mut show: impl FnMut(&mut Self, T) -> fmt::Result,
+    ) -> fmt::Result {
+        for (index, item) in items.enumerate() {
+            if self.prefix.len() as i64 > self.depth {
+                return self.write_str(" []");
+            }
+            self.node_line()?;
+            if index == self.breadth {
+                return self.write_str("etc.");
+            }
+            show(self, item)?;
+        }
+        Ok(())
+    }
+
+    fn node_line(&mut self) -> fmt::Result {
+        if self.prefix.len() + 1 > MAX_DIAGNOSTIC_BYTES - self.text.len() {
+            return Err(fmt::Error);
+        }
+        self.text.push('\n');
+        self.text.push_str(&self.prefix);
+        Ok(())
+    }
+
+    fn nested(&mut self, marker: char, show: impl FnOnce(&mut Self) -> fmt::Result) -> fmt::Result {
+        self.prefix.push(marker);
+        let result = show(self);
+        self.prefix.pop();
+        result
+    }
+
+    fn escaped(&mut self, name: &str) -> fmt::Result {
+        if self.escape.len() > MAX_DIAGNOSTIC_BYTES - self.text.len() {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(&self.escape);
+        self.write_str(name)
+    }
+
+    fn node(&mut self, node: &BoxNode, glue_parameter: Option<&str>) -> fmt::Result {
+        match node {
+            BoxNode::Glyph(glyph) => {
+                self.escaped(self.engine.font_identifier(glyph.font))?;
+                write!(self, " {}", glyph.character)?;
+                if let Some(components) = &glyph.components {
+                    self.write_str(" (ligature ")?;
+                    if glyph.left_boundary_hit {
+                        self.write_char('|')?;
+                    }
+                    let mut font = glyph.font;
+                    for component in components.iter() {
+                        if component.font != font {
+                            self.escaped(self.engine.font_identifier(component.font))?;
+                            self.write_char(' ')?;
+                            font = component.font;
+                        }
+                        self.write_char(component.character)?;
+                    }
+                    if glyph.right_boundary_hit {
+                        self.write_char('|')?;
+                    }
+                    self.write_char(')')?;
+                }
+                Ok(())
+            }
+            BoxNode::Box { value, shift, .. } => self.box_value(value, *shift),
+            BoxNode::Rule {
+                width,
+                height,
+                depth,
+                ..
+            } => self.rule(*width, *height, *depth),
+            BoxNode::Glue {
+                spec,
+                leaders: None,
+                ..
+            } => {
+                self.escaped("glue")?;
+                if let Some(parameter) = glue_parameter {
+                    self.write_char('(')?;
+                    self.escaped(parameter)?;
+                    self.write_char(')')?;
+                }
+                self.write_char(' ')?;
+                self.glue(*spec, "")
+            }
+            BoxNode::Glue {
+                spec,
+                leaders: Some(leaders),
+                ..
+            } => {
+                self.escaped(match leaders.kind {
+                    LeaderKind::Aligned => "leaders ",
+                    LeaderKind::Centered => "cleaders ",
+                    LeaderKind::Expanded => "xleaders ",
+                })?;
+                self.glue(*spec, "")?;
+                self.nested('.', |display| {
+                    if display.prefix.len() as i64 > display.depth {
+                        return display.write_str(" []");
+                    }
+                    display.node_line()?;
+                    match &leaders.body {
+                        LeaderBody::Box(value) => display.box_value(value, 0),
+                        LeaderBody::Rule {
+                            width,
+                            height,
+                            depth,
+                            ..
+                        } => display.rule(*width, *height, *depth),
+                    }
+                })
+            }
+            BoxNode::Kern {
+                width, explicit, ..
+            } => {
+                self.escaped(if *explicit { "kern " } else { "kern" })?;
+                self.write_str(&print_scaled(*width))
+            }
+            BoxNode::Penalty { value, .. } => {
+                self.escaped("penalty ")?;
+                write!(self, "{value}")
+            }
+            BoxNode::MathBoundary { width, after, .. } => {
+                self.escaped(if *after { "mathoff" } else { "mathon" })?;
+                if *width != 0 {
+                    write!(self, ", surrounded {}", print_scaled(*width))?;
+                }
+                Ok(())
+            }
+            BoxNode::Discretionary {
+                pre, post, replace, ..
+            } => {
+                self.escaped("discretionary")?;
+                if !replace.is_empty() {
+                    write!(self, " replacing {}", replace.len())?;
+                }
+                self.nested('.', |display| display.nodes(pre.iter(), None))?;
+                self.nested('|', |display| display.nodes(post.iter(), None))
+            }
+            BoxNode::Language { value, .. } => {
+                self.escaped("setlanguage")?;
+                write!(
+                    self,
+                    "{} (hyphenmin {},{})",
+                    value.language, value.left_min, value.right_min
+                )
+            }
+            BoxNode::Mark { class, tokens, .. } => {
+                self.escaped(if *class == 0 { "mark" } else { "marks" })?;
+                if *class != 0 {
+                    write!(self, "{class}")?;
+                }
+                self.tokens(tokens)
+            }
+            BoxNode::Adjustment { value, pre, .. } => {
+                self.escaped(if *pre { "vadjust pre" } else { "vadjust" })?;
+                self.nested('.', |display| display.nodes(value.nodes.iter(), None))
+            }
+            BoxNode::Insertion {
+                class,
+                value,
+                split_top_skip,
+                split_max_depth,
+                float_cost,
+                ..
+            } => {
+                self.escaped("insert")?;
+                write!(
+                    self,
+                    "{class}, natural size {}; split(",
+                    print_scaled(value.height + value.depth)
+                )?;
+                self.glue(*split_top_skip, "")?;
+                write!(
+                    self,
+                    ",{}); float cost {float_cost}",
+                    print_scaled(*split_max_depth)
+                )?;
+                self.nested('.', |display| display.nodes(value.nodes.iter(), None))
+            }
+            BoxNode::DeferredOutput(output) => match output {
+                DeferredOutput::Open { index, name, .. } => {
+                    self.escaped("openout")?;
+                    write!(self, "{index}={name}")
+                }
+                DeferredOutput::Write { index, tokens, .. } => {
+                    self.escaped("write")?;
+                    write!(self, "{index}")?;
+                    self.tokens(tokens)
+                }
+                DeferredOutput::Close { index, .. } => {
+                    self.escaped("closeout")?;
+                    write!(self, "{index}")
+                }
+            },
+            BoxNode::Special(special) => {
+                self.escaped("special")?;
+                let tokens = match &special.text {
+                    SpecialText::Expanded(tokens) => tokens,
+                    SpecialText::Shipout(tokens) => {
+                        self.write_str(" shipout")?;
+                        tokens
+                    }
+                };
+                self.tokens(tokens)
+            }
+            BoxNode::Image { image, .. } => {
+                self.escaped("pdfrefximage")?;
+                write!(
+                    self,
+                    "({}+{})x{}",
+                    print_scaled(image.height),
+                    print_scaled(image.depth),
+                    print_scaled(image.width)
+                )
+            }
+            BoxNode::PdfGraphics { operation, .. } => {
+                self.escaped("pdfgraphics ")?;
+                write!(self, "{operation:?}")
+            }
+        }
+    }
+
+    fn rule(&mut self, width: Option<i64>, height: Option<i64>, depth: Option<i64>) -> fmt::Result {
+        let dimension = |value: Option<i64>| value.map_or_else(|| "*".to_owned(), print_scaled);
+        self.escaped("rule")?;
+        write!(
+            self,
+            "({}+{})x{}",
+            dimension(height),
+            dimension(depth),
+            dimension(width)
+        )
+    }
+
+    fn box_value(&mut self, value: &TexBox, shift: i64) -> fmt::Result {
+        self.escaped(if value.unresolved_alignment {
+            "unsetbox"
+        } else if value.kind == BoxKind::Horizontal {
+            "hbox"
+        } else {
+            "vbox"
+        })?;
+        write!(
+            self,
+            "({}+{})x{}",
+            print_scaled(value.height),
+            print_scaled(value.depth),
+            print_scaled(value.width)
+        )?;
+        let glue = value.glue_set;
+        if glue.sign != GlueSign::Normal && glue.numerator != 0 && glue.denominator != 0 {
+            self.write_str(", glue set ")?;
+            if glue.sign == GlueSign::Shrink {
+                self.write_str("- ")?;
+            }
+            let ratio = glue.numerator as f64 / glue.denominator as f64;
+            if ratio > 20_000.0 {
+                self.write_char('>')?;
+            } else if ratio < -20_000.0 {
+                self.write_str("< -")?;
+            }
+            let ratio = if ratio < -20_000.0 {
+                20_000.0
+            } else {
+                ratio.min(20_000.0)
+            };
+            write!(
+                self,
+                "{}{}",
+                print_scaled((ratio * 65_536.0).round() as i64),
+                flex_unit(glue.order, "")
+            )?;
+        }
+        if shift != 0 {
+            write!(self, ", shifted {}", print_scaled(shift))?;
+        }
+        self.nested('.', |display| display.nodes(value.nodes.iter(), None))
+    }
+
+    fn glue(&mut self, spec: Glue, unit: &str) -> fmt::Result {
+        write!(self, "{}{unit}", print_scaled(spec.width))?;
+        for (word, flex) in [("plus", spec.stretch), ("minus", spec.shrink)] {
+            if flex.amount != 0 {
+                write!(
+                    self,
+                    " {word} {}{}",
+                    print_scaled(flex.amount),
+                    flex_unit(flex.order, unit)
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn tokens(&mut self, tokens: &[TexToken]) -> fmt::Result {
+        self.write_char('{')?;
+        let mut remaining = TOKEN_PREVIEW_BYTES;
+        for token in tokens {
+            let text = self.engine.converted_token(token.kind, true, true);
+            if text.len() > remaining {
+                self.escaped("ETC.")?;
+                break;
+            }
+            self.write_str(&text)?;
+            remaining -= text.len();
+        }
+        self.write_char('}')
+    }
+}
+
+fn flex_unit(order: u8, unit: &str) -> &str {
+    match order {
+        0 => unit,
+        1 => "fil",
+        2 => "fill",
+        _ => "filll",
+    }
+}

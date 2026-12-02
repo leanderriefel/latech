@@ -339,19 +339,31 @@ execution. Run it with the same initialization file through `run-format`.
 
 ## Execution diagnostics
 
-Source execution includes `\show`, `\showthe` and e-TeX `\showtokens`.
+Source execution includes `\show`, `\showthe`, `\showbox`, `\showlists`, and e-TeX `\showtokens`.
 These append ordered diagnostics with source provenance and continue the job.
+Box and list inspection follows the live nesting and the `\showboxdepth` and
+`\showboxbreadth` parameters. `\tracingonline` selects terminal or log output
+for the listing. The headless transcript retains both.
 Opted-in execution continues in nonstop, scroll, or batch mode after a
 well-formed `\errmessage` or an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`. The engine reports the bad value and
 substitutes zero for a math character or 1000 for a font scale. It also reports a
 missing index and uses register zero in `\countdef`, `\dimendef`, `\skipdef`,
-`\muskipdef`, and `\toksdef`. For stretch or shrink above `filll`, the engine
-reports each excess `l` and uses `filll`. A standalone `\badness`, `\inputlineno`,
+`\muskipdef`, and `\toksdef`. A missing operand for `\number` or `\romannumeral`
+reports an error and uses zero. The scanner puts the offending token back
+into the input. For stretch or shrink above `filll`, the engine reports each
+excess `l` and uses `filll`. A standalone `\badness`, `\inputlineno`,
 `\lastpenalty`, `\lastkern`, `\lastskip`, or `\lastnodetype` reports the current
-mode and execution continues. The live interaction value controls each error,
-so `\errorstopmode` restores immediate failure. Reports include live input
-context and help.
+mode and execution continues. In source jobs, an out-of-range stream index in
+`\openin`, `\closein`, `\openout`, or `\ifeof` reports an error and uses stream
+zero. The page builder reports a horizontal box in an insertion class and
+discards it. It reports infinite shrink on an insertion class's `\skip` and
+counts its shrink amount as finite for the page. The register keeps its
+original value. The page builder also reports and discards an occupied box 255
+before storing the selected page in that register. It also reports and discards
+box 255 if an output routine leaves it occupied after group restoration. The
+live interaction value controls each error, so `\errorstopmode` restores
+immediate failure. Reports include live input context and help.
 `\errmessage` prints the expanded message and uses `\errhelp` when set.
 The CLI includes the transcript in stderr diagnostics, including in batch mode.
 Terminal output and log-only writes retain their execution order and source
@@ -369,7 +381,7 @@ are unsupported. Token and value capture follows the expansion and category
 rules. Diagnostics include live macro, argument, inserted and backed-up input
 contexts, printing parameters and line cropping. The unchanged upstream
 expanded-token transcript and nine local diagnostic transcripts match completely.
-Box/list diagnostics and unrestricted TeX recovery remain compatibility gaps.
+Unrestricted TeX recovery remains a compatibility gap.
 The live `\ifincsname` conditional observes both nested csname scanners and
 restores its previous state when each scan finishes. Macro meanings and `\ifx`
 retain the actual category-6 parameter characters from their definitions.
@@ -626,8 +638,8 @@ paths. This does not establish support for arbitrary alignment or package
 workloads. Manual evidence includes exact actual-pdfTeX DVI geometry and state
 messages, successful real format dump/reload, invalid-output preservation,
 source origins, immutable formats, exact token limits, and rendered PDF pages.
-The separate CLI initialization profile still rejects ordinary paragraphs in
-initialization boxes; that prerequisite is recorded apart from alignment passes.
+During initialization, explicit vertical boxes and alignment entries build their
+paragraphs. Top-level paragraph layout requires the source-typesetting opt-in.
 
 ## Font metrics and restricted lists
 
@@ -694,7 +706,10 @@ Effective table languages clamp values outside 1–255 to zero; the stored
 The sparse sorted-edge trie is written from scratch. `hyphenation_points` returns
 candidate UTF-8 byte offsets and immutable definition origins with normalized
 1–63 minima; `hyphenation_statistics` reports storage. Queries do not freeze
-construction. Loading commands are exposed only in INITEX. Opted-in source
+construction. INITEX freezes the pattern trie when it enters its first
+hyphenating paragraph pass or dumps a format. A later `\patterns` reports an
+error. With noninteractive recovery enabled, the engine discards its unexpanded
+argument and continues. `\hyphenation` can still load exceptions. Source
 paragraphs identify eligible second-pass words after glue, including original
 ligature components and TeX's 63-character prefix boundary. Font-aware
 reconstitution executes actual lig/kern programs and synchronizes broken and

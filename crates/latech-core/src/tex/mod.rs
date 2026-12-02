@@ -38,6 +38,7 @@ mod insertions;
 mod latex;
 pub(crate) mod leaders;
 mod line_break;
+mod list_diagnostics;
 mod marks;
 mod math_execution;
 mod math_list;
@@ -379,9 +380,10 @@ enum InputFrame {
     Noexpand {
         token: TexToken,
     },
-    /// A constructed control token reinserted by TeX's back_input operation.
+    /// A token reinserted by TeX's back_input operation.
     BackedUp {
         token: TexToken,
+        frozen: bool,
     },
     Boundary,
     CloseFrontendGroup {
@@ -1242,7 +1244,7 @@ impl<'a> TexEngine<'a> {
                 }
                 if command == alignments::Command::Valign
                     && !self.in_source_math()
-                    && self.boxes.paragraphs.enabled
+                    && self.typesets_paragraphs_here()
                     && self
                         .boxes
                         .active
@@ -2279,8 +2281,7 @@ impl<'a> TexEngine<'a> {
                     self.expand_fontname(token.origin)?
                 }
                 Some(Meaning::Primitive(Primitive::Number)) => {
-                    let value = self.read_integer(token.origin)?;
-                    self.push_decimal(value, token.origin)?;
+                    self.expand_number(token.origin)?;
                 }
                 Some(Meaning::Primitive(Primitive::Input)) => {
                     self.execute_input(token.origin, false)?
@@ -2444,8 +2445,7 @@ impl<'a> TexEngine<'a> {
                 self.expand_conversion(command, second.origin)?
             }
             Some((_, Meaning::Primitive(Primitive::Number))) => {
-                let value = self.read_integer(second.origin)?;
-                self.push_decimal(value, second.origin)?;
+                self.expand_number(second.origin)?;
             }
             Some((_, Meaning::Primitive(Primitive::Expandafter))) => {
                 self.expand_after(second.origin)?
@@ -2525,7 +2525,10 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(token.origin, "macro expansion depth exceeded"));
         }
-        self.frames.push(InputFrame::BackedUp { token });
+        self.frames.push(InputFrame::BackedUp {
+            token,
+            frozen: false,
+        });
         Ok(())
     }
 
@@ -3455,6 +3458,11 @@ impl<'a> TexEngine<'a> {
         .ok_or_else(|| self.source_map.error(origin, "count arithmetic overflow"))?;
         self.assign_count_value(index, value, global);
         Ok(())
+    }
+
+    fn expand_number(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let value = self.scan_integer(origin, MissingNumber::Recover)?;
+        self.push_decimal(value, origin)
     }
 
     fn push_decimal(&mut self, value: i64, origin: Origin) -> Result<(), CompileError> {
@@ -4645,10 +4653,10 @@ impl<'a> TexEngine<'a> {
                     self.raw_noexpand = self.token_command_expandable(token.kind);
                     break Some(token);
                 }
-                if let Some(InputFrame::BackedUp { token }) = self.frames.last() {
+                if let Some(InputFrame::BackedUp { token, frozen }) = self.frames.last() {
                     let token = *token;
+                    self.raw_frozen = *frozen;
                     self.diagnostic_frame = self.frames.pop();
-                    self.raw_frozen = false;
                     break Some(token);
                 }
                 if matches!(self.frames.last(), Some(InputFrame::Boundary)) {

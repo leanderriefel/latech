@@ -48,6 +48,7 @@ struct Target {
     slot: Slot,
 }
 struct Frame {
+    mode_entry: super::list_diagnostics::ModeEntry,
     // Completed fence segments, ending at the most recent left/middle noad.
     // The active list stays separate so an infix fraction's denominator has
     // a genuinely empty tail, even when earlier fence segments are retained.
@@ -73,12 +74,73 @@ pub(super) struct State {
     nodes: usize,
     display: bool,
     equation: Option<(Frame, bool)>,
+    suspended: Vec<SavedMath>,
 }
 
-/// A restricted box has an independent semantic nest. Keeping the outer math
-/// list off the active stack lets its body contain ordinary text and nested
-/// inline math, while retaining the unfinished outer fraction and its budget.
-pub(super) struct SuspendedMath {
+pub(super) struct Activity<'a> {
+    pub(super) mode_entry: super::list_diagnostics::ModeEntry,
+    pub(super) display: bool,
+    pub(super) prefix: &'a [MathNode],
+    pub(super) nodes: &'a [MathNode],
+    pub(super) numerator: Option<(&'a [MathNode], Option<i64>)>,
+}
+
+impl Frame {
+    fn activity(&self, display: bool) -> Activity<'_> {
+        Activity {
+            mode_entry: self.mode_entry,
+            display,
+            prefix: &self.prefix,
+            nodes: &self.nodes,
+            numerator: self
+                .fraction
+                .as_ref()
+                .map(|fraction| (fraction.numerator.as_slice(), fraction.thickness)),
+        }
+    }
+}
+
+fn math_activities<'a>(
+    frames: &'a [Frame],
+    display: bool,
+    equation: Option<&'a (Frame, bool)>,
+) -> impl Iterator<Item = Activity<'a>> {
+    frames
+        .iter()
+        .enumerate()
+        .rev()
+        .map(move |(index, frame)| frame.activity(display && equation.is_none() && index == 0))
+        .chain(equation.map(|(frame, _)| frame.activity(true)))
+}
+
+impl State {
+    pub(super) fn activities(&self) -> impl Iterator<Item = Activity<'_>> {
+        math_activities(&self.frames, self.display, self.equation.as_ref())
+    }
+
+    pub(super) fn suspended_activities(
+        &self,
+        box_depth: usize,
+        in_output: bool,
+    ) -> impl Iterator<Item = Activity<'_>> {
+        self.suspended
+            .iter()
+            .rev()
+            .filter(move |saved| saved.box_depth == box_depth && saved.in_output == in_output)
+            .flat_map(|saved| {
+                math_activities(&saved.frames, saved.display, saved.equation.as_ref())
+            })
+    }
+}
+
+pub(super) struct SuspendedMath(usize);
+
+/// A suspended math nest retains its lists and node budget while its child
+/// executes. The enclosing builder depth places it in the semantic nest even
+/// when an output routine adds a vertical level without a box builder.
+struct SavedMath {
+    box_depth: usize,
+    in_output: bool,
     frames: Vec<Frame>,
     nodes: usize,
     display: bool,
@@ -135,20 +197,33 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn suspend_source_math(&mut self) -> Option<SuspendedMath> {
-        self.in_source_math().then(|| SuspendedMath {
-            frames: std::mem::take(&mut self.math.frames),
-            nodes: std::mem::take(&mut self.math.nodes),
-            display: std::mem::take(&mut self.math.display),
-            equation: self.math.equation.take(),
+        self.in_source_math().then(|| {
+            let index = self.math.suspended.len();
+            self.math.suspended.push(SavedMath {
+                box_depth: self.boxes.active.len(),
+                in_output: self.page.output_active,
+                frames: std::mem::take(&mut self.math.frames),
+                nodes: std::mem::take(&mut self.math.nodes),
+                display: std::mem::take(&mut self.math.display),
+                equation: self.math.equation.take(),
+            });
+            SuspendedMath(index)
         })
     }
 
     pub(super) fn restore_source_math(&mut self, suspended: Option<SuspendedMath>) {
-        if let Some(suspended) = suspended {
-            self.math.frames = suspended.frames;
-            self.math.nodes = suspended.nodes;
-            self.math.display = suspended.display;
-            self.math.equation = suspended.equation;
+        if let Some(SuspendedMath(index)) = suspended {
+            // A failed child reader can leave additional nests to unwind.
+            let saved = self
+                .math
+                .suspended
+                .drain(index..)
+                .next()
+                .expect("suspended math nest");
+            self.math.frames = saved.frames;
+            self.math.nodes = saved.nodes;
+            self.math.display = saved.display;
+            self.math.equation = saved.equation;
         }
     }
 
@@ -593,6 +668,7 @@ impl TexEngine<'_> {
                 .error(origin, "unable to allocate math nest")
         })?;
         self.math.frames.push(Frame {
+            mode_entry: self.current_mode_entry(),
             prefix: Vec::new(),
             nodes: Vec::new(),
             fraction: None,
@@ -960,6 +1036,7 @@ impl TexEngine<'_> {
         // observe group 13 and its independent internal math nest.
         self.begin_group(GroupKind::MathChoice, origin);
         self.math.frames.push(Frame {
+            mode_entry: self.current_mode_entry(),
             prefix: Vec::new(),
             nodes: Vec::new(),
             fraction: None,
@@ -1030,6 +1107,7 @@ impl TexEngine<'_> {
         })?;
         self.begin_group(GroupKind::MathGroup, origin);
         self.math.frames.push(Frame {
+            mode_entry: self.current_mode_entry(),
             prefix: Vec::new(),
             nodes: Vec::new(),
             fraction: None,
@@ -1141,6 +1219,7 @@ impl TexEngine<'_> {
         })?;
         self.begin_group(GroupKind::MathLeft, origin);
         self.math.frames.push(Frame {
+            mode_entry: self.current_mode_entry(),
             prefix,
             nodes: Vec::new(),
             fraction: None,

@@ -10,7 +10,7 @@
 use super::boxes::{BoxKind, BoxNode};
 use super::dimensions::{Glue, MAX_DIMENSION};
 use super::vertical_break::InfiniteShrink;
-use crate::Origin;
+use crate::{CompileError, Origin};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
@@ -52,6 +52,17 @@ pub(super) struct InsertionSettings {
     pub(super) split_infinite_shrink: InfiniteShrink,
 }
 
+pub(super) trait InsertionContext {
+    fn settings(
+        &mut self,
+        class: u8,
+        first: bool,
+        origin: Origin,
+    ) -> Result<InsertionSettings, CompileError>;
+
+    fn infinite_skip_shrink(&mut self, class: u8, origin: Origin) -> Result<(), CompileError>;
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct InsertionSplit {
     pub(super) node: usize,
@@ -84,6 +95,23 @@ enum Contents {
 pub(super) struct BreakError {
     pub(super) origin: Origin,
     pub(super) message: &'static str,
+}
+
+pub(super) enum PumpError {
+    Break(BreakError),
+    Insertion(CompileError),
+}
+
+impl From<BreakError> for PumpError {
+    fn from(error: BreakError) -> Self {
+        Self::Break(error)
+    }
+}
+
+impl From<CompileError> for PumpError {
+    fn from(error: CompileError) -> Self {
+        Self::Insertion(error)
+    }
 }
 
 pub(super) struct State {
@@ -223,6 +251,10 @@ impl State {
     pub(super) fn insert_penalties(&self) -> i64 {
         self.insert_penalties
     }
+
+    pub(super) fn activity_lists(&self) -> (&[BoxNode], &VecDeque<BoxNode>) {
+        (&self.page, &self.pending)
+    }
     pub(super) fn set_insert_penalties(&mut self, value: i64) {
         self.insert_penalties = value;
     }
@@ -230,14 +262,11 @@ impl State {
     /// Run at genuine executive build-page boundaries. Rules, skips, kerns,
     /// marks and whatsits can be queued without triggering this operation.
     /// A final kern remains pending until its successor becomes available.
-    pub(super) fn pump<F>(
+    pub(super) fn pump(
         &mut self,
         settings: Settings,
-        mut insertion_settings: F,
-    ) -> Result<Option<PageBreak>, BreakError>
-    where
-        F: FnMut(u8, bool, Origin) -> Result<InsertionSettings, BreakError>,
-    {
+        insertion_context: &mut impl InsertionContext,
+    ) -> Result<Option<PageBreak>, PumpError> {
         while let Some(mut node) = self.pending.pop_front() {
             let origin = node_origin(&node);
             self.update_last(&node);
@@ -246,13 +275,15 @@ impl State {
                     return Err(failure(
                         origin,
                         "discretionary nodes cannot be contributed to a vertical TeX page",
-                    ));
+                    )
+                    .into());
                 }
                 BoxNode::Glyph(_) => {
                     return Err(failure(
                         origin,
                         "glyph nodes cannot be contributed to a vertical TeX page",
-                    ));
+                    )
+                    .into());
                 }
                 BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. }
                     if self.contents != Contents::BoxThere =>
@@ -272,7 +303,7 @@ impl State {
                     return Ok(None);
                 }
                 BoxNode::Insertion { .. } => {
-                    self.plan_insertion(&mut node, settings, &mut insertion_settings)?;
+                    self.plan_insertion(&mut node, settings, insertion_context)?;
                 }
                 _ => {}
             }
@@ -316,7 +347,7 @@ impl State {
                     }
                 }
                 if cost == AWFUL_BAD || penalty <= EJECT_PENALTY {
-                    return self.fire(node).map(Some);
+                    return Ok(Some(self.fire(node)?));
                 }
             }
             self.account(&node)?;
@@ -394,15 +425,12 @@ impl State {
         Ok(())
     }
 
-    fn plan_insertion<F>(
+    fn plan_insertion(
         &mut self,
         node: &mut BoxNode,
         settings: Settings,
-        get_settings: &mut F,
-    ) -> Result<(), BreakError>
-    where
-        F: FnMut(u8, bool, Origin) -> Result<InsertionSettings, BreakError>,
-    {
+        insertion_context: &mut impl InsertionContext,
+    ) -> Result<(), PumpError> {
         let BoxNode::Insertion {
             class,
             value,
@@ -427,7 +455,7 @@ impl State {
             return Ok(());
         }
         let first = !self.insertions.contains_key(class);
-        let config = get_settings(*class, first, origin)?;
+        let config = insertion_context.settings(*class, first, origin)?;
         if first {
             let initial = weighted(config.initial_height, config.factor, origin)?;
             self.so_far[0] = sum(
@@ -435,12 +463,6 @@ impl State {
                 -config.skip.width,
                 origin,
             )?;
-            if config.skip.shrink.order != 0 && config.skip.shrink.amount != 0 {
-                return Err(failure(
-                    origin,
-                    "infinite glue shrinkage inserted from insertion skip",
-                ));
-            }
             let index = 2 + usize::from(config.skip.stretch.order);
             let slot = self
                 .so_far
@@ -449,6 +471,9 @@ impl State {
                 .ok_or_else(|| failure(origin, "invalid insertion skip stretch order"))?;
             *slot = sum(*slot, config.skip.stretch.amount, origin)?;
             self.so_far[6] = sum(self.so_far[6], config.skip.shrink.amount, origin)?;
+            if config.skip.shrink.order != 0 && config.skip.shrink.amount != 0 {
+                insertion_context.infinite_skip_shrink(*class, origin)?;
+            }
             self.insertions.insert(
                 *class,
                 InsertionClass {

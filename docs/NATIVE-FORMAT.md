@@ -46,7 +46,10 @@ same process.
 Pass `--interaction=nonstopmode` or `--interaction=scrollmode` to keep running
 after a well-formed `\errmessage`, an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`, a missing register index in a shorthand
-definition, a glue order above `filll`, or a standalone last-item query.
+definition, a missing operand for `\number` or `\romannumeral`, a glue order
+above `filll`, a standalone last-item query, a horizontal box in an
+insertion class, infinite shrink on an insertion skip, or an occupied box 255
+before page output or after an output routine.
 A completed replay can publish authorized auxiliary files and exits with
 status 1 when it reports a recovered error.
 

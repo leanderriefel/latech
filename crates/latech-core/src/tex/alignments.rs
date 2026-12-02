@@ -249,6 +249,7 @@ fn brace_change(kind: TexTokenKind) -> i64 {
 
 fn alignment_builder(kind: BoxKind, body_depth: usize, prevdepth: i64) -> Builder {
     Builder {
+        mode_entry: Default::default(),
         kind,
         paragraph: false,
         adjusted_marks: false,
@@ -265,6 +266,13 @@ fn alignment_builder(kind: BoxKind, body_depth: usize, prevdepth: i64) -> Builde
 }
 
 impl TexEngine<'_> {
+    pub(super) fn activity_tabskip(&self, builder: usize) -> bool {
+        self.alignments.frames.iter().any(|frame| {
+            builder == frame.list_builder + 1
+                && matches!(frame.phase, Phase::Prefix | Phase::Cell | Phase::Suffix)
+        })
+    }
+
     pub(super) fn execute_alignment_command(
         &mut self,
         command: Command,
@@ -362,6 +370,7 @@ impl TexEngine<'_> {
             display,
         });
         let mut builder = alignment_builder(orientation.outer_kind(), boundary + 1, previous_depth);
+        builder.mode_entry = self.current_mode_entry();
         builder.spacefactor = spacefactor;
         self.boxes.active.push(builder);
         // init_align changes its semantic mode before scan_spec examines the
@@ -572,6 +581,7 @@ impl TexEngine<'_> {
         let initial = frame.initial_skip;
         let kind = frame.orientation.entry_kind();
         let mut builder = alignment_builder(kind, depth, 0);
+        builder.mode_entry = self.current_mode_entry();
         // init_row's auxiliary field is unused until the next span nest.
         builder.spacefactor = 0;
         self.boxes.active.push(builder);
@@ -595,11 +605,10 @@ impl TexEngine<'_> {
         let frame = self.alignments.frames.last_mut().expect("alignment frame");
         frame.span_start = column;
         let orientation = frame.orientation;
-        self.boxes.active.push(alignment_builder(
-            orientation.entry_kind(),
-            self.group_depth(),
-            IGNORE_DEPTH,
-        ));
+        let mut builder =
+            alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
+        builder.mode_entry = self.current_mode_entry();
+        self.boxes.active.push(builder);
         if orientation == Orientation::Valign {
             self.normal_source_paragraph();
         }

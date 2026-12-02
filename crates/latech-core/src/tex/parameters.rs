@@ -117,6 +117,10 @@ const INTEGER_NAMES: &[&str] = &[
     "tracingnesting",
 ];
 
+pub(super) const TRACING_ONLINE: u16 = INTEGER_BASE + 21;
+pub(super) const SHOW_BOX_BREADTH: u16 = INTEGER_BASE + 41;
+pub(super) const SHOW_BOX_DEPTH: u16 = INTEGER_BASE + 42;
+
 // The first five existing parameters keep their established indices because
 // restricted list packing already consumes these locations directly.
 const DIMENSION_SPECS: &[(&str, u16)] = &[

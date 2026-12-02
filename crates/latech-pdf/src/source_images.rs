@@ -1,4 +1,4 @@
-use crate::{Pdf, source::allocate_id};
+use crate::{Pdf, PdfVersion, source::allocate_id};
 use latech_core::{EncodedBody, ImportObjectKey, PdfPageImage};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 use std::io::Write;
@@ -77,6 +77,9 @@ impl PdfForms {
     pub(super) fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
         let mut body = Vec::new();
         for form in &self.forms {
+            if form.page.requires_pdf_2_0() {
+                pdf.require_version(PdfVersion::V2_0);
+            }
             for object in form.page.objects() {
                 let id = form.destinations[object.slot().index()];
                 // Earlier Forms already emitted shared source objects.

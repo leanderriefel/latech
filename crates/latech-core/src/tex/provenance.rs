@@ -135,7 +135,9 @@ impl TexEngine<'_> {
             InputFrame::Replay { tokens, index, .. } => {
                 tokens[*index..].iter().any(|token| refers(token.origin))
             }
-            InputFrame::Noexpand { token } | InputFrame::BackedUp { token } => refers(token.origin),
+            InputFrame::Noexpand { token } | InputFrame::BackedUp { token, .. } => {
+                refers(token.origin)
+            }
             InputFrame::LatexReturn { origin, .. }
             | InputFrame::CloseFrontendGroup { origin, .. }
             | InputFrame::OutputEnd { origin } => refers(*origin),

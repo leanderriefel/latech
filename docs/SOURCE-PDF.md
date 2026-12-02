@@ -130,13 +130,16 @@ selection. `\pdflastximagepages` reads as zero before any image registration, th
 reports the source PDF's page count or 1 for a PNG or JPEG.
 
 Native PDF mode imports the drawing commands, fonts, and transparency as a
-Form XObject. It reads unencrypted PDF 1.0 through 1.7 with classic
+Form XObject. It reads unencrypted PDF 1.0 through 1.7 and PDF 2.0 with classic
 cross-reference tables or streams, including incremental updates and
 Flate-compressed object streams. For hybrid files, Latech searches the
-current table, its supplemental stream, then earlier revisions. Encrypted
-PDFs, named page selections, and paint resources that depend on unsupported
-catalog features produce diagnostics. For Workbench or the WASM API, supply
-the source PDF in `binaryFiles`.
+current table, its supplemental stream, then earlier revisions.
+
+A PDF 2.0 header or catalog version requires PDF 2.0 output when the imported
+page ships. The output declares PDF 2.0 and includes a trailer file identifier.
+Encrypted PDFs, named page selections, and paint resources that depend on
+unsupported catalog features produce diagnostics. For Workbench or the WASM
+API, supply the source PDF in `binaryFiles`.
 
 ## Scale or rotate PDF content
 
@@ -370,17 +373,16 @@ The BDC property dictionary currently accepts only `/MCID`.
 To link marked content into a document structure tree, declare named
 dictionaries with `mark /_objdef {name} /type /dict /OBJ pdfmark` and give
 each dictionary one body with `/PUT`. Bodies can refer to objects declared
-later. The native PDF 1.7 profile supports the following links.
+later.
 
 - Set `/StructParents` on `{ThisPage}`, optionally with `/Tabs /S`.
 - Give the `/StructTreeRoot` its top-level children in `/K` and its number
   tree in `/ParentTree`. Each `/StructElem` names its role in `/S`, its parent
   in `/P`, and its children in reading order in `/K`.
-- Custom roles require a named `/RoleMap` dictionary referenced by the root.
-  Fill it with name pairs such as `<< /CustomHeading /H1 >>`. Every mapping
-  chain must terminate at a standard PDF 1.7 role. The PDF preserves the
-  original role names and dictionary entries. PDF 2.0 structure namespaces
-  require separate support.
+- Roles without `/NS` use the root's direct or named `/RoleMap`. Fill it with
+  name pairs such as `<< /CustomHeading /H1 >>`. Every mapping chain must
+  terminate at a standard PDF 1.7 role. The writer preserves the original
+  role names and map entries.
 - A content child such as `<< /Type /MCR /Pg {Page1} /MCID 0 >>` refers
   to marked content in the page stream. The parent tree's flat `/Nums`
   array maps each page's `/StructParents` key to an array of element
@@ -420,6 +422,32 @@ line breaks, and the backend validates only the supported structure links.
 Graph-only documents can therefore expose concatenated words to structure
 readers. Artifact records reachable only through `/IDTree`, attribute
 revisions, file-backed streams and other stream types remain unsupported.
+
+### PDF 2.0 structure namespaces
+
+Declare a namespace dictionary with a text-string `/NS` and, optionally,
+`/Type /Namespace`. The root's `/Namespaces` array lists references to these
+dictionaries. An element selects its dictionary with an indirect `/NS`
+reference. The writer accepts a direct root array or a named `/array`
+created with `/OBJ`. Fill a named array with
+`mark {namespaces} 0 [{pdf17} {pdf20} {custom}] /PUTINTERVAL pdfmark`.
+Writes replace entries at the supplied zero-based index. Every slot must
+contain a namespace reference when the array is linked.
+
+A namespace can reference or contain a `/RoleMapNS` dictionary. A bare name
+target such as `/BlockQuote` selects the standard PDF 1.7 namespace. A tuple
+such as `[/Title {pdf20}]` selects a particular namespace dictionary.
+Mappings may cross namespaces and must resolve to a supported standard
+role. The PDF keeps the original element `/S` and `/NS`, the namespace array
+order, and each map. Namespace `/NS` strings preserve their PDFDocEncoding,
+BOM-marked UTF-16BE, or BOM-marked UTF-8 bytes.
+
+A root namespace array activates the per-file PDF 2.0 header and trailer
+`/ID`. Documents using PDF 2.0 roles require a single `/Document` element under
+`/StructTreeRoot`. The writer diagnoses namespace `/Schema`, unresolved MathML
+roles, and mapping chains that return to an earlier explicit namespace.
+PDF 2.0 files with these structure links are subject to the same `/MarkInfo`
+and artifact ownership limits.
 
 Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
 figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`
@@ -1262,8 +1290,16 @@ replacement behavior.
 `--interaction=nonstopmode` or `--interaction=scrollmode` enables
 headless continuation after a well-formed `\errmessage`, an out-of-range value
 for `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register index
-in a shorthand definition, a glue order above `filll`, or a standalone
-last-item query in the document job.
+in a shorthand definition, a missing operand for `\number` or `\romannumeral`,
+a glue order above `filll`, a standalone last-item query, a horizontal box in
+an insertion class, infinite shrink on an insertion skip, or an occupied box 255
+before page output or after an output routine. The page builder discards a
+horizontal class box and keeps the insertion material. It counts infinite
+shrink from an insertion `\skip` as finite when it first encounters the class on
+a page. The `\skip` register keeps its original value. The page builder discards
+any old box 255 before storing the selected page there. When an output routine
+leaves box 255 occupied, the page builder discards that box and resumes with held
+insertions and the output routine's contributions.
 A completed opt-in job can publish PDF and auxiliary files and returns a nonzero
 status when it issued an error. Format initialization uses the default
 fail-fast policy. A fatal execution error preserves existing outputs.

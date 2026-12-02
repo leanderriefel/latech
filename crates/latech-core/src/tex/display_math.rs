@@ -100,6 +100,7 @@ impl TexEngine<'_> {
     ) -> Result<Rc<TexBox>, CompileError> {
         self.pack_box(
             Builder {
+                mode_entry: Default::default(),
                 kind: BoxKind::Horizontal,
                 paragraph: false,
                 adjusted_marks: false,

@@ -18,7 +18,7 @@ mod type1_glyph;
 
 const TYPE1_HELP: &str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n";
 const SOURCE_PDF_HELP: &str = "\nExecuted source pages:\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [-I directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts; explicit program/encoding mappings.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
-const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition, a glue order above filll, or a standalone last-item query. During initex it can also continue after a bad token, nonletter, or duplicate in \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format jobs, and source-pdf jobs.\n";
+const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition, a missing operand for \\number or \\romannumeral, a glue order above filll, a standalone last-item query, an out-of-range file stream index, a horizontal box assigned to an insertion class, infinite shrink on an insertion skip, or an occupied box 255 before page output or after an output routine. During initex it can also continue after a bad token, nonletter, duplicate, or late load for \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format jobs, and source-pdf jobs.\n";
 
 fn parse_interaction_option(
     option: &str,
@@ -350,7 +350,7 @@ fn run_source_format(
     })
 }
 
-const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [-I directory] [--managed-output path] [--max-tokens count]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex>\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
+const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [-I directory] [--managed-output path] [--max-tokens count]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex>\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
@@ -441,13 +441,16 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         while let Some(option) = args.next() {
             match option.to_str() {
                 Some("--display") if !display_mode => display_mode = true,
+                Some("--font") if font_path.is_none() => {
+                    font_path = Some(PathBuf::from(args.next().ok_or("--font expects a .ttf or .otf path")?));
+                }
                 Some("--size") if raster_size.is_none() => raster_size = Some(args.next().ok_or("missing raster size")?.to_str().ok_or("raster size is not UTF-8")?.parse::<f32>()?),
                 Some("-o") if output.is_none() => {
                     output = Some(PathBuf::from(
                         args.next().ok_or("missing output path after -o")?,
                     ))
                 }
-                _ => return Err("expected -o <output.svg|mathml|png>, --display, or --size <pixels-per-em> for PNG".into()),
+                _ => return Err("math accepts -o <output.svg|mathml|png>, --font <font.ttf|font.otf>, --display, and --size <pixels-per-em> for PNG, each once".into()),
             }
         }
         Some(output.unwrap_or_else(|| PathBuf::from(&path).with_extension("svg")))
@@ -548,7 +551,24 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         if fs::canonicalize(&output).ok().as_ref() == Some(&fs::canonicalize(&path)?) {
             return Err("output path refers to the input file".into());
         }
-        let font = Font::parse(BUNDLED_FONT)?;
+        let supplied_font = font_path
+            .as_deref()
+            .map(font_input::FontInput::read)
+            .transpose()?;
+        let font = Font::parse(
+            supplied_font
+                .as_ref()
+                .map_or(BUNDLED_FONT, |input| input.data.as_slice()),
+        )?;
+        let write_math_output = |bytes: &[u8]| -> Result<(), Box<dyn Error>> {
+            if let Some(input) = &supplied_font {
+                let mut map = SourceMap::default();
+                input.record(&mut map);
+                files::validate_outputs(&map, Some(&output))?;
+            }
+            files::write_output(&output, bytes)?;
+            Ok(())
+        };
         if output
             .extension()
             .is_some_and(|extension| extension == "png")
@@ -569,7 +589,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 }
             };
             let png = encode_png_rgba(rendered.width, rendered.height, &rendered.rgba)?;
-            files::write_output(&output, &png)?;
+            write_math_output(&png)?;
             println!(
                 "Rasterized math to {} ({}x{} pixels; baseline {:.3}px; {:.3} ms total)",
                 output.display(),
@@ -610,7 +630,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         } else {
             &rendered.svg
         };
-        files::write_output(&output, body.as_bytes())?;
+        write_math_output(body.as_bytes())?;
         println!(
             "Rendered math to {} ({:.3} em wide, {:.3} em high, {:.3} em deep; {:.3} ms total)",
             output.display(),

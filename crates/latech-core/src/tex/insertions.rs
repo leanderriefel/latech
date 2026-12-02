@@ -1,7 +1,9 @@
 //! Source insertion-group execution and shallow horizontal migration.
 //! Reference: TeX WEB begin_insert_or_adjust, insert_group and hpack.
-use super::boxes::{BoxKind, BoxNode, Builder, Packing};
+use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
+use super::diagnostics::BoxError;
 use super::dimensions::{Glue, RegisterKind};
+use super::page_break::{InsertionContext, InsertionSettings};
 use super::{CatCode, GroupKind, Key, Meaning, Primitive, TexEngine, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
@@ -20,7 +22,54 @@ pub(super) struct GroupSettings {
     float_cost: i64,
 }
 
+impl InsertionContext for TexEngine<'_> {
+    fn settings(
+        &mut self,
+        class: u8,
+        first: bool,
+        origin: Origin,
+    ) -> Result<InsertionSettings, CompileError> {
+        let index = u16::from(class);
+        let initial_height =
+            if first && let Some(value) = self.ensure_insertion_vbox(class, origin)? {
+                value.height.checked_add(value.depth).ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "insertion class box height arithmetic overflow")
+                })?
+            } else {
+                0
+            };
+        Ok(InsertionSettings {
+            factor: self.count_value(index),
+            limit: self.measurement_value(RegisterKind::Dimen, index).width,
+            skip: self.measurement_value(RegisterKind::Skip, index),
+            initial_height,
+            split_infinite_shrink: self.split_infinite_shrink(),
+        })
+    }
+
+    fn infinite_skip_shrink(&mut self, class: u8, origin: Origin) -> Result<(), CompileError> {
+        self.report_infinite_insertion_shrink(class, origin)
+    }
+}
+
 impl TexEngine<'_> {
+    fn ensure_insertion_vbox(
+        &mut self,
+        class: u8,
+        origin: Origin,
+    ) -> Result<Option<Rc<TexBox>>, CompileError> {
+        let index = u16::from(class);
+        match self.boxes.registers.get(&index).cloned() {
+            Some(value) if value.kind == BoxKind::Horizontal => {
+                self.recover_box_error(BoxError::InsertionClass, &value, origin)?;
+                self.replace_box_preserving_level(index, None);
+                Ok(None)
+            }
+            value => Ok(value),
+        }
+    }
+
     pub(super) fn extract_page_insertions(
         &mut self,
         nodes: Vec<BoxNode>,
@@ -44,7 +93,7 @@ impl TexEngine<'_> {
         }
         let mut queues = BTreeMap::new();
         for plan in plans {
-            let initial = self.insertion_box_value(plan.class, origin)?;
+            let initial = self.ensure_insertion_vbox(plan.class, origin)?;
             let mut list = Vec::new();
             if let Some(value) = initial {
                 self.charge_repacked_nodes(value.nodes.len(), origin)?;
@@ -249,6 +298,7 @@ impl TexEngine<'_> {
         let restore_math = suspended.is_some();
         let result = (|| {
             self.boxes.active.push(Builder {
+                mode_entry: self.current_mode_entry(),
                 kind: BoxKind::Vertical,
                 paragraph: false,
                 adjusted_marks: false,

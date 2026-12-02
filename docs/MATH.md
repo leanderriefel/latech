@@ -2,7 +2,7 @@
 
 The native PDF compiler and Rust WASM/TypeScript package use the same executed
 TeX tokens, source map, and mathematical boxes. SVG uses natively decoded
-TrueType glyph paths and attaches source-origin attributes to positioned glyphs.
+TrueType or OpenType CFF1 glyph paths and attaches source-origin attributes to positioned glyphs.
 No browser font loading or text shaping is required. MathML preserves fractions,
 roots, scripts, operator limits, matrices, and alignments, with a TeX annotation.
 This is an experimental compatibility profile, not full KaTeX or TeX typography.
@@ -22,6 +22,8 @@ Math input is a bare expression; omit `$` delimiters in `math`, `renderMath`, an
 normal inline/display delimiters. `displayMode` selects fraction sizing and
 operator limit placement. The browser API additionally accepts per-call string
 macro definitions; see [its API documentation](../packages/latech-math/README.md).
+Pass `--font path/to/font.ttf` or `--font path/to/font.otf` to the `math` command
+for SVG, MathML, or PNG output with a local static TrueType or CFF1 face.
 
 | Family | Implemented behavior |
 | --- | --- |

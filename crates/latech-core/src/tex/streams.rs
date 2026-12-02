@@ -1,6 +1,7 @@
 //! TeX's numbered text streams. File writes are staged until the host accepts
 //! a successful job; read tokenization uses the ordinary category-aware scanner.
 
+use super::diagnostics::IntegerRangeError;
 use super::token_lists::MAX_WHATSIT_TOKENS;
 use super::{
     BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, Macro, Meaning,
@@ -224,10 +225,14 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn stream_condition(&mut self, origin: Origin) -> Result<bool, CompileError> {
-        let index = self.read_integer(origin)?;
-        Ok(usize::try_from(index)
-            .ok()
-            .filter(|&n| n < 16)
+        let index = if self.runtime.native_bootstrap {
+            usize::try_from(self.read_integer(origin)?)
+                .ok()
+                .filter(|&n| n < 16)
+        } else {
+            Some(self.stream_register(origin)?)
+        };
+        Ok(index
             .and_then(|n| self.streams.inputs[n].as_ref())
             .is_none_or(|stream| stream.eof))
     }
@@ -295,13 +300,16 @@ impl TexEngine<'_> {
 
     fn stream_register(&mut self, origin: Origin) -> Result<usize, CompileError> {
         let index = self.read_integer(origin)?;
-        usize::try_from(index)
-            .ok()
-            .filter(|&n| n < 16)
-            .ok_or_else(|| {
-                self.source_map
-                    .error(origin, "file stream number must be 0..15")
-            })
+        if (0..16).contains(&index) {
+            return Ok(index as usize);
+        }
+        if self.runtime.native_bootstrap {
+            return Err(self
+                .source_map
+                .error(origin, "file stream number must be 0..15"));
+        }
+        self.recover_integer_range_error(IntegerRangeError::FileStream(index), origin)?;
+        Ok(0)
     }
 
     fn stream_filename(

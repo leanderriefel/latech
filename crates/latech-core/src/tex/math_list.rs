@@ -50,7 +50,7 @@ pub(super) struct MathStyle(pub(super) u8);
 /// three class bits belong to its noad, not to this delimiter field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct MathDelimiter {
-    code: u32,
+    pub(super) code: u32,
     origin: Option<Origin>,
 }
 
@@ -1100,6 +1100,7 @@ impl TexEngine<'_> {
     ) -> Result<TexBox, CompileError> {
         self.pack_box(
             Builder {
+                mode_entry: Default::default(),
                 kind,
                 paragraph: false,
                 adjusted_marks: false,
