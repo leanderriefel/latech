@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-from conformance import LATEX2E_BASE_CASES
+from conformance import LATEX2E_SUITES
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "target/conformance/upstream"
@@ -257,6 +257,38 @@ def baseline(path):
     return None, "missing-reference"
 
 
+def add_latex2e_adapter(result, cache):
+    source = Path(result["sourcePath"])
+    for profile, suite in LATEX2E_SUITES.items():
+        review = suite.review(source)
+        if review is None:
+            continue
+        trees = [tree_metadata(cache / "base", "base"),
+                 tree_metadata(cache / "support", "base", (
+                     "glyphtounicode.tex", "hyphen.cfg", "UShyphen.tex", "ot1lmr.fd", "t1lmr.fd", "t1lmss.fd", "t1lmtt.fd", "ts1lmr.fd")),
+                 tree_metadata(cache / "required/firstaid", "firstaid"),
+                 tree_metadata(cache / "texmf/tex/latex/l3kernel", "expl3"),
+                 tree_metadata(cache / "texmf/tex/generic/unicode-data", "unicode"),
+                 tree_metadata(cache / "support", "job-support", ("test2e.tex", "regression-test.tex", "regression-test.cfg")),
+                 tree_metadata(cache / "base/testfiles/helpers", "job-support"),
+                 tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
+                 tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "l3build-variables.lua", "LICENSE"))]
+        if suite.package:
+            trees += [tree_metadata(cache / suite.module, "package-unpack", suite.package.source_patterns),
+                      tree_metadata(cache / suite.module, "provenance", ("build.lua", "README.md", "manifest.txt")),
+                      tree_metadata(CACHE / "l3build", "provenance", ("l3build-unpack.lua",))]
+        result["adapter"] = {"profile": profile, "max_tokens": 512000000,
+                             "l3build": {"checkruns": 2, "configuration": suite.configuration,
+                                         "runtime_trees": trees}}
+        if review.managed_outputs:
+            result["adapter"]["managed_outputs"] = list(review.managed_outputs)
+        if review.typeset:
+            result["adapter"]["l3build"]["typeset"] = True
+        result["configuration"]["resolution"] = (
+            f"reviewed two-pass {suite.module}/pdftex source-log protocol; other configurations remain inventory-only")
+        return
+
+
 def test_case(item, path, cache, config_index):
     expected, expected_kind = baseline(path)
     module, configs = configuration_paths(path.parent, cache)
@@ -312,26 +344,8 @@ def test_case(item, path, cache, config_index):
                              "l3build": {"checkruns": 1, "configuration": "l3kernel/config-plain.lua",
                                          "runtime_trees": trees}}
         result["configuration"]["resolution"] = "reviewed one-pass plain/pdftex log and explicit error continuation protocol"
-    if item["id"] == "latex2e" and result["sourcePath"] in LATEX2E_BASE_CASES:
-        trees = [tree_metadata(cache / "base", "base"),
-                 tree_metadata(cache / "support", "base", (
-                     "glyphtounicode.tex", "hyphen.cfg", "UShyphen.tex", "ot1lmr.fd", "t1lmr.fd", "t1lmss.fd", "t1lmtt.fd", "ts1lmr.fd")),
-                 tree_metadata(cache / "required/firstaid", "firstaid"),
-                 tree_metadata(cache / "texmf/tex/latex/l3kernel", "expl3"),
-                 tree_metadata(cache / "texmf/tex/generic/unicode-data", "unicode"),
-                 tree_metadata(cache / "support", "job-support", ("test2e.tex", "regression-test.tex", "regression-test.cfg")),
-                 tree_metadata(cache / "base/testfiles/helpers", "job-support"),
-                 tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
-                 tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "l3build-variables.lua", "LICENSE"))]
-        result["adapter"] = {"profile": "l3build-latex2e-base", "max_tokens": 512000000,
-                             "l3build": {"checkruns": 2, "configuration": "base/build.lua + build-config.lua",
-                                         "runtime_trees": trees}}
-        review = LATEX2E_BASE_CASES[result["sourcePath"]]
-        if review.managed_outputs:
-            result["adapter"]["managed_outputs"] = list(review.managed_outputs)
-        if review.typeset:
-            result["adapter"]["l3build"]["typeset"] = True
-        result["configuration"]["resolution"] = "reviewed two-pass base/pdftex source-log protocol; other configurations remain inventory-only"
+    if item["id"] == "latex2e":
+        add_latex2e_adapter(result, cache)
     return result
 
 

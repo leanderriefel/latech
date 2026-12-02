@@ -73,6 +73,12 @@ passes per case and must match the complete original baseline with exit zero.
 A case that requires persistent native auxiliary output receives permission to
 replace its own `.aux` file. See the exact cases and local opt-in commands in
 [CONFORMANCE.md](../docs/CONFORMANCE.md#pinned-upstream-inputs).
+
+The `l3build-latex2e-amsmath` adapter uses the same transcript checks under
+AMSMath's default pdfTeX configuration. Its catalog records the pinned bundle
+sources, configuration, and license notice. Both engines use package files
+extracted from those sources. The setup record lists their hashes.
+
 The image and paragraph-token protocols remain explicit gaps until their real
 protocols are adapted. Helper fonts, images and output fixtures are supporting
 assets, not extra compiler pass counts. Entries without an adapter are reported

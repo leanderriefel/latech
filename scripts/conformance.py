@@ -20,7 +20,6 @@ from typing import NamedTuple
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", "l3build-latex2e-base"}
 BAD = {"FAIL", "ERROR", "TIMEOUT", "LIMIT"}
 MAX_LOG = 32 * 1024 * 1024
 ADAPTER_FIELDS = {"profile", "workspace", "init", "expect", "reference", "purpose", "managed_outputs", "include_dirs", "max_tokens", "extra_files", "l3build"}
@@ -31,31 +30,66 @@ LATEX2E_ENVIRONMENT = {"max_print_line": "9999", "error_line": "79", "half_error
                        "openout_any": "p"}
 
 
-class Latex2eBaseCase(NamedTuple):
+class Latex2eCase(NamedTuple):
     managed_outputs: tuple[str, ...] = ()
     typeset: bool = False
 
 
-LATEX2E_BASE_CASES = {
-    "base/testfiles/github-0186.lvt": Latex2eBaseCase(),
-    "base/testfiles/github-0247.lvt": Latex2eBaseCase(("github-0247.aux",), typeset=True),
-    "base/testfiles/github-0335.lvt": Latex2eBaseCase(),
-    "base/testfiles/github-0481.lvt": Latex2eBaseCase(("github-0481.aux",)),
-    "base/testfiles/github-0756.lvt": Latex2eBaseCase(("github-0756.aux",)),
-    "base/testfiles/github-0795.lvt": Latex2eBaseCase(),
-    "base/testfiles/github-0872.lvt": Latex2eBaseCase(("github-0872.aux",)),
-    "base/testfiles/github-0967.lvt": Latex2eBaseCase(("github-0967.aux",), typeset=True),
-    "base/testfiles/github-1015.lvt": Latex2eBaseCase(),
-    "base/testfiles/github-1222+1262.lvt": Latex2eBaseCase(),
-    "base/testfiles/github-1733.lvt": Latex2eBaseCase(),
-    "base/testfiles/tlb-ealloc-003.lvt": Latex2eBaseCase(),
-    "base/testfiles/tlb-ifundefined.lvt": Latex2eBaseCase(),
-    "base/testfiles/tlb-newinsert-001.lvt": Latex2eBaseCase(),
-    "base/testfiles/tlb1498.lvt": Latex2eBaseCase(),
-    "base/testfiles/tlb2048.lvt": Latex2eBaseCase(),
-    "base/testfiles/tlb4065.lvt": Latex2eBaseCase(("tlb4065.aux",), typeset=True),
-    "base/testfiles/tlb4393.lvt": Latex2eBaseCase(),
+class Latex2ePackage(NamedTuple):
+    source_patterns: tuple[str, ...]
+    drivers: tuple[str, ...]
+    generated_files: tuple[str, ...]
+    metric_dirs: tuple[str, ...]
+
+
+class Latex2eSuite(NamedTuple):
+    module: str
+    cases: dict[str, Latex2eCase]
+    package: Latex2ePackage | None = None
+
+    @property
+    def configuration(self):
+        return f"{self.module}/build.lua + build-config.lua"
+
+    def review(self, source):
+        if source.parent.as_posix() == f"{self.module}/testfiles":
+            return self.cases.get(source.name)
+        return None
+
+
+AMSMATH_DOCSTRIP_MODULES = ("amsbsy", "amscd", "amsgen", "amsmath", "amsopn", "amstext", "amsxtra")
+LATEX2E_SUITES = {
+    "l3build-latex2e-base": Latex2eSuite("base", {
+        "github-0186.lvt": Latex2eCase(),
+        "github-0247.lvt": Latex2eCase(("github-0247.aux",), typeset=True),
+        "github-0335.lvt": Latex2eCase(),
+        "github-0481.lvt": Latex2eCase(("github-0481.aux",)),
+        "github-0756.lvt": Latex2eCase(("github-0756.aux",)),
+        "github-0795.lvt": Latex2eCase(),
+        "github-0872.lvt": Latex2eCase(("github-0872.aux",)),
+        "github-0967.lvt": Latex2eCase(("github-0967.aux",), typeset=True),
+        "github-1015.lvt": Latex2eCase(),
+        "github-1222+1262.lvt": Latex2eCase(),
+        "github-1733.lvt": Latex2eCase(),
+        "tlb-ealloc-003.lvt": Latex2eCase(),
+        "tlb-ifundefined.lvt": Latex2eCase(),
+        "tlb-newinsert-001.lvt": Latex2eCase(),
+        "tlb1498.lvt": Latex2eCase(),
+        "tlb2048.lvt": Latex2eCase(),
+        "tlb4065.lvt": Latex2eCase(("tlb4065.aux",), typeset=True),
+        "tlb4393.lvt": Latex2eCase(),
+    }),
+    "l3build-latex2e-amsmath": Latex2eSuite("required/amsmath", {
+        "github-0793.lvt": Latex2eCase(("github-0793.aux",), typeset=True),
+        "tlb-dots-001.lvt": Latex2eCase(("tlb-dots-001.aux",), typeset=True),
+    }, Latex2ePackage(
+        ("*.dtx", "*.ins", "amstex.sty", "amsmath-2018-12-01.sty"),
+        tuple(f"{module}.ins" for module in AMSMATH_DOCSTRIP_MODULES),
+        tuple(f"{module}.sty" for module in AMSMATH_DOCSTRIP_MODULES),
+        ("amsfonts/cmextra",),
+    )),
 }
+PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", *LATEX2E_SUITES}
 
 
 class ContractError(Exception):
@@ -775,7 +809,7 @@ def stage_pinned_trees(trees, destination):
 
 
 class Latex2eRuntime:
-    def __init__(self, directory, args, programs, metrics, max_tokens):
+    def __init__(self, directory, args, programs, metrics, max_tokens, suite):
         self.directory = directory
         self.runtime = directory / "runtime"
         self.reference_format = directory / "reference-format/latex-reference.fmt"
@@ -784,6 +818,8 @@ class Latex2eRuntime:
         self.report = directory / "setup.json"
         self.programs = programs
         self.metrics = metrics
+        self.suite = suite
+        self.package_files = []
         self.binary = str(args.binary)
         self.timeout = args.timeout
         roots = [self.runtime / name for name in ("base", "firstaid", "expl3", "unicode")]
@@ -825,6 +861,24 @@ class Latex2eRuntime:
             if process["exit"] != 0:
                 return "FAIL", f"pinned {stage} extraction failed"
 
+        if self.suite.package:
+            package = self.runtime / "package-unpack"
+            environment = dict(LATEX2E_ENVIRONMENT, TEXINPUTS=os.pathsep.join(map(str, (package, *self.roots[:2]))))
+            for driver in self.suite.package.drivers:
+                process = run([self.programs["pdftex"], "-interaction=nonstopmode", "-halt-on-error",
+                               "-no-shell-escape", driver], package, Path(driver).stem + "-unpack", environment)
+                limit = process_limit(process)
+                if limit:
+                    return limit, f"pinned package driver {driver} exceeded its process bound"
+                if process["exit"] != 0:
+                    return "FAIL", f"pinned package driver {driver} failed"
+            for filename in self.suite.package.generated_files:
+                if not (package / filename).is_file():
+                    return "FAIL", f"pinned package extraction did not produce {filename}"
+            self.package_files = sorted((*package.glob("*.sty"), *package.glob("*.cls")))
+            evidence["packageFiles"] = [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                                        for path in self.package_files]
+
         reference_dir = self.reference_format.parent
         shutil.copytree(self.runtime / "job-support", reference_dir)
         (reference_dir / "init.tex").write_text("\\input latex.ltx\n", encoding="ascii")
@@ -863,17 +917,19 @@ rewrite_log(arg[2],arg[3],"pdftex",{tonumber(arg[4]),tonumber(arg[5])})
         return "PASS", None
 
 
-def execute_l3build_latex2e_base(case, args, directory, result, latex_runtimes):
+def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
     if not args.reference or not args.texmf_root:
-        return dict(result, status="SKIP", reason="l3build-latex2e-base requires --reference and --texmf-root; select explicitly and allow --timeout 150")
+        return dict(result, status="SKIP", reason="LaTeX2e l3build replay requires --reference and --texmf-root. Allow --timeout 150")
     if args.include_dir or case.get("include_dirs"):
         raise ContractError("reviewed LaTeX2e upstream context does not accept additional native include roots")
     config = case["l3build"]
-    source_path = case.get("sourcePath")
-    review = LATEX2E_BASE_CASES.get(source_path)
+    suite = LATEX2E_SUITES[case["profile"]]
+    source_path = Path(case["sourcePath"])
+    review = suite.review(source_path)
     if (review is None or not case["catalogEntry"] or case.get("upstream") != "latex2e"
-            or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != 2):
-        raise ContractError("l3build-latex2e-base supports only the reviewed two-pass base cases")
+            or case.get("purpose", "compatibility") != "compatibility" or config.get("checkruns") != 2
+            or config.get("configuration") != suite.configuration):
+        raise ContractError(f"{case['profile']} requires a reviewed two-pass case under {suite.configuration}")
     if case.get("managed_outputs", []) != list(review.managed_outputs):
         raise ContractError("pinned LaTeX2e case has different managed output grants than its review")
     if config.get("typeset", False) is not review.typeset:
@@ -889,9 +945,14 @@ def execute_l3build_latex2e_base(case, args, directory, result, latex_runtimes):
     if not all(path and Path(path).is_file() for path in programs.values()):
         return dict(result, status="SKIP", reason="requested pdftex, tex and texlua companion programs are unavailable")
     programs = {name: str(Path(path).absolute()) for name, path in programs.items()}
-    metrics = [args.texmf_root.resolve() / suffix for suffix in ("fonts/tfm/public/cm", "fonts/tfm/public/latex-fonts", "fonts/tfm/public/knuth-lib")]
-    if not all(path.is_dir() for path in metrics):
-        return dict(result, status="SKIP", reason="explicit texmf root lacks the required CM/LaTeX/Knuth TFM directories")
+    metric_dirs = ("cm", "latex-fonts", "knuth-lib")
+    if suite.package:
+        metric_dirs += suite.package.metric_dirs
+    metric_root = args.texmf_root.resolve() / "fonts/tfm/public"
+    metrics = [metric_root / suffix for suffix in metric_dirs]
+    missing = [path.relative_to(metric_root).as_posix() for path in metrics if not path.is_dir()]
+    if missing:
+        return dict(result, status="SKIP", reason=f"explicit texmf root lacks TFM directories {', '.join(missing)}")
     source = within(ROOT, case["path"])
     baseline = within(ROOT, case["expectedfile"])
     source_bytes, baseline_bytes = source.read_bytes(), baseline.read_bytes()
@@ -903,11 +964,12 @@ def execute_l3build_latex2e_base(case, args, directory, result, latex_runtimes):
         raise ContractError("upstream log contract requires a body beyond its header")
 
     trees = config["runtime_trees"]
-    key = json.dumps([trees, programs, list(map(str, metrics)), str(args.binary), case["max_tokens"]], sort_keys=True)
+    key = json.dumps([case["profile"], trees, programs, list(map(str, metrics)), str(args.binary), case["max_tokens"]], sort_keys=True)
     reused = key in latex_runtimes
     if not reused:
-        setup_dir = directory.parent / "shared-runtime" / f"latex2e-base-{len(latex_runtimes) + 1}"
-        runtime = Latex2eRuntime(setup_dir, args, programs, metrics, case["max_tokens"])
+        setup_name = case["profile"].removeprefix("l3build-")
+        setup_dir = directory.parent / "shared-runtime" / f"{setup_name}-{len(latex_runtimes) + 1}"
+        runtime = Latex2eRuntime(setup_dir, args, programs, metrics, case["max_tokens"], suite)
         latex_runtimes[key] = runtime, runtime.prepare(trees)
     runtime, setup = latex_runtimes[key]
     result["context"] = {"configuration": config["configuration"], "checkruns": 2,
@@ -944,6 +1006,11 @@ def execute_l3build_latex2e_base(case, args, directory, result, latex_runtimes):
     for role in ("reference", "native"):
         workspace = directory / role
         shutil.copytree(runtime.runtime / "job-support", workspace)
+        for package_file in runtime.package_files:
+            staged_package = workspace / package_file.name
+            if staged_package.exists():
+                raise ContractError(f"pinned package file collides with job support: {package_file.name}")
+            shutil.copyfile(package_file, staged_package)
         staged = workspace / pinned_source.name
         if staged.exists():
             raise ContractError(f"pinned job support already contains the case input: {pinned_source.name}")
@@ -1220,8 +1287,8 @@ def execute_case(case, args, directory, latex_runtimes=None):
         return dict(result, status="ERROR", reason="adapter has no recognized execution profile")
     directory.mkdir(parents=True)
     try:
-        if case["profile"] == "l3build-latex2e-base":
-            return execute_l3build_latex2e_base(case, args, directory, result, latex_runtimes if latex_runtimes is not None else {})
+        if case["profile"] in LATEX2E_SUITES:
+            return execute_l3build_latex2e(case, args, directory, result, latex_runtimes if latex_runtimes is not None else {})
         if case["profile"] == "l3build-plain":
             return execute_l3build_plain(case, args, directory, result)
         if case.get("purpose", "compatibility") not in {"compatibility", "reject", "unsupported"}:

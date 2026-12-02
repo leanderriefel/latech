@@ -64,9 +64,9 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. Four LaTeX2e base cases have a reviewed two-pass adapter for their
-complete original logs. The other 1,954 upstream entries still await
-execution adapters. TRIP and e-TRIP remain
+follow it. Reviewed two-pass adapters cover 18 LaTeX2e base cases and two
+AMSMath cases. The other 1,938 upstream entries still await execution
+adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
 input is not a TRIP pass. The primary protocols are documented by
@@ -157,6 +157,28 @@ with identical setup inputs. Each engine runs a case's two passes in its own
 directory. The report links to the shared setup record and each pass log.
 Normal smoke and upstream runs without the explicit reference and input options
 skip these jobs. Keep these source and log checks local.
+
+The AMSMath adapter replays two-pass checks from the default pdfTeX
+configuration in `required/amsmath/build.lua` and `build-config.lua`. It runs
+the seven pinned DocStrip drivers with the pinned kernel's `docstrip.tex` and
+stages the package files in each engine's job directory. Both engines use
+the AMSFonts `cmextra` metrics from the supplied TeX installation. The setup
+record lists the package and metric hashes. Both passes of each engine must
+match the complete normalized `.tlg` transcript. Native replay uses
+`--typeset` and can replace only each case's own `.aux` file.
+
+- `github-0793` measures the height of a two-line `multline*` display.
+- `tlb-dots-001` checks the ellipsis selected in comma, binary operator, and
+  implication contexts.
+
+A local TeX Live 2026 run matched both complete baseline logs in both passes of
+each engine. The multline box measured `30.60004pt`, and the three ellipsis
+contexts selected `ldots`, `cdots`, and `cdots`. The catalog lists 46 more
+AMSMath cases that still need execution adapters.
+
+```powershell
+python scripts/conformance.py --suite upstream --case upstream.latex2e.github-0793.571203dc1819 --case upstream.latex2e.tlb-dots-001.58c3ff2efaee --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+```
 
 Only `fetch` accesses the network. Sources stay in the ignored
 `target/conformance/upstream` cache. The lock records full commits; the catalog
