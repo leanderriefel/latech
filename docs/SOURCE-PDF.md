@@ -131,10 +131,11 @@ reports the source PDF's page count or 1 for a PNG or JPEG.
 
 Native PDF mode imports the drawing commands, fonts, and transparency as a
 Form XObject. It reads unencrypted PDF 1.0 through 1.7 with classic
-cross-reference tables or cross-reference streams, including Flate-compressed
-object streams. Latech reports diagnostics for encrypted PDFs, incremental
-or hybrid cross-references, named page selections, and paint resources that
-depend on unsupported catalog features. For Workbench or the WASM API, supply
+cross-reference tables or streams, including incremental updates and
+Flate-compressed object streams. For hybrid files, Latech searches the
+current table, its supplemental stream, then earlier revisions. Encrypted
+PDFs, named page selections, and paint resources that depend on unsupported
+catalog features produce diagnostics. For Workbench or the WASM API, supply
 the source PDF in `binaryFiles`.
 
 ## Scale or rotate PDF content

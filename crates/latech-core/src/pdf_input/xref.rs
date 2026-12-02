@@ -2,11 +2,12 @@ use super::filters;
 use super::syntax::{Dictionary, SourceRef, Syntax, Value, whitespace};
 use super::{Budget, PdfResult};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry as OffsetEntry};
 use std::ops::Range;
 use std::rc::Rc;
 
 const MAX_XREF_ENTRIES: usize = 262_144;
+const MAX_XREF_SECTIONS: usize = 1024;
 const MAX_STREAM_MEMBERS: usize = 65_536;
 const MAX_REFERENCE_DEPTH: usize = 64;
 
@@ -65,32 +66,7 @@ impl Objects {
             return Err("invalid PDF header at byte 0".into());
         }
         check_version(&header[5..])?;
-        let offset = start_xref(&bytes)?;
-        let mut syntax = Syntax::new(&bytes, offset);
-        let mut index = HashMap::new();
-        let trailer = if syntax.exact_keyword(b"xref") {
-            classic_index(&mut syntax, &mut index, budget)?
-        } else {
-            stream_index(&mut syntax, &mut index, budget)?
-        };
-        let size = integer(&trailer, b"Size")?;
-        if size == 0 || index.keys().any(|&number| u64::from(number) >= size as u64) {
-            return Err(format!("invalid PDF xref /Size at byte {offset}"));
-        }
-        for (key, message) in [
-            (b"Encrypt".as_slice(), "encrypted PDF input is unsupported"),
-            (b"Prev", "incremental PDF xref revisions are unsupported"),
-            (b"XRefStm", "hybrid PDF xref tables are unsupported"),
-        ] {
-            if trailer.get(key).and_then(Value::optional).is_some() {
-                return Err(format!("{message} at byte {offset}"));
-            }
-        }
-        let Some(Value::Ref(root)) = trailer.get(b"Root") else {
-            return Err(format!(
-                "expected a PDF trailer /Root reference at byte {offset}"
-            ));
-        };
+        let (index, root) = read_index(&bytes, budget)?;
         Ok((
             Self {
                 bytes,
@@ -100,7 +76,7 @@ impl Objects {
                 content: HashMap::new(),
                 loading: HashSet::new(),
             },
-            *root,
+            root,
         ))
     }
 
@@ -263,15 +239,18 @@ impl Objects {
         index: usize,
         budget: &mut Budget,
     ) -> PdfResult<Object> {
-        let generation = match self.index.get(&number) {
-            Some(Entry::Plain { generation, .. }) => *generation,
-            _ => {
-                return Err(format!(
-                    "missing or non-standalone PDF object stream {number}"
-                ));
-            }
+        if !matches!(
+            self.index.get(&number),
+            Some(Entry::Plain { generation: 0, .. })
+        ) {
+            return Err(format!(
+                "missing or non-standalone PDF object stream {number} 0"
+            ));
+        }
+        let stream_ref = SourceRef {
+            number,
+            generation: 0,
         };
-        let stream_ref = SourceRef { number, generation };
         let stream = if let Some(stream) = self.streams.get(&stream_ref) {
             Rc::clone(stream)
         } else {
@@ -423,15 +402,257 @@ fn start_xref(bytes: &[u8]) -> PdfResult<usize> {
     Ok(offset)
 }
 
+enum XrefKind {
+    Table,
+    Stream(SourceRef),
+}
+
+struct XrefSection {
+    offset: usize,
+    size: u64,
+    kind: XrefKind,
+    trailer: Dictionary<SourceRef>,
+    entries: HashMap<u32, Entry>,
+}
+
+struct Companion {
+    reference: SourceRef,
+    size: u64,
+    stream_entry: Option<Entry>,
+    table_entry: Option<Entry>,
+}
+
+struct XrefReader<'a> {
+    bytes: &'a [u8],
+    budget: &'a mut Budget,
+    offsets: HashSet<usize>,
+    rows: usize,
+}
+
+fn read_index(bytes: &[u8], budget: &mut Budget) -> PdfResult<(HashMap<u32, Entry>, SourceRef)> {
+    let mut reader = XrefReader {
+        bytes,
+        budget,
+        offsets: HashSet::new(),
+        rows: 0,
+    };
+    let mut companions = BTreeMap::new();
+    let mut current = reader.read_revision(start_xref(bytes)?, &mut companions)?;
+    let Some(Value::Ref(root)) = current.trailer.get(b"Root") else {
+        return Err(format!(
+            "expected a PDF trailer /Root reference at byte {}",
+            current.offset
+        ));
+    };
+    let root = *root;
+    let mut index = HashMap::new();
+    loop {
+        let previous = current.pointer(b"Prev", bytes.len())?;
+        merge_missing(&mut index, current.entries);
+        let Some(previous) = previous else {
+            break;
+        };
+        let older = reader.read_revision(previous, &mut companions)?;
+        if older.size > current.size {
+            return Err(format!(
+                "PDF xref /Size decreases after the section at byte {previous}"
+            ));
+        }
+        current = older;
+    }
+    for (offset, companion) in companions {
+        check_stream_entry(
+            companion.reference,
+            offset,
+            companion.table_entry.or(companion.stream_entry),
+        )?;
+    }
+    Ok((index, root))
+}
+
+fn merge_missing(index: &mut HashMap<u32, Entry>, entries: HashMap<u32, Entry>) {
+    if index.is_empty() {
+        *index = entries;
+    } else {
+        for (number, entry) in entries {
+            index.entry(number).or_insert(entry);
+        }
+    }
+}
+
+fn check_stream_entry(reference: SourceRef, offset: usize, entry: Option<Entry>) -> PdfResult<()> {
+    if matches!(entry, Some(Entry::Plain { offset: at, generation })
+        if at == offset && generation == reference.generation)
+    {
+        Ok(())
+    } else {
+        Err(object_error(
+            reference,
+            format_args!("PDF xref stream at byte {offset} does not match its own entry"),
+        ))
+    }
+}
+
+impl XrefSection {
+    fn pointer(&self, name: &[u8], file_len: usize) -> PdfResult<Option<usize>> {
+        let Some(value) = self.trailer.get(name).and_then(Value::optional) else {
+            return Ok(None);
+        };
+        let offset = value
+            .integer()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|&value| (9..file_len).contains(&value))
+            .ok_or_else(|| {
+                format!(
+                    "invalid PDF xref /{} offset in the section at byte {}",
+                    String::from_utf8_lossy(name),
+                    self.offset
+                )
+            })?;
+        Ok(Some(offset))
+    }
+}
+
+impl XrefReader<'_> {
+    fn read_revision(
+        &mut self,
+        offset: usize,
+        companions: &mut BTreeMap<usize, Companion>,
+    ) -> PdfResult<XrefSection> {
+        let mut section = self.read_section(offset)?;
+        match section.kind {
+            XrefKind::Stream(reference) => {
+                check_stream_entry(
+                    reference,
+                    offset,
+                    section.entries.get(&reference.number).copied(),
+                )?;
+            }
+            XrefKind::Table => {
+                if let Some(companion) = section.pointer(b"XRefStm", self.bytes.len())? {
+                    self.attach_companion(&mut section, companion, companions.entry(companion))?;
+                }
+            }
+        }
+        Ok(section)
+    }
+
+    fn attach_companion(
+        &mut self,
+        section: &mut XrefSection,
+        offset: usize,
+        saved: OffsetEntry<'_, usize, Companion>,
+    ) -> PdfResult<()> {
+        let (companion, entries) = match saved {
+            OffsetEntry::Occupied(saved) => (saved.into_mut(), None),
+            OffsetEntry::Vacant(saved) => {
+                let stream = self.read_section(offset)?;
+                let XrefKind::Stream(reference) = stream.kind else {
+                    return Err(format!(
+                        "expected a PDF xref stream at byte {offset} from /XRefStm at byte {}",
+                        section.offset
+                    ));
+                };
+                self.budget
+                    .retain(size_of::<usize>() + size_of::<Companion>())?;
+                let companion = saved.insert(Companion {
+                    reference,
+                    size: stream.size,
+                    stream_entry: stream.entries.get(&reference.number).copied(),
+                    table_entry: None,
+                });
+                (companion, Some(stream.entries))
+            }
+        };
+        if companion.size > section.size {
+            return Err(format!(
+                "PDF xref stream /Size at byte {offset} exceeds the table /Size at byte {}",
+                section.offset
+            ));
+        }
+        // Incremental trailers can copy /XRefStm. The oldest linked table owns its index row.
+        companion.table_entry = section.entries.get(&companion.reference.number).copied();
+        if let Some(entries) = entries {
+            merge_missing(&mut section.entries, entries);
+        }
+        Ok(())
+    }
+
+    fn read_section(&mut self, offset: usize) -> PdfResult<XrefSection> {
+        if self.offsets.contains(&offset) {
+            return Err(format!("cyclic PDF xref sections at byte {offset}"));
+        }
+        if self.offsets.len() == MAX_XREF_SECTIONS {
+            return Err(format!("PDF xref section limit exceeded at byte {offset}"));
+        }
+        self.budget.retain(size_of::<usize>())?;
+        self.offsets.insert(offset);
+        let mut syntax = Syntax::new(self.bytes, offset);
+        let mut entries = HashMap::new();
+        let (kind, trailer) = if syntax.exact_keyword(b"xref") {
+            (
+                XrefKind::Table,
+                classic_index(&mut syntax, &mut entries, self)?,
+            )
+        } else {
+            let (reference, trailer) = stream_index(&mut syntax, &mut entries, self)?;
+            if trailer.get(b"XRefStm").and_then(Value::optional).is_some() {
+                return Err(format!(
+                    "PDF /XRefStm requires a classic xref trailer at byte {offset}"
+                ));
+            }
+            (XrefKind::Stream(reference), trailer)
+        };
+        if trailer.get(b"Encrypt").and_then(Value::optional).is_some() {
+            return Err(format!(
+                "encrypted PDF input is unsupported at byte {offset}"
+            ));
+        }
+        let size = xref_size(&trailer, offset)?;
+        if entries.keys().any(|&number| u64::from(number) >= size) {
+            return Err(format!("invalid PDF xref /Size at byte {offset}"));
+        }
+        Ok(XrefSection {
+            offset,
+            size,
+            kind,
+            trailer,
+            entries,
+        })
+    }
+
+    fn number_range(&mut self, first: u64, count: u64) -> PdfResult<Range<u64>> {
+        if count > (MAX_XREF_ENTRIES - self.rows) as u64
+            || first > u64::from(u32::MAX)
+            || count > u64::from(u32::MAX) + 1 - first
+        {
+            return Err("PDF xref subsection range or entry limit exceeded".into());
+        }
+        self.budget
+            .retain(count as usize * (size_of::<Entry>() + size_of::<u32>()))?;
+        self.rows += count as usize;
+        Ok(first..first + count)
+    }
+}
+
+fn xref_size(trailer: &Dictionary<SourceRef>, offset: usize) -> PdfResult<u64> {
+    trailer
+        .get(b"Size")
+        .and_then(Value::integer)
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|&value| (1..=u64::from(u32::MAX) + 1).contains(&value))
+        .ok_or_else(|| format!("invalid PDF xref /Size at byte {offset}"))
+}
+
 fn classic_index(
     syntax: &mut Syntax<'_>,
     index: &mut HashMap<u32, Entry>,
-    budget: &mut Budget,
+    reader: &mut XrefReader<'_>,
 ) -> PdfResult<Dictionary<SourceRef>> {
     while !syntax.matches_keyword(b"trailer") {
         let first = syntax.unsigned("PDF xref subsection first object number")?;
         let count = syntax.unsigned("PDF xref subsection entry count")?;
-        let range = number_range(first, count, index.len(), budget)?;
+        let range = reader.number_range(first, count)?;
         for number in range {
             let offset = syntax.unsigned("PDF xref object offset")?;
             let generation = generation(syntax.unsigned("PDF xref generation")?)?;
@@ -443,7 +664,7 @@ fn classic_index(
             insert_entry(index, number as u32, entry)?;
         }
     }
-    match syntax.value(budget)? {
+    match syntax.value(reader.budget)? {
         Value::Dict(dictionary) => Ok(dictionary),
         _ => Err(syntax.error("expected a PDF trailer dictionary")),
     }
@@ -452,17 +673,17 @@ fn classic_index(
 fn stream_index(
     syntax: &mut Syntax<'_>,
     index: &mut HashMap<u32, Entry>,
-    budget: &mut Budget,
-) -> PdfResult<Dictionary<SourceRef>> {
+    reader: &mut XrefReader<'_>,
+) -> PdfResult<(SourceRef, Dictionary<SourceRef>)> {
     let stream_offset = syntax.offset;
     let reference = object_header(syntax)?;
-    let Value::Dict(dictionary) = syntax.value(budget)? else {
+    let Value::Dict(dictionary) = syntax.value(reader.budget)? else {
         return Err(syntax.error("expected a PDF xref stream dictionary"));
     };
     if !dictionary.is_name(b"Type", b"XRef") || !syntax.matches_keyword(b"stream") {
         return Err(syntax.error("expected a PDF xref stream"));
     }
-    let size = integer(&dictionary, b"Size")? as u64;
+    let size = xref_size(&dictionary, stream_offset)?;
     let length = integer(&dictionary, b"Length")?;
     let range = stream_range(syntax, length)?;
     if !syntax.matches_keyword(b"endobj") {
@@ -500,7 +721,7 @@ fn stream_index(
     let mut total = 0;
     for pair in ranges.chunks_exact(2) {
         let [first, count] = [nonnegative(&pair[0])?, nonnegative(&pair[1])?];
-        let section = number_range(first, count, total, budget)?;
+        let section = reader.number_range(first, count)?;
         if section.end > size {
             return Err(syntax.error("PDF xref /Index exceeds /Size"));
         }
@@ -511,7 +732,7 @@ fn stream_index(
             return Err(syntax.error("PDF xref /Index ranges overlap or are out of order"));
         }
         total += count as usize;
-        budget.retain(size_of::<Range<u64>>())?;
+        reader.budget.retain(size_of::<Range<u64>>())?;
         sections.push(section);
     }
     let filters = filters::filters(&dictionary, direct_xref_value)?;
@@ -519,7 +740,7 @@ fn stream_index(
         &syntax.bytes[range],
         &filters,
         Some(total * row_len),
-        budget,
+        reader.budget,
         |value, _| direct_xref_value(value),
     )
     .map_err(|error| object_error(reference, error))?;
@@ -554,14 +775,7 @@ fn stream_index(
         };
         insert_entry(index, number, entry)?;
     }
-    if !matches!(
-        index.get(&reference.number),
-        Some(Entry::Plain { offset, generation })
-            if *offset == stream_offset && *generation == reference.generation
-    ) {
-        return Err(syntax.error("PDF xref stream does not match its own entry"));
-    }
-    Ok(dictionary)
+    Ok((reference, dictionary))
 }
 
 fn direct_xref_value(value: &Value) -> PdfResult<Value> {
@@ -569,22 +783,6 @@ fn direct_xref_value(value: &Value) -> PdfResult<Value> {
         return Err("PDF xref stream bootstrap fields must be direct".into());
     }
     Ok(value.clone())
-}
-
-fn number_range(
-    first: u64,
-    count: u64,
-    previous: usize,
-    budget: &mut Budget,
-) -> PdfResult<Range<u64>> {
-    if count > (MAX_XREF_ENTRIES - previous) as u64
-        || first > u64::from(u32::MAX)
-        || count > u64::from(u32::MAX) + 1 - first
-    {
-        return Err("PDF xref subsection range or entry limit exceeded".into());
-    }
-    budget.retain(count as usize * (size_of::<Entry>() + size_of::<u32>()))?;
-    Ok(first..first + count)
 }
 
 fn insert_entry(index: &mut HashMap<u32, Entry>, number: u32, entry: Entry) -> PdfResult<()> {
