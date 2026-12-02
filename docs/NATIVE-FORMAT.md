@@ -10,6 +10,15 @@ A format is a frozen snapshot. Editing an initialization dependency does not
 silently select a different format or rebuild an existing one. The caller must
 decide when its source or binary dependencies require fresh initialization.
 
+## Capture with TeX error recovery
+
+`make-format` stops on the first error by default. Pass
+`--interaction=nonstopmode` or `--interaction=scrollmode` to enable the same
+initialization recovery as `initex`. If execution reaches a valid `\dump`,
+Latech saves the format and returns exit status 1 when it reports a recovered
+error. A fatal initialization error leaves the previous format and staged
+outputs on disk untouched. Later jobs need their own recovery opt-in.
+
 ## Replay a source job
 
 Use the saved format when checking TeX execution or comparing upstream logs.

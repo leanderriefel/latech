@@ -274,6 +274,7 @@ fn initialize(
         &config.trees,
         config.budget,
         config.input_mode,
+        None,
     )?;
     for generated in &captured.map.generated_files {
         files.manage_initialization_output(Path::new(&generated.path))?;

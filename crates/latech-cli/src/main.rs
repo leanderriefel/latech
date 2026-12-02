@@ -17,7 +17,7 @@ mod type1_glyph;
 
 const TYPE1_HELP: &str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n";
 const SOURCE_PDF_HELP: &str = "\nExecuted source pages:\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [-I directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts; explicit program/encoding mappings.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
-const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition, a glue order above filll, or a standalone last-item query. During initex it can also continue after a bad token, nonletter, or duplicate in \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, run-format jobs, and source-pdf jobs.\n";
+const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition, a glue order above filll, or a standalone last-item query. During initex it can also continue after a bad token, nonletter, or duplicate in \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format jobs, and source-pdf jobs.\n";
 
 fn parse_interaction_option(
     option: &str,

@@ -2,7 +2,7 @@
 //! bounded reads, input capabilities, initialization and atomic publication.
 use latech_core::{
     BinarySource, InputSnapshot, MAX_NATIVE_FORMAT_BYTES, SourceMap, SourceText, TexEngine,
-    TexFormat, TexInputMode,
+    TexFormat, TexInputMode, TexInteractionMode,
 };
 use latech_host::{LocalFiles, TexLiveTree};
 use std::{
@@ -18,7 +18,7 @@ use std::{
 mod replay;
 pub(super) use replay::replay;
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,
@@ -63,6 +63,7 @@ pub(super) fn capture(
     trees: &[Rc<TexLiveTree>],
     budget: Option<usize>,
     mode: Option<TexInputMode>,
+    interaction: Option<TexInteractionMode>,
 ) -> Result<Captured, Box<dyn Error>> {
     let mode = mode.unwrap_or_default();
     let source = read_source_snapshot(init, mode)?;
@@ -75,6 +76,9 @@ pub(super) fn capture(
     }
     let mut engine = TexEngine::initialization_with_source(source, mode, &mut files)?;
     engine.enable_format_capture()?;
+    if let Some(mode) = interaction {
+        engine.enable_error_recovery(mode)?;
+    }
     if let Some(budget) = budget {
         engine.set_execution_token_budget(budget)?;
     }
@@ -170,7 +174,7 @@ fn validate_tree_outputs(
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
     let input = args.next().ok_or(HELP)?;
     if input == "--help" || input == "-h" {
-        print!("{HELP}");
+        print!("{HELP}{}", super::INTERACTION_HELP);
         return Ok(ExitCode::SUCCESS);
     }
     let input = PathBuf::from(input);
@@ -180,6 +184,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     let mut trees = Vec::<Rc<TexLiveTree>>::new();
     let mut budget = None;
     let mut mode = None;
+    let mut interaction = None;
     while let Some(option) = args.next() {
         match option.to_str() {
             Some("-o") if !output_seen => {
@@ -215,6 +220,9 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                     },
                 );
             }
+            Some(option) if option == "--interaction" || option.starts_with("--interaction=") => {
+                super::parse_interaction_option(option, &mut args, &mut interaction)?;
+            }
             _ => {
                 return Err(format!(
                     "unknown, repeated, or excessive make-format option: {option:?}\n{HELP}"
@@ -224,7 +232,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         }
     }
     let input = fs::canonicalize(input)?;
-    let captured = capture(&input, &roots, &trees, budget, mode)?;
+    let captured = capture(&input, &roots, &trees, budget, mode, interaction)?;
     let bytes = captured.format.to_bytes()?;
     // Saving a format may publish its initialization's staged files once.
     // The primary snapshot must also protect every input retained by that
