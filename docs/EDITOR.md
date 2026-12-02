@@ -68,9 +68,14 @@ followed by another valid frame, while invalid framing ends the connection.
 | Document links | Filename ranges link directly to resolved local inputs, classes, and packages. |
 | Document and workspace symbols | Sections, macro/environment definitions, and labels. Workspace search covers open documents only, case-insensitive, with at most 256 results. |
 | Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
-| Semantic tokens | Full-document raw token categories: commands, comments, operators, and parameters. |
+| Semantic tokens | Full and delta UTF-16 results for raw-source commands, comments, operators, and parameters. |
 | Code actions | Quick fixes for obvious unmatched braces/brackets and environment endings. |
 | `latech.compile` | Explicit PDF generation from captured open buffers on a bounded FIFO worker, to a caller-specified absolute output path. |
+
+Semantic token deltas edit the previous result's encoded integer array. The
+server sends full tokens when the previous result ID is unavailable. The cache
+holds up to 64 results and up to 8 MiB of token data across documents. Full
+replies near the JSON node limit omit the result ID.
 
 Raw diagnostics are published on each accepted open/change. A cached raw-source
 hint recognizes a complete literal top-level `\documentclass` (including optional

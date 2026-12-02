@@ -5,6 +5,7 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -23,6 +24,7 @@ use latech_lsp_wire::{
 mod json;
 mod compiler;
 mod protocol;
+mod semantic_tokens;
 mod server_transport;
 mod source_profile;
 mod uri;
@@ -1290,6 +1292,7 @@ struct Document {
     regions: SyntaxRegions,
     line_starts: Vec<usize>,
     compiler_candidate: bool,
+    semantic_token_identity: Rc<()>,
 }
 
 impl Document {
@@ -1306,6 +1309,7 @@ impl Document {
             regions,
             line_starts,
             compiler_candidate,
+            semantic_token_identity: Rc::new(()),
         }
     }
 
@@ -2265,51 +2269,6 @@ fn folding_ranges(document: &Document) -> Value {
     )
 }
 
-fn semantic_tokens(document: &Document) -> Value {
-    let mut data = Vec::<u32>::new();
-    let (mut prior_line, mut prior_start) = (0, 0);
-    for token in &document.syntax.tokens {
-        let kind = match token.kind {
-            TokenKind::Command => 0,
-            TokenKind::Comment => 1,
-            TokenKind::OpenBrace
-            | TokenKind::CloseBrace
-            | TokenKind::MathShift
-            | TokenKind::Alignment
-            | TokenKind::Superscript
-            | TokenKind::Subscript
-            | TokenKind::Active => 2,
-            TokenKind::Parameter => 3,
-            TokenKind::Text | TokenKind::Whitespace => continue,
-        };
-        let (Some(start), Some(end)) = (
-            document.position(token.span.start),
-            document.position(token.span.end),
-        ) else {
-            continue;
-        };
-        if start.line != end.line || start.character == end.character {
-            continue;
-        }
-        let line_delta = start.line - prior_line;
-        let start_delta = if line_delta == 0 {
-            start.character - prior_start
-        } else {
-            start.character
-        };
-        data.extend([
-            line_delta,
-            start_delta,
-            end.character - start.character,
-            kind,
-            0,
-        ]);
-        prior_line = start.line;
-        prior_start = start.character;
-    }
-    json!({"data": data})
-}
-
 fn code_actions(document: &Document, uri: &str, requested: Range) -> Value {
     let mut actions = Vec::new();
     for diagnostic in &document.syntax.diagnostics {
@@ -2418,6 +2377,7 @@ fn environment_argument(document: &Document, command: Span) -> Option<(&str, Spa
 fn handle_request(
     documents: &HashMap<String, Document>,
     project: &Project,
+    semantic_tokens: &mut semantic_tokens::Cache,
     request: Request,
 ) -> Response {
     if request.method == "workspace/symbol" {
@@ -2437,10 +2397,22 @@ fn handle_request(
             "missing textDocument.uri".into(),
         );
     };
+    let params = &request.params;
+    let previous_result_id = if request.method == semantic_tokens::DELTA_METHOD {
+        let Some(result_id) = params.get("previousResultId").and_then(Value::as_str) else {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                "missing or invalid previousResultId".into(),
+            );
+        };
+        Some(result_id)
+    } else {
+        None
+    };
     let Some(document) = project.document(documents, uri) else {
         return Response::new_ok(request.id, Value::Null);
     };
-    let params = &request.params;
     let result = match request.method.as_str() {
         "textDocument/hover" => position_param(params).map(|pos| hover(document, pos)),
         "textDocument/completion" => {
@@ -2476,7 +2448,9 @@ fn handle_request(
             })
             .and_then(|positions| selection_ranges(document, &positions)),
         "textDocument/foldingRange" => Some(folding_ranges(document)),
-        "textDocument/semanticTokens/full" => Some(semantic_tokens(document)),
+        "textDocument/semanticTokens/full" | semantic_tokens::DELTA_METHOD => {
+            Some(semantic_tokens.result(document, previous_result_id))
+        }
         "textDocument/codeAction" => params
             .get("range")
             .and_then(Range::decode)
@@ -2526,11 +2500,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         "foldingRangeProvider": true,
         "executeCommandProvider": {"commands": ["latech.compile"]},
         "experimental": {"sourceDiagnostics": {"maxProfiles": 1, "completionNotification": "latech/sourceDiagnosticsComplete"}},
-        "semanticTokensProvider": {"legend": {"tokenTypes": ["keyword", "comment", "operator", "parameter"], "tokenModifiers": []}, "full": true},
+        "semanticTokensProvider": {"legend": {"tokenTypes": ["keyword", "comment", "operator", "parameter"], "tokenModifiers": []}, "full": {"delta": true}},
         "codeActionProvider": true,
     });
     let mut documents = HashMap::new();
     let mut project = Project::default();
+    let mut semantic_tokens = semantic_tokens::Cache::new(options.output.max_nodes);
     let versions: VersionMap = Arc::new(Mutex::new(VersionState::default()));
     let compiler_queue = CompileQueue::default();
     let compiler_versions = Arc::clone(&versions);
@@ -2605,7 +2580,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                             }
                         } else {
                             project.refresh(&documents);
-                            output.respond(handle_request(&documents, &project, request))?;
+                            output.respond(handle_request(
+                                &documents,
+                                &project,
+                                &mut semantic_tokens,
+                                request,
+                            ))?;
                         }
                     }
                     Message::Notification(message) => {
