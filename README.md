@@ -4,6 +4,27 @@ A native Rust LaTeX-to-PDF compiler with a recoverable source parser, linter,
 and language server. Compiler and editor features share source spans and symbol
 analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
+## Project progress
+
+**43 of 85 milestones verified (51% overall).** Each item separated by `·`
+is one milestone. The percentages count verified milestones on `main` and
+round to the nearest whole percent. A milestone moves to Verified after it
+works on representative inputs using the published code.
+
+| Project | Progress | Verified | Open |
+| --- | ---: | --- | --- |
+| [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion and registers · Paragraph and page building · TeX math lists and TFM metrics · Versioned saved formats | Full TRIP and e-TRIP passes · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
+| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 44% (4/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX | Unmodified `pdflatex.ini` bootstrap · Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
+| [Native compiler CLI](docs/SOURCE-PDF.md) | 57% (4/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure | One-command multi-pass builds · TeX distribution-style resource discovery · Packaged cross-platform releases |
+| [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 44% (4/9) | Embedded TrueType, static CFF1, and Type 1 fonts · PNG, JPEG, and imported PDF pages · Unicode text extraction · Native unhinted rasterization and PNG compression | Native magnification and physical origins · Full pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
+| [Source parser and linter](docs/EDITOR.md) | 57% (4/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics | Full source syntax coverage · Configurable lint rules · Broader package-aware diagnostics |
+| [Language server](docs/EDITOR.md) | 63% (5/8) | Incremental UTF-16 edits · Background diagnostics and PDF commands · Definitions, references, and rename · Completion, fixes, and semantic token deltas · Scoped citation navigation | Full workspace symbol index · Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
+| [Full browser and Node library](packages/latech-math/README.md) | 44% (4/9) | PDF builds from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps | In-browser kernel initialization · Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
+| [Browser Workbench](docs/WEB.md) | 50% (3/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files | Persistent source-format bundles · Automatic reference and bibliography reruns · Cross-browser project checks |
+| [Fast Math](packages/latech-fast-math/README.md) | 57% (4/7) | Synchronous MathML API with zero runtime dependencies · Common math, matrices, and alignment · Browser playground · Local expression benchmark | General arrays and matrix controls · Scoped user macros and broader command coverage · Matched-feature comparisons across browsers |
+| [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
+| [Performance](docs/PERFORMANCE.md) | 43% (3/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes | Safe incremental TeX execution · Allocation and peak memory budgets · Equal-output native engine comparisons · Cross-engine performance targets on the shared corpus |
+
 The compiler now handles structured articles: titles, headings, styled paragraphs,
 lists, simple tables, forward references, mathematical boxes with matrices, accents, limits, and scalable delimiters, scoped macros,
 expansion control, conditionals, integer/token/dimension/glue registers, multi-file input,

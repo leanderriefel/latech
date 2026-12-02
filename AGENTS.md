@@ -16,6 +16,10 @@
 ## Engineering
 
 - Build a native Rust LaTeX-to-PDF engine with shared compiler/LSP source analysis.
+- Keep the [project progress tracker](README.md#project-progress) current in
+  every change that affects a listed milestone. Move a milestone to Verified
+  after checking the actual result. Recalculate the project and overall
+  percentages when the verified count or scope changes.
 - Treat maximum performance as a measured objective. Never claim an engine speedup
   from scanner benchmarks or from a reduced compatibility subset alone.
 - Do not silently ignore unsupported compiler features. Clearly distinguish raw
