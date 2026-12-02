@@ -30,7 +30,7 @@ for SVG, MathML, or PNG output with a local static TrueType or CFF1 face.
 | Atoms and scripts | Measured glyphs, groups, single-token arguments, sub/superscripts, style-dependent scaling, atom-class spacing |
 | Fractions | `frac`, `dfrac`, `tfrac`, `cfrac` (its optional alignment is unsupported); `binom`, `dbinom`, `tbinom` |
 | Radicals | `sqrt`, optional root index, stretched radical and native overbar |
-| Delimiters | `left`/`right`, `middle`, invisible dot, `big`/`Big`/`bigg`/`Bigg` and l/r/m variants; native scaling |
+| Delimiters | `left`/`right`, `middle`, invisible dot, `big`/`Big`/`bigg`/`Bigg` and l/r/m variants, with OpenType MATH stretch when available |
 | Operators | Named functions, `operatorname` and starred form; sum/product/integral and other symbols, `limits`/`nolimits`/`displaylimits` |
 | Accents | Hats/tildes, bars, vectors, dots, breve/check/acute/grave, over/underlines, arrows, braces, `overset`/`underset`/`stackrel` |
 | Tables | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `gathered`, `substack`; `array` with literal l/c/r column alignment |
@@ -52,9 +52,16 @@ font's minimum height. Otherwise, layout chooses the smallest vertical variant
 that meets the minimum or the largest available variant when none reaches it.
 The selected glyph paints at its actual font size and retains the original math
 character for extraction and MathML. Fonts without a MATH table use the
-existing scaled display operators. Delimiters, radicals, accents, and glyph
-assemblies continue to use the native profile's existing geometry.
-Malformed MATH tables report a source error during math layout.
+existing scaled display operators and stretch geometry. With a MATH table,
+fences, fixed-size delimiters, and wide accents use the font's measured glyph
+variants and assemblies. This covers vertical arrows, horizontal arrow accents,
+horizontal braces, wide hats, and wide tildes. Assemblies keep the font's
+advances and balance the overlaps within its connector lengths. An assembly's
+glyphs share the source range, logical character, and scoped color of the symbol.
+If the font's recipe cannot meet the target with valid connectors, the largest
+available glyph is used at its authored size. Radicals and fixed accents use
+the existing geometry. Malformed MATH tables and stretch assemblies exceeding
+the 16,384-part expression budget report source errors.
 
 Duplicate scripts, unmatched delimiters/environments, missing arguments, invalid
 dimensions, unsupported commands/glyphs, and resource limits return source errors.
@@ -96,6 +103,7 @@ expressions, and explicit opacity values report an error.
 Glyphs and rules carry their scoped colors into MathML, SVG, article PDF, and
 raster output. Uncolored glyphs and rules inherit SVG `currentColor` or the
 caller's raster color. Explicit raster colors retain the caller's alpha.
+Raster coverage applies that alpha once across overlapping parts of an assembly.
 
 Native article math provides these commands directly. With stock TeX Live
 resources supplied, the native article loader reaches xcolor's
@@ -105,7 +113,7 @@ xcolor package using the installed LaTeX kernel.
 
 Missing feature families include arbitrary package-defined math, full styled text
 inside math, tags/numbered alignment rows, images, links/HTML extensions,
-complete Unicode shaping, OpenType MATH script and assembly layout, exact TeX
+complete Unicode shaping, OpenType MATH script and radical layout, exact TeX
 glue and line breaking, and persistent KaTeX-style macro state. Unsupported
 options are rejected. The TypeScript `html` output aliases use SVG visuals; the renderer does not reproduce
 KaTeX's HTML/CSS tree. No comparative performance claim is made. SVG caches each

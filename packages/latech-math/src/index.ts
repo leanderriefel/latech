@@ -149,7 +149,7 @@ export interface SourcePdfRequest {
   format: { path: string; bytes: Uint8Array };
   /** Virtual TeX inputs, including classes and packages. */
   files?: Readonly<Record<string, string | Uint8Array>>;
-  /** Virtual TFM, PFB, encoding, and PostScript resource bytes. */
+  /** Virtual TFM, PFB, encoding, Unicode map, and PostScript resource bytes. */
   binaryFiles?: Readonly<Record<string, Uint8Array>>;
   /** Ordered virtual directories searched after the requesting file's directory. */
   searchRoots?: readonly string[];
@@ -157,6 +157,8 @@ export interface SourcePdfRequest {
   fontMap?: Readonly<Record<string, string>>;
   /** Maps a TeX font binding to its virtual dvips encoding file path. */
   encodings?: Readonly<Record<string, string>>;
+  /** Maps a TeX font binding to its virtual UTF-8 glyph-name-to-Unicode map. */
+  unicodeMap?: Readonly<Record<string, string>>;
   backend?: "native" | "dvips";
   /** Maps PostScript header names to virtual resource paths for the dvips backend. */
   psHeaders?: Readonly<Record<string, string>>;
@@ -299,7 +301,7 @@ const sourcePdfExportedFunctions = [
 ] as const;
 const sourcePdfJobFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "fontMap",
-  "encodings", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
+  "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
 ] as const;
 const sourcePdfRequestFields = [...sourcePdfJobFields, "format"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
@@ -520,6 +522,7 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { 
     searchRoots: sourceStringList(checked.searchRoots, "searchRoots", MAX_SOURCE_ROOTS),
     fontMap: stringRecord(checked.fontMap, "fontMap", MAX_SOURCE_FILES),
     encodings: stringRecord(checked.encodings, "encodings", MAX_SOURCE_FILES),
+    unicodeMap: stringRecord(checked.unicodeMap, "unicodeMap", MAX_SOURCE_FILES),
     backend,
     psHeaders: stringRecord(checked.psHeaders, "psHeaders", MAX_SOURCE_FILES),
     eps: stringRecord(checked.eps, "eps", MAX_SOURCE_FILES),

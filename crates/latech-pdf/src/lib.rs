@@ -26,6 +26,7 @@ mod raster;
 mod source;
 mod source_graphics;
 mod source_images;
+mod truetype;
 pub use dvips::{DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources};
 pub use execution::{SourceExecution, SourceRenderData, execute_source};
 pub use paint::{
@@ -199,7 +200,9 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
     if font.outline_format() == FontOutlineFormat::Cff1 {
         cff::write_font(&mut pdf, font, &codes.positioned)?;
     } else {
-        let name = pdf_name(font.postscript_name());
+        let embedded =
+            truetype::Program::for_document(font, codes.positioned.keys().map(|key| key.glyph_id));
+        let name = pdf_name(embedded.name());
         let mut type0 = Vec::new();
         put!(
             type0,
@@ -247,12 +250,12 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
             scaled(font.cap_height())
         );
         pdf.object(5, &descriptor);
-        pdf.stream(6, font.data(), Some(font.data().len()));
+        pdf.stream(6, embedded.data(), Some(embedded.data().len()));
 
         let mut cid_to_gid = Vec::with_capacity((codes.positioned.len() + 1) * 2);
         cid_to_gid.extend_from_slice(&[0, 0]);
         for key in codes.positioned.keys() {
-            cid_to_gid.extend_from_slice(&key.glyph_id.to_be_bytes());
+            cid_to_gid.extend_from_slice(&embedded.glyph_id(key.glyph_id).to_be_bytes());
         }
         pdf.stream(7, &cid_to_gid, None);
     }

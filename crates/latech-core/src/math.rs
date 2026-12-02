@@ -1,6 +1,7 @@
 //! Native mathematical layout and semantic MathML from executed TeX tokens.
 //! SVG, raster and article PDF share the same positioned mathematics.
 mod color;
+mod stretch;
 
 pub use color::RgbColor;
 
@@ -9,11 +10,15 @@ use crate::{
     CatCode, CompileError, Font, FontOutlineFormat, Glyph, MathConstant, MathDirection, MathTable,
     Origin, SourceMap, SourceRun, Span, TexToken, TexTokenKind,
 };
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+};
 
 // Recursive boxes are deliberately capped below the Windows debug executable's
 // small default stack, as well as the browser/WASM call stack.
 const MAX_MATH_NESTING: usize = 32;
+const MAX_STRETCH_PARTS: usize = 16_384;
 
 #[derive(Debug, Clone)]
 pub(crate) struct MathPiece {
@@ -25,6 +30,7 @@ pub(crate) struct MathPiece {
     pub size: f32,
     pub italic: bool,
     pub bold: bool,
+    pub assembled: bool,
     pub x_scale: f32,
     pub y_scale: f32,
     pub color: Option<RgbColor>,
@@ -868,6 +874,15 @@ struct ExplicitGroup {
     changed_paint: bool,
 }
 
+struct StretchRequest {
+    semantic: char,
+    preferred: char,
+    origin: Origin,
+    direction: MathDirection,
+    target: f32,
+    em: f32,
+}
+
 struct Parser<'a, 'f> {
     tokens: &'a [TexToken],
     cursor: usize,
@@ -876,6 +891,7 @@ struct Parser<'a, 'f> {
     // Unselected choices still parse, without looking up glyphs.
     font: Option<&'f Font<'f>>,
     math: Option<MathTable<'f>>,
+    remaining_stretch_parts: Cell<usize>,
     style: MathStyle,
     variant: Variant,
     color: Option<RgbColor>,
@@ -1104,6 +1120,7 @@ impl Parser<'_, '_> {
                 size: em,
                 italic,
                 bold: matches!(self.variant, Variant::Bold | Variant::BoldItalic),
+                assembled: false,
                 x_scale: 1.0,
                 y_scale: 1.0,
                 color: self.color,
@@ -2085,6 +2102,164 @@ impl Parser<'_, '_> {
         };
         Ok(Some((c, token.origin)))
     }
+    fn font_stretch(&self, request: StretchRequest) -> Result<Option<MathBox>, CompileError> {
+        let Some((font, math)) = self.font.zip(self.math) else {
+            return Ok(None);
+        };
+        let StretchRequest {
+            semantic,
+            preferred,
+            origin,
+            direction,
+            target,
+            em,
+        } = request;
+        let base = font
+            .glyph(preferred)
+            .or_else(|| font.glyph(semantic))
+            .ok_or_else(|| {
+                self.error(
+                    origin,
+                    format!("font has no stretch glyph for U+{:04X}", semantic as u32),
+                )
+            })?;
+        let units = f64::from(font.units_per_em());
+        let scale = f64::from(em) / units;
+        let target = stretch::required_design_units(target, scale).ok_or_else(|| {
+            self.error(
+                origin,
+                "mathematical stretch size exceeds the design-unit range",
+            )
+        })?;
+        let base_bounds = self.glyph_bounds(font, base.id, origin)?;
+        let base_advance = match direction {
+            MathDirection::Vertical => f64::from(base_bounds[3] - base_bounds[1]) * units,
+            MathDirection::Horizontal if base.advance == 0 => {
+                f64::from(base_bounds[2] - base_bounds[0]) * units
+            }
+            MathDirection::Horizontal => f64::from(base.advance),
+        };
+        let budget = self.remaining_stretch_parts.get();
+        let plan = stretch::select(
+            math.variants(),
+            direction,
+            stretch::StretchGlyph {
+                glyph_id: base.id,
+                advance: base_advance,
+            },
+            target,
+            budget,
+        )
+        .map_err(|_| self.error(origin, "mathematical glyph assembly part limit exceeded"))?;
+
+        let assembled = matches!(&plan, stretch::StretchPlan::Assembly(_));
+        let range = Span {
+            start: 0,
+            end: semantic.len_utf8(),
+        };
+        let mut value = MathBox {
+            text: semantic.to_string(),
+            sources: vec![SourceRun {
+                output: range,
+                origin,
+                linear: false,
+            }],
+            ..MathBox::default()
+        };
+        let from_design_units = |n: f64| (n * scale) as f32;
+        let piece = |glyph_id, x, y| MathPiece {
+            glyph_id,
+            range,
+            origin,
+            x,
+            y,
+            size: em,
+            italic: false,
+            bold: matches!(self.variant, Variant::Bold | Variant::BoldItalic),
+            assembled,
+            x_scale: 1.0,
+            y_scale: 1.0,
+            color: self.color,
+        };
+        let metrics = |id| {
+            let glyph = font
+                .glyph_by_id(id)
+                .filter(|glyph| glyph.id != 0)
+                .ok_or_else(|| self.error(origin, "invalid OpenType stretch glyph identifier"))?;
+            let bounds = if id == base.id {
+                base_bounds
+            } else {
+                self.glyph_bounds(font, id, origin)?
+            };
+            Ok::<_, CompileError>((glyph, bounds.map(|coordinate| coordinate * em)))
+        };
+
+        match plan {
+            stretch::StretchPlan::Glyph(selected) => {
+                let (glyph, [left, bottom, right, top]) = metrics(selected.glyph_id)?;
+                let width = from_design_units(f64::from(glyph.advance));
+                let (x, y) = match direction {
+                    MathDirection::Vertical => {
+                        value.width = width;
+                        (0.0, self.axis_height() - (top + bottom) / 2.0)
+                    }
+                    MathDirection::Horizontal if glyph.advance == 0 => {
+                        let ink_width = right - left;
+                        value.width = from_design_units(selected.advance).max(ink_width);
+                        ((value.width - ink_width) / 2.0 - left, -bottom)
+                    }
+                    MathDirection::Horizontal => {
+                        let start = left.min(0.0);
+                        value.width =
+                            width.max(from_design_units(selected.advance)).max(right) - start;
+                        (-start, -bottom)
+                    }
+                };
+                value.height = (top + y).max(0.0);
+                value.depth = (-bottom - y).max(0.0);
+                value.pieces.push(piece(glyph.id, x, y));
+            }
+            stretch::StretchPlan::Assembly(assembly) => {
+                self.remaining_stretch_parts.set(budget - assembly.len());
+                value.pieces.reserve_exact(assembly.len());
+                let advance = from_design_units(assembly.advance());
+                let mut bottom = f32::INFINITY;
+                let mut top = f32::NEG_INFINITY;
+                let vertical = direction == MathDirection::Vertical;
+                let shift = if vertical {
+                    self.axis_height() - advance / 2.0
+                } else {
+                    0.0
+                };
+                if !vertical {
+                    value.width = advance;
+                }
+                for (id, offset) in assembly.glyphs() {
+                    let (glyph, [_, ink_bottom, _, ink_top]) = metrics(id)?;
+                    let offset = from_design_units(offset);
+                    let (x, y) = if vertical {
+                        value.width = value.width.max(from_design_units(f64::from(glyph.advance)));
+                        (0.0, shift + offset - ink_bottom)
+                    } else {
+                        (offset, 0.0)
+                    };
+                    bottom = bottom.min(ink_bottom + y);
+                    top = top.max(ink_top + y);
+                    value.pieces.push(piece(glyph.id, x, y));
+                }
+                if vertical {
+                    value.height = top.max(shift + advance).max(0.0);
+                    value.depth = (-bottom).max(-shift).max(0.0);
+                } else {
+                    for piece in &mut value.pieces {
+                        piece.y -= bottom;
+                    }
+                    value.height = top - bottom;
+                }
+            }
+        }
+        Ok(Some(value))
+    }
     fn delimiter_box(
         &self,
         delimiter: Option<(char, Origin)>,
@@ -2095,13 +2270,25 @@ impl Parser<'_, '_> {
         let Some((c, origin)) = delimiter else {
             return Ok(MathBox::default());
         };
-        let mut value = self.glyph(c, origin, class(c))?;
         let axis = self.axis_height();
-        let extent =
-            ((height - axis).max(depth + axis) * 2.0 + self.style.em() * 0.12).max(self.style.em());
-        let old_extent = (value.height + value.depth).max(0.1);
-        value = value.stretch(1.0, (extent / old_extent).max(1.0));
-        let y = axis - (value.height - value.depth) / 2.0;
+        let em = self.style.em();
+        let extent = ((height - axis).max(depth + axis) * 2.0 + em * 0.12).max(em);
+        let (mut value, y) = if let Some(value) = self.font_stretch(StretchRequest {
+            semantic: c,
+            preferred: c,
+            origin,
+            direction: MathDirection::Vertical,
+            target: extent,
+            em,
+        })? {
+            (value, 0.0)
+        } else {
+            let value = self.glyph(c, origin, class(c))?;
+            let old_extent = (value.height + value.depth).max(0.1);
+            let value = value.stretch(1.0, (extent / old_extent).max(1.0));
+            let y = axis - (value.height - value.depth) / 2.0;
+            (value, y)
+        };
         let width = value.width;
         let mut mathml = format!(
             "<mo fence=\"true\" stretchy=\"true\" symmetric=\"true\" lspace=\"0em\" rspace=\"0em\">{}</mo>",
@@ -2238,8 +2425,33 @@ impl Parser<'_, '_> {
             "underbrace" => '⏟',
             _ => '¯',
         };
+        let preferred = match name {
+            "widehat" => '\u{0302}',
+            "widetilde" => '\u{0303}',
+            "overleftarrow" => '\u{20d6}',
+            "overrightarrow" => '\u{20d7}',
+            "overleftrightarrow" => '\u{20e1}',
+            "underleftarrow" => '\u{20ee}',
+            "underrightarrow" => '\u{20ef}',
+            "underleftrightarrow" => '\u{034d}',
+            _ => c,
+        };
+        let authored = if wide || brace {
+            self.font_stretch(StretchRequest {
+                semantic: c,
+                preferred,
+                origin,
+                direction: MathDirection::Horizontal,
+                target: body.width.max(if brace { em * 0.4 } else { 0.0 }),
+                em,
+            })?
+        } else {
+            None
+        };
         let mut accent = MathBox::default();
-        if brace {
+        if let Some(value) = authored {
+            accent = value;
+        } else if brace {
             accent = Self::brace(body.width.max(em * 0.4), em, under, origin, self.color);
         } else if !line && let Some(font) = self.font {
             let count = match name {
@@ -3349,41 +3561,11 @@ impl Parser<'_, '_> {
     }
 }
 
-fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
-    let count = usize::from(u16::from_be_bytes(data.get(4..6)?.try_into().ok()?));
-    for i in 0..count {
-        let record = data.get(12 + i * 16..28 + i * 16)?;
-        if record.get(..4)? == tag {
-            let offset = u32::from_be_bytes(record.get(8..12)?.try_into().ok()?) as usize;
-            let length = u32::from_be_bytes(record.get(12..16)?.try_into().ok()?) as usize;
-            return data.get(offset..offset.checked_add(length)?);
-        }
-    }
-    None
-}
 pub(crate) fn glyph_bounds(font: &Font<'_>, id: u16) -> Option<[f32; 4]> {
-    let data = font.data();
-    let head = table(data, b"head")?;
-    let loca = table(data, b"loca")?;
-    let index = usize::from(id);
-    let format = u16::from_be_bytes(head.get(50..52)?.try_into().ok()?);
-    let offset = |i: usize| -> Option<usize> {
-        match format {
-            0 => Some(
-                usize::from(u16::from_be_bytes(
-                    loca.get(i * 2..i * 2 + 2)?.try_into().ok()?,
-                )) * 2,
-            ),
-            1 => Some(u32::from_be_bytes(loca.get(i * 4..i * 4 + 4)?.try_into().ok()?) as usize),
-            _ => None,
-        }
-    };
-    let start = offset(index)?;
-    let end = offset(index + 1)?;
-    if start == end {
+    let glyph = font.glyph_data(id).ok()?;
+    if glyph.is_empty() {
         return Some([0.0; 4]);
     }
-    let glyph = table(data, b"glyf")?.get(start..end)?;
     let mut bounds = [0.0; 4];
     for (i, bound) in bounds.iter_mut().enumerate() {
         *bound = f32::from(i16::from_be_bytes(
@@ -3426,6 +3608,7 @@ pub(crate) fn parse_with_display(
         map,
         font: Some(font),
         math,
+        remaining_stretch_parts: Cell::new(MAX_STRETCH_PARTS),
         style: if display {
             MathStyle::Display
         } else {

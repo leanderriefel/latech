@@ -2,8 +2,8 @@ use super::{Draw, Value, Vm, number};
 use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
-        Destination, DocumentView, Link, LinkTarget, NamedAnnotation, Outline, PageMode, PdfMark,
-        SourcePdfMarks, View, structure::AttachmentInputs,
+        Destination, DocumentView, Link, LinkTarget, NamedAnnotation, OpenAction, Outline,
+        PageMode, PdfMark, SourcePdfMarks, View, structure::AttachmentInputs,
     },
 };
 use std::collections::BTreeMap;
@@ -313,37 +313,20 @@ impl Vm {
 
     fn document_view(&self, mut fields: Fields<'_>) -> Result<(PdfMark, usize), String> {
         let mode = fields.0.remove("PageMode").map(page_mode).transpose()?;
-        let destination = match (fields.0.remove("Page"), fields.0.remove("View")) {
-            (Some(page), Some(view)) => Some(Destination {
+        let open_action = match (fields.0.remove("Page"), fields.0.remove("View")) {
+            (Some(page), Some(view)) => Some(OpenAction::Page(Destination {
                 page_index: page_number(page)?,
                 view: self.pdfmark_view(view)?,
-            }),
+            })),
             (None, None) => None,
             _ => return Err("/DOCVIEW pdfmark requires /Page and /View together".into()),
         };
         fields.finish()?;
-        Ok((PdfMark::DocumentView(DocumentView { mode, destination }), 0))
+        Ok((PdfMark::DocumentView(DocumentView { mode, open_action }), 0))
     }
 
     fn pdfmark_view(&self, value: &Value) -> Result<View, String> {
-        // pdfmark View coordinates are in default user space. Rect is in
-        // current user space and goes through the active CTM.
-        match self.pdfmark_array(value)? {
-            [kind] if name(kind)? == "Fit" => Ok(View::Fit),
-            [kind, x, y, zoom] if name(kind)? == "XYZ" => {
-                let mut coords = [None; 3];
-                for (coord, value) in coords.iter_mut().zip([x, y, zoom]) {
-                    if *value != Value::Null {
-                        *coord = Some(checked_pdf_number(number(value)?)?);
-                    }
-                }
-                if coords[2].is_some_and(|n| n < 0.) {
-                    return Err("pdfmark /XYZ zoom must be nonnegative".into());
-                }
-                Ok(View::Xyz(coords))
-            }
-            _ => Err("unsupported pdfmark /View: expected /Fit or /XYZ".into()),
-        }
+        view_operands(self.pdfmark_array(value)?)
     }
 
     fn numeric_array<const N: usize>(&self, value: &Value) -> Result<[f64; N], String> {
@@ -415,6 +398,26 @@ fn name(value: &Value) -> Result<&str, String> {
 fn page_mode(value: &Value) -> Result<PageMode, String> {
     let mode = name(value).map_err(|_| "pdfmark /PageMode requires a literal name")?;
     PageMode::from_name(mode).ok_or_else(|| format!("unsupported pdfmark /PageMode /{mode}"))
+}
+
+fn view_operands(operands: &[Value]) -> Result<View, String> {
+    // View coordinates are in default user space, independent of the active CTM.
+    match operands {
+        [kind] if name(kind)? == "Fit" => Ok(View::Fit),
+        [kind, x, y, zoom] if name(kind)? == "XYZ" => {
+            let mut coords = [None; 3];
+            for (coord, value) in coords.iter_mut().zip([x, y, zoom]) {
+                if *value != Value::Null {
+                    *coord = Some(checked_pdf_number(number(value)?)?);
+                }
+            }
+            if coords[2].is_some_and(|n| n < 0.) {
+                return Err("pdfmark /XYZ zoom must be nonnegative".into());
+            }
+            Ok(View::Xyz(coords))
+        }
+        _ => Err("unsupported pdfmark /View: expected /Fit or /XYZ".into()),
+    }
 }
 
 fn choice(value: &Value, options: &[&'static str]) -> Result<&'static str, String> {

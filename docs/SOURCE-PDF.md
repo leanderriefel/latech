@@ -376,6 +376,32 @@ with the supplied case. `/PageMode` accepts `/UseNone`, `/UseOutlines`,
 assigned to each key takes effect. `/DOCVIEW` and catalog `/PUT` share the
 same page mode. [PDF 1.7 catalog specification](https://udp.adobe.io/document-services/docs/assets/35e4369068f86065372c18787171a17e/PDF_ISO_32000-1.pdf#page=82) · [RFC 5646 language tags](https://www.rfc-editor.org/rfc/rfc5646#section-2.1)
 
+Set `/OpenAction` to an explicit page destination such as `[{Page1} /Fit]`
+or to a dictionary with `/S /GoTo` and a required `/D`. A GoTo `/D` accepts
+an explicit page destination or a name or byte string declared through
+`/DEST`. The writer uses a byte string to reference the named destination.
+A GoTo can also specify `/SD [{element} /Fit]`.
+That target must be a structure element reachable through `/StructTreeRoot`
+and `/K`. Page and structure destinations each accept `/Fit` or `/XYZ`.
+The final `/SD` requires PDF 2.0. `/DOCVIEW` with `/Page` and `/View` and a
+catalog `/OpenAction` assignment both replace the previous opening action.
+A page mode update leaves the opening action in place.
+
+Set `/PageLabels` to a number tree. A flat tree can use
+`mark {Catalog} << /PageLabels << /Nums [0 << /S /D >>] >> >> /PUT pdfmark`.
+Each key starts a label range at a zero-based page index. Keys are unique,
+ascend in source order, start at zero, and fall within the shipped pages.
+A label dictionary can use decimal `/D`, uppercase or lowercase Roman
+numerals `/R` or `/r`, or uppercase or lowercase letters `/A` or `/a`.
+`/P` supplies a PDF text prefix. Omitting `/S` yields the prefix alone,
+or an empty label when `/P` is absent. `/St` sets a positive starting
+number and defaults to 1.
+
+A root can also reference a named dictionary. Each `/Kids` entry references
+a named child with `/Limits` equal to its lowest and highest keys. The
+root has no `/Limits`. Child ranges are disjoint and ordered. A `/Nums`
+value can be a direct or named label dictionary. [PDF page-label rules](https://pdf-issues.pdfa.org/32000-2-2020/clause12.html#H12.4.2)
+
 The dvips backend can attach associated files to a PDF 2.0 catalog. Declare
 an `/EmbeddedFile` stream with a MIME `/Subtype` and `/Params` containing its
 `/ModDate`, `/Size`, and `/CheckSum`. The payload write has the form

@@ -383,6 +383,7 @@ pub(super) fn compile(
             "searchRoots",
             "fontMap",
             "encodings",
+            "unicodeMap",
             "backend",
             "psHeaders",
             "eps",
@@ -437,6 +438,7 @@ pub(super) fn compile(
         paper: paper_options(options)?,
         font_map: resource_map(options, "fontMap")?,
         encodings: resource_map(options, "encodings")?,
+        unicode_map: resource_map(options, "unicodeMap")?,
         ..SourcePaintOptions::default()
     };
     let headers = resource_map(options, "psHeaders")?;

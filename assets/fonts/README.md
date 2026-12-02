@@ -10,8 +10,8 @@ commit `63b24ea7904a0ae69b38732b50dc6ebc277f9b68`.
 - Copyright: The Libertinus Serif Project Authors.
 - License: SIL Open Font License 1.1, reproduced in `OFL.txt`.
 
-The compiler embeds the complete font once in each PDF, without modifying or
-subsetting it. Its bytes are also embedded in the CLI executable, so no system
-fonts or network access are required at compile time. This asset is not a Rust
+The CLI executable contains the original font bytes, so it needs no system
+fonts or network access. The article PDF contains one font program with the
+glyphs used in the document and their composite components. This asset is not a Rust
 package dependency; the parser, layout engine, TrueType reader, and PDF writer
 are implemented locally with the standard library.

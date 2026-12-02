@@ -140,10 +140,13 @@ try {
 `source` and `files` values accept JavaScript strings or original UTF-8 bytes.
 `format.bytes` and `binaryFiles` values are `Uint8Array` views. TeX searches
 relative to the requesting file and then through up to 64 ordered `searchRoots`.
-The targets in `fontMap`, `encodings`, `psHeaders`, and `eps` name exact resources
-relative to the virtual project root. Provide a PFB binding for each painted
-font and an encoding file where its slots require one. The caller reads or fetches
-every job input. The engine returns the output journal in `sourceMap.generatedFiles`.
+The targets in `fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`
+name exact resources relative to the virtual project root. Provide a PFB binding
+for each painted font and an encoding file where its slots require one. Use
+`unicodeMap` to bind a font to a UTF-8 glyph list, such as
+`{ cmex10: "fonts/cmex-symbols.txt" }`. Its bytes use the same format as the
+[CLI `--unicode-map` option](../../docs/SOURCE-PDF.md#font-bindings-and-text).
+The caller reads or fetches every job input. The engine returns the output journal in `sourceMap.generatedFiles`.
 The caller decides whether to persist those files.
 
 In the dvips backend, `eps` grants exact `PSfile` names, such as

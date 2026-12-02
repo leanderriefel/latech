@@ -133,6 +133,7 @@ impl Painter<'_, '_, '_> {
                             size: (glyph.size as f64 * self.unit) as f32,
                             italic: false,
                             bold: false,
+                            assembled: false,
                             x_scale: 1.0,
                             y_scale: 1.0,
                             color: None,

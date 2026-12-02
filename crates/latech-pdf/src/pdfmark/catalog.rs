@@ -1,5 +1,5 @@
-use super::text::decode_text_string;
-use std::collections::HashSet;
+use super::{Destination, View, string, structure::ObjectName, text::decode_text_string};
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy)]
 pub(crate) enum PageMode {
@@ -34,6 +34,76 @@ impl PageMode {
             Self::UseOc => "UseOC",
             Self::UseAttachments => "UseAttachments",
         }
+    }
+}
+
+pub(crate) enum OpenAction {
+    Page(Destination),
+    GoTo(Box<GoToAction>),
+}
+
+pub(crate) struct GoToAction {
+    pub has_type: bool,
+    pub destination: GoToDestination,
+    pub structure: Option<StructureDestination>,
+}
+
+pub(crate) enum GoToDestination {
+    Page(Destination),
+    Named(Vec<u8>),
+}
+
+pub(crate) struct StructureDestination {
+    pub target: ObjectName,
+    pub view: View,
+}
+
+impl OpenAction {
+    pub(super) fn structure_target(&self) -> Option<&ObjectName> {
+        match self {
+            Self::Page(_) => None,
+            Self::GoTo(action) => action
+                .structure
+                .as_ref()
+                .map(|destination| &destination.target),
+        }
+    }
+
+    pub(super) fn write(
+        &self,
+        out: &mut Vec<u8>,
+        pages: &[(u32, u32)],
+        names: &BTreeMap<Vec<u8>, Destination>,
+        structure_id: Option<u32>,
+    ) -> Result<(), String> {
+        let action = match self {
+            Self::Page(page) => return page.write(out, pages),
+            Self::GoTo(action) => action,
+        };
+        out.extend_from_slice(b"<<");
+        if action.has_type {
+            out.extend_from_slice(b" /Type /Action");
+        }
+        out.extend_from_slice(b" /S /GoTo /D ");
+        match &action.destination {
+            GoToDestination::Page(page) => page.write(out, pages)?,
+            GoToDestination::Named(name) => {
+                if !names.contains_key(name) {
+                    return Err(format!(
+                        "undefined pdfmark /OpenAction /D destination {:?}",
+                        String::from_utf8_lossy(name)
+                    ));
+                }
+                string(out, name);
+            }
+        }
+        if let Some(structure) = &action.structure {
+            out.extend_from_slice(b" /SD ");
+            let id = structure_id.expect("validated /OpenAction structure destination");
+            structure.view.write_on(out, id);
+        }
+        out.extend_from_slice(b" >>");
+        Ok(())
     }
 }
 

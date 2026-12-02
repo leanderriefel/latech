@@ -5,7 +5,7 @@ const maxManifestBytes = 1024 * 1024;
 const maxBundleBytes = 64 * 1024 * 1024;
 const maxResources = 1024;
 const options = [
-  "searchRoots", "fontMap", "encodings", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
+  "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
 ];
 const manifestFields = new Set(["version", "name", "format", "files", "binaryFiles", ...options]);
 
@@ -129,7 +129,7 @@ export async function readSourceBundle(selected, folder) {
   const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
   const managedOutputs = managedOutputPaths(manifest.managedOutputs);
   if (manifest.managedOutputs !== undefined) settings.managedOutputs = Array.from(managedOutputs);
-  for (const key of ["fontMap", "encodings", "psHeaders", "eps"]) {
+  for (const key of ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"]) {
     if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
   }
   const loaded = new Map();

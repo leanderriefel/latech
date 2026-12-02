@@ -1,15 +1,19 @@
-use super::{Fields, PdfMark, Value, Vm, name, page_mode, page_number};
+use super::{Fields, PdfMark, Value, Vm, name, page_mode, page_number, view_operands};
 use crate::pdfmark::structure::{
     CatalogLinks, DirectOrNamed, ElementRole, IdTreeContents, IdTreeNode, MAX_NAMESPACE_ENTRIES,
-    NamedObjectKind, NamespaceDictionary, ObjectName, ParentTreeEntry, RoleMap, RoleTarget,
-    StructureId, StructureKid, StructureMark, StructureObject, StructureRole,
+    NamedObjectKind, NamespaceDictionary, ObjectName, RoleMap, RoleTarget, StructureId,
+    StructureKid, StructureMark, StructureObject, StructureRole,
 };
 use crate::pdfmark::text::PdfTextString;
-use crate::pdfmark::{CatalogMark, DocumentLanguage, DocumentView};
-use std::{cmp::Ordering, collections::BTreeMap, rc::Rc};
+use crate::pdfmark::{
+    CatalogMark, Destination, DocumentLanguage, DocumentView, GoToAction, GoToDestination,
+    OpenAction, StructureDestination, View,
+};
+use std::{collections::BTreeMap, rc::Rc};
 
 mod associated_files;
 mod class_map;
+mod number_tree;
 
 type Dictionary = BTreeMap<Rc<str>, Value>;
 
@@ -140,6 +144,8 @@ impl Vm {
                 "AF",
                 "Lang",
                 "PageMode",
+                "OpenAction",
+                "PageLabels",
             ],
         )?;
         let reference = |key: &str| {
@@ -148,28 +154,36 @@ impl Vm {
                 .map(|value| self.structure_object_name(value))
                 .transpose()
         };
+        let (page_labels, label_bytes) = fields
+            .get("PageLabels")
+            .map(|value| self.page_labels_source(value))
+            .transpose()?
+            .map_or((None, 0), |(labels, bytes)| (Some(labels), bytes));
         let links = CatalogLinks {
             root: reference("StructTreeRoot")?,
             mark_info: reference("MarkInfo")?,
             metadata: reference("Metadata")?,
             associated_files: reference("AF")?,
+            page_labels,
         };
         let mode = fields.get("PageMode").map(page_mode).transpose()?;
-        let mut bytes = 0;
+        let (open_action, mut bytes) = fields
+            .get("OpenAction")
+            .map(|value| self.catalog_open_action(value))
+            .transpose()?
+            .map_or((None, 0), |(action, bytes)| (Some(action), bytes));
+        bytes += label_bytes;
         let language = if let Some(value) = fields.get("Lang") {
             let raw = self
                 .pdfmark_string(value)
                 .map_err(|_| "pdfmark catalog /Lang requires a PDF text string")?;
-            bytes = raw.len() * 4;
+            bytes += raw.len() * 4;
             self.check_allocation(bytes)?;
             Some(DocumentLanguage::from_pdf_text(raw)?)
         } else {
             None
         };
-        let view = DocumentView {
-            mode,
-            destination: None,
-        };
+        let view = DocumentView { mode, open_action };
         Ok((
             PdfMark::Catalog(CatalogMark {
                 links,
@@ -178,6 +192,89 @@ impl Vm {
             }),
             bytes,
         ))
+    }
+
+    fn catalog_open_action(&self, value: &Value) -> Result<(OpenAction, usize), String> {
+        let fields = match value {
+            Value::Array(_, false) => {
+                let page = self.open_page_destination(value, "pdfmark /OpenAction")?;
+                return Ok((OpenAction::Page(page), 0));
+            }
+            Value::Dict(id) => &self.dictionaries[*id].value,
+            _ => return Err(
+                "pdfmark /OpenAction requires a page destination array or a local /GoTo action dictionary".into(),
+            ),
+        };
+        let action = name(required(fields, "S")?)
+            .map_err(|_| "pdfmark /OpenAction /S requires the literal name /GoTo")?;
+        if action != "GoTo" {
+            return Err(format!("unsupported pdfmark /OpenAction action /{action}"));
+        }
+        check_keys(fields, &["Type", "S", "D", "SD"])?;
+        let has_type = match fields.get("Type") {
+            None => false,
+            Some(Value::Name(kind, false)) if kind.as_ref() == "Action" => true,
+            _ => return Err("pdfmark /OpenAction /Type requires the literal name /Action".into()),
+        };
+        let destination = required(fields, "D")?;
+        let (destination, name_bytes) =
+            match destination {
+                Value::Array(_, false) => (
+                    GoToDestination::Page(
+                        self.open_page_destination(destination, "pdfmark /OpenAction /D")?,
+                    ),
+                    0,
+                ),
+                Value::Name(_, false) | Value::String(..) => {
+                    let name = self.destination_name(destination)?;
+                    let len = name.len();
+                    (GoToDestination::Named(name), len)
+                }
+                _ => return Err(
+                    "pdfmark /OpenAction /D requires a page destination array or named destination"
+                        .into(),
+                ),
+            };
+        let structure = fields
+            .get("SD")
+            .map(|value| {
+                let (target, view) = self.explicit_destination(value, "pdfmark /OpenAction /SD")?;
+                Ok::<_, String>(StructureDestination {
+                    target: self.structure_object_name(target)?,
+                    view,
+                })
+            })
+            .transpose()?;
+        let bytes = size_of::<GoToAction>() + name_bytes;
+        self.check_allocation(bytes)?;
+        Ok((
+            OpenAction::GoTo(Box::new(GoToAction {
+                has_type,
+                destination,
+                structure,
+            })),
+            bytes,
+        ))
+    }
+
+    fn open_page_destination(&self, value: &Value, field: &str) -> Result<Destination, String> {
+        let (page, view) = self.explicit_destination(value, field)?;
+        Ok(Destination {
+            page_index: self.page_reference(page, field)?,
+            view,
+        })
+    }
+
+    fn explicit_destination(&self, value: &Value, field: &str) -> Result<(&Value, View), String> {
+        let Some((target, view)) = self
+            .pdfmark_array(value)
+            .ok()
+            .and_then(|values| values.split_first())
+        else {
+            return Err(format!("{field} requires a destination array"));
+        };
+        let view = view_operands(view).map_err(|error| format!("{field}: {error}"))?;
+        Ok((target, view))
     }
 
     fn named_dictionary_put(
@@ -209,6 +306,10 @@ impl Vm {
         let (object, bytes) = match kind {
             Some("EmbeddedFile") => return self.embedded_file_attributes(target, fields),
             Some("Filespec") => self.file_spec(fields)?,
+            Some("PageLabel") => {
+                let (label, bytes) = self.page_label(fields, 0)?;
+                (StructureObject::PageLabel(label), bytes)
+            }
             Some("Namespace") => self.namespace_dictionary(fields)?,
             None if matches!(fields.get("NS"), Some(Value::String(..))) => {
                 self.namespace_dictionary(fields)?
@@ -305,13 +406,13 @@ impl Vm {
             Some("OBJR") => {
                 check_keys(fields, &["Type", "Obj", "Pg"])?;
                 let annotation = self.structure_object_name(required(fields, "Obj")?)?;
-                let page = self.structure_page_reference(required(fields, "Pg")?, "OBJR")?;
+                let page = self.page_reference(required(fields, "Pg")?, "pdfmark /OBJR /Pg")?;
                 (StructureObject::ObjectReference { annotation, page }, 0)
             }
             Some(kind) => return Err(format!("unsupported /PUT pdfmark dictionary /Type /{kind}")),
-            None if fields.contains_key("Nums") => {
-                check_keys(fields, &["Nums"])?;
-                self.structure_parent_tree(required(fields, "Nums")?)?
+            None if self.is_number_tree(fields) => {
+                let (tree, bytes) = self.number_tree(fields)?;
+                (StructureObject::NumberTree(tree), bytes)
             }
             None if fields.contains_key("Names") || fields.contains_key("Kids") => {
                 self.structure_id_tree(fields)?
@@ -322,6 +423,10 @@ impl Vm {
                     return Err("/PUT pdfmark /MarkInfo /Marked requires a boolean".into());
                 };
                 (StructureObject::MarkInfo { marked: *marked }, 0)
+            }
+            None if fields.contains_key("P") || fields.contains_key("St") => {
+                let (label, bytes) = self.page_label(fields, 0)?;
+                (StructureObject::PageLabel(label), bytes)
             }
             None => return Err("unsupported /PUT pdfmark named dictionary".into()),
         };
@@ -504,63 +609,19 @@ impl Vm {
         if name(required(fields, "Type")?)? != "MCR" {
             return Err("unsupported /PUT pdfmark /K dictionary: expected /MCR".into());
         }
-        let page = self.structure_page_reference(required(fields, "Pg")?, "MCR")?;
+        let page = self.page_reference(required(fields, "Pg")?, "pdfmark /MCR /Pg")?;
         let mcid = nonnegative(required(fields, "MCID")?, "MCID")?;
         Ok(StructureKid::Content { page, mcid })
     }
 
-    fn structure_page_reference(&self, value: &Value, kind: &str) -> Result<usize, String> {
-        let page = self.structure_reference(value)?;
-        page_digits(page)
+    fn page_reference(&self, value: &Value, field: &str) -> Result<usize, String> {
+        self.structure_reference(value)
+            .ok()
+            .and_then(|page| page_digits(page))
             .filter(|digits| !digits.starts_with('0'))
             .and_then(|digits| digits.parse::<i32>().ok())
             .and_then(|number| page_number(&Value::Int(number)).ok())
-            .ok_or_else(|| format!("pdfmark /{kind} /Pg requires canonical {{PageN}} in 1..10000"))
-    }
-
-    fn structure_parent_tree(&self, value: &Value) -> Result<(StructureObject, usize), String> {
-        let (pairs, remainder) = self.pdfmark_array(value)?.as_chunks::<2>();
-        if !remainder.is_empty() {
-            return Err("pdfmark /Nums requires key and parent entry pairs".into());
-        }
-        let mut rows = BTreeMap::new();
-        let mut previous_key = None;
-        let mut slots = 0;
-        let mut bytes = 0;
-        for [key, value] in pairs {
-            let key = nonnegative(key, "Nums key")?;
-            match previous_key.map(|previous| key.cmp(&previous)) {
-                Some(Ordering::Equal) => {
-                    return Err(format!("duplicate pdfmark /Nums key {key}"));
-                }
-                Some(Ordering::Less) => {
-                    return Err("pdfmark /Nums keys must be in ascending order".into());
-                }
-                _ => {}
-            }
-            previous_key = Some(key);
-            let entry = if let Value::Array(id, false) = value {
-                let values = &self.arrays[*id].value;
-                slots += values.len();
-                if slots > MAX_PARENT_TREE_SLOTS {
-                    return Err("pdfmark /Nums exceeds 65536 parent array entries".into());
-                }
-                let parents = values
-                    .iter()
-                    .map(|value| match value {
-                        Value::Null => Ok(None),
-                        _ => self.structure_object_name(value).map(Some),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                bytes += parents.capacity() * size_of::<Option<ObjectName>>();
-                ParentTreeEntry::Page(parents)
-            } else {
-                ParentTreeEntry::Annotation(self.structure_object_name(value)?)
-            };
-            bytes += 96;
-            rows.insert(key, entry);
-        }
-        Ok((StructureObject::ParentTree(rows), bytes))
+            .ok_or_else(|| format!("{field} requires canonical {{PageN}} in 1..10000"))
     }
 
     fn structure_reference(&self, value: &Value) -> Result<&ObjectName, String> {

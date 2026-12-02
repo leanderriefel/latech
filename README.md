@@ -244,8 +244,8 @@ execution scheduling and math modes, source-page backend integration, real typog
 graphics, bibliographies, and
 auxiliary-file stabilization. The native article profile's bold and
 italic are synthetic styles of its embedded regular font; source PDF bindings
-can select actual distinct Type1 programs. Font
-subsetting/compression, general Unicode shaping, and
+can select actual distinct Type1 programs. The article PDF writer subsets
+supported TrueType fonts. Stream compression, general Unicode shaping, and
 incremental execution/layout remain future work. The native outline renderer is
 unhinted; TrueType instruction execution remains future work too.
 

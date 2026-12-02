@@ -10,6 +10,7 @@ mod associated_files;
 mod class_map;
 mod id_tree;
 mod namespaces;
+mod number_tree;
 mod roles;
 
 use associated_files::StreamObject;
@@ -21,6 +22,9 @@ pub(crate) use class_map::{ClassAttribute, ClassAttributes, ClassMap, ElementCla
 pub(crate) use id_tree::{IdTreeContents, IdTreeNode, StructureId};
 pub(crate) use namespaces::{DirectOrNamed, MAX_NAMESPACE_ENTRIES, NamespaceDictionary};
 use namespaces::{NamespaceRegistry, write_references};
+pub(crate) use number_tree::{
+    NumberTreeContents, NumberTreeNode, NumberTreeValue, PageLabel, PageLabelStyle,
+};
 pub(crate) use roles::{ElementRole, RoleMap, RoleTarget, StructureRole};
 use roles::{RoleResolver, StandardNamespace};
 
@@ -55,6 +59,7 @@ pub(crate) struct CatalogLinks {
     pub mark_info: Option<ObjectName>,
     pub metadata: Option<ObjectName>,
     pub associated_files: Option<ObjectName>,
+    pub page_labels: Option<Box<DirectOrNamed<NumberTreeNode>>>,
 }
 
 pub(crate) enum StructureObject {
@@ -82,7 +87,8 @@ pub(crate) enum StructureObject {
         annotation: ObjectName,
         page: usize,
     },
-    ParentTree(BTreeMap<u32, ParentTreeEntry>),
+    NumberTree(NumberTreeNode),
+    PageLabel(PageLabel),
     MarkInfo {
         marked: bool,
     },
@@ -91,11 +97,6 @@ pub(crate) enum StructureObject {
 pub(crate) enum StructureKid {
     Reference(ObjectName),
     Content { page: usize, mcid: u32 },
-}
-
-pub(crate) enum ParentTreeEntry {
-    Page(Vec<Option<ObjectName>>),
-    Annotation(ObjectName),
 }
 
 enum NamedObject {
@@ -123,6 +124,7 @@ pub(super) struct StructureTree {
     mark_info: Option<ObjectName>,
     metadata: Option<ObjectName>,
     associated_files: Option<ObjectName>,
+    page_labels: Option<Box<DirectOrNamed<NumberTreeNode>>>,
     page_parents: HashMap<usize, u32>,
     coverage: HashMap<usize, PageContentCoverage>,
 }
@@ -211,6 +213,11 @@ impl StructureTree {
             && self.associated_files.replace(name).is_some()
         {
             return Err("duplicate catalog /AF".into());
+        }
+        if let Some(labels) = links.page_labels
+            && self.page_labels.replace(labels).is_some()
+        {
+            return Err("duplicate catalog /PageLabels".into());
         }
         Ok(())
     }
@@ -319,7 +326,7 @@ impl StructureTree {
 
     fn parent_owners<'a>(
         &self,
-        entries: &'a BTreeMap<u32, ParentTreeEntry>,
+        entries: &'a BTreeMap<u32, NumberTreeValue>,
         page_count: usize,
     ) -> Result<ParentOwners<'a>, String> {
         let mut pages_by_key = HashMap::new();
@@ -348,10 +355,16 @@ impl StructureTree {
         let mut parents = ParentOwners::default();
         for (&key, entry) in entries {
             let slots = match entry {
-                ParentTreeEntry::Page(slots) => slots,
-                ParentTreeEntry::Annotation(owner) => {
+                NumberTreeValue::PageOwners(slots) => slots,
+                NumberTreeValue::Reference(owner) => {
                     parents.annotations.insert(key, owner);
                     continue;
+                }
+                NumberTreeValue::Label(_) => {
+                    return Err(
+                        "pdfmark /ParentTree /Nums entries require page or annotation owners"
+                            .into(),
+                    );
                 }
             };
             let page = pages_by_key
@@ -399,6 +412,7 @@ impl StructureTree {
         root: &'a ObjectName,
         page_count: usize,
         mut seen: HashSet<&'a ObjectName>,
+        structure_target: Option<&ObjectName>,
     ) -> Result<PdfVersion, String> {
         let StructureObject::Root {
             kids,
@@ -411,7 +425,11 @@ impl StructureTree {
         else {
             return Err("catalog /StructTreeRoot must reference a structure tree root".into());
         };
-        let StructureObject::ParentTree(entries) = self.object(parent_tree)? else {
+        let StructureObject::NumberTree(NumberTreeNode {
+            limits: None,
+            contents: NumberTreeContents::Nums(entries),
+        }) = self.object(parent_tree)?
+        else {
             return Err("/ParentTree must reference a number tree with /Nums".into());
         };
         seen.extend([root, parent_tree]);
@@ -547,6 +565,9 @@ impl StructureTree {
                     .into(),
             );
         }
+        if let Some(target) = structure_target {
+            self.validate_structure_destination(target, &hierarchy)?;
+        }
         seen.extend(hierarchy);
         if let Some(id_tree) = id_tree {
             self.validate_id_tree(id_tree, &mut seen, identifiers)?;
@@ -554,11 +575,28 @@ impl StructureTree {
         if seen.len() != self.indices.len() {
             return Err("pdfmark structure object is unreachable from the catalog".into());
         }
-        Ok(if namespaces.is_some() {
+        Ok(if namespaces.is_some() || structure_target.is_some() {
             PdfVersion::V2_0
         } else {
             PdfVersion::V1_7
         })
+    }
+
+    fn validate_structure_destination(
+        &self,
+        target: &ObjectName,
+        hierarchy: &HashSet<&ObjectName>,
+    ) -> Result<(), String> {
+        match self.object(target) {
+            Ok(StructureObject::Element { .. }) if hierarchy.contains(target) => Ok(()),
+            Ok(StructureObject::Element { .. }) => Err(format!(
+                "pdfmark /OpenAction /SD target {target} must be linked through /StructTreeRoot /K"
+            )),
+            Ok(_) => Err(format!(
+                "pdfmark /OpenAction /SD target {target} must be a /StructElem"
+            )),
+            Err(error) => Err(format!("pdfmark /OpenAction /SD target {target}: {error}")),
+        }
     }
 
     pub(super) fn finish(
@@ -567,7 +605,8 @@ impl StructureTree {
         pages: &[(u32, u32)],
         next: &mut u32,
         catalog: &mut Vec<u8>,
-    ) -> Result<(), String> {
+        structure_target: Option<&ObjectName>,
+    ) -> Result<Option<u32>, String> {
         if let Some(name) = &self.metadata {
             let NamedObject::Stream(stream) = self.named_object(name)? else {
                 return Err("catalog /Metadata must reference a /stream object".into());
@@ -588,9 +627,10 @@ impl StructureTree {
             },
             None => false,
         };
-        let associated = self.associated_objects()?;
+        let mut associated = self.associated_objects()?;
+        self.validate_page_labels(pages.len(), &mut associated)?;
         if let Some(root) = &self.root {
-            pdf.require_version(self.validate(root, pages.len(), associated)?);
+            pdf.require_version(self.validate(root, pages.len(), associated, structure_target)?);
             if let Some(page) = (0..pages.len())
                 .find(|page| self.coverage.get(page).is_some_and(|c| c.overlapping_paint))
             {
@@ -600,6 +640,9 @@ impl StructureTree {
                 ));
             }
         } else {
+            if structure_target.is_some() {
+                return Err("pdfmark /OpenAction /SD requires a catalog /StructTreeRoot".into());
+            }
             if !self.page_parents.is_empty() {
                 return Err("linked pdfmark structure requires a catalog /StructTreeRoot".into());
             }
@@ -666,6 +709,16 @@ impl StructureTree {
         if let Some(name) = &self.associated_files {
             pdf.require_version(PdfVersion::V2_0);
             put!(catalog, " /AF {} 0 R", id(name));
+        }
+        if let Some(labels) = self.page_labels.as_deref() {
+            catalog.extend_from_slice(b" /PageLabels ");
+            match labels {
+                DirectOrNamed::Direct(node) => {
+                    node.write(catalog, id);
+                    catalog.extend_from_slice(b" >>");
+                }
+                DirectOrNamed::Named(name) => put!(catalog, "{} 0 R", id(name)),
+            }
         }
 
         let mut body = Vec::new();
@@ -777,31 +830,13 @@ impl StructureTree {
                         pages[page].0
                     );
                 }
-                StructureObject::ParentTree(entries) => {
-                    body.extend_from_slice(b"<< /Nums [");
-                    for (key, entry) in entries {
-                        put!(body, " {key}");
-                        match entry {
-                            ParentTreeEntry::Page(slots) => {
-                                body.extend_from_slice(b" [");
-                                for owner in slots {
-                                    match owner {
-                                        Some(owner) => put!(body, " {} 0 R", id(&owner)),
-                                        None => body.extend_from_slice(b" null"),
-                                    }
-                                }
-                                body.extend_from_slice(b" ]");
-                            }
-                            ParentTreeEntry::Annotation(owner) => put!(body, " {} 0 R", id(&owner)),
-                        }
-                    }
-                    body.extend_from_slice(b" ]");
-                }
+                StructureObject::NumberTree(node) => node.write(&mut body, id),
+                StructureObject::PageLabel(label) => label.write(&mut body),
                 StructureObject::MarkInfo { marked } => put!(body, "<< /Marked {marked}"),
             }
             body.extend_from_slice(b" >>\n");
             pdf.object(ids[slot], &body);
         }
-        Ok(())
+        Ok(structure_target.map(id))
     }
 }

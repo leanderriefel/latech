@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::font_outline::{Affine, PreparedOutline, RasterBudget, prepare_outline};
-use crate::math::{escape_xml, parse_with_display};
+use crate::math::{MathPiece, escape_xml, parse_with_display};
 use crate::tex::NativeMathCapture;
 use crate::{CompileError, Font, Origin, RasterGlyph, RasterOptions, SourceMap, Span, TexEngine};
 
@@ -126,7 +126,7 @@ pub fn render_math_raster_with_font(
     }
     let mut budget = RasterBudget::new(MAX_WORK);
     let mut glyphs = BTreeMap::new();
-    let mut draws = Vec::<(PreparedOutline, Origin, [u8; 4])>::new();
+    let mut draws = Vec::<(PreparedOutline, &MathPiece)>::new();
     let mut points = 0_usize;
     let mut edge_count = 0_usize;
     let pixels = options.pixels_per_em;
@@ -141,9 +141,6 @@ pub fn render_math_raster_with_font(
         return Err(failure("positioned glyph limit exceeded".into()));
     }
     for piece in &value.pieces {
-        let color = piece
-            .color
-            .map_or(options.color, |color| color.rgba(options.color[3]));
         let origin = piece.origin;
         if let std::collections::btree_map::Entry::Vacant(entry) = glyphs.entry(piece.glyph_id) {
             let outline = font.outline(piece.glyph_id).map_err(|message| {
@@ -185,7 +182,7 @@ pub fn render_math_raster_with_font(
             }
             if let Some(ink) = prepared.bounds() {
                 extend(&mut bounds, ink);
-                draws.push((prepared, origin, color));
+                draws.push((prepared, piece));
             }
         }
     }
@@ -235,18 +232,28 @@ pub fn render_math_raster_with_font(
         color: options.color,
         subpixel_rows: options.subpixel_rows,
     };
-    for (prepared, origin, color) in &draws {
-        let image = prepared
-            .rasterize(
-                RasterOptions {
-                    color: *color,
-                    ..paint_options
-                },
+    for draw in draws.chunk_by(|(_, a), (_, b)| a.assembled && b.assembled && a.range == b.range) {
+        let (_, piece) = &draw[0];
+        let raster_options = RasterOptions {
+            color: piece
+                .color
+                .map_or(options.color, |color| color.rgba(options.color[3])),
+            ..paint_options
+        };
+        let image = if let [(outline, _)] = draw {
+            outline.rasterize(raster_options, &mut budget)
+        } else {
+            PreparedOutline::rasterize_assembly(
+                draw.iter().map(|(outline, _)| outline),
+                raster_options,
                 &mut budget,
+                MAX_DIMENSION,
+                MAX_PIXELS,
             )
-            .map_err(|message| {
-                source_map.error(*origin, format!("math glyph raster: {message}"))
-            })?;
+        }
+        .map_err(|message| {
+            source_map.error(piece.origin, format!("math glyph raster: {message}"))
+        })?;
         blit(
             &mut rgba,
             width,

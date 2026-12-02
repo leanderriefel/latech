@@ -8,7 +8,9 @@ mod catalog;
 pub(crate) mod date;
 pub(crate) mod structure;
 pub(crate) mod text;
-pub(super) use catalog::{DocumentLanguage, PageMode};
+pub(super) use catalog::{
+    DocumentLanguage, GoToAction, GoToDestination, OpenAction, PageMode, StructureDestination,
+};
 use structure::{CatalogLinks, ObjectName, StructureMark, StructureTree};
 
 #[derive(Default)]
@@ -140,14 +142,14 @@ pub(super) struct Outline {
 #[derive(Default)]
 pub(super) struct DocumentView {
     pub mode: Option<PageMode>,
-    pub destination: Option<Destination>,
+    pub open_action: Option<OpenAction>,
 }
 
 impl DocumentView {
     fn apply(&mut self, update: Self) {
         self.mode = update.mode.or(self.mode);
-        if let Some(destination) = update.destination {
-            self.destination = Some(destination);
+        if let Some(action) = update.open_action {
+            self.open_action = Some(action);
         }
     }
 }
@@ -308,7 +310,16 @@ impl MarkWriter {
 
         let mut catalog = Vec::new();
         let explicit_metadata = self.structure.has_explicit_metadata();
-        self.structure.finish(&mut pdf, pages, next, &mut catalog)?;
+        let structure_id = self.structure.finish(
+            &mut pdf,
+            pages,
+            next,
+            &mut catalog,
+            self.view
+                .open_action
+                .as_ref()
+                .and_then(OpenAction::structure_target),
+        )?;
         if !explicit_metadata && let Some(uuid) = self.document_uuid {
             uuid.write_xmp(&mut pdf, &mut catalog, next)?;
         }
@@ -316,9 +327,9 @@ impl MarkWriter {
             let id = allocate_id(next)?;
             body.clear();
             body.extend_from_slice(b"<< /Names [");
-            for (name, destination) in self.destinations {
+            for (name, destination) in &self.destinations {
                 body.push(b' ');
-                string(&mut body, &name);
+                string(&mut body, name);
                 body.push(b' ');
                 destination.write(&mut body, pages)?;
             }
@@ -365,9 +376,9 @@ impl MarkWriter {
             catalog.extend_from_slice(b" /Lang ");
             string(&mut catalog, language.as_bytes());
         }
-        if let Some(destination) = self.view.destination {
+        if let Some(action) = self.view.open_action {
             catalog.extend_from_slice(b" /OpenAction ");
-            destination.write(&mut catalog, pages)?;
+            action.write(&mut catalog, pages, &self.destinations, structure_id)?;
         }
 
         let info_id = if self.info.is_empty() {
@@ -394,8 +405,15 @@ impl Destination {
         let &(page_id, _) = pages
             .get(self.page_index)
             .ok_or_else(|| format!("pdfmark references missing page {}", self.page_index + 1))?;
-        put!(out, "[{page_id} 0 R");
-        match self.view {
+        self.view.write_on(out, page_id);
+        Ok(())
+    }
+}
+
+impl View {
+    fn write_on(&self, out: &mut Vec<u8>, target: u32) {
+        put!(out, "[{target} 0 R");
+        match self {
             View::Fit => out.extend_from_slice(b" /Fit"),
             View::Xyz(components) => {
                 out.extend_from_slice(b" /XYZ");
@@ -409,7 +427,6 @@ impl Destination {
             }
         }
         out.push(b']');
-        Ok(())
     }
 }
 

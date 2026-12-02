@@ -89,9 +89,9 @@ use **Select flat bundle files** to select both files in
 
 For installed LaTeX projects, the bundle manifest can map virtual path names to
 relative bundle files in `files` and `binaryFiles`. Supply TeX resources in
-`files`, and font metrics, Type1 programs, encodings, and dvips headers in
-`binaryFiles`. Set `searchRoots`, `fontMap`, `encodings`, `backend`, and
-`psHeaders` as required by the job. The source job inherits the input mode of
+`files`, and font metrics, Type1 programs, encodings, Unicode maps, and dvips
+headers in `binaryFiles`. Set `searchRoots`, `fontMap`, `encodings`, `unicodeMap`,
+`backend`, and `psHeaders` as required by the job. The source job inherits the input mode of
 the format. Read the [source-format API](../packages/latech-math/README.md)
 for the available options and resource limits.
 

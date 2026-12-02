@@ -1083,37 +1083,89 @@ impl PreparedOutline {
         options: RasterOptions,
         budget: &mut RasterBudget,
     ) -> Result<RasterGlyph, String> {
-        let Some(bounds) = self.bounds else {
-            return Ok(RasterGlyph {
-                width: 0,
-                height: 0,
-                left: 0,
-                top: 0,
-                advance: 0.0,
-                rgba: Vec::new(),
-            });
-        };
-        let left = bounds[0].floor();
-        let top = bounds[1].floor();
-        let width = (bounds[2].ceil() - left) as usize;
-        let height = (bounds[3].ceil() - top) as usize;
-        if width > 4096 || height > 4096 || width.checked_mul(height).is_none_or(|n| n > MAX_PIXELS)
-        {
-            return Err("glyph raster dimensions exceed the pixel limit".into());
+        let (mut result, origin) =
+            raster_target(self.bounds.unwrap_or_default(), 4096, MAX_PIXELS)?;
+        if result.width != 0 && result.height != 0 {
+            outline_coverage(&mut result, &self.edges, options, budget, origin)?;
         }
-        let mut result = RasterGlyph {
+        Ok(result)
+    }
+
+    pub(crate) fn rasterize_assembly<'a>(
+        outlines: impl Clone + ExactSizeIterator<Item = &'a Self>,
+        options: RasterOptions,
+        budget: &mut RasterBudget,
+        max_dimension: usize,
+        max_pixels: usize,
+    ) -> Result<RasterGlyph, String> {
+        let bounds = outlines
+            .clone()
+            .filter_map(Self::bounds)
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+            .unwrap_or_default();
+        let (mut result, origin) = raster_target(bounds, max_dimension, max_pixels)?;
+        if result.width != 0 && result.height != 0 {
+            let edge_count = outlines.clone().map(Self::edge_count).sum();
+            let mut windings = vec![0_i32; outlines.len()];
+            let mut filled = 0;
+            let edges = outlines
+                .enumerate()
+                .flat_map(|(part, outline)| outline.edges.iter().map(move |edge| (edge, part)));
+            coverage::<_, true>(
+                &mut result,
+                edges,
+                edge_count,
+                options,
+                budget,
+                origin,
+                |part, direction| {
+                    // Individual nonzero fills form a union, even with opposite windings.
+                    let winding = &mut windings[part];
+                    let inside = *winding != 0;
+                    *winding += direction;
+                    filled += usize::from(*winding != 0);
+                    filled -= usize::from(inside);
+                    filled != 0
+                },
+            )?;
+        }
+        Ok(result)
+    }
+}
+
+fn raster_target(
+    bounds: [f32; 4],
+    max_dimension: usize,
+    max_pixels: usize,
+) -> Result<(RasterGlyph, [f32; 2]), String> {
+    let left = bounds[0].floor();
+    let top = bounds[1].floor();
+    let width = (bounds[2].ceil() - left) as usize;
+    let height = (bounds[3].ceil() - top) as usize;
+    if width > max_dimension
+        || height > max_dimension
+        || width.checked_mul(height).is_none_or(|n| n > max_pixels)
+    {
+        return Err("glyph raster dimensions exceed the pixel limit".into());
+    }
+    Ok((
+        RasterGlyph {
             width: width as u32,
             height: height as u32,
             left: left as i32,
             top: -(top as i32),
             advance: 0.0,
             rgba: Vec::new(),
-        };
-        if width != 0 && height != 0 {
-            coverage(&mut result, &self.edges, options, budget, [left, top])?;
-        }
-        Ok(result)
-    }
+        },
+        [left, top],
+    ))
 }
 
 pub(crate) fn prepare_outline(
@@ -1459,22 +1511,46 @@ fn raster(
     if let Some(failure) = failure {
         return Err(failure);
     }
-    coverage(&mut result, &edges, options, &mut budget, [0.0, 0.0])?;
+    outline_coverage(&mut result, &edges, options, &mut budget, [0.0, 0.0])?;
     Ok(result)
 }
 
-fn coverage(
+fn outline_coverage(
     result: &mut RasterGlyph,
     edges: &[Edge],
     options: RasterOptions,
     budget: &mut RasterBudget,
     origin: [f32; 2],
 ) -> Result<(), String> {
+    let mut winding = 0_i32;
+    coverage::<_, false>(
+        result,
+        edges.iter().map(|edge| (edge, ())),
+        edges.len(),
+        options,
+        budget,
+        origin,
+        |(), direction| {
+            winding += direction;
+            winding != 0
+        },
+    )
+}
+
+fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
+    result: &mut RasterGlyph,
+    edges: impl Clone + Iterator<Item = (&'a Edge, Group)>,
+    edge_count: usize,
+    options: RasterOptions,
+    budget: &mut RasterBudget,
+    origin: [f32; 2],
+    mut update_winding: impl FnMut(Group, i32) -> bool,
+) -> Result<(), String> {
     let width = result.width as usize;
     let height = result.height as usize;
     let rows = usize::from(options.subpixel_rows);
-    let mut critical = Vec::with_capacity(edges.len() * 2);
-    for edge in edges {
+    let mut critical = Vec::with_capacity(edge_count * 2);
+    for (edge, _) in edges.clone() {
         critical.push(edge.y0);
         critical.push(edge.y1);
     }
@@ -1485,27 +1561,30 @@ fn coverage(
     )?;
     critical.sort_unstable_by(f32::total_cmp);
     critical.dedup();
-    let scan_work = height
-        .checked_mul(rows + 1)
-        .and_then(|n| n.checked_add(critical.len()))
-        .and_then(|n| n.checked_mul(edges.len()))
+    // Assembly parts span many rows. Charge the row filter here and sample
+    // only the retained edges in the row's crossing budget below.
+    let edge_scans = if ASSEMBLY {
+        Some(height)
+    } else {
+        height
+            .checked_mul(rows + 1)
+            .and_then(|n| n.checked_add(critical.len()))
+    };
+    let scan_work = edge_scans
+        .and_then(|n| n.checked_mul(edge_count))
         .ok_or("glyph raster scan work overflow")?;
     budget.charge(scan_work)?;
     result.rgba.resize(width * height * 4, 0);
     let mut coverage = vec![0.0_f32; width];
-    let mut crossings = Vec::<(f32, i32)>::with_capacity(edges.len());
-    let mut row_edges = Vec::<&Edge>::new();
+    let mut crossings = Vec::<(f32, i32, Group)>::with_capacity(edge_count);
+    let mut row_edges = Vec::new();
     let mut cuts = Vec::new();
     for row in 0..height {
         coverage.fill(0.0);
         let low = origin[1] + row as f32;
         let high = low + 1.0;
-        // Every sample lies within this row, including rounded midpoints at
-        // its boundaries. Retain original edge
-        // order and the conservative full-edge scan charge above; skipping
-        // impossible crossings must not expand the accepted work budget.
         row_edges.clear();
-        row_edges.extend(edges.iter().filter(|edge| {
+        row_edges.extend(edges.clone().filter(|(edge, _)| {
             (edge.y0 <= high && edge.y1 >= low) || (edge.y1 <= high && edge.y0 >= low)
         }));
         cuts.clear();
@@ -1521,14 +1600,17 @@ fn coverage(
         )?;
         cuts.sort_unstable_by(f32::total_cmp);
         cuts.dedup();
+        if ASSEMBLY {
+            budget.charge(cuts.len().saturating_sub(1).saturating_mul(row_edges.len()))?;
+        }
         for interval in cuts.windows(2) {
             crossings.clear();
             let y = (interval[0] + interval[1]) * 0.5;
             let weight = (interval[1] - interval[0]) * rows as f32;
-            for edge in &row_edges {
+            for &(edge, group) in &row_edges {
                 if (edge.y0 <= y && y < edge.y1) || (edge.y1 <= y && y < edge.y0) {
                     let x = edge.x0 + (y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0);
-                    crossings.push((x - origin[0], if edge.y1 > edge.y0 { 1 } else { -1 }));
+                    crossings.push((x - origin[0], if edge.y1 > edge.y0 { 1 } else { -1 }, group));
                 }
             }
             budget.charge(
@@ -1537,10 +1619,10 @@ fn coverage(
                     .saturating_mul(crossings.len().max(1).ilog2() as usize + 1),
             )?;
             crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut winding = 0_i32;
+            let mut inside = false;
             let mut start = 0.0_f32;
-            for &(x, direction) in &crossings {
-                if winding != 0 {
+            for &(x, direction, group) in &crossings {
+                if inside {
                     let from = start.max(0.0).min(width as f32);
                     let to = x.max(0.0).min(width as f32);
                     if to > from {
@@ -1555,10 +1637,10 @@ fn coverage(
                         }
                     }
                 }
-                winding += direction;
+                inside = update_winding(group, direction);
                 start = x;
             }
-            if winding != 0 {
+            if inside {
                 return Err("unbalanced glyph raster winding".into());
             }
         }

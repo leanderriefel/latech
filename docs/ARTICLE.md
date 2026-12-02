@@ -246,10 +246,12 @@ mid-word splitting, kerning, shaping, or font ligature substitution.
 
 PDF 1.7 uses classic cross-reference offsets, uncompressed streams, explicit
 advances and ToUnicode maps. The default TrueType path uses Type 0 / Identity-H,
-CIDFontType2 and a CID-to-glyph map. The unmodified 603,444-byte pinned Libertinus
-Serif Regular font is embedded once. `compile --font <font.ttf|font.otf>` selects
-another static face. CFF1 uses CIDFontType0 and its actual name-keyed/CID-keyed
-mapping; see [CFF embedding and limits](CFF.md#pdf-embedding).
+CIDFontType2 and a CID-to-glyph map. The compiler embeds the painted TrueType
+glyphs, their composite components, and the missing-glyph entry in one font
+program. A font that disallows subsetting, has unsupported tables, or yields no
+size savings keeps its complete program. `compile --font <font.ttf|font.otf>`
+selects another static face. CFF1 uses CIDFontType0 and the original program's
+character collection. See [CFF embedding and limits](CFF.md#pdf-embedding).
 Styles and mathematical rules use positioned native drawing commands. Empty bodies
 produce a valid blank page. Font provenance and OFL license are in `assets/fonts/`.
 
@@ -260,6 +262,6 @@ shaping and full font sanitization remain separate work.
 Compiler/core/PDF/CLI have zero external dependencies and no external TeX process.
 Styled/math boxes, source trees, and invocation traces allocate; ordinary text
 uses merged spans and a single-style PDF fast path. Whole-buffer compiler execution
-and layout are rebuilt on each request. Font subsetting/compression, allocation
+and layout are rebuilt on each request. Stream compression, allocation
 profiling, reusable execution checkpoints, and comparative engine benchmarks remain
 work items. See [verification](VERIFICATION.md) and [the editor](EDITOR.md).
