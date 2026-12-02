@@ -50,6 +50,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\mathrm{d}x`, `\text{for all }` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
+| Brace accents | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}` |
 | Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix` |
 | Piecewise functions and aligned equations | `cases`, `aligned` |
 
@@ -57,6 +58,10 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 surrounding math style. All four branches must be braced and valid. To attach a
 script to the entire selected list, group the choice as in
 `{\mathchoice{D}{T}{S}{SS}}^2`.
+
+Brace accents render their bodies in display style. Add an annotation with
+`^` or `_`. Annotations stack by default. Use `\nolimits` for side placement
+or `\displaylimits` to stack annotations only in display style.
 
 `\mathrm` sets Latin letters upright. `\text` and `\operatorname` accept
 plain text groups with escaped TeX punctuation, such as `\text{A \& B}`.

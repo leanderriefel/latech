@@ -80,11 +80,12 @@ const tableEnvironments: Record<string, TableEnvironment | undefined> =
     aligned: [TableLayout.Aligned],
   });
 
-interface Operator {
-  markup: string;
-  fixedLimitsMarkup: string;
-  movableLimits: boolean;
-}
+type LimitPlacement = "side" | "movable" | "fixed";
+
+type Operator = { markup: string } & (
+  | { defaultLimits: "fixed" }
+  | { defaultLimits: "side" | "movable"; fixedLimitsMarkup: string }
+);
 
 type Atom = string | Operator;
 
@@ -239,6 +240,16 @@ for (const [command, character] of Object.entries(delimiters)) {
   }
 }
 
+function brace(body: string, above: boolean): Operator {
+  const displayBody = '<mstyle scriptlevel="0" displaystyle="true">' + body + "</mstyle>";
+  const symbol = '<mo stretchy="true">' +
+    (above ? "⏞" : "⏟") + "</mo>";
+  const markup = above
+    ? '<mover accent="true">' + displayBody + symbol + "</mover>"
+    : '<munder accentunder="true">' + displayBody + symbol + "</munder>";
+  return { markup, defaultLimits: "fixed" };
+}
+
 function operator(text: string, movableLimits: boolean, large = false): Operator {
   const attributes = large
     ? ' form="prefix" largeop="true"'
@@ -246,7 +257,7 @@ function operator(text: string, movableLimits: boolean, large = false): Operator
   return {
     markup: token("mo", text, attributes + (movableLimits ? ' movablelimits="true"' : "")),
     fixedLimitsMarkup: token("mo", text, attributes + ' movablelimits="false"'),
-    movableLimits,
+    defaultLimits: movableLimits ? "movable" : "side",
   };
 }
 
@@ -465,7 +476,7 @@ class Parser {
   ): string {
     const argumentStyle = scriptStyle(style);
     const op = typeof atom === "string" ? undefined : atom;
-    let placement = op?.movableLimits ? "movable" : "side";
+    let placement: LimitPlacement = op?.defaultLimits ?? "side";
     let sub: string | undefined;
     let sup: string | undefined;
     for (;;) {
@@ -508,9 +519,16 @@ class Parser {
       code = this.skipSpace();
     }
 
-    let base = placement === "fixed" ? op!.fixedLimitsMarkup : markup(atom);
-    if (placement === "movable" && op && !op.movableLimits) {
-      base = base.replace(' form="prefix"', ' form="prefix" movablelimits="true"');
+    const braceOperator = op?.defaultLimits === "fixed";
+    let base = markup(atom);
+    if (braceOperator) {
+      if (placement === "movable") placement = style === MathStyle.Display ? "fixed" : "side";
+    } else if (op) {
+      if (placement === "fixed") {
+        base = op.fixedLimitsMarkup;
+      } else if (placement === "movable" && op.defaultLimits === "side") {
+        base = base.replace(' form="prefix"', ' form="prefix" movablelimits="true"');
+      }
     }
     if (sub === undefined && sup === undefined) return base;
     if (placement === "side") {
@@ -518,9 +536,14 @@ class Parser {
       if (sup === undefined) return "<msub>" + base + sub + "</msub>";
       return "<msubsup>" + base + sub + sup + "</msubsup>";
     }
-    if (sub === undefined) return "<mover>" + base + sup + "</mover>";
-    if (sup === undefined) return "<munder>" + base + sub + "</munder>";
-    return "<munderover>" + base + sub + sup + "</munderover>";
+    if (sub === undefined) {
+      return (braceOperator ? '<mover accent="false">' : "<mover>") + base + sup + "</mover>";
+    }
+    if (sup === undefined) {
+      return (braceOperator ? '<munder accentunder="false">' : "<munder>") + base + sub + "</munder>";
+    }
+    const opening = braceOperator ? '<munderover accent="false" accentunder="false">' : "<munderover>";
+    return opening + base + sub + sup + "</munderover>";
   }
 
   private readCommand(
@@ -578,6 +601,14 @@ class Parser {
         return "<mtext>" + this.readText(depth + 1) + "</mtext>";
       case "operatorname":
         return operator(this.readText(depth + 1), false);
+      case "overbrace":
+      case "underbrace": {
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\" + name, start);
+        }
+        const body = this.readArgument(depth + 1, roman, MathStyle.Display, AtomContext.SimpleArgument);
+        return brace(body, name === "overbrace");
+      }
       case "underline":
         return '<munder accentunder="true">' + this.readArgument(depth + 1, roman, style) +
           '<mo stretchy="true">‾</mo></munder>';
