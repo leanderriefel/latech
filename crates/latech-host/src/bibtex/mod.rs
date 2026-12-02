@@ -3,6 +3,7 @@
 mod auxiliary;
 mod bib;
 mod files;
+mod log;
 mod style;
 
 use std::{
@@ -13,10 +14,11 @@ use std::{
 
 pub use latech_core::Severity;
 use latech_core::Span;
+use log::JobLog;
 
 pub use auxiliary::{AuxPlan, read_aux};
 pub use bib::{Entry, ReadData, ReadSchema, Value, read_databases};
-pub use files::{FileJob, Publication, write_bibliography};
+pub use files::{FileJob, JobStatus, Publication, write_bibliography};
 pub use style::{StyleOutput, run_style};
 
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -28,6 +30,7 @@ const MAX_CITATIONS: usize = 100_000;
 #[derive(Debug)]
 pub struct InputFile {
     path: Arc<Path>,
+    logical_name: Option<Vec<u8>>,
     bytes: Vec<u8>,
 }
 
@@ -35,8 +38,15 @@ impl InputFile {
     pub fn new(path: impl Into<PathBuf>, bytes: Vec<u8>) -> Self {
         Self {
             path: Arc::from(path.into()),
+            logical_name: None,
             bytes,
         }
+    }
+
+    fn name(&self) -> &[u8] {
+        self.logical_name
+            .as_deref()
+            .unwrap_or_else(|| self.path.as_os_str().as_encoded_bytes())
     }
 
     fn location(&self, start: usize, end: usize) -> Location {
@@ -90,22 +100,53 @@ pub struct Outcome<T> {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Debug, Default)]
-struct Diagnostics(Vec<Diagnostic>);
+#[derive(Default)]
+struct Diagnostics<'a> {
+    items: Vec<Diagnostic>,
+    log: Option<&'a mut JobLog>,
+}
 
-impl Diagnostics {
+impl<'a> Diagnostics<'a> {
+    fn new(log: Option<&'a mut JobLog>) -> Self {
+        Self {
+            items: Vec::new(),
+            log,
+        }
+    }
+
     fn push(&mut self, severity: Severity, location: Location, message: impl Into<String>) {
-        if self.0.len() < MAX_DIAGNOSTICS {
-            self.0.push(Diagnostic {
+        self.push_with(severity, location, message, |log, item| {
+            log.diagnostic(item.severity, item.message.as_bytes());
+        });
+    }
+
+    fn push_with(
+        &mut self,
+        severity: Severity,
+        location: Location,
+        message: impl Into<String>,
+        record: impl FnOnce(&mut JobLog, &Diagnostic),
+    ) {
+        if self.items.len() < MAX_DIAGNOSTICS {
+            let item = Diagnostic {
                 severity,
                 location,
                 message: message.into(),
-            });
-        } else if self.0.len() == MAX_DIAGNOSTICS {
-            self.0.push(Diagnostic {
+            };
+            if let Some(log) = self.log.as_deref_mut() {
+                record(log, &item);
+            }
+            self.items.push(item);
+        } else if self.items.len() == MAX_DIAGNOSTICS {
+            let message = "bibliography diagnostic limit exceeded";
+            if let Some(log) = self.log.as_deref_mut() {
+                log.stop();
+                log.diagnostic(Severity::Error, message.as_bytes());
+            }
+            self.items.push(Diagnostic {
                 severity: Severity::Error,
                 location,
-                message: "bibliography diagnostic limit exceeded".into(),
+                message: message.into(),
             });
         }
     }
@@ -115,13 +156,13 @@ impl Diagnostics {
     }
 
     fn exceeded(&self) -> bool {
-        self.0.len() > MAX_DIAGNOSTICS
+        self.items.len() > MAX_DIAGNOSTICS
     }
 
     fn finish<T>(self, data: Option<T>) -> Outcome<T> {
         Outcome {
             data: if self.exceeded() { None } else { data },
-            diagnostics: self.0,
+            diagnostics: self.items,
         }
     }
 }
@@ -161,10 +202,12 @@ impl InputBudget {
         }
         self.files += 1;
         let file = resolve(reference, limit).map_err(|error| {
-            Failure::syntax(
-                reference.location.clone(),
-                format!("could not read {kind} {:?}: {error}", show(&reference.name)),
-            )
+            let message = format!("could not read {kind} {:?}: {error}", show(&reference.name));
+            if input_error(&error) {
+                Failure::syntax(reference.location.clone(), message)
+            } else {
+                Failure::host(reference.location.clone(), message)
+            }
         })?;
         if file.bytes.len() > limit {
             return Err(Failure::limit(
@@ -179,10 +222,18 @@ impl InputBudget {
 
 type ScanResult<T> = Result<T, Failure>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailureKind {
+    Input,
+    Host,
+    Limit,
+}
+
 struct Failure {
     location: Location,
     message: String,
-    stop_job: bool,
+    kind: FailureKind,
+    classic: Option<&'static str>,
 }
 
 impl Failure {
@@ -190,20 +241,59 @@ impl Failure {
         Self {
             location,
             message: message.into(),
-            stop_job: false,
+            kind: FailureKind::Input,
+            classic: None,
+        }
+    }
+
+    fn host(location: Location, message: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Host,
+            ..Self::syntax(location, message)
         }
     }
 
     fn limit(location: Location, message: impl Into<String>) -> Self {
         Self {
-            stop_job: true,
+            kind: FailureKind::Limit,
             ..Self::syntax(location, message)
         }
     }
 
-    fn report(self, diagnostics: &mut Diagnostics) {
-        diagnostics.push(Severity::Error, self.location, self.message);
+    fn classic(mut self, message: &'static str) -> Self {
+        self.classic = Some(message);
+        self
     }
+
+    fn stops_job(&self) -> bool {
+        self.kind != FailureKind::Input
+    }
+
+    fn report(self, diagnostics: &mut Diagnostics<'_>) {
+        self.report_with(diagnostics, |log, item, classic| {
+            log.diagnostic(Severity::Error, classic.unwrap_or(&item.message).as_bytes());
+        });
+    }
+
+    fn report_with(
+        self,
+        diagnostics: &mut Diagnostics<'_>,
+        record: impl FnOnce(&mut JobLog, &Diagnostic, Option<&'static str>),
+    ) {
+        diagnostics.push_with(Severity::Error, self.location, self.message, |log, item| {
+            if self.kind != FailureKind::Input {
+                log.stop();
+            }
+            record(log, item, self.classic);
+        });
+    }
+}
+
+fn input_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+    )
 }
 
 fn show(bytes: &[u8]) -> std::borrow::Cow<'_, str> {

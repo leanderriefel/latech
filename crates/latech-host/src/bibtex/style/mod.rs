@@ -7,8 +7,8 @@ mod text;
 use std::{collections::HashMap, sync::Arc};
 
 use super::{
-    Diagnostics, Entry, Failure, InputFile, Location, MAX_INPUT_BYTES, Outcome, ReadData,
-    ReadSchema, ScanResult, show,
+    Diagnostics, Entry, Failure, InputFile, JobLog, Location, MAX_INPUT_BYTES, Outcome, ReadData,
+    ReadSchema, ScanResult, log::SourceLines, show,
 };
 use builtins::{BUILTINS, Builtin};
 use output::Output;
@@ -38,7 +38,16 @@ pub fn run_style(
     min_crossrefs: usize,
     read: impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>,
 ) -> Outcome<StyleOutput> {
-    let mut machine = Machine::new(min_crossrefs);
+    run_style_recorded(style, min_crossrefs, None, |schema, _| read(schema))
+}
+
+pub(super) fn run_style_recorded(
+    style: InputFile,
+    min_crossrefs: usize,
+    log: Option<&mut JobLog>,
+    read: impl FnOnce(&ReadSchema<'_>, Option<&mut JobLog>) -> Outcome<ReadData>,
+) -> Outcome<StyleOutput> {
+    let mut machine = Machine::new(min_crossrefs, log);
     let result = if style.bytes.len() > MAX_INPUT_BYTES {
         Err(Failure::limit(
             style.location(0, 0),
@@ -47,17 +56,16 @@ pub fn run_style(
     } else {
         machine.run(&style, read)
     };
-    let data = match result {
-        Ok(()) => Some(StyleOutput {
-            bbl: machine.output.bytes,
-            messages: machine.messages,
-        }),
-        Err(failure) => {
-            failure.report(&mut machine.diagnostics);
-            None
-        }
-    };
-    machine.diagnostics.finish(data)
+    if let Err(failure) = result {
+        machine.report_failure(failure, &style);
+        machine.record_statistics();
+        return machine.diagnostics.finish(None);
+    }
+    machine.record_statistics();
+    machine.diagnostics.finish(Some(StyleOutput {
+        bbl: machine.output.bytes,
+        messages: machine.messages,
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +120,7 @@ struct Entries {
     preambles: Vec<super::Value>,
 }
 
-struct Machine {
+struct Machine<'a> {
     symbols: HashMap<Vec<u8>, Symbol>,
     functions: Vec<Arc<[Instruction]>>,
     field_names: Vec<Vec<u8>>,
@@ -127,15 +135,17 @@ struct Machine {
     row: Option<usize>,
     stack: Vec<Literal>,
     empty: Bytes,
-    diagnostics: Diagnostics,
+    diagnostics: Diagnostics<'a>,
+    command_end: usize,
+    builtin_calls: [usize; BUILTINS.len()],
     output: Output,
     messages: Vec<Vec<u8>>,
     steps: usize,
     text_bytes: usize,
 }
 
-impl Machine {
-    fn new(min_crossrefs: usize) -> Self {
+impl<'a> Machine<'a> {
+    fn new(min_crossrefs: usize, log: Option<&'a mut JobLog>) -> Self {
         let mut symbols: HashMap<_, _> = BUILTINS
             .iter()
             .map(|&(name, builtin)| (name.to_vec(), Symbol::Builtin(builtin)))
@@ -161,7 +171,9 @@ impl Machine {
             row: None,
             stack: Vec::new(),
             empty: Arc::from([]),
-            diagnostics: Diagnostics::default(),
+            diagnostics: Diagnostics::new(log),
+            command_end: 0,
+            builtin_calls: [0; BUILTINS.len()],
             output: Output::default(),
             messages: Vec::new(),
             steps: 0,
@@ -172,11 +184,12 @@ impl Machine {
     fn run(
         &mut self,
         style: &InputFile,
-        read: impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>,
+        read: impl FnOnce(&ReadSchema<'_>, Option<&mut JobLog>) -> Outcome<ReadData>,
     ) -> ScanResult<()> {
         let mut read = Some(read);
         let mut parser = Parser::new(style);
         while let Some((command, location)) = parser.command()? {
+            self.command_end = parser.offset();
             self.command(command, &location, &mut read)?;
             if self.diagnostics.exceeded() {
                 return Ok(());
@@ -195,7 +208,7 @@ impl Machine {
         &mut self,
         command: Command<'_>,
         location: &Location,
-        read: &mut Option<impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>>,
+        read: &mut Option<impl FnOnce(&ReadSchema<'_>, Option<&mut JobLog>) -> Outcome<ReadData>>,
     ) -> ScanResult<()> {
         match command {
             Command::Entry {
@@ -275,7 +288,7 @@ impl Machine {
     fn read(
         &mut self,
         location: &Location,
-        read: &mut Option<impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>>,
+        read: &mut Option<impl FnOnce(&ReadSchema<'_>, Option<&mut JobLog>) -> Outcome<ReadData>>,
     ) -> ScanResult<()> {
         let Some(read) = read.take() else {
             return Err(Failure::syntax(
@@ -299,15 +312,22 @@ impl Machine {
             .iter()
             .map(|(name, text)| (name.as_slice(), text.as_ref()))
             .collect();
-        let outcome = read(&ReadSchema {
-            fields: &fields,
-            macros: &macros,
-            entry_types: &entry_types,
-            min_crossrefs: self.min_crossrefs,
-        });
+        let outcome = read(
+            &ReadSchema {
+                fields: &fields,
+                macros: &macros,
+                entry_types: &entry_types,
+                min_crossrefs: self.min_crossrefs,
+            },
+            self.diagnostics.log.as_deref_mut(),
+        );
         for diagnostic in outcome.diagnostics {
-            self.diagnostics
-                .push(diagnostic.severity, diagnostic.location, diagnostic.message);
+            self.diagnostics.push_with(
+                diagnostic.severity,
+                diagnostic.location,
+                diagnostic.message,
+                |_, _| {},
+            );
         }
         let Some(data) = outcome.data else {
             return Err(Failure::syntax(
@@ -461,6 +481,9 @@ impl Machine {
             self.charge(1, &location)?;
             let value = match symbol {
                 Symbol::Builtin(builtin) => {
+                    if self.diagnostics.log.is_some() {
+                        self.builtin_calls[builtin as usize] += 1;
+                    }
                     let Some(next) = self.builtin(builtin, &location, depth)? else {
                         return Ok(());
                     };
@@ -512,6 +535,68 @@ impl Machine {
                 self.charge(1, &instruction.location)?;
                 self.push(literal.clone(), &instruction.location)
             }
+        }
+    }
+
+    fn report_failure(&mut self, failure: Failure, style: &InputFile) {
+        let active = self.row.and_then(|index| {
+            self.entries
+                .as_ref()
+                .map(|entries| &entries.rows[index].input.key)
+        });
+        let command_end = self.command_end;
+        failure.report_with(&mut self.diagnostics, |log, item, classic| {
+            let message = classic.unwrap_or(&item.message).as_bytes();
+            if let Some(key) = active {
+                log.line(&[message, b" for entry ", key]);
+                let (number, _, _) = SourceLines::new(&style.bytes).at(command_end);
+                let line = number.to_string();
+                log.line(&[
+                    b"while executing---line ",
+                    line.as_bytes(),
+                    b" of file ",
+                    style.name(),
+                ]);
+            } else {
+                log.line(&[message]);
+            }
+        });
+    }
+
+    fn record_statistics(&mut self) {
+        let Some(log) = self.diagnostics.log.as_deref_mut() else {
+            return;
+        };
+        if let Some(entries) = &self.entries {
+            let count = entries.rows.len();
+            let entry = if count == 1 { "entry" } else { "entries" };
+            log.line(&[format!("You've used {count} {entry},").as_bytes()]);
+        }
+        // A quotation occupies a marker and a reference. Each definition ends with a marker.
+        let locations = self
+            .functions
+            .iter()
+            .map(|function| {
+                1 + function
+                    .iter()
+                    .map(|instruction| {
+                        if matches!(instruction.operation, Operation::Push(Literal::Function(_))) {
+                            2
+                        } else {
+                            1
+                        }
+                    })
+                    .sum::<usize>()
+            })
+            .sum::<usize>();
+        log.line(&[format!("            {locations} wiz_defined-function locations,").as_bytes()]);
+        let total: usize = self.builtin_calls.iter().sum();
+        log.line(&[
+            format!("and the built_in function-call counts, {total} in all, are:").as_bytes(),
+        ]);
+        for &(name, builtin) in BUILTINS {
+            let count = self.builtin_calls[builtin as usize].to_string();
+            log.line(&[name, b" -- ", count.as_bytes()]);
         }
     }
 

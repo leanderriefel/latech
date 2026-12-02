@@ -1,6 +1,7 @@
 use super::{output_identity, same_identity};
 use latech_core::SourceMap;
 use std::{
+    collections::HashSet,
     error::Error,
     fmt, fs,
     io::{self, Write},
@@ -51,6 +52,57 @@ pub fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
         io::ErrorKind::AlreadyExists,
         "could not allocate an output temporary file",
     ))
+}
+
+pub(crate) fn publish_byte_files(
+    outputs: &[(&Path, &[u8])],
+    inputs: &HashSet<PathBuf>,
+    retained_output: Option<&Path>,
+) -> io::Result<Vec<String>> {
+    let protected = inputs
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(retained_output)
+        .map(|path| {
+            let identity = output_identity(path).map_err(io::Error::other)?;
+            let id = existing_file_id(&identity)?;
+            Ok((identity, id))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut validated = Vec::with_capacity(outputs.len());
+    let mut payloads = Vec::with_capacity(outputs.len());
+    for &(path, bytes) in outputs {
+        let identity = output_identity(path).map_err(io::Error::other)?;
+        let destination = Destination::new(path.to_owned(), &identity).map_err(io::Error::other)?;
+        let id = destination.original_id();
+        let aliases = |(other, other_id): &(PathBuf, Option<platform::FileId>)| {
+            same_identity(other, &identity) || (id.is_some() && id == *other_id)
+        };
+        if protected.iter().any(aliases) {
+            return Err(io::Error::other(format!(
+                "output path refers to an input or retained destination: {}",
+                path.display()
+            )));
+        }
+        if validated.iter().any(aliases) {
+            return Err(io::Error::other(format!(
+                "output destinations collide: {}",
+                path.display()
+            )));
+        }
+        validated.push((identity, id));
+        payloads.push((destination, bytes));
+    }
+    transaction::publish(payloads).map_err(io::Error::other)
+}
+
+fn existing_file_id(path: &Path) -> io::Result<Option<platform::FileId>> {
+    match platform::inspect(path) {
+        Ok((metadata, id)) if platform::is_regular(&metadata) => Ok(id),
+        Ok(_) => Ok(None),
+        Err(error) if crate::missing_input(&error, path) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Validate every destination before a successful job starts replacing files.

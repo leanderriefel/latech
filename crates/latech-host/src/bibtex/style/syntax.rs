@@ -53,6 +53,10 @@ impl<'a> Parser<'a> {
         }
     }
 
+    pub(super) fn offset(&self) -> usize {
+        self.offset
+    }
+
     pub(super) fn command(&mut self) -> ScanResult<Option<(Command<'a>, Location)>> {
         self.skip();
         if self.peek().is_none() {

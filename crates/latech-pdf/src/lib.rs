@@ -5,7 +5,7 @@ use std::{
     io::Write,
 };
 
-use latech_core::{Document, Font, FontOutlineFormat};
+use latech_core::{Document, Font, FontOutlineFormat, Line, TextRun};
 
 const MAX_CIDS: usize = 65_534;
 const MAX_PAGE_POINTS: f32 = 14_400.0;
@@ -38,67 +38,149 @@ pub use source::{
     render_source, render_source_with_specials,
 };
 
-/// Serialize laid-out pages with the complete static TrueType or OpenType CFF1
-/// font embedded. Each used Unicode scalar gets its own dense text code and
-/// ToUnicode entry; CFF CIDs follow the actual font's character collection.
-pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
-    validate_document(document)?;
-    let units = font.units_per_em();
-    if units == 0 {
-        return Err("font has zero units per em".into());
-    }
-    if font.data().is_empty() {
-        return Err("font data is empty".into());
-    }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct GlyphKey {
+    text: Option<char>,
+    glyph_id: u16,
+}
 
-    let mut chars = BTreeMap::new();
-    let mut validated_glyphs = BTreeSet::new();
-    for page in &document.pages {
-        for line in &page.lines {
-            // Positioned lines also contain unpainted source placeholders for
-            // native rules, glue and empty boxes. Embed only painted glyphs.
-            let positioned = line.positioned || !line.runs.is_empty();
-            let painted = line
-                .runs
-                .iter()
-                .map(|run| &line.text[run.range.start..run.range.end]);
-            let plain = (!positioned).then_some(line.text.as_str()).into_iter();
-            for ch in painted.chain(plain).flat_map(str::chars) {
-                if !chars.contains_key(&ch) {
-                    if chars.len() == MAX_CIDS {
-                        return Err("document uses more than 65534 distinct characters".into());
+struct CodedGlyph {
+    code: u16,
+    advance: u16,
+}
+
+struct GlyphCodes {
+    plain: BTreeMap<char, u16>,
+    positioned: BTreeMap<GlyphKey, CodedGlyph>,
+    actual_text: bool,
+}
+
+impl GlyphCodes {
+    fn collect(document: &Document<'_>, font: &Font<'_>) -> Result<Self, String> {
+        let mut keys = BTreeSet::new();
+        let mut plain_glyphs = BTreeMap::new();
+        for page in &document.pages {
+            for line in &page.lines {
+                if !line.positioned && line.runs.is_empty() {
+                    collect_plain_glyphs(&line.text, font, &mut plain_glyphs, &mut keys)?;
+                    continue;
+                }
+                for cluster in glyph_clusters(line) {
+                    let text = &line.text[cluster[0].range.start..cluster[0].range.end];
+                    if cluster[0].glyph_id.is_none() {
+                        collect_plain_glyphs(text, font, &mut plain_glyphs, &mut keys)?;
+                        continue;
                     }
-                    let glyph = font
-                        .glyph(ch)
-                        .ok_or_else(|| format!("font has no glyph for U+{:04X}", ch as u32))?;
-                    if glyph.id == 0 {
-                        return Err(format!(
-                            "font maps U+{:04X} to the missing glyph",
-                            ch as u32
-                        ));
+                    let character = text.chars().next().expect("validated positioned character");
+                    for (index, run) in cluster.iter().enumerate() {
+                        let glyph_id = run.glyph_id.expect("positioned glyph cluster");
+                        insert_glyph_key(
+                            &mut keys,
+                            GlyphKey {
+                                text: (index == 0).then_some(character),
+                                glyph_id,
+                            },
+                        )?;
                     }
-                    if validated_glyphs.insert(glyph.id) {
-                        font.outline(glyph.id).map_err(|error| {
-                            format!("font outline for U+{:04X}: {error}", ch as u32)
-                        })?;
-                    }
-                    chars.insert(ch, (glyph.id, glyph.advance));
                 }
             }
         }
+
+        let mut validated = BTreeSet::new();
+        let mut logical_glyphs = BTreeSet::new();
+        let mut logical_count = 0;
+        let mut positioned = BTreeMap::new();
+        for (index, key) in keys.into_iter().enumerate() {
+            let glyph = font
+                .glyph_by_id(key.glyph_id)
+                .filter(|glyph| glyph.id != 0)
+                .ok_or_else(|| format!("invalid PDF glyph identifier {}", key.glyph_id))?;
+            if validated.insert(glyph.id) {
+                font.outline(glyph.id)
+                    .map_err(|error| format!("font outline for glyph {}: {error}", glyph.id))?;
+            }
+            if key.text.is_some() {
+                let _ = logical_glyphs.insert(glyph.id);
+                logical_count += 1;
+            }
+            positioned.insert(
+                key,
+                CodedGlyph {
+                    code: u16::try_from(index + 1).expect("glyph code limit checked"),
+                    advance: glyph.advance,
+                },
+            );
+        }
+        let plain = plain_glyphs
+            .into_iter()
+            .map(|(character, glyph_id)| {
+                let code = positioned[&GlyphKey {
+                    text: Some(character),
+                    glyph_id,
+                }]
+                    .code;
+                (character, code)
+            })
+            .collect();
+
+        // Some readers cache ToUnicode by CFF CID. Preserve logical text when
+        // distinct text codes select one CID.
+        let actual_text = font.outline_format() == FontOutlineFormat::Cff1
+            && logical_count != logical_glyphs.len();
+        Ok(Self {
+            plain,
+            positioned,
+            actual_text,
+        })
     }
-    let mut cids = BTreeMap::new();
-    for (index, ch) in chars.keys().enumerate() {
-        cids.insert(
-            *ch,
-            u16::try_from(index + 1).expect("CID limit checked above"),
-        );
+}
+
+fn glyph_clusters(line: &Line) -> impl Iterator<Item = &[TextRun]> {
+    line.runs
+        .chunk_by(|a, b| a.glyph_id.is_some() && b.glyph_id.is_some() && a.range == b.range)
+}
+
+fn insert_glyph_key(keys: &mut BTreeSet<GlyphKey>, key: GlyphKey) -> Result<(), String> {
+    keys.insert(key);
+    if keys.len() > MAX_CIDS {
+        return Err("document uses more than 65534 distinct glyph codes".into());
     }
-    // Some readers cache ToUnicode by CID rather than by text code. When
-    // distinct scalars share one CFF glyph/CID, retain the exact logical text
-    // in marked content as well as the standards-required per-code CMap.
-    let actual_text =
-        font.outline_format() == FontOutlineFormat::Cff1 && chars.len() != validated_glyphs.len();
+    Ok(())
+}
+
+fn collect_plain_glyphs(
+    text: &str,
+    font: &Font<'_>,
+    plain: &mut BTreeMap<char, u16>,
+    keys: &mut BTreeSet<GlyphKey>,
+) -> Result<(), String> {
+    for character in text.chars() {
+        if let std::collections::btree_map::Entry::Vacant(entry) = plain.entry(character) {
+            let glyph = font
+                .glyph(character)
+                .ok_or_else(|| format!("font has no glyph for U+{:04X}", character as u32))?;
+            insert_glyph_key(
+                keys,
+                GlyphKey {
+                    text: Some(character),
+                    glyph_id: glyph.id,
+                },
+            )?;
+            entry.insert(glyph.id);
+        }
+    }
+    Ok(())
+}
+
+/// Serialize laid-out pages with the static TrueType or OpenType CFF1 font.
+/// Text codes retain the logical character and select the physical glyph.
+pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, String> {
+    if !document.matches_paint_font(font) {
+        return Err("PDF paint font differs from the document layout font".into());
+    }
+    validate_document(document)?;
+    let units = font.units_per_em();
+    let codes = GlyphCodes::collect(document, font)?;
 
     let page_count = document.pages.len();
     if page_count > (u32::MAX as usize - 8) / 2 {
@@ -115,7 +197,7 @@ pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
     pdf.object(2, &pages);
 
     if font.outline_format() == FontOutlineFormat::Cff1 {
-        cff::write_font(&mut pdf, font, &chars, &cids)?;
+        cff::write_font(&mut pdf, font, &codes.positioned)?;
     } else {
         let name = pdf_name(font.postscript_name());
         let mut type0 = Vec::new();
@@ -130,13 +212,13 @@ pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
             cidfont,
             "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 5 0 R /DW 1000 /CIDToGIDMap 7 0 R /W ["
         );
-        if !chars.is_empty() {
+        if !codes.positioned.is_empty() {
             cidfont.extend_from_slice(b" 1 [");
-            for (_, advance) in chars.values() {
+            for glyph in codes.positioned.values() {
                 put!(
                     cidfont,
                     " {:.8}",
-                    f64::from(*advance) * 1000.0 / f64::from(units)
+                    f64::from(glyph.advance) * 1000.0 / f64::from(units)
                 );
             }
             cidfont.extend_from_slice(b" ]");
@@ -167,14 +249,14 @@ pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
         pdf.object(5, &descriptor);
         pdf.stream(6, font.data(), Some(font.data().len()));
 
-        let mut cid_to_gid = Vec::with_capacity((chars.len() + 1) * 2);
+        let mut cid_to_gid = Vec::with_capacity((codes.positioned.len() + 1) * 2);
         cid_to_gid.extend_from_slice(&[0, 0]);
-        for (gid, _) in chars.values() {
-            cid_to_gid.extend_from_slice(&gid.to_be_bytes());
+        for key in codes.positioned.keys() {
+            cid_to_gid.extend_from_slice(&key.glyph_id.to_be_bytes());
         }
         pdf.stream(7, &cid_to_gid, None);
     }
-    pdf.stream(8, &unicode_cmap(&cids), None);
+    pdf.stream(8, &unicode_cmap(&codes.positioned), None);
 
     for (index, page) in document.pages.iter().enumerate() {
         let page_id = 9 + index * 2;
@@ -193,58 +275,13 @@ pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
 
         let mut content = Vec::new();
         for rule in &page.rules {
-            put!(
-                content,
-                "{:.5} {:.5} {:.5} {:.5} re f\n",
-                rule.x,
-                rule.y,
-                rule.width,
-                rule.height
-            );
+            paint_rule(&mut content, rule, rule.x, rule.y);
         }
         for line in &page.lines {
             if line.positioned || !line.runs.is_empty() {
-                for run in &line.runs {
-                    let text = &line.text[run.range.start..run.range.end];
-                    put!(
-                        content,
-                        "q {:.5} w BT /F1 {:.5} Tf {} Tr {:.5} 0 {:.5} {:.5} {:.5} {:.5} Tm ",
-                        run.size * 0.025,
-                        run.size,
-                        if run.bold { 2 } else { 0 },
-                        run.x_scale,
-                        if run.italic { 0.2 * run.x_scale } else { 0.0 },
-                        run.y_scale,
-                        line.x + run.x,
-                        line.y + run.y
-                    );
-                    if actual_text {
-                        actual_text_show(&mut content, text, &cids, line.extra_space, run.size);
-                        content.extend_from_slice(b"ET Q\n");
-                        continue;
-                    }
-                    content.extend_from_slice(b"[<");
-                    for ch in text.chars() {
-                        hex_u16(&mut content, cids[&ch]);
-                        if ch == ' ' && line.extra_space > 0.0 {
-                            put!(
-                                content,
-                                "> {:.8} <",
-                                -f64::from(line.extra_space) * 1000.0 / f64::from(run.size)
-                            );
-                        }
-                    }
-                    content.extend_from_slice(b">] TJ ET Q\n");
-                }
+                paint_positioned_line(&mut content, line, &codes);
                 for rule in &line.rules {
-                    put!(
-                        content,
-                        "{:.5} {:.5} {:.5} {:.5} re f\n",
-                        line.x + rule.x,
-                        line.y + rule.y,
-                        rule.width,
-                        rule.height
-                    );
+                    paint_rule(&mut content, rule, line.x + rule.x, line.y + rule.y);
                 }
                 continue;
             }
@@ -255,11 +292,11 @@ pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
                 line.x,
                 line.y
             );
-            if actual_text {
+            if codes.actual_text {
                 actual_text_show(
                     &mut content,
                     &line.text,
-                    &cids,
+                    |ch| codes.plain[&ch],
                     line.extra_space,
                     document.font_size,
                 );
@@ -269,14 +306,14 @@ pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
             if line.extra_space == 0.0 || !line.text.contains(' ') {
                 content.push(b'<');
                 for ch in line.text.chars() {
-                    hex_u16(&mut content, cids[&ch]);
+                    hex_u16(&mut content, codes.plain[&ch]);
                 }
                 content.extend_from_slice(b"> Tj ET\n");
             } else {
                 content.push(b'[');
                 content.push(b'<');
                 for ch in line.text.chars() {
-                    hex_u16(&mut content, cids[&ch]);
+                    hex_u16(&mut content, codes.plain[&ch]);
                     if ch == ' ' {
                         // TJ displacements are in thousandths of text space; negative moves right.
                         put!(
@@ -298,10 +335,79 @@ pub fn render(document: &Document, font: &Font<'_>) -> Result<Vec<u8>, String> {
     pdf.finish()
 }
 
+fn paint_positioned_line(out: &mut Vec<u8>, line: &Line, codes: &GlyphCodes) {
+    for cluster in glyph_clusters(line) {
+        let text = &line.text[cluster[0].range.start..cluster[0].range.end];
+        let assembled = cluster.len() > 1;
+        if assembled {
+            begin_actual_text(out, text);
+            out.push(b'\n');
+        }
+        for (index, run) in cluster.iter().enumerate() {
+            out.extend_from_slice(b"q ");
+            if let Some(color) = run.color {
+                paint_color(out, color, run.bold);
+            }
+            put!(
+                out,
+                "{:.5} w BT /F1 {:.5} Tf {} Tr {:.5} 0 {:.5} {:.5} {:.5} {:.5} Tm ",
+                run.size * 0.025,
+                run.size,
+                if run.bold { 2 } else { 0 },
+                run.x_scale,
+                if run.italic { 0.2 * run.x_scale } else { 0.0 },
+                run.y_scale,
+                line.x + run.x,
+                line.y + run.y
+            );
+            let positioned_code = run.glyph_id.map(|glyph_id| {
+                let key = GlyphKey {
+                    text: if index == 0 {
+                        text.chars().next()
+                    } else {
+                        None
+                    },
+                    glyph_id,
+                };
+                codes.positioned[&key].code
+            });
+            let code = |ch| positioned_code.unwrap_or_else(|| codes.plain[&ch]);
+            if codes.actual_text && !assembled {
+                actual_text_show(out, text, code, line.extra_space, run.size);
+            } else {
+                out.extend_from_slice(b"[<");
+                for ch in text.chars() {
+                    hex_u16(out, code(ch));
+                    if ch == ' ' && line.extra_space > 0.0 {
+                        put!(
+                            out,
+                            "> {:.8} <",
+                            -f64::from(line.extra_space) * 1000.0 / f64::from(run.size)
+                        );
+                    }
+                }
+                out.extend_from_slice(b">] TJ ");
+            }
+            out.extend_from_slice(b"ET Q\n");
+        }
+        if assembled {
+            out.extend_from_slice(b"EMC\n");
+        }
+    }
+}
+
+fn begin_actual_text(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(b"/Span << /ActualText <FEFF");
+    for unit in text.encode_utf16() {
+        hex_u16(out, unit);
+    }
+    out.extend_from_slice(b"> >> BDC");
+}
+
 fn actual_text_show(
     out: &mut Vec<u8>,
     text: &str,
-    codes: &BTreeMap<char, u16>,
+    code: impl Fn(char) -> u16,
     extra_space: f32,
     size: f32,
 ) {
@@ -313,15 +419,10 @@ fn actual_text_show(
             .nth(8192)
             .map_or(remaining.len(), |(offset, _)| offset);
         let chunk = &remaining[..end];
-        out.extend_from_slice(b"/Span << /ActualText <FEFF");
+        begin_actual_text(out, chunk);
+        out.extend_from_slice(b" [<");
         for ch in chunk.chars() {
-            for unit in ch.encode_utf16(&mut [0; 2]) {
-                hex_u16(out, *unit);
-            }
-        }
-        out.extend_from_slice(b"> >> BDC [<");
-        for ch in chunk.chars() {
-            hex_u16(out, codes[&ch]);
+            hex_u16(out, code(ch));
             if ch == ' ' && extra_space > 0.0 {
                 put!(
                     out,
@@ -335,7 +436,31 @@ fn actual_text_show(
     }
 }
 
-fn validate_document(document: &Document) -> Result<(), String> {
+fn paint_color(content: &mut Vec<u8>, color: latech_core::RgbColor, stroke: bool) {
+    let [red, green, blue] = color.channels().map(|channel| f64::from(channel) / 255.0);
+    put!(content, "{red:.8} {green:.8} {blue:.8} rg ");
+    if stroke {
+        put!(content, "{red:.8} {green:.8} {blue:.8} RG ");
+    }
+}
+
+fn paint_rule(content: &mut Vec<u8>, rule: &latech_core::Rule, x: f32, y: f32) {
+    if let Some(color) = rule.color {
+        content.extend_from_slice(b"q ");
+        paint_color(content, color, false);
+    }
+    put!(
+        content,
+        "{x:.5} {y:.5} {:.5} {:.5} re f\n",
+        rule.width,
+        rule.height
+    );
+    if rule.color.is_some() {
+        content.extend_from_slice(b"Q\n");
+    }
+}
+
+fn validate_document(document: &Document<'_>) -> Result<(), String> {
     if !document.page_width.is_finite()
         || !document.page_height.is_finite()
         || document.page_width <= 0.0
@@ -367,7 +492,10 @@ fn validate_document(document: &Document) -> Result<(), String> {
                 return Err("line geometry must be finite and within PDF page limits".into());
             }
             for run in &line.runs {
-                if line.text.get(run.range.start..run.range.end).is_none()
+                let Some(text) = line.text.get(run.range.start..run.range.end) else {
+                    return Err("invalid positioned text run".into());
+                };
+                if (run.glyph_id.is_some() && text.chars().count() != 1)
                     || !run.x.is_finite()
                     || !run.y.is_finite()
                     || !run.size.is_finite()
@@ -403,18 +531,20 @@ fn validate_rule(rule: &latech_core::Rule) -> Result<(), String> {
     Ok(())
 }
 
-fn unicode_cmap(cids: &BTreeMap<char, u16>) -> Vec<u8> {
+fn unicode_cmap(codes: &BTreeMap<GlyphKey, CodedGlyph>) -> Vec<u8> {
     let mut out = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechToUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n".to_vec();
-    let mut entries = cids.iter();
-    let mut remaining = cids.len();
+    let mut entries = codes
+        .iter()
+        .filter_map(|(key, glyph)| key.text.map(|text| (text, glyph.code)));
+    let mut remaining = entries.clone().count();
     while remaining != 0 {
         let count = remaining.min(100);
         put!(out, "{count} beginbfchar\n");
         for (ch, cid) in entries.by_ref().take(count) {
             out.push(b'<');
-            hex_u16(&mut out, *cid);
+            hex_u16(&mut out, cid);
             out.extend_from_slice(b"> <");
-            let cp = *ch as u32;
+            let cp = ch as u32;
             if cp <= 0xFFFF {
                 hex_u16(&mut out, cp as u16);
             } else {

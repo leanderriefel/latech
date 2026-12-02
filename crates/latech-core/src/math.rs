@@ -1,10 +1,13 @@
 //! Native mathematical layout and semantic MathML from executed TeX tokens.
-//! Geometry is shared by PDF and SVG; this is a bounded compatibility profile,
-//! not an implementation of arbitrary LaTeX packages or OpenType MATH layout.
+//! SVG, raster and article PDF share the same positioned mathematics.
+mod color;
+
+pub use color::RgbColor;
+
 use crate::article_parse::push_run;
 use crate::{
-    CatCode, CompileError, Font, FontOutlineFormat, Origin, SourceMap, SourceRun, Span, TexToken,
-    TexTokenKind,
+    CatCode, CompileError, Font, FontOutlineFormat, Glyph, MathConstant, MathDirection, MathTable,
+    Origin, SourceMap, SourceRun, Span, TexToken, TexTokenKind,
 };
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -14,7 +17,9 @@ const MAX_MATH_NESTING: usize = 32;
 
 #[derive(Debug, Clone)]
 pub(crate) struct MathPiece {
+    pub glyph_id: u16,
     pub range: Span,
+    pub origin: Origin,
     pub x: f32,
     pub y: f32,
     pub size: f32,
@@ -22,6 +27,7 @@ pub(crate) struct MathPiece {
     pub bold: bool,
     pub x_scale: f32,
     pub y_scale: f32,
+    pub color: Option<RgbColor>,
 }
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MathRule {
@@ -29,6 +35,7 @@ pub(crate) struct MathRule {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub color: Option<RgbColor>,
 }
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MathBox {
@@ -635,6 +642,8 @@ const COMMANDS: &[&str] = &[
     "biggm",
     "Biggm",
     "text",
+    "textcolor",
+    "color",
     "mbox",
     "operatorname",
     "mathrm",
@@ -791,6 +800,74 @@ enum Stop {
     Cell(Origin),
     Substack(Origin),
 }
+#[derive(Clone, Copy)]
+struct MathContext {
+    style: MathStyle,
+    color: Option<RgbColor>,
+}
+
+enum MathDeclaration {
+    Color,
+    BeginGroup,
+    EndGroup,
+}
+
+impl MathDeclaration {
+    fn from_name(name: Option<&str>) -> Option<Self> {
+        match name {
+            Some("color") => Some(Self::Color),
+            Some("begingroup") => Some(Self::BeginGroup),
+            Some("endgroup") => Some(Self::EndGroup),
+            _ => None,
+        }
+    }
+}
+
+fn token_name(token: TexToken, map: &SourceMap) -> Option<&str> {
+    match token.kind {
+        TexTokenKind::Control(id) => map.names.get(id as usize).map(String::as_str),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_explicit_group(token: TexToken, map: &SourceMap) -> bool {
+    matches!(token_name(token, map), Some("begingroup" | "endgroup"))
+}
+
+fn omit_inert_groups(tokens: &[TexToken], map: &SourceMap) -> Vec<TexToken> {
+    let mut groups = Vec::<(usize, bool)>::new();
+    let mut visible = vec![true; tokens.len()];
+    for (index, token) in tokens.iter().copied().enumerate() {
+        match MathDeclaration::from_name(token_name(token, map)) {
+            Some(MathDeclaration::BeginGroup) => groups.push((index, false)),
+            Some(MathDeclaration::EndGroup) => {
+                if let Some((start, false)) = groups.pop() {
+                    visible[start] = false;
+                    visible[index] = false;
+                }
+            }
+            Some(MathDeclaration::Color) => {
+                if let Some((_, has_color)) = groups.last_mut() {
+                    *has_color = true;
+                }
+            }
+            None => {}
+        }
+    }
+    tokens
+        .iter()
+        .copied()
+        .zip(visible)
+        .filter_map(|(token, keep)| keep.then_some(token))
+        .collect()
+}
+
+struct ExplicitGroup {
+    origin: Origin,
+    color: Option<RgbColor>,
+    changed_paint: bool,
+}
+
 struct Parser<'a, 'f> {
     tokens: &'a [TexToken],
     cursor: usize,
@@ -798,8 +875,11 @@ struct Parser<'a, 'f> {
     map: &'a SourceMap,
     // Unselected choices still parse, without looking up glyphs.
     font: Option<&'f Font<'f>>,
+    math: Option<MathTable<'f>>,
     style: MathStyle,
     variant: Variant,
+    color: Option<RgbColor>,
+    explicit_groups: Vec<ExplicitGroup>,
     // CFF has no glyf header bounds. Cache only its decoded ink bounds for this
     // expression, with the same aggregate point budget as the visual renderers.
     cff_bounds: RefCell<(BTreeMap<u16, [f32; 4]>, usize)>,
@@ -809,10 +889,7 @@ impl Parser<'_, '_> {
         self.map.error(origin, message)
     }
     fn name(&self, token: TexToken) -> Option<&str> {
-        match token.kind {
-            TexTokenKind::Control(id) => self.map.names.get(id as usize).map(String::as_str),
-            _ => None,
-        }
+        token_name(token, self.map)
     }
     fn skip_spaces(&mut self) {
         while self
@@ -866,6 +943,60 @@ impl Parser<'_, '_> {
         cache.1 = points;
         Ok(bounds)
     }
+    fn axis_height(&self) -> f32 {
+        let axis = self.font.zip(self.math).map_or(0.25, |(font, math)| {
+            f32::from(math.constants().get(MathConstant::AxisHeight))
+                / f32::from(font.units_per_em())
+        });
+        axis * self.style.em()
+    }
+
+    fn display_glyph(
+        &self,
+        font: &Font<'_>,
+        glyph: Glyph,
+        origin: Origin,
+    ) -> Result<Glyph, CompileError> {
+        let Some(math) = self.math else {
+            return Ok(glyph);
+        };
+        let minimum = math.constants().display_operator_min_height();
+        let Some(construction) = math
+            .variants()
+            .construction(glyph.id, MathDirection::Vertical)
+        else {
+            return Ok(glyph);
+        };
+        let Some(candidate) = construction.variants().min_by_key(|variant| {
+            if variant.advance >= minimum {
+                (false, variant.advance)
+            } else {
+                (true, u16::MAX - variant.advance)
+            }
+        }) else {
+            return Ok(glyph);
+        };
+        if candidate.glyph_id == glyph.id {
+            return Ok(glyph);
+        }
+        let base_extent = match construction
+            .variants()
+            .find(|variant| variant.glyph_id == glyph.id)
+        {
+            Some(base) => f32::from(base.advance),
+            None => {
+                let [_, bottom, _, top] = self.glyph_bounds(font, glyph.id, origin)?;
+                (top - bottom) * f32::from(font.units_per_em())
+            }
+        };
+        if base_extent >= f32::from(minimum.min(candidate.advance)) {
+            return Ok(glyph);
+        }
+        font.glyph_by_id(candidate.glyph_id)
+            .filter(|glyph| glyph.id != 0)
+            .ok_or_else(|| self.error(origin, "invalid OpenType display operator glyph"))
+    }
+
     fn glyph(&self, raw: char, origin: Origin, atom_class: Class) -> Result<MathBox, CompileError> {
         let Some(font) = self.font else {
             return Ok(MathBox::default());
@@ -914,6 +1045,11 @@ impl Parser<'_, '_> {
                 ),
             ));
         };
+        let glyph = if atom_class == Class::Op && self.style == MathStyle::Display {
+            self.display_glyph(font, glyph, origin)?
+        } else {
+            glyph
+        };
         let bounds = self.glyph_bounds(font, glyph.id, origin)?;
         let em = self.style.em();
         let text = c.to_string();
@@ -960,7 +1096,9 @@ impl Parser<'_, '_> {
                 linear: false,
             }],
             pieces: vec![MathPiece {
+                glyph_id: glyph.id,
                 range,
+                origin,
                 x: 0.0,
                 y: 0.0,
                 size: em,
@@ -968,6 +1106,7 @@ impl Parser<'_, '_> {
                 bold: matches!(self.variant, Variant::Bold | Variant::BoldItalic),
                 x_scale: 1.0,
                 y_scale: 1.0,
+                color: self.color,
             }],
             width: f32::from(glyph.advance) / f32::from(font.units_per_em()) * em,
             height: bounds[3].max(0.0) * em,
@@ -1045,6 +1184,7 @@ impl Parser<'_, '_> {
                             y: -depth,
                             width: thickness,
                             height: height + depth,
+                            color: self.color,
                         });
                     }
                     if right {
@@ -1053,6 +1193,7 @@ impl Parser<'_, '_> {
                             y: -depth,
                             width: thickness,
                             height: height + depth,
+                            color: self.color,
                         });
                     }
                     if upper {
@@ -1061,6 +1202,7 @@ impl Parser<'_, '_> {
                             y: height - thickness,
                             width,
                             height: thickness,
+                            color: self.color,
                         });
                     }
                     if lower {
@@ -1069,6 +1211,7 @@ impl Parser<'_, '_> {
                             y: -depth,
                             width,
                             height: thickness,
+                            color: self.color,
                         });
                     }
                     value
@@ -1097,6 +1240,7 @@ impl Parser<'_, '_> {
                         y,
                         width: width * 0.86,
                         height: em * 0.035,
+                        color: self.color,
                     });
                     value.depth = (-y).max(value.depth);
                     if matches!(c, '⊊' | '⊋') {
@@ -1188,7 +1332,7 @@ impl Parser<'_, '_> {
                         });
                     let width = body.width.max(mark.width);
                     let x = (width - mark.width) / 2.0;
-                    let y = em * 0.25 - (mark.height - mark.depth) / 2.0;
+                    let y = self.axis_height() - (mark.height - mark.depth) / 2.0;
                     let mut value = MathBox {
                         width,
                         ..MathBox::default()
@@ -1217,6 +1361,7 @@ impl Parser<'_, '_> {
                             y: -value.depth,
                             width: em * 0.04,
                             height: value.height + value.depth,
+                            color: self.color,
                         });
                     }
                     for i in 0..if c == '⊨' { 2 } else { 1 } {
@@ -1225,6 +1370,7 @@ impl Parser<'_, '_> {
                             y: em * (0.2 + i as f32 * 0.14),
                             width: width - em * 0.1 * (count - 1) as f32,
                             height: em * 0.04,
+                            color: self.color,
                         });
                     }
                     value
@@ -1313,6 +1459,7 @@ impl Parser<'_, '_> {
                 y: y + height * i as f32 / steps as f32,
                 width: width / steps as f32 + thickness,
                 height: height / steps as f32 + thickness,
+                color: self.color,
             });
         }
         value.height = value.height.max(y + height + thickness);
@@ -1328,11 +1475,18 @@ impl Parser<'_, '_> {
                 !integral,
                 escape_xml(&c.to_string())
             );
-            if self.style == MathStyle::Display {
+            if self.style == MathStyle::Display && self.math.is_none() {
                 value = value.scaled(if integral { 1.65 } else { 1.4 });
             }
-            // Center operators on the math axis, using actual glyph bounds.
-            let shift = self.style.em() * 0.25 - (value.height - value.depth) / 2.0;
+            let center = if let (Some(font), Some(_), [glyph]) =
+                (self.font, self.math, value.pieces.as_slice())
+            {
+                let [_, bottom, _, top] = self.glyph_bounds(font, glyph.glyph_id, origin)?;
+                (top + bottom) * glyph.size / 2.0
+            } else {
+                (value.height - value.depth) / 2.0
+            };
+            let shift = self.axis_height() - center;
             let width = value.width;
             let mathml = value.mathml.clone();
             let mut centered = MathBox {
@@ -1355,9 +1509,9 @@ impl Parser<'_, '_> {
         Ok(Atom::new(value, atom_class))
     }
     fn atom(&mut self) -> Result<Atom, CompileError> {
-        self.atom_context(false)
+        self.atom_context(None)
     }
-    fn atom_context(&mut self, collect_number: bool) -> Result<Atom, CompileError> {
+    fn atom_context(&mut self, group_floor: Option<usize>) -> Result<Atom, CompileError> {
         self.depth += 1;
         if self.depth > MAX_MATH_NESTING {
             self.depth -= 1;
@@ -1368,9 +1522,11 @@ impl Parser<'_, '_> {
         }
         let style = self.style;
         let variant = self.variant;
-        let result = self.atom_inner(collect_number);
+        let color = self.color;
+        let result = self.atom_inner(group_floor);
         self.style = style;
         self.variant = variant;
+        self.color = color;
         self.depth -= 1;
         result
     }
@@ -1384,7 +1540,57 @@ impl Parser<'_, '_> {
         self.style = previous;
         result
     }
-    fn atom_inner(&mut self, collect_number: bool) -> Result<Atom, CompileError> {
+    fn number(
+        &mut self,
+        head: char,
+        origin: Origin,
+        group_floor: usize,
+    ) -> Result<Atom, CompileError> {
+        let mut value = self.glyph(head, origin, Class::Ord)?;
+        let mut digits = head.to_string();
+        let mut dot = head == '.';
+        while let Some(next) = self.adjacent_token(group_floor)? {
+            let TexTokenKind::Character(c, CatCode::Other) = next.kind else {
+                break;
+            };
+            if !c.is_ascii_digit() && (c != '.' || dot) {
+                break;
+            }
+            dot |= c == '.';
+            self.cursor += 1;
+            value.append(self.glyph(c, next.origin, Class::Ord)?);
+            digits.push(c);
+        }
+        value.mathml = format!("<mn>{digits}</mn>");
+        Ok(Atom::new(value, Class::Ord))
+    }
+    fn decimal_tail(&self) -> bool {
+        let mut tokens = self.tokens[self.cursor..].iter().copied().peekable();
+        while let Some(token) = tokens.next() {
+            if let TexTokenKind::Character(c, CatCode::Other) = token.kind {
+                return c.is_ascii_digit();
+            }
+            match self.name(token) {
+                Some("begingroup" | "endgroup") => {}
+                Some("color") => {
+                    // Color specials preserve spacing but separate script nuclei.
+                    // The math list validates and applies this specification.
+                    if !tokens.by_ref().any(|operand| {
+                        matches!(operand.kind, TexTokenKind::Character(_, CatCode::EndGroup))
+                    }) {
+                        return false;
+                    }
+                    while tokens
+                        .next_if(|next| next.kind == TexTokenKind::Space)
+                        .is_some()
+                    {}
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+    fn atom_inner(&mut self, group_floor: Option<usize>) -> Result<Atom, CompileError> {
         self.skip_spaces();
         let token = self
             .tokens
@@ -1399,22 +1605,10 @@ impl Parser<'_, '_> {
                 Ok(Atom::new(value, Class::Ord))
             }
             TexTokenKind::Character(c, CatCode::Letter | CatCode::Other) => {
-                if collect_number && (c.is_ascii_digit()
-                    || (c == '.' && self.tokens.get(self.cursor).is_some_and(|t| matches!(t.kind, TexTokenKind::Character(d, CatCode::Other) if d.is_ascii_digit())))
-                ) {
-                    let mut value = self.glyph(c, token.origin, Class::Ord)?;
-                    let mut digits = c.to_string();
-                    let mut dot = c == '.';
-                    while let Some(next) = self.tokens.get(self.cursor).copied() {
-                        let TexTokenKind::Character(d, CatCode::Other) = next.kind else { break; };
-                        if !d.is_ascii_digit() && (d != '.' || dot) { break; }
-                        if d == '.' { dot = true; }
-                        self.cursor += 1;
-                        value.append(self.glyph(d, next.origin, Class::Ord)?);
-                        digits.push(d);
-                    }
-                    value.mathml = format!("<mn>{digits}</mn>");
-                    Ok(Atom::new(value, Class::Ord))
+                if let Some(group_floor) = group_floor
+                    && (c.is_ascii_digit() || (c == '.' && self.decimal_tail()))
+                {
+                    self.number(c, token.origin, group_floor)
                 } else {
                     self.symbol(c, token.origin, class(c))
                 }
@@ -1453,6 +1647,16 @@ impl Parser<'_, '_> {
                         self.big_delimiter(&name, token.origin)
                     }
                     "text" | "mbox" => Ok(Atom::new(self.text_argument(token.origin)?, Class::Ord)),
+                    "textcolor" => {
+                        let color = self.color_argument(token.origin)?;
+                        self.color = Some(color);
+                        let mut body = self.argument()?;
+                        body.mathml = color.mathml(&body.mathml);
+                        Ok(Atom::new(body, Class::Ord))
+                    }
+                    "color" => {
+                        Err(self.error(token.origin, "math color declaration requires a math list"))
+                    }
                     "operatorname" => {
                         self.skip_spaces();
                         let starred = self.peek_char('*');
@@ -1623,10 +1827,18 @@ impl Parser<'_, '_> {
                         };
                         let width = self.dimension(&dimension, token.origin)?;
                         self.skip_spaces();
-                        if name == "mskip" && (self.word_ahead("plus") || self.word_ahead("minus")) { return Err(self.error(token.origin, "stretchable mathematical glue is unsupported")); }
+                        if name == "mskip" && (self.word_ahead("plus") || self.word_ahead("minus"))
+                        {
+                            return Err(self.error(
+                                token.origin,
+                                "stretchable mathematical glue is unsupported",
+                            ));
+                        }
                         Ok(Atom::new(self.space(width, token.origin), Class::Space))
                     }
-                    "limits" | "nolimits" | "displaylimits" => Err(self.error(token.origin, "math limits modifier requires an operator")),
+                    "limits" | "nolimits" | "displaylimits" => {
+                        Err(self.error(token.origin, "math limits modifier requires an operator"))
+                    }
                     _ => Err(self.error(
                         token.origin,
                         format!("unsupported mathematical command \\{name}"),
@@ -1749,7 +1961,7 @@ impl Parser<'_, '_> {
             mathml,
             ..MathBox::default()
         };
-        let axis = em * 0.25;
+        let axis = self.axis_height();
         let gap = em * if display { 0.16 } else { 0.1 };
         let ny = axis + gap + numerator.depth;
         let dy = axis - gap - denominator.height;
@@ -1763,6 +1975,7 @@ impl Parser<'_, '_> {
                 y: axis - em * 0.0175,
                 width: width - em * 0.06,
                 height: em * 0.035,
+                color: self.color,
             });
         }
         if binomial {
@@ -1824,6 +2037,7 @@ impl Parser<'_, '_> {
             y: bar_y - em * 0.0175,
             width: width - index_width - root_width * 0.82,
             height: em * 0.035,
+            color: self.color,
         });
         result.height = result.height.max(bar_y + em * 0.0175);
         Ok(Atom::new(result, Class::Ord))
@@ -1876,22 +2090,34 @@ impl Parser<'_, '_> {
         delimiter: Option<(char, Origin)>,
         height: f32,
         depth: f32,
+        color: Option<RgbColor>,
     ) -> Result<MathBox, CompileError> {
         let Some((c, origin)) = delimiter else {
             return Ok(MathBox::default());
         };
         let mut value = self.glyph(c, origin, class(c))?;
-        let axis = self.style.em() * 0.25;
+        let axis = self.axis_height();
         let extent =
             ((height - axis).max(depth + axis) * 2.0 + self.style.em() * 0.12).max(self.style.em());
         let old_extent = (value.height + value.depth).max(0.1);
         value = value.stretch(1.0, (extent / old_extent).max(1.0));
         let y = axis - (value.height - value.depth) / 2.0;
         let width = value.width;
-        let mathml = format!(
+        let mut mathml = format!(
             "<mo fence=\"true\" stretchy=\"true\" symmetric=\"true\" lspace=\"0em\" rspace=\"0em\">{}</mo>",
             escape_xml(&c.to_string())
         );
+        if color != self.color {
+            if let Some(color) = color {
+                mathml = color.mathml(&mathml);
+            }
+            for piece in &mut value.pieces {
+                piece.color = color;
+            }
+            for rule in &mut value.rules {
+                rule.color = color;
+            }
+        }
         let mut result = MathBox {
             width,
             mathml,
@@ -1906,8 +2132,8 @@ impl Parser<'_, '_> {
         left: Option<(char, Origin)>,
         right: Option<(char, Origin)>,
     ) -> Result<MathBox, CompileError> {
-        let mut value = self.delimiter_box(left, body.height, body.depth)?;
-        let closing = self.delimiter_box(right, body.height, body.depth)?;
+        let mut value = self.delimiter_box(left, body.height, body.depth, self.color)?;
+        let closing = self.delimiter_box(right, body.height, body.depth, self.color)?;
         value.append(body);
         value.append(closing);
         value.mathml = format!("<mrow>{}</mrow>", value.mathml);
@@ -1919,14 +2145,15 @@ impl Parser<'_, '_> {
         let mut middles = Vec::new();
         let right;
         loop {
-            segments.push(self.sequence(Stop::Paired(origin))?);
+            let (segment, color) = self.sequence_with_end_color(Stop::Paired(origin))?;
+            segments.push(segment);
             let token = self
                 .tokens
                 .get(self.cursor)
                 .copied()
                 .ok_or_else(|| self.error(origin, "left delimiter has no matching right"))?;
             self.cursor += 1;
-            let delimiter = self.delimiter(token.origin)?;
+            let delimiter = (self.delimiter(token.origin)?, color);
             if self.name(token) == Some("right") {
                 right = delimiter;
                 break;
@@ -1935,16 +2162,17 @@ impl Parser<'_, '_> {
         }
         let height = segments.iter().map(|v| v.height).fold(0.0, f32::max);
         let depth = segments.iter().map(|v| v.depth).fold(0.0, f32::max);
-        let mut value = self.delimiter_box(left, height, depth)?;
+        let mut value = self.delimiter_box(left, height, depth, self.color)?;
         for (i, segment) in segments.into_iter().enumerate() {
             if i > 0 {
                 value.width += self.style.em() * 0.16;
-                value.append(self.delimiter_box(middles[i - 1], height, depth)?);
+                let (delimiter, color) = middles[i - 1];
+                value.append(self.delimiter_box(delimiter, height, depth, color)?);
                 value.width += self.style.em() * 0.16;
             }
             value.append(segment);
         }
-        value.append(self.delimiter_box(right, height, depth)?);
+        value.append(self.delimiter_box(right.0, height, depth, right.1)?);
         value.mathml = format!("<mrow>{}</mrow>", value.mathml);
         Ok(Atom::new(value, Class::Inner))
     }
@@ -1960,10 +2188,12 @@ impl Parser<'_, '_> {
             1.2
         };
         let em = self.style.em();
+        let axis = self.axis_height() / em;
         let value = self.delimiter_box(
             delimiter,
-            em * (factor / 2.0 + 0.25),
-            em * (factor / 2.0 - 0.25),
+            em * (factor / 2.0 + axis),
+            em * (factor / 2.0 - axis),
+            self.color,
         )?;
         Ok(Atom::new(
             value,
@@ -2010,7 +2240,7 @@ impl Parser<'_, '_> {
         };
         let mut accent = MathBox::default();
         if brace {
-            accent = Self::brace(body.width.max(em * 0.4), em, under, origin);
+            accent = Self::brace(body.width.max(em * 0.4), em, under, origin, self.color);
         } else if !line && let Some(font) = self.font {
             let count = match name {
                 "ddot" => 2,
@@ -2086,6 +2316,7 @@ impl Parser<'_, '_> {
                 y,
                 width,
                 height: em * 0.035,
+                color: self.color,
             });
             if under {
                 value.depth = value.depth.max(-y);
@@ -2102,7 +2333,7 @@ impl Parser<'_, '_> {
             style: self.style,
         })
     }
-    fn brace(width: f32, em: f32, under: bool, origin: Origin) -> MathBox {
+    fn brace(width: f32, em: f32, under: bool, origin: Origin, color: Option<RgbColor>) -> MathBox {
         // A native thin brace contour, sampled into the same rectangular
         // geometry used by PDF and SVG. This is independent of the regular
         // text font, which lacks the Unicode horizontal-brace glyphs.
@@ -2143,6 +2374,7 @@ impl Parser<'_, '_> {
                 y: y0.min(y1),
                 width: step + thickness * 0.15,
                 height: (y1 - y0).abs() + thickness,
+                color,
             });
         }
         value
@@ -2272,6 +2504,7 @@ impl Parser<'_, '_> {
                     "}" => '}',
                     " " => '\u{a0}',
                     "textbackslash" => '\\',
+                    "begingroup" | "endgroup" => continue,
                     _ => {
                         return Err(
                             self.error(token.origin, "unsupported command in mathematical text")
@@ -2399,24 +2632,28 @@ impl Parser<'_, '_> {
                 y: height - thickness,
                 width,
                 height: thickness,
+                color: self.color,
             },
             MathRule {
                 x: 0.0,
                 y: -depth,
                 width,
                 height: thickness,
+                color: self.color,
             },
             MathRule {
                 x: 0.0,
                 y: -depth,
                 width: thickness,
                 height: height + depth,
+                color: self.color,
             },
             MathRule {
                 x: width - thickness,
                 y: -depth,
                 width: thickness,
                 height: height + depth,
+                color: self.color,
             },
         ]);
         Ok(Atom::new(value, Class::Ord))
@@ -2690,7 +2927,7 @@ impl Parser<'_, '_> {
                     em * if compact { 0.12 } else { 0.3 } + row_gaps.get(i).copied().unwrap_or(0.0);
             }
         }
-        let axis = em * 0.25;
+        let axis = self.axis_height();
         let baseline = top / 2.0 + axis;
         let mut value = MathBox {
             width,
@@ -2804,7 +3041,7 @@ impl Parser<'_, '_> {
     fn math_choice(
         &mut self,
         origin: Origin,
-        initial_style: MathStyle,
+        initial: MathContext,
         atoms: &mut Vec<Atom>,
     ) -> Result<(), CompileError> {
         if self.depth >= MAX_MATH_NESTING {
@@ -2812,6 +3049,7 @@ impl Parser<'_, '_> {
         }
         let style = self.style;
         let font = self.font;
+        let color = self.color;
         let mut selected_style = style;
         let mut discarded = Vec::new();
         self.depth += 1;
@@ -2826,16 +3064,24 @@ impl Parser<'_, '_> {
             }
             self.cursor += 1;
             self.style = branch;
+            self.color = color;
             let stop = Stop::Group(open.origin);
             if branch == style {
                 self.font = font;
                 // TeX splices these atoms into the enclosing list, so their
                 // spacing classes and style declarations still apply there.
-                self.sequence_atoms(stop, initial_style, atoms)?;
+                self.sequence_atoms(stop, initial, atoms)?;
                 selected_style = self.style;
             } else {
                 self.font = None;
-                self.sequence_atoms(stop, branch, &mut discarded)?;
+                self.sequence_atoms(
+                    stop,
+                    MathContext {
+                        style: branch,
+                        color,
+                    },
+                    &mut discarded,
+                )?;
                 discarded.clear();
             }
             self.cursor += 1;
@@ -2843,26 +3089,111 @@ impl Parser<'_, '_> {
         self.depth -= 1;
         self.style = selected_style;
         self.font = font;
+        self.color = color;
         Ok(())
     }
 
     fn sequence(&mut self, stop: Stop) -> Result<MathBox, CompileError> {
-        let style = self.style;
+        self.sequence_with_end_color(stop).map(|(value, _)| value)
+    }
+
+    fn sequence_with_end_color(
+        &mut self,
+        stop: Stop,
+    ) -> Result<(MathBox, Option<RgbColor>), CompileError> {
+        let initial = MathContext {
+            style: self.style,
+            color: self.color,
+        };
         let variant = self.variant;
         let mut atoms = Vec::new();
-        let result = self.sequence_atoms(stop, style, &mut atoms);
-        self.style = style;
+        let result = self.sequence_atoms(stop, initial, &mut atoms);
+        let end_color = self.color;
+        self.style = initial.style;
+        self.color = initial.color;
         self.variant = variant;
         result?;
-        Ok(self.compose(atoms))
+        Ok((self.compose(atoms), end_color))
+    }
+
+    fn apply_declaration(
+        &mut self,
+        declaration: MathDeclaration,
+        origin: Origin,
+        group_floor: usize,
+    ) -> Result<(), CompileError> {
+        self.cursor += 1;
+        match declaration {
+            MathDeclaration::Color => {
+                self.color = Some(self.color_argument(origin)?);
+                if self.explicit_groups.len() > group_floor {
+                    self.explicit_groups
+                        .last_mut()
+                        .expect("group presence checked")
+                        .changed_paint = true;
+                }
+            }
+            MathDeclaration::BeginGroup => self.explicit_groups.push(ExplicitGroup {
+                origin,
+                color: self.color,
+                changed_paint: false,
+            }),
+            MathDeclaration::EndGroup => {
+                if self.explicit_groups.len() == group_floor {
+                    return Err(
+                        self.error(origin, "explicit math group closes outside its math list")
+                    );
+                }
+                self.color = self
+                    .explicit_groups
+                    .pop()
+                    .expect("group presence checked")
+                    .color;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_explicit_groups(&self, group_floor: usize) -> Result<(), CompileError> {
+        if let Some(group) = self.explicit_groups.get(group_floor) {
+            return Err(self.error(group.origin, "unclosed explicit math group"));
+        }
+        Ok(())
+    }
+
+    fn transparent_group(&self, name: Option<&str>, group_floor: usize) -> Option<MathDeclaration> {
+        match name {
+            Some("begingroup") => Some(MathDeclaration::BeginGroup),
+            Some("endgroup")
+                if self.explicit_groups.len() > group_floor
+                    && self
+                        .explicit_groups
+                        .last()
+                        .is_some_and(|group| !group.changed_paint) =>
+            {
+                Some(MathDeclaration::EndGroup)
+            }
+            _ => None,
+        }
+    }
+
+    fn adjacent_token(&mut self, group_floor: usize) -> Result<Option<TexToken>, CompileError> {
+        while let Some(token) = self.tokens.get(self.cursor).copied() {
+            let Some(declaration) = self.transparent_group(self.name(token), group_floor) else {
+                return Ok(Some(token));
+            };
+            self.apply_declaration(declaration, token.origin, group_floor)?;
+        }
+        Ok(None)
     }
 
     fn sequence_atoms(
         &mut self,
         stop: Stop,
-        initial_style: MathStyle,
+        initial: MathContext,
         atoms: &mut Vec<Atom>,
     ) -> Result<(), CompileError> {
+        let group_floor = self.explicit_groups.len();
         while let Some(token) = self.tokens.get(self.cursor).copied() {
             let name = self.name(token);
             let closing_group = matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup));
@@ -2879,13 +3210,17 @@ impl Parser<'_, '_> {
                 Stop::Substack(_) => cell_separator || closing_group,
             };
             if matched {
-                return Ok(());
+                return self.check_explicit_groups(group_floor);
             }
             if closing_group {
                 return Err(self.error(token.origin, "unexpected closing math group"));
             }
             if token.kind == TexTokenKind::Space {
                 self.cursor += 1;
+                continue;
+            }
+            if let Some(declaration) = MathDeclaration::from_name(name) {
+                self.apply_declaration(declaration, token.origin, group_floor)?;
                 continue;
             }
             let style = match name {
@@ -2895,7 +3230,7 @@ impl Parser<'_, '_> {
                 Some("scriptscriptstyle") => Some(MathStyle::ScriptScript),
                 Some("mathchoice") => {
                     self.cursor += 1;
-                    self.math_choice(token.origin, initial_style, atoms)?;
+                    self.math_choice(token.origin, initial, atoms)?;
                     continue;
                 }
                 _ => None,
@@ -2918,13 +3253,19 @@ impl Parser<'_, '_> {
                     Class::Ord,
                 )
             } else {
-                self.atom_context(true)?
+                self.atom_context(Some(group_floor))?
             };
             let mut upper: Option<MathBox> = None;
             let mut lower: Option<MathBox> = None;
             self.skip_spaces();
             while let Some(script) = self.tokens.get(self.cursor).copied() {
-                if let Some(name @ ("limits" | "nolimits" | "displaylimits")) = self.name(script) {
+                let name = self.name(script);
+                if let Some(declaration) = self.transparent_group(name, group_floor) {
+                    self.apply_declaration(declaration, script.origin, group_floor)?;
+                    self.skip_spaces();
+                    continue;
+                }
+                if let Some(name @ ("limits" | "nolimits" | "displaylimits")) = name {
                     if base.class != Class::Op && base.limits != Limits::Always {
                         return Err(
                             self.error(script.origin, "math limits modifier requires an operator")
@@ -2946,8 +3287,10 @@ impl Parser<'_, '_> {
                     let mut primes = MathBox::default();
                     let previous = self.style;
                     self.style = self.style.script();
-                    while self.peek_char('\'') {
-                        let prime = self.tokens[self.cursor];
+                    while let Some(prime) = self.adjacent_token(group_floor)? {
+                        if !matches!(prime.kind, TexTokenKind::Character('\'', CatCode::Other)) {
+                            break;
+                        }
                         self.cursor += 1;
                         primes.append(self.glyph('′', prime.origin, Class::Ord)?);
                     }
@@ -2980,14 +3323,20 @@ impl Parser<'_, '_> {
             }
             base.value = self.scripts(base.value, upper, lower, limits);
             base.style = self.style;
-            if self.style != initial_style {
+            if self.style != initial.style {
                 base.value.mathml = self.style.mathml(&base.value.mathml);
+            }
+            if self.color != initial.color
+                && let Some(color) = self.color
+            {
+                base.value.mathml = color.mathml(&base.value.mathml);
             }
             atoms.push(base);
             if atoms.len() > 100_000 {
                 return Err(self.error(token.origin, "mathematical atom limit exceeded"));
             }
         }
+        self.check_explicit_groups(group_floor)?;
         match stop {
             Stop::Eof => Ok(()),
             Stop::Group(origin) => Err(self.error(origin, "unclosed mathematical group")),
@@ -3051,27 +3400,40 @@ pub(crate) fn parse(
     tokens: &[TexToken],
     map: &SourceMap,
     font: &Font<'_>,
+    has_explicit_groups: bool,
 ) -> Result<MathBox, CompileError> {
-    parse_with_display(tokens, map, font, false)
+    parse_with_display(tokens, map, font, false, has_explicit_groups)
 }
 pub(crate) fn parse_with_display(
     tokens: &[TexToken],
     map: &SourceMap,
     font: &Font<'_>,
     display: bool,
+    has_explicit_groups: bool,
 ) -> Result<MathBox, CompileError> {
+    let normalized = has_explicit_groups.then(|| omit_inert_groups(tokens, map));
+    let tokens = normalized.as_deref().unwrap_or(tokens);
+    let math = font.math().map_err(|error| {
+        let origin = tokens
+            .first()
+            .map_or_else(|| map.main_origin(), |token| token.origin);
+        map.error(origin, error.to_string())
+    })?;
     let mut value = Parser {
         tokens,
         cursor: 0,
         depth: 0,
         map,
         font: Some(font),
+        math,
         style: if display {
             MathStyle::Display
         } else {
             MathStyle::Text
         },
         variant: Variant::Normal,
+        color: None,
+        explicit_groups: Vec::new(),
         cff_bounds: RefCell::default(),
     }
     .sequence(Stop::Eof)?;

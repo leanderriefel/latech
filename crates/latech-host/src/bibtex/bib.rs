@@ -7,8 +7,8 @@ use std::{
 };
 
 use super::{
-    AuxPlan, Diagnostics, Failure, InputFile, Location, MAX_CITATIONS, Outcome, Reference,
-    ScanResult, show,
+    AuxPlan, Diagnostics, Failure, InputFile, JobLog, Location, MAX_CITATIONS, Outcome, Reference,
+    ScanResult, Severity, log::SourceLines, show,
 };
 use syntax::{Atom, Scanner, Token, white};
 
@@ -109,14 +109,23 @@ pub struct ReadData {
 pub fn read_databases(
     plan: &AuxPlan,
     schema: &ReadSchema<'_>,
+    resolve: impl FnMut(&Reference, usize) -> io::Result<InputFile>,
+) -> Outcome<ReadData> {
+    read_databases_recorded(plan, schema, resolve, None)
+}
+
+pub(super) fn read_databases_recorded(
+    plan: &AuxPlan,
+    schema: &ReadSchema<'_>,
     mut resolve: impl FnMut(&Reference, usize) -> io::Result<InputFile>,
+    log: Option<&mut JobLog>,
 ) -> Outcome<ReadData> {
     if let Err(failure) = schema.check_size(&plan.style().location) {
-        let mut diagnostics = Diagnostics::default();
+        let mut diagnostics = Diagnostics::new(log);
         failure.report(&mut diagnostics);
         return diagnostics.finish(None);
     }
-    let mut reader = DatabaseReader::new(plan, schema);
+    let mut reader = DatabaseReader::new(plan, schema, log);
     let read = reader.read(plan, schema, &mut resolve);
     let data = match read {
         Ok(data) => data,
@@ -128,8 +137,24 @@ pub fn read_databases(
     reader.diagnostics.finish(data)
 }
 
-struct DatabaseReader {
-    diagnostics: Diagnostics,
+struct DatabaseSource<'a> {
+    name: &'a [u8],
+    lines: SourceLines<'a>,
+    kind: &'static [u8],
+}
+
+impl<'a> DatabaseSource<'a> {
+    fn new(file: &'a InputFile) -> Self {
+        Self {
+            name: file.name(),
+            lines: SourceLines::new(&file.bytes),
+            kind: b"entry",
+        }
+    }
+}
+
+struct DatabaseReader<'a> {
+    diagnostics: Diagnostics<'a>,
     selection: Selection,
     fields: HashSet<Vec<u8>>,
     entry_types: HashSet<Vec<u8>>,
@@ -139,8 +164,8 @@ struct DatabaseReader {
     stored_fields: usize,
 }
 
-impl DatabaseReader {
-    fn new(plan: &AuxPlan, schema: &ReadSchema<'_>) -> Self {
+impl<'a> DatabaseReader<'a> {
+    fn new(plan: &AuxPlan, schema: &ReadSchema<'_>, log: Option<&'a mut JobLog>) -> Self {
         let mut fields: HashSet<_> = schema
             .fields
             .iter()
@@ -148,7 +173,7 @@ impl DatabaseReader {
             .collect();
         fields.insert(CROSSREF.to_vec());
         Self {
-            diagnostics: Diagnostics::default(),
+            diagnostics: Diagnostics::new(log),
             selection: Selection::new(plan),
             fields,
             entry_types: schema
@@ -178,10 +203,16 @@ impl DatabaseReader {
             self.define_macro(name, Arc::from(normalized), style_span)?;
         }
         let mut budget = plan.input_budget;
-        for reference in plan.databases() {
+        for (index, reference) in plan.databases().iter().enumerate() {
             match budget.load(reference, "BIB database", resolve) {
-                Ok(file) => self.scan(Scanner::new(&file))?,
-                Err(failure) if failure.stop_job => return Err(failure),
+                Ok(file) => {
+                    if let Some(log) = self.diagnostics.log.as_deref_mut() {
+                        let number = (index + 1).to_string();
+                        log.line(&[b"Database file #", number.as_bytes(), b": ", file.name()]);
+                    }
+                    self.scan(&file)?;
+                }
+                Err(failure) if failure.stops_job() => return Err(failure),
                 Err(failure) => {
                     failure.report(&mut self.diagnostics);
                     break;
@@ -194,13 +225,35 @@ impl DatabaseReader {
         self.finish(schema.min_crossrefs).map(Some)
     }
 
-    fn scan(&mut self, mut scanner: Scanner<'_>) -> ScanResult<()> {
+    fn scan(&mut self, file: &InputFile) -> ScanResult<()> {
+        let mut scanner = Scanner::new(file);
+        let mut source = self
+            .diagnostics
+            .log
+            .is_some()
+            .then(|| DatabaseSource::new(file));
         while scanner.next_record() {
-            if let Err(failure) = self.record(&mut scanner) {
-                if failure.stop_job {
+            let kind = scanner.identifier(b"{(", "BIB record type");
+            let result = kind.and_then(|kind| self.record(&mut scanner, kind, source.as_mut()));
+            if let Err(failure) = result {
+                if failure.stops_job() {
                     return Err(failure);
                 }
-                failure.report(&mut self.diagnostics);
+                failure.report_with(&mut self.diagnostics, |log, item, classic| {
+                    if let (Some(source), Some(classic)) = (&mut source, classic) {
+                        let (number, line, column) = source.lines.at(item.location.span.start);
+                        log.source_error(
+                            classic.as_bytes(),
+                            file.name(),
+                            number,
+                            line,
+                            column,
+                            source.kind,
+                        );
+                    } else {
+                        log.diagnostic(Severity::Error, item.message.as_bytes());
+                    }
+                });
             }
             if self.diagnostics.exceeded() {
                 break;
@@ -209,11 +262,22 @@ impl DatabaseReader {
         Ok(())
     }
 
-    fn record(&mut self, scanner: &mut Scanner<'_>) -> ScanResult<()> {
-        let kind = scanner.identifier(b"{(", "BIB record type")?;
+    fn record(
+        &mut self,
+        scanner: &mut Scanner<'_>,
+        kind: Token<'_>,
+        mut source: Option<&mut DatabaseSource<'_>>,
+    ) -> ScanResult<()> {
         let name = kind.bytes.to_ascii_lowercase();
         if name == b"comment" {
             return Ok(());
+        }
+        if let Some(source) = &mut source {
+            source.kind = if matches!(name.as_slice(), b"string" | b"preamble") {
+                b"command"
+            } else {
+                b"entry"
+            };
         }
         let close = scanner.open_record()?;
         match name.as_slice() {
@@ -223,13 +287,13 @@ impl DatabaseReader {
                 // A malformed definition leaves the macro bound to its own name.
                 self.define_macro(folded.clone(), Arc::from(folded.as_slice()), &name.location)?;
                 scanner.equals()?;
-                if let Some(value) = self.value(scanner, close, true, Some(&folded))? {
+                if let Some(value) = self.value(scanner, close, true, Some(&folded), source)? {
                     self.define_macro(folded, value.bytes, &name.location)?;
                 }
                 scanner.close_record(close)
             }
             b"preamble" => {
-                if let Some(value) = self.value(scanner, close, true, None)? {
+                if let Some(value) = self.value(scanner, close, true, None, source)? {
                     if self.preambles.len() == MAX_PREAMBLES {
                         return Err(Failure::limit(
                             value.location,
@@ -240,28 +304,40 @@ impl DatabaseReader {
                 }
                 scanner.close_record(close)
             }
-            _ => self.entry(scanner, name, close),
+            _ => self.entry(scanner, name, close, source),
         }
     }
 
-    fn entry(&mut self, scanner: &mut Scanner<'_>, kind: Vec<u8>, close: u8) -> ScanResult<()> {
+    fn entry(
+        &mut self,
+        scanner: &mut Scanner<'_>,
+        kind: Vec<u8>,
+        close: u8,
+        mut source: Option<&mut DatabaseSource<'_>>,
+    ) -> ScanResult<()> {
         let key = scanner.key(close)?;
         let type_is_defined = self.entry_types.contains(&kind);
         let selected = self.selection.begin(&key, kind, type_is_defined)?;
         if selected.is_some() && !type_is_defined {
-            self.diagnostics.warning(
+            self.warn_in_database(
                 key.location,
                 format!(
                     "entry type for {:?} is not defined by the style",
                     show(key.bytes)
                 ),
+                source.as_deref_mut(),
+                [
+                    b"entry type for \"",
+                    key.bytes,
+                    b"\" isn't style-file defined",
+                ],
             );
         }
         while let Some(field) = scanner.next_field(close)? {
             let name = selected
                 .map(|_| field.bytes.to_ascii_lowercase())
                 .filter(|name| self.fields.contains(name));
-            let value = self.value(scanner, close, name.is_some(), None)?;
+            let value = self.value(scanner, close, name.is_some(), None, source.as_deref_mut())?;
             if let (Some(index), Some(name), Some(value)) = (selected, name, value) {
                 self.store_field(index, name, value)?;
             }
@@ -291,6 +367,7 @@ impl DatabaseReader {
         close: u8,
         store: bool,
         definition: Option<&[u8]>,
+        mut source: Option<&mut DatabaseSource<'_>>,
     ) -> ScanResult<Option<Value>> {
         let mut location: Option<Location> = None;
         let mut bytes = Vec::new();
@@ -309,19 +386,27 @@ impl DatabaseReader {
                     Atom::Macro(name) => {
                         let folded = name.bytes.to_ascii_lowercase();
                         if definition == Some(&folded) {
-                            self.diagnostics.warning(
+                            self.warn_in_database(
                                 name.location,
                                 format!(
                                     "bibliography string {:?} is used in its own definition",
                                     show(&folded)
                                 ),
+                                source.as_deref_mut(),
+                                [
+                                    b"string name \"",
+                                    &folded,
+                                    b"\" is used in its own definition",
+                                ],
                             );
                         } else if let Some(value) = self.macros.get(&folded) {
                             self.append_macro(&mut bytes, value, &name.location)?;
                         } else {
-                            self.diagnostics.warning(
+                            self.warn_in_database(
                                 name.location,
                                 format!("undefined bibliography string {:?}", show(&folded)),
+                                source.as_deref_mut(),
+                                [b"string name \"", &folded, b"\" is undefined"],
                             );
                         }
                     }
@@ -339,6 +424,22 @@ impl DatabaseReader {
             location,
             bytes: Arc::from(bytes),
         }))
+    }
+
+    fn warn_in_database(
+        &mut self,
+        location: Location,
+        message: String,
+        source: Option<&mut DatabaseSource<'_>>,
+        classic: [&[u8]; 3],
+    ) {
+        self.diagnostics
+            .push_with(Severity::Warning, location, message, |log, item| {
+                if let Some(source) = source {
+                    let (line, _, _) = source.lines.at(item.location.span.end);
+                    log.source_warning(classic, source.name, line);
+                }
+            });
     }
 
     fn append_text(
@@ -568,10 +669,18 @@ impl DatabaseReader {
     }
 }
 
-fn missing_entry(diagnostics: &mut Diagnostics, reference: &Reference) {
-    diagnostics.warning(
+fn missing_entry(diagnostics: &mut Diagnostics<'_>, reference: &Reference) {
+    diagnostics.push_with(
+        Severity::Warning,
         reference.location.clone(),
         format!("no bibliography entry for {:?}", show(&reference.name)),
+        |log, _| {
+            log.line(&[
+                b"Warning--I didn't find a database entry for \"",
+                &reference.name,
+                b"\"",
+            ]);
+        },
     );
 }
 

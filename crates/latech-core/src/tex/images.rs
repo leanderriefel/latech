@@ -410,7 +410,7 @@ impl TexEngine<'_> {
             map.binary_sources[index] = source;
             map.protect_binary_source(index);
         } else {
-            if map.binary_sources.len() >= super::MAX_INPUT_FILES {
+            if map.binary_sources.len() >= super::MAX_BINARY_INPUT_FILES {
                 return Err(map.error(origin, "binary input file count exceeded"));
             }
             map.binary_sources

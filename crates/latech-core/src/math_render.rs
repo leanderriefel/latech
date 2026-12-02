@@ -61,7 +61,7 @@ pub fn render_math_with_font(
     engine.set_measurement_font_optional(em, ex)?;
     let mut tokens = Vec::new();
     let mut capture = NativeMathCapture::bare();
-    while let Some(token) = engine.next()? {
+    while let Some(token) = engine.next_with_explicit_groups(true)? {
         capture.validate(&engine, token)?;
         if tokens.len() >= 262_144 {
             return Err(engine
@@ -70,7 +70,13 @@ pub fn render_math_with_font(
         }
         tokens.push(token);
     }
-    let value = parse_with_display(&tokens, engine.source_map(), font, options.display_mode)?;
+    let value = parse_with_display(
+        &tokens,
+        engine.source_map(),
+        font,
+        options.display_mode,
+        capture.has_explicit_groups(),
+    )?;
     let source_map = engine.into_source_map();
     let display = if options.display_mode {
         "block"
@@ -95,46 +101,29 @@ pub fn render_math_with_font(
         },
         |run| run.origin,
     );
-    let mut glyph_count = 0_usize;
     let mut point_count = 0_usize;
     let mut path_bytes = 0_usize;
     if value.rules.len() > 16_384 {
         return Err(source_map.error(fallback, "math SVG rule limit exceeded"));
     }
+    if value.pieces.len() > 16_384 {
+        return Err(source_map.error(fallback, "math SVG glyph limit exceeded"));
+    }
     for piece in &value.pieces {
-        for c in value.text[piece.range.start..piece.range.end].chars() {
-            glyph_count += 1;
-            if glyph_count > 16_384 {
-                return Err(source_map.error(fallback, "math SVG glyph limit exceeded"));
+        if let std::collections::btree_map::Entry::Vacant(entry) = glyphs.entry(piece.glyph_id) {
+            let outline = font.outline(piece.glyph_id).map_err(|message| {
+                source_map.error(piece.origin, format!("math glyph outline: {message}"))
+            })?;
+            point_count += outline.point_count();
+            if point_count > 2 * 1024 * 1024 {
+                return Err(source_map.error(fallback, "math SVG outline point limit exceeded"));
             }
-            let glyph = font.glyph(c).expect("math frontend validated glyph");
-            if let std::collections::btree_map::Entry::Vacant(entry) = glyphs.entry(glyph.id) {
-                let outline = font.outline(glyph.id).map_err(|message| {
-                    source_map.error(
-                        value.sources.first().map_or(
-                            Origin {
-                                span: Span {
-                                    start: 0,
-                                    end: source.len(),
-                                },
-                                expansion: None,
-                            },
-                            |run| run.origin,
-                        ),
-                        format!("math glyph outline: {message}"),
-                    )
-                })?;
-                point_count += outline.point_count();
-                if point_count > 2 * 1024 * 1024 {
-                    return Err(source_map.error(fallback, "math SVG outline point limit exceeded"));
-                }
-                let path = outline.svg_path();
-                path_bytes += path.len();
-                if path_bytes > 32 * 1024 * 1024 {
-                    return Err(source_map.error(fallback, "math SVG path byte limit exceeded"));
-                }
-                entry.insert((outline, path));
+            let path = outline.svg_path();
+            path_bytes += path.len();
+            if path_bytes > 32 * 1024 * 1024 {
+                return Err(source_map.error(fallback, "math SVG path byte limit exceeded"));
             }
+            entry.insert((outline, path));
         }
     }
     // Content-derived IDs allow multiple standalone SVGs and different fonts in
@@ -151,30 +140,24 @@ pub fn render_math_with_font(
     let margin = 0.04;
     let (mut left, mut right, mut top, mut bottom) = (0.0_f32, width, 0.0_f32, total);
     for piece in &value.pieces {
-        let mut advance = 0.0;
-        for c in value.text[piece.range.start..piece.range.end].chars() {
-            let glyph = font.glyph(c).expect("validated glyph");
-            let outline = &glyphs[&glyph.id].0;
-            if !outline.is_empty() {
-                let shear = if piece.italic { 0.2 } else { 0.0 };
-                let bold = if piece.bold { piece.size * 0.0125 } else { 0.0 };
-                for x in [outline.bounds[0], outline.bounds[2]] {
-                    for y in [outline.bounds[1], outline.bounds[3]] {
-                        let ink_x = piece.x
-                            + (advance + (x + shear * y) * piece.size / units) * piece.x_scale;
-                        let ink_y = value.height - piece.y - y * piece.size * piece.y_scale / units;
-                        // SVG's miter joins can extend up to four radii. The
-                        // affine shear also contributes horizontal overhang.
-                        let horizontal = bold * piece.x_scale.abs() * (1.0 + shear.abs()) * 4.0;
-                        let vertical = bold * piece.y_scale.abs() * 4.0;
-                        left = left.min(ink_x - horizontal);
-                        right = right.max(ink_x + horizontal);
-                        top = top.min(ink_y - vertical);
-                        bottom = bottom.max(ink_y + vertical);
-                    }
+        let outline = &glyphs[&piece.glyph_id].0;
+        if !outline.is_empty() {
+            let shear = if piece.italic { 0.2 } else { 0.0 };
+            let bold = if piece.bold { piece.size * 0.0125 } else { 0.0 };
+            for x in [outline.bounds[0], outline.bounds[2]] {
+                for y in [outline.bounds[1], outline.bounds[3]] {
+                    let ink_x = piece.x + (x + shear * y) * piece.size / units * piece.x_scale;
+                    let ink_y = value.height - piece.y - y * piece.size * piece.y_scale / units;
+                    // SVG's miter joins can extend up to four radii. The
+                    // affine shear also contributes horizontal overhang.
+                    let horizontal = bold * piece.x_scale.abs() * (1.0 + shear.abs()) * 4.0;
+                    let vertical = bold * piece.y_scale.abs() * 4.0;
+                    left = left.min(ink_x - horizontal);
+                    right = right.max(ink_x + horizontal);
+                    top = top.min(ink_y - vertical);
+                    bottom = bottom.max(ink_y + vertical);
                 }
             }
-            advance += f32::from(glyph.advance) * piece.size / units;
         }
     }
     for rule in &value.rules {
@@ -202,24 +185,13 @@ pub fn render_math_with_font(
         .expect("String write");
     }
     svg.push_str("</defs><g fill=\"currentColor\">");
-    let mut source_cursor = 0;
     for piece in &value.pieces {
-        while value
-            .sources
-            .get(source_cursor)
-            .is_some_and(|run| run.output.end <= piece.range.start)
-        {
-            source_cursor += 1;
-        }
-        let origin = value
-            .sources
-            .get(source_cursor)
-            .filter(|run| run.output.start <= piece.range.start)
-            .map(|run| run.origin);
-        let provenance = origin.map_or_else(String::new, |origin| {
-            let call = call_origin(origin, &source_map);
-            format!(" data-source-start=\"{}\" data-source-end=\"{}\" data-origin-start=\"{}\" data-origin-end=\"{}\"", call.span.start, call.span.end, origin.span.start, origin.span.end)
-        });
+        let origin = piece.origin;
+        let call = call_origin(origin, &source_map);
+        let provenance = format!(
+            " data-source-start=\"{}\" data-source-end=\"{}\" data-origin-start=\"{}\" data-origin-end=\"{}\"",
+            call.span.start, call.span.end, origin.span.start, origin.span.end
+        );
         let shear = if piece.italic {
             -0.2 * piece.x_scale
         } else {
@@ -227,13 +199,17 @@ pub fn render_math_with_font(
         };
         write!(
             svg,
-            "<g transform=\"matrix({:.5} 0 {shear:.5} {:.5} {:.5} {:.5})\"{provenance}>",
+            "<g transform=\"matrix({:.5} 0 {shear:.5} {:.5} {:.5} {:.5})\"{provenance}",
             piece.x_scale,
             piece.y_scale,
             piece.x,
             value.height - piece.y
         )
         .expect("String write");
+        if let Some(color) = piece.color {
+            write!(svg, " fill=\"{color}\" color=\"{color}\"").expect("String write");
+        }
+        svg.push('>');
         let bold = if piece.bold {
             format!(
                 " stroke=\"currentColor\" stroke-width=\"{:.5}\" stroke-linejoin=\"miter\" stroke-miterlimit=\"4\" paint-order=\"stroke fill\"",
@@ -243,26 +219,25 @@ pub fn render_math_with_font(
             String::new()
         };
         let scale = piece.size / units;
-        let mut advance = 0.0;
-        for c in value.text[piece.range.start..piece.range.end].chars() {
-            let glyph = font.glyph(c).expect("validated glyph");
-            if !glyphs[&glyph.id].0.is_empty() {
-                write!(svg, "<use href=\"#latech-{signature:016x}-{}\" transform=\"translate({advance:.5} 0) scale({scale:.8} {:.8})\"{bold}/>", glyph.id, -scale).expect("String write");
-            }
-            advance += f32::from(glyph.advance) * scale;
+        if !glyphs[&piece.glyph_id].0.is_empty() {
+            write!(svg, "<use href=\"#latech-{signature:016x}-{}\" transform=\"translate(0.00000 0) scale({scale:.8} {:.8})\"{bold}/>", piece.glyph_id, -scale).expect("String write");
         }
         svg.push_str("</g>");
     }
     for rule in &value.rules {
         write!(
             svg,
-            "<rect x=\"{:.5}\" y=\"{:.5}\" width=\"{:.5}\" height=\"{:.5}\"/>",
+            "<rect x=\"{:.5}\" y=\"{:.5}\" width=\"{:.5}\" height=\"{:.5}\"",
             rule.x,
             value.height - rule.y - rule.height,
             rule.width,
             rule.height,
         )
         .expect("writing to String cannot fail");
+        if let Some(color) = rule.color {
+            write!(svg, " fill=\"{color}\"").expect("String write");
+        }
+        svg.push_str("/>");
     }
     svg.push_str("</g></svg>");
     Ok(MathOutput {

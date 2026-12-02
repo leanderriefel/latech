@@ -4,7 +4,9 @@
 //! and literal parameter printing. Physical classic-byte input retains its
 //! byte-valued characters; host file names use the provider's UTF-8 interface.
 
-use super::{CatCode, Key, MAX_INPUT_FILES, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
+use super::{
+    CatCode, Key, MAX_BINARY_INPUT_FILES, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
+};
 use crate::{BinarySource, CompileError, Origin};
 use std::cmp::Ordering;
 
@@ -124,7 +126,7 @@ impl TexEngine<'_> {
                             .iter()
                             .any(|source| source.path == info.path)
                         {
-                            if self.source_map.binary_sources.len() >= MAX_INPUT_FILES {
+                            if self.source_map.binary_sources.len() >= MAX_BINARY_INPUT_FILES {
                                 return Err(self
                                     .source_map
                                     .error(origin, "binary input file count exceeded"));

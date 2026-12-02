@@ -114,7 +114,7 @@ forward/cyclic graph edges and invalid source accounting. It reserves bounded
 storage before filling collections. Limits include 256 MiB of encoded bytes,
 512 MiB of cumulative decoded allocation requests, two million shared objects,
 32 box levels and two million expanded box node operations. Source snapshots have
-separate count limits of 256 physical inputs and 4,096 `\scantokens` inputs.
+separate limits of 4,096 physical input snapshots and 4,096 `\scantokens` snapshots.
 The saved source records retain that distinction even when a provider assigns a
 physical input the same display path as a synthetic snapshot. Both kinds share
 the same 16 MiB input budget. Existing module-specific limits still apply.

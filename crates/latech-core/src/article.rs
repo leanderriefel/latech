@@ -1,16 +1,34 @@
 //! Native styled paragraph, table and mathematical box layout.
 use crate::article_parse::{Align, Block, Config, copy_runs, parse};
 use crate::content::{Content, Style};
-use crate::{CompileError, Font, Origin, SourceMap, SourceRun, Span};
+use crate::{CompileError, Font, Origin, RgbColor, SourceMap, SourceRun, Span};
 
 #[derive(Debug)]
-pub struct Document {
+pub struct Document<'font> {
+    pub(crate) paint_face: PaintFace<'font>,
     pub pages: Vec<Page>,
     pub font_size: f32,
     pub page_width: f32,
     pub page_height: f32,
     pub source_map: SourceMap,
 }
+pub(crate) struct PaintFace<'font>(pub(crate) &'font [u8]);
+
+impl std::fmt::Debug for PaintFace<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaintFace")
+            .field("bytes", &self.0.len())
+            .finish()
+    }
+}
+
+impl Document<'_> {
+    /// Check that physical glyph IDs and metrics refer to this font program.
+    pub fn matches_paint_font(&self, font: &Font<'_>) -> bool {
+        std::ptr::eq(self.paint_face.0, font.data()) || self.paint_face.0 == font.data()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Page {
     pub lines: Vec<Line>,
@@ -22,10 +40,14 @@ pub struct Rule {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub color: Option<RgbColor>,
 }
 #[derive(Debug)]
 pub struct TextRun {
     pub range: Span,
+    /// A physical glyph from the document's paint face. Consecutive glyphs
+    /// with the same range represent one character's assembled outline.
+    pub glyph_id: Option<u16>,
     pub x: f32,
     pub y: f32,
     pub size: f32,
@@ -33,6 +55,7 @@ pub struct TextRun {
     pub italic: bool,
     pub x_scale: f32,
     pub y_scale: f32,
+    pub color: Option<RgbColor>,
 }
 #[derive(Debug)]
 pub struct Line {
@@ -149,6 +172,7 @@ fn display_line(
         {
             for piece in &math.value.pieces {
                 line.runs.push(TextRun {
+                    glyph_id: Some(piece.glyph_id),
                     range: Span {
                         start: cursor - range.start + piece.range.start,
                         end: cursor - range.start + piece.range.end,
@@ -160,6 +184,7 @@ fn display_line(
                     italic: piece.italic,
                     x_scale: piece.x_scale,
                     y_scale: piece.y_scale,
+                    color: piece.color,
                 });
             }
             for rule in &math.value.rules {
@@ -168,6 +193,7 @@ fn display_line(
                     y: rule.y * size,
                     width: rule.width * size,
                     height: (size * rule.height).max(0.02),
+                    color: rule.color,
                 });
             }
             line.height = line.height.max(math.value.height * size);
@@ -199,6 +225,7 @@ fn display_line(
             cursor += c.len_utf8();
         }
         line.runs.push(TextRun {
+            glyph_id: None,
             range: Span {
                 start: start - range.start,
                 end: cursor - range.start,
@@ -210,6 +237,7 @@ fn display_line(
             italic: style.italic,
             x_scale: 1.0,
             y_scale: 1.0,
+            color: None,
         });
         line.height = line.height.max(size * style.scale * 0.9);
         line.depth = line.depth.max(size * style.scale * 0.25);
@@ -349,6 +377,7 @@ fn paragraph(
         // Different paragraph sizes must use explicit positioned runs.
         if !line.positioned && line.runs.is_empty() && config.factor != 1.0 {
             line.runs.push(TextRun {
+                glyph_id: None,
                 range: Span {
                     start: 0,
                     end: line.text.len(),
@@ -360,6 +389,7 @@ fn paragraph(
                 italic: false,
                 x_scale: 1.0,
                 y_scale: 1.0,
+                color: None,
             });
         }
         result.push(line);
@@ -368,7 +398,7 @@ fn paragraph(
     Ok(result)
 }
 struct Layout<'f> {
-    doc: Document,
+    doc: Document<'f>,
     font: &'f Font<'f>,
     y: f32,
     top: f32,
@@ -533,6 +563,7 @@ impl Layout<'_> {
                             y: bottom,
                             width: 0.4,
                             height: top - bottom,
+                            color: None,
                         });
                 }
                 for index in rules {
@@ -546,6 +577,7 @@ impl Layout<'_> {
                             y: top - index as f32 * row_height,
                             width: total,
                             height: 0.4,
+                            color: None,
                         });
                 }
                 for row in cells {
@@ -596,26 +628,29 @@ impl Layout<'_> {
         Ok(())
     }
 }
-pub fn compile(source: &str, font: &Font<'_>) -> Result<Document, CompileError> {
+pub fn compile<'font>(
+    source: &str,
+    font: &'font Font<'font>,
+) -> Result<Document<'font>, CompileError> {
     let (blocks, doc) = parse(source, font)?;
     layout(blocks, doc, font).map_err(|failure| failure.error)
 }
 
-pub fn compile_with_provider<'a>(
+pub fn compile_with_provider<'a, 'font>(
     source: &'a str,
     path: &str,
-    font: &Font<'_>,
+    font: &'font Font<'font>,
     provider: &'a mut dyn crate::InputProvider,
-) -> Result<Document, crate::ProjectError> {
+) -> Result<Document<'font>, crate::ProjectError> {
     let (blocks, doc) = crate::article_parse::parse_with_provider(source, path, font, provider)?;
     layout(blocks, doc, font)
 }
 
-fn layout(
+fn layout<'font>(
     blocks: Vec<Block>,
-    doc: Document,
-    font: &Font<'_>,
-) -> Result<Document, crate::ProjectError> {
+    doc: Document<'font>,
+    font: &'font Font<'font>,
+) -> Result<Document<'font>, crate::ProjectError> {
     let base = doc.font_size;
     let scale = base / f32::from(font.units_per_em());
     let bbox = font.bbox();

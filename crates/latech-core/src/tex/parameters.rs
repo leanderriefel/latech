@@ -29,6 +29,7 @@ pub(super) const TRACING_SCAN_TOKENS: u16 = INTEGER_BASE + 48;
 pub(super) const IGNORE_PRIMITIVE_ERROR: u16 = INTEGER_BASE + 50;
 pub(super) const PDF_IMAGE_RESOLUTION: u16 = INTEGER_BASE + 51;
 pub(super) const PDF_OUTPUT: u16 = INTEGER_BASE + 52;
+pub(super) const SAVING_HYPH_CODES: u16 = INTEGER_BASE + 53;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
 pub(super) const PDF_PAGE_WIDTH: u16 = DIMENSION_BASE + 16;
@@ -257,6 +258,7 @@ impl TexEngine<'_> {
         }
         self.bind_parameter("pdfimageresolution", Command::Integer(PDF_IMAGE_RESOLUTION));
         self.bind_parameter("pdfoutput", Command::Integer(PDF_OUTPUT));
+        self.bind_parameter("savinghyphcodes", Command::Integer(SAVING_HYPH_CODES));
         for &(name, index) in DIMENSION_SPECS {
             self.clear_measurement(RegisterKind::Dimen, index);
             if index >= DIMENSION_BASE {

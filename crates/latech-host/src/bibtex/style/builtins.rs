@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use super::{
-    super::horizontal_space, Bytes, ENTRY_STRING_BYTES, Failure, GLOBAL_STRING_BYTES, Literal,
-    Location, MAX_MESSAGES, MAX_STYLE_STRING_BYTES, Machine, ScanResult, Symbol, names, show, text,
-    wrong_type,
+    super::{Severity, horizontal_space},
+    Bytes, ENTRY_STRING_BYTES, Failure, GLOBAL_STRING_BYTES, Literal, Location, MAX_MESSAGES,
+    MAX_STYLE_STRING_BYTES, Machine, ScanResult, Symbol, names, show, text, wrong_type,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub(super) const BUILTINS: &[(&[u8], Builtin)] = &[
     (b"write$", Builtin::Write),
 ];
 
-impl Machine {
+impl Machine<'_> {
     pub(super) fn builtin(
         &mut self,
         builtin: Builtin,
@@ -314,7 +314,12 @@ impl Machine {
             Warning => {
                 let value = self.string(location)?;
                 self.charge(value.len(), location)?;
-                self.warn(location, show(&value).into_owned());
+                self.diagnostics.push_with(
+                    Severity::Warning,
+                    location.clone(),
+                    show(&value).into_owned(),
+                    |log, _| log.diagnostic(Severity::Warning, &value),
+                );
                 Ok(())
             }
             While => {
@@ -401,6 +406,9 @@ impl Machine {
             }
         };
         self.charge_text(message.len() + 1, location)?;
+        if let Some(log) = self.diagnostics.log.as_deref_mut() {
+            log.line(&[&message]);
+        }
         self.messages.push(message);
         Ok(())
     }

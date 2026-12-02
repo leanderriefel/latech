@@ -15,6 +15,7 @@ use std::collections::HashMap;
 const MAX_MATH_CODE: i64 = 0x8000;
 const MAX_MATH_CHARACTER: i64 = 0x7fff;
 const MAX_DELIMITER_CODE: i64 = 0xff_ffff;
+const MAX_UNICODE_CASE_ENTRIES: usize = 0x11_0000 - 0x800 - 256;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Table {
@@ -90,6 +91,67 @@ pub(super) struct State {
     unicode_uppercase: HashMap<char, i64>,
 }
 
+#[derive(Clone)]
+pub(super) struct LowercaseSnapshot {
+    bytes: [char; 256],
+    unicode: Vec<(char, char)>,
+}
+
+impl LowercaseSnapshot {
+    pub(super) fn lowercase_code(&self, character: char) -> Option<char> {
+        if (character as u32) <= 255 {
+            let code = self.bytes[character as usize];
+            return (code != '\0').then_some(code);
+        }
+        let index = self
+            .unicode
+            .binary_search_by_key(&character, |&(key, _)| key)
+            .ok()?;
+        Some(self.unicode[index].1)
+    }
+
+    pub(super) fn unicode_count(&self) -> usize {
+        self.unicode.len()
+    }
+
+    pub(super) fn encode_format(
+        &self,
+        e: &mut super::format_io::Encoder,
+    ) -> super::format_io::Result<()> {
+        for &code in &self.bytes {
+            e.char(code)?;
+        }
+        e.usize(self.unicode.len())?;
+        for &(character, code) in &self.unicode {
+            e.char(character)?;
+            e.char(code)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode_format(
+        d: &mut super::format_io::Decoder<'_>,
+    ) -> super::format_io::Result<Self> {
+        let mut bytes = ['\0'; 256];
+        for code in &mut bytes {
+            *code = d.char()?;
+        }
+        let count = d.count(MAX_UNICODE_CASE_ENTRIES, 8)?;
+        let mut unicode = d.vector(count)?;
+        let mut previous = '\u{ff}';
+        for _ in 0..count {
+            let character = d.char()?;
+            let code = d.char()?;
+            if character <= previous || code == '\0' {
+                return d.fail("invalid or unsorted Unicode lowercase snapshot entry");
+            }
+            unicode.push((character, code));
+            previous = character;
+        }
+        Ok(Self { bytes, unicode })
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         let mut bytes = [[0; 256]; 4];
@@ -132,6 +194,7 @@ pub(crate) struct NativeMathCapture {
     inline: bool,
     closing: Option<&'static str>,
     pending: MathOperand,
+    has_explicit_groups: bool,
 }
 
 enum MathOperand {
@@ -149,6 +212,8 @@ enum MathOperand {
     },
     BracketLiteral,
     BracketLiteralBody,
+    ColorArgument,
+    ColorModel,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +229,7 @@ impl NativeMathCapture {
             inline: false,
             closing: None,
             pending: MathOperand::None,
+            has_explicit_groups: false,
         }
     }
 
@@ -172,7 +238,16 @@ impl NativeMathCapture {
             inline: true,
             closing: None,
             pending: MathOperand::None,
+            has_explicit_groups: false,
         }
+    }
+
+    pub(crate) fn keeps_explicit_groups(&self) -> bool {
+        !self.inline || self.closing.is_some()
+    }
+
+    pub(crate) fn has_explicit_groups(&self) -> bool {
+        self.has_explicit_groups
     }
 
     pub(crate) fn validate(
@@ -193,6 +268,11 @@ impl NativeMathCapture {
                     _ => None,
                 },
             };
+            return Ok(());
+        }
+
+        if matches!(command, Some("begingroup" | "endgroup")) {
+            self.has_explicit_groups = true;
             return Ok(());
         }
 
@@ -292,6 +372,28 @@ impl NativeMathCapture {
                 }
                 return Ok(());
             }
+            MathOperand::ColorArgument => match token.kind {
+                TexTokenKind::Space => return Ok(()),
+                TexTokenKind::Character('[', CatCode::Other) => {
+                    self.pending = MathOperand::ColorModel;
+                    return Ok(());
+                }
+                TexTokenKind::Character(_, CatCode::BeginGroup) => {
+                    self.pending = MathOperand::Literal {
+                        kind: LiteralOperand::Plain,
+                        depth: 1,
+                        name: String::new(),
+                    };
+                    return Ok(());
+                }
+                _ => self.pending = MathOperand::None,
+            },
+            MathOperand::ColorModel => {
+                if matches!(token.kind, TexTokenKind::Character(']', CatCode::Other)) {
+                    self.pending = MathOperand::Group(LiteralOperand::Plain);
+                }
+                return Ok(());
+            }
             MathOperand::None => {}
         }
 
@@ -313,6 +415,7 @@ impl NativeMathCapture {
                 | "biggl" | "Biggl" | "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm"
                 | "biggm" | "Biggm",
             ) => MathOperand::Delimiter,
+            Some("color" | "textcolor") => MathOperand::ColorArgument,
             Some("text" | "mbox" | "hspace") => MathOperand::Group(LiteralOperand::Plain),
             Some("operatorname") => MathOperand::Group(LiteralOperand::Operator),
             Some("begin" | "end") => MathOperand::Group(LiteralOperand::Environment {
@@ -371,7 +474,7 @@ impl State {
         }
         let mut tables = [HashMap::new(), HashMap::new()];
         for values in &mut tables {
-            let count = d.count(0x11_0000 - 0x800 - 256, 12)?;
+            let count = d.count(MAX_UNICODE_CASE_ENTRIES, 12)?;
             // Account for 7/8 load, power-of-two bucket capacity, control
             // bytes, and the mirrored control group, including tiny maps.
             let buckets = if count == 0 {
@@ -406,6 +509,30 @@ impl State {
         })
     }
 
+    pub(super) fn lowercase_code(&self, character: char) -> Option<char> {
+        char::from_u32(self.value(Table::Lowercase, character) as u32).filter(|&code| code != '\0')
+    }
+
+    pub(super) fn unicode_lowercase_count(&self) -> usize {
+        self.unicode_lowercase.len()
+    }
+
+    pub(super) fn snapshot_lowercase(&self) -> Result<LowercaseSnapshot, &'static str> {
+        let scalar = |value| char::from_u32(value as u32).expect("validated lowercase scalar");
+        let bytes = self.bytes[Table::Lowercase.index()].map(scalar);
+        let mut unicode = Vec::new();
+        unicode
+            .try_reserve_exact(self.unicode_lowercase_count())
+            .map_err(|_| "could not allocate Unicode lowercase snapshot")?;
+        unicode.extend(
+            self.unicode_lowercase
+                .iter()
+                .map(|(&character, &value)| (character, scalar(value))),
+        );
+        unicode.sort_unstable_by_key(|&(character, _)| character);
+        Ok(LowercaseSnapshot { bytes, unicode })
+    }
+
     pub(super) fn value(&self, table: Table, character: char) -> i64 {
         if (character as u32) <= 255 {
             return self.bytes[table.index()][character as usize];
@@ -438,11 +565,6 @@ impl State {
 }
 
 impl TexEngine<'_> {
-    pub(super) fn hyphenation_lowercase(&self, character: char) -> Option<char> {
-        let value = self.characters.value(Table::Lowercase, character);
-        (value != 0).then(|| char::from_u32(value as u32)).flatten()
-    }
-
     pub(super) fn register_character_primitives(&mut self) {
         for (name, command) in [
             ("lccode", Command::Lccode),

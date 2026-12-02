@@ -4,8 +4,8 @@ use std::{
 };
 
 use super::{
-    Diagnostics, Failure, InputBudget, InputFile, Location, MAX_CITATIONS, Outcome, Reference,
-    ScanResult, Severity, horizontal_space, show,
+    Diagnostics, Failure, InputBudget, InputFile, JobLog, Location, MAX_CITATIONS, Outcome,
+    Reference, ScanResult, Severity, horizontal_space, show,
 };
 
 const MAX_AUX_DEPTH: usize = 20;
@@ -44,18 +44,26 @@ impl AuxPlan {
 /// The resolver receives the name as written and the maximum permitted bytes.
 pub fn read_aux(
     main: InputFile,
+    include: impl FnMut(&Reference, usize) -> io::Result<InputFile>,
+) -> Outcome<AuxPlan> {
+    read_aux_recorded(main, include, None)
+}
+
+pub(super) fn read_aux_recorded(
+    main: InputFile,
     mut include: impl FnMut(&Reference, usize) -> io::Result<InputFile>,
+    log: Option<&mut JobLog>,
 ) -> Outcome<AuxPlan> {
     let budget = match InputBudget::main(&main) {
         Ok(budget) => budget,
         Err(failure) => {
-            let mut diagnostics = Diagnostics::default();
+            let mut diagnostics = Diagnostics::new(log);
             failure.report(&mut diagnostics);
             return diagnostics.finish(None);
         }
     };
     let mut reader = AuxReader {
-        diagnostics: Diagnostics::default(),
+        diagnostics: Diagnostics::new(log),
         budget,
         included: HashSet::from([main.path.as_os_str().as_encoded_bytes().to_vec()]),
         citation_indices: HashMap::new(),
@@ -75,8 +83,8 @@ pub fn read_aux(
     reader.diagnostics.finish(plan)
 }
 
-struct AuxReader {
-    diagnostics: Diagnostics,
+struct AuxReader<'a> {
+    diagnostics: Diagnostics<'a>,
     budget: InputBudget,
     included: HashSet<Vec<u8>>,
     citation_indices: HashMap<Vec<u8>, usize>,
@@ -93,7 +101,7 @@ enum Style {
     Found(Reference),
 }
 
-impl AuxReader {
+impl AuxReader<'_> {
     fn scan(
         &mut self,
         file: &InputFile,
@@ -101,11 +109,17 @@ impl AuxReader {
         include: &mut impl FnMut(&Reference, usize) -> io::Result<InputFile>,
     ) -> ScanResult<()> {
         let mut offset = 0;
+        let mut line_number = 0;
         for line in file
             .bytes
             .split_inclusive(|&byte| matches!(byte, b'\r' | b'\n'))
         {
             let physical_len = line.len();
+            if line == b"\n" && offset > 0 && file.bytes[offset - 1] == b'\r' {
+                offset += 1;
+                continue;
+            }
+            line_number += 1;
             let len = line
                 .iter()
                 .rposition(|&byte| !horizontal_space(byte) && !matches!(byte, b'\r' | b'\n'))
@@ -122,10 +136,19 @@ impl AuxReader {
                 if let Err(failure) =
                     self.command(&line[..open], command, &mut arguments, depth, include)
                 {
-                    if failure.stop_job {
+                    if failure.stops_job() {
                         return Err(failure);
                     }
-                    failure.report(&mut self.diagnostics);
+                    failure.report_with(&mut self.diagnostics, |log, item, classic| {
+                        log.source_error(
+                            classic.unwrap_or(&item.message).as_bytes(),
+                            file.name(),
+                            line_number,
+                            line,
+                            item.location.span.start.saturating_sub(offset),
+                            b"command",
+                        );
+                    });
                 }
             }
             if self.diagnostics.exceeded() {
@@ -188,6 +211,9 @@ impl AuxReader {
                 }
                 self.style = Style::Invalid;
                 if let Some(style) = args.next(false)? {
+                    if let Some(log) = self.diagnostics.log.as_deref_mut() {
+                        log.mark_style();
+                    }
                     self.style = Style::Found(style);
                 }
             }
@@ -214,6 +240,15 @@ impl AuxReader {
                     ));
                 }
                 let child = self.budget.load(&reference, "AUX input", include)?;
+                if let Some(log) = self.diagnostics.log.as_deref_mut() {
+                    let level = depth.to_string();
+                    log.line(&[
+                        b"A level-",
+                        level.as_bytes(),
+                        b" auxiliary file: ",
+                        child.name(),
+                    ]);
+                }
                 self.scan(&child, depth + 1, include)?;
             }
             _ => {}
@@ -330,10 +365,10 @@ impl Arguments<'_> {
         };
         let delimiter_span = self.file.location(self.start + end, self.start + end + 1);
         if horizontal_space(delimiter) {
-            return Err(Failure::syntax(
-                delimiter_span,
-                "white space in AUX argument",
-            ));
+            return Err(
+                Failure::syntax(delimiter_span, "white space in AUX argument")
+                    .classic("White space in argument"),
+            );
         }
         if delimiter == b'}' {
             if self.payload.len() != end + 1 {

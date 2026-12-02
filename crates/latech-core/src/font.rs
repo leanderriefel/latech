@@ -1,6 +1,9 @@
 //! Bounds-checked static OpenType metrics and TrueType/CFF1 outlines. No shaping.
 
+use std::{ops::Range, sync::OnceLock};
+
 use crate::cff::Cff;
+use crate::font_math::{MathTable, MathTableError};
 
 /// Character identifiers used by an embedded CFF1 font, independently of its
 /// OpenType Unicode cmap. Name-keyed CFF uses glyph indices as PDF CIDs.
@@ -68,9 +71,10 @@ pub struct Font<'a> {
     angle: f32,
     name: String,
     ascii: [Glyph; 128],
+    math: OnceLock<Result<Option<Range<usize>>, MathTableError>>,
 }
 
-fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
+pub(super) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
         data.get(offset..offset.checked_add(2)?)?.try_into().ok()?,
     ))
@@ -82,7 +86,7 @@ fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
-fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], String> {
+fn optional_table_range(data: &[u8], tag: &[u8; 4]) -> Result<Option<Range<usize>>, &'static str> {
     let count = u16_at(data, 4).ok_or("truncated TrueType directory")? as usize;
     let directory = data
         .get(12..12 + 16 * count)
@@ -91,17 +95,26 @@ fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], String> {
     for record in directory.chunks_exact(16) {
         if &record[..4] == tag {
             if found.is_some() {
-                return Err("duplicate TrueType table".into());
+                return Err("duplicate TrueType table");
             }
             let start = u32_at(record, 8).ok_or("truncated table offset")? as usize;
             let length = u32_at(record, 12).ok_or("truncated table length")? as usize;
             let end = start
                 .checked_add(length)
                 .ok_or("TrueType table range overflow")?;
-            found = Some(data.get(start..end).ok_or("TrueType table outside font")?);
+            if end > data.len() {
+                return Err("TrueType table outside font");
+            }
+            found = Some(start..end);
         }
     }
-    found.ok_or_else(|| format!("missing TrueType {} table", String::from_utf8_lossy(tag)))
+    Ok(found)
+}
+
+fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], String> {
+    optional_table_range(data, tag)?
+        .map(|range| &data[range])
+        .ok_or_else(|| format!("missing TrueType {} table", String::from_utf8_lossy(tag)))
 }
 
 fn cmap(data: &[u8], glyph_count: u16) -> Result<Cmap<'_>, String> {
@@ -479,6 +492,7 @@ impl<'a> Font<'a> {
             angle,
             name: postscript_name(table(data, b"name")?)?,
             ascii: [Glyph::default(); 128],
+            math: OnceLock::new(),
         };
         font.cache_advances()?;
         for code in 0..128 {
@@ -594,6 +608,26 @@ impl<'a> Font<'a> {
         } else {
             self.lookup(character)
         }
+    }
+
+    /// Validate and borrow the font's mathematical typesetting data on first use.
+    /// Fonts without a supported MATH table return `Ok(None)`. Values use
+    /// unadjusted design units.
+    pub fn math(&self) -> Result<Option<MathTable<'a>>, MathTableError> {
+        let range = self.math.get_or_init(|| {
+            let Some(range) =
+                optional_table_range(self.data, b"MATH").map_err(MathTableError::new)?
+            else {
+                return Ok(None);
+            };
+            let supported = MathTable::validate(&self.data[range.clone()], self.glyph_count)?;
+            Ok(supported.then_some(range))
+        });
+        Ok(range
+            .as_ref()
+            .map_err(|&error| error)?
+            .as_ref()
+            .map(|range| MathTable::from_validated(&self.data[range.clone()])))
     }
 
     pub fn glyph_count(&self) -> u16 {

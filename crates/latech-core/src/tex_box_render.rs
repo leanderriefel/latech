@@ -4,11 +4,12 @@ use crate::article_parse::push_run;
 use crate::math::{MathBox, MathPiece, MathRule};
 use crate::tex::boxes::{BoxKind, BoxNode, GlueKind, TexBox};
 use crate::tex::leaders::{LeaderBody, positions};
-use crate::{CompileError, Origin, SourceRun, Span, TexEngine};
+use crate::{CompileError, Font, Origin, SourceRun, Span, TexEngine};
 
 pub(crate) fn render(
     value: &TexBox,
     engine: &TexEngine<'_>,
+    font: &Font<'_>,
     base_size_pt: f64,
     node_work: &mut usize,
 ) -> Result<MathBox, CompileError> {
@@ -21,6 +22,7 @@ pub(crate) fn render(
     };
     let mut painter = Painter {
         engine,
+        font,
         output: &mut output,
         unit,
         nodes: 0,
@@ -64,6 +66,7 @@ fn leader_coordinate(
 
 struct Painter<'a, 'b, 's> {
     engine: &'a TexEngine<'s>,
+    font: &'a Font<'a>,
     output: &'b mut MathBox,
     unit: f64,
     nodes: usize,
@@ -107,9 +110,20 @@ impl Painter<'_, '_, '_> {
                         .engine
                         .validate_resident_paint(glyph.font, glyph.origin)?
                     {
+                        let paint = self.font.glyph(glyph.character).ok_or_else(|| {
+                            self.engine.source_map().error(
+                                glyph.origin,
+                                format!(
+                                    "resident font has no glyph for U+{:04X}",
+                                    glyph.character as u32
+                                ),
+                            )
+                        })?;
                         let start = self.output.text.len();
                         invisible(self.output, glyph.character, glyph.origin);
                         self.output.pieces.push(MathPiece {
+                            glyph_id: paint.id,
+                            origin: glyph.origin,
                             range: Span {
                                 start,
                                 end: self.output.text.len(),
@@ -121,6 +135,7 @@ impl Painter<'_, '_, '_> {
                             bold: false,
                             x_scale: 1.0,
                             y_scale: 1.0,
+                            color: None,
                         });
                     }
                     if horizontal {
@@ -149,6 +164,7 @@ impl Painter<'_, '_, '_> {
                                 * self.unit) as f32,
                             width: (width as f64 * self.unit) as f32,
                             height: ((height + depth) as f64 * self.unit) as f32,
+                            color: None,
                         });
                     }
                     invisible(self.output, '\u{fffc}', *origin);
@@ -251,6 +267,7 @@ impl Painter<'_, '_, '_> {
                                         y: (bottom as f64 * self.unit) as f32,
                                         width: (width as f64 * self.unit) as f32,
                                         height: (extent as f64 * self.unit) as f32,
+                                        color: None,
                                     });
                                 }
                                 invisible(self.output, '\u{fffc}', *origin);

@@ -1,7 +1,8 @@
 //! Expand the TeX MD5 conversion using RFC 1321 block processing.
 
 use super::super::{
-    CatCode, MAX_INPUT_BYTES, MAX_INPUT_FILES, TexEngine, TexInputMode, TexToken, TexTokenKind,
+    CatCode, MAX_BINARY_INPUT_FILES, MAX_INPUT_BYTES, TexEngine, TexInputMode, TexToken,
+    TexTokenKind,
 };
 use super::{MAX_FILENAME_BYTES, StringArgument};
 use crate::{BinaryInputSource, BinarySource, CompileError, Origin};
@@ -127,7 +128,7 @@ impl TexEngine<'_> {
             map.binary_sources[index] = dependency;
             index
         } else {
-            if map.binary_sources.len() >= MAX_INPUT_FILES {
+            if map.binary_sources.len() >= MAX_BINARY_INPUT_FILES {
                 return Err(map.error(origin, "binary input file count exceeded"));
             }
             let index = map.binary_sources.len();

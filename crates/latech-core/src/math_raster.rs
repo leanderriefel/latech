@@ -93,7 +93,7 @@ pub fn render_math_raster_with_font(
     engine.set_measurement_font_optional(em, ex)?;
     let mut tokens = Vec::new();
     let mut capture = NativeMathCapture::bare();
-    while let Some(token) = engine.next()? {
+    while let Some(token) = engine.next_with_explicit_groups(true)? {
         capture.validate(&engine, token)?;
         if tokens.len() >= MAX_TOKENS {
             return Err(engine
@@ -102,7 +102,13 @@ pub fn render_math_raster_with_font(
         }
         tokens.push(token);
     }
-    let value = parse_with_display(&tokens, engine.source_map(), font, options.display_mode)?;
+    let value = parse_with_display(
+        &tokens,
+        engine.source_map(),
+        font,
+        options.display_mode,
+        capture.has_explicit_groups(),
+    )?;
     let source_map = engine.into_source_map();
     let fallback = value.sources.first().map_or(
         Origin {
@@ -120,10 +126,9 @@ pub fn render_math_raster_with_font(
     }
     let mut budget = RasterBudget::new(MAX_WORK);
     let mut glyphs = BTreeMap::new();
-    let mut draws = Vec::<(PreparedOutline, Origin)>::new();
+    let mut draws = Vec::<(PreparedOutline, Origin, [u8; 4])>::new();
     let mut points = 0_usize;
     let mut edge_count = 0_usize;
-    let mut glyph_count = 0_usize;
     let pixels = options.pixels_per_em;
     let units = f32::from(font.units_per_em());
     let mut bounds = [
@@ -132,68 +137,56 @@ pub fn render_math_raster_with_font(
         value.width.max(0.01) * pixels,
         (value.height + value.depth).max(0.01) * pixels,
     ];
+    if value.pieces.len() > MAX_GLYPHS {
+        return Err(failure("positioned glyph limit exceeded".into()));
+    }
     for piece in &value.pieces {
-        let mut advance = 0.0_f32;
-        let mut offset = piece.range.start;
-        for c in value.text[piece.range.start..piece.range.end].chars() {
-            glyph_count += 1;
-            if glyph_count > MAX_GLYPHS {
-                return Err(failure("positioned glyph limit exceeded".into()));
+        let color = piece
+            .color
+            .map_or(options.color, |color| color.rgba(options.color[3]));
+        let origin = piece.origin;
+        if let std::collections::btree_map::Entry::Vacant(entry) = glyphs.entry(piece.glyph_id) {
+            let outline = font.outline(piece.glyph_id).map_err(|message| {
+                source_map.error(origin, format!("math glyph outline: {message}"))
+            })?;
+            let new_points = outline.point_count();
+            points = points.saturating_add(new_points);
+            if points > MAX_POINTS {
+                return Err(failure("unique glyph point limit exceeded".into()));
             }
-            let source_index = value
-                .sources
-                .partition_point(|run| run.output.end <= offset);
-            let origin = value
-                .sources
-                .get(source_index)
-                .filter(|run| run.output.start <= offset && offset < run.output.end)
-                .and_then(|run| run.origin_at(offset))
-                .unwrap_or(fallback);
-            offset += c.len_utf8();
-            let glyph = font.glyph(c).expect("math frontend validated glyph");
-            if let std::collections::btree_map::Entry::Vacant(entry) = glyphs.entry(glyph.id) {
-                let outline = font.outline(glyph.id).map_err(|message| {
-                    source_map.error(origin, format!("math glyph outline: {message}"))
+            budget.charge(new_points).map_err(failure)?;
+            entry.insert(outline);
+        }
+        let outline = &glyphs[&piece.glyph_id];
+        let scale = piece.size / units * pixels;
+        let transform = Affine {
+            xx: scale * piece.x_scale,
+            xy: if piece.italic {
+                scale * piece.x_scale * 0.2
+            } else {
+                0.0
+            },
+            yx: 0.0,
+            yy: -scale * piece.y_scale,
+            dx: piece.x * pixels,
+            dy: (value.height - piece.y) * pixels,
+        };
+        for radius in [piece.bold.then_some(units * 0.0125), Some(0.0)]
+            .into_iter()
+            .flatten()
+        {
+            let prepared =
+                prepare_outline(outline, transform, radius, &mut budget).map_err(|message| {
+                    source_map.error(origin, format!("math glyph raster: {message}"))
                 })?;
-                let new_points = outline.point_count();
-                points = points.saturating_add(new_points);
-                if points > MAX_POINTS {
-                    return Err(failure("unique glyph point limit exceeded".into()));
-                }
-                budget.charge(new_points).map_err(failure)?;
-                entry.insert(outline);
+            edge_count = edge_count.saturating_add(prepared.edge_count());
+            if edge_count > MAX_EDGES {
+                return Err(failure("prepared edge limit exceeded".into()));
             }
-            let outline = &glyphs[&glyph.id];
-            let scale = piece.size / units * pixels;
-            let transform = Affine {
-                xx: scale * piece.x_scale,
-                xy: if piece.italic {
-                    scale * piece.x_scale * 0.2
-                } else {
-                    0.0
-                },
-                yx: 0.0,
-                yy: -scale * piece.y_scale,
-                dx: (piece.x + advance * piece.x_scale) * pixels,
-                dy: (value.height - piece.y) * pixels,
-            };
-            for radius in [piece.bold.then_some(units * 0.0125), Some(0.0)]
-                .into_iter()
-                .flatten()
-            {
-                let prepared = prepare_outline(outline, transform, radius, &mut budget).map_err(
-                    |message| source_map.error(origin, format!("math glyph raster: {message}")),
-                )?;
-                edge_count = edge_count.saturating_add(prepared.edge_count());
-                if edge_count > MAX_EDGES {
-                    return Err(failure("prepared edge limit exceeded".into()));
-                }
-                if let Some(ink) = prepared.bounds() {
-                    extend(&mut bounds, ink);
-                    draws.push((prepared, origin));
-                }
+            if let Some(ink) = prepared.bounds() {
+                extend(&mut bounds, ink);
+                draws.push((prepared, origin, color));
             }
-            advance += f32::from(glyph.advance) * piece.size / units;
         }
     }
     for rule in &value.rules {
@@ -242,9 +235,15 @@ pub fn render_math_raster_with_font(
         color: options.color,
         subpixel_rows: options.subpixel_rows,
     };
-    for (prepared, origin) in &draws {
+    for (prepared, origin, color) in &draws {
         let image = prepared
-            .rasterize(paint_options, &mut budget)
+            .rasterize(
+                RasterOptions {
+                    color: *color,
+                    ..paint_options
+                },
+                &mut budget,
+            )
             .map_err(|message| {
                 source_map.error(*origin, format!("math glyph raster: {message}"))
             })?;
@@ -270,7 +269,8 @@ pub fn render_math_raster_with_font(
                 (rule.x + rule.width) * pixels - left,
                 (value.height - rule.y) * pixels - top,
             ],
-            options.color,
+            rule.color
+                .map_or(options.color, |color| color.rgba(options.color[3])),
             &mut budget,
         )
         .map_err(failure)?;
@@ -321,8 +321,17 @@ fn composite(pixel: &mut [u8], color: [u8; 4], alpha: u8) {
     if alpha == 0 {
         return;
     }
-    let combined = u32::from(alpha) * 255 + u32::from(pixel[3]) * (255 - u32::from(alpha));
-    pixel[..3].copy_from_slice(&color[..3]);
+    let incoming = u32::from(alpha) * 255;
+    let previous = u32::from(pixel[3]) * (255 - u32::from(alpha));
+    let combined = incoming + previous;
+    if previous != 0 && pixel[..3] != color[..3] {
+        for (destination, source) in pixel[..3].iter_mut().zip(color) {
+            let weighted = u32::from(source) * incoming + u32::from(*destination) * previous;
+            *destination = ((weighted + combined / 2) / combined) as u8;
+        }
+    } else {
+        pixel[..3].copy_from_slice(&color[..3]);
+    }
     pixel[3] = ((combined + 127) / 255) as u8;
 }
 

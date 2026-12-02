@@ -134,7 +134,9 @@ impl<'a> Scanner<'a> {
             match byte {
                 b'{' => depth += 1,
                 b'}' if depth == 0 => {
-                    return Err(self.error("unbalanced braces in quoted BIB value"));
+                    return Err(self
+                        .error("unbalanced braces in quoted BIB value")
+                        .classic("Unbalanced braces"));
                 }
                 b'}' => depth -= 1,
                 _ => {}

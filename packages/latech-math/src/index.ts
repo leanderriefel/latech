@@ -109,11 +109,15 @@ export interface CompileOptions {
 }
 export interface JobClock { year: number; month: number; day: number; time: number }
 export interface SourceRun { output: Span; origin: Origin; linear: boolean }
-export interface Rule { x: number; y: number; width: number; height: number }
+export type RgbColor = readonly [red: number, green: number, blue: number];
+export interface Rule { x: number; y: number; width: number; height: number; color?: RgbColor }
 export interface TextRun {
   range: Span; x: number; y: number; size: number; bold: boolean; italic: boolean;
   /** Horizontal/vertical glyph scaling, including stretched delimiters. */
   xScale: number; yScale: number;
+  color?: RgbColor;
+  /** Physical glyph in the selected font when it differs from the character mapping. */
+  glyphId?: number;
 }
 export interface LayoutLine {
   x: number; y: number; text: string; height: number; depth: number; extraSpace: number;

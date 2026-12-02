@@ -1459,16 +1459,30 @@ fn compile_request(
                                 (
                                     "runs",
                                     array(line.runs.iter().map(|run| {
-                                        record([
-                                            ("range", span_json(run.range)?),
-                                            ("x", float(run.x)?),
-                                            ("y", float(run.y)?),
-                                            ("size", float(run.size)?),
-                                            ("bold", run.bold.into()),
-                                            ("italic", run.italic.into()),
-                                            ("xScale", float(run.x_scale)?),
-                                            ("yScale", float(run.y_scale)?),
-                                        ])
+                                        let mut positioned = painted_fields(
+                                            [
+                                                ("range", span_json(run.range)?),
+                                                ("x", float(run.x)?),
+                                                ("y", float(run.y)?),
+                                                ("size", float(run.size)?),
+                                                ("bold", run.bold.into()),
+                                                ("italic", run.italic.into()),
+                                                ("xScale", float(run.x_scale)?),
+                                                ("yScale", float(run.y_scale)?),
+                                            ],
+                                            run.color,
+                                        )?;
+                                        if let Some(id) = run.glyph_id
+                                            && line.text[run.range.start..run.range.end]
+                                                .chars()
+                                                .next()
+                                                .and_then(|character| font.glyph(character))
+                                                .is_none_or(|glyph| glyph.id != id)
+                                        {
+                                            positioned
+                                                .insert("glyphId".into(), u32::from(id).into())?;
+                                        }
+                                        Ok(Value::Object(positioned))
                                     }))?,
                                 ),
                                 ("rules", array(line.rules.iter().map(rule_json))?),
@@ -1487,12 +1501,34 @@ fn compile_request(
 }
 
 fn rule_json(rule: &latech_core::Rule) -> JsonResult<Value> {
-    record([
-        ("x", float(rule.x)?),
-        ("y", float(rule.y)?),
-        ("width", float(rule.width)?),
-        ("height", float(rule.height)?),
-    ])
+    painted_fields(
+        [
+            ("x", float(rule.x)?),
+            ("y", float(rule.y)?),
+            ("width", float(rule.width)?),
+            ("height", float(rule.height)?),
+        ],
+        rule.color,
+    )
+    .map(Value::Object)
+}
+
+fn painted_fields<const N: usize>(
+    entries: [(&str, Value); N],
+    color: Option<latech_core::RgbColor>,
+) -> JsonResult<Object> {
+    let mut object = fields(entries)?;
+    if let Some(color) = color {
+        object.insert(
+            "color".into(),
+            array(
+                color
+                    .channels()
+                    .map(|channel| Ok(u32::from(channel).into())),
+            )?,
+        )?;
+    }
+    Ok(object)
 }
 
 fn diagnostic_json(index: &LineIndex<'_>, diagnostic: &Diagnostic) -> JsonResult<Value> {

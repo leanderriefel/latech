@@ -7,6 +7,7 @@ mod cff;
 mod content;
 mod deflate;
 mod font;
+mod font_math;
 mod font_outline;
 mod glyph_names;
 mod lexer;
@@ -29,6 +30,11 @@ mod type1;
 
 pub use article::{Document, Line, Page, Rule, TextRun, compile, compile_with_provider};
 pub use font::{Cff1Charset, Cff1FontInfo, Font, FontOutlineFormat, Glyph};
+pub use font_math::{
+    MathConstant, MathConstants, MathDirection, MathGlyphAssembly, MathGlyphConstruction,
+    MathGlyphInfo, MathGlyphPart, MathGlyphVariant, MathKern, MathKernCorner, MathTable,
+    MathTableError, MathVariants,
+};
 pub use font_outline::{
     CubicPathCommand, GlyphContour, GlyphOutline, GlyphPoint, RasterGlyph, RasterOptions,
 };
@@ -38,6 +44,7 @@ pub use glyph_names::{
 };
 pub use lexer::{Lexer, Token, TokenKind};
 pub use lint::{Diagnostic, Severity, lint};
+pub use math::RgbColor;
 pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
 };

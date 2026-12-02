@@ -112,7 +112,9 @@ impl TexEngine<'_> {
                         cursor += 1;
                         continue;
                     };
-                    if let Some(lowercase) = self.hyphenation_lowercase(first.character) {
+                    if let Some(lowercase) =
+                        self.hyphenation_lowercase(language.language, first.character)
+                    {
                         if lowercase != first.character && self.count_value(41031) <= 0 {
                             return Ok(None);
                         }
@@ -172,7 +174,9 @@ impl TexEngine<'_> {
                         for part in parts.iter() {
                             self.hyphenation_scan_step(work, word_origin)?;
                             if letters.len() + count == MAX_LETTERS
-                                || self.hyphenation_lowercase(part.character).is_none()
+                                || self
+                                    .hyphenation_lowercase(language.language, part.character)
+                                    .is_none()
                             {
                                 complete = false;
                                 break;
@@ -198,7 +202,9 @@ impl TexEngine<'_> {
                     } else {
                         right_boundary = Some(self.hyphenation_character_code(glyph)?);
                         if letters.len() == MAX_LETTERS
-                            || self.hyphenation_lowercase(glyph.character).is_none()
+                            || self
+                                .hyphenation_lowercase(language.language, glyph.character)
+                                .is_none()
                         {
                             break;
                         }

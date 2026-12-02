@@ -36,6 +36,7 @@ for SVG, MathML, or PNG output with a local static TrueType or CFF1 face.
 | Tables | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `gathered`, `substack`; `array` with literal l/c/r column alignment |
 | Layout helpers | Explicit math spacing, bounded dimensions in `hspace`/`kern`/`mkern`/`mskip`, `phantom`/`hphantom`/`vphantom`, `smash` with optional t/b selection, `boxed`/`fbox`, negation and atom-class overrides |
 | Styles and text | Display/text/script/scriptscript styles and `mathchoice`; `mathrm`, `mathit`, `mathbf`, `boldsymbol`, `mathnormal`; literal `text`/`mbox` |
+| Color | `textcolor` and scoped `color` in math. Built-in xcolor names, opaque hexadecimal colors, and `named`, `HTML`, `rgb`, `RGB`, and `gray` models. |
 | Symbols | Greek, relations, binary operators, arrows, delimiters, logic, set symbols, dots, and native composites for common missing glyphs |
 
 `latech_core::math_commands()` exposes the registry for tooling. Registration does
@@ -43,9 +44,17 @@ not guarantee font coverage. The bundled regular text font has limited double-st
 and Fraktur alphabets: double-struck C/H/N/P/Q/R/Z and Fraktur H/I/R are
 covered. Unsupported alphabet glyphs report an explicit error. Script,
 sans, and mono math variants are largely unavailable. Bold/italic use synthetic
-stroke/shear, not separate faces. Long arrows and several symbols use native
-compositions. Scalable glyphs are transformed rather than assembled using OpenType
-MATH variants. These approximations need further typography work.
+stroke and shear. Long arrows and several symbols use native compositions.
+
+A supplied static TrueType or CFF1 font with an OpenType MATH table supplies the
+math axis. A display operator keeps its base glyph when it already meets the
+font's minimum height. Otherwise, layout chooses the smallest vertical variant
+that meets the minimum or the largest available variant when none reaches it.
+The selected glyph paints at its actual font size and retains the original math
+character for extraction and MathML. Fonts without a MATH table use the
+existing scaled display operators. Delimiters, radicals, accents, and glyph
+assemblies continue to use the native profile's existing geometry.
+Malformed MATH tables report a source error during math layout.
 
 Duplicate scripts, unmatched delimiters/environments, missing arguments, invalid
 dimensions, unsupported commands/glyphs, and resource limits return source errors.
@@ -74,11 +83,31 @@ column specifications, optional vertical positioning, rule/insertion syntax and
 paragraph columns fail explicitly. Its cell spacing/struts use the native profile,
 rather than upstream `arraycolsep`/box machinery.
 
+Use `\textcolor{red}{x}` to color one argument and `{\color{red}x+y}` to color
+the rest of a group. In math, `\begingroup` and `\endgroup` restore the previous
+color while keeping their contents in the surrounding math list. The optional
+color model precedes the specification, as in
+`\textcolor[RGB]{12,34,56}{x}` or `\color[HTML]{7E2FD4}`. Unqualified hex
+values can use six digits with or without a leading `#`, or three digits
+with a leading `#`. Named colors use the xcolor palette. The renderer
+quantizes RGB output to eight bits per channel. Other models, palette
+expressions, and explicit opacity values report an error.
+
+Glyphs and rules carry their scoped colors into MathML, SVG, article PDF, and
+raster output. Uncolored glyphs and rules inherit SVG `currentColor` or the
+caller's raster color. Explicit raster colors retain the caller's alpha.
+
+Native article math provides these commands directly. With stock TeX Live
+resources supplied, the native article loader reaches xcolor's
+`\IfFormatAtLeastTF` call and reports the unsupported kernel helper
+`\@ifl@t@r`. The [source PDF profile](SOURCE-PDF.md) executes the stock
+xcolor package using the installed LaTeX kernel.
+
 Missing feature families include arbitrary package-defined math, full styled text
-inside math, tags/numbered alignment rows, colors, images, links/HTML extensions,
-complete Unicode shaping, OpenType MATH metrics, exact TeX glue and line breaking,
-and persistent KaTeX-style macro state. Unsupported options are rejected. The
-TypeScript `html` output aliases use SVG visuals; the renderer does not reproduce
+inside math, tags/numbered alignment rows, images, links/HTML extensions,
+complete Unicode shaping, OpenType MATH script and assembly layout, exact TeX
+glue and line breaking, and persistent KaTeX-style macro state. Unsupported
+options are rejected. The TypeScript `html` output aliases use SVG visuals; the renderer does not reproduce
 KaTeX's HTML/CSS tree. No comparative performance claim is made. SVG caches each
 used glyph path once per expression and references it at explicit native advances.
 

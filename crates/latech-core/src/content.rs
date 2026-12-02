@@ -266,19 +266,22 @@ pub(crate) fn decode(
                     content.character(' ', origin, style, source, font, map)?;
                 }
                 let start = cursor;
+                let mut has_explicit_groups = false;
                 while cursor < tokens.len()
                     && !matches!(
                         tokens[cursor].kind,
                         TexTokenKind::Character('$', CatCode::MathShift)
                     )
                 {
+                    has_explicit_groups |= crate::math::is_explicit_group(tokens[cursor], map);
                     cursor += 1;
                 }
                 if cursor == tokens.len() {
                     return Err(map.error(token.origin, "unclosed inline math"));
                 }
                 content.math_box(
-                    crate::math::parse(&tokens[start..cursor], map, font)?.scaled(style.scale),
+                    crate::math::parse(&tokens[start..cursor], map, font, has_explicit_groups)?
+                        .scaled(style.scale),
                 );
                 cursor += 1;
             }

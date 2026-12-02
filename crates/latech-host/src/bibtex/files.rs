@@ -7,13 +7,13 @@ use std::{
 };
 
 use crate::{
-    TexLiveTree, lookup_path, missing_input, output_identity, same_identity, texmf::TreeInputKind,
-    write_output,
+    TexLiveTree, lookup_path, missing_input, publication::publish_byte_files, texmf::TreeInputKind,
 };
 
 use super::{
-    Diagnostic, InputFile, MAX_INPUT_BYTES, Reference, Severity, read_aux, read_databases,
-    run_style,
+    Diagnostic, InputFile, JobLog, MAX_INPUT_BYTES, Reference, Severity, StyleOutput,
+    auxiliary::read_aux_recorded, bib::read_databases_recorded, input_error,
+    log::LOG_LIMIT_MESSAGE, style::run_style_recorded,
 };
 
 pub struct FileJob<'a> {
@@ -24,60 +24,116 @@ pub struct FileJob<'a> {
     pub min_crossrefs: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum JobStatus {
+    Success = 0,
+    #[default]
+    NativeFailure = 1,
+    BibliographyError = 2,
+}
+
 #[derive(Default)]
 pub struct Publication {
     pub diagnostics: Vec<Diagnostic>,
     pub messages: Vec<Vec<u8>>,
     pub wrote_output: bool,
+    pub cleanup_warnings: Vec<String>,
+    pub status: JobStatus,
 }
 
-/// Resolve a bibliography job and atomically replace its BBL on success.
+/// Resolve a bibliography job and publish the BBL and job log together.
+/// An unsuccessful job can publish its log while retaining the previous BBL.
 pub fn write_bibliography(job: FileJob<'_>) -> io::Result<Publication> {
     let path = fs::canonicalize(job.auxiliary)?;
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("AUX path has no parent directory"))?;
     let mut files = Files::new(parent, &job)?;
-    let main = files.open(path, MAX_INPUT_BYTES)?;
-    let aux = read_aux(main, |reference, limit| {
-        files.resolve(reference, Kind::Aux, limit)
+    let main = files.open(path, job.auxiliary.as_os_str(), MAX_INPUT_BYTES)?;
+    let location = main.location(0, 0);
+    let mut log = JobLog::new(main.name());
+    let aux = read_aux_recorded(
+        main,
+        |reference, limit| files.resolve(reference, Kind::Aux, limit),
+        Some(&mut log),
+    );
+    let mut diagnostics = aux.diagnostics;
+    let style = aux.data.and_then(|plan| {
+        let style = match files.resolve(plan.style(), Kind::Style, MAX_INPUT_BYTES) {
+            Ok(style) => style,
+            Err(error) => {
+                let reference = plan.style();
+                let message = format!("cannot read bibliography style: {error}");
+                if input_error(&error) {
+                    let name = requested_name(&reference.name, Kind::Style).ok();
+                    let name = name
+                        .as_deref()
+                        .map_or(reference.name.as_slice(), OsStr::as_encoded_bytes);
+                    log.style(b"I couldn't open style file ", name);
+                } else {
+                    log.stop();
+                    log.style(b"Latech: ", message.as_bytes());
+                }
+                diagnostics.push(Diagnostic {
+                    severity: Severity::Error,
+                    location: reference.location.clone(),
+                    message,
+                });
+                return None;
+            }
+        };
+        log.style(b"The style file: ", style.name());
+        let style = run_style_recorded(style, job.min_crossrefs, Some(&mut log), |schema, log| {
+            read_databases_recorded(
+                &plan,
+                schema,
+                |reference, limit| files.resolve(reference, Kind::Database, limit),
+                log,
+            )
+        });
+        diagnostics.extend(style.diagnostics);
+        style.data
     });
-    let mut report = Publication {
-        diagnostics: aux.diagnostics,
-        ..Publication::default()
+    let (bbl, messages) = match style {
+        Some(StyleOutput { bbl, messages }) => (Some(bbl), messages),
+        None => (None, Vec::new()),
     };
-    let Some(plan) = aux.data else {
-        return Ok(report);
-    };
-    let style = match files.resolve(plan.style(), Kind::Style, MAX_INPUT_BYTES) {
-        Ok(style) => style,
-        Err(error) => {
-            report.diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                location: plan.style().location.clone(),
-                message: format!("cannot read bibliography style: {error}"),
-            });
-            return Ok(report);
-        }
-    };
-    let style = run_style(style, job.min_crossrefs, |schema| {
-        read_databases(&plan, schema, |reference, limit| {
-            files.resolve(reference, Kind::Database, limit)
-        })
-    });
-    report.diagnostics.extend(style.diagnostics);
-    if let Some(style) = style.data {
-        report.messages = style.messages;
-        if report
-            .diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.severity != Severity::Error)
-        {
-            files.publish(job.output, &style.bbl)?;
-            report.wrote_output = true;
-        }
+    if log.truncated() {
+        diagnostics.push(Diagnostic {
+            severity: Severity::Error,
+            location,
+            message: LOG_LIMIT_MESSAGE.into(),
+        });
     }
-    Ok(report)
+    let errors = diagnostics
+        .iter()
+        .filter(|item| item.severity == Severity::Error)
+        .count();
+    let warnings = diagnostics.len() - errors;
+    let (status, bbl) = match (bbl, errors, log.stopped() || log.truncated()) {
+        (Some(bytes), 0, false) => (JobStatus::Success, Some(bytes)),
+        (_, 1.., false) => (JobStatus::BibliographyError, None),
+        _ => (JobStatus::NativeFailure, None),
+    };
+    let log_bytes = log.finish(errors, warnings);
+    let log_path = job.auxiliary.with_extension("blg");
+    let cleanup_warnings = if let Some(bytes) = bbl.as_deref() {
+        publish_byte_files(
+            &[(job.output, bytes), (&log_path, &log_bytes)],
+            &files.inputs,
+            None,
+        )?
+    } else {
+        publish_byte_files(&[(&log_path, &log_bytes)], &files.inputs, Some(job.output))?
+    };
+    Ok(Publication {
+        diagnostics,
+        messages,
+        wrote_output: status == JobStatus::Success,
+        cleanup_warnings,
+        status,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -148,13 +204,13 @@ impl Files {
         let name = requested_name(&reference.name, kind)?;
         let requested = Path::new(&name);
         if requested.is_absolute() {
-            return self.open(fs::canonicalize(requested)?, limit);
+            return self.open(fs::canonicalize(requested)?, &name, limit);
         }
         for directory in &self.roots {
             let candidate = lookup_path(directory, requested);
             match fs::canonicalize(&candidate) {
                 Ok(path) if path.is_dir() => continue,
-                Ok(path) => return self.open(path, limit),
+                Ok(path) => return self.open(path, &name, limit),
                 Err(error) if missing_input(&error, &candidate) => {}
                 Err(error) => return Err(error),
             }
@@ -162,7 +218,7 @@ impl Files {
         if let (Some(kind), Some(requested)) = (kind.tree_kind(), requested.to_str()) {
             for tree in &self.trees {
                 if let Some(path) = tree.resolve(requested, kind).map_err(io::Error::other)? {
-                    return self.open(path, limit);
+                    return self.open(path, &name, limit);
                 }
             }
         }
@@ -172,7 +228,8 @@ impl Files {
         ))
     }
 
-    fn open(&mut self, path: PathBuf, limit: usize) -> io::Result<InputFile> {
+    fn open(&mut self, path: PathBuf, name: &OsStr, limit: usize) -> io::Result<InputFile> {
+        self.inputs.insert(path.clone());
         if !fs::metadata(&path)?.is_file() {
             return Err(io::Error::other(format!(
                 "bibliography input is not a regular file: {}",
@@ -183,19 +240,9 @@ impl Files {
         fs::File::open(&path)?
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)?;
-        self.inputs.insert(path.clone());
-        Ok(InputFile::new(path, bytes))
-    }
-
-    fn publish(&self, destination: &Path, bbl: &[u8]) -> io::Result<()> {
-        let path = output_identity(destination).map_err(io::Error::other)?;
-        if self.inputs.iter().any(|input| same_identity(input, &path)) {
-            return Err(io::Error::other(format!(
-                "bibliography output path refers to an input: {}",
-                destination.display()
-            )));
-        }
-        write_output(&path, bbl)
+        let mut input = InputFile::new(path, bytes);
+        input.logical_name = Some(name.as_encoded_bytes().to_vec());
+        Ok(input)
     }
 }
 

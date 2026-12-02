@@ -95,7 +95,10 @@ pub const MAX_EXECUTION_TOKEN_BUDGET: usize = 1_024_000_000;
 pub const MAX_UNPRODUCTIVE_EXPANSIONS: usize = 4_096;
 const MAX_TEX_INTEGER: i64 = 2_147_483_647;
 pub const MAX_INPUT_DEPTH: usize = 32;
-pub const MAX_INPUT_FILES: usize = 256;
+// Stock LaTeX formats can retain hundreds of language and kernel inputs.
+// The separate source byte and active nesting budgets also apply.
+pub const MAX_INPUT_FILES: usize = 4_096;
+const MAX_BINARY_INPUT_FILES: usize = 256;
 // Even an empty pseudo-file retains source identity for EOF and diagnostics.
 // Its separate count bound keeps these snapshots off the host file budget.
 const MAX_PSEUDO_INPUTS: usize = 4096;
@@ -1194,6 +1197,13 @@ impl<'a> TexEngine<'a> {
     /// Read and execute until an article-facing token or EOF is reached.
     #[allow(clippy::should_implement_trait)] // The fallible API is part of the frontend contract.
     pub fn next(&mut self) -> Result<Option<TexToken>, CompileError> {
+        self.next_with_explicit_groups(false)
+    }
+
+    pub(crate) fn next_with_explicit_groups(
+        &mut self,
+        keep_groups: bool,
+    ) -> Result<Option<TexToken>, CompileError> {
         loop {
             if self.runtime.finished {
                 return Ok(None);
@@ -1464,6 +1474,19 @@ impl<'a> TexEngine<'a> {
                         .primitive_meaning(token.kind)
                         .expect("matched primitive");
                     self.execute_primitive(primitive, token.origin, false)?;
+                    if keep_groups {
+                        let group = match primitive {
+                            Primitive::Begingroup => Some("begingroup"),
+                            Primitive::Endgroup => Some("endgroup"),
+                            _ => None,
+                        };
+                        if let Some(name) = group {
+                            return Ok(Some(TexToken {
+                                kind: TexTokenKind::Control(self.intern(name)),
+                                origin: token.origin,
+                            }));
+                        }
+                    }
                     continue;
                 }
                 if let Some(index) = self.count_meaning(token.kind) {
@@ -1489,13 +1512,23 @@ impl<'a> TexEngine<'a> {
                         .source_map
                         .error(token.origin, "unexpected \\endcsname"));
                 }
-                if let TexTokenKind::Control(id) = token.kind {
-                    let name = self.name(id);
-                    if matches!(name, "protected" | "unless") || name.starts_with("if") {
-                        return Err(self
-                            .source_map
-                            .error(token.origin, format!("unsupported TeX primitive \\{name}")));
-                    }
+            }
+            if (!frozen || keep_groups)
+                && let TexTokenKind::Control(id) = token.kind
+            {
+                let name = self.name(id);
+                // Group markers were returned by execution above. An unresolved
+                // control with the same spelling cannot also be a marker.
+                if keep_groups && matches!(name, "begingroup" | "endgroup") {
+                    return Err(self.source_map.error(
+                        token.origin,
+                        format!("unsupported mathematical command \\{name}"),
+                    ));
+                }
+                if !frozen && (matches!(name, "protected" | "unless") || name.starts_with("if")) {
+                    return Err(self
+                        .source_map
+                        .error(token.origin, format!("unsupported TeX primitive \\{name}")));
                 }
             }
             if let Some(token) = self.emit_token(token)? {

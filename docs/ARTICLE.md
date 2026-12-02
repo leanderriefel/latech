@@ -203,7 +203,7 @@ packages. File access policy belongs to the host; the CLI can read explicit loca
   The source bootstrap and fallback article have `latech:` source paths. Host files
   override the bundled article; missing packages fail. No TeX installation or automatic
   network lookup is used. Details and limits are in [KERNEL.md](KERNEL.md).
-- Limits: 16 MiB accumulated source, 256 source entries, 32 simultaneously active files;
+- Limits: 16 MiB accumulated source, 4,096 physical source snapshots, and 32 simultaneously active files;
   include cycles and nested input during filename scanning fail with source diagnostics.
 
 `SourceMap::locate` resolves global spans into immutable file snapshots and file-local

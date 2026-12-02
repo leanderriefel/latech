@@ -115,10 +115,18 @@ pass. Run `latech bibtex` on that file to generate the bibliography.
 latech bibtex article.aux --texmf-tree /path/to/texmf-dist
 ```
 
-The command reads the AUX, BIB, and BST files. It writes `article.bbl` beside the
-AUX by default. Local inputs can sit in the job directory or a directory passed
-with `-I`. An explicit TeX Live tree supplies an indexed search for BIB and BST
-files. Run the same `source-pdf` job twice more to resolve the citations.
+The command reads the AUX, BIB, and BST files. It writes `article.bbl` and
+`article.blg` beside the AUX by default. Use `-o` to move the BBL. The BLG keeps
+the AUX file's stem and directory. Local inputs can sit in the job directory
+or a directory passed with `-I`. An explicit TeX Live tree supplies an indexed
+search for BIB and BST files.
+
+A successful bibliography job publishes both files and exits with status 0,
+including jobs with warnings. A bibliography error keeps the previous BBL,
+writes the job log, and exits with status 2. Host, resource limit, and output
+publication failures exit with status 1. The BLG records inputs, diagnostics,
+and interpreter statistics. Run the same `source-pdf` job twice more after
+successful bibliography generation to resolve the citations.
 
 `initex <source> -I <directory>` executes source without the bundled LaTeX
 bootstrap, using unformatted TeX catcodes and zeroed format parameters. It

@@ -11,9 +11,10 @@ use latech_host::bibtex::{FileJob, write_bibliography};
 pub(super) const HELP: &str = "
 Bibliography:
   latech bibtex <job.aux> [-I directory] [--texmf-tree directory] [-o output.bbl] [--min-crossrefs count]
-  Read the job's auxiliary, database, and style files and write its BBL.
+  Read AUX, BIB, and BST files. Write the BBL and a BLG job log.
   Search the job directory, then the supplied -I directories and TeX Live filename databases.
-  The output defaults to job.bbl. The default cross-reference threshold is 2.
+  The BBL defaults to job.bbl. The BLG always follows the AUX file name.
+  The default cross-reference threshold is 2.
 ";
 
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
@@ -76,9 +77,8 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         stdout.write_all(&message)?;
         stdout.write_all(b"\n")?;
     }
-    Ok(if report.wrote_output {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    for warning in report.cleanup_warnings {
+        eprintln!("latech: warning: {warning}");
+    }
+    Ok(ExitCode::from(report.status as u8))
 }

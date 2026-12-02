@@ -58,6 +58,10 @@ impl Destination {
         Ok((path, directory, original))
     }
 
+    pub(super) fn original_id(&self) -> Option<platform::FileId> {
+        self.original.and_then(|file| file.id)
+    }
+
     fn check_original(&self) -> io::Result<()> {
         self.directory.check()?;
         match (self.original, current_file(&self.path)?) {

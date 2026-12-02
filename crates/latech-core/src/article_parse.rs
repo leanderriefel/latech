@@ -1,4 +1,5 @@
 //! Streaming document frontend over the lazy TeX executor.
+use crate::article::PaintFace;
 use crate::content::{Content, Reference, Style, decode, styled_command};
 use crate::tex::NativeMathCapture;
 use crate::{
@@ -89,7 +90,7 @@ struct Parser<'a, 'f> {
     current_label: String,
     labels: HashMap<String, String>,
 }
-impl Parser<'_, '_> {
+impl<'font> Parser<'_, 'font> {
     fn error(&self, origin: Origin, message: impl Into<String>) -> CompileError {
         self.engine.source_map().error(origin, message)
     }
@@ -108,6 +109,13 @@ impl Parser<'_, '_> {
         )
     }
     fn next(&mut self) -> Result<Option<TexToken>, CompileError> {
+        self.next_with_explicit_groups(false)
+    }
+
+    fn next_with_explicit_groups(
+        &mut self,
+        keep_groups: bool,
+    ) -> Result<Option<TexToken>, CompileError> {
         let size = (self.font_size_pt * f64::from(self.style.scale) * 65536.0).round() as i64;
         if self.last_measurement_size != Some(size) {
             let ex = self.font.x_height().map(|height| {
@@ -120,7 +128,7 @@ impl Parser<'_, '_> {
         let token = if self.lookahead.is_some() {
             self.lookahead.take()
         } else {
-            self.engine.next()?
+            self.engine.next_with_explicit_groups(keep_groups)?
         };
         self.restore_scopes();
         Ok(token)
@@ -175,7 +183,11 @@ impl Parser<'_, '_> {
         let mut capture = capture_math.then(NativeMathCapture::inline);
         loop {
             let token = self
-                .next()?
+                .next_with_explicit_groups(
+                    capture
+                        .as_ref()
+                        .is_some_and(NativeMathCapture::keeps_explicit_groups),
+                )?
                 .ok_or_else(|| self.error(open.origin, "unclosed argument"))?;
             if let Some(capture) = &mut capture {
                 capture.validate(&self.engine, token)?;
@@ -222,7 +234,11 @@ impl Parser<'_, '_> {
         let mut capture = capture_math.then(NativeMathCapture::inline);
         loop {
             let next = self
-                .next()?
+                .next_with_explicit_groups(
+                    capture
+                        .as_ref()
+                        .is_some_and(NativeMathCapture::keeps_explicit_groups),
+                )?
                 .ok_or_else(|| self.error(token.origin, "unclosed optional argument"))?;
             if let Some(capture) = &mut capture {
                 capture.validate(&self.engine, next)?;
@@ -344,6 +360,7 @@ impl Parser<'_, '_> {
         self.content.math_box(crate::tex_box_render::render(
             &value,
             &self.engine,
+            self.font,
             self.font_size_pt,
             &mut self.box_paint_nodes,
         )?);
@@ -422,7 +439,7 @@ impl Parser<'_, '_> {
         let mut capture = NativeMathCapture::bare();
         loop {
             let token = self
-                .next()?
+                .next_with_explicit_groups(true)?
                 .ok_or_else(|| self.error(origin, "unclosed mathematical expression"))?;
             let close = match token.kind {
                 TexTokenKind::Character('$', CatCode::MathShift) => {
@@ -448,9 +465,14 @@ impl Parser<'_, '_> {
             capture.validate(&self.engine, token)?;
             tokens.push(token);
         }
-        let value =
-            crate::math::parse_with_display(&tokens, self.engine.source_map(), self.font, display)?
-                .scaled(self.style.scale);
+        let value = crate::math::parse_with_display(
+            &tokens,
+            self.engine.source_map(),
+            self.font,
+            display,
+            capture.has_explicit_groups(),
+        )?
+        .scaled(self.style.scale);
         if display {
             let mut content = Content::default();
             content.math_box(value);
@@ -492,7 +514,7 @@ impl Parser<'_, '_> {
         let mut capture = NativeMathCapture::bare();
         loop {
             let token = self
-                .next()?
+                .next_with_explicit_groups(true)?
                 .ok_or_else(|| self.error(origin, "unclosed math environment"))?;
             capture.validate(&self.engine, token)?;
             if let TexTokenKind::Control(id) = token.kind
@@ -607,9 +629,14 @@ impl Parser<'_, '_> {
             wrapped.extend(wrapper("end"));
             tokens = wrapped;
         }
-        let value =
-            crate::math::parse_with_display(&tokens, self.engine.source_map(), self.font, true)?
-                .scaled(self.style.scale);
+        let value = crate::math::parse_with_display(
+            &tokens,
+            self.engine.source_map(),
+            self.font,
+            true,
+            capture.has_explicit_groups(),
+        )?
+        .scaled(self.style.scale);
         let mut content = Content::default();
         content.math_box(value);
         if name == "equation" {
@@ -664,7 +691,7 @@ impl Parser<'_, '_> {
         let mut capture = NativeMathCapture::inline();
         loop {
             let token = self
-                .next()?
+                .next_with_explicit_groups(capture.keeps_explicit_groups())?
                 .ok_or_else(|| self.error(origin, "unclosed tabular"))?;
             capture.validate(&self.engine, token)?;
             match token.kind {
@@ -1101,7 +1128,7 @@ impl Parser<'_, '_> {
         }
         Ok(false)
     }
-    fn parse_inner(&mut self) -> Result<(Vec<Block>, Document), CompileError> {
+    fn parse_inner(&mut self) -> Result<(Vec<Block>, Document<'font>), CompileError> {
         self.engine.configure_resident_font(self.font, 10 * 65536)?;
         self.engine.enable_latex()?;
         let mut font_size = 10.0;
@@ -1234,7 +1261,7 @@ impl Parser<'_, '_> {
                     self.engine
                         .check_native_callback_boundary(token.origin, "math entry")?;
                     let next = self
-                        .next()?
+                        .next_with_explicit_groups(true)?
                         .ok_or_else(|| self.error(token.origin, "unclosed math"))?;
                     let display =
                         matches!(next.kind, TexTokenKind::Character('$', CatCode::MathShift));
@@ -1318,6 +1345,7 @@ impl Parser<'_, '_> {
         Ok((
             std::mem::take(&mut self.blocks),
             Document {
+                paint_face: PaintFace(self.font.data()),
                 pages: vec![Page::default()],
                 font_size: font_size * 72.0 / 72.27,
                 page_width,
@@ -1350,7 +1378,10 @@ fn append_content(target: &mut Content, mut other: Content) {
     }
     target.refs.extend(other.refs);
 }
-pub(crate) fn parse(source: &str, font: &Font<'_>) -> Result<(Vec<Block>, Document), CompileError> {
+pub(crate) fn parse<'font>(
+    source: &str,
+    font: &'font Font<'font>,
+) -> Result<(Vec<Block>, Document<'font>), CompileError> {
     parser(source, font, TexEngine::new(source)).parse_inner()
 }
 
@@ -1382,12 +1413,12 @@ fn parser<'a, 'f>(source: &'a str, font: &'f Font<'f>, engine: TexEngine<'a>) ->
     }
 }
 
-pub(crate) fn parse_with_provider<'a>(
+pub(crate) fn parse_with_provider<'a, 'font>(
     source: &'a str,
     path: &str,
-    font: &Font<'_>,
+    font: &'font Font<'font>,
     provider: &'a mut dyn crate::InputProvider,
-) -> Result<(Vec<Block>, Document), crate::ProjectError> {
+) -> Result<(Vec<Block>, Document<'font>), crate::ProjectError> {
     let mut parser = parser(
         source,
         font,

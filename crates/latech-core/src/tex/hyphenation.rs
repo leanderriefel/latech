@@ -5,10 +5,15 @@
 //! sorted-edge trie retains integer weights and immutable definition origins.
 //! Paragraph eligibility and font-aware reconstitution have separate owners.
 
+use super::characters::LowercaseSnapshot;
 use super::diagnostics::PatternError;
+use super::format_io::{Decoder, Encoder, MAX_NATIVE_FORMAT_BYTES};
+use super::parameters::{LANGUAGE, SAVING_HYPH_CODES};
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
 use crate::{CompileError, Origin};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::mem::size_of;
+use std::rc::Rc;
 
 const MAX_WORD: usize = 63;
 const MAX_TRIE_NODES: usize = 1_000_000;
@@ -49,6 +54,7 @@ struct Exception {
 pub(super) struct State {
     nodes: Vec<Node>,
     exceptions: HashMap<(u8, Vec<char>), Exception>,
+    saved_codes: BTreeMap<u8, Rc<LowercaseSnapshot>>,
     patterns: usize,
     patterns_frozen: bool,
 }
@@ -58,6 +64,7 @@ impl Default for State {
         Self {
             nodes: vec![Node::default()],
             exceptions: HashMap::new(),
+            saved_codes: BTreeMap::new(),
             patterns: 0,
             patterns_frozen: false,
         }
@@ -69,10 +76,7 @@ impl State {
         self.patterns_frozen = true;
     }
 
-    pub(super) fn encode_format(
-        &self,
-        e: &mut super::format_io::Encoder,
-    ) -> super::format_io::Result<()> {
+    pub(super) fn encode_format(&self, e: &mut Encoder) -> super::format_io::Result<()> {
         e.usize(self.nodes.len())?;
         for node in &self.nodes {
             e.usize(node.edges.len())?;
@@ -101,12 +105,20 @@ impl State {
             }
             e.origin(exception.origin)?;
         }
-        e.usize(self.patterns)
+        e.usize(self.patterns)?;
+        self.encode_saved_codes(e)
     }
 
-    pub(super) fn decode_format(
-        d: &mut super::format_io::Decoder<'_>,
-    ) -> super::format_io::Result<Self> {
+    fn encode_saved_codes(&self, e: &mut Encoder) -> super::format_io::Result<()> {
+        e.usize(self.saved_codes.len())?;
+        for (&language, codes) in &self.saved_codes {
+            e.u8(language)?;
+            codes.encode_format(e)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode_format(d: &mut Decoder<'_>) -> super::format_io::Result<Self> {
         let count = d.count(MAX_TRIE_NODES, 9)?;
         if count == 0 {
             return d.fail("hyphenation trie has no root");
@@ -229,12 +241,34 @@ impl State {
         if d.usize()? != patterns {
             return d.fail("hyphenation pattern count does not match trie");
         }
+        let saved_codes = Self::decode_saved_codes(d)?;
         Ok(Self {
             nodes,
             exceptions,
+            saved_codes,
             patterns,
             patterns_frozen: true,
         })
+    }
+
+    fn decode_saved_codes(
+        d: &mut Decoder<'_>,
+    ) -> super::format_io::Result<BTreeMap<u8, Rc<LowercaseSnapshot>>> {
+        let count = d.count(256, 1 + 256 * size_of::<u32>() + size_of::<u64>())?;
+        // Include Rc headers and the bounded language index.
+        d.claim(count * (size_of::<LowercaseSnapshot>() + 128))?;
+        let mut saved_codes = BTreeMap::new();
+        let mut previous = None;
+        for _ in 0..count {
+            let language = d.u8()?;
+            if previous.is_some_and(|previous| language <= previous) {
+                return d.fail("invalid order or repeated language in saved hyphenation codes");
+            }
+            let codes = LowercaseSnapshot::decode_format(d)?;
+            saved_codes.insert(language, Rc::new(codes));
+            previous = Some(language);
+        }
+        Ok(saved_codes)
     }
 
     fn child(&self, parent: usize, character: char) -> Option<usize> {
@@ -301,8 +335,43 @@ impl TexEngine<'_> {
         )
     }
 
-    /// Match a letter word using current lccodes and source-loaded language
-    /// tables. This is a candidate query, not TeX's font/paragraph selection.
+    pub(super) fn hyphenation_lowercase(&self, language: u8, character: char) -> Option<char> {
+        if self.hyphenation.patterns_frozen
+            && let Some(codes) = self.hyphenation.saved_codes.get(&language)
+        {
+            return codes.lowercase_code(character);
+        }
+        self.characters.lowercase_code(character)
+    }
+
+    fn save_hyphenation_codes(&mut self, language: u8, origin: Origin) -> Result<(), CompileError> {
+        let retained_unicode_entries: usize = self
+            .hyphenation
+            .saved_codes
+            .iter()
+            .filter(|&(&saved_language, _)| saved_language != language)
+            .map(|(_, codes)| codes.unicode_count())
+            .sum();
+        if retained_unicode_entries + self.characters.unicode_lowercase_count()
+            > MAX_NATIVE_FORMAT_BYTES / (2 * size_of::<u32>())
+        {
+            return Err(self.source_map.error(
+                origin,
+                "saved hyphenation codes exceed the native format size limit",
+            ));
+        }
+        let codes = self
+            .characters
+            .snapshot_lowercase()
+            .map_err(|message| self.source_map.error(origin, message))?;
+        self.hyphenation
+            .saved_codes
+            .insert(language, Rc::new(codes));
+        Ok(())
+    }
+
+    /// Match a letter word using the language's active hyphenation codes.
+    /// This is a candidate query, not TeX's font/paragraph selection.
     /// Minima follow TeX's 1..63 normalization; results use original UTF-8 bytes.
     pub fn hyphenation_points(
         &self,
@@ -311,13 +380,14 @@ impl TexEngine<'_> {
         left_minimum: usize,
         right_minimum: usize,
     ) -> Result<Vec<HyphenationPoint>, &'static str> {
+        let lang = language(language_value);
         let mut letters = Vec::with_capacity(MAX_WORD);
         let mut boundaries = Vec::with_capacity(MAX_WORD + 1);
         for (offset, character) in word.char_indices() {
             if letters.len() == MAX_WORD {
                 return Err("hyphenation candidate exceeds 63 characters");
             }
-            let Some(lowercase) = self.hyphenation_lowercase(character) else {
+            let Some(lowercase) = self.hyphenation_lowercase(lang, character) else {
                 return Err("hyphenation candidate contains a character with zero lccode");
             };
             boundaries.push(offset);
@@ -327,7 +397,6 @@ impl TexEngine<'_> {
         let length = letters.len();
         let left = left_minimum.clamp(1, MAX_WORD);
         let right = right_minimum.clamp(1, MAX_WORD);
-        let lang = language(language_value);
         let permitted = |position: usize| position >= left && length - position >= right;
         if let Some(exception) = self.hyphenation.exceptions.get(&(lang, letters.clone())) {
             return Ok(exception
@@ -400,12 +469,12 @@ impl TexEngine<'_> {
                 );
             }
         }
-        let lang = language(self.count_value(super::parameters::LANGUAGE));
+        let lang = language(self.count_value(LANGUAGE));
         let opening = self.read_hyphenation_opening(origin)?;
         // Patterns select the language before scan_left_brace. Exceptions
         // select it afterward, since expandable opening tokens may change it.
         let lang = if command == Command::Exceptions {
-            language(self.count_value(super::parameters::LANGUAGE))
+            language(self.count_value(LANGUAGE))
         } else {
             lang
         };
@@ -461,6 +530,9 @@ impl TexEngine<'_> {
                     _ => {}
                 }
                 if token.kind != TexTokenKind::Space {
+                    if command == Command::Patterns && self.count_value(SAVING_HYPH_CODES) > 0 {
+                        self.save_hyphenation_codes(lang, token.origin)?;
+                    }
                     return Ok(());
                 }
                 letters.clear();
@@ -511,17 +583,26 @@ impl TexEngine<'_> {
                 }
                 continue;
             }
-            let lowercase = if command == Command::Patterns && character == '.' {
-                '\0'
-            } else if let Some(lowercase) = self.hyphenation_lowercase(character) {
-                lowercase
-            } else if command == Command::Patterns {
-                self.recover_pattern_error(PatternError::Nonletter, token.origin)?;
-                '\0'
+            let code = if command == Command::Patterns {
+                if character == '.' {
+                    Some('\0')
+                } else {
+                    self.characters.lowercase_code(character)
+                }
             } else {
-                return Err(self
-                    .source_map
-                    .error(token.origin, "hyphenation character has zero lccode"));
+                self.hyphenation_lowercase(lang, character)
+            };
+            let lowercase = match code {
+                Some(lowercase) => lowercase,
+                None if command == Command::Patterns => {
+                    self.recover_pattern_error(PatternError::Nonletter, token.origin)?;
+                    '\0'
+                }
+                None => {
+                    return Err(self
+                        .source_map
+                        .error(token.origin, "hyphenation character has zero lccode"));
+                }
             };
             // TeX consumes but truncates symbols after its 63-symbol bound.
             if letters.len() < MAX_WORD {

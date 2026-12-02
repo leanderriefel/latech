@@ -6,13 +6,12 @@ use std::{collections::BTreeMap, io::Write};
 
 use latech_core::{Cff1Charset, Font};
 
-use super::{Pdf, hex_u16, pdf_name, pdf_name_bytes};
+use super::{CodedGlyph, GlyphKey, Pdf, hex_u16, pdf_name, pdf_name_bytes};
 
 pub(super) fn write_font(
     pdf: &mut Pdf,
     font: &Font<'_>,
-    chars: &BTreeMap<char, (u16, u16)>,
-    codes: &BTreeMap<char, u16>,
+    codes: &BTreeMap<GlyphKey, CodedGlyph>,
 ) -> Result<(), String> {
     let info = font
         .cff1_info()
@@ -70,9 +69,9 @@ pub(super) fn write_font(
     descendant.extend_from_slice(b" /FontDescriptor 5 0 R /DW 1000 /W [");
     // Two Unicode scalars can select one glyph. Widths belong to the actual
     // CID, while distinct text codes retain distinct ToUnicode destinations.
-    let widths: BTreeMap<_, _> = chars
-        .values()
-        .map(|&(gid, advance)| (cid(gid), advance))
+    let widths: BTreeMap<_, _> = codes
+        .iter()
+        .map(|(key, glyph)| (cid(key.glyph_id), glyph.advance))
         .collect();
     let mut previous = None;
     for (cid, advance) in widths {
@@ -124,10 +123,10 @@ pub(super) fn write_font(
     while remaining != 0 {
         let count = remaining.min(100);
         put!(cmap, "{count} begincidchar\n");
-        for (ch, code) in entries.by_ref().take(count) {
+        for (key, glyph) in entries.by_ref().take(count) {
             cmap.push(b'<');
-            hex_u16(&mut cmap, *code);
-            put!(cmap, "> {}\n", cid(chars[ch].0));
+            hex_u16(&mut cmap, glyph.code);
+            put!(cmap, "> {}\n", cid(key.glyph_id));
         }
         cmap.extend_from_slice(b"endcidchar\n");
         remaining -= count;
