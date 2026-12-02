@@ -119,6 +119,14 @@ impl LocalFiles {
             initialization_outputs: HashSet::new(),
         }
     }
+    /// Start a local lookup with the same normalized text overlays.
+    pub fn for_root_with_overlays(&self, root: &Path) -> Self {
+        Self {
+            overlays: self.overlays.clone(),
+            ..Self::new(root)
+        }
+    }
+
     pub fn add_root(&mut self, root: PathBuf) {
         self.roots.push(root);
     }

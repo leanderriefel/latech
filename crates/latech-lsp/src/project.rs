@@ -82,11 +82,18 @@ impl Project {
         open: &'a HashMap<String, Document>,
         uri: &str,
     ) -> Option<&'a Document> {
-        let canonical = key(uri);
+        self.document_by_key(open, &key(uri))
+    }
+
+    fn document_by_key<'a>(
+        &'a self,
+        open: &'a HashMap<String, Document>,
+        canonical: &str,
+    ) -> Option<&'a Document> {
         self.aliases
-            .get(&canonical)
+            .get(canonical)
             .and_then(|alias| open.get(alias))
-            .or_else(|| self.cached.get(&canonical))
+            .or_else(|| self.cached.get(canonical))
     }
 
     fn uri<'a>(&'a self, canonical: &'a str) -> &'a str {
@@ -105,30 +112,35 @@ impl Project {
         let mut reserved = HashSet::new();
         let mut bytes = 0;
         let mut seeds: Vec<_> = self.aliases.keys().cloned().collect();
-        seeds.sort();
         // Root documents come first so their compiler search root is also used
         // for descendants which happen to be open in the editor.
-        seeds.sort_by_key(|uri| {
-            !self
-                .document(open, uri)
-                .is_some_and(|doc| doc.text.contains("\\documentclass"))
+        seeds.sort_by_cached_key(|uri| {
+            let article = self
+                .document_by_key(open, uri)
+                .is_some_and(|doc| doc.text.contains("\\documentclass"));
+            (!article, uri.clone())
         });
+        let mut overlays = latech_host::LocalFiles::new(Path::new("."));
+        for (uri, document) in open {
+            if let Ok(path) = file_uri_path(uri) {
+                let _ = overlays.overlay(&path, document.text.as_ref());
+            }
+        }
         for seed in &seeds {
+            if visited.contains(seed) {
+                continue;
+            }
             let Ok(path) = file_uri_path(seed) else {
                 continue;
             };
-            let mut files = latech_host::LocalFiles::new(path.parent().unwrap_or(Path::new(".")));
-            for (uri, document) in open {
-                if let Ok(path) = file_uri_path(uri) {
-                    let _ = files.overlay(&path, document.text.to_string());
-                }
-            }
+            let mut files =
+                overlays.for_root_with_overlays(path.parent().unwrap_or(Path::new(".")));
             let mut pending = vec![(seed.clone(), 0)];
             while let Some((uri, depth)) = pending.pop() {
                 if visited.contains(&uri) {
                     continue;
                 }
-                let Some(document) = self.document(open, &uri) else {
+                let Some(document) = self.document_by_key(open, &uri) else {
                     continue;
                 };
                 if !reserved.contains(&uri)
@@ -219,7 +231,7 @@ impl Project {
             && self.aliases.keys().chain(self.cached.keys()).all(|uri| {
                 self.binding_sources
                     .get(uri)
-                    .zip(self.document(open, uri))
+                    .zip(self.document_by_key(open, uri))
                     .is_some_and(|(text, document)| {
                         Arc::ptr_eq(text, &document.text) || *text == document.text
                     })
@@ -231,14 +243,19 @@ impl Project {
             .aliases
             .keys()
             .chain(self.cached.keys())
-            .filter_map(|uri| Some((uri.clone(), Arc::clone(&self.document(open, uri)?.text))))
+            .filter_map(|uri| {
+                Some((
+                    uri.clone(),
+                    Arc::clone(&self.document_by_key(open, uri)?.text),
+                ))
+            })
             .collect();
         self.instances.clear();
         self.definitions.clear();
         self.declarations.clear();
         let mut declarations = HashMap::<String, Vec<Target>>::new();
         for uri in self.aliases.keys().chain(self.cached.keys()) {
-            let Some(document) = self.document(open, uri) else {
+            let Some(document) = self.document_by_key(open, uri) else {
                 continue;
             };
             let uncached;
@@ -312,34 +329,38 @@ impl Project {
             return;
         }
         *count += 1;
-        let Some(document) = self.document(open, uri) else {
+        let Some(document) = self.document_by_key(open, uri) else {
             active.remove(uri);
             return;
         };
+        let source_end = self
+            .source_ends
+            .get(uri)
+            .copied()
+            .unwrap_or(document.text.len());
         let mut events: Vec<_> = document
             .syntax
             .symbols
             .iter()
             .enumerate()
-            .filter(|(_, symbol)| {
-                symbol.span.start
-                    < self
-                        .source_ends
-                        .get(uri)
-                        .copied()
-                        .unwrap_or(document.text.len())
+            .filter(|(_, symbol)| symbol.span.start < source_end)
+            .map(|(index, symbol)| {
+                (
+                    symbol.span.start,
+                    is_definition(symbol.kind).then_some(index),
+                    None,
+                )
             })
-            .map(|(index, symbol)| (symbol.span.start, Some(index), None))
             .collect();
         for edge in self.edges.get(uri).into_iter().flatten() {
             events.push((edge.span.start, None, Some(edge.clone())));
         }
-        events.sort_by_key(|(offset, symbol, _)| (*offset, symbol.is_none()));
+        events.sort_by_key(|(offset, _, edge)| (*offset, edge.is_some()));
         let mut points = vec![(0, *order)];
-        for (offset, symbol, edge) in events {
+        for (offset, definition, edge) in events {
             *order += 1;
             points.push((offset, *order));
-            if let Some(symbol) = symbol {
+            if let Some(symbol) = definition {
                 self.definitions
                     .entry(Target {
                         uri: uri.to_owned(),
