@@ -242,6 +242,13 @@ impl InputProvider for ProjectFiles {
     fn managed_output(&mut self, path: &str) -> Result<bool, String> {
         self.files.managed_output(path)
     }
+    fn managed_output_path(
+        &mut self,
+        root: &str,
+        requested: &str,
+    ) -> Result<Option<String>, String> {
+        self.files.managed_output_path(root, requested)
+    }
 
     fn load(&mut self, parent: &str, requested: &str) -> Result<InputSource, String> {
         self.try_load(parent, requested)?

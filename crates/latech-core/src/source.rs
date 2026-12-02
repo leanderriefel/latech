@@ -108,7 +108,7 @@ pub struct SourceMap {
     pub stream_sources: Vec<usize>,
     /// Appended source indices of in-memory `\scantokens` files, in source order.
     pub pseudo_sources: Vec<usize>,
-    /// Executed immutable snapshots of this job's staged immediate text outputs.
+    /// Consumed immutable snapshots of this job's staged text outputs.
     /// These retain input provenance without protecting their output destination
     /// against a later auxiliary rewrite in the same job.
     pub generated_sources: Vec<usize>,
@@ -297,6 +297,29 @@ impl SourceMap {
                     |raw| raw.text.clone(),
                 ),
         )
+    }
+
+    /// Record a final staged output consumed by a renderer as generated input.
+    pub fn snapshot_generated_file(
+        &mut self,
+        index: usize,
+        included_from: Origin,
+    ) -> std::rc::Rc<str> {
+        let file = &self.generated_files[index];
+        let text = std::rc::Rc::from(file.text.as_str());
+        let start = self.sources.last().map_or(0, |source| source.span.end + 1);
+        let span = Span {
+            start,
+            end: start + file.text.len(),
+        };
+        let source = self.push_source(
+            file.path.clone(),
+            crate::SourceText::utf8(std::rc::Rc::clone(&text)),
+            span,
+            Some(included_from),
+        );
+        self.generated_sources.push(source);
+        text
     }
 
     pub(crate) fn push_source(

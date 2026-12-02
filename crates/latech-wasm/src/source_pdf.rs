@@ -494,9 +494,13 @@ pub(super) fn compile(
         byte_len: format_byte_len,
         loaded_from: job.map.main_origin(),
     });
-    let painted = paint_source(&mut job, &data, &paint, |map, path, limit| {
-        files.read_resource(map, path, limit.unwrap_or(MAX_SOURCE_INPUT))
-    })
+    let painted = paint_source(
+        &mut job,
+        &data,
+        &paint,
+        &mut files,
+        |files, map, path, limit| files.read_resource(map, path, limit.unwrap_or(MAX_SOURCE_INPUT)),
+    )
     .map_err(|error| match error {
         SourcePaintError::Font(message) => failure("font", message),
         SourcePaintError::Pdf {

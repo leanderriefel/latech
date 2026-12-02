@@ -85,7 +85,11 @@ impl<'a> Inclusion<'a> {
         Ok(Some(Self { name, arguments }))
     }
 
-    pub(super) fn render(&self, vm: &mut Vm, source: &[u8]) -> Result<(), String> {
+    pub(super) fn has_parameters(&self) -> bool {
+        !self.arguments.is_empty()
+    }
+
+    pub(super) fn render_eps(&self, vm: &mut Vm, source: &[u8]) -> Result<(), String> {
         vm.call("@beginspecial", &[])?;
         for (procedure, value) in &self.arguments {
             vm.call(procedure, value.as_slice())?;

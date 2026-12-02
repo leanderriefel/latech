@@ -9,6 +9,7 @@ use crate::{
 use latech_core::Origin;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::rc::Rc;
 
 mod color;
 mod eps;
@@ -16,18 +17,28 @@ use color::{Colors, Program};
 use eps::Inclusion;
 
 const SP_TO_BP: f64 = 7200. / (7227. * 65536.);
-/// Maximum encoded size of an explicit dvips header or EPS resource.
+/// Maximum encoded size of a dvips PostScript resource.
 pub const MAX_DVIPS_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Resolve explicitly authorized PostScript resources. Implementations should
 /// bound reads before allocating; the backend accepts at most 4 MiB per resource
-/// and 16 MiB per document across both namespaces and inline prologs. Names are
+/// and 16 MiB per document across all resources and inline prologs. Names are
 /// case-sensitive and are cached exactly as requested.
 pub trait SourceBackendResources {
     fn header(&mut self, name: &str) -> Result<Vec<u8>, String>;
 
     fn eps(&mut self, _name: &str) -> Result<Vec<u8>, String> {
         Err("no explicit named EPS resource capability".into())
+    }
+
+    /// Resolve a managed output from the completed TeX job's write journal.
+    /// Return None when the name should use ordinary explicit EPS lookup.
+    fn generated_postscript(
+        &mut self,
+        _name: &str,
+        _origin: Origin,
+    ) -> Result<Option<Rc<str>>, String> {
+        Ok(None)
     }
 }
 
@@ -52,7 +63,7 @@ pub struct DvipsBackend<R> {
     resources: R,
     vm: Vm,
     loaded: BTreeSet<String>,
-    figures: BTreeMap<String, Vec<u8>>,
+    included_files: BTreeMap<String, PostScriptFile>,
     prologs: Vec<(Origin, Vec<u8>)>,
     resource_bytes: usize,
     failure_origin: Option<Origin>,
@@ -62,6 +73,11 @@ pub struct DvipsBackend<R> {
     page: Option<SourcePaintPage>,
     marked_content: MarkedContentPage,
     colors: Colors,
+}
+
+enum PostScriptFile {
+    Eps(Vec<u8>),
+    Generated(Rc<str>),
 }
 
 #[derive(Default)]
@@ -128,7 +144,7 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
             resources,
             vm: Vm::new(),
             loaded: BTreeSet::new(),
-            figures: BTreeMap::new(),
+            included_files: BTreeMap::new(),
             prologs: Vec::new(),
             resource_bytes: 0,
             failure_origin: None,
@@ -172,20 +188,38 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
         Ok(())
     }
 
-    fn load_eps(&mut self, name: &str) -> Result<(), String> {
-        if self.figures.contains_key(name) {
-            return Ok(());
+    fn load_inclusion(&mut self, inclusion: &Inclusion<'_>, origin: Origin) -> Result<(), String> {
+        let name = inclusion.name;
+        if !self.included_files.contains_key(name) {
+            if self.included_files.len() == 64 {
+                return Err("dvips backend exceeds 64 distinct PSfile resources".into());
+            }
+            let generated = self
+                .resources
+                .generated_postscript(name, origin)
+                .map_err(|error| format!("generated PostScript {name:?}: {error}"))?;
+            let file = if let Some(source) = generated {
+                self.charge_resource("generated file", name, source.len())?;
+                PostScriptFile::Generated(source)
+            } else {
+                let bytes = self
+                    .resources
+                    .eps(name)
+                    .map_err(|error| format!("PostScript EPS {name:?}: {error}"))?;
+                self.charge_resource("EPS", name, bytes.len())?;
+                eps::validate(&bytes)
+                    .map_err(|error| format!("PostScript EPS {name:?}: {error}"))?;
+                PostScriptFile::Eps(bytes)
+            };
+            self.included_files.insert(name.to_owned(), file);
         }
-        if self.figures.len() == 64 {
-            return Err("dvips backend exceeds 64 distinct EPS resources".into());
+        if matches!(self.included_files[name], PostScriptFile::Generated(_))
+            && inclusion.has_parameters()
+        {
+            return Err(format!(
+                "generated PostScript {name:?} requires PSfile without placement parameters"
+            ));
         }
-        let bytes = self
-            .resources
-            .eps(name)
-            .map_err(|error| format!("PostScript EPS {name:?}: {error}"))?;
-        self.charge_resource("EPS", name, bytes.len())?;
-        eps::validate(&bytes).map_err(|error| format!("PostScript EPS {name:?}: {error}"))?;
-        self.figures.insert(name.to_owned(), bytes);
         Ok(())
     }
 
@@ -307,7 +341,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         let [width, height] = self.options.configured_size_sp();
         self.vm.native_page(width as f64, height as f64)?;
         self.loaded.clear();
-        self.figures.clear();
+        self.included_files.clear();
         self.prologs.clear();
         self.resource_bytes = 0;
         self.failure_origin = None;
@@ -344,8 +378,8 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
                     code.len() + std::mem::size_of::<(Origin, Vec<u8>)>(),
                 )?;
                 self.prologs.push((special.origin, code.to_vec()));
-            } else if let PageSpecial::Eps(inclusion) = parse_page_special(special.payload)? {
-                self.load_eps(inclusion.name)?;
+            } else if let PageSpecial::File(inclusion) = parse_page_special(special.payload)? {
+                self.load_inclusion(&inclusion, special.origin)?;
             }
             self.special_origin.get_or_insert(special.origin);
         }
@@ -560,19 +594,30 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
                     self.vm.call("a", &[x, y])?;
                 }
                 PageSpecial::Restored(code) => {
-                    self.vm.call("@beginspecial", &[])?;
-                    self.vm.call("@setspecial", &[])?;
-                    self.vm.run(code)?;
-                    self.vm.call("@endspecial", &[])?;
+                    restored_special(&mut self.vm, |vm| vm.run(code))?;
                 }
-                PageSpecial::Eps(inclusion) => {
-                    let code = self
-                        .figures
+                PageSpecial::File(inclusion) => {
+                    let file = self
+                        .included_files
                         .get(inclusion.name)
-                        .ok_or("dvips EPS resource was not loaded by document preflight")?;
-                    inclusion
-                        .render(&mut self.vm, code)
-                        .map_err(|error| format!("PostScript EPS {:?}: {error}", inclusion.name))?;
+                        .ok_or("dvips PSfile resource was not loaded by document preflight")?;
+                    match file {
+                        PostScriptFile::Eps(source) => {
+                            inclusion
+                                .render_eps(&mut self.vm, source)
+                                .map_err(|error| {
+                                    format!("PostScript EPS {:?}: {error}", inclusion.name)
+                                })?;
+                        }
+                        PostScriptFile::Generated(source) => {
+                            restored_special(&mut self.vm, |vm| {
+                                vm.run_generated_file(source.as_bytes())
+                            })
+                            .map_err(|error| {
+                                format!("generated PostScript {:?}: {error}", inclusion.name)
+                            })?;
+                        }
+                    }
                 }
             }
             if self.vm.showpages() != special.page_index {
@@ -594,7 +639,17 @@ struct Header<'a> {
 enum PageSpecial<'a> {
     Raw(&'a [u8]),
     Restored(&'a [u8]),
-    Eps(Inclusion<'a>),
+    File(Inclusion<'a>),
+}
+
+fn restored_special(
+    vm: &mut Vm,
+    program: impl FnOnce(&mut Vm) -> Result<(), String>,
+) -> Result<(), String> {
+    vm.call("@beginspecial", &[])?;
+    vm.call("@setspecial", &[])?;
+    program(vm)?;
+    vm.call("@endspecial", &[])
 }
 
 fn is_blank_special(payload: &[u8]) -> bool {
@@ -623,7 +678,7 @@ fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
         return Ok(PageSpecial::Raw(code));
     }
     if let Some(inclusion) = Inclusion::parse(payload)? {
-        return Ok(PageSpecial::Eps(inclusion));
+        return Ok(PageSpecial::File(inclusion));
     }
     Err("unsupported dvips special: expected header, color/background, matching papersize, PSfile, ! prolog, ps: program or quote program".into())
 }

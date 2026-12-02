@@ -17,7 +17,7 @@ use std::{
     rc::Rc,
 };
 
-const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\nSource execution and real shipouts; font-program bindings are explicit. --dvips-map reads supplied PFB and literal ReEncodeFont records for otherwise unbound TFM names. --format restores an explicitly selected native snapshot for this engine revision; it is exclusive with --init and inherits its saved input mode. Search roots and output grants are supplied by the current command. Input defaults to Unicode scalars; classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. --texmf-tree parses directory/ls-R once for init and job: local/-I roots precede ordered trees, text searches tex/latex then tex/generic, and TFM metrics search fonts/tfm. Equal-tier collisions require disambiguation; database names match exactly. This bounded LaTeX policy does not read kpathsea configuration, scan directories, or discover graphics/font programs. The optional bounded dvips backend executes supplied tex.pro and discovered header programs, then actual page/paint procedures; tex.pro requires an explicit --ps-header capability. --eps grants a named ASCII vector EPS file to dvips PSfile specials. Grant special.pro with --ps-header. General PostScript fonts, IO and other special forms are unsupported. Unimplemented executed operations fail before PDF/AUX publication. See docs/SOURCE-PDF.md.\n";
+const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\nSource execution and real shipouts; font-program bindings are explicit. --dvips-map reads supplied PFB and literal ReEncodeFont records for otherwise unbound TFM names. --format restores an explicitly selected native snapshot for this engine revision; it is exclusive with --init and inherits its saved input mode. Search roots and output grants are supplied by the current command. Input defaults to Unicode scalars; classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. --texmf-tree parses directory/ls-R once for init and job: local/-I roots precede ordered trees, text searches tex/latex then tex/generic, and TFM metrics search fonts/tfm. Equal-tier collisions require disambiguation; database names match exactly. This bounded LaTeX policy does not read kpathsea configuration, scan directories, or discover graphics/font programs. The optional bounded dvips backend executes supplied tex.pro and discovered header programs, then actual page/paint procedures; tex.pro requires an explicit --ps-header capability. --eps grants a named ASCII vector EPS file to dvips PSfile specials. A bare PSfile can include the final staged contents of a file granted with --managed-output. Grant special.pro with --ps-header. General PostScript fonts, IO and other special forms are unsupported. Unimplemented executed operations fail before PDF/AUX publication. See docs/SOURCE-PDF.md.\n";
 
 struct Config {
     input: PathBuf,
@@ -276,7 +276,7 @@ fn initialize(
         config.input_mode,
     )?;
     for generated in &captured.map.generated_files {
-        files.manage_output(Path::new(&generated.path))?;
+        files.manage_initialization_output(Path::new(&generated.path))?;
         files.overlay(Path::new(&generated.path), generated.text.as_str())?;
     }
     Ok(Some(Initialized {
@@ -370,12 +370,33 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
             }
         }
     };
+    if let Some(init) = &initialized {
+        job.diagnostics += init.diagnostics;
+        super::report_project_diagnostics(&init.map, None);
+    }
+    super::report_project_diagnostics(&job.map, None);
+    let painted = match paint_source(
+        &mut job,
+        &render_data,
+        &config.paint,
+        &mut files,
+        LocalFiles::read_pdf_resource,
+    ) {
+        Ok(painted) => painted,
+        Err(SourcePaintError::Pdf {
+            message,
+            origin: Some(origin),
+        }) => {
+            super::report_project_error(&job.map, &job.map.error(origin, message));
+            return Ok(ExitCode::FAILURE);
+        }
+        Err(SourcePaintError::Font(message) | SourcePaintError::Pdf { message, .. }) => {
+            return Err(message.into());
+        }
+    };
     let first_initialization_output = job.map.generated_files.len();
     if let Some(init) = &initialized {
-        let init_map = &init.map;
-        job.diagnostics += init.diagnostics;
-        super::report_project_diagnostics(init_map, None);
-        for generated in &init_map.generated_files {
+        for generated in &init.map.generated_files {
             for (index, source) in job.map.sources.iter().enumerate() {
                 if index > job.map.main_source
                     && same_path(&source.path, &generated.path)
@@ -395,22 +416,6 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
             }
         }
     }
-    super::report_project_diagnostics(&job.map, None);
-    let painted = match paint_source(&mut job, &render_data, &config.paint, |map, path, limit| {
-        files.read_pdf_resource(map, path, limit)
-    }) {
-        Ok(painted) => painted,
-        Err(SourcePaintError::Pdf {
-            message,
-            origin: Some(origin),
-        }) => {
-            super::report_project_error(&job.map, &job.map.error(origin, message));
-            return Ok(ExitCode::FAILURE);
-        }
-        Err(SourcePaintError::Font(message) | SourcePaintError::Pdf { message, .. }) => {
-            return Err(message.into());
-        }
-    };
     // The native snapshot has its own bounded read budget. Record its actual
     // byte dependency after painting so it cannot consume the ordinary font
     // and PostScript resource budget or acquire a metadata replacement grant.

@@ -105,6 +105,18 @@ pub trait InputProvider {
     fn managed_output(&mut self, _path: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// Resolve a caller-declared managed output relative to the job input.
+    fn managed_output_path(
+        &mut self,
+        _root: &str,
+        _requested: &str,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Compare two identities returned by this provider's output path resolver.
+    fn same_output_identity(&self, left: &str, right: &str) -> bool {
+        left == right
+    }
     fn load(&mut self, parent: &str, requested: &str) -> Result<InputSource, String>;
     fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
         self.load(parent, requested).map(Some)
@@ -224,6 +236,17 @@ fn normalize_path(path: &str) -> Result<String, String> {
 impl InputProvider for MemoryFiles {
     fn managed_output(&mut self, path: &str) -> Result<bool, String> {
         Ok(self.managed_outputs.contains(&normalize_path(path)?))
+    }
+    fn managed_output_path(
+        &mut self,
+        root: &str,
+        requested: &str,
+    ) -> Result<Option<String>, String> {
+        if self.managed_outputs.is_empty() {
+            return Ok(None);
+        }
+        let path = self.output_path(root, requested)?;
+        Ok(self.managed_outputs.contains(&path).then_some(path))
     }
     fn job_clock(&self) -> Option<JobClock> {
         self.clock

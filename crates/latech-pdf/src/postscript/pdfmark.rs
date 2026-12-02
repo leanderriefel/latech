@@ -247,6 +247,11 @@ impl Vm {
         {
             return Err("unsupported /OUT pdfmark subtree: expected /Count 0".into());
         }
+        if let Some(action) = fields.0.remove("Action")
+            && name(action)? != "GoTo"
+        {
+            return Err("unsupported /OUT pdfmark action: expected /GoTo".into());
+        }
         let title = self.pdfmark_string(fields.require("Title")?)?.to_vec();
         let target = self.destination_name(fields.require("Dest")?)?;
         fields.finish()?;

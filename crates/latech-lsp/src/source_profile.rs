@@ -634,9 +634,13 @@ impl SourceFiles<'_> {
         data: &SourceRenderData,
         options: &SourcePaintOptions,
     ) -> Result<SourcePaint, SourcePaintError> {
-        paint_source(job, data, options, |map, path, limit| {
-            self.inner.read_pdf_resource(map, path, limit)
-        })
+        paint_source(
+            job,
+            data,
+            options,
+            &mut self.inner,
+            LocalFiles::read_pdf_resource,
+        )
     }
 
     pub(super) fn validate_outputs(

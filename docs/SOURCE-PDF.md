@@ -276,7 +276,9 @@ scaled-point pair.
 Inline `!` prologs execute in the bounded VM before page one. With `special.pro`
 and the ordinary color and backend resources, stock `hyperref` in dvips mode
 can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
-bookmarks, document metadata and opening views. The backend accepts `/Fit` and
+bookmarks, document metadata and opening views. A flat bookmark accepts a named
+`/Dest`, including the bookmark package's explicit `/Action /GoTo` form.
+The backend accepts `/Fit` and
 `/XYZ` views and three-number annotation borders. It rejects nested bookmarks,
 other annotation actions and forms. Supported catalog structure entries are
 described below.
@@ -356,6 +358,13 @@ and procedure operators. Text and font programs, raster images, binary EPS
 and DSC data sections are unsupported. Each figure must define the
 PostScript procedures it uses outside the supported language. Unknown
 executed operations fail with the EPS name at the source special.
+
+A bare dvips `PSfile` can include PostScript written by the current TeX job.
+Grant its path with the CLI's `--managed-output` option or the LSP and browser
+profiles' `managedOutputs` list, and supply `special.pro`. The backend executes
+the final staged text at the page special, including writes made after
+shipout. A managed path with no staged output raises an error. An explicit
+EPS grant for the same special name takes precedence.
 
 Color specials execute through the supplied `color.pro`; authorize it with
 `--ps-header color.pro=D:/texlive/2026/texmf-dist/dvips/base/color.pro`. It follows

@@ -240,6 +240,7 @@ pub struct LocalFiles {
     overlays: HashMap<PathBuf, Rc<str>>,
     binary_cache: HashMap<PathBuf, Rc<[u8]>>,
     managed_outputs: HashSet<PathBuf>,
+    initialization_outputs: HashSet<PathBuf>,
 }
 
 const MAX_BINARY_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -298,6 +299,7 @@ impl LocalFiles {
             overlays: HashMap::new(),
             binary_cache: HashMap::new(),
             managed_outputs: HashSet::new(),
+            initialization_outputs: HashSet::new(),
         }
     }
     pub fn add_root(&mut self, root: PathBuf) {
@@ -320,6 +322,11 @@ impl LocalFiles {
     /// symlinked parents cannot produce a second policy identity.
     pub fn manage_output(&mut self, path: &Path) -> Result<(), String> {
         self.managed_outputs.insert(output_identity(path)?);
+        Ok(())
+    }
+    /// Permit a document to consume and replace a staged initialization file.
+    pub fn manage_initialization_output(&mut self, path: &Path) -> Result<(), String> {
+        self.initialization_outputs.insert(output_identity(path)?);
         Ok(())
     }
     pub fn overlay(&mut self, path: &Path, text: impl Into<Rc<str>>) -> Result<(), String> {
@@ -610,7 +617,26 @@ impl InputProvider for LocalFiles {
         Ok(self
             .managed_outputs
             .iter()
+            .chain(&self.initialization_outputs)
             .any(|managed| same_identity(managed, &path)))
+    }
+    fn managed_output_path(
+        &mut self,
+        root: &str,
+        requested: &str,
+    ) -> Result<Option<String>, String> {
+        if self.managed_outputs.is_empty() {
+            return Ok(None);
+        }
+        let path = self.output_path(root, requested)?;
+        Ok(self
+            .managed_outputs
+            .iter()
+            .any(|managed| same_identity(managed, Path::new(&path)))
+            .then_some(path))
+    }
+    fn same_output_identity(&self, left: &str, right: &str) -> bool {
+        same_identity(Path::new(left), Path::new(right))
     }
     fn output_path(&mut self, root: &str, requested: &str) -> Result<String, String> {
         if requested.is_empty() || requested.contains('\0') {

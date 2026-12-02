@@ -241,6 +241,11 @@ impl Vm {
         Ok(Value::String(id, 0, len))
     }
 
+    pub(super) fn run_generated_file(&mut self, source: &[u8]) -> Result<(), String> {
+        self.steps(source.len().div_ceil(64))?;
+        self.run(source)
+    }
+
     /// Execute incrementally: setglobal affects subsequently scanned procedures
     /// and strings, as it does in a PostScript file scanner.
     pub(super) fn run(&mut self, source: &[u8]) -> Result<(), String> {
