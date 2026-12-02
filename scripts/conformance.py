@@ -81,7 +81,9 @@ LATEX2E_SUITES = {
     }),
     "l3build-latex2e-amsmath": Latex2eSuite("required/amsmath", {
         "github-0793.lvt": Latex2eCase(("github-0793.aux",), typeset=True),
+        "github-2025.lvt": Latex2eCase(("github-2025.aux",), typeset=True),
         "tlb-dots-001.lvt": Latex2eCase(("tlb-dots-001.aux",), typeset=True),
+        "tlb-mathstrut-02.lvt": Latex2eCase(("tlb-mathstrut-02.aux",), typeset=True),
     }, Latex2ePackage(
         ("*.dtx", "*.ins", "amstex.sty", "amsmath-2018-12-01.sty"),
         tuple(f"{module}.ins" for module in AMSMATH_DOCSTRIP_MODULES),

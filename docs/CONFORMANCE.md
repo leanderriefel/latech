@@ -64,8 +64,8 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. Reviewed two-pass adapters cover 18 LaTeX2e base cases and two
-AMSMath cases. The other 1,938 upstream entries still await execution
+follow it. Reviewed two-pass adapters cover 18 LaTeX2e base cases and four
+AMSMath cases. The other 1,936 upstream entries still await execution
 adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -168,17 +168,36 @@ match the complete normalized `.tlg` transcript. Native replay uses
 `--typeset` and can replace only each case's own `.aux` file.
 
 - `github-0793` measures the height of a two-line `multline*` display.
+- `github-2025` measures the width of a `fleqn` `multline` display.
 - `tlb-dots-001` checks the ellipsis selected in comma, binary operator, and
   implication contexts.
+- `tlb-mathstrut-02` checks that starting math mode preserves box register 0.
 
-A local TeX Live 2026 run matched both complete baseline logs in both passes of
-each engine. The multline box measured `30.60004pt`, and the three ellipsis
-contexts selected `ldots`, `cdots`, and `cdots`. The catalog lists 46 more
-AMSMath cases that still need execution adapters.
+A local TeX Live 2026 run matched these four complete baseline logs in both
+passes of each engine. The multline boxes measured `30.60004pt` high and
+`345.0pt` wide, respectively. The ellipsis contexts selected `ldots`, `cdots`,
+and `cdots`, and box register 0 measured `0.0pt` wide both times.
 
 ```powershell
-python scripts/conformance.py --suite upstream --case upstream.latex2e.github-0793.571203dc1819 --case upstream.latex2e.tlb-dots-001.58c3ff2efaee --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
+python scripts/conformance.py --suite upstream `
+  --case upstream.latex2e.github-0793.571203dc1819 `
+  --case upstream.latex2e.github-2025.c331f409f353 `
+  --case upstream.latex2e.tlb-dots-001.58c3ff2efaee `
+  --case upstream.latex2e.tlb-mathstrut-02.24e7eb6a2996 `
+  --strict --reference --reference-bin D:/texlive/2026/bin/windows `
+  --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
+
+The catalog lists 44 more AMSMath cases that need execution adapters. In the
+`99e5ec1` trial, native replay shipped a page in `amsldoc-6`, `github-0126`,
+`github-amsmath-0716`, and `tlb-overunderset01`. Each baseline requires a
+`\showoutput` trace beginning with `Completed box being shipped out [1]`.
+The native transcripts omitted that trace. `github-amsrobust-0123.lvt:394`
+stopped at `\nonscript` in write expansion. Both pdfTeX passes retained
+`\nonscript` literally at line 557 of the baseline. For
+`github-amsmath-1815`, pdfTeX emitted a label rerun warning on the first pass
+and matched the baseline on the second. Its first-pass warning needs its own
+expectation under the two-pass contract.
 
 Only `fetch` accesses the network. Sources stay in the ignored
 `target/conformance/upstream` cache. The lock records full commits; the catalog
