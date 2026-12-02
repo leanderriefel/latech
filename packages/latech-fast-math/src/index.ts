@@ -40,11 +40,13 @@ const enum Code {
 }
 
 const enum End {
-  Source = -2,
-  Group = Code.CloseBrace,
-  Index = Code.CloseBracket,
-  Fence = -1,
+  // Lists with control terminators sort before character-only lists.
+  Fence = -2,
+  Stack = -1,
   Cell = Code.Ampersand,
+  Index = Code.CloseBracket,
+  Group = Code.CloseBrace,
+  Source = 0x1_0000,
 }
 
 const enum MathStyle {
@@ -146,6 +148,11 @@ function tableCell(layout: TableLayout, column: number, body: string): string {
   }
   const start = layout === TableLayout.Cases ? '<mtd style="text-align:left">' : "<mtd>";
   return start + body + "</mtd>";
+}
+
+function stackRow(body: string, spacing = 0): string {
+  const padding = spacing ? "padding:0 0 " + spacing + "px;" : "padding:0;";
+  return '<mtr><mtd style="' + padding + 'height:0.7em">' + body + "</mtd></mtr>";
 }
 
 function escapeText(text: string): string {
@@ -379,12 +386,13 @@ class Parser {
   private readList(end: End, depth: number, roman: boolean, style: MathStyle): string {
     this.checkDepth(depth);
     const { source } = this;
-    const stopAtControl = end === End.Fence || end === End.Cell;
+    const closing = end === End.Stack ? Code.CloseBrace : end;
+    const stopAtControl = end <= End.Cell;
     let body = "";
     let code = this.skipSpace();
     while (this.position < source.length) {
-      if (code === end) {
-        if (end !== End.Cell) this.position++;
+      if (code === closing) {
+        if (!stopAtControl) this.position++;
         return body;
       }
       if (stopAtControl && code === Code.Backslash) {
@@ -394,7 +402,7 @@ class Parser {
             return body;
           }
         } else if (source.charCodeAt(this.position + 1) === Code.Backslash ||
-          this.atControl("end") || this.atControl("cr")) {
+          this.atControl(end === End.Cell ? "end" : "crcr") || this.atControl("cr")) {
           return body;
         }
       }
@@ -418,7 +426,7 @@ class Parser {
     }
 
     if (end === End.Source || end === End.Cell) return body;
-    const token = end === End.Group ? "}" : end === End.Index ? "]" : "\\right";
+    const token = closing === Code.CloseBrace ? "}" : end === End.Index ? "]" : "\\right";
     throw new ParseError("Expected " + token, this.position);
   }
 
@@ -590,6 +598,11 @@ class Parser {
       case "nolimits":
       case "displaylimits":
         throw new ParseError("\\" + name + " requires an operator", start);
+      case "substack":
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\substack", start);
+        }
+        return this.readSubstack(depth + 1, roman);
       case "mathchoice":
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\mathchoice", start);
@@ -721,18 +734,12 @@ class Parser {
         }
         break;
       }
-      this.position += rowBreak ? 2 : 3;
       if (rowBreak) {
-        let option = source.charCodeAt(this.position);
-        if (option === Code.Percent) option = this.skipSpace();
-        if (option === Code.Star) {
-          this.position++;
-          option = source.charCodeAt(this.position);
-          if (option === Code.Percent) option = this.skipSpace();
-        }
-        if (option === Code.OpenBracket) {
+        if (this.readRowBreak() === Code.OpenBracket) {
           throw new ParseError("Optional row spacing is unsupported", this.position);
         }
+      } else {
+        this.position += 3;
       }
       cells = "";
       column = 0;
@@ -741,6 +748,61 @@ class Parser {
     const style = layout === TableLayout.Aligned ? "true" : "false";
     const table = '<mtable scriptlevel="0" displaystyle="' + style + '">' + rows + "</mtable>";
     return opening ? row(fence(opening, "prefix") + table + fence(closing, "postfix")) : table;
+  }
+
+  private readSubstack(depth: number, roman: boolean): string {
+    const table = '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em">';
+    if (this.skipSpace() !== Code.OpenBrace) {
+      const body = this.readArgument(depth, roman, MathStyle.Script, AtomContext.SimpleArgument);
+      return table + stackRow(body) + "</mtable>";
+    }
+    this.position++;
+
+    const { source } = this;
+    let rows = "";
+    for (;;) {
+      this.skipSpace();
+      const start = this.position;
+      const body = this.readList(End.Stack, depth, roman, MathStyle.Script);
+      if (source.charCodeAt(this.position) === Code.CloseBrace) {
+        if (this.position !== start) rows += stackRow(body);
+        this.position++;
+        return table + rows + "</mtable>";
+      }
+      const rowBreak = source.charCodeAt(this.position + 1) === Code.Backslash;
+      const crcr = !rowBreak && this.atControl("crcr");
+      if (rowBreak) {
+        const spacing = this.readRowBreak() === Code.OpenBracket ? this.readStackSpacing() : 0;
+        rows += stackRow(body, spacing);
+      } else {
+        if (!crcr || this.position !== start) rows += stackRow(body);
+        this.position += crcr ? 5 : 3;
+      }
+    }
+  }
+
+  private readStackSpacing(): number {
+    const option = /^\[[ \t\r\n]*\+?([0-9]+)[ \t\r\n]*pt[ \t\r\n]*\]/.exec(this.source.slice(this.position));
+    if (!option || option[1] === undefined) {
+      throw new ParseError("Expected nonnegative whole-point row spacing", this.position);
+    }
+    const points = Number(option[1]);
+    if (points > 16_383) throw new ParseError("Row spacing exceeds TeX's dimension limit", this.position);
+    this.position += option[0].length;
+    return points * 96 / 72.27;
+  }
+
+  private readRowBreak(): number {
+    this.position += 2;
+    const { source } = this;
+    let option = source.charCodeAt(this.position);
+    if (option === Code.Percent) option = this.skipSpace();
+    if (option === Code.Star) {
+      this.position++;
+      option = source.charCodeAt(this.position);
+      if (option === Code.Percent) option = this.skipSpace();
+    }
+    return option;
   }
 
   private readText(depth: number): string {

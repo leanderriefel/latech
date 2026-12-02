@@ -46,6 +46,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Fractions and roots | `\frac{a}{b}`, `\dfrac{a}{b}`, `\tfrac{a}{b}`, `\sqrt{x}`, `\sqrt[3]{x}` |
 | Large operators and limits | `\sum_{k=1}^n`, `\int_0^1`, `\prod`, `\lim_{x\to 0}`, `\limits`, `\nolimits`, `\displaylimits` |
+| Stacked limits | `\sum_{\substack{i=1\\i\neq 3}} x_i` |
 | Greek, constants and relations | `\alpha`, `\Gamma`, `\infty`, `\partial`, `\subseteq`, `\in`, `\to` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\mathrm{d}x`, `\text{for all }` |
@@ -63,6 +64,10 @@ Brace accents render their bodies in display style. Add an annotation with
 `^` or `_`. Annotations stack by default. Use `\nolimits` for side placement
 or `\displaylimits` to stack annotations only in display style.
 
+`\substack` centers one column of script-style rows. Separate the rows with
+`\\`, `\\*`, `\cr`, or `\crcr`. Add space after a row with an option such as
+`\\[2pt]`. The length must be a whole number from `0pt` to `16383pt`.
+
 `\mathrm` sets Latin letters upright. `\text` and `\operatorname` accept
 plain text groups with escaped TeX punctuation, such as `\text{A \& B}`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
@@ -75,8 +80,9 @@ tables. Matrix cells are centered, `cases` has up to two left-aligned columns,
 and `aligned` uses right-left column pairs in display style.
 
 `aligned` accepts its default centered position and the explicit `[c]` option.
-The `[t]` and `[b]` positions, optional row spacing such as `\\[2pt]`, and
-other environments raise a `ParseError`.
+The `[t]` and `[b]` positions and unsupported environment names raise a
+`ParseError`. Matrices and alignments reject optional row spacing such as
+`\\[2pt]`.
 
 Unknown commands, malformed arguments and expressions beyond 32,768 UTF-16 code
 units or 64 nested parse levels raise a `ParseError`. Its `position` is a
