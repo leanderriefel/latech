@@ -1,6 +1,6 @@
 //! TeX82 init_math/after_math display geometry and vertical-list construction.
 use super::TexEngine;
-use super::boxes::{BoxKind, BoxNode, Builder, GlueSign, NoBreakNodes, Packing, TexBox};
+use super::boxes::{BoxKind, BoxNode, Builder, GlueKind, GlueSign, NoBreakNodes, Packing, TexBox};
 use super::dimensions::RegisterKind;
 use super::fonts::MathFontSize;
 use crate::{CompileError, Origin};
@@ -55,7 +55,7 @@ impl TexEngine<'_> {
                     BoxNode::Kern { width, .. } | BoxNode::MathBoundary { width, .. } => {
                         (*width, false)
                     }
-                    BoxNode::Glue { spec, leaders, .. } => {
+                    BoxNode::Glue { spec, kind, .. } => {
                         let flex = match line.glue_set.sign {
                             GlueSign::Stretch => spec.stretch,
                             GlueSign::Shrink => spec.shrink,
@@ -64,7 +64,7 @@ impl TexEngine<'_> {
                         if flex.amount != 0 && flex.order == line.glue_set.order {
                             advance = MAX_DIMEN;
                         }
-                        (spec.width, leaders.is_some())
+                        (spec.width, matches!(kind, GlueKind::Leaders(_)))
                     }
                     _ => (0, false),
                 };
@@ -264,11 +264,7 @@ impl TexEngine<'_> {
 
     fn append_display_skip(&mut self, index: u16, origin: Origin) -> Result<(), CompileError> {
         self.append_box_node_raw(
-            BoxNode::Glue {
-                leaders: None,
-                spec: self.measurement_value(RegisterKind::Skip, index),
-                origin,
-            },
+            BoxNode::glue(self.measurement_value(RegisterKind::Skip, index), origin),
             origin,
         )
     }

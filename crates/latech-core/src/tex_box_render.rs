@@ -2,7 +2,7 @@
 //! Packing and glue setting stay in scaled points until the output boundary.
 use crate::article_parse::push_run;
 use crate::math::{MathBox, MathPiece, MathRule};
-use crate::tex::boxes::{BoxKind, BoxNode, TexBox};
+use crate::tex::boxes::{BoxKind, BoxNode, GlueKind, TexBox};
 use crate::tex::leaders::{LeaderBody, positions};
 use crate::{CompileError, Origin, SourceRun, Span, TexEngine};
 
@@ -158,13 +158,9 @@ impl Painter<'_, '_, '_> {
                         pen -= height + depth;
                     }
                 }
-                BoxNode::Glue {
-                    spec,
-                    leaders,
-                    origin,
-                } => {
+                BoxNode::Glue { spec, kind, origin } => {
                     let advance = value.glue_set.advance(*spec, &mut total, &mut rounded);
-                    if let Some(leaders) = leaders {
+                    if let GlueKind::Leaders(leaders) = kind {
                         match &leaders.body {
                             LeaderBody::Box(child) => {
                                 let extent = if horizontal {

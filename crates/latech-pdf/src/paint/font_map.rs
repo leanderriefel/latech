@@ -1,7 +1,8 @@
-//! Opt-in dvips map records; no PostScript execution or implicit file lookup.
+//! dvips map records from supplied files or the indexed TeX Live aggregate.
 //! The map grammar is documented in the dvips manual, section 6.4. Index all
 //! TFM names, but validate unsupported semantics only when a record is selected.
 
+use super::{IndexedPdfResource, PdfResource};
 use latech_core::{BinaryInputSource, Type1Encoding, parse_type1_encoding};
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
@@ -24,8 +25,16 @@ struct Indexed {
     duplicate: Option<Location>,
 }
 
+#[derive(Clone, Copy, Default)]
+enum MapSource {
+    #[default]
+    Explicit,
+    Indexed,
+}
+
 #[derive(Default)]
 pub(super) struct FontMaps {
+    source: MapSource,
     files: Vec<BinaryInputSource>,
     entries: HashMap<String, Indexed>,
     records: usize,
@@ -93,6 +102,17 @@ fn trim_postscript_space(bytes: &[u8]) -> &[u8] {
 }
 
 impl FontMaps {
+    pub fn indexed(source: Option<BinaryInputSource>) -> Result<Self, String> {
+        let mut maps = Self {
+            source: MapSource::Indexed,
+            ..Self::default()
+        };
+        if let Some(source) = source {
+            maps.add(source)?;
+        }
+        Ok(maps)
+    }
+
     pub fn add(&mut self, source: BinaryInputSource) -> Result<(), String> {
         if self.files.iter().any(|old| old.path == source.path) {
             return Ok(());
@@ -165,7 +185,7 @@ impl FontMaps {
         let source = &self.files[indexed.first.file];
         let line = &source.data[indexed.first.range.clone()];
         let context = self.location(&indexed.first);
-        parse(line, &context)
+        parse(line, &context, self.source)
             .map(Some)
             .map_err(|error| format!("dvips map {context} ({name:?}): {error}"))
     }
@@ -181,6 +201,7 @@ pub(super) struct MapBinding<'a> {
     pub encoding: Option<MapEncoding<'a>>,
     postscript_name: &'a str,
     context: String,
+    source: MapSource,
 }
 
 fn word(bytes: &[u8]) -> Result<&str, String> {
@@ -233,7 +254,7 @@ fn executable_name(name: &str) -> bool {
     i != bytes.len()
 }
 
-fn parse<'a>(line: &'a [u8], context: &str) -> Result<MapBinding<'a>, String> {
+fn parse<'a>(line: &'a [u8], context: &str, source: MapSource) -> Result<MapBinding<'a>, String> {
     if line.len() > MAX_LINE_BYTES || line.contains(&0) {
         return Err("selected map line exceeds 65535 bytes or contains NUL".into());
     }
@@ -289,10 +310,18 @@ fn parse<'a>(line: &'a [u8], context: &str) -> Result<MapBinding<'a>, String> {
         encoding,
         postscript_name,
         context: context.to_owned(),
+        source,
     })
 }
 
 impl MapBinding<'_> {
+    pub fn download<'a>(&self, resource: IndexedPdfResource<'a>) -> PdfResource<'a> {
+        match self.source {
+            MapSource::Explicit => PdfResource::LocalOrIndexed(resource),
+            MapSource::Indexed => PdfResource::Indexed(resource),
+        }
+    }
+
     pub fn error(&self, error: impl std::fmt::Display) -> String {
         format!("dvips map {}: {error}", self.context)
     }

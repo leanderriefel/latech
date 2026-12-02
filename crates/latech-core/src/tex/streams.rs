@@ -35,6 +35,10 @@ pub(crate) enum DeferredOutput {
     },
 }
 
+pub(super) fn source_output_stream(index: i64) -> i64 {
+    if index < 0 { 17 } else { index.min(16) }
+}
+
 impl DeferredOutput {
     pub(crate) fn origin(&self) -> Origin {
         match self {
@@ -786,8 +790,7 @@ impl TexEngine<'_> {
                 let index = if self.runtime.native_bootstrap {
                     self.stream_register(origin)? as u8
                 } else {
-                    let value = self.read_integer(origin)?;
-                    if value < 0 { 17 } else { value.min(16) as u8 }
+                    source_output_stream(self.read_integer(origin)?) as u8
                 };
                 Ok(DeferredOutput::Close { index, origin })
             }
@@ -1054,10 +1057,8 @@ impl TexEngine<'_> {
         }
         let index = if self.runtime.native_bootstrap {
             index
-        } else if index < 0 {
-            17
         } else {
-            index.min(16)
+            source_output_stream(index)
         };
         let expanded = self.expand_output_tokens(tokens, origin, "write expansion")?;
         let mut text = String::new();

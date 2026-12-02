@@ -384,11 +384,7 @@ impl State {
             .try_reserve(2)
             .map_err(|_| failure(origin, "could not allocate page top skip"))?;
         self.pending.push_front(node);
-        self.pending.push_front(BoxNode::Glue {
-            spec,
-            leaders: None,
-            origin,
-        });
+        self.pending.push_front(BoxNode::glue(spec, origin));
         Ok(())
     }
 

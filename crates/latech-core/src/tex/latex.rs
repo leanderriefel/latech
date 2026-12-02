@@ -815,6 +815,16 @@ impl TexEngine<'_> {
             .push_log_write(&self.source_map, origin, message)
     }
 
+    pub(super) fn queue_log_diagnostic(
+        &mut self,
+        origin: Origin,
+        message: String,
+    ) -> Result<(), CompileError> {
+        self.latex
+            .notices
+            .push(NoticeKind::LogOnly, &self.source_map, origin, message)
+    }
+
     pub(super) fn queue_execution_warning(
         &mut self,
         origin: Origin,

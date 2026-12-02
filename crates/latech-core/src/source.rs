@@ -75,7 +75,7 @@ pub struct RecoveredTexError {
     pub(crate) after_notices: usize,
 }
 
-/// A nonfatal write to TeX's log-only destination, with execution provenance.
+/// A nonfatal TeX log entry, with execution provenance.
 #[derive(Debug, Clone)]
 pub struct TexLogMessage {
     pub diagnostic: CompileError,
@@ -119,7 +119,7 @@ pub struct SourceMap {
     pub generated_files: Vec<GeneratedFile>,
     /// Nonfatal compiler diagnostics and terminal notices.
     pub warnings: Vec<CompileError>,
-    /// Log-only writes in execution order, with the same provenance as warnings.
+    /// Log writes and traces in execution order, with the same provenance as warnings.
     pub log_messages: Vec<TexLogMessage>,
     /// Recovered errors retained by an opted-in job, even if it later failed.
     pub recovered_errors: Vec<RecoveredTexError>,

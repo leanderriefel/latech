@@ -82,6 +82,7 @@ LATEX2E_SUITES = {
     "l3build-latex2e-amsmath": Latex2eSuite("required/amsmath", {
         "github-0793.lvt": Latex2eCase(("github-0793.aux",), typeset=True),
         "github-2025.lvt": Latex2eCase(("github-2025.aux",), typeset=True),
+        "github-amsrobust-0123.lvt": Latex2eCase(("github-amsrobust-0123.aux",), typeset=True),
         "tlb-dots-001.lvt": Latex2eCase(("tlb-dots-001.aux",), typeset=True),
         "tlb-mathstrut-02.lvt": Latex2eCase(("tlb-mathstrut-02.aux",), typeset=True),
     }, Latex2ePackage(
@@ -576,7 +577,7 @@ def tex_event_transcript(stderr, *, include_diagnostic_errors=False):
     """Remove CLI diagnostic envelopes without changing TeX event contents."""
     lines = []
     active = False
-    event = r"warning: TeX (?:message|write(?: \(log\))?|diagnostic)"
+    event = r"warning: TeX (?:message|(?:write|diagnostic)(?: \(log\))?)"
     if include_diagnostic_errors:
         event += r"|error: TeX diagnostic"
     envelope = re.compile(rf"(?:.+:[0-9]+:[0-9]+: )?(?:{event}): (.*)")

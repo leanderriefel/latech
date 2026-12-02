@@ -1269,6 +1269,9 @@ impl<'a> TexEngine<'a> {
             if !frozen {
                 if let Some(primitive) = self.primitive_meaning(token.kind) {
                     self.check_native_primitive_callback(primitive, token.origin)?;
+                    if primitive == Primitive::Math(math_execution::Command::Nonscript) {
+                        return Err(self.source_map.error(token.origin, "Missing $ inserted"));
+                    }
                     // Frontends consume these commands by name. Resolve let
                     // aliases here after source math has handled primitives.
                     let canonical_name = match primitive {

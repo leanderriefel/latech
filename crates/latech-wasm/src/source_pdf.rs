@@ -13,8 +13,8 @@ use latech_core::{
     TexInputMode,
 };
 use latech_pdf::{
-    SourceBackend, SourcePaintError, SourcePaintOptions, SourcePdfOptions, execute_source,
-    paint_source,
+    PdfResource, SourceBackend, SourcePaintError, SourcePaintOptions, SourcePdfOptions,
+    execute_source, paint_source,
 };
 
 use crate::{
@@ -499,7 +499,12 @@ pub(super) fn compile(
         &data,
         &paint,
         &mut files,
-        |files, map, path, limit| files.read_resource(map, path, limit.unwrap_or(MAX_SOURCE_INPUT)),
+        |files, map, resource, limit| match resource {
+            PdfResource::Indexed(_) => Ok(None),
+            _ => files
+                .read_resource(map, resource.filename(), limit.unwrap_or(MAX_SOURCE_INPUT))
+                .map(Some),
+        },
     )
     .map_err(|error| match error {
         SourcePaintError::Font(message) => failure("font", message),

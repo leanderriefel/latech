@@ -4,6 +4,7 @@ use latech_core::{
     BinaryFileInfo, BinaryInputSource, BinarySource, InputProvider, InputSnapshot, InputSource,
     MAX_SOURCE_TEXT_BYTES, SourceMap, SourceText,
 };
+use latech_pdf::{IndexedPdfResource, PdfResource};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -64,6 +65,7 @@ const MAX_BINARY_INPUT_BYTES: usize = 16 * 1024 * 1024;
 enum BinaryLookup {
     Resource,
     File,
+    LocalFile,
 }
 
 // TeX's Windows platform probe uses the DOS null device, including `nul:`.
@@ -153,20 +155,43 @@ impl LocalFiles {
     pub fn read_pdf_resource(
         &mut self,
         map: &mut SourceMap,
-        requested: &str,
+        resource: PdfResource<'_>,
         limit: Option<usize>,
-    ) -> Result<BinaryInputSource, String> {
+    ) -> Result<Option<BinaryInputSource>, String> {
         let main = map
             .main_source()
             .ok_or("job source map has no main input")?;
+        let loaded = match resource {
+            PdfResource::Explicit(path) => {
+                if let Some(limit) = limit
+                    && self
+                        .file_size(&main.path, path)?
+                        .is_some_and(|info| info.byte_len > limit)
+                {
+                    return Err(format!("resource {path:?} exceeds {limit} bytes"));
+                }
+                Some(self.load_binary(&main.path, path)?)
+            }
+            PdfResource::LocalOrIndexed(resource) => {
+                match self.lookup_binary(
+                    &main.path,
+                    resource.filename(),
+                    BinaryLookup::LocalFile,
+                )? {
+                    Some(source) => Some(source),
+                    None => self.read_indexed_pdf_resource(resource, limit)?,
+                }
+            }
+            PdfResource::Indexed(resource) => self.read_indexed_pdf_resource(resource, limit)?,
+        };
+        let Some(mut loaded) = loaded else {
+            return Ok(None);
+        };
         if let Some(limit) = limit
-            && self
-                .file_size(&main.path, requested)?
-                .is_some_and(|info| info.byte_len > limit)
+            && loaded.data.len() > limit
         {
-            return Err(format!("resource {requested:?} exceeds {limit} bytes"));
+            return Err(format!("resource {:?} exceeds {limit} bytes", loaded.path));
         }
-        let mut loaded = self.load_binary(&main.path, requested)?;
         let existing = map
             .binary_sources
             .iter()
@@ -195,7 +220,24 @@ impl LocalFiles {
                 loaded_from: map.main_origin(),
             });
         }
-        Ok(loaded)
+        Ok(Some(loaded))
+    }
+
+    fn read_indexed_pdf_resource(
+        &mut self,
+        resource: IndexedPdfResource<'_>,
+        limit: Option<usize>,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        let name = resource.filename();
+        for index in 0..self.texmf_trees.len() {
+            let Some(path) = self.texmf_trees[index].resolve(name, resource.into())? else {
+                continue;
+            };
+            if let Some(source) = self.binary_at_path(path, BinaryLookup::Resource, limit)? {
+                return Ok(Some(source));
+            }
+        }
+        Ok(None)
     }
 
     fn overlay_source(&self, path: &Path) -> Option<(&PathBuf, &Rc<str>)> {
@@ -217,8 +259,23 @@ impl LocalFiles {
         candidate: &Path,
         lookup: BinaryLookup,
     ) -> Result<Option<BinaryInputSource>, String> {
-        let path = identity(candidate)?;
+        self.binary_at_path(identity(candidate)?, lookup, None)
+    }
+
+    fn binary_at_path(
+        &mut self,
+        path: PathBuf,
+        lookup: BinaryLookup,
+        limit: Option<usize>,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        let exceeds_limit = || match limit {
+            Some(limit) => format!("resource {} exceeds {limit} bytes", path.display()),
+            None => "binary input exceeds 16 MiB".into(),
+        };
         if let Some((path, text)) = self.overlay_source(&path) {
+            if limit.is_some_and(|limit| text.len() > limit) {
+                return Err(exceeds_limit());
+            }
             return Ok(Some(BinaryInputSource {
                 path: path.to_string_lossy().into_owned(),
                 data: Rc::from(text.as_bytes()),
@@ -226,10 +283,16 @@ impl LocalFiles {
         }
         let metadata = match fs::metadata(&path) {
             Ok(metadata) => metadata,
-            Err(error) if missing_input(&error, &path) => return Ok(None),
+            Err(error)
+                if missing_input(&error, &path)
+                    || (lookup == BinaryLookup::LocalFile
+                        && error.kind() == io::ErrorKind::NotADirectory) =>
+            {
+                return Ok(None);
+            }
             Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
         };
-        if lookup == BinaryLookup::File && metadata.is_dir() {
+        if lookup != BinaryLookup::Resource && metadata.is_dir() {
             return Ok(None);
         }
         if !metadata.is_file() {
@@ -241,18 +304,18 @@ impl LocalFiles {
         let data = if let Some(data) = self.binary_cache.get(&path) {
             Rc::clone(data)
         } else {
-            if metadata.len() > MAX_BINARY_INPUT_BYTES as u64 {
-                return Err("binary input exceeds 16 MiB".into());
+            let limit = limit
+                .unwrap_or(MAX_BINARY_INPUT_BYTES)
+                .min(MAX_BINARY_INPUT_BYTES);
+            if metadata.len() > limit as u64 {
+                return Err(exceeds_limit());
             }
             let mut data = Vec::new();
             fs::File::open(&path)
-                .and_then(|file| {
-                    file.take(MAX_BINARY_INPUT_BYTES as u64 + 1)
-                        .read_to_end(&mut data)
-                })
+                .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut data))
                 .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-            if data.len() > MAX_BINARY_INPUT_BYTES {
-                return Err("binary input exceeds 16 MiB".into());
+            if data.len() > limit {
+                return Err(exceeds_limit());
             }
             let data: Rc<[u8]> = data.into();
             self.binary_cache.insert(path.clone(), Rc::clone(&data));
@@ -413,6 +476,7 @@ impl LocalFiles {
         let kind = match lookup {
             BinaryLookup::Resource => Some(TreeInputKind::Tfm),
             BinaryLookup::File => texmf::metadata_kind(requested_name),
+            BinaryLookup::LocalFile => None,
         };
         if let Some(kind) = kind {
             for index in 0..self.texmf_trees.len() {

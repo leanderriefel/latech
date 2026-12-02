@@ -20,6 +20,7 @@ name = "latech-host"
 version = "0.1.0"
 dependencies = [
  "latech-core",
+ "latech-pdf",
 ]
 
 [[package]]

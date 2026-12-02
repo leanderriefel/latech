@@ -1,10 +1,11 @@
 //! Explicit, immutable filename databases for the native LaTeX source profile.
 //! This is a bounded search policy, not an implementation of kpathsea.
 use crate::{missing_input, same_identity};
+use latech_pdf::IndexedPdfResource;
 use std::{
     collections::HashMap,
     fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -21,6 +22,23 @@ pub(crate) enum TreeInputKind {
     Tfm,
     Bib,
     Bst,
+    PdftexMap,
+    DvipsMap,
+    Type1,
+    Encoding,
+    DvipsHeader,
+}
+
+impl From<IndexedPdfResource<'_>> for TreeInputKind {
+    fn from(resource: IndexedPdfResource<'_>) -> Self {
+        match resource {
+            IndexedPdfResource::PdftexMap => Self::PdftexMap,
+            IndexedPdfResource::DvipsMap => Self::DvipsMap,
+            IndexedPdfResource::FontProgram(_) => Self::Type1,
+            IndexedPdfResource::Encoding(_) => Self::Encoding,
+            IndexedPdfResource::DvipsHeader(_) => Self::DvipsHeader,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,6 +48,24 @@ enum Namespace {
     Tfm,
     Bib,
     Bst,
+    PdftexMap,
+    DvipsMap,
+    Type1,
+    Encoding,
+    DvipsHeader,
+}
+
+impl Namespace {
+    fn indexes(self, name: &str) -> bool {
+        match self {
+            Self::Latex | Self::Generic | Self::Tfm | Self::Bib | Self::Bst => true,
+            Self::PdftexMap => name == IndexedPdfResource::PdftexMap.filename(),
+            Self::DvipsMap => name == IndexedPdfResource::DvipsMap.filename(),
+            Self::Type1 => name.ends_with(".pfb") || name.ends_with(".PFB"),
+            Self::Encoding => name.ends_with(".enc"),
+            Self::DvipsHeader => name.ends_with(".pro"),
+        }
+    }
 }
 
 struct Directory {
@@ -37,9 +73,10 @@ struct Directory {
     namespace: Namespace,
 }
 
-/// A parsed `DIR/ls-R`, explicitly supplied by the caller. Only `tex/latex`,
-/// `tex/generic`, and `fonts/tfm` participate in implicit lookup. Database names
-/// are matched exactly, independent of host filesystem case folding.
+/// A parsed `DIR/ls-R`, explicitly supplied by the caller. TeX source and font
+/// metrics use their own namespaces, separate from the renderer's map, Type1,
+/// encoding and dvips header requests. Database names are matched exactly,
+/// independent of host filesystem case folding.
 ///
 /// Text searches prefer LaTeX over generic TeX. Distinct existing matches in the
 /// same namespace are errors; aliases of one canonical file are one match.
@@ -121,6 +158,7 @@ impl TexLiveTree {
             if let Some(path) = line
                 .strip_prefix("./")
                 .and_then(|line| line.strip_suffix(':'))
+                .or_else(|| (line == ".:").then_some(""))
             {
                 if !path.is_empty() && !relative_path(path) {
                     return Err(fail("directory must contain only relative path components"));
@@ -154,6 +192,9 @@ impl TexLiveTree {
                 return Err(fail("filename-entry limit exceeded"));
             }
             let Some(id) = id else { continue };
+            if !directories[*id as usize].namespace.indexes(line) {
+                continue;
+            }
             let candidates = files.entry(line.to_owned()).or_default();
             // Repeated listings are legal, but may not multiply a basename's
             // lookup work. Repeated directory sections use separate IDs.
@@ -226,6 +267,11 @@ impl TexLiveTree {
             TreeInputKind::Tfm => &[Namespace::Tfm],
             TreeInputKind::Bib => &[Namespace::Bib],
             TreeInputKind::Bst => &[Namespace::Bst],
+            TreeInputKind::PdftexMap => &[Namespace::PdftexMap],
+            TreeInputKind::DvipsMap => &[Namespace::DvipsMap],
+            TreeInputKind::Type1 => &[Namespace::Type1],
+            TreeInputKind::Encoding => &[Namespace::Encoding],
+            TreeInputKind::DvipsHeader => &[Namespace::DvipsHeader],
         };
         for &namespace in namespaces {
             for name in std::iter::once(requested).chain(with_extension.as_deref()) {
@@ -246,6 +292,7 @@ impl TexLiveTree {
                             || name.starts_with("fonts/")
                             || (matches!(kind, TreeInputKind::Bib | TreeInputKind::Bst)
                                 && name.starts_with("bibtex/"))
+                            || (kind == TreeInputKind::DvipsHeader && name.starts_with("dvips/"))
                             || !relative.ends_with(&format!("/{name}")))
                     {
                         continue;
@@ -253,7 +300,12 @@ impl TexLiveTree {
                     let candidate = self.root.join(&relative);
                     let canonical = match fs::canonicalize(&candidate) {
                         Ok(path) => path,
-                        Err(error) if missing_input(&error, &candidate) => continue,
+                        Err(error)
+                            if error.kind() == ErrorKind::NotADirectory
+                                || missing_input(&error, &candidate) =>
+                        {
+                            continue;
+                        }
                         Err(error) => {
                             return Err(format!(
                                 "cannot resolve indexed TeX input {}: {error}",
@@ -291,8 +343,25 @@ impl TexLiveTree {
                         .map(|path| path.display().to_string())
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let remedy = match kind {
+                        TreeInputKind::Bib | TreeInputKind::Bst => {
+                            "; use an explicit -I directory or tree-relative filename"
+                        }
+                        TreeInputKind::Text | TreeInputKind::Tfm => {
+                            ". Use an explicit -I directory or tree-relative filename"
+                        }
+                        TreeInputKind::PdftexMap | TreeInputKind::DvipsMap => {
+                            ". Supply an explicit font map or a tree with one aggregate"
+                        }
+                        TreeInputKind::Type1 | TreeInputKind::Encoding => {
+                            ". Supply an explicit font or encoding binding"
+                        }
+                        TreeInputKind::DvipsHeader => {
+                            ". Supply an explicit PostScript header binding"
+                        }
+                    };
                     return Err(format!(
-                        "ambiguous TeX tree input {name:?}: {} distinct files ({paths}); use an explicit -I directory or tree-relative filename",
+                        "ambiguous TeX tree input {name:?}: {} distinct files ({paths}){remedy}",
                         matches.len()
                     ));
                 }
@@ -317,21 +386,24 @@ fn relative_path(value: &str) -> bool {
 }
 
 fn namespace(path: &str) -> Option<Namespace> {
-    let matches = |base: &str| {
-        path == base
+    [
+        ("tex/latex", Namespace::Latex),
+        ("tex/generic", Namespace::Generic),
+        ("fonts/tfm", Namespace::Tfm),
+        ("fonts/map/pdftex", Namespace::PdftexMap),
+        ("fonts/map/dvips", Namespace::DvipsMap),
+        ("fonts/type1", Namespace::Type1),
+        ("fonts/enc", Namespace::Encoding),
+        ("dvips", Namespace::DvipsHeader),
+    ]
+    .into_iter()
+    .find_map(|(base, namespace)| {
+        (path == base
             || path
                 .strip_prefix(base)
-                .is_some_and(|tail| tail.starts_with('/'))
-    };
-    if matches("tex/latex") {
-        Some(Namespace::Latex)
-    } else if matches("tex/generic") {
-        Some(Namespace::Generic)
-    } else if matches("fonts/tfm") {
-        Some(Namespace::Tfm)
-    } else {
-        None
-    }
+                .is_some_and(|tail| tail.starts_with('/')))
+        .then_some(namespace)
+    })
 }
 
 fn bibliography_namespace(path: &str) -> Option<Namespace> {

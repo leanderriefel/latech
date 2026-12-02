@@ -49,8 +49,10 @@ its `ls-R` filename database once and shares the index between initialization
 and the document job. The document directory and explicit `-I` roots take
 precedence. Ordered trees search `tex/latex` before `tex/generic` for text and
 `fonts/tfm` for metrics. An equal-priority match to distinct files requires a
-more specific path or `-I` root. Supply PDF font programs, encodings and
-PostScript header capabilities explicitly as before.
+more specific path or `-I` root. To discover the installed font map, also pass
+`--texmf-tree D:/texlive/2026/texmf-var`. The generated aggregate map typically
+lives in `texmf-var`, while the programs, encodings, and dvips headers live in
+`texmf-dist`.
 
 An installed configuration can select additional hyphenation languages. The
 exercised default TeX Live tree reaches its ancient Greek patterns, which
@@ -229,9 +231,10 @@ and binary TFM metrics search `fonts/tfm`, after ordinary roots. Names match
 the database exactly; equally ranked distinct existing files require an
 explicit directory or tree-relative filename. Missing listed files are skipped,
 unlisted files are not discovered, and selected canonical paths must remain
-inside the tree. This bounded policy does not read kpathsea configuration,
-expand environment paths, scan directories, or discover graphics/font programs.
-Both `make-format` and `source-pdf` support these explicit trees.
+inside the tree. This bounded policy uses only the supplied indexes. Both
+`make-format` and `source-pdf` support these trees. `source-pdf` also uses them
+for the indexed font and dvips header lookups below. Graphics use their own
+input policy.
 
 `--input-mode classic-bytes` selects the classic TeX input boundary for both
 initialization and its restored job: each physical byte is a character
@@ -259,14 +262,15 @@ Generated outputs remain bounded text/`^^` output, not arbitrary binary writes.
 ## Explicit dvips resources and native procedure transport
 
 By default every source special is rejected. Select `--backend dvips` to execute
-explicit PostScript resources and transport supported graphics into the native
-PDF writer. Supply the bootstrap with
-`--ps-header tex.pro=D:/texlive/2026/texmf-dist/dvips/base/tex.pro`; supply each
-discovered header separately, for example
+PostScript resources and transport supported graphics into the native PDF writer.
+The renderer resolves `tex.pro`, `special.pro`, `color.pro`, and headers requested
+by shipped specials through the supplied `ls-R` indexes under `dvips/`.
+Indexed header filenames must end in `.pro`. To override a header, supply an
+exact, case-sensitive `--ps-header name=path` binding, for example
 `--ps-header l3backend-dvips.pro=D:/texlive/2026/texmf-dist/dvips/l3backend/l3backend-dvips.pro`.
-These are exact, case-sensitive resource capabilities, not automatic filesystem
-lookup. File contents are parsed and executed; names and hashes do not grant
-compatibility. The PostScript VM has no filesystem, process or network access.
+Use the same option to supply headers when compiling without a TeX Live tree.
+The bounded PostScript VM parses and executes the selected files and has no
+filesystem, process, or network access.
 
 Header specials are prescanned across all shipped pages in encounter order and
 deduplicated by exact requested name. Their optional `pre`/resource/`post` code
@@ -1145,24 +1149,25 @@ Supported encoding files are named literal vectors with exactly 256 PostScript
 glyph names, optionally `readonly`, followed by `def`. Computed encodings and
 additional executable PostScript are rejected.
 
-For common installed Type1 faces, `--dvips-map file.map` can supply program and
-encoding bindings together. It is opt-in and repeatable; no default map,
-`updmap.cfg`, environment search, directory scan, or kpathsea process is used.
-For example, the existing two-page example can use the installed CM map:
+Use either explicitly supplied maps or the installed aggregate to bind supported
+Type1 programs and encodings. For example, compile the two-page source with
+the indexed TeX Live resources:
 
 ```powershell
 ./target/release/latech source-pdf examples/source-pdf/main.tex `
-  -I D:/texlive/2026/texmf-dist/fonts/tfm/public/cm `
-  -I D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm `
-  --dvips-map D:/texlive/2026/texmf-dist/fonts/map/dvips/amsfonts/cm.map `
+  --texmf-tree D:/texlive/2026/texmf-var `
+  --texmf-tree D:/texlive/2026/texmf-dist `
   -o target/source-fonts.pdf
 ```
 
 Map selection uses the exact case-sensitive TFM name retained by execution.
-An explicit program binding still wins in the order `@id`, canonical metric
-path, then font name; for such a font its intrinsic/explicit encoding policy
-is retained and the map entry is not selected. Otherwise a map must provide
-one downloadable PFB with a matching internal `/FontName`, and optionally one
+An explicit program binding wins in the order `@id`, canonical metric path,
+then font name and uses its intrinsic or explicitly supplied encoding. For
+other fonts the renderer first checks the repeatable `--dvips-map file.map`
+inputs. For any remaining font, the native backend checks `pdftex.map` under
+`fonts/map/pdftex` and the dvips backend checks `psfonts.map` under
+`fonts/map/dvips` in the supplied tree order. A selected record must provide one
+downloadable PFB with a matching internal `/FontName`. It may also provide one
 literal encoding vector used by an exact `VectorName ReEncodeFont` operation.
 `--encoding` can override that vector independently; a map-supplied vector must
 declare the requested name and pass the existing 256-entry parser. The glyph
@@ -1171,18 +1176,22 @@ name/Unicode policy is unchanged.
 The parser follows dvips first-column comments, case-sensitive names, quoted
 PostScript fields and `<`, `<<`, `<[` download prefixes, including whitespace
 after a prefix. Both font download forms retain the complete original PFB.
-The map, PFB and vector use the current job/`-I` binary-file search, dependency
-budget and output-collision protection. `--texmf-tree` supplies metrics and TeX
-text; it does not implicitly discover maps or font programs.
+Downloads in explicit maps check job and `-I` paths before searching the
+indexes. Downloads in the indexed aggregate use the supplied indexes only.
+The typed tree search looks for `.pfb` and `.PFB` files under `fonts/type1` and
+`.enc` files under `fonts/enc`. Loaded resources count toward the job dependency
+budget and receive output-collision protection. The host consults no
+`updmap.cfg`, environment paths, recursive directory scan, or kpathsea process.
 
 Only selected records undergo semantic validation. Unselected transforms,
 resident fonts or other unsupported records do not prevent using a normal
 installed aggregate map. A selected duplicate key, missing entry/file, resident
 font, PFA/OpenType program, generic header, multiple program/vector downloads,
 synthetic transform, computed vector or other PostScript code fails explicitly.
-Map reads are bounded to 16 files, 16 MiB per file, 64 MiB total, and 262,144
-records. Selected records are limited to 65,535 bytes and names to 1024 bytes;
-selected names and filenames must be UTF-8. This data-level binding support
+Supply up to 16 explicit maps, with a combined limit of 64 MiB. The indexed
+lookup loads at most one aggregate. Each file is limited to 16 MiB and each
+map group to 262,144 records. Selected records are limited to 65,535 bytes.
+Selected names and filenames must be UTF-8 and at most 1024 bytes. This support
 does not execute arbitrary font-map PostScript or implement virtual fonts.
 
 The syntax comes from the [dvips manual, section 6.4](https://tug.ctan.org/systems/doc/dvips/dvips.html#psfonts_002emap).
@@ -1237,7 +1246,7 @@ scaled points. Each page adds its own `\hoffset` and `\voffset`,
 captured at shipout. Display-list coordinates are relative to the shipped box.
 
 The default backend rejects every source special before publication. With
-`--backend dvips`, explicit header capabilities execute their actual PostScript
+`--backend dvips`, granted or indexed headers execute their actual PostScript
 programs and supported paint procedures. This includes the real LaTeX backend's
 `header=l3backend-dvips.pro`; the request is never discarded to render an article.
 Page `ps:` and quote programs and paper declarations use the bounded protocol
@@ -1292,9 +1301,10 @@ headless continuation after a well-formed `\errmessage`, an out-of-range value
 for `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register index
 in a shorthand definition, a missing operand for `\number` or `\romannumeral`,
 a glue order above `filll`, a standalone last-item query, a horizontal box in
-an insertion class, infinite shrink on an insertion skip, or an occupied box 255
-before page output or after an output routine. The page builder discards a
-horizontal class box and keeps the insertion material. It counts infinite
+an insertion class, infinite shrink on an insertion skip, an occupied box 255
+before page output or after an output routine, or an out-of-range scanned
+dimension. The page builder discards a horizontal class box and keeps the
+insertion material. It counts infinite
 shrink from an insertion `\skip` as finite when it first encounters the class on
 a page. The `\skip` register keeps its original value. The page builder discards
 any old box 255 before storing the selected page there. When an output routine

@@ -16,7 +16,7 @@ after initialization, using the root URI exactly as it appears in `didOpen`:
           "rootUri": "file:///E:/project/main.tex",
           "format": "E:/project/latex.ltf",
           "includeDirectories": [],
-          "texmfTrees": ["D:/texlive/2026/texmf-dist"],
+          "texmfTrees": ["D:/texlive/2026/texmf-var", "D:/texlive/2026/texmf-dist"],
           "managedOutputs": ["main.aux"],
           "maxTokens": 2000000
         }
@@ -113,8 +113,10 @@ Navigation, rename, completion, and semantic tokens use the raw editor model.
 
 ## Compile a source PDF
 
-Set the paint resources in the same `sourceDiagnostics` object, then run
-`latech.compile` with the open root's URI and an absolute PDF output path.
+Run `latech.compile` with the open root's URI and an absolute PDF output path.
+The `texmfTrees` indexes can supply the backend's aggregate font map, PFBs,
+encodings, and dvips headers. Set any explicit overrides in the same
+`sourceDiagnostics` object.
 See the [command request and result](EDITOR.md).
 
 | Setting | Value |
@@ -129,9 +131,10 @@ See the [command request and result](EDITOR.md).
 Each map accepts up to 256 bindings. Resource paths can be absolute local
 paths, local file URIs, or filenames resolved through the job's input search
 order. Automatic diagnostics execute TeX, including bounding-box reads.
-The compile command resolves the paint grants and runs PostScript.
-For stock `graphicx`, point the EPS grant at the same file TeX reads for its
-bounding box and grant `special.pro` in `psHeaders`.
+The compile command resolves the paint resources and runs PostScript through
+the dvips backend. For stock `graphicx`, point the EPS grant at the same file TeX
+reads for its bounding box. The backend can find `special.pro` in an indexed
+tree or take an explicit `psHeaders` binding.
 See [source PDF execution and rendering](SOURCE-PDF.md).
 
 List every generated destination, including the root's AUX, in

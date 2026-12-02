@@ -12,6 +12,43 @@ use std::{collections::BTreeMap, rc::Rc};
 
 mod font_map;
 
+/// A paint resource that can be resolved through an explicitly indexed tree.
+#[derive(Clone, Copy)]
+pub enum IndexedPdfResource<'a> {
+    PdftexMap,
+    DvipsMap,
+    FontProgram(&'a str),
+    Encoding(&'a str),
+    DvipsHeader(&'a str),
+}
+
+impl<'a> IndexedPdfResource<'a> {
+    pub fn filename(self) -> &'a str {
+        match self {
+            Self::PdftexMap => "pdftex.map",
+            Self::DvipsMap => "psfonts.map",
+            Self::FontProgram(name) | Self::Encoding(name) | Self::DvipsHeader(name) => name,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PdfResource<'a> {
+    Explicit(&'a str),
+    /// Downloads from a caller-selected map preserve its ordinary path lookup.
+    LocalOrIndexed(IndexedPdfResource<'a>),
+    Indexed(IndexedPdfResource<'a>),
+}
+
+impl<'a> PdfResource<'a> {
+    pub fn filename(self) -> &'a str {
+        match self {
+            Self::Explicit(path) => path,
+            Self::LocalOrIndexed(resource) | Self::Indexed(resource) => resource.filename(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub enum SourceBackend {
     #[default]
@@ -59,9 +96,9 @@ pub fn paint_source<Files: InputProvider>(
     mut load: impl FnMut(
         &mut Files,
         &mut SourceMap,
-        &str,
+        PdfResource<'_>,
         Option<usize>,
-    ) -> Result<BinaryInputSource, String>,
+    ) -> Result<Option<BinaryInputSource>, String>,
 ) -> Result<SourcePaint, SourcePaintError> {
     if job.pages.pages().is_empty() {
         return Err(SourcePaintError::Pdf {
@@ -86,8 +123,10 @@ pub fn paint_source<Files: InputProvider>(
             });
         }
     }
-    let fonts = paint_fonts(data, options, |path| load(files, &mut job.map, path, None))
-        .map_err(SourcePaintError::Font)?;
+    let fonts = paint_fonts(data, options, |resource| {
+        load(files, &mut job.map, resource, None)
+    })
+    .map_err(SourcePaintError::Font)?;
     let borrowed: Vec<_> = fonts
         .iter()
         .map(|font| SourceType1Font {
@@ -108,8 +147,9 @@ pub fn paint_source<Files: InputProvider>(
                 eps,
                 files,
                 map: &mut job.map,
-                read: |files: &mut Files, map: &mut SourceMap, path: &str| {
-                    let resource = load(files, map, path, Some(MAX_DVIPS_RESOURCE_BYTES))?;
+                read: |files: &mut Files, map: &mut SourceMap, resource: PdfResource<'_>| {
+                    let loaded = load(files, map, resource, Some(MAX_DVIPS_RESOURCE_BYTES))?;
+                    let resource = require_resource(resource, loaded)?;
                     if resource.data.len() > MAX_DVIPS_RESOURCE_BYTES {
                         return Err("PostScript resource exceeds 4 MiB".into());
                     }
@@ -141,14 +181,14 @@ struct NamedPostScript<'a, Files, Load> {
 impl<Files, Load> SourceBackendResources for NamedPostScript<'_, Files, Load>
 where
     Files: InputProvider,
-    Load: FnMut(&mut Files, &mut SourceMap, &str) -> Result<Vec<u8>, String>,
+    Load: FnMut(&mut Files, &mut SourceMap, PdfResource<'_>) -> Result<Vec<u8>, String>,
 {
     fn header(&mut self, name: &str) -> Result<Vec<u8>, String> {
-        let path = self
-            .headers
-            .get(name)
-            .ok_or_else(|| format!("no explicit PostScript resource capability for {name:?}"))?;
-        (self.read)(self.files, self.map, path)
+        let resource = self.headers.get(name).map_or(
+            PdfResource::Indexed(IndexedPdfResource::DvipsHeader(name)),
+            |path| PdfResource::Explicit(path),
+        );
+        (self.read)(self.files, self.map, resource)
     }
 
     fn eps(&mut self, name: &str) -> Result<Vec<u8>, String> {
@@ -156,7 +196,7 @@ where
             .eps
             .get(name)
             .ok_or("no explicit named EPS resource capability")?;
-        (self.read)(self.files, self.map, path)
+        (self.read)(self.files, self.map, PdfResource::Explicit(path))
     }
 
     fn generated_postscript(
@@ -203,15 +243,45 @@ fn binding<'a>(map: &'a BTreeMap<String, String>, font: &TexFontSnapshot) -> Opt
         .map(String::as_str)
 }
 
+fn require_resource(
+    resource: PdfResource<'_>,
+    loaded: Option<BinaryInputSource>,
+) -> Result<BinaryInputSource, String> {
+    loaded.ok_or_else(|| match resource {
+        PdfResource::Explicit(path) => format!("resource {path:?} was not found"),
+        PdfResource::Indexed(IndexedPdfResource::DvipsHeader(name)) => {
+            format!(
+                "no explicit PostScript resource capability or indexed dvips header for {name:?}"
+            )
+        }
+        PdfResource::Indexed(resource) => {
+            format!(
+                "resource {:?} was not found in supplied TeX trees",
+                resource.filename()
+            )
+        }
+        PdfResource::LocalOrIndexed(resource) => format!(
+            "resource {:?} was not found in local roots or supplied TeX trees",
+            resource.filename()
+        ),
+    })
+}
+
 fn paint_fonts(
     data: &SourceRenderData,
     options: &SourcePaintOptions,
-    mut load: impl FnMut(&str) -> Result<BinaryInputSource, String>,
+    mut load: impl FnMut(PdfResource<'_>) -> Result<Option<BinaryInputSource>, String>,
 ) -> Result<Vec<PaintFont>, String> {
     let mut maps = font_map::FontMaps::default();
     for path in &options.dvips_maps {
-        maps.add(load(path)?)?;
+        let resource = PdfResource::Explicit(path);
+        maps.add(require_resource(resource, load(resource)?)?)?;
     }
+    let aggregate = match options.backend {
+        SourceBackend::Native => IndexedPdfResource::PdftexMap,
+        SourceBackend::Dvips { .. } => IndexedPdfResource::DvipsMap,
+    };
+    let mut indexed = None;
     let mut programs = BTreeMap::<String, Rc<Type1Font>>::new();
     let mut fonts = Vec::new();
     for (&id, needed) in &data.needed {
@@ -223,29 +293,45 @@ fn paint_fonts(
             ));
         }
         let explicit = binding(&options.font_map, snapshot);
-        let mapped = if explicit.is_none() {
-            maps.select(&snapshot.name)?
-        } else {
+        let mapped = if explicit.is_some() {
             None
+        } else if let Some(entry) = maps.select(&snapshot.name)? {
+            Some(entry)
+        } else {
+            let indexed = match &mut indexed {
+                Some(maps) => maps,
+                slot => slot.insert(font_map::FontMaps::indexed(load(PdfResource::Indexed(
+                    aggregate,
+                ))?)?),
+            };
+            indexed.select(&snapshot.name)?
         };
-        let requested = explicit
-            .or_else(|| mapped.as_ref().map(|entry| entry.program))
+        let resource = explicit
+            .map(PdfResource::Explicit)
+            .or_else(|| {
+                mapped
+                    .as_ref()
+                    .map(|entry| entry.download(IndexedPdfResource::FontProgram(entry.program)))
+            })
             .ok_or_else(|| {
                 format!(
-                    "source font {id} ({:?}) has metrics but no explicit visual program binding",
-                    snapshot.name
+                    "source font {id} ({:?}) has metrics but no explicit visual program binding or matching indexed {} record",
+                    snapshot.name,
+                    aggregate.filename()
                 )
             })?;
-        let bytes = load(requested).map_err(|error| match &mapped {
-            Some(entry) => entry.error(error),
-            None => error,
-        })?;
+        let bytes = load(resource)
+            .and_then(|loaded| require_resource(resource, loaded))
+            .map_err(|error| match &mapped {
+                Some(entry) => entry.error(error),
+                None => error,
+            })?;
         let font = if let Some(font) = programs.get(&bytes.path) {
             Rc::clone(font)
         } else {
             let font = Rc::new(
                 Type1Font::parse_pfb(&bytes.data)
-                    .map_err(|error| format!("{requested:?}: {error}"))?,
+                    .map_err(|error| format!("{:?}: {error}", resource.filename()))?,
             );
             programs.insert(bytes.path, Rc::clone(&font));
             font
@@ -254,14 +340,18 @@ fn paint_fonts(
             entry.verify_font_name(font.postscript_name())?;
         }
         let encoding = if let Some(path) = binding(&options.encodings, snapshot) {
-            let bytes = load(path)?;
+            let resource = PdfResource::Explicit(path);
+            let bytes = require_resource(resource, load(resource)?)?;
             let text = std::str::from_utf8(&bytes.data).map_err(|error| error.to_string())?;
             parse_type1_encoding(text).map_err(|error| format!("{path:?}: {error}"))?
         } else if let Some((entry, vector)) = mapped
             .as_ref()
             .and_then(|entry| Some((entry, entry.encoding.as_ref()?)))
         {
-            let bytes = load(vector.file).map_err(|error| entry.error(error))?;
+            let resource = entry.download(IndexedPdfResource::Encoding(vector.file));
+            let bytes = load(resource)
+                .and_then(|loaded| require_resource(resource, loaded))
+                .map_err(|error| entry.error(error))?;
             let text = std::str::from_utf8(&bytes.data).map_err(|error| error.to_string())?;
             entry.parse_encoding(text)?
         } else {
@@ -274,7 +364,8 @@ fn paint_fonts(
             ));
         }
         let overrides = if let Some(path) = binding(&options.unicode_map, snapshot) {
-            let bytes = load(path)?;
+            let resource = PdfResource::Explicit(path);
+            let bytes = require_resource(resource, load(resource)?)?;
             unicode_overrides(&bytes.data)?
         } else {
             BTreeMap::new()

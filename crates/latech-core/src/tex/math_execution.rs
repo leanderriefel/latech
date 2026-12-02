@@ -22,6 +22,7 @@ pub(super) enum Command {
     Fraction { kind: FractionKind, delimited: bool },
     Mkern,
     Mskip,
+    Nonscript,
     Eqno(bool),
     Choice,
     Vcenter,
@@ -289,6 +290,7 @@ impl TexEngine<'_> {
             ),
             ("mkern", Command::Mkern),
             ("mskip", Command::Mskip),
+            ("nonscript", Command::Nonscript),
             (
                 "above",
                 Command::Fraction {
@@ -1602,6 +1604,12 @@ impl TexEngine<'_> {
                 *limits = setting;
             }
             Command::Style(style) => self.push_math_node(MathNode::Style(style), origin)?,
+            Command::Nonscript => {
+                self.append_source_math_passthrough(
+                    BoxNode::conditional_math_glue(origin),
+                    origin,
+                )?;
+            }
             Command::Fraction { kind, delimited } => {
                 self.start_math_fraction(kind, delimited, origin)?;
             }

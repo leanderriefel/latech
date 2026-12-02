@@ -1,6 +1,6 @@
 //! Read-only inspection of the live semantic lists and retained box graphs.
 
-use super::boxes::{BoxKind, BoxNode, Builder, GlueSign, SemanticMode, TexBox};
+use super::boxes::{BoxKind, BoxNode, Builder, GlueKind, GlueSign, SemanticMode, TexBox};
 use super::diagnostics::MAX_DIAGNOSTIC_BYTES;
 use super::dimensions::{Glue, print_scaled};
 use super::leaders::{LeaderBody, LeaderKind};
@@ -8,7 +8,7 @@ use super::paragraph::Language;
 use super::parameters::{SHOW_BOX_BREADTH, SHOW_BOX_DEPTH};
 use super::primitives::Command;
 use super::specials::SpecialText;
-use super::streams::DeferredOutput;
+use super::streams::{DeferredOutput, source_output_stream};
 use super::{TexEngine, TexToken};
 use crate::{CompileError, Origin, Span};
 use std::fmt::{self, Write};
@@ -58,6 +58,19 @@ impl TexEngine<'_> {
                 .error(origin, "TeX list diagnostic exceeds 1 MiB")
         })?;
         self.report_list_show(display.text, origin)
+    }
+
+    pub(super) fn shipped_box_diagnostic(
+        &self,
+        value: &TexBox,
+        origin: Origin,
+    ) -> Result<String, CompileError> {
+        let mut display = ListDisplay::new(self);
+        display.shipout(value).map_err(|_| {
+            self.source_map
+                .error(origin, "TeX list diagnostic exceeds 1 MiB")
+        })?;
+        Ok(display.text)
     }
 
     pub(super) fn deleted_box_diagnostic(
@@ -119,6 +132,22 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         } else {
             self.write_str("void")
         }
+    }
+
+    fn shipout(&mut self, value: &TexBox) -> fmt::Result {
+        let last = (1..=9)
+            .rfind(|&index| self.engine.count_value(index) != 0)
+            .unwrap_or(0);
+        write!(
+            self,
+            "Completed box being shipped out [{}",
+            self.engine.count_value(0)
+        )?;
+        for index in 1..=last {
+            write!(self, ".{}", self.engine.count_value(index))?;
+        }
+        self.write_char(']')?;
+        self.single_box(value)
     }
 
     fn single_box(&mut self, value: &TexBox) -> fmt::Result {
@@ -368,8 +397,15 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 ..
             } => self.rule(*width, *height, *depth),
             BoxNode::Glue {
+                kind: GlueKind::ConditionalMath,
+                ..
+            } => {
+                self.escaped("glue(")?;
+                self.escaped("nonscript)")
+            }
+            BoxNode::Glue {
                 spec,
-                leaders: None,
+                kind: GlueKind::Normal,
                 ..
             } => {
                 self.escaped("glue")?;
@@ -383,7 +419,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             }
             BoxNode::Glue {
                 spec,
-                leaders: Some(leaders),
+                kind: GlueKind::Leaders(leaders),
                 ..
             } => {
                 self.escaped(match leaders.kind {
@@ -483,12 +519,12 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 }
                 DeferredOutput::Write { index, tokens, .. } => {
                     self.escaped("write")?;
-                    write!(self, "{index}")?;
+                    self.output_stream(source_output_stream(*index))?;
                     self.tokens(tokens)
                 }
                 DeferredOutput::Close { index, .. } => {
                     self.escaped("closeout")?;
-                    write!(self, "{index}")
+                    self.output_stream(i64::from(*index))
                 }
             },
             BoxNode::Special(special) => {
@@ -589,6 +625,14 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             }
         }
         Ok(())
+    }
+
+    fn output_stream(&mut self, index: i64) -> fmt::Result {
+        match index {
+            0..=15 => write!(self, "{index}"),
+            16 => self.write_char('*'),
+            _ => self.write_char('-'),
+        }
     }
 
     fn tokens(&mut self, tokens: &[TexToken]) -> fmt::Result {

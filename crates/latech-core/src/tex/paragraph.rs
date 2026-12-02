@@ -425,11 +425,7 @@ impl TexEngine<'_> {
         );
         if insert_skip {
             self.append_box_node(
-                BoxNode::Glue {
-                    leaders: None,
-                    spec: self.measurement_value(RegisterKind::Skip, PAR_SKIP),
-                    origin,
-                },
+                BoxNode::glue(self.measurement_value(RegisterKind::Skip, PAR_SKIP), origin),
                 origin,
             )?;
         }
@@ -601,26 +597,12 @@ impl TexEngine<'_> {
                     .expect("paragraph checked")
                     .spacefactor;
                 let spec = self.box_space_glue(factor, token.origin)?;
-                self.append_box_node(
-                    BoxNode::Glue {
-                        leaders: None,
-                        spec,
-                        origin: token.origin,
-                    },
-                    token.origin,
-                )?;
+                self.append_box_node(BoxNode::glue(spec, token.origin), token.origin)?;
                 Ok(true)
             }
             _ if control_space => {
                 let spec = self.box_space_glue(1_000, token.origin)?;
-                self.append_box_node(
-                    BoxNode::Glue {
-                        leaders: None,
-                        spec,
-                        origin: token.origin,
-                    },
-                    token.origin,
-                )?;
+                self.append_box_node(BoxNode::glue(spec, token.origin), token.origin)?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -909,11 +891,10 @@ impl TexEngine<'_> {
         } else {
             nodes.push(protected_end);
         }
-        nodes.push(BoxNode::Glue {
-            leaders: None,
-            spec: self.measurement_value(RegisterKind::Skip, 43010),
+        nodes.push(BoxNode::glue(
+            self.measurement_value(RegisterKind::Skip, 43010),
             origin,
-        });
+        ));
         let (mut widths, mut breaks) = self.source_paragraph_candidates(&nodes, origin)?;
         let left = self.measurement_value(RegisterKind::Skip, 43005);
         let right = self.measurement_value(RegisterKind::Skip, 43006);
@@ -1050,11 +1031,7 @@ impl TexEngine<'_> {
                         .error(origin, "unable to allocate paragraph line")
                 })?;
             if left != Glue::default() {
-                content.push(BoxNode::Glue {
-                    spec: left,
-                    leaders: None,
-                    origin,
-                });
+                content.push(BoxNode::glue(left, origin));
             }
             content.extend(post.iter().cloned());
             content.extend(body.iter().cloned());
@@ -1066,11 +1043,7 @@ impl TexEngine<'_> {
                 });
             }
             content.extend(pre.iter().cloned());
-            content.push(BoxNode::Glue {
-                leaders: None,
-                spec: right,
-                origin,
-            });
+            content.push(BoxNode::glue(right, origin));
             let value = self.pack_box(
                 Builder {
                     mode_entry: Default::default(),

@@ -16,6 +16,17 @@ pub(super) const MAX_DIMENSION: i64 = 1_073_741_823;
 const MAX_REGISTER: u16 = 32_767;
 const MAX_SCANNER_DEPTH: usize = 32;
 
+struct DimensionCoefficient {
+    integer: i64,
+    fraction: i64,
+}
+
+impl DimensionCoefficient {
+    fn scaled(self) -> i64 {
+        self.integer * UNITY + self.fraction
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum RegisterKind {
     Dimen,
@@ -1129,11 +1140,13 @@ impl TexEngine<'_> {
         let (token, negative) = self.measurement_signs(origin)?;
         if let Some((source_kind, mut value)) = self.scan_internal_measurement(token, origin)? {
             self.check_measurement_units(kind, source_kind, token.origin)?;
+            if kind == RegisterKind::Dimen {
+                let width =
+                    self.finish_dimension_scan(Some(value.glue.width), negative, false, origin)?;
+                return Ok(ScannedMeasurement::fresh(Glue::scalar(width)));
+            }
             if negative {
                 value = value.negated();
-            }
-            if kind == RegisterKind::Dimen {
-                return Ok(ScannedMeasurement::fresh(Glue::scalar(value.glue.width)));
             }
             if source_kind != RegisterKind::Dimen {
                 return Ok(value);
@@ -1189,12 +1202,14 @@ impl TexEngine<'_> {
         if let Some((source_kind, value)) = self.internal_measurement(token, origin)? {
             self.check_measurement_units(kind, source_kind, token.origin)?;
             return Ok(Flex {
-                amount: if negative { -value.width } else { value.width },
+                amount: self.finish_dimension_scan(Some(value.width), negative, false, origin)?,
                 order: 0,
             });
         }
         self.unread(token);
-        let coefficient = self.measurement_coefficient(origin)?;
+        let mut coefficient = self.measurement_coefficient(origin)?;
+        let negative = negative ^ coefficient.integer.is_negative();
+        coefficient.integer = coefficient.integer.abs();
         let mut order = 0;
         let mut trailing_space = true;
         let amount = if infinite && self.measurement_keyword("fil", origin)? {
@@ -1206,7 +1221,7 @@ impl TexEngine<'_> {
                     order += 1;
                 }
             }
-            coefficient
+            Some(coefficient.scaled())
         } else {
             if self.measurement_keyword("true", origin)? {
                 return Err(self.source_map.error(
@@ -1223,29 +1238,50 @@ impl TexEngine<'_> {
                 // optional-space probe here would expand the next command
                 // before the destination assignment has taken effect.
                 trailing_space = false;
-                self.measurement_range(
-                    coefficient
-                        .checked_mul(value.width)
-                        .map(|value| value / UNITY),
-                    origin,
-                )?
+                coefficient
+                    .scaled()
+                    .checked_mul(value.width)
+                    .map(|value| value / UNITY)
             } else {
                 self.unread(token);
                 self.measurement_unit(kind, coefficient, origin)?
             }
         };
-        if trailing_space {
-            self.consume_measurement_space()?;
-        }
-        let amount =
-            self.measurement_range(Some(if negative { -amount } else { amount }), origin)?;
+        let amount = self.finish_dimension_scan(amount, negative, trailing_space, origin)?;
         if amount == 0 {
             order = 0;
         }
         Ok(Flex { amount, order })
     }
 
-    fn measurement_coefficient(&mut self, origin: Origin) -> Result<i64, CompileError> {
+    fn finish_dimension_scan(
+        &mut self,
+        amount: Option<i64>,
+        negative: bool,
+        trailing_space: bool,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        let amount = self.measurement_range(amount, origin);
+        if trailing_space && (amount.is_ok() || self.runtime.active_error_recovery().is_some()) {
+            self.consume_measurement_space()?;
+        }
+        let amount = match amount {
+            Ok(amount) => amount,
+            Err(error) => {
+                let Some(recovery) = self.runtime.active_error_recovery() else {
+                    return Err(error);
+                };
+                self.report_dimension_too_large(recovery, origin)?;
+                MAX_DIMENSION
+            }
+        };
+        Ok(if negative { -amount } else { amount })
+    }
+
+    fn measurement_coefficient(
+        &mut self,
+        origin: Origin,
+    ) -> Result<DimensionCoefficient, CompileError> {
         let token = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing measurement number"))?;
@@ -1256,9 +1292,9 @@ impl TexEngine<'_> {
         self.unread(token);
         if !decimal {
             let integer = self.read_integer(origin)?;
-            return integer.checked_mul(UNITY).ok_or_else(|| {
-                self.source_map
-                    .error(origin, "measurement coefficient overflow")
+            return Ok(DimensionCoefficient {
+                integer,
+                fraction: 0,
             });
         }
         let mut integer = 0_i64;
@@ -1307,15 +1343,18 @@ impl TexEngine<'_> {
         for digit in digits[..digit_count].iter().rev() {
             rounded = (rounded + digit * 2 * UNITY) / 10;
         }
-        Ok(integer * UNITY + (rounded + 1) / 2)
+        Ok(DimensionCoefficient {
+            integer,
+            fraction: (rounded + 1) / 2,
+        })
     }
 
     fn measurement_unit(
         &mut self,
         kind: RegisterKind,
-        coefficient: i64,
+        coefficient: DimensionCoefficient,
         origin: Origin,
-    ) -> Result<i64, CompileError> {
+    ) -> Result<Option<i64>, CompileError> {
         // All finite TeX units have exactly two characters. Decode once;
         // trying each keyword separately would replay and allocate for every
         // failed candidate, multiplying work on the common pt/cm/em paths.
@@ -1334,7 +1373,7 @@ impl TexEngine<'_> {
             if unit != (Some('m'), Some('u')) {
                 return Err(self.source_map.error(origin, "math glue requires mu units"));
             }
-            return self.measurement_range(Some(coefficient), origin);
+            return Ok(Some(coefficient.scaled()));
         }
         let (numerator, denominator) = match unit {
             (Some('p'), Some('t')) => (1, 1),
@@ -1345,7 +1384,7 @@ impl TexEngine<'_> {
             (Some('m'), Some('m')) => (7227, 2540),
             (Some('d'), Some('d')) => (1238, 1157),
             (Some('c'), Some('c')) => (14856, 1157),
-            (Some('s'), Some('p')) => (1, UNITY),
+            (Some('s'), Some('p')) => return Ok(Some(coefficient.integer)),
             (Some('e'), Some('m')) => (self.measurements.em, UNITY),
             (Some('e'), Some('x')) => {
                 if !self.measurements.ex_known { return Err(self.source_map.error(origin, "active font has no known x-height for ex units")); }
@@ -1353,12 +1392,10 @@ impl TexEngine<'_> {
             },
             _ => return Err(self.source_map.error(origin, "illegal or missing dimension unit (expected pt, pc, in, bp, cm, mm, dd, cc, sp, em, or ex)")),
         };
-        self.measurement_range(
-            coefficient
-                .checked_mul(numerator)
-                .map(|value| value / denominator),
-            origin,
-        )
+        Ok(coefficient
+            .scaled()
+            .checked_mul(numerator)
+            .map(|value| value / denominator))
     }
 
     pub(super) fn measurement_keyword(

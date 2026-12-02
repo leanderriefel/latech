@@ -1,5 +1,5 @@
 //! TeX leader glue and its shared integer shipout placement.
-use super::boxes::{BoxKind, BoxNode, Command, TexBox};
+use super::boxes::{BoxKind, BoxNode, Command, GlueKind, TexBox};
 use super::dimensions::RegisterKind;
 use super::{Primitive, TexEngine, TexToken};
 use crate::{CompileError, Origin};
@@ -232,7 +232,7 @@ impl TexEngine<'_> {
         };
         let node = BoxNode::Glue {
             spec,
-            leaders: Some(Box::new(Leaders { kind, body })),
+            kind: GlueKind::Leaders(Box::new(Leaders { kind, body })),
             origin,
         };
         if self.in_source_math() {

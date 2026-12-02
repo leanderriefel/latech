@@ -343,7 +343,11 @@ Source execution includes `\show`, `\showthe`, `\showbox`, `\showlists`, and e-T
 These append ordered diagnostics with source provenance and continue the job.
 Box and list inspection follows the live nesting and the `\showboxdepth` and
 `\showboxbreadth` parameters. `\tracingonline` selects terminal or log output
-for the listing. The headless transcript retains both.
+for the listing. A positive value of the source parameter `\tracingoutput`
+records each shipout's count registers and box listing before its deferred
+writes. LaTeX's `\showoutput` enables this trace and sets the listing limits.
+The headless transcript retains the listing, and the editor keeps shipout
+traces out of its warning diagnostics.
 Opted-in execution continues in nonstop, scroll, or batch mode after a
 well-formed `\errmessage` or an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`. The engine reports the bad value and
@@ -361,8 +365,10 @@ discards it. It reports infinite shrink on an insertion class's `\skip` and
 counts its shrink amount as finite for the page. The register keeps its
 original value. The page builder also reports and discards an occupied box 255
 before storing the selected page in that register. It also reports and discards
-box 255 if an output routine leaves it occupied after group restoration. The
-live interaction value controls each error, so `\errorstopmode` restores
+box 255 if an output routine leaves it occupied after group restoration. An
+out-of-range scanned dimension reports an error and uses TeX's maximum
+dimension with the scanned sign. The live interaction value controls each
+error, so `\errorstopmode` restores
 immediate failure. Reports include live input context and help.
 `\errmessage` prints the expanded message and uses `\errhelp` when set.
 The CLI includes the transcript in stderr diagnostics, including in batch mode.

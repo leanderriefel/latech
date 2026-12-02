@@ -1,8 +1,8 @@
 //! Source-profile TeX page execution, separate from native article layout.
-use super::boxes::{BoxKind, BoxNode, TexBox};
+use super::boxes::{BoxKind, BoxNode, GlueKind, TexBox};
 use super::diagnostics::BoxError;
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
-use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
+use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, TRACING_OUTPUT};
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::ListCoordinates;
 use super::specials::ShippedSpecial;
@@ -645,9 +645,8 @@ impl TexEngine<'_> {
             origin,
         )?;
         self.enqueue_source_node(
-            BoxNode::Glue {
-                leaders: None,
-                spec: Glue {
+            BoxNode::glue(
+                Glue {
                     width: 0,
                     stretch: super::dimensions::Flex {
                         amount: 65_536,
@@ -656,7 +655,7 @@ impl TexEngine<'_> {
                     shrink: Default::default(),
                 },
                 origin,
-            },
+            ),
             origin,
         )?;
         self.enqueue_source_node(
@@ -682,6 +681,9 @@ impl TexEngine<'_> {
         let value = self.snapshot_alignment_box(value, origin)?;
         if self.page.shipped.len() >= MAX_SHIPOUTS {
             return Err(self.source_map.error(origin, "shipout page limit exceeded"));
+        }
+        if self.count_value(TRACING_OUTPUT) > 0 {
+            self.report_shipout_trace(&value, origin)?;
         }
         if value.height + value.depth > MAX_DIMENSION {
             return Err(self
@@ -798,13 +800,9 @@ impl TexEngine<'_> {
                         })?
                     }
                 }
-                BoxNode::Glue {
-                    spec,
-                    leaders,
-                    origin,
-                } => {
+                BoxNode::Glue { spec, kind, origin } => {
                     let advance = value.glue_set.advance(*spec, &mut total, &mut rounded);
-                    if let Some(leaders) = leaders
+                    if let GlueKind::Leaders(leaders) = kind
                         && let super::leaders::LeaderBody::Box(child) = &leaders.body
                     {
                         let extent = if horizontal {

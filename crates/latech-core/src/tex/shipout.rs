@@ -1,5 +1,5 @@
 //! Positioned source-page contents, without font substitution or special interpretation.
-use super::boxes::{BoxKind, BoxNode, NoBreakNodes, TexBox};
+use super::boxes::{BoxKind, BoxNode, GlueKind, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
 use super::pdf_graphics::PdfGraphicsOperation;
@@ -307,13 +307,9 @@ impl Walker<'_> {
                     }
                     pen = add(pen, if horizontal { width } else { extent }, *origin)?;
                 }
-                BoxNode::Glue {
-                    spec,
-                    leaders,
-                    origin,
-                } => {
+                BoxNode::Glue { spec, kind, origin } => {
                     let advance = value.glue_set.advance(*spec, &mut total, &mut rounded);
-                    if let Some(leaders) = leaders {
+                    if let GlueKind::Leaders(leaders) = kind {
                         match &leaders.body {
                             LeaderBody::Box(child) => {
                                 let extent = if horizontal {

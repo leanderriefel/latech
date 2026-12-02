@@ -169,7 +169,8 @@ impl TexEngine<'_> {
     /// a missing operand for `\number` or `\romannumeral`, a standalone last-item
     /// query, an out-of-range file stream index, or a horizontal box in an
     /// insertion class, infinite shrink on an insertion skip, or an occupied
-    /// box 255 before page output or after an output routine.
+    /// box 255 before page output or after an output routine. It reports and
+    /// saturates an out-of-range scanned dimension.
     /// During initialization, this also recovers
     /// from bad `\patterns` tokens, nonletters, duplicates, and late loads.
     /// A snapshot retains its interaction value without retaining host opt-in.

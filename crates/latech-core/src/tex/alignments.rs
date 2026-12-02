@@ -585,14 +585,7 @@ impl TexEngine<'_> {
         // init_row's auxiliary field is unused until the next span nest.
         builder.spacefactor = 0;
         self.boxes.active.push(builder);
-        self.append_box_node_raw(
-            BoxNode::Glue {
-                leaders: None,
-                spec: initial,
-                origin,
-            },
-            origin,
-        )?;
+        self.append_box_node_raw(BoxNode::glue(initial, origin), origin)?;
         self.start_alignment_span(0, origin)
     }
 
@@ -763,14 +756,7 @@ impl TexEngine<'_> {
                 },
                 origin,
             )?;
-            self.append_box_node_raw(
-                BoxNode::Glue {
-                    leaders: None,
-                    spec: after,
-                    origin,
-                },
-                origin,
-            )?;
+            self.append_box_node_raw(BoxNode::glue(after, origin), origin)?;
             if delimiter == Delimiter::Row {
                 return self.finish_alignment_row(origin);
             }
@@ -920,11 +906,9 @@ impl TexEngine<'_> {
         let orientation = frame.orientation;
         let mut prototype =
             alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
-        prototype.nodes.push(BoxNode::Glue {
-            leaders: None,
-            spec: frame.initial_skip,
-            origin: frame.origin,
-        });
+        prototype
+            .nodes
+            .push(BoxNode::glue(frame.initial_skip, frame.origin));
         for column in &frame.columns {
             alignment_work(&mut self.alignments.work, &self.source_map, origin)?;
             let mut empty = TexBox::empty(orientation.entry_kind(), 0, origin);
@@ -934,20 +918,14 @@ impl TexEngine<'_> {
                 shift: 0,
                 origin: column.parameter,
             });
-            prototype.nodes.push(BoxNode::Glue {
-                leaders: None,
-                spec: column.after,
-                origin: column.after_origin,
-            });
+            prototype
+                .nodes
+                .push(BoxNode::glue(column.after, column.after_origin));
         }
         let prototype = self.pack_box(prototype, frame.packing, MAX_DIMENSION, origin)?;
         let mut replacements = BTreeMap::new();
         for row in frame.rows {
-            let mut nodes = vec![BoxNode::Glue {
-                leaders: None,
-                spec: frame.initial_skip,
-                origin: row.provisional.origin,
-            }];
+            let mut nodes = vec![BoxNode::glue(frame.initial_skip, row.provisional.origin)];
             for cell in row.cells {
                 alignment_work(&mut self.alignments.work, &self.source_map, cell.origin)?;
                 let first_width = frame.columns[cell.start]
@@ -969,11 +947,7 @@ impl TexEngine<'_> {
                         .width
                         .expect("resolved alignment width");
                     target += next_width;
-                    blanks.push(BoxNode::Glue {
-                        leaders: None,
-                        spec: column.after,
-                        origin: column.after_origin,
-                    });
+                    blanks.push(BoxNode::glue(column.after, column.after_origin));
                     let mut empty = TexBox::empty(orientation.entry_kind(), 0, cell.origin);
                     orientation.set_extent(&mut empty, next_width);
                     blanks.push(BoxNode::Box {
@@ -1002,11 +976,7 @@ impl TexEngine<'_> {
                 });
                 nodes.extend(blanks);
                 let after = &frame.columns[cell.start + cell.columns - 1];
-                nodes.push(BoxNode::Glue {
-                    leaders: None,
-                    spec: after.after,
-                    origin: after.after_origin,
-                });
+                nodes.push(BoxNode::glue(after.after, after.after_origin));
             }
             let mut header = (*row.provisional).clone();
             header.unresolved_alignment = false;

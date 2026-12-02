@@ -54,6 +54,11 @@ const UNUSED_OUTPUT_BOX_HELP: &str = concat!(
     "Proceed; I'll discard its present contents.",
 );
 
+const DIMENSION_RANGE_HELP: &str = concat!(
+    "I can't work with sizes bigger than about 19 feet.\n",
+    "Continue and I'll use the largest value I can.",
+);
+
 const INSERTION_SHRINK_HELP: &str = concat!(
     "The correction glue for page breaking with insertions\n",
     "must have finite shrinkability. But you may proceed,\n",
@@ -262,6 +267,21 @@ impl TexEngine<'_> {
         } else {
             self.queue_log_write(origin, format!("TeX diagnostic (log): {text}"))
         }
+    }
+
+    pub(super) fn report_dimension_too_large(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Dimension too large".into(),
+                help: DIMENSION_RANGE_HELP,
+            },
+            recovery,
+            origin,
+        )
     }
 
     pub(super) fn report_infinite_insertion_shrink(
@@ -545,6 +565,29 @@ impl TexEngine<'_> {
         self.queue_terminal_output(origin, format!("TeX diagnostic: {report}"))?;
         self.diagnostic_reports += 1;
         Ok(())
+    }
+
+    pub(super) fn report_shipout_trace(
+        &mut self,
+        value: &TexBox,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let body = self.shipped_box_diagnostic(value, origin)?;
+        let text = print_diagnostic(
+            &body,
+            self.integer_parameters[5],
+            self.diagnostic_byte_print(),
+        );
+        self.charge_printed_diagnostic(text.len(), origin)?;
+        let online = self.count_value(super::parameters::TRACING_ONLINE) > 0;
+        let batch =
+            self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8;
+        let label = if online && !batch {
+            "TeX diagnostic"
+        } else {
+            "TeX diagnostic (log)"
+        };
+        self.queue_log_diagnostic(origin, format!("{label}: {text}"))
     }
 
     fn charge_printed_diagnostic(

@@ -5,7 +5,7 @@
 //! This is independent of the native article frontend's math parser.
 
 use super::TexEngine;
-use super::boxes::{BoxKind, BoxNode, Builder, FontGlyph, Packing, TexBox};
+use super::boxes::{BoxKind, BoxNode, Builder, FontGlyph, GlueKind, Packing, TexBox};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::fonts::MathFontSize;
 use crate::{CompileError, Origin};
@@ -1249,6 +1249,31 @@ impl TexEngine<'_> {
                     }
                     (Some(MathClass::Ord), nodes, origin)
                 }
+                MathNode::Passthrough(
+                    node @ BoxNode::Glue {
+                        kind: GlueKind::ConditionalMath,
+                        ..
+                    },
+                    origin,
+                ) => {
+                    if style.size() != MathFontSize::Text
+                        && pending.front().is_some_and(|next| {
+                            matches!(
+                                next.node,
+                                MathNode::Glue { .. }
+                                    | MathNode::Kern { .. }
+                                    | MathNode::Passthrough(
+                                        BoxNode::Glue { .. } | BoxNode::Kern { .. },
+                                        _,
+                                    )
+                            )
+                        })
+                    {
+                        self.math_work(budget, origin)?;
+                        pending.pop_front();
+                    }
+                    (None, vec![node], origin)
+                }
                 MathNode::Passthrough(node, origin) => (None, vec![node], origin),
                 MathNode::Fence {
                     side,
@@ -1413,15 +1438,14 @@ impl TexEngine<'_> {
                 ),
                 MathNode::Glue { spec, mu, origin } => (
                     None,
-                    vec![BoxNode::Glue {
-                        leaders: None,
-                        spec: if mu {
+                    vec![BoxNode::glue(
+                        if mu {
                             self.math_glue(spec, style, origin)?
                         } else {
                             spec
                         },
                         origin,
-                    }],
+                    )],
                     origin,
                 ),
                 MathNode::Noad {
@@ -1612,15 +1636,14 @@ impl TexEngine<'_> {
                         }
                     };
                     if let Some(index) = glue {
-                        output.push(BoxNode::Glue {
-                            leaders: None,
-                            spec: self.math_glue(
+                        output.push(BoxNode::glue(
+                            self.math_glue(
                                 self.measurement_value(RegisterKind::Muskip, index),
                                 style,
                                 item.origin,
                             )?,
-                            origin: item.origin,
-                        });
+                            item.origin,
+                        ));
                     }
                 }
                 previous = Some(if item.fence.is_some() {
@@ -1906,19 +1929,8 @@ impl TexEngine<'_> {
                 order: 1,
             },
         };
-        nodes.insert(
-            0,
-            BoxNode::Glue {
-                spec: hss,
-                leaders: None,
-                origin,
-            },
-        );
-        nodes.push(BoxNode::Glue {
-            spec: hss,
-            leaders: None,
-            origin,
-        });
+        nodes.insert(0, BoxNode::glue(hss, origin));
+        nodes.push(BoxNode::glue(hss, origin));
         self.math_pack_to(nodes, BoxKind::Horizontal, Packing::To(width), origin)
     }
 
