@@ -9,6 +9,7 @@ use latech_core::{
     encode_png_rgba, lint, parse, render_math_raster_with_font, render_math_with_font,
 };
 use latech_host as files;
+mod bibtex;
 mod font_glyph;
 mod font_input;
 mod native_format;
@@ -358,8 +359,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         .filter(|command| command != "--help" && command != "-h")
     else {
         print!(
-            "{HELP}{INTERACTION_HELP}{TYPE1_HELP}{SOURCE_PDF_HELP}{}",
-            native_format::HELP
+            "{HELP}{INTERACTION_HELP}{TYPE1_HELP}{SOURCE_PDF_HELP}{}{}",
+            native_format::HELP,
+            bibtex::HELP
         );
         return Ok(ExitCode::SUCCESS);
     };
@@ -372,6 +374,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     if command == "run-format" && args.peek().is_some_and(|argument| argument == "--format") {
         args.next();
         return native_format::replay(args);
+    }
+    if command == "bibtex" {
+        return bibtex::run(args);
     }
     if command == "source-pdf" {
         return source_pdf::run(args);

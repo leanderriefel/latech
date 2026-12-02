@@ -19,6 +19,8 @@ const HEADER: &str = "% ls-R -- filename database for kpathsea; do not change th
 pub(crate) enum TreeInputKind {
     Text,
     Tfm,
+    Bib,
+    Bst,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +28,8 @@ enum Namespace {
     Latex,
     Generic,
     Tfm,
+    Bib,
+    Bst,
 }
 
 struct Directory {
@@ -65,6 +69,17 @@ impl TexLiveTree {
     /// Parsing is bounded to 32 MiB, 131072 directory sections, one million
     /// entries, 4096-byte paths, and 64 candidates for an indexed basename.
     pub fn from_directory(directory: &Path) -> Result<Self, String> {
+        Self::from_namespaces(directory, namespace)
+    }
+
+    pub(crate) fn from_bibliography_directory(directory: &Path) -> Result<Self, String> {
+        Self::from_namespaces(directory, bibliography_namespace)
+    }
+
+    fn from_namespaces(
+        directory: &Path,
+        namespace: impl Fn(&str) -> Option<Namespace>,
+    ) -> Result<Self, String> {
         let root = fs::canonicalize(directory)
             .map_err(|error| format!("cannot resolve TeX tree {}: {error}", directory.display()))?;
         if !root.is_dir() {
@@ -209,6 +224,8 @@ impl TexLiveTree {
         let namespaces: &[Namespace] = match kind {
             TreeInputKind::Text => &[Namespace::Latex, Namespace::Generic],
             TreeInputKind::Tfm => &[Namespace::Tfm],
+            TreeInputKind::Bib => &[Namespace::Bib],
+            TreeInputKind::Bst => &[Namespace::Bst],
         };
         for &namespace in namespaces {
             for name in std::iter::once(requested).chain(with_extension.as_deref()) {
@@ -227,6 +244,8 @@ impl TexLiveTree {
                         && relative != name
                         && (name.starts_with("tex/")
                             || name.starts_with("fonts/")
+                            || (matches!(kind, TreeInputKind::Bib | TreeInputKind::Bst)
+                                && name.starts_with("bibtex/"))
                             || !relative.ends_with(&format!("/{name}")))
                     {
                         continue;
@@ -312,6 +331,14 @@ fn namespace(path: &str) -> Option<Namespace> {
         Some(Namespace::Tfm)
     } else {
         None
+    }
+}
+
+fn bibliography_namespace(path: &str) -> Option<Namespace> {
+    match path.strip_prefix("bibtex/")?.split('/').next()? {
+        "bib" => Some(Namespace::Bib),
+        "bst" => Some(Namespace::Bst),
+        _ => None,
     }
 }
 

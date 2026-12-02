@@ -108,6 +108,18 @@ local input/class/package lookup. `expand --latex` initializes the source bootst
 Compiler messages retain file-local locations and expansion notes, including
 warnings before a later fatal error.
 
+The executed LaTeX source profile writes `article.aux` on the first `source-pdf`
+pass. Run `latech bibtex` on that file to generate the bibliography.
+
+```sh
+latech bibtex article.aux --texmf-tree /path/to/texmf-dist
+```
+
+The command reads the AUX, BIB, and BST files. It writes `article.bbl` beside the
+AUX by default. Local inputs can sit in the job directory or a directory passed
+with `-I`. An explicit TeX Live tree supplies an indexed search for BIB and BST
+files. Run the same `source-pdf` job twice more to resolve the citations.
+
 `initex <source> -I <directory>` executes source without the bundled LaTeX
 bootstrap, using unformatted TeX catcodes and zeroed format parameters. It
 rejects document output and unfinished format serialization. This allows

@@ -1,0 +1,604 @@
+mod builtins;
+mod names;
+mod output;
+mod syntax;
+mod text;
+
+use std::{collections::HashMap, sync::Arc};
+
+use super::{
+    Diagnostics, Entry, Failure, InputFile, Location, MAX_INPUT_BYTES, Outcome, ReadData,
+    ReadSchema, ScanResult, show,
+};
+use builtins::{BUILTINS, Builtin};
+use output::Output;
+use syntax::{Command, Expression, ExpressionKind, Parser, Token};
+
+const MAX_CALL_DEPTH: usize = 128;
+const MAX_EXECUTION_STEPS: usize = 20_000_000;
+const MAX_STACK_DEPTH: usize = 16_384;
+const MAX_MESSAGES: usize = 16_384;
+const MAX_ENTRY_CELLS: usize = 2_000_000;
+const MAX_TEMP_TEXT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_STYLE_STRING_BYTES: usize = 1024 * 1024;
+const ENTRY_STRING_BYTES: usize = 500;
+const GLOBAL_STRING_BYTES: usize = 200_000;
+
+type Bytes = Arc<[u8]>;
+
+#[derive(Debug)]
+pub struct StyleOutput {
+    pub bbl: Vec<u8>,
+    pub messages: Vec<Vec<u8>>,
+}
+
+/// Execute a BST style and request its database rows at READ.
+pub fn run_style(
+    style: InputFile,
+    min_crossrefs: usize,
+    read: impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>,
+) -> Outcome<StyleOutput> {
+    let mut machine = Machine::new(min_crossrefs);
+    let result = if style.bytes.len() > MAX_INPUT_BYTES {
+        Err(Failure::limit(
+            style.location(0, 0),
+            "bibliography style exceeds 16 MiB",
+        ))
+    } else {
+        machine.run(&style, read)
+    };
+    let data = match result {
+        Ok(()) => Some(StyleOutput {
+            bbl: machine.output.bytes,
+            messages: machine.messages,
+        }),
+        Err(failure) => {
+            failure.report(&mut machine.diagnostics);
+            None
+        }
+    };
+    machine.diagnostics.finish(data)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Symbol {
+    Builtin(Builtin),
+    Function(usize),
+    Field(usize),
+    GlobalInteger(usize),
+    GlobalString(usize),
+    EntryInteger(usize),
+    EntryString(usize),
+}
+
+#[derive(Clone)]
+enum Literal {
+    Integer(i32),
+    String(Bytes),
+    Function(Symbol),
+    Missing(usize),
+}
+
+impl Literal {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Integer(_) => "integer",
+            Self::String(_) => "string",
+            Self::Function(_) => "function",
+            Self::Missing(_) => "missing field",
+        }
+    }
+}
+
+struct Instruction {
+    operation: Operation,
+    location: Location,
+}
+
+enum Operation {
+    Call(Symbol),
+    Push(Literal),
+}
+
+struct Row {
+    input: Entry,
+    integers: Vec<i32>,
+    strings: Vec<Bytes>,
+}
+
+struct Entries {
+    rows: Vec<Row>,
+    order: Vec<usize>,
+    preambles: Vec<super::Value>,
+}
+
+struct Machine {
+    symbols: HashMap<Vec<u8>, Symbol>,
+    functions: Vec<Arc<[Instruction]>>,
+    field_names: Vec<Vec<u8>>,
+    global_integers: Vec<i32>,
+    global_strings: Vec<Bytes>,
+    entry_integers: usize,
+    entry_strings: usize,
+    macros: HashMap<Vec<u8>, Bytes>,
+    entry_declared: bool,
+    min_crossrefs: usize,
+    entries: Option<Entries>,
+    row: Option<usize>,
+    stack: Vec<Literal>,
+    empty: Bytes,
+    diagnostics: Diagnostics,
+    output: Output,
+    messages: Vec<Vec<u8>>,
+    steps: usize,
+    text_bytes: usize,
+}
+
+impl Machine {
+    fn new(min_crossrefs: usize) -> Self {
+        let mut symbols: HashMap<_, _> = BUILTINS
+            .iter()
+            .map(|&(name, builtin)| (name.to_vec(), Symbol::Builtin(builtin)))
+            .collect();
+        symbols.extend([
+            (b"crossref".to_vec(), Symbol::Field(0)),
+            (b"sort.key$".to_vec(), Symbol::EntryString(0)),
+            (b"entry.max$".to_vec(), Symbol::GlobalInteger(0)),
+            (b"global.max$".to_vec(), Symbol::GlobalInteger(1)),
+        ]);
+        Self {
+            symbols,
+            functions: Vec::new(),
+            field_names: vec![b"crossref".to_vec()],
+            global_integers: vec![ENTRY_STRING_BYTES as i32, GLOBAL_STRING_BYTES as i32],
+            global_strings: Vec::new(),
+            entry_integers: 0,
+            entry_strings: 1,
+            macros: HashMap::new(),
+            entry_declared: false,
+            min_crossrefs,
+            entries: None,
+            row: None,
+            stack: Vec::new(),
+            empty: Arc::from([]),
+            diagnostics: Diagnostics::default(),
+            output: Output::default(),
+            messages: Vec::new(),
+            steps: 0,
+            text_bytes: 0,
+        }
+    }
+
+    fn run(
+        &mut self,
+        style: &InputFile,
+        read: impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>,
+    ) -> ScanResult<()> {
+        let mut read = Some(read);
+        let mut parser = Parser::new(style);
+        while let Some((command, location)) = parser.command()? {
+            self.command(command, &location, &mut read)?;
+            if self.diagnostics.exceeded() {
+                return Ok(());
+            }
+        }
+        if self.entries.is_none() {
+            return Err(Failure::syntax(
+                style.location(0, 0),
+                "BST style has no READ command",
+            ));
+        }
+        Ok(())
+    }
+
+    fn command(
+        &mut self,
+        command: Command<'_>,
+        location: &Location,
+        read: &mut Option<impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>>,
+    ) -> ScanResult<()> {
+        match command {
+            Command::Entry {
+                fields,
+                integers,
+                strings,
+            } => {
+                if self.entry_declared {
+                    return Err(Failure::syntax(
+                        location.clone(),
+                        "duplicate BST ENTRY command",
+                    ));
+                }
+                self.entry_declared = true;
+                for field in fields {
+                    let name = self.define(&field, Symbol::Field(self.field_names.len()))?;
+                    self.field_names.push(name);
+                }
+                for integer in integers {
+                    self.define(&integer, Symbol::EntryInteger(self.entry_integers))?;
+                    self.entry_integers += 1;
+                }
+                for string in strings {
+                    self.define(&string, Symbol::EntryString(self.entry_strings))?;
+                    self.entry_strings += 1;
+                }
+            }
+            Command::Function(name, expressions) => {
+                let function = self.compile(expressions)?;
+                self.define(&name, function)?;
+            }
+            Command::Integers(integers) => {
+                for integer in integers {
+                    self.define(&integer, Symbol::GlobalInteger(self.global_integers.len()))?;
+                    self.global_integers.push(0);
+                }
+            }
+            Command::Strings(strings) => {
+                for string in strings {
+                    self.define(&string, Symbol::GlobalString(self.global_strings.len()))?;
+                    self.global_strings.push(Arc::clone(&self.empty));
+                }
+            }
+            Command::Macro(name, text) => {
+                if self.entries.is_some() {
+                    return Err(Failure::syntax(
+                        location.clone(),
+                        "BST MACRO must precede READ",
+                    ));
+                }
+                let folded = name.bytes.to_ascii_lowercase();
+                if self
+                    .macros
+                    .insert(folded.clone(), Arc::from(text.bytes))
+                    .is_some()
+                {
+                    return Err(Failure::syntax(
+                        name.location,
+                        format!("duplicate BST macro {:?}", show(&folded)),
+                    ));
+                }
+            }
+            Command::Read => self.read(location, read)?,
+            Command::Execute(name) => {
+                self.require_read(location)?;
+                let symbol = self.function(&name)?;
+                self.evaluate(symbol, &name.location, 0)?;
+                self.finish_call(&name.location)?;
+            }
+            Command::Iterate(name) => self.iterate(&name, false, location)?,
+            Command::Reverse(name) => self.iterate(&name, true, location)?,
+            Command::Sort => self.sort(location)?,
+        }
+        Ok(())
+    }
+
+    fn read(
+        &mut self,
+        location: &Location,
+        read: &mut Option<impl FnOnce(&ReadSchema<'_>) -> Outcome<ReadData>>,
+    ) -> ScanResult<()> {
+        let Some(read) = read.take() else {
+            return Err(Failure::syntax(
+                location.clone(),
+                "duplicate BST READ command",
+            ));
+        };
+        if !self.entry_declared {
+            return Err(Failure::syntax(location.clone(), "BST READ requires ENTRY"));
+        }
+        let fields: Vec<_> = self.field_names.iter().skip(1).map(Vec::as_slice).collect();
+        let entry_types: Vec<_> = self
+            .symbols
+            .iter()
+            .filter_map(|(name, symbol)| {
+                matches!(symbol, Symbol::Function(_)).then_some(name.as_slice())
+            })
+            .collect();
+        let macros: Vec<_> = self
+            .macros
+            .iter()
+            .map(|(name, text)| (name.as_slice(), text.as_ref()))
+            .collect();
+        let outcome = read(&ReadSchema {
+            fields: &fields,
+            macros: &macros,
+            entry_types: &entry_types,
+            min_crossrefs: self.min_crossrefs,
+        });
+        for diagnostic in outcome.diagnostics {
+            self.diagnostics
+                .push(diagnostic.severity, diagnostic.location, diagnostic.message);
+        }
+        let Some(data) = outcome.data else {
+            return Err(Failure::syntax(
+                location.clone(),
+                "BST READ could not load bibliography data",
+            ));
+        };
+        let row_width = self.entry_integers + self.entry_strings;
+        if data.entries.len() > MAX_ENTRY_CELLS / row_width {
+            return Err(Failure::limit(
+                location.clone(),
+                "BST entry variable limit exceeded",
+            ));
+        }
+        self.entries = Some(Entries {
+            order: (0..data.entries.len()).collect(),
+            rows: data
+                .entries
+                .into_iter()
+                .map(|input| Row {
+                    input,
+                    integers: vec![0; self.entry_integers],
+                    strings: vec![Arc::clone(&self.empty); self.entry_strings],
+                })
+                .collect(),
+            preambles: data.preambles,
+        });
+        Ok(())
+    }
+
+    fn define(&mut self, token: &Token<'_>, symbol: Symbol) -> ScanResult<Vec<u8>> {
+        let name = token.bytes.to_ascii_lowercase();
+        if self.symbols.insert(name.clone(), symbol).is_some() {
+            return Err(Failure::syntax(
+                token.location.clone(),
+                format!("duplicate BST symbol {:?}", show(&name)),
+            ));
+        }
+        Ok(name)
+    }
+
+    fn lookup(&self, token: &Token<'_>) -> ScanResult<Symbol> {
+        self.symbols
+            .get(token.bytes.to_ascii_lowercase().as_slice())
+            .copied()
+            .ok_or_else(|| {
+                Failure::syntax(
+                    token.location.clone(),
+                    format!("unknown BST symbol {:?}", show(token.bytes)),
+                )
+            })
+    }
+
+    fn function(&self, token: &Token<'_>) -> ScanResult<Symbol> {
+        let symbol = self.lookup(token)?;
+        if matches!(symbol, Symbol::Function(_) | Symbol::Builtin(_)) {
+            Ok(symbol)
+        } else {
+            Err(Failure::syntax(
+                token.location.clone(),
+                "expected a BST function",
+            ))
+        }
+    }
+
+    fn compile(&mut self, expressions: Vec<Expression<'_>>) -> ScanResult<Symbol> {
+        let mut code = Vec::with_capacity(expressions.len());
+        for expression in expressions {
+            let operation = match expression.kind {
+                ExpressionKind::Call(token) => Operation::Call(self.lookup(&token)?),
+                ExpressionKind::Reference(token) => {
+                    Operation::Push(Literal::Function(self.lookup(&token)?))
+                }
+                ExpressionKind::Integer(value) => Operation::Push(Literal::Integer(value)),
+                ExpressionKind::String(value) => Operation::Push(Literal::String(Arc::from(value))),
+                ExpressionKind::Block(body) => {
+                    Operation::Push(Literal::Function(self.compile(body)?))
+                }
+            };
+            code.push(Instruction {
+                operation,
+                location: expression.location,
+            });
+        }
+        let id = self.functions.len();
+        self.functions.push(Arc::from(code));
+        Ok(Symbol::Function(id))
+    }
+
+    fn require_read(&self, location: &Location) -> ScanResult<&Entries> {
+        self.entries
+            .as_ref()
+            .ok_or_else(|| Failure::syntax(location.clone(), "BST command requires READ"))
+    }
+
+    fn iterate(&mut self, name: &Token<'_>, reverse: bool, location: &Location) -> ScanResult<()> {
+        let len = self.require_read(location)?.order.len();
+        let symbol = self.function(name)?;
+        for index in 0..len {
+            let order_index = if reverse { len - index - 1 } else { index };
+            self.row = Some(self.entries.as_ref().expect("READ completed").order[order_index]);
+            self.evaluate(symbol, &name.location, 0)?;
+            self.finish_call(&name.location)?;
+        }
+        self.row = None;
+        Ok(())
+    }
+
+    fn sort(&mut self, location: &Location) -> ScanResult<()> {
+        let size = self.require_read(location)?.order.len();
+        self.charge(
+            size * (usize::BITS - size.leading_zeros()) as usize,
+            location,
+        )?;
+        let entries = self.entries.as_mut().expect("READ completed");
+        entries.order.sort_unstable_by(|&left, &right| {
+            entries.rows[left].strings[0]
+                .cmp(&entries.rows[right].strings[0])
+                .then_with(|| left.cmp(&right))
+        });
+        Ok(())
+    }
+
+    fn finish_call(&self, location: &Location) -> ScanResult<()> {
+        if !self.stack.is_empty() {
+            return Err(Failure::syntax(
+                location.clone(),
+                "BST function left literals on its stack",
+            ));
+        }
+        Ok(())
+    }
+
+    fn evaluate(
+        &mut self,
+        mut symbol: Symbol,
+        location: &Location,
+        depth: usize,
+    ) -> ScanResult<()> {
+        if depth == MAX_CALL_DEPTH {
+            return Err(Failure::limit(
+                location.clone(),
+                "BST function call depth exceeded",
+            ));
+        }
+        let mut location = location.clone();
+        loop {
+            if self.diagnostics.exceeded() {
+                return Err(Failure::limit(location, "BST diagnostic limit exceeded"));
+            }
+            self.charge(1, &location)?;
+            let value = match symbol {
+                Symbol::Builtin(builtin) => {
+                    let Some(next) = self.builtin(builtin, &location, depth)? else {
+                        return Ok(());
+                    };
+                    symbol = next;
+                    continue;
+                }
+                Symbol::Function(index) => {
+                    let code = Arc::clone(&self.functions[index]);
+                    let Some((last, prefix)) = code.split_last() else {
+                        return Ok(());
+                    };
+                    for instruction in prefix {
+                        self.execute_instruction(instruction, depth)?;
+                    }
+                    // A final call has no caller instructions left to resume.
+                    if let Operation::Call(next) = &last.operation {
+                        symbol = *next;
+                        location = last.location.clone();
+                        continue;
+                    }
+                    return self.execute_instruction(last, depth);
+                }
+                Symbol::Field(index) => self
+                    .row(&location)?
+                    .input
+                    .field(&self.field_names[index])
+                    .map_or(Literal::Missing(index), |value| {
+                        Literal::String(value.shared_bytes())
+                    }),
+                Symbol::GlobalInteger(index) => Literal::Integer(self.global_integers[index]),
+                Symbol::GlobalString(index) => {
+                    Literal::String(Arc::clone(&self.global_strings[index]))
+                }
+                Symbol::EntryInteger(index) => {
+                    Literal::Integer(self.row(&location)?.integers[index])
+                }
+                Symbol::EntryString(index) => {
+                    Literal::String(Arc::clone(&self.row(&location)?.strings[index]))
+                }
+            };
+            return self.push(value, &location);
+        }
+    }
+
+    fn execute_instruction(&mut self, instruction: &Instruction, depth: usize) -> ScanResult<()> {
+        match &instruction.operation {
+            Operation::Call(symbol) => self.evaluate(*symbol, &instruction.location, depth + 1),
+            Operation::Push(literal) => {
+                self.charge(1, &instruction.location)?;
+                self.push(literal.clone(), &instruction.location)
+            }
+        }
+    }
+
+    fn row(&self, location: &Location) -> ScanResult<&Row> {
+        let index = self.row.ok_or_else(|| {
+            Failure::syntax(location.clone(), "BST function requires a current entry")
+        })?;
+        Ok(&self.entries.as_ref().expect("READ completed").rows[index])
+    }
+
+    fn row_mut(&mut self, location: &Location) -> ScanResult<&mut Row> {
+        let index = self.row.ok_or_else(|| {
+            Failure::syntax(location.clone(), "BST function requires a current entry")
+        })?;
+        Ok(&mut self.entries.as_mut().expect("READ completed").rows[index])
+    }
+
+    fn charge(&mut self, steps: usize, location: &Location) -> ScanResult<()> {
+        if steps > MAX_EXECUTION_STEPS - self.steps {
+            return Err(Failure::limit(
+                location.clone(),
+                "BST execution step limit exceeded",
+            ));
+        }
+        self.steps += steps;
+        Ok(())
+    }
+
+    fn push(&mut self, value: Literal, location: &Location) -> ScanResult<()> {
+        if self.stack.len() == MAX_STACK_DEPTH {
+            return Err(Failure::limit(location.clone(), "BST stack depth exceeded"));
+        }
+        self.stack.push(value);
+        Ok(())
+    }
+
+    fn pop(&mut self, location: &Location) -> ScanResult<Literal> {
+        self.stack
+            .pop()
+            .ok_or_else(|| Failure::syntax(location.clone(), "BST stack underflow"))
+    }
+
+    fn integer(&mut self, location: &Location) -> ScanResult<i32> {
+        match self.pop(location)? {
+            Literal::Integer(value) => Ok(value),
+            value => Err(wrong_type(location, "integer", &value)),
+        }
+    }
+
+    fn string(&mut self, location: &Location) -> ScanResult<Bytes> {
+        match self.pop(location)? {
+            Literal::String(value) => Ok(value),
+            value => Err(wrong_type(location, "string", &value)),
+        }
+    }
+
+    fn reference(&mut self, location: &Location) -> ScanResult<Symbol> {
+        match self.pop(location)? {
+            Literal::Function(value) => Ok(value),
+            value => Err(wrong_type(location, "function", &value)),
+        }
+    }
+
+    fn new_text(&mut self, bytes: Vec<u8>, location: &Location) -> ScanResult<()> {
+        self.charge_text(bytes.len(), location)?;
+        self.push(Literal::String(Arc::from(bytes)), location)
+    }
+
+    fn charge_text(&mut self, bytes: usize, location: &Location) -> ScanResult<()> {
+        if bytes > MAX_STYLE_STRING_BYTES || bytes > MAX_TEMP_TEXT_BYTES - self.text_bytes {
+            return Err(Failure::limit(
+                location.clone(),
+                "BST string allocation limit exceeded",
+            ));
+        }
+        self.text_bytes += bytes;
+        Ok(())
+    }
+
+    fn warn(&mut self, location: &Location, message: impl Into<String>) {
+        self.diagnostics.warning(location.clone(), message);
+    }
+}
+
+fn wrong_type(location: &Location, expected: &str, value: &Literal) -> Failure {
+    Failure::syntax(
+        location.clone(),
+        format!("expected BST {expected}, found {}", value.kind()),
+    )
+}

@@ -11,6 +11,7 @@ use std::{
     rc::Rc,
 };
 
+pub mod bibtex;
 mod publication;
 mod texmf;
 pub use publication::{
