@@ -248,7 +248,7 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn paragraph_prev_graf(&self) -> i64 {
-        if self.in_write_expansion() {
+        if self.in_output_expansion() {
             return 0;
         }
         self.boxes

@@ -139,6 +139,7 @@ pub(super) struct State {
 
 pub(super) enum NoticeKind {
     Warning,
+    Terminal,
     LogOnly,
 }
 
@@ -784,7 +785,7 @@ fn valid_format_date(value: u32) -> bool {
 }
 
 impl TexEngine<'_> {
-    pub(super) fn queue_execution_trace(
+    pub(super) fn queue_image_warning(
         &mut self,
         origin: Origin,
         message: String,
@@ -792,6 +793,16 @@ impl TexEngine<'_> {
         self.latex
             .notices
             .push(NoticeKind::Warning, &self.source_map, origin, message)
+    }
+
+    pub(super) fn queue_terminal_output(
+        &mut self,
+        origin: Origin,
+        message: String,
+    ) -> Result<(), CompileError> {
+        self.latex
+            .notices
+            .push(NoticeKind::Terminal, &self.source_map, origin, message)
     }
 
     pub(super) fn queue_log_write(
@@ -804,7 +815,7 @@ impl TexEngine<'_> {
             .push_log_write(&self.source_map, origin, message)
     }
 
-    pub(super) fn queue_execution_message(
+    pub(super) fn queue_execution_warning(
         &mut self,
         origin: Origin,
         message: String,

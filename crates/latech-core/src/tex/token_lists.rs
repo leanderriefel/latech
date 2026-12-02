@@ -6,8 +6,45 @@
 
 use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
+use std::rc::Rc;
+
+pub(super) const MAX_WHATSIT_TOKENS: usize = 262_144;
 
 impl TexEngine<'_> {
+    /// Capture the unexpanded body after the opening group has been consumed.
+    pub(super) fn collect_raw_whatsit_tokens(
+        &mut self,
+        origin: Origin,
+        context: &str,
+    ) -> Result<Rc<[TexToken]>, CompileError> {
+        let mut tokens = Vec::new();
+        let mut depth = 0_usize;
+        loop {
+            let token = self
+                .next_raw()?
+                .ok_or_else(|| self.source_map.error(origin, format!("unclosed {context}")))?;
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => break,
+                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                _ => {}
+            }
+            if tokens.len() >= MAX_WHATSIT_TOKENS {
+                return Err(self
+                    .source_map
+                    .error(token.origin, format!("{context} token budget exceeded")));
+            }
+            if tokens.len() == tokens.capacity() {
+                tokens.try_reserve(1).map_err(|_| {
+                    self.source_map
+                        .error(origin, format!("could not allocate {context} tokens"))
+                })?;
+            }
+            tokens.push(token);
+        }
+        Ok(tokens.into())
+    }
+
     /// The opening group has already been consumed. Scan the live execution
     /// stream through its matching emitted closing group, preserving input
     /// frames and conditionals for the surrounding execution context.

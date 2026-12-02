@@ -1327,7 +1327,13 @@ impl TexEngine<'_> {
             Face::Resident { .. } => true,
         };
         if !present {
-            self.queue_execution_message(origin,format!("Missing character: font {:?} has no character U+{:04X}; no glyph node was added",font.name,character as u32))?;
+            self.queue_execution_warning(
+                origin,
+                format!(
+                    "Missing character: font {:?} has no character U+{:04X}; no glyph node was added",
+                    font.name, character as u32,
+                ),
+            )?;
         }
         Ok(present)
     }
@@ -1464,7 +1470,7 @@ impl TexEngine<'_> {
         };
         let character = char::from(code);
         if !self.source_font_has_character(id, character) {
-            self.queue_execution_message(origin, format!(
+            self.queue_execution_warning(origin, format!(
                 "Missing character: font {:?} has no character U+{:04X}; no glyph node was added",
                 self.fonts.fonts[usize::from(id)].name, character as u32,
             ))?;

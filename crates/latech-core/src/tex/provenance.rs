@@ -7,10 +7,11 @@
 //! IDs remain valid, and nested calls with live parent contexts stay distinct.
 
 use super::{InputFrame, TexEngine};
-use crate::{CompileError, ExpansionTrace, Origin};
+use crate::{
+    CompileError, ExpansionTrace, Origin,
+    source::{MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES},
+};
 use std::collections::HashMap;
-
-const MAX_TRACE_ENTRIES: usize = 1_000_000;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Identity {
@@ -25,16 +26,31 @@ pub(super) struct State {
 }
 
 impl TexEngine<'_> {
-    /// All allocation paths, including EOF hooks, share this finite arena cap.
-    /// A cache hit or safe tail reuse does not allocate another trace.
-    pub(super) fn check_trace_capacity(&self, origin: Origin) -> Result<(), CompileError> {
-        if self.source_map.expansions.len() >= MAX_TRACE_ENTRIES {
+    pub(super) fn record_expansion_trace(
+        &mut self,
+        call: Origin,
+        definition: Origin,
+        name: u32,
+    ) -> Result<u32, CompileError> {
+        if self.runtime.initialization
+            && self.source_map.expansions.len() >= MAX_FORMAT_TRACE_ENTRIES
+        {
             return Err(self.source_map.error(
-                origin,
-                format!("expansion provenance limit exceeded ({MAX_TRACE_ENTRIES} entries)"),
+                call,
+                format!("expansion provenance limit exceeded ({MAX_FORMAT_TRACE_ENTRIES} entries)"),
             ));
         }
-        Ok(())
+        self.source_map
+            .expansions
+            .push(
+                ExpansionTrace {
+                    call,
+                    definition,
+                    name,
+                },
+                MAX_TRACE_BYTES,
+            )
+            .map_err(|message| self.source_map.error(call, message))
     }
 
     /// Called after argument scanning has consumed completed caller frames.
@@ -66,11 +82,6 @@ impl TexEngine<'_> {
                 return Ok(trace);
             }
         }
-        self.check_trace_capacity(call)?;
-        self.source_map.expansions.try_reserve(1).map_err(|_| {
-            self.source_map
-                .error(call, "could not allocate expansion provenance")
-        })?;
         if self.runtime.initialization {
             // Only newly allocated nodes enter this map, so its identity
             // count cannot exceed the bounded arena entry count.
@@ -79,15 +90,7 @@ impl TexEngine<'_> {
                     .error(call, "could not allocate initialization provenance cache")
             })?;
         }
-        let trace = u32::try_from(self.source_map.expansions.len()).map_err(|_| {
-            self.source_map
-                .error(call, "too many macro expansion traces")
-        })?;
-        self.source_map.expansions.push(ExpansionTrace {
-            call,
-            definition,
-            name,
-        });
+        let trace = self.record_expansion_trace(call, definition, name)?;
         if self.runtime.initialization {
             self.provenance.identities.insert(identity, trace);
         }

@@ -1026,10 +1026,10 @@ impl TexEngine<'_> {
                 Ok(self.sfcode(character))
             }
             Command::Spacefactor => {
-                if self.in_write_expansion() {
+                if self.in_output_expansion() {
                     return Err(self.source_map.error(
                         origin,
-                        "spacefactor is unavailable while TeX write expansion has mode zero",
+                        "spacefactor is unavailable while TeX output expansion has mode zero",
                     ));
                 }
                 self.require_builder_axis(true, origin)?;
@@ -1122,7 +1122,7 @@ impl TexEngine<'_> {
             command,
             Command::Ifhmode | Command::Ifvmode | Command::Ifmmode | Command::Ifinner
         ) {
-            if self.in_write_expansion() {
+            if self.in_output_expansion() {
                 return Ok(false);
             }
             // The unformatted profile starts in outer vertical mode. Its
@@ -1170,10 +1170,10 @@ impl TexEngine<'_> {
                     .source_map
                     .error(token.origin, "prevdepth is unavailable in math mode"));
             }
-            if self.in_write_expansion() {
+            if self.in_output_expansion() {
                 return Err(self.source_map.error(
                     token.origin,
-                    "prevdepth is unavailable while TeX write expansion has mode zero",
+                    "prevdepth is unavailable while TeX output expansion has mode zero",
                 ));
             }
             if self.boxes.active.is_empty() && !self.runtime.native_bootstrap {
@@ -2935,9 +2935,10 @@ fn nonzero_glue(value: Glue) -> bool {
 mod format {
     use super::*;
     use crate::tex::format_io::{Decoder, Encoder, Result, SharedKind};
+    use crate::tex::specials::{Special, SpecialText};
+    use crate::tex::token_lists::MAX_WHATSIT_TOKENS;
     use std::mem::size_of;
 
-    const MAX_WHATSIT_TOKENS: usize = 262_144;
     const MAX_OUTPUT_NAME_BYTES: usize = 4_100;
     const MAX_SFCODES: usize = 0x11_0000 - 0x800;
 
@@ -3552,9 +3553,13 @@ mod format {
                     encode_deferred(encoder, value)?;
                 }
                 BoxNode::Special(value) => {
-                    validate_tokens(&value.tokens)?;
-                    encoder.u8(11)?;
-                    encoder.tokens(&value.tokens)?;
+                    let (tag, tokens) = match &value.text {
+                        SpecialText::Expanded(tokens) => (11, tokens),
+                        SpecialText::Shipout(tokens) => (15, tokens),
+                    };
+                    validate_tokens(tokens)?;
+                    encoder.u8(tag)?;
+                    encoder.tokens(tokens)?;
                     encoder.origin(value.origin)?;
                 }
                 BoxNode::Image { .. } => {
@@ -3956,11 +3961,16 @@ mod format {
                     }
                 }
                 10 => BoxNode::DeferredOutput(decode_deferred(decoder)?),
-                11 => {
+                tag @ (11 | 15) => {
                     let tokens = decoder.tokens()?;
                     validate_tokens(&tokens)?;
-                    BoxNode::Special(super::super::specials::Special {
-                        tokens,
+                    let text = if tag == 15 {
+                        SpecialText::Shipout(tokens)
+                    } else {
+                        SpecialText::Expanded(tokens)
+                    };
+                    BoxNode::Special(Special {
+                        text,
                         origin: decoder.origin()?,
                     })
                 }

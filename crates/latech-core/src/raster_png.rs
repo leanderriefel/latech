@@ -9,7 +9,7 @@ pub use decoder::{
 };
 
 const MAX_PIXELS: usize = 4_194_304;
-const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 const fn crc_table() -> [u32; 256] {
     let mut table = [0_u32; 256];

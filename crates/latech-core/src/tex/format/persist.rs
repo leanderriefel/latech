@@ -2,7 +2,10 @@
 //! deliberately stay outside this codec.
 use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION, MAX_NATIVE_FORMAT_BYTES};
 use super::*;
-use crate::{BinarySource, ExpansionTrace, RawSourceSnapshot, SourceFile};
+use crate::{
+    BinarySource, ExpansionTrace, ExpansionTraces, RawSourceSnapshot, SourceFile,
+    source::MAX_FORMAT_TRACE_ENTRIES,
+};
 
 const MAGIC: &[u8; 8] = b"LTFMT\0\r\n";
 const VERSION: u32 = 4;
@@ -404,7 +407,7 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
     }
     writer.usize(map.main_source)?;
     writer.usize(map.expansions.len())?;
-    for trace in &map.expansions {
+    for trace in map.expansions.iter() {
         writer.origin(trace.call)?;
         writer.origin(trace.definition)?;
         writer.u32(trace.name)?;
@@ -506,8 +509,10 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         return reader.fail("invalid format main source");
     }
     reader.source_map.main_source = main_source;
-    let count = reader.count(1_000_000, 44)?;
-    let mut expansions = reader.vector(count)?;
+    let count = reader.count(MAX_FORMAT_TRACE_ENTRIES, 44)?;
+    let trace_bytes = count * std::mem::size_of::<ExpansionTrace>();
+    reader.claim(trace_bytes)?;
+    let mut expansions = ExpansionTraces::with_capacity(count)?;
     for index in 0..count {
         let call = reader.raw_origin()?;
         let definition = reader.raw_origin()?;
@@ -517,11 +522,14 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         {
             return reader.fail("non-ancestral expansion provenance edge");
         }
-        expansions.push(ExpansionTrace {
-            call,
-            definition,
-            name,
-        });
+        expansions.push(
+            ExpansionTrace {
+                call,
+                definition,
+                name,
+            },
+            trace_bytes,
+        )?;
     }
     reader.source_map.expansions = expansions;
     let count = reader.count(2048, 36)?;
@@ -568,7 +576,7 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
             reader.validate_origin(origin)?;
         }
     }
-    for trace in &reader.source_map.expansions {
+    for trace in reader.source_map.expansions.iter() {
         reader.validate_origin(trace.call)?;
         reader.validate_origin(trace.definition)?;
     }

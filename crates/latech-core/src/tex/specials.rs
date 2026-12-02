@@ -1,22 +1,27 @@
-//! TeX special whatsits: expand tokens now, print their bytes at shipout.
+//! TeX special whatsits retain tokens and print their bytes at shipout.
 //!
-//! TeX WEB do_extension calls scan_toks(false,true), retaining that immutable
-//! token list. special_out calls show_token_list only when a particular copy
-//! is shipped, so escapechar and single-character control catcodes are live
-//! then. No backend language is interpreted by this execution layer.
+//! Ordinary specials expand when scanned. The shipout keyword defers expansion
+//! until a particular copy ships. Both print with the then-current escapechar
+//! and control-symbol catcodes.
 
+use super::token_lists::MAX_WHATSIT_TOKENS;
 use super::{CatCode, Primitive, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
-const MAX_SPECIAL_TOKENS: usize = 262_144;
 const MAX_SPECIAL_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_JOB_SPECIAL_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Special {
-    pub(crate) tokens: Rc<[TexToken]>,
+    pub(crate) text: SpecialText,
     pub(crate) origin: Origin,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum SpecialText {
+    Expanded(Rc<[TexToken]>),
+    Shipout(Rc<[TexToken]>),
 }
 
 /// The immutable bytes emitted by one occurrence of a shipped special.
@@ -29,28 +34,67 @@ pub struct ShippedSpecial {
 
 impl TexEngine<'_> {
     pub(super) fn execute_special(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let defer = self.scan_special_shipout_keyword(origin)?;
         self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
-            engine.execute_special_inner(origin)
+            engine.execute_special_inner(origin, defer)
         })
     }
 
-    pub(super) fn execute_special_inner(&mut self, origin: Origin) -> Result<(), CompileError> {
-        // do_extension appends its whatsit before scan_toks. Expandable
-        // observers in the operand therefore see this very node as the tail.
+    fn scan_special_shipout_keyword(&mut self, origin: Origin) -> Result<bool, CompileError> {
+        let mut matched = Vec::new();
+        for expected in "shipout".chars() {
+            let candidate = loop {
+                let candidate = self.next_expanded_token()?;
+                if matched.is_empty()
+                    && candidate.is_some_and(|(token, _)| token.kind == TexTokenKind::Space)
+                {
+                    continue;
+                }
+                break candidate;
+            };
+            if let Some((token, frozen)) = candidate {
+                if !frozen
+                    && matches!(token.kind, TexTokenKind::Character(ch, _) if ch.eq_ignore_ascii_case(&expected))
+                {
+                    matched.push(token);
+                    continue;
+                }
+                self.unread(token);
+            }
+            self.back_replay(matched, false, origin)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn execute_special_inner(&mut self, origin: Origin, defer: bool) -> Result<(), CompileError> {
+        // Operand expansion can see this node through \lastnodetype.
         self.append_special_node(Special {
-            tokens: Rc::from([]),
+            text: SpecialText::Expanded(Rc::from([])),
             origin,
         })?;
         self.retain_special_trace(origin, origin)?;
-        let tokens =
-            self.scan_braced_whatsit_tokens_inner(origin, "special", MAX_SPECIAL_TOKENS)?;
-        for saved in tokens.iter().map(|token| token.origin) {
-            self.retain_special_trace(saved, origin)?;
+        self.scan_braced_whatsit_opening(origin, "special")?;
+        let text = if defer {
+            SpecialText::Shipout(self.collect_raw_whatsit_tokens(origin, "special text")?)
+        } else {
+            SpecialText::Expanded(
+                self.collect_live_expanded_list_limited(
+                    origin,
+                    true,
+                    "special expansion",
+                    MAX_WHATSIT_TOKENS,
+                )?
+                .into(),
+            )
+        };
+        let tokens = match &text {
+            SpecialText::Expanded(tokens) | SpecialText::Shipout(tokens) => tokens,
+        };
+        for token in tokens.iter() {
+            self.retain_special_trace(token.origin, origin)?;
         }
-        self.seal_special_node(Special {
-            tokens: tokens.into(),
-            origin,
-        })
+        self.seal_special_node(Special { text, origin })
     }
 
     pub(super) fn scan_braced_whatsit_tokens(
@@ -60,16 +104,21 @@ impl TexEngine<'_> {
         limit: usize,
     ) -> Result<Vec<TexToken>, CompileError> {
         self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
-            engine.scan_braced_whatsit_tokens_inner(origin, context, limit)
+            engine.scan_braced_whatsit_opening(origin, context)?;
+            engine.collect_live_expanded_list_limited(
+                origin,
+                true,
+                &format!("{context} expansion"),
+                limit,
+            )
         })
     }
 
-    fn scan_braced_whatsit_tokens_inner(
+    fn scan_braced_whatsit_opening(
         &mut self,
         origin: Origin,
         context: &str,
-        limit: usize,
-    ) -> Result<Vec<TexToken>, CompileError> {
+    ) -> Result<(), CompileError> {
         let opening = loop {
             let token = self.next_nonspace_expanded()?.ok_or_else(|| {
                 self.source_map
@@ -89,12 +138,7 @@ impl TexEngine<'_> {
                 format!("{context} text must begin with a group"),
             ));
         }
-        self.collect_live_expanded_list_limited(
-            origin,
-            true,
-            &format!("{context} expansion"),
-            limit,
-        )
+        Ok(())
     }
 
     pub(super) fn retain_special_trace(
@@ -122,8 +166,17 @@ impl TexEngine<'_> {
         &mut self,
         special: &Special,
     ) -> Result<ShippedSpecial, CompileError> {
+        let expanded;
+        let tokens = match &special.text {
+            SpecialText::Expanded(tokens) => tokens.as_ref(),
+            SpecialText::Shipout(tokens) => {
+                expanded =
+                    self.expand_output_tokens(tokens, special.origin, "special shipout expansion")?;
+                expanded.as_slice()
+            }
+        };
         let mut bytes = Vec::new();
-        for token in special.tokens.iter() {
+        for token in tokens {
             // Avoid allocating an unbounded control name before checking the
             // byte cap. Printing itself below never allocates a token string.
             match token.kind {

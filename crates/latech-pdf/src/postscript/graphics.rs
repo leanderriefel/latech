@@ -10,6 +10,8 @@ const MAX_PATH: usize = 65_536;
 pub(crate) enum Draw {
     Graphics(Vec<u8>),
     Glyph { prefix: Vec<u8>, matrix: Matrix },
+    BeginMarkedContent { tag: Rc<str>, mcid: Option<u32> },
+    EndMarkedContent,
 }
 
 #[derive(Clone)]
@@ -393,10 +395,12 @@ impl Vm {
         Ok(out)
     }
 
-    fn draw(&mut self, draw: Draw) -> Result<(), String> {
+    pub(super) fn draw(&mut self, draw: Draw) -> Result<(), String> {
         let bytes = match &draw {
             Draw::Graphics(v) => v.len(),
             Draw::Glyph { prefix, .. } => prefix.len(),
+            Draw::BeginMarkedContent { tag, .. } => tag.len(),
+            Draw::EndMarkedContent => 0,
         };
         self.charge(bytes + std::mem::size_of::<(usize, Draw)>())?;
         self.graphics.draws.push((self.graphics.showpages, draw));

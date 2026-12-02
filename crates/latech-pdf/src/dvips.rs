@@ -43,7 +43,8 @@ impl<F: FnMut(&str) -> Result<Vec<u8>, String>> SourceBackendResources for F {
 /// PDF graphics. Font programs/encodings remain explicit host capabilities.
 /// Inline `!` prologs may define procedures that emit supported pdfmarks.
 /// The mark profile covers web and named links, destinations, flat bookmarks,
-/// standard document info and document opening views.
+/// standard document info, document opening views and page-local marked content
+/// (BMC, BDC with an MCID dictionary, and EMC).
 /// Unknown executed operations, general font creation, IO and unsupported image
 /// forms fail. Procedures may contain unresolved names until they execute.
 /// This deliberately does not claim general dvips or PostScript compatibility.
@@ -59,7 +60,14 @@ pub struct DvipsBackend<R> {
     ready: bool,
     options: SourcePdfOptions,
     page: Option<SourcePaintPage>,
+    marked_content: MarkedContentPage,
     colors: Colors,
+}
+
+#[derive(Default)]
+struct MarkedContentPage {
+    openings: Vec<Option<Origin>>,
+    mcids: BTreeSet<u32>,
 }
 
 impl<R: SourceBackendResources> DvipsBackend<R> {
@@ -76,6 +84,7 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
             ready: false,
             options: SourcePdfOptions::default(),
             page: None,
+            marked_content: MarkedContentPage::default(),
             colors: Colors::new(),
         }
     }
@@ -146,6 +155,25 @@ impl<R: SourceBackendResources> DvipsBackend<R> {
                 return Err("PostScript paints outside the active native page after showpage; cross-page paint transport is not implemented".into());
             }
             match draw {
+                Draw::BeginMarkedContent { tag, mcid } => {
+                    let tag = crate::pdf_name(&tag);
+                    if let Some(mcid) = mcid {
+                        if !self.marked_content.mcids.insert(mcid) {
+                            return Err(format!("duplicate pdfmark /MCID {mcid} on this page"));
+                        }
+                        writeln!(content, "/{tag} << /MCID {mcid} >> BDC").unwrap();
+                    } else {
+                        writeln!(content, "/{tag} BMC").unwrap();
+                    }
+                    self.marked_content.openings.push(self.failure_origin);
+                }
+                Draw::EndMarkedContent => {
+                    self.marked_content
+                        .openings
+                        .pop()
+                        .ok_or("/EMC pdfmark without an open marked-content sequence")?;
+                    content.extend_from_slice(b"EMC\n");
+                }
                 Draw::Graphics(bytes) => content.extend_from_slice(&bytes),
                 Draw::Glyph { prefix, matrix } => {
                     let glyph = glyph.ok_or(
@@ -341,6 +369,7 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             return Err("dvips page lifecycle is out of order".into());
         }
         self.page = Some(page);
+        self.marked_content = MarkedContentPage::default();
         self.vm.set_pdf_mark_page(Some(page.page_index));
         self.vm.run(
             format!(
@@ -418,6 +447,10 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             return Err("PostScript eop must emit exactly one page".into());
         }
         self.emit(None, content)?;
+        if let Some(origin) = self.marked_content.openings.last() {
+            self.failure_origin = *origin;
+            return Err("unclosed pdfmark marked-content sequence at end of page".into());
+        }
         self.vm.set_pdf_mark_page(None);
         self.page = None;
         Ok(())

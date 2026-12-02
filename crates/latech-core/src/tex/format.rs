@@ -290,18 +290,8 @@ impl TexEngine<'_> {
             return Ok(());
         };
         let call = self.source_map.main_origin();
-        self.check_trace_capacity(call)?;
         let name = self.intern("everyjob");
-        let trace = self.source_map.expansions.len() as u32;
-        self.source_map.expansions.try_reserve(1).map_err(|_| {
-            self.source_map
-                .error(call, "could not allocate everyjob provenance")
-        })?;
-        self.source_map.expansions.push(crate::ExpansionTrace {
-            call,
-            definition: first.origin,
-            name,
-        });
+        let trace = self.record_expansion_trace(call, first.origin, name)?;
         let tokens = hook
             .iter()
             .copied()

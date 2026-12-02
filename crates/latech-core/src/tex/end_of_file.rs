@@ -16,7 +16,7 @@
 
 use super::parameters::Command;
 use super::{Key, MAX_INPUT_SNAPSHOTS, Meaning, Primitive, TexEngine};
-use crate::{CompileError, ExpansionTrace, Origin, Span};
+use crate::{CompileError, Origin, Span};
 
 // User token registers stop at 32767. The other private token indices are
 // everyhbox=40030, everyvbox=40031, and everyjob=45000.
@@ -119,17 +119,8 @@ impl TexEngine<'_> {
                 .source_map
                 .error(call, "TeX token budget exceeded while inserting EOF tokens"));
         }
-        self.check_trace_capacity(call)?;
-        let trace = u32::try_from(self.source_map.expansions.len()).map_err(|_| {
-            self.source_map
-                .error(call, "EOF expansion trace limit exceeded")
-        })?;
         let name = self.intern("everyeof");
-        self.source_map.expansions.push(ExpansionTrace {
-            call,
-            definition: first.origin,
-            name,
-        });
+        let trace = self.record_expansion_trace(call, first.origin, name)?;
         // Definition spans stay physical; the invocation trace identifies the
         // file which ended. Copy only when a nonempty hook actually runs.
         let tokens = hook

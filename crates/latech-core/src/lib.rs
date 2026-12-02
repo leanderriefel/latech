@@ -14,6 +14,8 @@ mod math;
 mod math_raster;
 mod math_render;
 mod project;
+mod raster;
+mod raster_jpeg;
 mod raster_png;
 mod source;
 mod source_text;
@@ -42,14 +44,16 @@ pub use project::{
     BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
     MemoryFiles, ProjectError,
 };
+pub use raster::RasterImage;
+pub use raster_jpeg::{JpegColor, JpegImage};
 pub use raster_png::{
     MAX_PNG_INPUT_BYTES, PngColor, PngError, PngImage, PngPixelDimensions, PngTransparency,
     decode_png, encode_png_rgba,
 };
 pub use source::{
-    BinarySource, CompileError, ExpansionTrace, GeneratedFile, LineIndex, Origin, Position,
-    RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap, SourceRun, Span, TexLogMessage,
-    TraceNote,
+    BinarySource, CompileError, ExpansionTrace, ExpansionTraces, GeneratedFile, LineIndex, Origin,
+    Position, RawSourceSnapshot, RecoveredTexError, SourceFile, SourceMap, SourceRun, Span,
+    TexLogMessage, TraceNote,
 };
 pub use source_text::{MAX_SOURCE_TEXT_BYTES, SourceText};
 pub use syntax::{Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse};

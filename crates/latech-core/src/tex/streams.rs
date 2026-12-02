@@ -1,6 +1,7 @@
 //! TeX's numbered text streams. File writes are staged until the host accepts
 //! a successful job; read tokenization uses the ordinary category-aware scanner.
 
+use super::token_lists::MAX_WHATSIT_TOKENS;
 use super::{
     BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, Macro, Meaning,
     Primitive, TexEngine, TexToken, TexTokenKind,
@@ -10,7 +11,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const MAX_READ_TOKENS: usize = 262_144;
-const MAX_WRITE_TOKENS: usize = 262_144;
 const MAX_OUTPUT_FILES: usize = 256;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -97,7 +97,7 @@ pub(super) struct State {
     file_ids: HashMap<String, usize>,
     bytes: usize,
     captured_traces: HashSet<u32>,
-    write_expansion_depth: usize,
+    output_expansion_depth: usize,
 }
 
 impl TexEngine<'_> {
@@ -804,32 +804,7 @@ impl TexEngine<'_> {
                 .source_map
                 .error(open.origin, "write text must begin with a group"));
         }
-        let mut tokens = Vec::new();
-        let mut depth = 0_usize;
-        loop {
-            let token = self
-                .next_raw()?
-                .ok_or_else(|| self.source_map.error(origin, "unclosed write text"))?;
-            match token.kind {
-                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => break,
-                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
-                _ => {}
-            }
-            if tokens.len() >= MAX_WRITE_TOKENS {
-                return Err(self
-                    .source_map
-                    .error(token.origin, "write token budget exceeded"));
-            }
-            if tokens.len() == tokens.capacity() {
-                tokens.try_reserve(1).map_err(|_| {
-                    self.source_map
-                        .error(origin, "could not allocate write tokens")
-                })?;
-            }
-            tokens.push(token);
-        }
-        Ok(tokens.into())
+        self.collect_raw_whatsit_tokens(origin, "write text")
     }
 
     fn retain_output_provenance(&mut self, output: &DeferredOutput) -> Result<(), CompileError> {
@@ -858,10 +833,10 @@ impl TexEngine<'_> {
         self.streams.captured_traces.contains(&trace)
     }
 
-    /// TeX's write_out temporarily sets mode to zero while rescanning saved
-    /// tokens, independently of the list or output routine that ships them.
-    pub(super) fn in_write_expansion(&self) -> bool {
-        self.streams.write_expansion_depth != 0
+    /// Writes and deferred specials expand in mode zero, even inside an
+    /// output routine or a surrounding box.
+    pub(super) fn in_output_expansion(&self) -> bool {
+        self.streams.output_expansion_depth != 0
     }
 
     pub(crate) fn execute_deferred_output(
@@ -1001,28 +976,18 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn expand_write_tokens(
+    pub(super) fn expand_output_tokens(
         &mut self,
         tokens: &[TexToken],
         origin: Origin,
+        context: &str,
     ) -> Result<Vec<TexToken>, CompileError> {
-        self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
-            engine.expand_write_tokens_inner(tokens, origin)
-        })
-    }
-
-    fn expand_write_tokens_inner(
-        &mut self,
-        tokens: &[TexToken],
-        origin: Origin,
-    ) -> Result<Vec<TexToken>, CompileError> {
-        // A write rescans an already captured list. Keep a hard input boundary
-        // so malformed expansion cannot consume following document source, and
-        // reject an early emitted closing group instead of replaying leftovers.
+        // Isolate saved tokens from document input, especially when an
+        // expansion emits an unmatched brace or needs another argument.
         let mut raw = Vec::new();
         raw.try_reserve_exact(tokens.len() + 1).map_err(|_| {
             self.source_map
-                .error(origin, "could not allocate write expansion")
+                .error(origin, format!("could not allocate {context}"))
         })?;
         raw.extend_from_slice(tokens);
         raw.push(TexToken {
@@ -1032,84 +997,30 @@ impl TexEngine<'_> {
         let frame_depth = self.frames.len();
         let pending = self.lookahead.take();
         let pending_frozen = self.lookahead_frozen;
-        let previous_scanner = self.definition_scanner_depth;
-        let previous_literal = self.literal_collection;
-        let previous_after = self.expand_after_depth;
-        let previous_write_depth = self.streams.write_expansion_depth;
-        self.definition_depth += 1;
-        self.definition_scanner_depth = self.expanded_token_depth + 1;
-        self.literal_collection = true;
-        self.expand_after_depth = 0;
-        self.streams.write_expansion_depth = previous_write_depth + 1;
+        self.streams.output_expansion_depth += 1;
         let alignment_state = self.alignment_begin_rescan();
         self.frames.push(InputFrame::Boundary);
-        let result = (|| {
-            self.push_replay(raw, false, origin)?;
-            let mut output = Vec::new();
-            let mut depth = 1_usize;
-            loop {
-                let (token, frozen) = self.next_expanded_token()?.ok_or_else(|| {
-                    self.source_map
-                        .error(origin, "unbalanced group in write expansion")
-                })?;
-                match token.kind {
-                    TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                    TexTokenKind::Character(_, CatCode::EndGroup) => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                let key = match token.kind {
-                    TexTokenKind::Control(id) => Some(Key::Control(id)),
-                    TexTokenKind::Active(ch) => Some(Key::Active(ch)),
-                    _ => None,
-                };
-                if !frozen
-                    && key.is_some_and(|key| {
-                        matches!(self.bindings.get(&key), None | Some(Meaning::Undefined))
-                    })
-                {
-                    return Err(self.source_map.error(
-                        token.origin,
-                        format!(
-                            "undefined control sequence in write expansion: {}",
-                            self.converted_token(token.kind, false, false)
-                        ),
-                    ));
-                }
-                if output.len() >= MAX_WRITE_TOKENS {
-                    return Err(self
+        let result =
+            self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
+                engine.push_replay(raw, false, origin)?;
+                let output = engine.collect_live_expanded_list_limited(
+                    origin,
+                    true,
+                    context,
+                    MAX_WHATSIT_TOKENS,
+                )?;
+                if engine.next_raw()?.is_some() {
+                    return Err(engine
                         .source_map
-                        .error(token.origin, "expanded write token budget exceeded"));
+                        .error(origin, format!("unbalanced group in {context}")));
                 }
-                if output.len() == output.capacity() {
-                    output.try_reserve(1).map_err(|_| {
-                        self.source_map
-                            .error(origin, "could not allocate expanded write tokens")
-                    })?;
-                }
-                output.push(token);
-                self.unproductive_expansions = 0;
-            }
-            if self.next_raw()?.is_some() {
-                return Err(self
-                    .source_map
-                    .error(origin, "unbalanced group in write expansion"));
-            }
-            Ok(output)
-        })();
+                Ok(output)
+            });
         self.frames.truncate(frame_depth);
         self.alignment_restore_rescan(alignment_state);
         self.lookahead = pending;
         self.lookahead_frozen = pending_frozen;
-        self.definition_scanner_depth = previous_scanner;
-        self.literal_collection = previous_literal;
-        self.expand_after_depth = previous_after;
-        self.streams.write_expansion_depth = previous_write_depth;
-        self.definition_depth -= 1;
+        self.streams.output_expansion_depth -= 1;
         result
     }
 
@@ -1131,7 +1042,7 @@ impl TexEngine<'_> {
         } else {
             index.min(16)
         };
-        let expanded = self.expand_write_tokens(tokens, origin)?;
+        let expanded = self.expand_output_tokens(tokens, origin, "write expansion")?;
         let mut text = String::new();
         for token in expanded {
             let converted = self.converted_write_token(token.kind, true, true);
@@ -1207,7 +1118,7 @@ impl TexEngine<'_> {
             if index < 0 || index == 17 {
                 self.queue_log_write(origin, format!("TeX write (log): {printed}"))
             } else {
-                self.queue_execution_message(origin, format!("TeX write: {printed}"))
+                self.queue_terminal_output(origin, format!("TeX write: {printed}"))
             }
         }
     }

@@ -1,4 +1,4 @@
-use super::{Value, Vm, number};
+use super::{Draw, Value, Vm, number};
 use crate::{
     MAX_PAGE_POINTS,
     pdfmark::{
@@ -50,6 +50,14 @@ impl Vm {
             .ok_or("pdfmark requires a type")?;
         let kind = name(kind)?;
         let mark = match kind {
+            "BMC" | "BDC" | "EMC" => {
+                if output.page_index.is_none() {
+                    return Err(format!("/{kind} pdfmark must run on an active page"));
+                }
+                let draw = self.marked_content(kind, args)?;
+                self.draw(draw)?;
+                None
+            }
             "ANN" => Some(self.annotation(Fields::new(args)?, output.page_index)?),
             "DEST" => Some(self.destination(Fields::new(args)?, output.page_index)?),
             "OUT" => Some(self.outline(Fields::new(args)?)?),
@@ -78,6 +86,37 @@ impl Vm {
         }
         self.stack.truncate(start);
         Ok(())
+    }
+
+    fn marked_content(&self, kind: &str, args: &[Value]) -> Result<Draw, String> {
+        let (tag, mcid) = match (kind, args) {
+            ("EMC", []) => return Ok(Draw::EndMarkedContent),
+            ("BMC", [tag]) => (tag, None),
+            ("BDC", [tag, Value::Dict(id)]) => {
+                let properties = &self.dictionaries[*id].value;
+                let Some(Value::Int(mcid)) = properties.get("MCID") else {
+                    return Err("/BDC pdfmark requires an integer /MCID".into());
+                };
+                if properties.len() != 1 {
+                    return Err("unsupported /BDC pdfmark properties alongside /MCID".into());
+                }
+                let mcid = u32::try_from(*mcid)
+                    .map_err(|_| "/BDC pdfmark requires a nonnegative /MCID")?;
+                (tag, Some(mcid))
+            }
+            ("BDC", _) => return Err("/BDC pdfmark requires a tag and an /MCID dictionary".into()),
+            _ => return Err(format!("invalid /{kind} pdfmark operands")),
+        };
+        let Value::Name(tag, false) = tag else {
+            return Err(format!("/{kind} pdfmark requires a literal tag name"));
+        };
+        if tag.is_empty() || tag.as_bytes().contains(&0) {
+            return Err("pdfmark tag name must be nonempty and contain no NUL".into());
+        }
+        Ok(Draw::BeginMarkedContent {
+            tag: tag.clone(),
+            mcid,
+        })
     }
 
     fn annotation(

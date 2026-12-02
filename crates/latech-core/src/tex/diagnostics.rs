@@ -51,7 +51,7 @@ impl TexEngine<'_> {
             self.diagnostic_byte_print(),
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
-        self.queue_execution_trace(origin, format!("TeX diagnostic: {text}"))
+        self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))
     }
 
     /// Intentional TeX diagnostic reports and explicit errors that continued
@@ -204,7 +204,7 @@ impl TexEngine<'_> {
             self.diagnostic_byte_print(),
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
-        self.queue_execution_message(origin, format!("TeX diagnostic: {text}"))?;
+        self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))?;
         self.diagnostic_reports += 1;
         Ok(())
     }
@@ -566,12 +566,14 @@ impl TexEngine<'_> {
                 }
             }
         }
+        let name = self
+            .source_map
+            .expansions
+            .get(trace as usize)
+            .expect("live frame trace")
+            .name;
         Ok((
-            self.converted_token(
-                TexTokenKind::Control(self.source_map.expansions[trace as usize].name),
-                true,
-                false,
-            ),
+            self.converted_token(TexTokenKind::Control(name), true, false),
             before,
             after,
         ))

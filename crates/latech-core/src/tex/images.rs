@@ -2,7 +2,7 @@ use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
 use super::parameters::PDF_IMAGE_RESOLUTION;
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
-use crate::{BinarySource, CompileError, Origin, PngColor, PngImage, PngTransparency, decode_png};
+use crate::{BinarySource, CompileError, Origin, RasterImage};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -23,7 +23,7 @@ pub(super) enum Command {
 #[derive(Default)]
 pub(super) struct State {
     registered: Vec<Rc<RegisteredImage>>,
-    decoded: HashMap<String, Rc<PngImage>>,
+    loaded: HashMap<String, RasterImage>,
     decoded_bytes: usize,
 }
 
@@ -39,7 +39,7 @@ impl State {
 
 #[derive(Debug)]
 pub(crate) struct RegisteredImage {
-    pub(crate) png: Rc<PngImage>,
+    pub(crate) raster: RasterImage,
     pub(crate) width: i64,
     pub(crate) height: i64,
     pub(crate) depth: i64,
@@ -75,7 +75,7 @@ impl TexEngine<'_> {
             Command::Register => {
                 self.check_pdf_output("pdfximage", origin)?;
                 self.start_pdf_output(origin)?;
-                self.register_png(origin)
+                self.register_raster(origin)
             }
             Command::Reference => {
                 self.check_pdf_output("pdfrefximage", origin)?;
@@ -103,7 +103,7 @@ impl TexEngine<'_> {
         }
     }
 
-    fn register_png(&mut self, origin: Origin) -> Result<(), CompileError> {
+    fn register_raster(&mut self, origin: Origin) -> Result<(), CompileError> {
         if self.images.registered.len() == MAX_IMAGES {
             return Err(self
                 .source_map
@@ -126,12 +126,14 @@ impl TexEngine<'_> {
             if self.measurement_keyword(option, origin)? {
                 return Err(self.source_map.error(
                     origin,
-                    format!("\\pdfximage {option} is unsupported for PNG"),
+                    format!("\\pdfximage {option} is unsupported for raster images"),
                 ));
             }
         }
         if self.measurement_keyword("page", origin)? && self.read_integer(origin)? != 1 {
-            return Err(self.source_map.error(origin, "PNG images have only page 1"));
+            return Err(self
+                .source_map
+                .error(origin, "raster images have only page 1"));
         }
         for option in [
             "colorspace",
@@ -144,15 +146,14 @@ impl TexEngine<'_> {
             if self.measurement_keyword(option, origin)? {
                 return Err(self.source_map.error(
                     origin,
-                    format!("\\pdfximage {option} is unsupported for PNG"),
+                    format!("\\pdfximage {option} is unsupported for raster images"),
                 ));
             }
         }
         let path = self.scan_image_filename(origin)?;
-        let png = self.load_png(&path, origin)?;
-        let (x_dpi, y_dpi) = self.png_resolution(&png, origin)?;
-        let x = i64::from(png.width);
-        let y = i64::from(png.height);
+        let raster = self.load_raster(&path, origin)?;
+        let [x_dpi, y_dpi] = self.raster_resolution(&raster, origin)?;
+        let [x, y] = raster.dimensions().map(i64::from);
         let (width, height, depth) = match (width, height, depth) {
             (None, None, depth) => {
                 let natural_height = scale(SP_PER_100_INCH, y, 100 * y_dpi);
@@ -174,24 +175,26 @@ impl TexEngine<'_> {
         };
         let extent = height + depth;
         if width < 0 || extent < 0 {
-            return Err(self
-                .source_map
-                .error(origin, "mirrored PNG placement is unsupported"));
+            return Err(self.source_map.error(
+                origin,
+                format!("mirrored {} placement is unsupported", raster.format()),
+            ));
         }
         if [width, height, depth, extent]
             .iter()
             .any(|dimension| dimension.abs() > MAX_DIMENSION)
         {
-            return Err(self
-                .source_map
-                .error(origin, "PNG image exceeds TeX's dimension range"));
+            return Err(self.source_map.error(
+                origin,
+                format!("{} image exceeds TeX's dimension range", raster.format()),
+            ));
         }
         self.images.registered.try_reserve(1).map_err(|_| {
             self.source_map
                 .error(origin, "could not allocate image registration")
         })?;
         self.images.registered.push(Rc::new(RegisteredImage {
-            png,
+            raster,
             width,
             height,
             depth,
@@ -215,9 +218,10 @@ impl TexEngine<'_> {
                 opening.kind,
                 TexTokenKind::Character(_, CatCode::BeginGroup)
             ) {
-                return Err(engine
-                    .source_map
-                    .error(opening.origin, "\\pdfximage requires a braced PNG filename"));
+                return Err(engine.source_map.error(
+                    opening.origin,
+                    "\\pdfximage requires a braced image filename",
+                ));
             }
             let tokens = engine.collect_live_expanded_list_limited(
                 origin,
@@ -244,19 +248,23 @@ impl TexEngine<'_> {
         })
     }
 
-    fn load_png(&mut self, requested: &str, origin: Origin) -> Result<Rc<PngImage>, CompileError> {
+    fn load_raster(
+        &mut self,
+        requested: &str,
+        origin: Origin,
+    ) -> Result<RasterImage, CompileError> {
         let parent = &self.source_map.sources[self.physical_source_index()].path;
         let loaded = self
             .provider
             .as_mut()
             .ok_or_else(|| {
                 self.source_map
-                    .error(origin, "PNG input requires an input provider")
+                    .error(origin, "raster image input requires an input provider")
             })?
             .load_binary(parent, requested)
             .map_err(|message| self.source_map.error(origin, message))?;
-        if let Some(png) = self.images.decoded.get(&loaded.path) {
-            return Ok(Rc::clone(png));
+        if let Some(image) = self.images.loaded.get(&loaded.path) {
+            return Ok(image.clone());
         }
         if self.source_map.binary_sources.len() >= super::MAX_INPUT_FILES {
             return Err(self
@@ -266,11 +274,11 @@ impl TexEngine<'_> {
         if loaded.data.len() > super::MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
             return Err(self
                 .source_map
-                .error(origin, "PNG binary input byte budget exceeded"));
+                .error(origin, "raster binary input byte budget exceeded"));
         }
         self.source_map.binary_sources.try_reserve(1).map_err(|_| {
             self.source_map
-                .error(origin, "could not allocate PNG input provenance")
+                .error(origin, "could not allocate raster input provenance")
         })?;
         self.input_bytes += loaded.data.len();
         self.source_map.binary_sources.push(BinarySource {
@@ -278,62 +286,47 @@ impl TexEngine<'_> {
             byte_len: loaded.data.len(),
             loaded_from: origin,
         });
-        let png = decode_png(&loaded.data).map_err(|error| {
-            self.source_map
-                .error(origin, format!("PNG image {requested:?}: {error}"))
-        })?;
-        let palette_bytes = match &png.color {
-            PngColor::Indexed { palette } => palette.capacity(),
-            _ => 0,
-        };
-        let transparency_bytes = match &png.transparency {
-            PngTransparency::Opaque => 0,
-            PngTransparency::Alpha { samples, .. } => samples.capacity(),
-            PngTransparency::ColorKey(keys) => keys.capacity() * size_of::<u16>(),
-        };
-        let decoded_bytes = png.samples.capacity() + palette_bytes + transparency_bytes;
+        let raster = RasterImage::read(requested, loaded.data)
+            .map_err(|message| self.source_map.error(origin, message))?;
+        let decoded_bytes = raster.decoded_bytes();
         if decoded_bytes > MAX_DECODED_BYTES - self.images.decoded_bytes {
             return Err(self
                 .source_map
                 .error(origin, "decoded PNG image byte budget exceeded"));
         }
-        self.images.decoded.try_reserve(1).map_err(|_| {
+        self.images.loaded.try_reserve(1).map_err(|_| {
             self.source_map
-                .error(origin, "could not allocate decoded PNG registry")
+                .error(origin, "could not allocate raster image registry")
         })?;
         self.images.decoded_bytes += decoded_bytes;
-        let png = Rc::new(png);
-        self.images.decoded.insert(loaded.path, Rc::clone(&png));
-        Ok(png)
+        self.images.loaded.insert(loaded.path, raster.clone());
+        Ok(raster)
     }
 
-    fn png_resolution(
+    fn raster_resolution(
         &mut self,
-        png: &PngImage,
+        image: &RasterImage,
         origin: Origin,
-    ) -> Result<(i64, i64), CompileError> {
+    ) -> Result<[i64; 2], CompileError> {
         let default = self
             .count_value(PDF_IMAGE_RESOLUTION)
             .clamp(0, MAX_RESOLUTION);
-        let fallback = if default == 0 { 72 } else { default };
-        let Some(pixels) = png.pixel_dimensions.filter(|pixels| pixels.meters) else {
-            return Ok((fallback, fallback));
+        let fallback = [if default == 0 { 72 } else { default }; 2];
+        let Some([x, y]) = image.density_dpi() else {
+            return Ok(fallback);
         };
-        let x = (f64::from(pixels.x) * 0.0254).round() as i64;
-        let y = (f64::from(pixels.y) * 0.0254).round() as i64;
+        let [width, height] = image.dimensions().map(i64::from);
         let warning = if x > MAX_RESOLUTION || y > MAX_RESOLUTION {
             "too large image resolution ignored"
         } else if x == 0 && y == 0 {
-            return Ok((fallback, fallback));
-        } else if i64::from(png.width) >= x * MAX_NATURAL_INCHES
-            || i64::from(png.height) >= y * MAX_NATURAL_INCHES
-        {
+            return Ok(fallback);
+        } else if width >= x * MAX_NATURAL_INCHES || height >= y * MAX_NATURAL_INCHES {
             "too small image resolution ignored"
         } else {
-            return Ok((x, y));
+            return Ok([x, y]);
         };
-        self.queue_execution_trace(origin, format!("PNG: {warning}"))?;
-        Ok((fallback, fallback))
+        self.queue_image_warning(origin, format!("{}: {warning}", image.format()))?;
+        Ok(fallback)
     }
 }
 

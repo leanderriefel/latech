@@ -229,7 +229,7 @@ impl TexEngine<'_> {
         match command {
             Command::Deadcycles => self.page.dead_cycles,
             Command::Insertpenalties => self.page.builder.insert_penalties(),
-            Command::Lastnodetype if self.in_write_expansion() => -1,
+            Command::Lastnodetype if self.in_output_expansion() => -1,
             // Expandable queries can run while the ligature scanner is still
             // collecting a word. TeX exposes a character tail at that point;
             // final ligature nodes become visible after the word boundary.
@@ -239,7 +239,7 @@ impl TexEngine<'_> {
                 None if self.in_box_builder() || self.page.output_active => -1,
                 None => self.page.builder.last_node_type(),
             },
-            Command::Lastpenalty if self.in_write_expansion() || self.has_pending_box_word() => 0,
+            Command::Lastpenalty if self.in_output_expansion() || self.has_pending_box_word() => 0,
             Command::Lastpenalty => match self.current_list_tail() {
                 Some(BoxNode::Penalty { value, .. }) => value,
                 Some(_) => 0,
@@ -275,12 +275,12 @@ impl TexEngine<'_> {
                 ),
             )),
             Primitive::Page(Command::Lastkern)
-                if self.in_write_expansion() || self.has_pending_box_word() =>
+                if self.in_output_expansion() || self.has_pending_box_word() =>
             {
                 Some((RegisterKind::Dimen, Glue::default()))
             }
             Primitive::Page(Command::Lastskip)
-                if self.in_write_expansion() || self.has_pending_box_word() =>
+                if self.in_output_expansion() || self.has_pending_box_word() =>
             {
                 Some((RegisterKind::Skip, Glue::default()))
             }
@@ -545,18 +545,8 @@ impl TexEngine<'_> {
         self.begin_group(GroupKind::Output, origin);
         // normal_paragraph uses local internal assignments, independent of globaldefs.
         self.normal_source_paragraph();
-        self.check_trace_capacity(origin)?;
         let name = self.intern("output");
-        let trace = self.source_map.expansions.len() as u32;
-        self.source_map.expansions.try_reserve(1).map_err(|_| {
-            self.source_map
-                .error(origin, "could not allocate output routine provenance")
-        })?;
-        self.source_map.expansions.push(crate::ExpansionTrace {
-            call: origin,
-            definition: hook[0].origin,
-            name,
-        });
+        let trace = self.record_expansion_trace(origin, hook[0].origin, name)?;
         let mut tokens = Vec::new();
         tokens.try_reserve_exact(hook.len()).map_err(|_| {
             self.source_map
@@ -763,7 +753,7 @@ impl TexEngine<'_> {
                         .map_err(|error| self.source_map.error(*origin, error))?
                     {
                         // pdfTeX prints both signed displacements as unsigned SP.
-                        self.queue_execution_message(
+                        self.queue_execution_warning(
                             *origin,
                             format!(
                                 "Misplaced \\pdfrestore by ({}sp, {}sp)",

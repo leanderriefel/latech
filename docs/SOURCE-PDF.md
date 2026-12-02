@@ -1,7 +1,7 @@
 # Executed source pages to PDF
 
 `source-pdf` executes actual TeX source, retains its shipped boxes and paints
-their positioned glyphs, rules, and PNG images into a deterministic PDF. It
+their positioned glyphs, rules, and raster images into a deterministic PDF. It
 uses the native Rust tokenizer, expansion engine, TFM interpreter, Type1
 reader, and PDF writer.
 It never calls an external TeX engine or font library. No dependency was added.
@@ -74,9 +74,10 @@ first page or image registration. A saved format retains the register value,
 and each restored job acquires its own output lock. PDF mode derives unspecified
 paper dimensions from the shipped box and driver offsets.
 
-## Place a PNG image
+## Place a PNG or JPEG image
 
-Save this source as `figure.tex` beside `figure.png`.
+Save this source as `figure.tex` beside `figure.png`. To place a JPEG, use its
+filename in the `\pdfximage` argument.
 
 ```tex
 \catcode123=1 \catcode125=2
@@ -90,16 +91,18 @@ Save this source as `figure.tex` beside `figure.png`.
 ./target/release/latech source-pdf figure.tex -o target/with-image.pdf
 ```
 
-Omit the dimensions to use the PNG's physical pixel density or the TeX
-fallback resolution. Use `\pdfimageresolution` to set the fallback.
+Omit the dimensions to use the image's physical pixel density or the TeX
+fallback resolution. JPEG density comes from a JFIF or Exif marker immediately
+after the start marker. Use `\pdfimageresolution` to set the fallback.
 `\pdflastximage` identifies an image registration in the current job. Keep
 definitions in a saved format and register their images when running the
 document.
 
-The native PDF backend preserves grayscale, RGB, indexed color, and
-transparency. For Workbench or the WASM API, include the PNG in
-`binaryFiles`. The compiler reports a diagnostic for non-PNG formats,
-unsupported PNG color profiles, and per-image PDF attributes.
+The PDF backend preserves PNG grayscale, RGB, indexed color, and transparency.
+It embeds the original bytes of 8-bit baseline, extended sequential, and
+progressive JPEGs with grayscale, RGB, or CMYK color. For Workbench or the WASM
+API, include the image in `binaryFiles`. The compiler reports a diagnostic for
+other formats, unsupported color profiles, and per-image PDF attributes.
 
 ## Scale or rotate PDF content
 
@@ -140,9 +143,9 @@ backend before LaTeX reads the document class.
 Pass `--input-mode classic-bytes` to `make-format` for this installed kernel.
 Supply the TeX Live tree and the English-only hyphenation configuration
 described above. With the saved format, an article using stock `graphicx`
-can include a local PNG at its natural size or with width and angle options.
-Supply the font programs and grant the document's auxiliary outputs when
-running `source-pdf`.
+can include a local PNG or JPEG at its natural size or with width and angle
+options. Supply the font programs and grant the document's auxiliary outputs
+when running `source-pdf`.
 
 ## Save initialization for later processes
 
@@ -276,6 +279,14 @@ can emit internal links, HTTP/HTTPS/mailto links, named destinations, flat
 bookmarks, document metadata and opening views. The backend accepts `/Fit` and
 `/XYZ` views and three-number annotation borders. It rejects nested bookmarks,
 other annotation actions, forms and nonempty catalog modifications.
+
+On an active page, `pdfmark` can open a marked-content sequence with
+`mark /tag /BMC pdfmark` or `mark /tag << /MCID 0 >> /BDC pdfmark`.
+`mark /EMC pdfmark` closes the innermost sequence. Glyphs, rules and
+PostScript painting retain their order inside each sequence. Each page must
+close its sequences and use each nonnegative integer MCID at most once.
+The BDC property dictionary currently accepts only `/MCID`. Structure-tree
+objects, parent-tree links and `{ThisPage}` updates require additional support.
 
 Stock `graphicx` with its `dvips` driver can include plain ASCII EPSF vector
 figures. Grant each requested `PSfile` name with `--eps figure.eps=figure.eps`

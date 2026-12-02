@@ -1029,7 +1029,9 @@ impl<'a> TexEngine<'a> {
         }
         for notice in notices {
             match notice.kind {
-                latex::NoticeKind::Warning => self.source_map.warnings.push(notice.diagnostic),
+                latex::NoticeKind::Warning | latex::NoticeKind::Terminal => {
+                    self.source_map.warnings.push(notice.diagnostic)
+                }
                 latex::NoticeKind::LogOnly => self.source_map.push_log_message(notice.diagnostic),
             }
         }

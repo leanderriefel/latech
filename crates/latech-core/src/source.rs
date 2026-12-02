@@ -1,3 +1,7 @@
+mod expansions;
+pub use expansions::ExpansionTraces;
+pub(crate) use expansions::{MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES};
+
 pub(crate) const SCANTOKENS_SOURCE_PREFIX: &str = "latech:scantokens/";
 
 /// Half-open physical byte offsets into an unchanged source snapshot. Classic
@@ -73,7 +77,7 @@ pub struct TexLogMessage {
 #[derive(Debug, Default, Clone)]
 pub struct SourceMap {
     pub names: Vec<String>,
-    pub expansions: Vec<ExpansionTrace>,
+    pub expansions: ExpansionTraces,
     pub sources: Vec<SourceFile>,
     /// Original non-UTF-8 snapshots, indexed by their ordinary source identity.
     /// The matching SourceFile.text is only their derived Unicode display.

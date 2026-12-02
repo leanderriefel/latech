@@ -3,7 +3,7 @@ use super::boxes::{BoxKind, BoxNode, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
 use super::pdf_graphics::PdfGraphicsOperation;
-use crate::{Origin, PngImage};
+use crate::{Origin, RasterImage};
 use std::fmt;
 use std::rc::Rc;
 
@@ -49,7 +49,7 @@ pub enum ShippedItem {
         origin: Origin,
     },
     Image {
-        image: Rc<PngImage>,
+        image: RasterImage,
         x_sp: i64,
         y_sp: i64,
         width_sp: i64,
@@ -263,7 +263,7 @@ impl Walker<'_> {
                     if image.width > 0 && extent > 0 {
                         self.push(
                             ShippedItem::Image {
-                                image: Rc::clone(&image.png),
+                                image: image.raster.clone(),
                                 x_sp: if horizontal { pen } else { x },
                                 y_sp: if horizontal {
                                     sub(baseline, image.height, *origin)?

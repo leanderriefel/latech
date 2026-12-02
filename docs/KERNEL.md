@@ -346,10 +346,10 @@ nonstop, scroll or batch mode. The live interaction value controls each error,
 so `\errorstopmode` restores immediate failure. The report includes the
 expanded message, live input context, and literal `\errhelp` or default help.
 The CLI includes the transcript in stderr diagnostics, including in batch mode.
-Log-only `\write` notices preserve their order and source locations alongside
-ordinary messages. Each job allows 4,096 log-only writes and retains the usual
-256-message budget for ordinary notices. Their text and expansion notes share a
-16 MiB storage budget.
+Terminal output and log-only writes retain their execution order and source
+locations. Each job allows 4,096 log-only writes. Document jobs apply the
+256-message count to structured warnings and informational diagnostics. All
+retained notice text and expansion notes share a 16 MiB storage budget.
 The stock `latexrelease` package uses log-only writes for its rollback decisions.
 The 100th explicit error terminates an opted-in job. Show commands use their
 existing diagnostic budget. `TexEngine::diagnostic_count` exposes the job's error history,
@@ -734,13 +734,13 @@ metadata is additional. Oversized or excess snapshots use transient indexes.
 This keeps distinct generated snapshots separate even when they share a path,
 and preserves message order and output publication behavior.
 
-Expansion provenance is capped at one million immutable entries. Initialization
-shares identical source contexts and retains the existing context for completed
-self tail calls when no pending execution state refers to it. Saved origins and
-arena edges remain immutable; live nested calls retain distinct contexts. This
-compresses repetitive initialization history rather than recording an execution
-timestamp for every loop iteration. Document execution retains separate call
-entries below the same cap.
+Expansion provenance stores byte spans and ancestry links in compact immutable
+records. Document execution allocates separate call entries and limits the
+combined reserved capacity for records and wide spans to the space of one
+million unpacked records. Initialization also caps saved provenance at one million entries.
+It shares identical source contexts and reuses a completed self tail context
+when no pending execution state refers to it. Live nested calls retain
+distinct contexts.
 Local macro/control, count, category and token-register assignments save one
 original value per identity per scope. Nested groups save independently, and
 global assignments update the saved values so later local changes restore the

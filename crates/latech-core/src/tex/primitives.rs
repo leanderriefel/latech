@@ -410,7 +410,7 @@ impl TexEngine<'_> {
             Command::Errmessage => self.execute_errmessage(origin),
             Command::Message => {
                 let message = self.extra_message(origin, false)?;
-                self.extra_warning(origin, format!("TeX message: {message}"))
+                self.queue_terminal_output(origin, format!("TeX message: {message}"))
             }
             _ => Err(self.source_map.error(
                 origin,
@@ -836,7 +836,7 @@ impl TexEngine<'_> {
                 )
             })
         {
-            return self.extra_warning(
+            return self.queue_execution_warning(
                 origin,
                 format!("command \\the{name} already defined; counter representation preserved"),
             );
@@ -937,10 +937,6 @@ impl TexEngine<'_> {
             false,
             origin,
         )
-    }
-
-    fn extra_warning(&mut self, origin: Origin, message: String) -> Result<(), CompileError> {
-        self.queue_execution_message(origin, message)
     }
 
     pub(super) fn extra_message(
