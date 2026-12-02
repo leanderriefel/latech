@@ -2,13 +2,15 @@
 
 ## Required pstack workflow
 
-- Always use pstack for work in this repository. Read the
-  [pstack client adapter](.agents/pstack/harnesses.md) and the project-local
-  skill that fits the task before starting. Use
-  [`$poteto-mode`](.agents/skills/poteto-mode/SKILL.md) to coordinate
-  multi-step work.
-- Give each subagent the paths to its relevant pstack skills. Verify the
-  actual result using [`$principle-prove-it-works`](.agents/skills/principle-prove-it-works/SKILL.md)
+- Always use pstack for every task in this repository, including questions,
+  read-only investigations, reviews, verification, and small edits. Before
+  starting, read the [client adapter](.agents/pstack/harnesses.md) and the
+  relevant project-local skill. Use [`$poteto-mode`](.agents/skills/poteto-mode/SKILL.md)
+  to coordinate multi-step work.
+- Require each subagent to follow pstack. Include the client adapter and the
+  relevant skill paths in each assignment, including follow-up assignments.
+- Verify the actual result using
+  [`$principle-prove-it-works`](.agents/skills/principle-prove-it-works/SKILL.md)
   before reporting completion. See the [pstack guide](docs/pstack.md).
 
 ## Engineering
