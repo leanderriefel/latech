@@ -30,8 +30,8 @@ prints both URLs and its process ID. Press Ctrl+C when finished.
 
 ## Source-format Workbench projects
 
-The Workbench's **Source format** profile takes a saved native `.ltf` from the
-same core revision and a local resource bundle. In that profile the worker
+The Workbench's **Source format** profile takes a saved [native `.ltf`](NATIVE-FORMAT.md)
+with supported execution profiles and a local resource bundle. In that profile the worker
 executes the saved kernel and paints its shipouts with the Rust PDF backend.
 Its build details identify the format and the chosen renderer. The bundle stays
 in the page's memory, so selecting the profile after a reload requires loading

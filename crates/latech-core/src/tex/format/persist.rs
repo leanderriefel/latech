@@ -1,71 +1,38 @@
 //! Exact, portable native snapshots. Host file lookup and publication policy
 //! deliberately stay outside this codec.
-use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION, MAX_NATIVE_FORMAT_BYTES};
+use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION};
 use super::*;
 use crate::{
     BinarySource, ExpansionTrace, ExpansionTraces, RawSourceSnapshot, SourceFile,
     source::{DefinitionIndex, MAX_FORMAT_TRACE_ENTRIES},
 };
 
-const MAGIC: &[u8; 8] = b"LTFMT\0\r\n";
-const VERSION: u32 = 4;
-const HEADER_BYTES: usize = 8 + 4 + 32 + 8 + 16;
-const ABI: &str = env!("LATECH_NATIVE_FORMAT_ABI");
-
 impl TexFormat {
-    /// Encode this captured source format for a later process of this exact
-    /// engine revision. The bytes contain immutable source snapshots and TeX
-    /// definitions, never a provider, filesystem grant or initialization output.
-    /// This native format is distinct from a TeX Live `.fmt` memory image.
+    /// Encode the snapshot with its original capture producer and execution
+    /// profiles. The resulting bytes use the current native wire version.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut writer = Encoder::new();
+        writer.raw(&[0; envelope::HEADER_BYTES])?;
         self.encode_payload(&mut writer)?;
-        let payload = writer.finish();
-        if payload.len() > MAX_NATIVE_FORMAT_BYTES - HEADER_BYTES {
-            return Err("native format exceeds 256 MiB".into());
-        }
-        let mut output = Encoder::new();
-        output.raw(MAGIC)?;
-        output.u32(VERSION)?;
-        output.raw(ABI.as_bytes())?;
-        output.usize(payload.len())?;
-        output.raw(&checksum(&payload))?;
-        output.raw(&payload)?;
-        Ok(output.finish())
+        let mut bytes = writer.finish();
+        self.metadata.write(&mut bytes);
+        Ok(bytes)
     }
 
-    /// Restore a bounded native format, rejecting incompatible revisions,
-    /// malformed graphs and corrupt or trailing bytes. No initialization source
-    /// executes while loading. An explicit format is a frozen snapshot: callers
-    /// are responsible for deciding when changed source dependencies require a
-    /// new format; this function never selects or refreshes a filesystem cache.
+    /// Restore a bounded native format, rejecting incompatible profiles,
+    /// malformed graphs and corrupt or trailing bytes. Loading runs no source.
+    /// The caller decides when changed dependencies require a fresh capture.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > MAX_NATIVE_FORMAT_BYTES {
-            return Err("native format exceeds 256 MiB".into());
-        }
-        let mut header = Decoder::new(bytes);
-        if header.raw(8)? != MAGIC {
-            return header.fail("unrecognized native format signature; TeX Live .fmt files require a separate importer");
-        }
-        if header.u32()? != VERSION {
-            return header.fail("unsupported native format version");
-        }
-        if header.raw(32)? != ABI.as_bytes() {
-            return header.fail("native format was built by a different engine revision; rebuild it from initialization source");
-        }
-        let length = header.usize()?;
-        let expected = header.raw(16)?;
-        if length != header.remaining() {
-            return header.fail("native format payload length mismatch");
-        }
-        let payload = header.raw(length)?;
-        if checksum(payload) != expected {
-            return header.fail("native format checksum mismatch");
-        }
-        let mut reader = Decoder::new(payload);
-        let format = Self::decode_payload(&mut reader)?;
+        let (metadata, mut reader) = envelope::read(bytes)?;
+        let format = Self::decode_payload(&mut reader, metadata)?;
         reader.finish()?;
         Ok(format)
+    }
+
+    /// Opaque identity of the validated file used to restore this snapshot.
+    /// A snapshot captured in memory has no stored identity.
+    pub fn stored_identity(&self) -> Option<String> {
+        self.metadata.identity()
     }
 
     fn encode_payload(&self, writer: &mut Encoder) -> Result<(), String> {
@@ -145,7 +112,10 @@ impl TexFormat {
         Ok(())
     }
 
-    fn decode_payload(reader: &mut Decoder<'_>) -> Result<Self, String> {
+    fn decode_payload(
+        reader: &mut Decoder<'_>,
+        metadata: envelope::Metadata,
+    ) -> Result<Self, String> {
         let input_mode = match reader.u8()? {
             0 => TexInputMode::Unicode,
             1 => TexInputMode::ClassicBytes,
@@ -300,6 +270,7 @@ impl TexFormat {
             return reader.fail("format source byte accounting is inconsistent");
         }
         Ok(Self {
+            metadata,
             input_mode,
             characters,
             fonts,
@@ -585,20 +556,4 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         reader.validate_origin(trace.definition)?;
     }
     Ok(())
-}
-
-/// An accidental-corruption check, not an authentication or trust signature.
-fn checksum(bytes: &[u8]) -> [u8; 16] {
-    let mut a = 0xcbf29ce484222325u64;
-    let mut b = 0x84222325cbf29ce4u64;
-    for &byte in bytes {
-        a = (a ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-        b = (b ^ u64::from(byte))
-            .rotate_left(7)
-            .wrapping_mul(0x9e3779b185ebca87);
-    }
-    let mut output = [0; 16];
-    output[..8].copy_from_slice(&a.to_le_bytes());
-    output[8..].copy_from_slice(&b.to_le_bytes());
-    output
 }

@@ -216,9 +216,9 @@ inputs remain protected against later job PDF or auxiliary output collisions.
 Fresh `--init` outputs retain their initialization-phase ownership while all
 combined destinations and current job dependencies are checked before writing.
 
-These are Latech native snapshots for the exact compiled core revision,
-separate from TeX Live `.fmt` files. Reads are capped at 256 MiB; invalid,
-truncated, corrupt, trailing or incompatible data fails before publication.
+Latech native snapshots use a [versioned format and execution profiles](NATIVE-FORMAT.md).
+Reads are capped at 256 MiB. Invalid, truncated, corrupt, trailing or
+incompatible data fails before publication.
 The selected file contains frozen initialization sources, font metrics and
 definitions. It is not automatically refreshed when those dependencies change;
 run `make-format` again to adopt changed initialization inputs. Newly read job

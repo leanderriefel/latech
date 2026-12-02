@@ -1,6 +1,4 @@
-//! Native format compatibility follows the compiled core and its embedded assets.
-//! This deliberately invalidates formats after source edits, including edits
-//! which do not change Rust's package version or object layout.
+//! Identify the native snapshot producer from core source and embedded assets.
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -107,7 +105,7 @@ fn main() {
         update(&mut state, &[0xff]);
     }
     println!(
-        "cargo:rustc-env=LATECH_NATIVE_FORMAT_ABI={:016x}{:016x}",
+        "cargo:rustc-env=LATECH_NATIVE_FORMAT_PRODUCER={:016x}{:016x}",
         state[0], state[1]
     );
 }

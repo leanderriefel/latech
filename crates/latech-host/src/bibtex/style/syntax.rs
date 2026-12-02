@@ -89,10 +89,18 @@ impl<'a> Parser<'a> {
             b"reverse" => Command::Reverse(self.one_name()?),
             b"sort" => Command::Sort,
             _ => {
-                return Err(Failure::syntax(
-                    name.location,
-                    format!("unknown BST command {:?}", super::super::show(name.bytes)),
-                ));
+                const MAX_DIAGNOSTIC_NAME_BYTES: usize = 512;
+                let prefix = &name.bytes[..name.bytes.len().min(MAX_DIAGNOSTIC_NAME_BYTES)];
+                let shown = super::super::show(prefix);
+                let message = if prefix.len() == name.bytes.len() {
+                    format!("unknown BST command {shown:?}")
+                } else {
+                    format!(
+                        "unknown BST command beginning with {shown:?} ({} bytes)",
+                        name.bytes.len()
+                    )
+                };
+                return Err(Failure::syntax(name.location, message));
             }
         };
         Ok(Some((command, name.location)))

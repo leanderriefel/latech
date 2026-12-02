@@ -369,14 +369,9 @@ impl Context {
             return Err("native diagnostic format exceeds 256 MiB".into());
         }
         let format = TexFormat::from_bytes(&bytes)?;
-        // The codec has validated this native envelope. Retain its ABI and
-        // integrity identity as metadata, never its process-local graph IDs.
-        let identity = bytes
-            .get(12..68)
-            .ok_or("native format identity is unavailable")?
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let identity = format
+            .stored_identity()
+            .ok_or("native format identity is unavailable")?;
         let mut roots = Vec::new();
         for root in &profile.roots {
             let root = fs::canonicalize(root).map_err(|error| error.to_string())?;

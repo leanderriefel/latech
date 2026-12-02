@@ -4,6 +4,7 @@
 
 use super::*;
 
+mod envelope;
 mod persist;
 
 const EVERY_JOB_INDEX: u16 = 45000;
@@ -15,6 +16,7 @@ const EVERY_JOB_INDEX: u16 = 45000;
 /// Saved origins retain their original offsets; new job files are appended.
 /// This type is an in-process format, not a TeX Live `.fmt` file codec.
 pub struct TexFormat {
+    metadata: envelope::Metadata,
     input_mode: TexInputMode,
     characters: characters::State,
     fonts: fonts::State,
@@ -215,6 +217,7 @@ impl TexEngine<'_> {
         source_map.log_messages.clear();
         source_map.recovered_errors.clear();
         Ok(TexFormat {
+            metadata: envelope::Metadata::captured(),
             input_mode: self.input_mode,
             characters: self.characters.clone(),
             fonts: self.fonts.clone_for_format(),

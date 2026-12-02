@@ -2,10 +2,12 @@
 //! memory image and never reads process pointers or Rust object layouts.
 
 use super::{
-    BodyItem, CatCode, Key, Macro, Meaning, Origin, Primitive, SourceMap, Span, TexEngine,
-    TexToken, TexTokenKind,
+    BodyItem, CatCode, Key, Macro, Meaning, Origin, Primitive, SourceMap, Span, TexToken,
+    TexTokenKind,
 };
 use std::{collections::HashMap, hash::Hash, mem::size_of, rc::Rc};
+
+mod opcodes;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
@@ -44,7 +46,6 @@ pub(crate) struct Encoder {
     bytes: Vec<u8>,
     objects: HashMap<(SharedKind, usize), u32>,
     object_counts: HashMap<SharedKind, u32>,
-    primitives: Vec<Primitive>,
 }
 
 impl Encoder {
@@ -53,7 +54,6 @@ impl Encoder {
             bytes: Vec::new(),
             objects: HashMap::new(),
             object_counts: HashMap::new(),
-            primitives: primitive_catalog(),
         }
     }
 
@@ -189,12 +189,9 @@ impl Encoder {
     }
 
     pub(super) fn primitive(&mut self, value: Primitive) -> Result<()> {
-        let id = self
-            .primitives
-            .iter()
-            .position(|&entry| entry == value)
-            .ok_or("native format contains an unregistered primitive")?;
-        self.u32(id as u32)
+        let id =
+            opcodes::opcode(value).ok_or("native format contains an unregistered primitive")?;
+        self.u32(id)
     }
 
     pub(super) fn meaning(&mut self, value: &Meaning) -> Result<()> {
@@ -321,7 +318,14 @@ impl Encoder {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OpcodeOrder {
+    Durable,
+    LegacyV4,
+}
+
 pub(crate) struct Decoder<'a> {
+    opcode_order: OpcodeOrder,
     bytes: &'a [u8],
     cursor: usize,
     allocation: usize,
@@ -334,12 +338,12 @@ pub(crate) struct Decoder<'a> {
     macros: Vec<Option<Rc<Macro>>>,
     texts: Vec<Option<Rc<str>>>,
     source_texts: Vec<Option<crate::SourceText>>,
-    primitives: Vec<Primitive>,
 }
 
 impl<'a> Decoder<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+    pub(super) fn new(bytes: &'a [u8], opcode_order: OpcodeOrder) -> Self {
         Self {
+            opcode_order,
             bytes,
             cursor: 0,
             allocation: 0,
@@ -352,7 +356,6 @@ impl<'a> Decoder<'a> {
             macros: Vec::new(),
             texts: Vec::new(),
             source_texts: Vec::new(),
-            primitives: primitive_catalog(),
         }
     }
     pub(crate) fn finish(&self) -> Result<()> {
@@ -617,11 +620,12 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn primitive(&mut self) -> Result<Primitive> {
-        let id = self.u32()? as usize;
-        self.primitives
-            .get(id)
-            .copied()
-            .ok_or_else(|| "native format contains an unknown primitive opcode".into())
+        let id = self.u32()?;
+        let primitive = match self.opcode_order {
+            OpcodeOrder::Durable => opcodes::primitive(id),
+            OpcodeOrder::LegacyV4 => opcodes::legacy_v4_primitive(id),
+        };
+        primitive.ok_or_else(|| "native format contains an unknown primitive opcode".into())
     }
 
     pub(super) fn validate_primitive_labels(&self, labels: &[(Primitive, u32)]) -> Result<()> {
@@ -631,7 +635,7 @@ impl<'a> Decoder<'a> {
         {
             return self.fail("frozen alignment template has a public primitive label");
         }
-        for &primitive in &self.primitives {
+        for &(_, primitive) in opcodes::CATALOGUE {
             if !matches!(
                 primitive,
                 Primitive::NoexpandRelax | super::alignments::END_TEMPLATE
@@ -867,27 +871,4 @@ fn shared_start<T: ?Sized>(pool: &mut Vec<Option<Rc<T>>>, id: usize) -> Result<(
         .map_err(|_| "could not allocate native format identity table")?;
     pool.push(None);
     Ok(())
-}
-
-/// Canonical command registration supplies stable opcodes for this exact
-/// engine revision, including source-only and frozen primitives.
-/// The envelope fingerprints the implementation before any opcode is read.
-fn primitive_catalog() -> Vec<Primitive> {
-    let native = TexEngine::new("");
-    let source = TexEngine::new_initialization("");
-    let mut values = Vec::new();
-    for (primitive, _) in native
-        .primitive_labels
-        .iter()
-        .chain(&source.primitive_labels)
-    {
-        if !values.contains(primitive) {
-            values.push(*primitive);
-        }
-    }
-    if !values.contains(&Primitive::NoexpandRelax) {
-        values.push(Primitive::NoexpandRelax);
-    }
-    values.push(super::alignments::END_TEMPLATE);
-    values
 }

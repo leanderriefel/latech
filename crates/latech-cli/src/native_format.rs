@@ -18,7 +18,7 @@ use std::{
 mod replay;
 pub(super) use replay::replay;
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit, bounded native snapshots for this engine revision; TeX Live .fmt files are not supported. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,
@@ -125,6 +125,58 @@ pub(super) fn load(path: &Path) -> Result<(TexFormat, usize), Box<dyn Error>> {
     }
     let format = TexFormat::from_bytes(&bytes)?;
     Ok((format, bytes.len()))
+}
+
+pub(super) fn migrate(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<ExitCode, Box<dyn Error>> {
+    let input = args.next().ok_or(HELP)?;
+    if input == "--help" || input == "-h" {
+        print!("{HELP}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.next().is_none_or(|option| option != "-o") {
+        return Err("migrate-format expects -o <snapshot.ltf>".into());
+    }
+    let output = PathBuf::from(
+        args.next()
+            .ok_or("migrate-format requires an output path")?,
+    );
+    if args.next().is_some() {
+        return Err("migrate-format expects exactly one output path".into());
+    }
+    let input = fs::canonicalize(input)?;
+    if fs::canonicalize(&output).is_ok_and(|destination| destination == input) {
+        return Err(format!(
+            "primary output path refers to an input dependency: {}",
+            output.display()
+        )
+        .into());
+    }
+    let (format, byte_len) = load(&input)?;
+    let source_map = format.source_map();
+    let mut protected = SourceMap {
+        sources: source_map.sources.clone(),
+        binary_sources: source_map.binary_sources.clone(),
+        main_source: source_map.main_source,
+        ..SourceMap::default()
+    };
+    if let Some(path) = input.to_str() {
+        protected.binary_sources.push(BinarySource {
+            path: path.to_owned(),
+            byte_len,
+            loaded_from: source_map.main_origin(),
+        });
+    }
+    let outputs = validate_outputs(&protected, &output, &[], None)?;
+    let bytes = format.to_bytes()?;
+    super::publish_outputs(outputs, &protected, Some(PrimaryOutput::Last(&bytes)))?;
+    println!(
+        "Migrated native format to {} ({} bytes)",
+        output.display(),
+        bytes.len()
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// ls-R is a host configuration input, not a TeX resource or a saved lookup

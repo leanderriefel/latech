@@ -91,25 +91,48 @@ permission to overwrite them in a later job.
 
 ## Compatibility and bounded loading
 
-Version 4 stores the private controls used by completed alignments and preserves
-shared glue specifications across skip and muskip registers. The format uses
-explicit text/raw source tags and fixed-width little-endian fields. Its header
-contains a native signature, schema version, core implementation fingerprint,
-payload length and accidental-corruption check. The fingerprint covers core
-Rust sources, including the Adobe glyph-name mapping, and the core and workspace
-Cargo manifests. It ignores one leading UTF-8 byte order mark in these files
-and folds CRLF to LF in Rust sources and manifests without multiline string
-delimiters. Manifests with those delimiters preserve their line endings because
-Cargo can retain them inside strings. The bundled font, native kernel and article
-class contribute their exact embedded bytes.
+Version 5 uses fixed-width little-endian fields and explicit primitive
+opcodes. The 76-byte header contains the native signature, wire version
+(`u32`), capture and replay profiles (two `u32` values), producer fingerprint
+(32 lowercase hexadecimal bytes), payload length (`u64`), and a 16-byte
+checksum over the preceding header fields and payload.
 
-Run `latech make-format` with the initialization source when the schema version
-or fingerprint changes.
-Fingerprint compatibility is independent of the package version. Rust object
-layouts and process pointers never appear on disk.
+The capture profile identifies the contract for state saved at `\dump`.
+The replay profile identifies the execution semantics for jobs started from
+that state. This implementation supports capture and replay profile 2.
+Profile 2 captures per-language lowercase hyphenation codes and retains the
+conditional and named glue nodes. A change to captured state or observable
+replay behavior requires a new
+profile or an implementation that preserves the existing profile. Primitive
+registration order has no effect on existing wire opcodes.
 
-The decoder rejects unknown tags, incompatible fingerprints, truncated or
-trailing data, inconsistent lengths, duplicate identities, invalid references,
+The producer fingerprint records the original core source, workspace and
+core manifests, and embedded assets. It stays with the snapshot when
+rewritten. Compatible version 5 snapshots can load across changes to this
+fingerprint. The fingerprint and checksum provide provenance and integrity.
+They do not authenticate the producer.
+
+The reader also accepts version 4 snapshots from commit
+`8a7faa0c52baf68303808871cbd14e0027b9b788` with producer fingerprint
+`4164d810463daf2ac36b919b7fc6d630`. That build uses the same captured state
+and replay semantics as profile 2. Migration translates its registration-order
+opcodes to stable wire opcodes. Versions that predate captured per-language
+hyphenation codes require a fresh capture. Run `make-format` to recreate a
+snapshot from other builds or to adopt changed initialization inputs.
+
+The CLI, LSP and WASM can replay supported version 4 snapshots directly.
+To write a separate version 5 file, run:
+
+```powershell
+./target/release/latech migrate-format saved.ltf -o upgraded.ltf
+```
+
+The command validates the snapshot and preserves its original provenance,
+object sharing, and document-local IDs. It runs without executing initialization or TeX jobs.
+The original snapshot and retained input paths are protected from replacement.
+
+The decoder rejects unknown tags, unsupported versions or profiles, truncated
+or trailing data, inconsistent lengths, duplicate identities, invalid references,
 forward/cyclic graph edges and invalid source accounting. It reserves bounded
 storage before filling collections. Limits include 256 MiB of encoded bytes,
 512 MiB of cumulative decoded allocation requests, two million shared objects,
