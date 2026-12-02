@@ -52,6 +52,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\mathrm{d}x`, `\text{for all }` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
 | Brace accents | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}` |
+| Phantom spacing and smash | `\phantom{xy}`, `\hphantom{x}`, `\vphantom{x}`, `\smash[t]{x}` |
 | Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix` |
 | Piecewise functions and aligned equations | `cases`, `aligned` |
 
@@ -67,6 +68,13 @@ or `\displaylimits` to stack annotations only in display style.
 `\substack` centers one column of script-style rows. Separate the rows with
 `\\`, `\\*`, `\cr`, or `\crcr`. Add space after a row with an option such as
 `\\[2pt]`. The length must be a whole number from `0pt` to `16383pt`.
+
+`\phantom` reserves all dimensions of its hidden body. `\hphantom` keeps
+only the width, and `\vphantom` keeps the height and depth. `\smash` and
+`\smash[tb]` display the body with zero height and depth. Use `\smash[t]`
+to clear only the height or `\smash[b]` to clear only the depth. Group a
+box command and its argument to attach a script to the box itself, as in
+`{\phantom{x}}^2`.
 
 `\mathrm` sets Latin letters upright. `\text` and `\operatorname` accept
 plain text groups with escaped TeX punctuation, such as `\text{A \& B}`.

@@ -16,6 +16,7 @@ export class ParseError extends Error {
 const INLINE_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML">';
 const DISPLAY_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">';
 const EMPTY_ROW = "<mrow></mrow>";
+const ZERO_HEIGHT_AND_DEPTH = ' height="0" depth="0"';
 const PRIME = '<mo lspace="0" rspace="0">′</mo>';
 const MAX_SOURCE_LENGTH = 32_768;
 const MAX_DEPTH = 64;
@@ -598,6 +599,22 @@ class Parser {
       case "nolimits":
       case "displaylimits":
         throw new ParseError("\\" + name + " requires an operator", start);
+      case "phantom":
+      case "hphantom":
+      case "vphantom":
+      case "smash": {
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\" + name, start);
+        }
+        const dimensions = name === "smash" ? this.readSmashDimensions() :
+          name === "hphantom" ? ZERO_HEIGHT_AND_DEPTH : name === "vphantom" ? ' width="0"' : "";
+        const argument = this.readArgument(depth + 1, roman, style, AtomContext.SimpleArgument);
+        // Keep operator spacing inside the box and start its scripts uncramped.
+        let box = token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
+        if (name !== "smash") box = token("mphantom", box, ' aria-hidden="true"');
+        if (dimensions) box = token("mpadded", box, dimensions);
+        return this.appendScriptsOnEmptyBase(box, depth, roman, style);
+      }
       case "substack":
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\substack", start);
@@ -645,9 +662,31 @@ class Parser {
       if (branch === style) selected = body;
     }
 
-    // TeX inserts the chosen list and attaches following scripts to an empty atom.
+    return this.appendScriptsOnEmptyBase(selected, depth, roman, style);
+  }
+
+  private appendScriptsOnEmptyBase(body: string, depth: number, roman: boolean, style: MathStyle): string {
     const code = this.skipSpace();
-    return isScript(code) ? selected + this.readScripts(EMPTY_ROW, code, depth, roman, style) : selected;
+    return isScript(code) ? body + this.readScripts(EMPTY_ROW, code, depth, roman, style) : body;
+  }
+
+  private readSmashDimensions(): string {
+    if (this.skipSpace() !== Code.OpenBracket) return ZERO_HEIGHT_AND_DEPTH;
+
+    const { source, position: start } = this;
+    if (source.startsWith("[t]", start)) {
+      this.position += 3;
+      return ' height="0"';
+    }
+    if (source.startsWith("[b]", start)) {
+      this.position += 3;
+      return ' depth="0"';
+    }
+    if (source.startsWith("[tb]", start)) {
+      this.position += 4;
+      return ZERO_HEIGHT_AND_DEPTH;
+    }
+    throw new ParseError("Expected [t], [b], or [tb] after \\smash", start);
   }
 
   private readDelimiter(form: "prefix" | "postfix"): string {
