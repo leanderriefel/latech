@@ -30,6 +30,7 @@ const enum Code {
   Ampersand = 38,
   Prime = 39,
   Star = 42,
+  Plus = 43,
   Dot = 46,
   OpenBracket = 91,
   Backslash = 92,
@@ -67,6 +68,7 @@ const enum TableLayout {
   Matrix,
   Cases,
   Aligned,
+  AlignedAt,
 }
 
 type TableEnvironment = readonly [layout: TableLayout, opening?: string, closing?: string];
@@ -81,6 +83,7 @@ const tableEnvironments: Record<string, TableEnvironment | undefined> =
     Vmatrix: [TableLayout.Matrix, "∥", "∥"],
     cases: [TableLayout.Cases, "{"],
     aligned: [TableLayout.Aligned],
+    alignedat: [TableLayout.AlignedAt],
   });
 
 type LimitPlacement = "side" | "movable" | "fixed";
@@ -139,13 +142,23 @@ function fence(delimiter: string, form: "prefix" | "postfix"): string {
 }
 
 function tableCell(layout: TableLayout, column: number, body: string): string {
-  if (layout === TableLayout.Aligned) {
+  if (layout === TableLayout.Aligned || layout === TableLayout.AlignedAt) {
+    const spaced = layout === TableLayout.Aligned;
     if (column % 2 !== 0) {
-      return '<mtd style="text-align:left;padding-inline:0 0.5em">' +
-        (body ? EMPTY_ROW + body : "") + "</mtd>";
+      const start = spaced
+        ? '<mtd style="text-align:left;padding-inline:0 0.5em">'
+        : '<mtd style="text-align:left;padding:0">';
+      return start + (body ? EMPTY_ROW + body : "") + "</mtd>";
     }
-    return '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0">' +
-      body + "</mtd>";
+    if (spaced) {
+      return '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0">' +
+        body + "</mtd>";
+    }
+    const content = column === 0
+      ? '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' + row(body)
+      : body;
+    return '<mtd style="text-align:right;text-align:-webkit-right;padding:0">' +
+      content + "</mtd>";
   }
   const start = layout === TableLayout.Cases ? '<mtd style="text-align:left">' : "<mtd>";
   return start + body + "</mtd>";
@@ -734,7 +747,9 @@ class Parser {
     }
     const [layout, opening = "", closing = ""] = environment;
     const { source } = this;
-    if (layout === TableLayout.Aligned && this.skipSpace() === Code.OpenBracket) {
+    const alignedAt = layout === TableLayout.AlignedAt;
+    const aligned = layout === TableLayout.Aligned || alignedAt;
+    if (aligned && this.skipSpace() === Code.OpenBracket) {
       if (source.startsWith("[c]", this.position)) {
         this.position += 3;
       } else if (source.startsWith("[t]", this.position) || source.startsWith("[b]", this.position)) {
@@ -742,7 +757,8 @@ class Parser {
       }
     }
 
-    const cellStyle = layout === TableLayout.Aligned ? MathStyle.Display : MathStyle.Text;
+    const maxColumns = alignedAt ? this.readAlignedAtColumns() : layout === TableLayout.Cases ? 2 : Infinity;
+    const cellStyle = aligned ? MathStyle.Display : MathStyle.Text;
     let rows = "";
     let cells = "";
     let column = 0;
@@ -752,8 +768,11 @@ class Parser {
       const code = source.charCodeAt(separator);
       if (Number.isNaN(code)) throw new ParseError("Expected \\end{" + name + "}", separator);
       if (code === Code.Ampersand) {
-        if (layout === TableLayout.Cases && column === 1) {
-          throw new ParseError("A cases row can have at most two columns", separator);
+        if (column + 1 === maxColumns) {
+          const message = layout === TableLayout.Cases
+            ? "A cases row can have at most two columns"
+            : "Too many columns in alignedat row";
+          throw new ParseError(message, separator);
         }
         cells += tableCell(layout, column++, body);
         this.position++;
@@ -762,7 +781,10 @@ class Parser {
       const rowBreak = source.charCodeAt(separator + 1) === Code.Backslash;
       const closesTable = !rowBreak && !this.atControl("cr");
       if (!closesTable || cells || body || (!rows && layout === TableLayout.Aligned)) {
-        rows += "<mtr>" + cells + tableCell(layout, column, body) + "</mtr>";
+        const rowStart = alignedAt && rows
+          ? '<mtr style="border-top:0.3em solid transparent">'
+          : "<mtr>";
+        rows += rowStart + cells + tableCell(layout, column, body) + "</mtr>";
       }
       if (closesTable) {
         this.position += 4;
@@ -774,7 +796,7 @@ class Parser {
         break;
       }
       if (rowBreak) {
-        if (this.readRowBreak() === Code.OpenBracket) {
+        if (this.readRowBreak(alignedAt) === Code.OpenBracket) {
           throw new ParseError("Optional row spacing is unsupported", this.position);
         }
       } else {
@@ -784,9 +806,45 @@ class Parser {
       column = 0;
     }
 
-    const style = layout === TableLayout.Aligned ? "true" : "false";
-    const table = '<mtable scriptlevel="0" displaystyle="' + style + '">' + rows + "</mtable>";
+    const tableStart = alignedAt
+      ? '<mtable scriptlevel="0" displaystyle="true" style="border-collapse:collapse">'
+      : '<mtable scriptlevel="0" displaystyle="' + (aligned ? "true" : "false") + '">';
+    const table = tableStart + rows + "</mtable>";
     return opening ? row(fence(opening, "prefix") + table + fence(closing, "postfix")) : table;
+  }
+
+  private readAlignedAtColumns(): number {
+    if (this.skipSpace() !== Code.OpenBrace) {
+      throw new ParseError("Expected a braced column pair count for alignedat", this.position);
+    }
+    this.position++;
+    const { source } = this;
+    let code = this.skipSpace();
+    if (code === Code.Plus) {
+      this.position++;
+      code = this.skipSpace();
+    }
+    const start = this.position;
+    let pairs = 0;
+    while (isDigit(code)) {
+      pairs = pairs * 10 + (code - 48);
+      if (pairs > 1_073_741_823) {
+        throw new ParseError("Alignedat column pair count exceeds TeX's integer limit", start);
+      }
+      code = source.charCodeAt(++this.position);
+      while (code === Code.Percent) {
+        this.skipComment();
+        if (source.charCodeAt(this.position) === Code.CarriageReturn) this.position++;
+        if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
+        code = source.charCodeAt(this.position);
+      }
+    }
+    if (pairs === 0 || this.skipSpace() !== Code.CloseBrace) {
+      throw new ParseError("Expected a positive decimal column pair count for alignedat",
+        pairs === 0 ? start : this.position);
+    }
+    this.position++;
+    return pairs * 2;
   }
 
   private readSubstack(depth: number, roman: boolean): string {
@@ -831,15 +889,15 @@ class Parser {
     return points * 96 / 72.27;
   }
 
-  private readRowBreak(): number {
+  private readRowBreak(allowSpaces = false): number {
     this.position += 2;
     const { source } = this;
     let option = source.charCodeAt(this.position);
-    if (option === Code.Percent) option = this.skipSpace();
+    if (allowSpaces || option === Code.Percent) option = this.skipSpace();
     if (option === Code.Star) {
       this.position++;
       option = source.charCodeAt(this.position);
-      if (option === Code.Percent) option = this.skipSpace();
+      if (allowSpaces || option === Code.Percent) option = this.skipSpace();
     }
     return option;
   }

@@ -54,7 +54,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Brace accents | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}` |
 | Phantom spacing and smash | `\phantom{xy}`, `\hphantom{x}`, `\vphantom{x}`, `\smash[t]{x}` |
 | Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix` |
-| Piecewise functions and aligned equations | `cases`, `aligned` |
+| Piecewise functions and aligned equations | `cases`, `aligned`, `alignedat` |
 
 `\mathchoice` selects its display, text, script, or scriptscript branch from the
 surrounding math style. All four branches must be braced and valid. To attach a
@@ -84,13 +84,17 @@ Write matrices and alignments with `\begin{name}` and `\end{name}`. Use `&`
 between columns and `\\` between rows. Row breaks also accept `\\*` and `\cr`.
 `\begin{pmatrix}a&b\\c&d\end{pmatrix}` creates a two-by-two matrix in
 parentheses. These environments accept empty cells, ragged rows, and nested
-tables. Matrix cells are centered, `cases` has up to two left-aligned columns,
-and `aligned` uses right-left column pairs in display style.
+tables. Matrix cells are centered. `cases` allows up to two left-aligned columns.
+`aligned` and `alignedat` use right-left column pairs in display style.
 
-`aligned` accepts its default centered position and the explicit `[c]` option.
-The `[t]` and `[b]` positions and unsupported environment names raise a
-`ParseError`. Matrices and alignments reject optional row spacing such as
-`\\[2pt]`.
+`alignedat` uses a braced positive decimal pair count and adds no space between
+pairs. For example, `\begin{alignedat}{2}a&=b &u&=v\\c&=d &x&=y\end{alignedat}`
+allows up to four cells per row.
+
+`aligned` and `alignedat` accept their default centered position and the
+explicit `[c]` option. The `[t]` and `[b]` positions and unsupported
+environment names raise a `ParseError`. Matrices and alignments reject optional
+row spacing such as `\\[2pt]`.
 
 Unknown commands, malformed arguments and expressions beyond 32,768 UTF-16 code
 units or 64 nested parse levels raise a `ParseError`. Its `position` is a
