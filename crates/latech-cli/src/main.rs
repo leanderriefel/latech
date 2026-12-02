@@ -147,6 +147,17 @@ fn print_expanded_token(engine: &TexEngine<'_>, token: latech_core::TexToken) {
     );
 }
 
+fn publish_outputs(
+    outputs: files::ValidatedOutputs,
+    map: &SourceMap,
+    primary: Option<files::PrimaryOutput<'_>>,
+) -> Result<(), files::PublicationError> {
+    for warning in outputs.publish(map, primary)? {
+        eprintln!("latech: warning: {warning}");
+    }
+    Ok(())
+}
+
 fn run_source_format(
     source: &str,
     initialization_path: &std::path::Path,
@@ -317,13 +328,13 @@ fn run_source_format(
             map.generated_files.push(generated.clone());
         }
     }
-    files::validate_outputs_with_initialization(
+    let outputs = files::validate_outputs_with_initialization(
         &map,
         None,
         &initialization_map,
         first_initialization_output,
     )?;
-    files::write_generated_files(&map)?;
+    publish_outputs(outputs, &map, None)?;
     report_project_diagnostics(&initialization_map, None);
     report_project_diagnostics(&map, None);
     eprintln!(
@@ -715,8 +726,8 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         }
         let map = engine.take_source_map();
         report_project_diagnostics(&map, None);
-        files::validate_outputs(&map, None)?;
-        files::write_generated_files(&map)?;
+        let outputs = files::validate_outputs(&map, None)?;
+        publish_outputs(outputs, &map, None)?;
         if initialization {
             println!(
                 "Executed initialization source ({} raw tokens, {} provenance entries, {} generated file(s))",
@@ -841,13 +852,15 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         }
         let layout_elapsed = layout_started.elapsed();
         report_project_diagnostics(&document.source_map, None);
-        files::validate_outputs(&document.source_map, Some(&output))?;
+        let outputs = files::validate_outputs(&document.source_map, Some(&output))?;
         let pdf_started = Instant::now();
         let pdf = latech_pdf::render(&document, &font)?;
         let pdf_elapsed = pdf_started.elapsed();
-        // Compilation and serialization both succeed before an existing output is touched.
-        files::write_output(&output, &pdf)?;
-        files::write_generated_files(&document.source_map)?;
+        publish_outputs(
+            outputs,
+            &document.source_map,
+            Some(files::PrimaryOutput::First(&pdf)),
+        )?;
         println!(
             "Compiled {} page(s) to {} ({} bytes; parse/layout {:.3} ms, PDF {:.3} ms, total {:.3} ms)",
             document.pages.len(),

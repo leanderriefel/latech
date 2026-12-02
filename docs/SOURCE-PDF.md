@@ -204,8 +204,8 @@ The default saved filename replaces the initialization filename's extension
 with `.ltf`. `--format` and `--init` are mutually exclusive. Loading a format
 does not execute initialization again or replay its staged outputs/messages.
 `make-format` publishes any successful initialization text outputs once, along
-with the snapshot. All destinations are validated before publication; replacing
-each file is atomic, while a group of files is not a filesystem transaction.
+with the snapshot. All destinations are validated and staged before publication.
+If a later installation fails, the host attempts to restore earlier files.
 The format file itself, current tree databases and retained initialization
 inputs remain protected against later job PDF or auxiliary output collisions.
 Fresh `--init` outputs retain their initialization-phase ownership while all
@@ -1236,8 +1236,30 @@ kernel's `texsys.aux` probe. The CLI checks these outputs against dependencies
 from both phases. Document outputs cannot replace retained initialization inputs.
 
 Rendering and destination validation finish before publication. A failed render
-preserves the previous PDF and auxiliary files. Successful publication is atomic
-per file. `--interaction=nonstopmode` or `--interaction=scrollmode` enables
+preserves the previous PDF and auxiliary files. Native jobs with multiple outputs
+stage every file before changing any destination. Each replacement installs a
+complete file. Moving the previous file to a sibling backup can briefly leave its
+name vacant.
+
+After a returned filesystem failure, Latech attempts to restore the previous
+files in reverse order. A conflict, access error, or uncertain file identity
+can prevent recovery. The error names any retained recovery files. Windows
+moves refuse to overwrite an occupied name. Other platforms check that the
+name is vacant before renaming, leaving a short race with concurrent writers.
+If the process exits during publication, the destination files and sibling
+backups can reflect a partial update. If cleanup retains a backup, the CLI prints a
+warning and LSP returns it in the compile response's `publicationWarnings` field.
+
+Latech compares file identity, bytes, and available metadata during rollback.
+The metadata check covers Windows file attributes and Unix mode, owner, and
+group. ACL-only or extended-attribute-only changes can escape detection.
+
+Multi-file publication requires regular files at existing destinations. It
+rejects final symlinks presented to the host and checks the resolved parent
+before each move. For a single output, Latech retains its sibling-file
+replacement behavior.
+
+`--interaction=nonstopmode` or `--interaction=scrollmode` enables
 headless continuation after a well-formed `\errmessage`, an out-of-range value
 for `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register index
 in a shorthand definition, a glue order above `filll`, or a standalone

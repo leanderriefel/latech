@@ -96,10 +96,11 @@ cargo run -p latech-cli -- tokens examples/hello.tex
 cargo run -p latech-cli -- check examples/broken.tex
 ```
 
-Without `-o`, the compiler replaces the input extension with `.pdf`. A failed
-compile leaves an existing output untouched. Native outputs are written completely
-to a sibling temporary file before replacement; input dependencies cannot be outputs. `check` performs recoverable raw
-source linting; successful linting does not establish that the document compiles.
+Without `-o`, the compiler replaces the input extension with `.pdf`. Execution
+and rendering failures before publication leave existing outputs untouched.
+Native jobs write complete sibling temporary files before replacing outputs.
+Input dependencies cannot be outputs. `check` performs recoverable raw source
+linting. Successful linting does not establish that the document compiles.
 `syntax` prints the lossless editor tree and resolved symbols. `expand` inspects
 executed tokens, while `trace` prints macro and layout origins.
 `compile`, `source-pdf`, `trace`, `expand`, `initex`, `make-format` and `run-format` accept repeated `-I <directory>` arguments for
@@ -134,9 +135,10 @@ See [source PDF usage](docs/SOURCE-PDF.md#save-initialization-for-later-processe
 Immediate text writes are staged inside the job and returned with source origins.
 Closed staged files can be executed with `\input`; each open retains an immutable
 source snapshot, including after rewriting the same output filename.
-Successful native jobs validate all output destinations before writing them;
-background LSP diagnostics and `trace` remain read-only. Files are replaced
-atomically one at a time, rather than as a multi-file transaction.
+Native jobs validate all output destinations before writing them.
+Background LSP diagnostics and `trace` remain read-only. Native jobs stage all
+files before publication and attempt to restore earlier outputs if a later write fails.
+See [publication and recovery](docs/SOURCE-PDF.md#geometry-publication-and-limits).
 
 ## Workspace
 
@@ -144,7 +146,7 @@ atomically one at a time, rather than as a multi-file transaction.
 | --- | --- |
 | `latech-core` | Catcode-aware execution, recoverable CST/linting, source/symbol analysis, article/math layout, TrueType/CFF1 metrics/outlines, native RGBA rasterization and PNG encoding |
 | `latech-pdf` | Native PDF 1.7, embedded TrueType/CFF1 and source Type1 fonts, Unicode maps, positioned text and rules |
-| `latech-host` | Cached filesystem input, open-buffer overlays, atomic output replacement |
+| `latech-host` | Cached filesystem input, open-buffer overlays, recoverable output publication |
 | `latech-cli` | PDF/SVG/MathML/PNG compilation, glyph rasterization, diagnostics, token/tree/source inspection, scanner measurement |
 | `latech-lsp` | Incremental UTF-16 edits, compiler diagnostics, completion/navigation/rename, symbols, semantic tokens, fixes, folding, selection, explicit PDF command |
 | `latech-wasm` | Safe owned-buffer ABI for math rendering, virtual-project PDF compilation, and editor analysis |

@@ -476,9 +476,10 @@ input frames, lazy catcodes and EOF hooks. Rewrites retain earlier snapshots and
 macro origins. Lookup uses job-root output identity, exact names before an
 extensionless `.tex` alternative. Still-open output input fails explicitly,
 because host stdio buffering does not define a portable visible prefix.
-Native successful compile/expand/initex/run-format jobs validate every destination
-before publishing files. Background editor compilation and trace are read-only.
-Replacement is atomic per file; the output set is not a multi-file transaction.
+Native jobs validate every destination and stage all files before publication.
+A returned filesystem error triggers recovery of earlier outputs. Background
+editor compilation and trace are read-only. See
+[publication and recovery](SOURCE-PDF.md#geometry-publication-and-limits).
 
 Input filename scanning discards quote characters, preserves spaces inside
 quoted/braced names, balances interior category-1/2 characters and accepts other

@@ -434,14 +434,17 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         .as_ref()
         .filter(|init| init.format_input.is_none())
         .map(|init| (&init.map, first_initialization_output));
-    super::native_format::validate_outputs(
+    let outputs = super::native_format::validate_outputs(
         &job.map,
         &config.output,
         &config.trees,
         initialization,
     )?;
-    latech_host::write_generated_files(&job.map)?;
-    latech_host::write_output(&config.output, &painted.pdf)?;
+    super::publish_outputs(
+        outputs,
+        &job.map,
+        Some(latech_host::PrimaryOutput::Last(&painted.pdf)),
+    )?;
     println!(
         "Compiled {} executed source page(s) to {} ({} bytes; {} mapped Type1 font instance(s), {} paragraph(s), {} line(s), {} generated file(s))",
         job.pages.pages().len(),

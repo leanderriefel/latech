@@ -1,6 +1,7 @@
 //! Explicit PDF commands retain bounded buffer snapshots and publish in FIFO
 //! order. Cancellation and the start of publication share one phase transition.
 use super::*;
+use latech_host::{PrimaryOutput, ValidatedOutputs};
 use latech_lsp_wire::RequestId;
 use latech_pdf::{SourcePaintError, execute_source};
 
@@ -306,6 +307,7 @@ struct Compiled {
     pdf: Vec<u8>,
     pages: usize,
     map: SourceMap,
+    outputs: ValidatedOutputs,
 }
 
 fn source_changed() -> (i32, String) {
@@ -357,12 +359,16 @@ fn execute(
             compiled?
         }
     };
-    let output = &snapshot.output;
-    latech_host::write_output(output, &compiled.pdf)
-        .map_err(|error| internal(format!("writing {} failed: {error}", output.display())))?;
-    latech_host::write_generated_files(&compiled.map)
-        .map_err(|error| internal(format!("writing generated files failed: {error}")))?;
-    Ok(result(snapshot, compiled))
+    let Compiled {
+        pdf,
+        pages,
+        map,
+        outputs,
+    } = compiled;
+    let warnings = outputs
+        .publish(&map, Some(PrimaryOutput::First(&pdf)))
+        .map_err(|error| internal(error.to_string()))?;
+    result(snapshot, pages, pdf.len(), &map, warnings)
 }
 
 fn compile_article(
@@ -404,7 +410,7 @@ fn compile_article(
             )
         })?;
     checkpoint(phase)?;
-    latech_host::validate_outputs(&layout.source_map, Some(output))
+    let outputs = latech_host::validate_outputs(&layout.source_map, Some(output))
         .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
     checkpoint(phase)?;
     let pdf = latech_pdf::render(&layout, font)
@@ -413,6 +419,7 @@ fn compile_article(
         pdf,
         pages: layout.pages.len(),
         map: layout.source_map,
+        outputs,
     })
 }
 
@@ -479,18 +486,24 @@ fn compile_source(
         })?;
     checkpoint(phase)?;
     context.record_format(&mut job.map);
-    files
+    let outputs = files
         .validate_outputs(&job.map, &snapshot.output)
         .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
     Ok(Compiled {
         pdf: painted.pdf,
         pages: job.pages.pages().len(),
         map: job.map,
+        outputs,
     })
 }
 
-fn result(snapshot: &Snapshot, compiled: Compiled) -> Value {
-    let map = &compiled.map;
+fn result(
+    snapshot: &Snapshot,
+    pages: usize,
+    bytes: usize,
+    map: &SourceMap,
+    publication_warnings: Vec<String>,
+) -> CommandResult {
     let root = &snapshot.uri;
     let locate_notice = |notice: &CompileError| match &snapshot.target {
         Target::Article(_) => execution_diagnostic(root, map, notice, true, false),
@@ -551,8 +564,16 @@ fn result(snapshot: &Snapshot, compiled: Compiled) -> Value {
             "expansion": file.origin.expansion})
         })
         .collect();
-    json!({"uri": output_uri(&canonical), "sourceUri": root.as_str(), "sourceVersion": snapshot.version,
-        "pages": compiled.pages, "bytes": compiled.pdf.len(), "warnings": warnings, "logMessages": log_messages,
+    let mut result = json!({"uri": output_uri(&canonical), "sourceUri": root.as_str(), "sourceVersion": snapshot.version,
+        "pages": pages, "bytes": bytes, "warnings": warnings, "logMessages": log_messages,
         "mainSource": map.main_source, "binaryMain": map.binary_main,
-        "sources": sources, "binarySources": binary_sources, "generatedFiles": generated_files})
+        "sources": sources, "binarySources": binary_sources, "generatedFiles": generated_files});
+    if !publication_warnings.is_empty() {
+        result
+            .as_object_mut()
+            .ok_or_else(|| internal("could not construct the compile result".into()))?
+            .insert("publicationWarnings".into(), json!(publication_warnings))
+            .map_err(|error| internal(format!("could not report publication warnings: {error}")))?;
+    }
+    Ok(result)
 }

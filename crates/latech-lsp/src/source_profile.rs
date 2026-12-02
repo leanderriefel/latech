@@ -647,7 +647,7 @@ impl SourceFiles<'_> {
         &mut self,
         map: &SourceMap,
         primary: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<latech_host::ValidatedOutputs, String> {
         if self.context.protects(primary) {
             return Err("PDF output would overwrite the selected format or search index".into());
         }

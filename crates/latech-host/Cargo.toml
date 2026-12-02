@@ -8,5 +8,6 @@ publish.workspace = true
 [dependencies]
 latech-core.workspace = true
 
-[lints]
-workspace = true
+# The native publication module has two individually scoped Win32 FFI calls.
+[lints.rust]
+unsafe_code = "deny"

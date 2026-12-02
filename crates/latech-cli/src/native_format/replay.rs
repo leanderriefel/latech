@@ -109,9 +109,9 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
         byte_len,
         loaded_from: map.main_origin(),
     });
-    latech_host::validate_outputs(&map, None)?;
+    let outputs = latech_host::validate_outputs(&map, None)?;
     validate_tree_outputs(&map, None, &trees)?;
-    latech_host::write_generated_files(&map)?;
+    crate::publish_outputs(outputs, &map, None)?;
     crate::report_project_diagnostics(&map, None);
     eprintln!(
         "Expanded saved source-format job ({execution_tokens} job raw tokens, {} generated file(s), {shipped_pages} shipped semantic page(s)); no PDF serialization",

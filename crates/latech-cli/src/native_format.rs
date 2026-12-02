@@ -4,7 +4,7 @@ use latech_core::{
     BinarySource, InputSnapshot, MAX_NATIVE_FORMAT_BYTES, SourceMap, SourceText, TexEngine,
     TexFormat, TexInputMode, TexInteractionMode,
 };
-use latech_host::{LocalFiles, TexLiveTree};
+use latech_host::{LocalFiles, PrimaryOutput, TexLiveTree, ValidatedOutputs};
 use std::{
     error::Error,
     ffi::OsString,
@@ -134,18 +134,19 @@ pub(super) fn validate_outputs(
     primary: &Path,
     trees: &[Rc<TexLiveTree>],
     initialization: Option<(&SourceMap, usize)>,
-) -> Result<(), Box<dyn Error>> {
-    if let Some((initialization, first_output)) = initialization {
+) -> Result<ValidatedOutputs, Box<dyn Error>> {
+    let outputs = if let Some((initialization, first_output)) = initialization {
         latech_host::validate_outputs_with_initialization(
             map,
             Some(primary),
             initialization,
             first_output,
-        )?;
+        )?
     } else {
-        latech_host::validate_outputs(map, Some(primary))?;
-    }
-    validate_tree_outputs(map, Some(primary), trees)
+        latech_host::validate_outputs(map, Some(primary))?
+    };
+    validate_tree_outputs(map, Some(primary), trees)?;
+    Ok(outputs)
 }
 
 fn validate_tree_outputs(
@@ -243,9 +244,8 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     protected.managed_sources.clear();
     protected.managed_metadata_sources.clear();
     validate_outputs(&protected, &output, &trees, None)?;
-    validate_outputs(&captured.map, &output, &trees, None)?;
-    latech_host::write_generated_files(&captured.map)?;
-    latech_host::write_output(&output, &bytes)?;
+    let outputs = validate_outputs(&captured.map, &output, &trees, None)?;
+    super::publish_outputs(outputs, &captured.map, Some(PrimaryOutput::Last(&bytes)))?;
     super::report_project_diagnostics(&captured.map, None);
     println!(
         "Saved native format to {} ({} bytes; {} initialization tokens, {} source snapshots, {} generated file(s)); input mode {:?}",
