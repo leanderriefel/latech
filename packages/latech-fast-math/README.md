@@ -43,6 +43,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | --- | --- |
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
+| Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Fractions and roots | `\frac{a}{b}`, `\dfrac{a}{b}`, `\tfrac{a}{b}`, `\sqrt{x}`, `\sqrt[3]{x}` |
 | Large operators and limits | `\sum_{k=1}^n`, `\int_0^1`, `\prod`, `\lim_{x\to 0}`, `\limits`, `\nolimits`, `\displaylimits` |
 | Greek, constants and relations | `\alpha`, `\Gamma`, `\infty`, `\partial`, `\subseteq`, `\in`, `\to` |
@@ -51,6 +52,11 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
 | Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix` |
 | Piecewise functions and aligned equations | `cases`, `aligned` |
+
+`\mathchoice` selects its display, text, script, or scriptscript branch from the
+surrounding math style. All four branches must be braced and valid. To attach a
+script to the entire selected list, group the choice as in
+`{\mathchoice{D}{T}{S}{SS}}^2`.
 
 `\mathrm` sets Latin letters upright. `\text` and `\operatorname` accept
 plain text groups with escaped TeX punctuation, such as `\text{A \& B}`.

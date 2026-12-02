@@ -47,6 +47,19 @@ const enum End {
   Cell = Code.Ampersand,
 }
 
+const enum MathStyle {
+  Display,
+  Text,
+  Script,
+  ScriptScript,
+}
+
+const enum AtomContext {
+  List,
+  Argument,
+  SimpleArgument,
+}
+
 const enum TableLayout {
   Matrix,
   Cases,
@@ -91,6 +104,20 @@ function isDigit(code: number): boolean {
 function isSpace(code: number): boolean {
   return code === Code.Space || code === Code.Tab ||
     code === Code.LineFeed || code === Code.CarriageReturn;
+}
+
+function isScript(code: number): boolean {
+  return code === Code.Superscript || code === Code.Subscript || code === Code.Prime;
+}
+
+function fractionStyle(style: MathStyle): MathStyle {
+  if (style === MathStyle.Display) return MathStyle.Text;
+  if (style === MathStyle.Text) return MathStyle.Script;
+  return MathStyle.ScriptScript;
+}
+
+function scriptStyle(style: MathStyle): MathStyle {
+  return style < MathStyle.Script ? MathStyle.Script : MathStyle.ScriptScript;
 }
 
 function token(tag: string, text: string, attributes = ""): string {
@@ -285,8 +312,8 @@ class Parser {
 
   constructor(private readonly source: string) {}
 
-  parse(): string {
-    return this.readList(End.Source, 0, false);
+  parse(style: MathStyle): string {
+    return this.readList(End.Source, 0, false, style);
   }
 
   private skipComment(): void {
@@ -338,7 +365,7 @@ class Parser {
     }
   }
 
-  private readList(end: End, depth: number, roman: boolean): string {
+  private readList(end: End, depth: number, roman: boolean, style: MathStyle): string {
     this.checkDepth(depth);
     const { source } = this;
     const stopAtControl = end === End.Fence || end === End.Cell;
@@ -364,16 +391,15 @@ class Parser {
       let atom: Atom;
       if (isDigit(code) || (code === Code.Dot && isDigit(source.charCodeAt(this.position + 1)))) {
         atom = this.readNumber(code);
-      } else if (code === Code.Superscript || code === Code.Subscript || code === Code.Prime) {
+      } else if (isScript(code)) {
         atom = EMPTY_ROW;
       } else {
-        atom = this.readAtom(code, depth, roman, true);
+        atom = this.readAtom(code, depth, roman, style, AtomContext.List);
       }
 
       code = this.skipSpace();
-      if (code === Code.Superscript || code === Code.Subscript || code === Code.Prime ||
-        (code === Code.Backslash && typeof atom !== "string")) {
-        body += this.readScripts(atom, code, depth, roman);
+      if (isScript(code) || (code === Code.Backslash && typeof atom !== "string")) {
+        body += this.readScripts(atom, code, depth, roman, style);
         code = source.charCodeAt(this.position);
       } else {
         body += markup(atom);
@@ -398,7 +424,9 @@ class Parser {
     return end === start + 1 ? ascii[code]! : "<mn>" + source.slice(start, end) + "</mn>";
   }
 
-  private readAtom(code: number, depth: number, roman: boolean, allowCompound: boolean): Atom {
+  private readAtom(
+    code: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
+  ): Atom {
     const { source, position: start } = this;
     this.position++;
     const asciiMarkup = ascii[code];
@@ -407,11 +435,11 @@ class Parser {
     }
     switch (code) {
       case Code.OpenBrace:
-        return row(this.readList(End.Group, depth + 1, roman));
+        return row(this.readList(End.Group, depth + 1, roman, style));
       case Code.CloseBrace:
         throw new ParseError("Unexpected }", start);
       case Code.Backslash:
-        return this.readCommand(this.readControlName(), start, depth, roman, allowCompound);
+        return this.readCommand(this.readControlName(), start, depth, roman, style, context);
     }
     if (code >= 128) {
       const value = unicode[source[start]!];
@@ -421,17 +449,21 @@ class Parser {
     throw new ParseError("Unexpected character " + JSON.stringify(character), start);
   }
 
-  private readArgument(depth: number, roman: boolean, allowCompound = true): string {
+  private readArgument(
+    depth: number, roman: boolean, style: MathStyle, context = AtomContext.Argument,
+  ): string {
     this.checkDepth(depth);
     const code = this.skipSpace();
-    if (Number.isNaN(code) || code === Code.CloseBrace || code === Code.Subscript ||
-      code === Code.Superscript || code === Code.Prime) {
+    if (Number.isNaN(code) || code === Code.CloseBrace || isScript(code)) {
       throw new ParseError("Expected a math argument", this.position);
     }
-    return markup(this.readAtom(code, depth, roman, allowCompound));
+    return markup(this.readAtom(code, depth, roman, style, context));
   }
 
-  private readScripts(atom: Atom, code: number, depth: number, roman: boolean): string {
+  private readScripts(
+    atom: Atom, code: number, depth: number, roman: boolean, style: MathStyle,
+  ): string {
+    const argumentStyle = scriptStyle(style);
     const op = typeof atom === "string" ? undefined : atom;
     let placement = op?.movableLimits ? "movable" : "side";
     let sub: string | undefined;
@@ -441,11 +473,11 @@ class Parser {
       if (code === Code.Subscript) {
         if (sub !== undefined) throw new ParseError("Double subscript", position);
         this.position++;
-        sub = this.readArgument(depth + 1, roman);
+        sub = this.readArgument(depth + 1, roman, argumentStyle);
       } else if (code === Code.Superscript) {
         if (sup !== undefined) throw new ParseError("Double superscript", position);
         this.position++;
-        sup = this.readArgument(depth + 1, roman);
+        sup = this.readArgument(depth + 1, roman, argumentStyle);
       } else if (code === Code.Prime) {
         if (sup !== undefined) throw new ParseError("Double superscript", position);
         let count = 0;
@@ -457,7 +489,7 @@ class Parser {
         const primes = PRIME.repeat(count);
         if (code === Code.Superscript) {
           this.position++;
-          sup = row(primes + this.readArgument(depth + 1, roman));
+          sup = row(primes + this.readArgument(depth + 1, roman, argumentStyle));
         } else {
           sup = count === 1 ? PRIME : row(primes);
         }
@@ -492,36 +524,38 @@ class Parser {
   }
 
   private readCommand(
-    name: string, start: number, depth: number, roman: boolean, allowCompound: boolean,
+    name: string, start: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
   ): Atom {
     const registered = commands[name];
     if (registered !== undefined) return registered;
 
-    if (!allowCompound) {
+    if (context === AtomContext.SimpleArgument) {
       throw new ParseError("Expected a grouped argument for \\" + shortName(name), start);
     }
     switch (name) {
       case "frac":
       case "dfrac":
       case "tfrac": {
-        const numerator = this.readArgument(depth + 1, roman, false);
-        const denominator = this.readArgument(depth + 1, roman, false);
-        const style = name === "frac" ? "" :
+        const baseStyle = name === "dfrac" ? MathStyle.Display : name === "tfrac" ? MathStyle.Text : style;
+        const argumentStyle = fractionStyle(baseStyle);
+        const numerator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
+        const denominator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
+        const attributes = name === "frac" ? "" :
           ' scriptlevel="0" displaystyle="' + (name === "dfrac" ? "true" : "false") + '"';
-        return "<mfrac" + style + ">" + numerator + denominator + "</mfrac>";
+        return "<mfrac" + attributes + ">" + numerator + denominator + "</mfrac>";
       }
       case "sqrt": {
         if (this.skipSpace() !== Code.OpenBracket) {
-          return "<msqrt>" + this.readArgument(depth + 1, roman) + "</msqrt>";
+          return "<msqrt>" + this.readArgument(depth + 1, roman, style) + "</msqrt>";
         }
         this.position++;
-        const index = row(this.readList(End.Index, depth + 1, roman));
-        const radicand = this.readArgument(depth + 1, roman);
+        const index = row(this.readList(End.Index, depth + 1, roman, MathStyle.ScriptScript));
+        const radicand = this.readArgument(depth + 1, roman, style);
         return "<mroot>" + radicand + index + "</mroot>";
       }
       case "left": {
         const opening = this.readDelimiter("prefix");
-        const body = this.readList(End.Fence, depth + 1, roman);
+        const body = this.readList(End.Fence, depth + 1, roman, style);
         const closing = this.readDelimiter("postfix");
         return row(opening + body + closing);
       }
@@ -533,22 +567,43 @@ class Parser {
       case "nolimits":
       case "displaylimits":
         throw new ParseError("\\" + name + " requires an operator", start);
+      case "mathchoice":
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\mathchoice", start);
+        }
+        return this.readMathChoice(depth, roman, style);
       case "mathrm":
-        return this.readArgument(depth + 1, true, false);
+        return this.readArgument(depth + 1, true, style, AtomContext.SimpleArgument);
       case "text":
         return "<mtext>" + this.readText(depth + 1) + "</mtext>";
       case "operatorname":
         return operator(this.readText(depth + 1), false);
       case "underline":
-        return '<munder accentunder="true">' + this.readArgument(depth + 1, roman) +
+        return '<munder accentunder="true">' + this.readArgument(depth + 1, roman, style) +
           '<mo stretchy="true">‾</mo></munder>';
     }
 
     const accent = accents[name];
     if (accent !== undefined) {
-      return '<mover accent="true">' + this.readArgument(depth + 1, roman) + accent + "</mover>";
+      return '<mover accent="true">' + this.readArgument(depth + 1, roman, style) + accent + "</mover>";
     }
     throw new ParseError("Unsupported command \\" + shortName(name), start);
+  }
+
+  private readMathChoice(depth: number, roman: boolean, style: MathStyle): string {
+    let selected = "";
+    for (let branch = MathStyle.Display; branch <= MathStyle.ScriptScript; branch++) {
+      if (this.skipSpace() !== Code.OpenBrace) {
+        throw new ParseError("Expected a group for \\mathchoice", this.position);
+      }
+      this.position++;
+      const body = this.readList(End.Group, depth + 1, roman, branch);
+      if (branch === style) selected = body;
+    }
+
+    // TeX inserts the chosen list and attaches following scripts to an empty atom.
+    const code = this.skipSpace();
+    return isScript(code) ? selected + this.readScripts(EMPTY_ROW, code, depth, roman, style) : selected;
   }
 
   private readDelimiter(form: "prefix" | "postfix"): string {
@@ -604,11 +659,12 @@ class Parser {
       }
     }
 
+    const cellStyle = layout === TableLayout.Aligned ? MathStyle.Display : MathStyle.Text;
     let rows = "";
     let cells = "";
     let column = 0;
     for (;;) {
-      const body = this.readList(End.Cell, depth, roman);
+      const body = this.readList(End.Cell, depth, roman, cellStyle);
       const separator = this.position;
       const code = source.charCodeAt(separator);
       if (Number.isNaN(code)) throw new ParseError("Expected \\end{" + name + "}", separator);
@@ -718,8 +774,9 @@ export function renderToString(source: string, options?: RenderOptions): string 
     throw new ParseError("Expression exceeds " + MAX_SOURCE_LENGTH + " UTF-16 code units",
       MAX_SOURCE_LENGTH);
   }
-  const root = options?.displayMode === true ? DISPLAY_MATH : INLINE_MATH;
-  return root + new Parser(source).parse() + "</math>";
+  const display = options?.displayMode === true;
+  const root = display ? DISPLAY_MATH : INLINE_MATH;
+  return root + new Parser(source).parse(display ? MathStyle.Display : MathStyle.Text) + "</math>";
 }
 
 /** Render into an existing HTML element. A parse error leaves the element untouched. */
