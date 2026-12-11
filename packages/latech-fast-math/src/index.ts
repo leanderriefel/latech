@@ -16,6 +16,7 @@ export class ParseError extends Error {
 const INLINE_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML">';
 const DISPLAY_MATH = '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">';
 const EMPTY_ROW = "<mrow></mrow>";
+const TABLE_ROW_STRUT = '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>';
 const ZERO_HEIGHT_AND_DEPTH = ' height="0" depth="0"';
 const PRIME = '<mo lspace="0" rspace="0">′</mo>';
 const MAX_SOURCE_LENGTH = 32_768;
@@ -69,6 +70,7 @@ const enum TableLayout {
   Cases,
   Aligned,
   AlignedAt,
+  Array,
 }
 
 type TableEnvironment = readonly [layout: TableLayout, opening?: string, closing?: string];
@@ -84,7 +86,14 @@ const tableEnvironments: Record<string, TableEnvironment | undefined> =
     cases: [TableLayout.Cases, "{"],
     aligned: [TableLayout.Aligned],
     alignedat: [TableLayout.AlignedAt],
+    array: [TableLayout.Array],
   });
+
+const arrayCellStarts = {
+  l: '<mtd style="text-align:left;padding:0 0.5em">',
+  c: '<mtd style="text-align:center;text-align:-webkit-center;padding:0 0.5em">',
+  r: '<mtd style="text-align:right;text-align:-webkit-right;padding:0 0.5em">',
+};
 
 type LimitPlacement = "side" | "movable" | "fixed";
 
@@ -141,7 +150,11 @@ function fence(delimiter: string, form: "prefix" | "postfix"): string {
     ' fence="true" stretchy="true" symmetric="true" form="' + form + '" lspace="0" rspace="0"');
 }
 
-function tableCell(layout: TableLayout, column: number, body: string): string {
+function tableCell(layout: TableLayout, column: number, body: string, arrayStart?: string): string {
+  if (arrayStart !== undefined) {
+    const content = column === 0 ? TABLE_ROW_STRUT + row(body) : body;
+    return arrayStart + content + "</mtd>";
+  }
   if (layout === TableLayout.Aligned || layout === TableLayout.AlignedAt) {
     const spaced = layout === TableLayout.Aligned;
     if (column % 2 !== 0) {
@@ -154,9 +167,7 @@ function tableCell(layout: TableLayout, column: number, body: string): string {
       return '<mtd style="text-align:right;text-align:-webkit-right;padding-inline:0.5em 0">' +
         body + "</mtd>";
     }
-    const content = column === 0
-      ? '<mspace width="0" height="0.84em" depth="0.36em" aria-hidden="true"></mspace>' + row(body)
-      : body;
+    const content = column === 0 ? TABLE_ROW_STRUT + row(body) : body;
     return '<mtd style="text-align:right;text-align:-webkit-right;padding:0">' +
       content + "</mtd>";
   }
@@ -749,21 +760,27 @@ class Parser {
     const { source } = this;
     const alignedAt = layout === TableLayout.AlignedAt;
     const aligned = layout === TableLayout.Aligned || alignedAt;
-    if (aligned && this.skipSpace() === Code.OpenBracket) {
+    const array = layout === TableLayout.Array;
+    if ((aligned || array) && this.skipSpace() === Code.OpenBracket) {
       if (source.startsWith("[c]", this.position)) {
         this.position += 3;
+      } else if (array) {
+        throw new ParseError("Only centered array environments are supported", this.position);
       } else if (source.startsWith("[t]", this.position) || source.startsWith("[b]", this.position)) {
         throw new ParseError("Only centered aligned environments are supported", this.position);
       }
     }
 
-    const maxColumns = alignedAt ? this.readAlignedAtColumns() : layout === TableLayout.Cases ? 2 : Infinity;
+    const arrayColumns = array ? this.readArrayColumns() : undefined;
+    const maxColumns = arrayColumns?.length ??
+      (alignedAt ? this.readAlignedAtColumns() : layout === TableLayout.Cases ? 2 : Infinity);
     const cellStyle = aligned ? MathStyle.Display : MathStyle.Text;
+    const cellRoman = !array && roman;
     let rows = "";
     let cells = "";
     let column = 0;
     for (;;) {
-      const body = this.readList(End.Cell, depth, roman, cellStyle);
+      const body = this.readList(End.Cell, depth, cellRoman, cellStyle);
       const separator = this.position;
       const code = source.charCodeAt(separator);
       if (Number.isNaN(code)) throw new ParseError("Expected \\end{" + name + "}", separator);
@@ -771,10 +788,11 @@ class Parser {
         if (column + 1 === maxColumns) {
           const message = layout === TableLayout.Cases
             ? "A cases row can have at most two columns"
-            : "Too many columns in alignedat row";
+            : "Too many columns in " + name + " row";
           throw new ParseError(message, separator);
         }
-        cells += tableCell(layout, column++, body);
+        cells += tableCell(layout, column, body, arrayColumns?.[column]);
+        column++;
         this.position++;
         continue;
       }
@@ -784,7 +802,7 @@ class Parser {
         const rowStart = alignedAt && rows
           ? '<mtr style="border-top:0.3em solid transparent">'
           : "<mtr>";
-        rows += rowStart + cells + tableCell(layout, column, body) + "</mtr>";
+        rows += rowStart + cells + tableCell(layout, column, body, arrayColumns?.[column]) + "</mtr>";
       }
       if (closesTable) {
         this.position += 4;
@@ -796,7 +814,7 @@ class Parser {
         break;
       }
       if (rowBreak) {
-        if (this.readRowBreak(alignedAt) === Code.OpenBracket) {
+        if (this.readRowBreak(alignedAt || array) === Code.OpenBracket) {
           throw new ParseError("Optional row spacing is unsupported", this.position);
         }
       } else {
@@ -808,9 +826,36 @@ class Parser {
 
     const tableStart = alignedAt
       ? '<mtable scriptlevel="0" displaystyle="true" style="border-collapse:collapse">'
-      : '<mtable scriptlevel="0" displaystyle="' + (aligned ? "true" : "false") + '">';
+      : array
+        ? '<mtable scriptlevel="0" displaystyle="false" style="border-spacing:0">'
+        : '<mtable scriptlevel="0" displaystyle="' + (aligned ? "true" : "false") + '">';
     const table = tableStart + rows + "</mtable>";
     return opening ? row(fence(opening, "prefix") + table + fence(closing, "postfix")) : table;
+  }
+
+  private readArrayColumns(): string[] {
+    if (this.skipSpace() !== Code.OpenBrace) {
+      throw new ParseError("Expected a braced array column preamble", this.position);
+    }
+    this.position++;
+    const { source } = this;
+    const columns: string[] = [];
+    while (this.skipSpace() !== Code.CloseBrace) {
+      const symbol = source[this.position];
+      if (symbol === undefined) {
+        throw new ParseError("Expected } after the array column preamble", this.position);
+      }
+      if (symbol !== "l" && symbol !== "c" && symbol !== "r") {
+        throw new ParseError("Unsupported array column " + JSON.stringify(symbol), this.position);
+      }
+      columns.push(arrayCellStarts[symbol]);
+      this.position++;
+    }
+    if (columns.length === 0) {
+      throw new ParseError("Expected at least one array column", this.position);
+    }
+    this.position++;
+    return columns;
   }
 
   private readAlignedAtColumns(): number {
