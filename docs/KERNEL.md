@@ -396,6 +396,10 @@ recovery reports the error and uses zero. An unrecognized unit triggers a
 separate diagnostic. TeX assumes `pt` for dimensions and ordinary glue, or
 `mu` for math glue and math kerns. The rejected tokens remain in the input.
 
+When reading or assigning `\textfont`, `\scriptfont` or `\scriptscriptfont`,
+a missing family number or a value outside 0 through 15 reports an error.
+In a recovery mode TeX continues with family zero. Strict jobs stop at the error.
+
 If a symbol or extension font family lacks the
 required dimensions, TeX reports the error and discards the current math list.
 If a character uses an undefined `\textfont`, `\scriptfont`, or

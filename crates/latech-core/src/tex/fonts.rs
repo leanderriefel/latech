@@ -797,16 +797,12 @@ impl TexEngine<'_> {
     }
 
     fn read_math_font_family(&mut self, origin: Origin) -> Result<u8, CompileError> {
-        let value = self.read_integer(origin)?;
-        u8::try_from(value)
-            .ok()
-            .filter(|family| *family < 16)
-            .ok_or_else(|| {
-                self.source_map.error(
-                    origin,
-                    format!("Bad number ({value}): expected a math font family between 0 and 15"),
-                )
-            })
+        let value = self.scan_integer(origin, super::MissingNumber::Recover)?;
+        if (0..16).contains(&value) {
+            return Ok(value as u8);
+        }
+        self.recover_integer_range_error(IntegerRangeError::MathFontFamily(value), origin)?;
+        Ok(0)
     }
 
     /// Fetch a source font ID for a validated four-bit family number.

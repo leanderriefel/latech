@@ -44,7 +44,7 @@ const INCOMPATIBLE_MAG_HELP: &str = concat!(
     "I can handle only one magnification ratio per job. So I've\n",
     "reverted to the magnification you used earlier on this run.",
 );
-const FILE_STREAM_RANGE_HELP: &str = concat!(
+const FOUR_BIT_RANGE_HELP: &str = concat!(
     "Since I expected to read a number between 0 and 15,\n",
     "I changed this one to zero.",
 );
@@ -193,6 +193,7 @@ pub(super) enum IntegerRangeError {
     MathCharacter(i64),
     FontScale(i64),
     FileStream(i64),
+    MathFontFamily(i64),
 }
 
 pub(super) enum BoxError {
@@ -317,13 +318,24 @@ impl TexEngine<'_> {
                 value,
                 "Bad number",
                 "file stream number must be 0..15",
-                FILE_STREAM_RANGE_HELP,
+                FOUR_BIT_RANGE_HELP,
+            ),
+            IntegerRangeError::MathFontFamily(value) => (
+                value,
+                "Bad number",
+                "expected a math font family between 0 and 15",
+                FOUR_BIT_RANGE_HELP,
             ),
         };
         let recovery = self
             .runtime
             .active_error_recovery()
-            .ok_or_else(|| self.source_map.error(origin, fail_fast))?;
+            .ok_or_else(|| match error {
+                IntegerRangeError::MathFontFamily(_) => self
+                    .source_map
+                    .error(origin, format!("{message} ({value}): {fail_fast}")),
+                _ => self.source_map.error(origin, fail_fast),
+            })?;
         self.report_recovered_error(
             RecoverableError::BuiltIn {
                 message: format!("{message} ({value})"),
@@ -839,6 +851,11 @@ impl TexEngine<'_> {
 
         let mut context = String::new();
         self.append_diagnostic_context(&mut context, origin)?;
+        if custom_help.is_none() && !limit_reached {
+            // Built-in help starts with print_nl, so a wrap at the end of
+            // the context already supplies the line break.
+            context.pop();
+        }
         text.push_str(&print_diagnostic(&context, newlinechar, byte_print));
         let mut help_origin = None;
         if let Some((origin, help)) = custom_help {

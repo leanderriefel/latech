@@ -1531,6 +1531,10 @@ impl TexEngine<'_> {
             };
             let token = self.restore_token_alias(token);
             let matches = matches!(token.kind, TexTokenKind::Character(ch, catcode) if matches_catcode(catcode) && ch.eq_ignore_ascii_case(&expected));
+            if !matches && consumed.is_empty() {
+                self.unread(token);
+                return Ok(false);
+            }
             consumed.push(token);
             if !matches {
                 self.back_replay(consumed, false, origin)?;
