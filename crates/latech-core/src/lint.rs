@@ -29,11 +29,17 @@ impl LintPolicy {
     pub const DUPLICATE_LABEL: &str = "L0010";
     pub const UNDEFINED_LABEL: &str = "L0011";
     pub const DUPLICATE_COMMAND: &str = "L0012";
-    pub const CODES: [&str; 4] = [
+    pub const PACKAGE_POSITION: &str = "L0015";
+    pub const PACKAGE_OPTION_CLASH: &str = "L0016";
+    pub const INCOMPATIBLE_PACKAGES: &str = "L0017";
+    pub const CODES: [&str; 7] = [
         Self::CATEGORY_CHANGE,
         Self::DUPLICATE_LABEL,
         Self::UNDEFINED_LABEL,
         Self::DUPLICATE_COMMAND,
+        Self::PACKAGE_POSITION,
+        Self::PACKAGE_OPTION_CLASH,
+        Self::INCOMPATIBLE_PACKAGES,
     ];
 
     fn index(code: &str) -> Option<usize> {

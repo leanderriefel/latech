@@ -30,6 +30,8 @@ let sourceCapability = "checking";
 let sourceBundle;
 let sourceJournal = new Map();
 let supportsSourceFormatHandles = false;
+let supportsSourceFormatCapture = false;
+let formatBuilder;
 let preparedSourceFormat;
 let releasingSourceFormat;
 let probePending = false;
@@ -158,6 +160,7 @@ async function probeEngine() {
     setEngineState(result.backend);
     sourceCapability = result.supportsSourcePdf ? "ready" : "unsupported";
     supportsSourceFormatHandles = result.supportsSourceFormatHandles === true;
+    supportsSourceFormatCapture = result.supportsSourceFormatCapture === true;
   } catch (error) {
     setEngineState(error.backend);
     sourceCapability = error.code === "request" ? "unsupported" : "unavailable";
@@ -561,7 +564,15 @@ async function showSavedBundles(id, reportUnavailable = false) {
   }
 }
 
+function stopFormatBuild() {
+  formatBuilder?.dispose();
+  formatBuilder = undefined;
+  byId("cancel-format").hidden = true;
+  byId("download-format").disabled = false;
+}
+
 function beginBundleAction(message) {
+  stopFormatBuild();
   byId("saved-choices").disabled = true;
   byId("save-bundle").disabled = true;
   bundleFeedback(message);
@@ -586,6 +597,7 @@ function manageBundle() {
     return;
   }
   byId("save-bundle").hidden = !sourceBundle;
+  byId("download-format").hidden = !sourceBundle;
   bundleFeedback(sourceBundle ? "Current bundle " + sourceBundle.name + "." :
     "To save a local bundle after loading it, choose Change bundle.");
   bundleDialog.showModal();
@@ -594,17 +606,36 @@ function manageBundle() {
 
 async function loadBundle(read) {
   const id = beginBundleAction("Reading local bundle…");
+  let built;
+  async function makeFormat(input) {
+    if (!supportsSourceFormatCapture) throw new Error("This WebAssembly build cannot create formats. Choose a saved .ltf bundle.");
+    const {createEngineClient} = await workerModule;
+    if (id !== bundleLoadRequest || !bundleDialog.open) throw new Error("Format build canceled.");
+    bundleFeedback("Building " + input.outputPath + " from " + input.path + " in this browser…");
+    byId("cancel-format").hidden = false;
+    byId("download-format").disabled = true;
+    formatBuilder = createEngineClient();
+    try {
+      const snapshot = await formatBuilder.request("make-source-format", input);
+      built = snapshot.path;
+      return snapshot;
+    } finally {
+      if (id === bundleLoadRequest) stopFormatBuild();
+    }
+  }
   try {
-    const bundle = await read();
+    const bundle = await read(makeFormat);
     if (id !== bundleLoadRequest || !bundleDialog.open) return;
     replaceSourceBundle(bundle);
     bundleDialog.close();
     clearBuild();
     sourceChanged();
-    status("Loaded " + bundle.name + ". Compile to preview.");
+    status(built ? "Built " + built + ". Compile to preview or choose Change bundle to download it." :
+      "Loaded " + bundle.name + ". Compile to preview.");
   } catch (error) {
     if (id === bundleLoadRequest && bundleDialog.open) {
-      bundleFeedback(error.message, true);
+      const path = error.diagnostics?.[0]?.path;
+      bundleFeedback(path ? path + ": " + error.message : error.message, true);
       void showSavedBundles(id);
     }
   }
@@ -713,12 +744,11 @@ function deleteFile() {
   byId("file-menu").querySelector("summary").focus();
 }
 
-function downloadSource() {
-  fileMenu.open = false;
+function download(path, blob) {
   const link = document.createElement("a");
-  const url = URL.createObjectURL(new Blob([project.files.get(project.active)], {type: "text/plain;charset=utf-8"}));
+  const url = URL.createObjectURL(blob);
   link.href = url;
-  link.download = fileName(project.active);
+  link.download = fileName(path);
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -783,14 +813,25 @@ byId("manage-source-bundle").addEventListener("click", manageBundle);
 byId("save-bundle").addEventListener("click", () => {
   updateSavedBundles(() => saveBundle(sourceBundle), "Saved a copy of " + sourceBundle.name + " in this browser.");
 });
-bundleDialog.addEventListener("close", () => { ++bundleLoadRequest; });
+byId("download-format").addEventListener("click", () => {
+  const path = sourceBundle.format.path;
+  download(path, sourceBundle.inputs.get(path));
+});
+byId("cancel-format").addEventListener("click", () => {
+  const id = beginBundleAction("Format build canceled.");
+  void showSavedBundles(id);
+});
+bundleDialog.addEventListener("close", () => {
+  ++bundleLoadRequest;
+  stopFormatBuild();
+});
 for (const [action, picker, folder] of [["choose-bundle-folder", "bundle-folder-input", true], ["choose-bundle-files", "bundle-files-input", false]]) {
   const input = byId(picker);
   byId(action).addEventListener("click", () => input.click());
   input.addEventListener("change", () => {
     const selected = Array.from(input.files);
     input.value = "";
-    if (selected.length) loadBundle(() => readSourceBundle(selected, folder));
+    if (selected.length) loadBundle(makeFormat => readSourceBundle(selected, folder, makeFormat));
   });
 }
 byId("view-problems").addEventListener("click", showProblems);
@@ -812,7 +853,10 @@ for (const button of fileDialog.querySelectorAll("[data-close-dialog]")) {
 byId("new-file").addEventListener("click", () => beginFileDialog(null));
 byId("rename-file").addEventListener("click", () => beginFileDialog(project.active));
 byId("delete-file").addEventListener("click", confirmDelete);
-byId("download-file").addEventListener("click", downloadSource);
+byId("download-file").addEventListener("click", () => {
+  fileMenu.open = false;
+  download(project.active, new Blob([project.files.get(project.active)], {type: "text/plain;charset=utf-8"}));
+});
 byId("file-form").addEventListener("submit", addOrRename);
 deleteDialog.addEventListener("close", deleteFile);
 for (const [action, picker, folder] of [["import-files", "file-import", false], ["import-folder", "folder-import", true]]) {

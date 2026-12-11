@@ -1,6 +1,6 @@
 //! Read-only inspection of the live semantic lists and retained box graphs.
 
-use super::boxes::{BoxKind, BoxNode, Builder, GlueKind, GlueSign, SemanticMode, TexBox};
+use super::boxes::{BoxKind, BoxNode, Builder, GlueKind, GlueSign, KernKind, SemanticMode, TexBox};
 use super::diagnostics::MAX_DIAGNOSTIC_BYTES;
 use super::dimensions::{Glue, print_scaled};
 use super::leaders::{LeaderBody, LeaderKind};
@@ -70,6 +70,22 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "TeX list diagnostic exceeds 1 MiB")
         })?;
+        Ok(display.text)
+    }
+
+    pub(super) fn deleted_discretionary_diagnostic(
+        &self,
+        nodes: &[BoxNode],
+        origin: Origin,
+    ) -> Result<String, CompileError> {
+        let mut display = ListDisplay::new(self);
+        display
+            .write_str("The following discretionary sublist has been deleted:")
+            .and_then(|_| display.nodes(nodes))
+            .map_err(|_| {
+                self.source_map
+                    .error(origin, "TeX list diagnostic exceeds 1 MiB")
+            })?;
         Ok(display.text)
     }
 
@@ -435,11 +451,17 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                     }
                 })
             }
-            BoxNode::Kern {
-                width, explicit, ..
-            } => {
-                self.escaped(if *explicit { "kern " } else { "kern" })?;
-                self.write_str(&print_scaled(*width))
+            BoxNode::Kern { width, kind, .. } => {
+                self.escaped(if *kind == KernKind::Normal {
+                    "kern"
+                } else {
+                    "kern "
+                })?;
+                self.write_str(&print_scaled(*width))?;
+                if *kind == KernKind::Accent {
+                    self.write_str(" (for accent)")?;
+                }
+                Ok(())
             }
             BoxNode::Penalty { value, .. } => {
                 self.escaped("penalty ")?;

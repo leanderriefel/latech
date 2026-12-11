@@ -191,3 +191,28 @@ its row count, including horizontal rules. Row spacing is limited to
 Use the separate LaTech compiler for documents and broader TeX execution.
 Native MathML spacing and glyph metrics can vary by browser and installed math
 fonts.
+
+## Compare MathML in local browsers
+
+Build the package as above. Supply a trusted local KaTeX 0.19.1 package
+directory containing `package.json` and `dist/katex.mjs`. From
+`packages/latech-fast-math`, choose a new HTML filename in an existing
+directory outside the package.
+
+```sh
+node bench/browser.mjs /path/to/node_modules/katex /tmp/fast-math.html
+```
+
+Open the file directly in each browser on the same machine. The file embeds
+both modules and runs offline. Keep the tab in front, use the same zoom and
+window size, and run one browser at a time. Select **Save measurements and
+sources** after each run. Keep each JSON file with its browser version.
+
+The page compares both public rendering methods on matching MathML structures.
+It reports first calls on fresh module imports separately from warm calls.
+The JSON includes the exact inputs, exclusions, module hashes, normalized
+MathML, sample order and raw times. A mismatch stops the comparison and
+leaves the error available for download.
+
+See the [browser measurements](../../docs/PERFORMANCE.md#fast-math-in-browsers)
+for the scope and timing method.

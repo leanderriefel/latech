@@ -25,6 +25,70 @@ serialization benchmarks identify local bottlenecks; their ratios do not measure
 compiler speed. Initialization and the restored job must both remain visible:
 an in-memory format benchmark cannot stand in for a cold CLI invocation.
 
+## Fast Math in browsers
+
+The [offline comparison](../packages/latech-fast-math/README.md#compare-mathml-in-local-browsers)
+checks Fast Math against KaTeX 0.19.1 with `output: "mathml"` and
+`throwOnError: true`. The warm layout ranges overlap in all three browsers.
+These measurements leave the layout ranking unresolved.
+
+The run used the Fast Math source at `b42e1a5`, TypeScript 5.1.6 and Node
+24.19.0 on a shared Windows x64 Ryzen 9 3900X. Headless browsers ran one at
+a time at 1280 × 940 and device scale 1. Firefox and WebKit were Playwright
+builds. WebKit here does not qualify Safari. Each cell gives the median and
+range in microseconds per call over ten pairs, alternating which renderer
+ran first. Each warm sample contributes one batch average.
+
+| Browser | Operation | Fast Math | KaTeX |
+| --- | --- | ---: | ---: |
+| Chrome 158.0.8127.109 | First string | 800 (700–1,100) | 3,150 (2,500–3,800) |
+| | First layout | 1,450 (1,100–1,900) | 3,800 (3,100–4,500) |
+| | Warm string | 2.43 (1.98–2.88) | 32.32 (27.27–39.64) |
+| | Warm layout | 348 (316–485) | 400 (343–575) |
+| Firefox 155.0 | First string | 0 (0–1,000) | 1,000 (0–2,000) |
+| | First layout | 1,000 (0–2,000) | 2,500 (2,000–4,000) |
+| | Warm string | 3.22 (2.60–4.90) | 49.02 (40.44–57.60) |
+| | Warm layout | 789 (637–941) | 931 (794–1,098) |
+| WebKit 26.0 | First string | 0 (0–1,000) | 2,000 (1,000–3,000) |
+| | First layout | 2,000 (1,000–2,000) | 3,000 (2,000–5,000) |
+| | Warm string | 4.67 (3.37–5.82) | 45.34 (33.09–60.05) |
+| | Warm layout | 971 (784–1,275) | 1,162 (912–1,422) |
+
+A zero means the call finished within one timer tick. Each first call uses
+the display quadratic formula and a fresh module URL. The report records
+import time separately. The page, fonts and browser caches are already warm.
+This excludes browser startup, file loading and network time.
+
+Warm string batches double the number of corpus passes per renderer during
+calibration until one batch takes at least 35 ms. The timer includes
+`renderToString` and a checksum over string lengths and middle characters.
+After one warmup pass, each warm layout batch renders the corpus once.
+Each timed call uses `render` in an empty, attached element and reads its
+bounds to force layout. This includes parsing and DOM work. It excludes
+clearing the elements, output checks and paint. A separate Chrome profile
+recorded 2,730 layouts across the whole page run, including validation.
+The string and layout timings measure different calls and cannot be added.
+
+The [corpus selector](../packages/latech-fast-math/bench/browser.mjs) starts
+with 144 Node benchmark inputs and 16 additional cases, including macros,
+matrices, an array and aligned equations. It excludes 39 cases with named
+operators, one with a thin space and 18 with inline movable limits. The
+renderers encode those operations differently. The remaining 69 inline and
+33 display cases use the same source and mode on both sides.
+
+Before timing, the page compares ordered MathML elements and token text for
+both APIs. It checks display mode, nonempty geometry and fraction stacking.
+It rechecks every timed layout after the batch. Normalization removes source
+annotations, redundant rows and hidden zero-width array struts, and treats
+style wrappers as rows. Other presentation attributes, spacing and pixel
+equality fall outside the check. KaTeX still produces its wrappers and
+annotations inside the timer. The results apply only to this shared subset.
+
+The SHA-256 of the ordered input JSON was
+`ea224cb712ceb2c7885886e65585962c600a5870e5821c618b8837d664bc33f4`.
+All three reports had the same SHA-256 for `JSON.stringify(normalizedMathML)`,
+`1dba6162d8df5b07e3a014d610258697d7452c4fcc0dd1ccca3f496dd3cf58b1`.
+
 ## Fast Math arrays
 
 The array renderer now supports rules, spanning cells and matrix controls.

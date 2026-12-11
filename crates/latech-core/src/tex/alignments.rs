@@ -1091,42 +1091,13 @@ impl TexEngine<'_> {
         if matches!(token.kind, TexTokenKind::Space) {
             return Ok(true);
         }
-        let assignment = !frozen
-            && (self.count_meaning(token.kind).is_some()
-                || self.tok_meaning(token.kind).is_some()
-                || self.measurement_meaning(token.kind).is_some()
-                || self.font_meaning(token.kind).is_some()
-                || match self.primitive_meaning(token.kind) {
-                    Some(
-                        Primitive::Relax
-                        | Primitive::NoexpandRelax
-                        | Primitive::Parameter(_)
-                        | Primitive::Hyphenation(_)
-                        | Primitive::Def
-                        | Primitive::Gdef
-                        | Primitive::Edef
-                        | Primitive::Xdef
-                        | Primitive::Global
-                        | Primitive::Long
-                        | Primitive::Outer
-                        | Primitive::Protected
-                        | Primitive::Let
-                        | Primitive::Catcode
-                        | Primitive::Count
-                        | Primitive::Advance
-                        | Primitive::Multiply
-                        | Primitive::Divide,
-                    ) => true,
-                    Some(Primitive::Box(command)) => command.assignment(),
-                    Some(Primitive::Runtime(command)) => command.assignment(),
-                    Some(Primitive::Character(command)) => command.assignment(),
-                    Some(Primitive::Font(command)) => command.assignment(),
-                    Some(Primitive::Dimension(command)) => command.assignment(),
-                    Some(Primitive::Extra(command)) => command.assignment(),
-                    Some(Primitive::Expansion(command)) => command.internal_integer(),
-                    _ => false,
-                });
-        if assignment {
+        if !frozen
+            && (self.starts_assignment(token.kind)
+                || matches!(
+                    self.primitive_meaning(token.kind),
+                    Some(Primitive::Relax | Primitive::NoexpandRelax)
+                ))
+        {
             return Ok(false);
         }
         if matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift)) {

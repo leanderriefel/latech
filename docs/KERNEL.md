@@ -407,14 +407,30 @@ If a character uses an undefined `\textfont`, `\scriptfont`, or
 formula closes. It clears only that character field. The surrounding spacing
 and scripts remain. An undefined accent leaves its base intact.
 
+The math-field scanner expands tokens and skips spaces and `\relax`.
+A character, `\char`, `\mathchar`, `\delimiter` or a character definition can
+supply a single field. Other input requires a braced subformula. Recovery
+inserts a missing opening brace and reads the offending token again inside
+the new group. A closing math shift, `\right` or `\middle` can supply a missing
+right brace before the closing command runs. TeX restores local definitions
+and runs `\aftergroup` tokens before looking up that command again.
+
+A repeated superscript or subscript attaches to a new empty atom. Recovery
+reports and ignores a misplaced `\limits`, `\nolimits` or `\displaylimits`.
 An extra right brace at the outer level of a formula reports an error and
 is discarded. The formula stays open until the closing math shift.
+
+Each `\discretionary` argument runs in its own restricted horizontal list.
+At the first invalid node, recovery reports and discards the rest of that
+argument. In math mode, a nonempty third argument triggers a separate
+diagnostic and is discarded. The first two arguments remain available at
+a line break. Strict jobs stop at the first error.
 
 When `\halign` starts inside an explicit group at the outer level of a
 display, recovery inserts `\endgroup`. The engine runs any `\aftergroup`
 tokens before looking up the alignment command again. If a formula precedes
 the alignment in the display, recovery reports the error and discards that
-formula. An unfinished math field still stops execution.
+formula.
 
 Recovery substitutes zero for a missing `\setbox` register number. After a
 display alignment, TeX scans the register and optional equals sign, reports
@@ -653,6 +669,15 @@ identities for source definitions, snapshots and meaning inspection. Delimiters
 and radicals execute through the source math list with actual font metrics, as
 do math accents with their skew/variant and script-transfer rules. The native
 symbolic math renderer remains a separate frontend.
+
+In source paragraphs and restricted horizontal lists, `\accent` takes the
+accent glyph from the current font. Intervening assignments can select a
+different font for the base character. The engine honors `\global` and
+`\afterassignment` during that scan. In a formula, recovery reports a text
+accent and processes it as `\mathaccent`.
+
+Source math accepts `\vrule` with the usual rule dimensions. Explicit height
+and depth contribute to the size of surrounding variable delimiters.
 
 Source `\left`, `\right` and e-TeX `\middle` execute real delimiter groups.
 Each middle boundary finishes its current fraction segment, unsaves that group

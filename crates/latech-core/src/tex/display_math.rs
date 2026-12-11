@@ -1,6 +1,6 @@
 //! TeX82 init_math/after_math display geometry and vertical-list construction.
 use super::TexEngine;
-use super::boxes::{BoxKind, BoxNode, Builder, GlueKind, GlueSign, NoBreakNodes, Packing, TexBox};
+use super::boxes::{BoxNode, GlueKind, GlueSign, KernKind, NoBreakNodes, Packing, TexBox};
 use super::dimensions::RegisterKind;
 use super::fonts::MathFontSize;
 use super::parameters::GlueParameter;
@@ -93,35 +93,6 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    pub(super) fn pack_display_nodes(
-        &mut self,
-        nodes: Vec<BoxNode>,
-        packing: Packing,
-        origin: Origin,
-    ) -> Result<Rc<TexBox>, CompileError> {
-        self.pack_box(
-            Builder {
-                mode_entry: Default::default(),
-                kind: BoxKind::Horizontal,
-                paragraph: false,
-                adjusted_marks: false,
-                nodes,
-                word: Vec::new(),
-                word_left_boundary: true,
-                language: 0,
-                prevdepth: -65_536_000,
-                prev_graf: 0,
-                spacefactor: 1_000,
-                body_depth: 0,
-                packing_max_depth: 0,
-            },
-            packing,
-            0,
-            origin,
-        )
-        .map(Rc::new)
-    }
-
     pub(super) fn append_display_formula(
         &mut self,
         nodes: Option<Vec<BoxNode>>,
@@ -141,7 +112,7 @@ impl TexEngine<'_> {
             }
         }
         let starts_with_glue = matches!(nodes.first(), Some(BoxNode::Glue { .. }));
-        let mut formula = self.pack_display_nodes(nodes, Packing::Natural, origin)?;
+        let mut formula = self.pack_horizontal_nodes(nodes, Packing::Natural, origin)?;
         let migrated = self.collect_box_adjustments(formula, origin)?;
         formula = migrated.value;
         let mut width = formula.width;
@@ -167,8 +138,11 @@ impl TexEngine<'_> {
                 (width > line).then_some(line)
             };
             if let Some(target) = target {
-                formula =
-                    self.pack_display_nodes(formula.nodes.to_vec(), Packing::To(target), origin)?;
+                formula = self.pack_horizontal_nodes(
+                    formula.nodes.to_vec(),
+                    Packing::To(target),
+                    origin,
+                )?;
                 width = formula.width;
             }
         }
@@ -211,7 +185,7 @@ impl TexEngine<'_> {
             let number = Rc::clone(&number.as_ref().expect("number width").0);
             let kern = BoxNode::Kern {
                 width: line - width - number_width - displacement,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             };
             let (first, last) = if left {
@@ -220,7 +194,7 @@ impl TexEngine<'_> {
             } else {
                 (formula, number)
             };
-            formula = self.pack_display_nodes(
+            formula = self.pack_horizontal_nodes(
                 vec![
                     BoxNode::Box {
                         value: first,

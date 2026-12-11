@@ -5,6 +5,10 @@ export function retainedFormatCharge(byteLength) {
   return byteLength <= MAX_SOURCE_BYTES ? byteLength : 0;
 }
 const MAX_SOURCE_FILES = 1024;
+const captureFields = new Set([
+  "source", "path", "outputPath", "files", "binaryFiles", "searchRoots", "managedOutputs",
+  "inputMode", "pdftexCompat", "maxTokens", "clock",
+]);
 
 export class RequestError extends Error {
   constructor(code, message) {
@@ -99,20 +103,36 @@ export function checkSourcePayload(request, retainedBytes) {
     throw new RequestError("request", "Source-format compilation requires a format with a path and bytes");
   }
   checkSourcePasses(request);
-  const { source, format, files, binaryFiles } = request;
+  const { format } = request;
   if (retainedBytes === undefined) {
     checkFormatPath(format);
   } else if (Object.hasOwn(request, "format")) {
     throw new RequestError("request", "A retained-format job must omit format bytes");
   }
+  const count = sourceBudget(retainedFormatCharge(retainedBytes ?? 0));
+  if (retainedBytes === undefined) count(format.bytes, "format.bytes");
+  checkInputs(request, count);
+}
+
+export function checkCaptureFields(request) {
+  if (!isRecord(request)) throw new RequestError("request", "initialization must describe a virtual TeX project.");
+  for (const key of Object.keys(request)) {
+    if (!captureFields.has(key)) throw new RequestError("request", "Unknown initialization field " + key + ".");
+  }
+}
+
+export function checkSourceCapture(request) {
+  checkCaptureFields(request);
+  checkInputs(request, sourceBudget());
+}
+
+function checkInputs({ source, files, binaryFiles }, count) {
   const sources = pathsIn(files, "files");
   const binaries = pathsIn(binaryFiles, "binaryFiles");
   if (sources.length + binaries.length > MAX_SOURCE_FILES) {
     throw new RequestError("inputLimit", `Source-format projects are limited to ${MAX_SOURCE_FILES} virtual input files`);
   }
 
-  const count = sourceBudget(retainedFormatCharge(retainedBytes ?? 0));
-  if (retainedBytes === undefined) count(format.bytes, "format.bytes");
   count(source, "source", true);
   for (const path of sources) count(files[path], `Source file ${JSON.stringify(path)}`, true);
   for (const path of binaries) count(binaryFiles[path], `Binary file ${JSON.stringify(path)}`);

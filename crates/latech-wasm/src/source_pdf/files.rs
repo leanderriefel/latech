@@ -243,6 +243,22 @@ impl ProjectFiles {
         Ok(())
     }
 
+    /// Names in a VF packet share TeX's job-relative metric search.
+    pub(super) fn virtual_font_resource(
+        &mut self,
+        map: &mut SourceMap,
+        name: &str,
+    ) -> Result<Option<BinaryInputSource>, String> {
+        let main = map
+            .main_source()
+            .ok_or("job source map has no main input")?;
+        let source = self.try_load_binary(&main.path, name)?;
+        if let Some(resource) = &source {
+            Self::record_resource(map, resource);
+        }
+        Ok(source)
+    }
+
     /// Font programs and PostScript resources use explicit virtual paths.
     /// No source-controlled directory or fallback search participates.
     pub(super) fn read_resource(
@@ -261,6 +277,11 @@ impl ProjectFiles {
             ));
         }
         let resource = self.files.load_binary("", path)?;
+        Self::record_resource(map, &resource);
+        Ok(resource)
+    }
+
+    fn record_resource(map: &mut SourceMap, resource: &BinaryInputSource) {
         if !map
             .binary_sources
             .iter()
@@ -274,7 +295,6 @@ impl ProjectFiles {
                 loaded_from: map.main_origin(),
             });
         }
-        Ok(resource)
     }
 
     /// Only successful jobs expose staged writes. A virtual path can alias an

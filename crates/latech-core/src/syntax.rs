@@ -9,6 +9,7 @@ use std::ops::Range;
 use crate::{Diagnostic, Lexer, LintPolicy, Severity, Span, Token, TokenKind};
 
 mod citations;
+mod packages;
 pub use citations::{
     BibItem, BibliographyKind, BibliographyResource, CitationCall, CitationSlot, CitationSlotKind,
     CitationSyntax,
@@ -1748,6 +1749,7 @@ pub fn parse(source: &str) -> SyntaxTree {
         symbols: Vec::new(),
     };
     let scopes = build_nodes(&mut tree, source, &regions, &body_opens, &text_opens);
+    packages::check(&mut tree, source);
     symbols_and_semantics(&mut tree, source, &scopes, &regions, &body_opens, &mates);
     for token in &tree.tokens {
         if token.kind == TokenKind::Command

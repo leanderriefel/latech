@@ -1,6 +1,6 @@
 //! Native font identities and TeX font metrics. A TFM never substitutes a visual face.
 
-use super::boxes::{FontGlyph, GlyphComponents};
+use super::boxes::{FontGlyph, GlyphComponents, KernKind};
 use super::diagnostics::IntegerRangeError;
 use super::dimensions::{Flex, Glue};
 use super::format::CaptureProfile;
@@ -1979,7 +1979,7 @@ impl TexEngine<'_> {
                 }
                 Slot::Kern(width, origin) => Some(BoxNode::Kern {
                     width,
-                    explicit: false,
+                    kind: KernKind::Normal,
                     origin,
                 }),
                 Slot::Disc(origin) => Some(BoxNode::Discretionary {

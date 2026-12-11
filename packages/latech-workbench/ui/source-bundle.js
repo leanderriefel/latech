@@ -1,4 +1,6 @@
-import {MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, checkSourcePasses, retainedFormatCharge} from "../engine/source-request.js";
+import {
+  MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, checkCaptureFields, checkSourcePasses, retainedFormatCharge,
+} from "../engine/source-request.js";
 import {canonicalPath, fileName} from "./project.js";
 
 const manifestName = "latech-source.json";
@@ -8,7 +10,7 @@ const options = [
   "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs",
   "rerun", "maxPasses", "bibtex", "maxTokens", "clock", "paper",
 ];
-const manifestFields = new Set(["version", "name", "format", "files", "binaryFiles", ...options]);
+const manifestFields = new Set(["version", "name", "format", "initialization", "files", "binaryFiles", ...options]);
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -99,6 +101,9 @@ async function readManifest(file) {
   for (const key of Object.keys(value)) {
     if (!manifestFields.has(key)) throw new Error("Unknown manifest field " + key + ".");
   }
+  if (Object.hasOwn(value, "format") === Object.hasOwn(value, "initialization")) {
+    throw new Error("Specify exactly one of format or initialization in " + manifestName + ".");
+  }
   if (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) {
     throw new Error("name must be a nonempty string.");
   }
@@ -110,40 +115,18 @@ async function readManifest(file) {
   return value;
 }
 
-export async function readSourceBundle(selected, folder) {
-  return parseBundle(filesByPath(selected, folder));
+export async function readSourceBundle(selected, folder, makeFormat) {
+  return parseBundle(filesByPath(selected, folder), makeFormat);
 }
 
-async function parseBundle(files) {
-  const manifestFile = files.get(manifestName);
-  if (!manifestFile) throw new Error("Choose a bundle containing " + manifestName + " at its root.");
-  const manifest = await readManifest(manifestFile);
-  const formatPath = checkedPath(manifest.format, "format");
-  if (!formatPath.toLowerCase().endsWith(".ltf")) throw new Error("The format must be a saved .ltf file.");
-  const formatFile = files.get(formatPath);
-  if (!formatFile || formatFile.size === 0) throw new Error("The saved format " + formatPath + " is missing or empty.");
-  if (formatFile.size > MAX_RETAINED_FORMAT_BYTES) throw new Error("The retained format exceeds 96 MiB.");
-
+function resources(manifest, files) {
   const claimed = new Set();
   const text = resourceMappings(manifest.files, "files", files, claimed);
   const binary = resourceMappings(manifest.binaryFiles, "binaryFiles", files, claimed);
   if (claimed.size > maxResources) throw new Error("A source bundle can contain up to 1024 virtual resources.");
-  const formatCharge = retainedFormatCharge(formatFile.size);
-  let resourceBytes = 0;
-  const inputs = new Map([[manifestName, manifestFile], [formatPath, formatFile]]);
-  for (const [, file, path] of [...text, ...binary]) {
-    resourceBytes += file.size;
-    inputs.set(path, file);
-  }
-  const jobBytes = formatCharge + resourceBytes;
-  if (jobBytes > MAX_SOURCE_BYTES) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
-
-  const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
-  const managedOutputs = managedOutputPaths(manifest.managedOutputs);
-  if (manifest.managedOutputs !== undefined) settings.managedOutputs = Array.from(managedOutputs);
-  for (const key of ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"]) {
-    if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
-  }
+  const entries = [...text, ...binary];
+  const inputs = new Map(entries.map(([, file, path]) => [path, file]));
+  const resourceBytes = entries.reduce((sum, [, file]) => sum + file.size, 0);
   const loaded = new Map();
   function bytes(file) {
     if (!loaded.has(file)) {
@@ -154,10 +137,76 @@ async function parseBundle(files) {
   async function contents(entries) {
     return Object.fromEntries(await Promise.all(entries.map(async ([path, file]) => [path, await bytes(file)])));
   }
-  const formatInput = formatCharge === 0
-    ? Promise.resolve({path: formatPath, file: formatFile})
-    : bytes(formatFile).then(data => ({path: formatPath, bytes: data}));
-  const [format, textFiles, binaryFiles] = await Promise.all([formatInput, contents(text), contents(binary)]);
+  async function read() {
+    const [files, binaryFiles] = await Promise.all([contents(text), contents(binary)]);
+    return {files, binaryFiles};
+  }
+  return {claimed, inputs, resourceBytes, read, bytes};
+}
+
+async function buildFormat(init, files, outputPath, makeFormat) {
+  if (!makeFormat) throw new Error("A saved bundle must contain a captured .ltf file.");
+  const sourcePath = checkedPath(init.source, "initialization.source");
+  const source = files.get(sourcePath);
+  if (!source?.size) throw new Error("Initialization file " + sourcePath + " is missing or empty.");
+  const path = init.path === undefined ? sourcePath : checkedPath(init.path, "initialization.path");
+  const dependencies = resources(init, files);
+  if (dependencies.claimed.has(path) || dependencies.claimed.has(outputPath) || path === outputPath) {
+    throw new Error("Initialization source, resources and output must use distinct virtual paths.");
+  }
+  if (source.size + dependencies.resourceBytes > MAX_SOURCE_BYTES) {
+    throw new Error("Initialization inputs exceed the 64 MiB job limit.");
+  }
+  const request = {...init, path, outputPath};
+  for (const key of ["searchRoots", "managedOutputs"]) {
+    if (init[key] === undefined) continue;
+    if (!Array.isArray(init[key])) throw new Error("initialization." + key + " must be an array of paths.");
+    request[key] = init[key].map(value => checkedPath(value, "initialization." + key));
+  }
+  const [buffer, inputs] = await Promise.all([source.arrayBuffer(), dependencies.read()]);
+  return makeFormat({...request, source: new Uint8Array(buffer), ...inputs});
+}
+
+async function parseBundle(files, makeFormat) {
+  let manifestFile = files.get(manifestName);
+  if (!manifestFile) throw new Error("Choose a bundle containing " + manifestName + " at its root.");
+  const {initialization, ...manifest} = await readManifest(manifestFile);
+  if (initialization !== undefined) {
+    checkCaptureFields(initialization);
+    manifest.format = initialization.outputPath === undefined ? "kernel.ltf" : initialization.outputPath;
+  }
+  const formatPath = checkedPath(manifest.format, "format");
+  if (!formatPath.toLowerCase().endsWith(".ltf")) throw new Error("The format path must end in .ltf.");
+  const {claimed, inputs, resourceBytes, read, bytes} = resources(manifest, files);
+  if (resourceBytes > MAX_SOURCE_BYTES) throw new Error("Bundle resources exceed the 64 MiB job limit.");
+  const settings = Object.fromEntries(options.filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
+  const managedOutputs = managedOutputPaths(manifest.managedOutputs);
+  if (manifest.managedOutputs !== undefined) settings.managedOutputs = Array.from(managedOutputs);
+  for (const key of ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"]) {
+    if (settings[key] !== undefined) settings[key] = bindings(manifest, key, claimed);
+  }
+
+  let formatFile = files.get(formatPath);
+  let captured;
+  if (initialization) {
+    if (inputs.has(formatPath) || claimed.has(formatPath) || inputs.has(manifestName)) {
+      throw new Error("PDF resources must be separate from the manifest and captured format.");
+    }
+    manifestFile = new Blob([JSON.stringify(manifest)], {type: "application/json"});
+    if (manifestFile.size > maxManifestBytes) throw new Error(manifestName + " exceeds 1 MiB.");
+    captured = await buildFormat(initialization, files, formatPath, makeFormat);
+    formatFile = new Blob([captured.bytes]);
+  }
+  if (!formatFile?.size) throw new Error("The saved format " + formatPath + " is missing or empty.");
+  if (formatFile.size > MAX_RETAINED_FORMAT_BYTES) throw new Error("The retained format exceeds 96 MiB.");
+  const formatCharge = retainedFormatCharge(formatFile.size);
+  const jobBytes = formatCharge + resourceBytes;
+  if (jobBytes > MAX_SOURCE_BYTES) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
+  inputs.set(manifestName, manifestFile);
+  inputs.set(formatPath, formatFile);
+  const formatInput = formatCharge === 0 ? undefined : captured?.bytes ?? bytes(formatFile);
+  const [data, contents] = await Promise.all([formatInput, read()]);
+  const format = data ? {path: formatPath, bytes: data} : {path: formatPath, file: formatFile};
   return {
     name: manifest.name?.trim() ?? fileName(formatPath),
     resourceCount: claimed.size,
@@ -165,8 +214,7 @@ async function parseBundle(files) {
     jobBytes,
     inputs,
     format,
-    files: textFiles,
-    binaryFiles,
+    ...contents,
     managedOutputs,
     settings,
   };

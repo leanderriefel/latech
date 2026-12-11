@@ -147,6 +147,16 @@ impl TexFormat {
         engine.input_bytes = self.input_bytes + source_len;
         engine.name_ids = self.name_ids.clone();
         engine.bindings = self.bindings.clone();
+        let accent = Primitive::Character(characters::Command::Accent);
+        if !engine.primitive_labels.iter().any(|&(p, _)| p == accent) {
+            let id = engine.intern("accent");
+            engine.primitive_labels.push((accent, id));
+            if engine.bindings.get(&Key::Control(id)).is_none() {
+                engine
+                    .bindings
+                    .insert(Key::Control(id), Meaning::Primitive(accent));
+            }
+        }
         engine.counts = self.counts.clone();
         engine.counts.extend(clock);
         engine.next_count = self.next_count;

@@ -1371,7 +1371,7 @@ Supply up to 16 explicit maps, with a combined limit of 64 MiB. The indexed
 lookup loads at most one aggregate. Each file is limited to 16 MiB and each
 map group to 262,144 records. Selected records are limited to 65,535 bytes.
 Selected names and filenames must be UTF-8 and at most 1024 bytes. This support
-does not execute arbitrary font-map PostScript or implement virtual fonts.
+rejects arbitrary font-map PostScript.
 
 The syntax comes from the [dvips manual, section 6.4](https://tug.ctan.org/systems/doc/dvips/dvips.html#psfonts_002emap).
 
@@ -1409,6 +1409,57 @@ Poppler's extractor honors this override. The installed pypdf extractor ignores
 empty ActualText and still falls back to inserted glyph names; empty ownership
 therefore depends on reader support for replacement text. Nonempty original
 ligature sequences remain ordinary ToUnicode mappings.
+
+### TeX virtual fonts
+
+A virtual font supplies a short DVI program for each character. TeX lays out
+the paragraph using the outer font's TFM. The driver plays the selected
+program at the character origin, then resumes at the position TeX chose.
+For example, the following article uses Times with the T1 encoding, a
+multi-glyph ligature, a composed accent and a character drawn with rules.
+
+```tex
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{times}
+\begin{document}
+AV office fi \u{A} \textvisiblespace{}
+\end{document}
+```
+
+Save it as `job.tex` and use a [stock format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format).
+
+```powershell
+latech source-pdf job.tex --format pdflatex.ltf --texlive-root D:/texlive/2026 --max-tokens 32000000 --managed-output job.aux
+```
+
+An explicit PFB or matching map entry takes precedence. Without one, the
+driver searches for `ptmr8t.vf` by basename in the job directory, include
+directories and supplied `fonts/vf` indexes. Its local font `ptmr8r` needs
+`ptmr8r.tfm` and a paint binding. TeX Live's map selects `utmr8a.pfb` and
+`8r.enc`. Apply encoding and glyph-name overrides to the physical font.
+The source map records the resources actually read and publication protects
+them from replacement. The browser library uses the same packet engine on
+caller-supplied bytes.
+
+The driver parses short and long packets for 8-bit TFM slots. It validates
+design sizes, nonzero checksums and used widths, scales movement registers
+and rules in TeX units, and handles local font changes, nested packets,
+push, pop, set and put. Each used packet is compiled once per font instance.
+Specials follow the selected backend's policy. A packet cannot select the
+document paper size. A missing-glyph warning special therefore still fails
+on the native backend. Direct composites can extract as separate physical
+accent and base characters. Ligature components preserve source text, so
+two hyphens can extract as two hyphens even when they paint an en dash.
+
+The driver accepts simple local font names with an empty area field.
+It limits each file to 4,096 local definitions, each packet stack to
+1,024 levels and nesting to 16 virtual instances. Each job allows 1,024
+local instances, 64 MiB of VF and local metric bytes including copied
+specials, one million packet instructions and 262,144 cached marks. Both
+original and expanded display lists count against the two-million-item
+limit independently. Cycles, malformed packets and missing dependencies
+stop publication.
 
 ## Geometry, publication and limits
 

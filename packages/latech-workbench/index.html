@@ -214,9 +214,15 @@
       <h2 id="bundle-heading">Source-format bundle</h2>
       <form method="dialog"><button class="icon-button" title="Close bundle picker" aria-label="Close bundle picker"><span data-icon="close"></span></button></form>
     </div>
-    <p class="dialog-note">Choose a local directory with <code>latech-source.json</code> and the files it names. Use a saved <code>.ltf</code> from the same Latech revision as this browser build.</p>
+    <p class="dialog-note">Choose <code>latech-source.json</code> and the files it names. Load a matching <code>.ltf</code> or build one locally from TeX initialization files.</p>
     <details class="manifest-help">
       <summary>Manifest format</summary>
+      <p>To build a format, select an initialization file that ends with <code>\dump</code>. List its dependencies inside <code>initialization</code> and the PDF resources outside it.</p>
+      <pre>{
+  "version": 1,
+  "initialization": {"source": "init.tex", "outputPath": "kernel.ltf"}
+}</pre>
+      <p>To reuse a format, specify <code>format</code> instead. The snapshot must match this Latech revision.</p>
       <p>The <code>files</code> and <code>binaryFiles</code> objects map virtual paths to bundle-relative paths. The resources are loaded as bytes.</p>
       <pre>{
   "version": 1,
@@ -243,7 +249,11 @@
         <button class="secondary-button" id="forget-bundle" type="button">Forget</button>
       </fieldset>
       <button class="secondary-button" id="save-bundle" type="button" hidden>Save current bundle</button>
-      <p class="bundle-feedback" id="bundle-feedback" role="status"></p>
+      <button class="secondary-button" id="download-format" type="button" hidden>Download .ltf</button>
+      <div class="bundle-feedback">
+        <span id="bundle-feedback" role="status"></span>
+        <button class="secondary-button" id="cancel-format" type="button" hidden>Cancel build</button>
+      </div>
     </div>
     <input type="file" id="bundle-folder-input" webkitdirectory multiple hidden>
     <input type="file" id="bundle-files-input" multiple hidden>

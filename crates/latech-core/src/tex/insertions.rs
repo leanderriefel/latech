@@ -4,7 +4,7 @@ use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
 use super::diagnostics::BoxError;
 use super::dimensions::{Glue, RegisterKind};
 use super::page_break::{InsertionContext, InsertionSettings};
-use super::{CatCode, GroupKind, Key, Meaning, MissingNumber, Primitive, TexEngine, TexTokenKind};
+use super::{GroupKind, Key, Meaning, MissingNumber, Primitive, TexEngine};
 use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -264,22 +264,11 @@ impl TexEngine<'_> {
         // scan_left_brace expands in the original semantic nest, but after
         // insert_group has already been installed on the save stack.
         self.begin_group(GroupKind::Insert, origin);
-        let opening = self.next_box_group_token()?.ok_or_else(|| {
+        let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing adjustment opening brace")
         })?;
-        if !matches!(
-            opening.kind,
-            TexTokenKind::Character(_, CatCode::BeginGroup)
-        ) {
-            let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
-                self.source_map
-                    .error(opening.origin, "adjustment body requires an opening brace")
-            })?;
-            self.unread(opening);
-            self.report_missing_left_brace(recovery, opening.origin)?;
-            self.alignment_increment_brace_depth();
-        }
+        self.require_left_brace(opening, "adjustment body requires an opening brace")?;
         self.normal_source_paragraph();
         let suspended = self.suspend_source_math();
         let restore_math = suspended.is_some();

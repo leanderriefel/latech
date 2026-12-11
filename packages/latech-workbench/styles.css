@@ -523,8 +523,9 @@ dialog::backdrop { background: #28332d5c; }
 .bundle-storage fieldset { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; border: 0; margin: 0 0 8px; padding: 0; }
 .bundle-storage select { flex: 1 1 190px; min-width: 0; padding: 6px; border: 1px solid var(--strong-line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 13px; }
 #forget-bundle { color: var(--red); }
-.bundle-feedback { min-height: 1.5em; margin: 10px 0 0; color: var(--soft-ink); font-size: 12px; overflow-wrap: anywhere; }
-.bundle-feedback[data-tone="error"] { color: var(--red); }
+.bundle-feedback { display: flex; align-items: center; gap: 8px; min-height: 1.5em; margin-top: 10px; color: var(--soft-ink); font-size: 12px; overflow-wrap: anywhere; }
+#bundle-feedback { flex: 1; }
+#bundle-feedback[data-tone="error"] { color: var(--red); }
 
 @media (max-width: 1060px) {
   .app-header-inner, .app-shell { width: calc(100% - 38px); }

@@ -171,6 +171,10 @@ impl FontMaps {
         format!("{}:{}", self.files[location.file].path, location.line)
     }
 
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
     pub fn select(&self, name: &str) -> Result<Option<MapBinding<'_>>, String> {
         let Some(indexed) = self.entries.get(name) else {
             return Ok(None);

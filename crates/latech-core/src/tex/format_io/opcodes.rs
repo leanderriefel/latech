@@ -723,4 +723,5 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
     (465, Primitive::Runtime(RuntimeCommand::Pdftexversion)),
     (466, Primitive::Runtime(RuntimeCommand::Pdftexrevision)),
     (467, Primitive::Runtime(RuntimeCommand::Pdftexbanner)),
+    (468, Primitive::Character(CharacterCommand::Accent)),
 ];

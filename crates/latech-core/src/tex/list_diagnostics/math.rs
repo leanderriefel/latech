@@ -18,7 +18,7 @@ impl ListDisplay<'_, '_> {
             self.write_str("\nthis will begin denominator of:")?;
             self.list(std::iter::once(numerator), |display, numerator| {
                 display.fraction_header(thickness)?;
-                display.nested('\\', |display| display.math_nodes(numerator.iter()))
+                display.nested('\\', |display| display.math_sublist(numerator))
             })?;
         }
         Ok(())
@@ -26,6 +26,14 @@ impl ListDisplay<'_, '_> {
 
     fn math_nodes<'a>(&mut self, nodes: impl Iterator<Item = &'a MathNode>) -> fmt::Result {
         self.list(nodes, Self::math_node)
+    }
+
+    fn math_sublist(&mut self, nodes: &[MathNode]) -> fmt::Result {
+        if nodes.is_empty() {
+            self.list(std::iter::once(()), |display, ()| display.write_str("{}"))
+        } else {
+            self.math_nodes(nodes.iter())
+        }
     }
 
     fn math_node(&mut self, node: &MathNode) -> fmt::Result {
@@ -66,7 +74,7 @@ impl ListDisplay<'_, '_> {
                 subscript,
                 ..
             } => {
-                self.escaped("accent ")?;
+                self.escaped("accent")?;
                 self.math_character(*family, *character)?;
                 self.math_fields(nucleus, superscript, subscript)
             }
@@ -78,7 +86,7 @@ impl ListDisplay<'_, '_> {
                 ..
             } => {
                 self.escaped("radical")?;
-                write!(self, " \"{:X}", delimiter.code)?;
+                write!(self, "\"{:X}", delimiter.code)?;
                 self.math_fields(nucleus, superscript, subscript)
             }
             MathNode::Overline {
@@ -115,8 +123,8 @@ impl ListDisplay<'_, '_> {
                 if right.code != 0 {
                     write!(self, ", right-delimiter \"{:X}", right.code)?;
                 }
-                self.nested('\\', |display| display.math_nodes(numerator.iter()))?;
-                self.nested('/', |display| display.math_nodes(denominator.iter()))
+                self.nested('\\', |display| display.math_sublist(numerator))?;
+                self.nested('/', |display| display.math_sublist(denominator))
             }
             MathNode::Fence {
                 side, delimiter, ..
@@ -126,7 +134,7 @@ impl ListDisplay<'_, '_> {
                     MathFenceSide::Middle => "middle",
                     MathFenceSide::Right => "right",
                 })?;
-                write!(self, " \"{:X}", delimiter.code)
+                write!(self, "\"{:X}", delimiter.code)
             }
             MathNode::Vcenter {
                 value,
@@ -180,11 +188,11 @@ impl ListDisplay<'_, '_> {
     }
 
     fn fraction_header(&mut self, thickness: Option<i64>) -> fmt::Result {
-        self.escaped("fraction, thickness = ")?;
+        self.escaped("fraction, thickness ")?;
         if let Some(thickness) = thickness {
             self.write_str(&print_scaled(thickness))
         } else {
-            self.write_str("default")
+            self.write_str("= default")
         }
     }
 
@@ -212,7 +220,7 @@ impl ListDisplay<'_, '_> {
                 .list(std::iter::once(value), |display, value| {
                     display.box_value(value, *shift)
                 }),
-            MathField::List(nodes) => display.math_nodes(nodes.iter()),
+            MathField::List(nodes) => display.math_sublist(nodes),
         })
     }
 

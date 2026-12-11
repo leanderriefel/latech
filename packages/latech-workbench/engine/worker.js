@@ -1,4 +1,4 @@
-import { checkSourceFormat, checkSourcePayload, isRecord, RequestError } from "./source-request.js";
+import { checkSourceCapture, checkSourceFormat, checkSourcePayload, isRecord, RequestError } from "./source-request.js";
 
 const MAX_PROJECT_BYTES = 1_048_576;
 const MAX_FILES = 1024;
@@ -53,6 +53,14 @@ function readJob(message) {
     throw new RequestError("request", "Every engine request needs a numeric or string id");
   }
   if (message.type === "probe") return { type: message.type };
+  if (message.type === "make-source-format") {
+    const request = message.request;
+    checkSourceCapture(request);
+    const path = request.path === undefined ? "init.tex" : request.path;
+    const remaining = checkPath(path, MAX_PROJECT_BYTES);
+    if (request.outputPath !== undefined) checkPath(request.outputPath, remaining);
+    return { type: message.type, path, request };
+  }
   if (message.type === "load-source-format") {
     const format = message.format;
     checkSourceFormat(format);
@@ -122,7 +130,18 @@ function supportsSourcePdf(engine) {
 async function runJob(loaded, { type, source, path, files, displayMode, request, format, formatId }) {
   const { engine, retained } = loaded;
   if (type === "probe") {
-    return { backend: ready, supportsSourcePdf: supportsSourcePdf(engine), supportsSourceFormatHandles: engine.supportsSourceFormatHandles === true };
+    return {
+      backend: ready,
+      supportsSourcePdf: supportsSourcePdf(engine),
+      supportsSourceFormatHandles: engine.supportsSourceFormatHandles === true,
+      supportsSourceFormatCapture: engine.supportsSourceFormatCapture === true,
+    };
+  }
+  if (type === "make-source-format") {
+    if (engine.supportsSourceFormatCapture !== true || typeof engine.makeSourceFormat !== "function") {
+      throw new RequestError("sourceFormatCaptureUnavailable", "This Latech WASM module cannot build source formats");
+    }
+    return engine.makeSourceFormat(request);
   }
   if (type === "load-source-format") {
     if (engine.supportsSourceFormatHandles !== true || typeof engine.loadSourceFormat !== "function") {
@@ -230,7 +249,8 @@ async function respond(message) {
 
   try {
     const result = await runJob(loaded, job);
-    const transfer = result?.pdf ? [result.pdf.buffer] : [];
+    const data = result?.pdf ?? result?.bytes;
+    const transfer = data ? [data.buffer] : [];
     self.postMessage({ id, ok: true, result }, transfer);
   } catch (error) {
     if (error instanceof loaded.ParseError) {
@@ -243,7 +263,7 @@ async function respond(message) {
       replyError(id, code, message, { diagnostics, sourceMap, backend: ready });
       return;
     }
-    const sourceRequest = ["compile-source", "compile-source-with-format", "load-source-format"].includes(job.type);
+    const sourceRequest = ["compile-source", "compile-source-with-format", "load-source-format", "make-source-format"].includes(job.type);
     if (error instanceof RequestError || (sourceRequest && error instanceof TypeError)) {
       replyError(id, error.code ?? "request", error.message, { backend: ready });
       return;

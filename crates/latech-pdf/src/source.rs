@@ -2,6 +2,7 @@
 //! are explicit caller inputs; source character slots are never Unicode guesses.
 
 use super::{MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name};
+use crate::paint::virtual_fonts::Packets;
 use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
@@ -78,7 +79,7 @@ impl SourcePdfPages {
         options: SourcePdfOptions,
         special_handler: &mut dyn SourceSpecialHandler,
     ) -> Result<Vec<u8>, String> {
-        self.paint_with_specials(fonts, options, special_handler)
+        self.paint_with_specials(fonts, options, special_handler, &Packets::default())
             .map(|painted| painted.pdf)
     }
 
@@ -87,6 +88,7 @@ impl SourcePdfPages {
         fonts: &[SourceType1Font<'_>],
         options: SourcePdfOptions,
         special_handler: &mut dyn SourceSpecialHandler,
+        packets: &Packets,
     ) -> Result<PaintedSourcePages, String> {
         render_cached(
             &self.pages,
@@ -95,6 +97,7 @@ impl SourcePdfPages {
             fonts,
             options,
             special_handler,
+            packets,
         )
     }
 }
@@ -435,6 +438,7 @@ pub fn render_source_with_specials(
         fonts,
         options,
         special_handler,
+        &Packets::default(),
     )
     .map(|painted| painted.pdf)
 }
@@ -451,6 +455,7 @@ fn render_cached(
     fonts: &[SourceType1Font<'_>],
     options: SourcePdfOptions,
     special_handler: &mut dyn SourceSpecialHandler,
+    packets: &Packets,
 ) -> Result<PaintedSourcePages, String> {
     Geometry::new(
         options.configured_size_sp().map(|sp| sp as f64 * SP_TO_BP),
@@ -490,19 +495,22 @@ fn render_cached(
     let mut next_id = 3u32;
     special_handler.configure_document(options)?;
     special_handler.begin_document()?;
+    let mut remaining_source_items = MAX_ITEMS;
     let mut item_count = 0usize;
     let mut mapping_bytes = 0usize;
     for (page_index, geometry) in page_geometry.iter().enumerate() {
         let items = cache
             .items(pages, page_index)
             .map_err(|error| error.to_string())?;
-        item_count = item_count
-            .checked_add(items.len())
-            .ok_or("source PDF display-list size overflow")?;
-        if item_count > MAX_ITEMS {
-            return Err("source PDF exceeds the 2000000-item limit".into());
-        }
-        for item in items.iter() {
+        remaining_source_items = remaining_source_items
+            .checked_sub(items.len())
+            .ok_or("source PDF exceeds the 2000000-item limit")?;
+        let mut cursor = packets.cursor(&items, &bindings);
+        while let Some((item, logical)) = cursor.next()? {
+            item_count += 1;
+            if item_count > MAX_ITEMS {
+                return Err("source PDF exceeds the 2000000-item limit".into());
+            }
             if let ShippedItem::PdfGraphics { origin, .. } = item {
                 special_handler.preflight_pdf_graphics(*origin)?;
             }
@@ -535,7 +543,7 @@ fn render_cached(
                         page_index + 1
                     )
                 })?;
-                let key = glyph_key(binding, *character, components.as_deref())?;
+                let key = glyph_key(binding, *character, components.as_deref(), logical)?;
                 let keys = used.entry(*font).or_default();
                 if !keys.contains(&key) {
                     mapping_bytes = mapping_bytes
@@ -733,7 +741,8 @@ fn render_cached(
             let scale = f64::from(mag.per_thousand()) / 1000.;
             put!(content, "{scale} 0 0 {scale} 0 0 cm\n");
         }
-        for item in items.iter() {
+        let mut cursor = packets.cursor(&items, &bindings);
+        while let Some((item, logical)) = cursor.next()? {
             if !matches!(
                 item,
                 ShippedItem::Glyph { .. }
@@ -754,7 +763,7 @@ fn render_cached(
                     origin,
                 } => {
                     let face = &prepared[font];
-                    let key = glyph_key(face.binding, *character, components.as_deref())?;
+                    let key = glyph_key(face.binding, *character, components.as_deref(), logical)?;
                     let index = face.lookup[&key];
                     let (bank, code) = (index / 256, index % 256);
                     let font_id = face.banks[bank].0;
@@ -1040,6 +1049,7 @@ fn glyph_key<'a>(
     font: &'a SourceType1Font<'_>,
     character: char,
     components: Option<&[ShippedGlyphComponent]>,
+    logical: Option<String>,
 ) -> Result<GlyphKey<'a>, String> {
     let mapping = font.glyphs.get(&character).ok_or_else(|| {
         format!(
@@ -1053,7 +1063,9 @@ fn glyph_key<'a>(
             font.id, character as u32
         ));
     }
-    let unicode = if let Some(parts) = components {
+    let unicode = if let Some(text) = logical {
+        Cow::Owned(text)
+    } else if let Some(parts) = components {
         let mut text = String::new();
         let mut units = 0usize;
         for component in parts {

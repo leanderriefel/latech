@@ -11,12 +11,15 @@ use latech_core::{
 use std::{collections::BTreeMap, rc::Rc};
 
 mod font_map;
+pub(crate) mod virtual_fonts;
 
 /// A paint resource that can be resolved through an explicitly indexed tree.
 #[derive(Clone, Copy)]
 pub enum IndexedPdfResource<'a> {
     PdftexMap,
     DvipsMap,
+    VirtualFont(&'a str),
+    FontMetric(&'a str),
     FontProgram(&'a str),
     Encoding(&'a str),
     DvipsHeader(&'a str),
@@ -27,7 +30,11 @@ impl<'a> IndexedPdfResource<'a> {
         match self {
             Self::PdftexMap => "pdftex.map",
             Self::DvipsMap => "psfonts.map",
-            Self::FontProgram(name) | Self::Encoding(name) | Self::DvipsHeader(name) => name,
+            Self::VirtualFont(name)
+            | Self::FontMetric(name)
+            | Self::FontProgram(name)
+            | Self::Encoding(name)
+            | Self::DvipsHeader(name) => name,
         }
     }
 }
@@ -123,7 +130,7 @@ pub fn paint_source<Files: InputProvider>(
             });
         }
     }
-    let fonts = paint_fonts(data, options, |resource| {
+    let (fonts, packets) = paint_fonts(data, options, |resource| {
         load(files, &mut job.map, resource, None)
     })
     .map_err(SourcePaintError::Font)?;
@@ -138,7 +145,7 @@ pub fn paint_source<Files: InputProvider>(
     let (rendered, origin) = match &options.backend {
         SourceBackend::Native => (
             job.pages
-                .paint_with_specials(&borrowed, options.paper, &mut RejectSpecials),
+                .paint_with_specials(&borrowed, options.paper, &mut RejectSpecials, &packets),
             None,
         ),
         SourceBackend::Dvips { headers, eps } => {
@@ -159,9 +166,9 @@ pub fn paint_source<Files: InputProvider>(
                 },
                 job.pages.attachment_inputs.clone(),
             );
-            let rendered = job
-                .pages
-                .paint_with_specials(&borrowed, options.paper, &mut backend);
+            let rendered =
+                job.pages
+                    .paint_with_specials(&borrowed, options.paper, &mut backend, &packets);
             (rendered, backend.failure_origin())
         }
     };
@@ -274,7 +281,7 @@ fn paint_fonts(
     data: &SourceRenderData,
     options: &SourcePaintOptions,
     mut load: impl FnMut(PdfResource<'_>) -> Result<Option<BinaryInputSource>, String>,
-) -> Result<Vec<PaintFont>, String> {
+) -> Result<(Vec<PaintFont>, virtual_fonts::Packets), String> {
     let mut maps = font_map::FontMaps::default();
     for path in &options.dvips_maps {
         let resource = PdfResource::Explicit(path);
@@ -284,7 +291,17 @@ fn paint_fonts(
         SourceBackend::Native => IndexedPdfResource::PdftexMap,
         SourceBackend::Dvips { .. } => IndexedPdfResource::DvipsMap,
     };
-    let mut indexed = None;
+    let indexed = if data
+        .fonts
+        .values()
+        .any(|font| binding(&options.font_map, font).is_none() && !maps.contains(&font.name))
+    {
+        font_map::FontMaps::indexed(load(PdfResource::Indexed(aggregate))?)?
+    } else {
+        font_map::FontMaps::default()
+    };
+    let (packets, physical) = virtual_fonts::prepare(data, options, &maps, &indexed, &mut load)?;
+    let data = physical.as_ref().unwrap_or(data);
     let mut programs = BTreeMap::<String, Rc<Type1Font>>::new();
     let mut fonts = Vec::new();
     for (&id, needed) in &data.needed {
@@ -301,12 +318,6 @@ fn paint_fonts(
         } else if let Some(entry) = maps.select(&snapshot.name)? {
             Some(entry)
         } else {
-            let indexed = match &mut indexed {
-                Some(maps) => maps,
-                slot => slot.insert(font_map::FontMaps::indexed(load(PdfResource::Indexed(
-                    aggregate,
-                ))?)?),
-            };
             indexed.select(&snapshot.name)?
         };
         let resource = explicit
@@ -413,7 +424,7 @@ fn paint_fonts(
             glyphs,
         });
     }
-    Ok(fonts)
+    Ok((fonts, packets))
 }
 
 fn unicode_overrides(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {

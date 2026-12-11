@@ -18,6 +18,7 @@ const HEADER: &str = "% ls-R -- filename database for kpathsea; do not change th
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TreeInputKind {
+    VirtualFont,
     Text,
     Tfm,
     Bib,
@@ -34,6 +35,8 @@ impl From<IndexedPdfResource<'_>> for TreeInputKind {
         match resource {
             IndexedPdfResource::PdftexMap => Self::PdftexMap,
             IndexedPdfResource::DvipsMap => Self::DvipsMap,
+            IndexedPdfResource::FontMetric(_) => Self::Tfm,
+            IndexedPdfResource::VirtualFont(_) => Self::VirtualFont,
             IndexedPdfResource::FontProgram(_) => Self::Type1,
             IndexedPdfResource::Encoding(_) => Self::Encoding,
             IndexedPdfResource::DvipsHeader(_) => Self::DvipsHeader,
@@ -43,6 +46,7 @@ impl From<IndexedPdfResource<'_>> for TreeInputKind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Namespace {
+    VirtualFont,
     Latex,
     Generic,
     Tfm,
@@ -61,6 +65,7 @@ impl Namespace {
             Self::Latex | Self::Generic | Self::Tfm | Self::Bib | Self::Bst => true,
             Self::PdftexMap => name == IndexedPdfResource::PdftexMap.filename(),
             Self::DvipsMap => name == IndexedPdfResource::DvipsMap.filename(),
+            Self::VirtualFont => name.ends_with(".vf"),
             Self::Type1 => name.ends_with(".pfb") || name.ends_with(".PFB"),
             Self::Encoding => name.ends_with(".enc"),
             Self::DvipsHeader => name.ends_with(".pro"),
@@ -265,6 +270,7 @@ impl TexLiveTree {
         let namespaces: &[Namespace] = match kind {
             TreeInputKind::Text => &[Namespace::Latex, Namespace::Generic],
             TreeInputKind::Tfm => &[Namespace::Tfm],
+            TreeInputKind::VirtualFont => &[Namespace::VirtualFont],
             TreeInputKind::Bib => &[Namespace::Bib],
             TreeInputKind::Bst => &[Namespace::Bst],
             TreeInputKind::PdftexMap => &[Namespace::PdftexMap],
@@ -347,7 +353,7 @@ impl TexLiveTree {
                         TreeInputKind::Bib | TreeInputKind::Bst => {
                             "; use an explicit -I directory or tree-relative filename"
                         }
-                        TreeInputKind::Text | TreeInputKind::Tfm => {
+                        TreeInputKind::Text | TreeInputKind::Tfm | TreeInputKind::VirtualFont => {
                             ". Use an explicit -I directory or tree-relative filename"
                         }
                         TreeInputKind::PdftexMap | TreeInputKind::DvipsMap => {
@@ -390,6 +396,7 @@ fn namespace(path: &str) -> Option<Namespace> {
         ("tex/latex", Namespace::Latex),
         ("tex/generic", Namespace::Generic),
         ("fonts/tfm", Namespace::Tfm),
+        ("fonts/vf", Namespace::VirtualFont),
         ("fonts/map/pdftex", Namespace::PdftexMap),
         ("fonts/map/dvips", Namespace::DvipsMap),
         ("fonts/type1", Namespace::Type1),

@@ -1,6 +1,6 @@
 //! Genuine source paragraph mode and its bridge to optimal line breaking.
 //! Native article parsing and token inspection retain their separate contracts.
-use super::boxes::{BoxKind, BoxNode, Builder, Command, Packing, TexBox};
+use super::boxes::{BoxKind, BoxNode, Builder, Command, KernKind, Packing, TexBox};
 use super::dimensions::{Glue, RegisterKind};
 use super::parameters::GlueParameter;
 use super::*;
@@ -319,9 +319,9 @@ impl TexEngine<'_> {
         origin: Origin,
         global: bool,
     ) -> Result<(), CompileError> {
+        self.flush_box_word(origin)?;
         match command {
             Command::Parshape => {
-                self.flush_box_word(origin)?;
                 self.consume_optional_equals()?;
                 let count = self.read_integer(origin)?;
                 let count = if count <= 0 {
@@ -349,7 +349,6 @@ impl TexEngine<'_> {
                 Ok(())
             }
             Command::Prevgraf => {
-                self.flush_box_word(origin)?;
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
                 if value < 0 {
@@ -390,7 +389,6 @@ impl TexEngine<'_> {
                     .is_some_and(|builder| builder.kind == BoxKind::Horizontal)
                 {
                     if command == Command::Indent {
-                        self.flush_box_word(origin)?;
                         self.append_paragraph_indent(origin)?;
                     }
                 } else {
@@ -502,6 +500,7 @@ impl TexEngine<'_> {
                 || matches!(
                     primitive,
                     Some(Primitive::Extra(super::primitives::Command::Char))
+                        | Some(Primitive::Character(super::characters::Command::Accent))
                         | Some(Primitive::Box(
                             Command::Hskip
                                 | Command::Hfil
@@ -803,7 +802,10 @@ impl TexEngine<'_> {
                 node,
                 BoxNode::Glue { .. }
                     | BoxNode::Penalty { .. }
-                    | BoxNode::Kern { explicit: true, .. }
+                    | BoxNode::Kern {
+                        kind: KernKind::Explicit,
+                        ..
+                    }
                     | BoxNode::MathBoundary { .. }
             )
         };
@@ -816,15 +818,6 @@ impl TexEngine<'_> {
             };
         }
         let mut breaks = Vec::new();
-        let precedes_break = |node: &BoxNode| {
-            !matches!(
-                node,
-                BoxNode::Glue { .. }
-                    | BoxNode::Penalty { .. }
-                    | BoxNode::Kern { explicit: true, .. }
-                    | BoxNode::MathBoundary { .. }
-            )
-        };
         let mut auto_breaking = true;
         for (index, node) in nodes.iter().enumerate() {
             if let BoxNode::MathBoundary { after, .. } = node {
@@ -855,12 +848,14 @@ impl TexEngine<'_> {
                 });
                 continue;
             }
-            let previous_can_break = index > 0 && precedes_break(&nodes[index - 1]);
+            let previous_can_break = index > 0 && !discardable(&nodes[index - 1]);
             let penalty = match node {
                 BoxNode::Glue { .. } if auto_breaking && previous_can_break => Some(0),
-                BoxNode::Kern { explicit: true, .. }
-                    if auto_breaking
-                        && matches!(nodes.get(index + 1), Some(BoxNode::Glue { .. })) =>
+                BoxNode::Kern {
+                    kind: KernKind::Explicit,
+                    ..
+                } if auto_breaking
+                    && matches!(nodes.get(index + 1), Some(BoxNode::Glue { .. })) =>
                 {
                     Some(0)
                 }

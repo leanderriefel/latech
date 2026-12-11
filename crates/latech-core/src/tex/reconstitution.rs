@@ -6,7 +6,7 @@
 //! when a ligature program propagates a change through the rest of a word.
 
 use super::TexEngine;
-use super::boxes::{BoxNode, FontGlyph, GlyphComponents};
+use super::boxes::{BoxNode, FontGlyph, GlyphComponents, KernKind};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -488,7 +488,7 @@ impl Machine<'_, '_> {
                 reserve_node(self.engine, &mut nodes, self.origin)?;
                 nodes.push(BoxNode::Kern {
                     width: kern,
-                    explicit: false,
+                    kind: KernKind::Normal,
                     origin: input[j].origin,
                 });
                 kern = 0;

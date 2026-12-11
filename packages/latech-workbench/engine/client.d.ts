@@ -1,10 +1,12 @@
 import type {
   Analysis,
   CompiledPdf,
+  CompiledSourceFormat,
   CompiledSourcePdf,
   Diagnostic,
   ErrorNote,
   RenderedMath,
+  SourceFormatRequest,
   SourceMap,
   SourcePdfJob,
   SourcePdfRequest,
@@ -30,6 +32,7 @@ export interface EngineProbe {
   backend: EngineBackend;
   supportsSourcePdf: boolean;
   supportsSourceFormatHandles: boolean;
+  supportsSourceFormatCapture: boolean;
 }
 
 interface LocatedResult {
@@ -77,6 +80,7 @@ export interface EngineClient {
   request(type: "analyze", input: EditorInput): Promise<AnalysisResult>;
   request(type: "compile", input: EditorInput & { files?: Readonly<Record<string, string>> }): Promise<CompileResult>;
   request(type: "compile-source", input: SourcePdfRequest): Promise<SourceCompileResult>;
+  request(type: "make-source-format", input: SourceFormatRequest): Promise<CompiledSourceFormat>;
   request(type: "math", input: EditorInput & { displayMode?: boolean }): Promise<MathResult>;
   loadSourceFormat(format: SourcePdfRequest["format"] | { path: string; file: Blob }): Promise<EngineSourceFormat>;
   dispose(): void;

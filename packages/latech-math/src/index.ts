@@ -149,7 +149,7 @@ export interface SourcePdfRequest {
   format: { path: string; bytes: Uint8Array };
   /** Virtual TeX inputs, including classes and packages. */
   files?: Readonly<Record<string, string | Uint8Array>>;
-  /** Virtual TFM, PFB, encoding, Unicode map, and PostScript resource bytes. */
+  /** Virtual TFM, VF, PFB, encoding, Unicode map, and PostScript resource bytes. */
   binaryFiles?: Readonly<Record<string, Uint8Array>>;
   /** Ordered virtual directories searched after the requesting file's directory. */
   searchRoots?: readonly string[];
@@ -239,7 +239,10 @@ export interface Analysis {
 }
 export interface AnalyzeOptions {
   includeTokens?: boolean;
-  lint?: Partial<Record<"L0003" | "L0010" | "L0011" | "L0012", "off" | "warning" | "error">>;
+  lint?: Partial<Record<
+    "L0003" | "L0010" | "L0011" | "L0012" | "L0015" | "L0016" | "L0017",
+    "off" | "warning" | "error"
+  >>;
 }
 export interface LoadedFont {
   readonly byteLength: number;

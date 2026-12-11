@@ -70,6 +70,7 @@ mod shipout;
 pub use shipout::{ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
 mod specials;
 mod streams;
+mod text_accent;
 mod token_lists;
 mod utilities;
 mod vertical_break;
@@ -356,6 +357,7 @@ enum InputFrame {
         pseudo_input: Option<Box<pseudo_input::Input>>,
     },
     Body {
+        key: Key,
         definition: Rc<Macro>,
         index: usize,
         args: Vec<Rc<[TexToken]>>,
@@ -409,7 +411,7 @@ enum FrameStep {
 
 struct ArgumentParent {
     definition: Rc<Macro>,
-    trace: u32,
+    key: Key,
 }
 
 #[derive(Clone, Copy)]
@@ -1239,6 +1241,7 @@ impl<'a> TexEngine<'a> {
             if self.raw_noexpand {
                 // The token's temporary command is relax257. Its original
                 // control identity is retained for scanners and saved lists.
+                self.box_execution_boundary(token.origin)?;
                 continue;
             }
             if self.prepare_alignment_display_token(token, frozen)? {
@@ -1598,9 +1601,11 @@ impl<'a> TexEngine<'a> {
         }
         match token.kind {
             TexTokenKind::Character(_, CatCode::BeginGroup) => {
+                self.box_execution_boundary(token.origin)?;
                 self.begin_group(GroupKind::Brace, token.origin);
             }
             TexTokenKind::Character(_, CatCode::EndGroup) => {
+                self.box_execution_boundary(token.origin)?;
                 let kind = if self
                     .groups
                     .last()
@@ -3085,6 +3090,36 @@ impl<'a> TexEngine<'a> {
         }
     }
 
+    fn next_nonspace_nonrelax(&mut self) -> Result<Option<TexToken>, CompileError> {
+        while let Some(token) = self.next_nonspace_expanded()? {
+            if !self.raw_noexpand
+                && !matches!(
+                    self.primitive_meaning(token.kind),
+                    Some(Primitive::Relax | Primitive::NoexpandRelax)
+                )
+            {
+                return Ok(Some(token));
+            }
+        }
+        Ok(None)
+    }
+
+    fn require_left_brace(&mut self, opening: TexToken, message: &str) -> Result<(), CompileError> {
+        if !matches!(
+            opening.kind,
+            TexTokenKind::Character(_, CatCode::BeginGroup)
+        ) {
+            let recovery = self
+                .runtime
+                .active_error_recovery()
+                .ok_or_else(|| self.source_map.error(opening.origin, message))?;
+            self.unread(opening);
+            self.report_missing_left_brace(recovery, opening.origin)?;
+            self.alignment_increment_brace_depth();
+        }
+        Ok(())
+    }
+
     fn read_integer(&mut self, origin: Origin) -> Result<i64, CompileError> {
         self.scan_integer(origin, MissingNumber::Fatal)
     }
@@ -4279,6 +4314,7 @@ impl<'a> TexEngine<'a> {
             });
         }
         self.frames.push(InputFrame::Body {
+            key,
             definition,
             index: 0,
             args,
@@ -4765,6 +4801,7 @@ impl<'a> TexEngine<'a> {
                             .error(*origin, "output routine ended without closing its group"));
                     }
                     Some(InputFrame::Body {
+                        key,
                         definition,
                         index,
                         args,
@@ -4782,7 +4819,7 @@ impl<'a> TexEngine<'a> {
                                 *trace,
                                 (*index == definition.body.len()).then(|| ArgumentParent {
                                     definition: Rc::clone(definition),
-                                    trace: *trace,
+                                    key: *key,
                                 }),
                             )
                         }

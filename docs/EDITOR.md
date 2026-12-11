@@ -136,6 +136,9 @@ citation diagnostics, and compiler messages unchanged.
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
 | `L0012` | A scope repeats a `\newcommand` definition. |
+| `L0015` | A package command appears outside the preamble. |
+| `L0016` | A later load requests a new option for a package that rejects it. |
+| `L0017` | The document explicitly loads `biblatex` and an incompatible package. |
 
 Use one `--lint CODE=LEVEL` per override. The last setting for each code wins.
 Unknown codes, fixed error codes, and invalid levels fail the command.
@@ -166,6 +169,30 @@ the previous lint settings.
 
 In `@latech/math`, pass `engine.analyze(source, { lint: { L0011: "off", L0010: "error" } })`.
 Each call starts with the defaults.
+
+## Package warnings
+
+The CLI, language server, and Wasm check one buffer at a time. These rules
+recognize `article`, `book`, `letter`, and `report`. They follow direct,
+literal declarations and stop at unfamiliar commands, including conditionals
+and macro definitions. They skip nested groups and verbatim text. The raw
+parser does not execute classes, expand aliases, or infer implicit loads.
+
+- `L0015` flags the first `\usepackage` before `\documentclass`.
+  `\RequirePackage` can precede the class. In the document body, this rule
+  flags `\usepackage`, `\RequirePackage`, `\RequirePackageWithOptions`, and
+  `\PassOptionsToPackage`.
+- `L0016` compares simple, comma-separated options for `amsmath`, `color`,
+  `geometry`, `graphics`, `graphicx`, `hyperref`, `inputenc`, and `natbib`.
+  For example, `\usepackage{graphicx}\usepackage[draft]{graphicx}`
+  triggers a warning on the second `graphicx`. Put `draft` on the first
+  load. A repeated subset of the original options is valid. The check skips
+  packages with forwarded options and stops comparing after an unknown
+  package, a pre-class load, or complex options. Packages such as `xcolor`
+  can process new options on reload.
+- `L0017` flags `biblatex` with `amsrefs`, `backref`, `bibtopic`, `bibunits`,
+  `chapterbib`, `cite`, `multibib`, or `natbib`, in either order. The
+  `natbib=true` option of `biblatex` alone does not trigger this warning.
 
 ## Citation keys
 

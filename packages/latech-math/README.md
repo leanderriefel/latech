@@ -207,7 +207,12 @@ directly, including non-UTF-8 bytes in the main file and included sources.
 relative to the requesting file and then through up to 64 ordered `searchRoots`.
 The targets in `fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`
 name exact resources relative to the virtual project root. Provide a PFB binding
-for each painted font and an encoding file where its slots require one. Use
+for each physical font and an encoding file where its slots require one.
+For [virtual fonts](../../docs/SOURCE-PDF.md#tex-virtual-fonts), supply the
+outer TFM, VF and local TFM bytes in `binaryFiles`. For example, `ptmr8t`
+uses `ptmr8t.tfm`, `ptmr8t.vf` and `ptmr8r.tfm`. The driver searches the
+main file's directory and then `searchRoots` for the VF and local metrics.
+Bind `ptmr8r` to its PFB and `8r.enc` using exact virtual paths. Use
 `unicodeMap` to bind a font to a UTF-8 glyph list, such as
 `{ cmex10: "fonts/cmex-symbols.txt" }`. Its bytes use the same format as the
 [CLI `--unicode-map` option](../../docs/SOURCE-PDF.md#font-bindings-and-text).

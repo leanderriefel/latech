@@ -118,7 +118,7 @@ Navigation, rename, completion, and semantic tokens use the raw editor model.
 
 Run `latech.compile` with the open root's URI and an absolute PDF output path.
 The `texmfTrees` indexes can supply the backend's aggregate font map, PFBs,
-encodings, and dvips headers. Set any explicit overrides in the same
+encodings, [virtual fonts and their local metrics](SOURCE-PDF.md#tex-virtual-fonts), and dvips headers. Set any explicit overrides in the same
 `sourceDiagnostics` object.
 See the [command request and result](EDITOR.md).
 

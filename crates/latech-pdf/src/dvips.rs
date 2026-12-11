@@ -722,7 +722,7 @@ fn parse_page_special(payload: &[u8]) -> Result<PageSpecial<'_>, String> {
     Err("unsupported dvips special: expected header, color/background, papersize, PSfile, ! prolog, ps: program or quote program".into())
 }
 
-fn paper_arguments(payload: &[u8]) -> Option<&[u8]> {
+pub(crate) fn paper_arguments(payload: &[u8]) -> Option<&[u8]> {
     let rest = payload.trim_ascii_start().strip_prefix(b"papersize")?;
     rest.first()
         .is_none_or(|b| *b == b'=' || b.is_ascii_whitespace())

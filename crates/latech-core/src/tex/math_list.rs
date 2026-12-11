@@ -6,7 +6,7 @@
 
 use super::TexEngine;
 use super::boxes::{
-    BoxKind, BoxNode, Builder, FontGlyph, GlueKind, GlyphComponents, Packing, TexBox,
+    BoxKind, BoxNode, Builder, FontGlyph, GlueKind, GlyphComponents, KernKind, Packing, TexBox,
 };
 use super::diagnostics::MathError;
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
@@ -419,7 +419,7 @@ impl TexEngine<'_> {
                 },
                 BoxNode::Kern {
                     width: self.math_dimension(-delta, origin)?,
-                    explicit: false,
+                    kind: KernKind::Normal,
                     origin,
                 },
                 BoxNode::Box {
@@ -436,7 +436,7 @@ impl TexEngine<'_> {
             let mut nodes = Vec::with_capacity(value.nodes.len() + 1);
             nodes.push(BoxNode::Kern {
                 width: self.math_dimension(height - value.height, origin)?,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             });
             nodes.extend(value.nodes.iter().cloned());
@@ -471,7 +471,7 @@ impl TexEngine<'_> {
             vec![
                 BoxNode::Kern {
                     width: thickness,
-                    explicit: false,
+                    kind: KernKind::Normal,
                     origin,
                 },
                 BoxNode::Rule {
@@ -482,7 +482,7 @@ impl TexEngine<'_> {
                 },
                 BoxNode::Kern {
                     width: clearance,
-                    explicit: false,
+                    kind: KernKind::Normal,
                     origin,
                 },
                 BoxNode::Box {
@@ -516,7 +516,7 @@ impl TexEngine<'_> {
                 },
                 BoxNode::Kern {
                     width: clearance,
-                    explicit: false,
+                    kind: KernKind::Normal,
                     origin,
                 },
                 BoxNode::Rule {
@@ -929,7 +929,7 @@ impl TexEngine<'_> {
             },
             BoxNode::Kern {
                 width: gap_above,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             },
         ];
@@ -945,7 +945,7 @@ impl TexEngine<'_> {
                     (axis - half_thickness) - (denominator_height - down),
                     origin,
                 )?,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             });
         }
@@ -1462,7 +1462,11 @@ impl TexEngine<'_> {
                         } else {
                             width
                         },
-                        explicit: !current.implicit_kern,
+                        kind: if current.implicit_kern {
+                            KernKind::Normal
+                        } else {
+                            KernKind::Explicit
+                        },
                         origin,
                     }],
                     origin,
@@ -1538,7 +1542,7 @@ impl TexEngine<'_> {
                                 if subscript.empty() && delta != 0 {
                                     nodes.push(BoxNode::Kern {
                                         width: delta,
-                                        explicit: false,
+                                        kind: KernKind::Normal,
                                         origin,
                                     });
                                     delta = 0;
@@ -1607,6 +1611,10 @@ impl TexEngine<'_> {
             // is measured after its children and scripts are fully converted,
             // exactly as WEB's first-pass check_dimensions hpack does.
             for item in &converted {
+                if let [BoxNode::Rule { height, depth, .. }] = item.nodes.as_slice() {
+                    max_height = max_height.max(height.unwrap_or(0));
+                    max_depth = max_depth.max(depth.unwrap_or(0));
+                }
                 if item.class.is_some() && item.fence.is_none() {
                     for _ in &item.nodes {
                         self.math_work(budget, item.origin)?;
@@ -1852,7 +1860,7 @@ impl TexEngine<'_> {
                 self.math_dimension(height + padding + above.height + above.depth + gap, origin)?;
             list.push(BoxNode::Kern {
                 width: padding,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             });
             list.push(BoxNode::Box {
@@ -1862,7 +1870,7 @@ impl TexEngine<'_> {
             });
             list.push(BoxNode::Kern {
                 width: gap,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             });
         }
@@ -1881,7 +1889,7 @@ impl TexEngine<'_> {
                 self.math_dimension(depth + padding + below.height + below.depth + gap, origin)?;
             list.push(BoxNode::Kern {
                 width: gap,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             });
             list.push(BoxNode::Box {
@@ -1891,7 +1899,7 @@ impl TexEngine<'_> {
             });
             list.push(BoxNode::Kern {
                 width: padding,
-                explicit: false,
+                kind: KernKind::Normal,
                 origin,
             });
         }
@@ -1939,7 +1947,7 @@ impl TexEngine<'_> {
             if correction != 0 {
                 nodes.push(BoxNode::Kern {
                     width: correction,
-                    explicit: false,
+                    kind: KernKind::Normal,
                     origin,
                 });
             }
@@ -2400,7 +2408,7 @@ impl TexEngine<'_> {
                         },
                         BoxNode::Kern {
                             width: gap,
-                            explicit: false,
+                            kind: KernKind::Normal,
                             origin,
                         },
                         BoxNode::Box {

@@ -15,6 +15,13 @@ use crate::{CompileError, Origin};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
+#[derive(Clone, Copy)]
+enum DiscretionaryPart {
+    Pre,
+    Post,
+    Replace,
+}
+
 const UNITY: i64 = 65_536;
 const MAX_REGISTER: u16 = 32_767;
 // Recursive restricted-list execution must also remain safe on Windows' default
@@ -105,6 +112,13 @@ pub(crate) enum GlueKind {
     Leaders(Box<super::leaders::Leaders>),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum KernKind {
+    Normal,
+    Explicit,
+    Accent,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum BoxNode {
     Glyph(FontGlyph),
@@ -126,9 +140,7 @@ pub(crate) enum BoxNode {
     },
     Kern {
         width: i64,
-        /// Explicit kerns may be discarded at a paragraph line boundary;
-        /// TFM ligature-program kerns retain their implicit font spacing.
-        explicit: bool,
+        kind: KernKind,
         origin: Origin,
     },
     /// Inline math boundary: a real discardable math node, distinct from kern.
@@ -1328,11 +1340,15 @@ impl TexEngine<'_> {
             Command::Setbox => {
                 let index = self.scan_box_index(origin, MissingNumber::Recover)?;
                 self.consume_optional_equals()?;
-                if self.alignment_display_waiting() {
+                if self.alignment_display_waiting() || self.callbacks.accent_assignment {
                     let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
                         self.source_map.error(
                             origin,
-                            "setbox is not allowed after an alignment inside a display",
+                            if self.callbacks.accent_assignment {
+                                "setbox is not allowed between an accent and its base character"
+                            } else {
+                                "setbox is not allowed after an alignment inside a display"
+                            },
                         )
                     })?;
                     self.report_math_error(MathError::ImproperSetbox, recovery, origin)?;
@@ -1446,7 +1462,7 @@ impl TexEngine<'_> {
                 self.append_box_node(
                     BoxNode::Kern {
                         width,
-                        explicit: true,
+                        kind: KernKind::Explicit,
                         origin,
                     },
                     origin,
@@ -1481,7 +1497,7 @@ impl TexEngine<'_> {
                     self.append_box_node(
                         BoxNode::Kern {
                             width: amount,
-                            explicit: true,
+                            kind: KernKind::Explicit,
                             origin,
                         },
                         origin,
@@ -1850,8 +1866,28 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn pack_horizontal_nodes(
+        &mut self,
+        nodes: Vec<BoxNode>,
+        packing: Packing,
+        origin: Origin,
+    ) -> Result<Rc<TexBox>, CompileError> {
+        self.pack_nodes(BoxKind::Horizontal, nodes, packing, 0, origin)
+    }
+
     pub(super) fn pack_vertical_nodes(
         &mut self,
+        nodes: Vec<BoxNode>,
+        packing: Packing,
+        max_depth: i64,
+        origin: Origin,
+    ) -> Result<Rc<TexBox>, CompileError> {
+        self.pack_nodes(BoxKind::Vertical, nodes, packing, max_depth, origin)
+    }
+
+    fn pack_nodes(
+        &mut self,
+        kind: BoxKind,
         nodes: Vec<BoxNode>,
         packing: Packing,
         max_depth: i64,
@@ -1860,7 +1896,7 @@ impl TexEngine<'_> {
         self.pack_box(
             Builder {
                 mode_entry: Default::default(),
-                kind: BoxKind::Vertical,
+                kind,
                 paragraph: false,
                 adjusted_marks: false,
                 nodes,
@@ -1955,7 +1991,7 @@ impl TexEngine<'_> {
         } else {
             Packing::Natural
         };
-        let opening = self.next_box_group_token()?.ok_or_else(|| {
+        let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing opening brace for box")
         })?;
@@ -2042,7 +2078,7 @@ impl TexEngine<'_> {
         _kind: BoxKind,
         boundary: usize,
         origin: Origin,
-    ) -> Result<(), CompileError> {
+    ) -> Result<Origin, CompileError> {
         loop {
             let token = self
                 .next()?
@@ -2053,12 +2089,10 @@ impl TexEngine<'_> {
                         .source_map
                         .error(token.origin, "box body closed with an incompatible group"));
                 }
-                self.flush_box_word(token.origin)?;
-                break;
+                return Ok(token.origin);
             }
             self.consume_restricted_list_token(token)?;
         }
-        Ok(())
     }
 
     /// The ordinary box reader and a live alignment cell use the same text
@@ -2069,9 +2103,7 @@ impl TexEngine<'_> {
         token: TexToken,
     ) -> Result<(), CompileError> {
         match token.kind {
-            TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup) => {
-                self.flush_box_word(token.origin)?;
-            }
+            TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup) => {}
             TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => {
                 self.require_builder_axis(true, token.origin)?;
                 let factor = self.sfcode(character);
@@ -2149,6 +2181,7 @@ impl TexEngine<'_> {
 
     fn read_discretionary_fragment(
         &mut self,
+        part: DiscretionaryPart,
         origin: Origin,
     ) -> Result<Rc<[BoxNode]>, CompileError> {
         if self.boxes.active.len() >= MAX_BOX_DEPTH {
@@ -2156,25 +2189,18 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "discretionary/box nesting depth exceeded"));
         }
-        let opening = self.next_box_group_token()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing discretionary fragment")
-        })?;
-        if !matches!(
-            opening.kind,
-            TexTokenKind::Character(_, CatCode::BeginGroup)
-        ) {
-            return Err(self.source_map.error(
-                opening.origin,
-                "discretionary fragment requires an opening brace",
-            ));
-        }
         let boundary = self.group_depth();
-        self.begin_group(super::GroupKind::Brace, opening.origin);
+        self.begin_group(super::GroupKind::Brace, origin);
         self.groups
             .last_mut()
             .expect("discretionary group")
             .source_type = 10;
+        let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing discretionary fragment")
+        })?;
+        self.require_left_brace(opening, "discretionary fragment requires an opening brace")?;
+        let suspended = self.suspend_source_math();
         self.boxes.active.push(Builder {
             mode_entry: self.current_mode_entry(),
             kind: BoxKind::Horizontal,
@@ -2190,29 +2216,44 @@ impl TexEngine<'_> {
             body_depth: boundary + 1,
             packing_max_depth: self.measurement_value(RegisterKind::Dimen, 40013).width,
         });
-        self.read_box_body(BoxKind::Horizontal, boundary, origin)?;
-        let builder = self
+        let close = self.read_box_body(BoxKind::Horizontal, boundary, origin);
+        self.restore_source_math(suspended);
+        let close = close?;
+        let mut nodes = self
             .boxes
             .active
             .pop()
-            .expect("discretionary fragment builder exists");
-        self.discretionary_dimensions(&builder.nodes, origin)?;
-        Ok(builder.nodes.into())
-    }
-
-    pub(super) fn next_box_group_token(&mut self) -> Result<Option<TexToken>, CompileError> {
-        // WEB scan_left_brace skips relax by meaning after the packing spec.
-        while let Some(token) = self.next_nonspace_expanded()? {
-            if !self.raw_noexpand
-                && !matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                return Ok(Some(token));
+            .expect("discretionary fragment")
+            .nodes;
+        if let Some(first) = nodes.iter().position(|node| {
+            !matches!(
+                node,
+                BoxNode::Glyph(_)
+                    | BoxNode::Box { .. }
+                    | BoxNode::Rule { .. }
+                    | BoxNode::Kern { .. }
+            )
+        }) {
+            self.recover_discretionary_list(&nodes[first..], close)?;
+            nodes.truncate(first);
+        }
+        if matches!(part, DiscretionaryPart::Replace) {
+            if self.in_source_math() && !nodes.is_empty() {
+                let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                    self.source_map
+                        .error(close, "math discretionary replacement must be empty")
+                })?;
+                self.report_math_error(MathError::IllegalDiscretionary, recovery, close)?;
+                nodes.clear();
+            } else if nodes.len() > 255 {
+                return Err(self.source_map.error(
+                    origin,
+                    "discretionary replacement exceeds TeX's 255-node limit",
+                ));
             }
         }
-        Ok(None)
+        self.discretionary_dimensions(&nodes, origin)?;
+        Ok(nodes.into())
     }
 
     fn execute_discretionary(
@@ -2220,56 +2261,54 @@ impl TexEngine<'_> {
         command: Command,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        self.require_builder_axis(true, origin)?;
-        self.append_box_node(
-            BoxNode::Discretionary {
-                pre: Rc::from([]),
-                post: Rc::from([]),
-                replace: Rc::from([]),
-                origin,
+        use DiscretionaryPart::{Post, Pre, Replace};
+        let hyphen = command == Command::DiscretionaryHyphen;
+        let node = BoxNode::Discretionary {
+            pre: if hyphen {
+                self.source_font_hyphen_glyph(self.fonts.current, origin)?
+                    .map_or_else(|| Rc::from([]), |glyph| Rc::from([BoxNode::Glyph(glyph)]))
+            } else {
+                Rc::from([])
             },
+            post: Rc::from([]),
+            replace: Rc::from([]),
             origin,
-        )?;
-        let (pre, post, replace) = if command == Command::DiscretionaryHyphen {
-            let mut pre = Vec::new();
-            if let Some(glyph) = self.source_font_hyphen_glyph(self.fonts.current, origin)? {
-                pre.push(BoxNode::Glyph(glyph));
-            }
-            (Rc::from(pre), Rc::from([]), Rc::from([]))
+        };
+        if self.in_source_math() {
+            self.append_source_math_passthrough(node, origin)?;
         } else {
-            let pre = self.read_discretionary_fragment(origin)?;
-            let post = self.read_discretionary_fragment(origin)?;
-            let replace = self.read_discretionary_fragment(origin)?;
-            if replace.len() > 255 {
+            self.require_builder_axis(true, origin)?;
+            self.append_box_node(node, origin)?;
+        }
+        if hyphen {
+            return Ok(());
+        }
+        for part in [Pre, Post, Replace] {
+            let nodes = self.read_discretionary_fragment(part, origin)?;
+            let tail = if self.in_source_math() {
+                self.source_math_box_tail_mut()
+            } else {
+                self.boxes
+                    .active
+                    .last_mut()
+                    .and_then(|builder| builder.nodes.last_mut())
+            };
+            let Some(BoxNode::Discretionary {
+                pre, post, replace, ..
+            }) = tail
+            else {
                 return Err(self.source_map.error(
                     origin,
-                    "discretionary replacement exceeds TeX's 255-node limit",
+                    "discretionary arguments changed their construction list",
                 ));
+            };
+            match part {
+                Pre => *pre = nodes,
+                Post => *post = nodes,
+                Replace => *replace = nodes,
             }
-            (pre, post, replace)
-        };
-        let tail = self
-            .boxes
-            .active
-            .last_mut()
-            .and_then(|builder| builder.nodes.last_mut());
-        match tail {
-            Some(BoxNode::Discretionary {
-                pre: saved_pre,
-                post: saved_post,
-                replace: saved_replace,
-                origin: saved_origin,
-            }) if *saved_origin == origin => {
-                *saved_pre = pre;
-                *saved_post = post;
-                *saved_replace = replace;
-                Ok(())
-            }
-            _ => Err(self.source_map.error(
-                origin,
-                "discretionary arguments changed their construction list",
-            )),
         }
+        Ok(())
     }
 
     fn require_builder_axis(&self, horizontal: bool, origin: Origin) -> Result<(), CompileError> {
@@ -3548,12 +3587,16 @@ mod format {
                 }
                 BoxNode::Kern {
                     width,
-                    explicit,
+                    kind,
                     origin,
                 } => {
                     encoder.u8(3)?;
                     encoder.i64(*width)?;
-                    encoder.bool(*explicit)?;
+                    encoder.u8(match kind {
+                        KernKind::Normal => 0,
+                        KernKind::Explicit => 1,
+                        KernKind::Accent => 2,
+                    })?;
                     encoder.origin(*origin)?;
                 }
                 BoxNode::MathBoundary {
@@ -3994,7 +4037,12 @@ mod format {
                 }
                 3 => BoxNode::Kern {
                     width: decoder.i64()?,
-                    explicit: decoder.bool()?,
+                    kind: match decoder.u8()? {
+                        0 => KernKind::Normal,
+                        1 => KernKind::Explicit,
+                        2 => KernKind::Accent,
+                        _ => return decoder.fail("unknown kern subtype"),
+                    },
                     origin: decoder.origin()?,
                 },
                 4 => BoxNode::MathBoundary {

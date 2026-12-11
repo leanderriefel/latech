@@ -1,7 +1,7 @@
 //! Headless TeX xray and recoverable errors. Reports remain ordered with execution messages.
 //! Diagnostic context uses live scanner state, never reconstructed source edits.
 
-use super::boxes::TexBox;
+use super::boxes::{BoxNode, TexBox};
 use super::dimensions::RegisterKind;
 use super::fonts::MathFontSize;
 use super::primitives::Command;
@@ -144,7 +144,7 @@ const EXTRA_RIGHT_BRACE_HELP: &str = concat!(
     "the way to recover is to insert both the forgotten and the\n",
     "deleted material, e.g., by typing `I$}'.",
 );
-const MISSING_END_GROUP_HELP: &str = concat!(
+const INSERTED_CLOSE_HELP: &str = concat!(
     "I've inserted something that you may have forgotten.\n",
     "(See the <inserted text> above.)\n",
     "With luck, this will get me unwedged. But if you\n",
@@ -190,6 +190,7 @@ const ILLEGAL_MODE_HELP: &str = concat!(
 );
 
 pub(super) enum IntegerRangeError {
+    Character(i64),
     MathCharacter(i64),
     FontScale(i64),
     FileStream(i64),
@@ -208,6 +209,7 @@ pub(super) enum FontMetricError {
 }
 
 pub(super) enum MathError {
+    TextAccent,
     SymbolFonts,
     ExtensionFonts,
     UndefinedFont {
@@ -217,8 +219,13 @@ pub(super) enum MathError {
     },
     ExtraRightBrace,
     MissingEndGroup,
+    MissingRightBrace,
+    DoubleSubscript,
+    DoubleSuperscript,
+    IllegalDiscretionary,
     ImproperDisplayAlignment,
     ImproperSetbox,
+    MisplacedLimits,
     AmbiguousFraction,
     MissingDelimiter,
     ExtraRight,
@@ -302,6 +309,12 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let (value, message, fail_fast, help) = match error {
+            IntegerRangeError::Character(value) => (
+                value,
+                "Bad character code",
+                "character code must be 0..255",
+                "A character number must be between 0 and 255.\nI changed this one to zero.",
+            ),
             IntegerRangeError::MathCharacter(value) => (
                 value,
                 "Bad mathchar",
@@ -331,7 +344,7 @@ impl TexEngine<'_> {
             .runtime
             .active_error_recovery()
             .ok_or_else(|| match error {
-                IntegerRangeError::MathFontFamily(_) => self
+                IntegerRangeError::Character(_) | IntegerRangeError::MathFontFamily(_) => self
                     .source_map
                     .error(origin, format!("{message} ({value}): {fail_fast}")),
                 _ => self.source_map.error(origin, fail_fast),
@@ -495,6 +508,31 @@ impl TexEngine<'_> {
             origin,
         )?;
         let text = self.deleted_box_diagnostic(value, origin)?;
+        self.report_deleted_list(text, origin)
+    }
+
+    pub(super) fn recover_discretionary_list(
+        &mut self,
+        nodes: &[BoxNode],
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map
+                .error(origin, "improper node in discretionary text")
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Improper discretionary list".into(),
+                help: "Discretionary lists must contain only boxes and kerns.",
+            },
+            recovery,
+            origin,
+        )?;
+        let text = self.deleted_discretionary_diagnostic(nodes, origin)?;
+        self.report_deleted_list(text, origin)
+    }
+
+    fn report_deleted_list(&mut self, text: String, origin: Origin) -> Result<(), CompileError> {
         let text = print_diagnostic(
             &text,
             self.integer_parameters[5],
@@ -647,6 +685,13 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let (message, help) = match error {
+            MathError::TextAccent => (
+                format!(
+                    "Please use {}mathaccent for accents in math mode",
+                    self.escape_prefix()
+                ),
+                "I'm changing \\accent to \\mathaccent here; wish me luck.\n(Accents are not the same in formulas as they are in text.)",
+            ),
             MathError::SymbolFonts => (
                 "Math formula deleted: Insufficient symbol fonts".into(),
                 SYMBOL_FONTS_HELP,
@@ -674,13 +719,30 @@ impl TexEngine<'_> {
             MathError::ExtraRightBrace => {
                 ("Extra }, or forgotten $".into(), EXTRA_RIGHT_BRACE_HELP)
             }
+            MathError::MissingRightBrace => ("Missing } inserted".into(), INSERTED_CLOSE_HELP),
+            MathError::DoubleSubscript => (
+                "Double subscript".into(),
+                "I treat `x_1_2' essentially like `x_1{}_2'.",
+            ),
+            MathError::DoubleSuperscript => (
+                "Double superscript".into(),
+                "I treat `x^1^2' essentially like `x^1{}^2'.",
+            ),
+            MathError::IllegalDiscretionary => (
+                format!("Illegal math {}discretionary", self.escape_prefix()),
+                "Sorry: The third part of a discretionary break must be\nempty, in math formulas. I had to delete your third part.",
+            ),
             MathError::MissingEndGroup => (
                 format!("Missing {}endgroup inserted", self.escape_prefix()),
-                MISSING_END_GROUP_HELP,
+                INSERTED_CLOSE_HELP,
             ),
             MathError::ImproperDisplayAlignment => (
                 format!("Improper {}halign inside $$'s", self.escape_prefix()),
                 IMPROPER_DISPLAY_ALIGNMENT_HELP,
+            ),
+            MathError::MisplacedLimits => (
+                "Limit controls must follow a math operator".into(),
+                "I'm ignoring this misplaced \\limits or \\nolimits command.",
             ),
             MathError::AmbiguousFraction => (
                 "Ambiguous; you need another { and }".into(),
@@ -1227,9 +1289,9 @@ impl TexEngine<'_> {
                 InputFrame::Body {
                     definition,
                     index,
-                    trace,
+                    key,
                     ..
-                } => self.macro_diagnostic_context(definition, *index, *trace, origin)?,
+                } => self.macro_diagnostic_context(definition, *index, *key, origin)?,
                 InputFrame::Noexpand { token } => {
                     let mut before = self.converted_token(token.kind, true, false);
                     let escape = super::expansion::diagnostic_escape(self.integer_parameters[0]);
@@ -1279,7 +1341,7 @@ impl TexEngine<'_> {
                 contexts.push(self.macro_diagnostic_context(
                     &parent.definition,
                     parent.definition.body.len(),
-                    parent.trace,
+                    parent.key,
                     origin,
                 )?);
             }
@@ -1360,7 +1422,7 @@ impl TexEngine<'_> {
         &self,
         definition: &Macro,
         index: usize,
-        trace: u32,
+        key: Key,
         origin: Origin,
     ) -> Result<(String, String, String), CompileError> {
         let mut before = String::new();
@@ -1389,14 +1451,8 @@ impl TexEngine<'_> {
                 }
             }
         }
-        let name = self
-            .source_map
-            .expansions
-            .get(trace as usize)
-            .expect("live frame trace")
-            .name;
         Ok((
-            self.converted_token(TexTokenKind::Control(name), true, false),
+            self.converted_token(key.token(), true, false),
             before,
             after,
         ))

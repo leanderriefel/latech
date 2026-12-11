@@ -7,7 +7,7 @@
 //! minima both in the outer traversal and before the first candidate letter.
 
 use super::TexEngine;
-use super::boxes::{BoxNode, FontGlyph};
+use super::boxes::{BoxNode, FontGlyph, KernKind};
 use super::hyphenation::HyphenationPoint;
 use super::paragraph::Language;
 use crate::{CompileError, Origin};
@@ -126,7 +126,8 @@ impl TexEngine<'_> {
                     }
                 }
                 BoxNode::Kern {
-                    explicit: false, ..
+                    kind: KernKind::Normal,
+                    ..
                 }
                 | BoxNode::Special(_)
                 | BoxNode::Image { .. }
@@ -220,7 +221,8 @@ impl TexEngine<'_> {
                     }
                 }
                 BoxNode::Kern {
-                    explicit: false, ..
+                    kind: KernKind::Normal,
+                    ..
                 } => {
                     right_boundary = boundary;
                 }
@@ -242,9 +244,10 @@ impl TexEngine<'_> {
             match node {
                 BoxNode::Glyph(_)
                 | BoxNode::Kern {
-                    explicit: false, ..
+                    kind: KernKind::Normal,
+                    ..
                 } => cursor += 1,
-                BoxNode::Kern { explicit: true, .. }
+                BoxNode::Kern { .. }
                 | BoxNode::Glue { .. }
                 | BoxNode::Penalty { .. }
                 | BoxNode::Mark { .. }

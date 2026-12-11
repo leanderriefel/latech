@@ -6,10 +6,11 @@ the worker and reject outstanding requests.
 
 | Request type | Input | Result |
 | --- | --- | --- |
-| `probe` | None | Backend status and `supportsSourcePdf`, which reports availability of the saved source-format compiler. |
+| `probe` | None | Backend status and the capabilities `supportsSourcePdf`, `supportsSourceFormatHandles`, and `supportsSourceFormatCapture`. |
 | `analyze` | `source`, optional `path` | Raw source analysis with symbols, syntax nodes, and editor diagnostics. This operation scans the active buffer using ordinary LaTeX categories. |
 | `compile` | `source`, optional `path` and `files` | `pdf` as a transferred `Uint8Array`, page dimensions and count, compiler diagnostics, and the native `sourceMap` from the compatibility compiler. |
 | `compile-source` | The adapter's `SourcePdfRequest` with an explicit saved Latech format and its virtual project resources | Transferred PDF, page metadata, input mode, diagnostics, native source map, and the format path and render backend in `profile`. |
+| `make-source-format` | The adapter's `SourceFormatRequest` with initialization source and virtual dependencies | `CompiledSourceFormat` with transferred `.ltf` bytes, path, input mode, token count, and source map. |
 | `math` | `source`, optional `path` and `displayMode` | SVG, MathML, metrics, and the native `sourceMap` from the expression renderer. |
 
 Build the adapter from the repository with `scripts/build-wasm.ps1`. Serve its
@@ -21,11 +22,12 @@ unexpected execution failure.
 
 The direct worker API accepts `{ id, type, source, path?, files?, displayMode? }`
 for compatibility compilation, analysis, and math. Send `{ id, type: "probe" }`
-for capabilities and `{ id, type: "compile-source", request }` for source-format
-compilation. Use a safe integer or a nonempty string of up to 128 characters
+for capabilities. Send `{ id, type: "make-source-format", request }` for initialization
+or `{ id, type: "compile-source", request }` for source-format compilation.
+Use a safe integer or a nonempty string of up to 128 characters
 as the ID.
 It replies with `{ id, ok: true, result }` or `{ id, ok: false, error }`.
-Successful jobs include `path`, `diagnostics`, and
+Successful analysis, rendering, and PDF jobs include `path`, `diagnostics`, and
 `backend: { id: "latech-wasm", label: "Latech WASM", state: "ready" }`.
 The client rejects failed requests with an `EngineRequestError` that preserves
 the worker error's message, code, diagnostics, optional source map, and backend
@@ -71,6 +73,12 @@ Retained snapshots over 64 MiB and up to 96 MiB use a dedicated format upload
 on supported modules. Source and resources for those jobs share their own
 64 MiB limit. Release the handle before replacing it and dispose the client to
 terminate the worker.
+
+Use a separate client for initialization if the current client retains a
+format. Workbench does this so canceling a build can terminate the initialization
+worker while the current bundle remains usable. A capture accepts up to 64 MiB
+of inputs and returns up to 96 MiB of snapshot data. Supply `{ path, bytes }`
+from the result to `loadSourceFormat`. See the [Workbench bundle instructions](../../../docs/WEB.md#create-a-format-in-the-browser).
 
 Diagnostic spans are half-open UTF-8 byte offsets. Diagnostic ranges use
 zero-based UTF-16 line and character positions. Compiler errors can include

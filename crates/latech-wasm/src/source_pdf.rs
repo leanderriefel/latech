@@ -13,8 +13,8 @@ use latech_core::{
     TexInputMode,
 };
 use latech_pdf::{
-    PdfResource, SourceBackend, SourcePaintError, SourcePaintOptions, SourcePdfOptions,
-    execute_source, paint_source,
+    IndexedPdfResource, PdfResource, SourceBackend, SourcePaintError, SourcePaintOptions,
+    SourcePdfOptions, execute_source, paint_source,
 };
 
 use crate::{
@@ -623,6 +623,9 @@ pub(super) fn compile(
         provider,
         |files, map, resource, limit| match resource {
             PdfResource::Indexed(_) => Ok(None),
+            PdfResource::LocalOrIndexed(
+                IndexedPdfResource::VirtualFont(name) | IndexedPdfResource::FontMetric(name),
+            ) => files.virtual_font_resource(map, name),
             _ => files
                 .read_resource(map, resource.filename(), limit.unwrap_or(MAX_SOURCE_INPUT))
                 .map(Some),

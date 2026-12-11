@@ -1,4 +1,4 @@
-import { checkSourceFormat, checkSourcePayload, RequestError } from "./source-request.js";
+import { checkSourceCapture, checkSourceFormat, checkSourcePayload, RequestError } from "./source-request.js";
 
 export class EngineRequestError extends Error {
   constructor({ message, code, diagnostics = [], sourceMap, backend }, options) {
@@ -72,8 +72,9 @@ export function createEngineClient() {
           throw new RequestError("formatHandle", "The source format belongs to a stopped worker");
         }
         let message;
-        if (type === "compile-source") {
-          checkSourcePayload(input);
+        if (type === "compile-source" || type === "make-source-format") {
+          if (type === "make-source-format") checkSourceCapture(input);
+          else checkSourcePayload(input);
           message = { id, type, request: input };
         } else if (type === "load-source-format") {
           checkSourceFormat(input);

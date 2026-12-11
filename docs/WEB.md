@@ -18,6 +18,14 @@ node scripts/web.mjs serve
   MathML rendering. The synchronous TypeScript renderer supports a subset of
   TeX math. [Open Fast Math](http://127.0.0.1:4173/fast/).
 
+Project checks in Chrome 158, Firefox 155 and Windows Playwright WebKit 26
+covered format initialization, saved bundles and repeat PDF builds.
+Firefox and WebKit produced identical downloaded PDFs for eight project
+states. The Windows WebKit build reported PDF support but left the embedded
+preview blank. Use the PDF download in that environment. Its private session
+also rejected saved bundles in IndexedDB. A persistent profile worked.
+Safari has not been verified.
+
 `node scripts/web.mjs build workbench` builds the existing
 `packages/latech-math` WASM and TypeScript artifacts.
 `node scripts/web.mjs build fast` builds the standalone Fast Math package.
@@ -30,10 +38,44 @@ prints both URLs and its process ID. Press Ctrl+C when finished.
 
 ## Create a format in the browser
 
-The [TypeScript API](../packages/latech-math/README.md#create-and-save-a-tex-format)
-can run TeX initialization and return a `.ltf` file in the browser. The
-Workbench interface loads existing snapshots. To create one with the local
-preview, run this code in a JavaScript module on the preview origin.
+Workbench can build a format from local TeX files. To try it, put a copy of
+[`init.tex`](../examples/format/init.tex) and this `latech-source.json` in a folder.
+
+```json
+{
+	"version": 1,
+	"name": "Two rule pages",
+	"initialization": {
+		"source": "init.tex",
+		"outputPath": "kernel.ltf"
+	}
+}
+```
+
+1. In **File actions**, import [`pages.tex`](../examples/format/pages.tex) and select it as the root.
+2. Select **Source format**, then **Load bundle**. Choose the folder or select both files with **Select flat bundle files**.
+3. Wait for the worker to build `kernel.ltf`. Choose **Compile PDF** to preview the two pages.
+4. Open **Change bundle**. Choose **Download .ltf** to keep the snapshot or **Save current bundle** to reopen it in this browser.
+
+Choose **Cancel build** or close the picker to stop initialization.
+Cancellation and initialization errors leave the current bundle and PDF in place.
+Saving a built bundle stores the snapshot, a manifest that names it in `format`,
+and the PDF resources. Reopening it skips initialization. Select the original files again to rebuild.
+
+Use either `initialization` or `format` in a version 1 manifest.
+`initialization.source` names a file relative to the bundle. Its contents must run
+through `\dump`. The virtual input `path` defaults to that filename. The virtual
+`outputPath` defaults to `kernel.ltf`. Use relative paths for both.
+List initialization dependencies under `initialization.files` and
+`initialization.binaryFiles`. Each maps virtual paths to bundle files, preserving
+the original bytes. The top-level mappings supply PDF jobs separately.
+Each job accepts up to 1,024 dependencies. Initialization also accepts
+`inputMode`, `pdftexCompat`, `searchRoots`, `managedOutputs`, `clock`, and `maxTokens`.
+
+### Create a format from JavaScript
+
+To call the [TypeScript API](../packages/latech-math/README.md#create-and-save-a-tex-format)
+directly, run this code in a JavaScript module on the preview origin.
 
 ```javascript
 import { createLatechMath } from "/latech-math/dist/index.js";
@@ -68,6 +110,11 @@ as virtual files. Preserve the original bytes of patterns and encodings. Some
 hyphenation files contain non-UTF-8 text. Put font metrics in `binaryFiles`.
 The browser reads only the inputs you provide.
 
+In Workbench, set `source` to `"pdflatex.ini"`, `pdftexCompat` to `true`, and
+`maxTokens` to `512000000` inside `initialization`. Include the initialization
+dependencies there. Supply the document class, packages, font programs, and
+`fontMap` at the top level. The equivalent JavaScript call follows.
+
 ```javascript
 // files and binaryFiles are records of virtual paths to Uint8Array views.
 const { "pdflatex.ini": source, ...dependencies } = files;
@@ -98,8 +145,9 @@ responses retain their separate 32 MiB limits.
 
 ## Source-format Workbench projects
 
-The Workbench's **Source format** profile takes a saved [native `.ltf`](NATIVE-FORMAT.md)
-with supported execution profiles and a local resource bundle. In that profile the worker
+The Workbench's **Source format** profile takes a local resource bundle with a
+saved [native `.ltf`](NATIVE-FORMAT.md) or [initialization files](#create-a-format-in-the-browser).
+In that profile the worker
 executes the saved kernel and paints its shipouts with the Rust PDF backend.
 Its build details identify the format and the chosen renderer.
 

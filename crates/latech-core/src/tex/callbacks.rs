@@ -21,9 +21,58 @@ pub(super) struct State {
     after_assignment: Option<TexToken>,
     after_group_tokens: usize,
     pub(super) box_assignment: bool,
+    pub(super) accent_assignment: bool,
+}
+
+impl Primitive {
+    fn is_assignment(self) -> bool {
+        match self {
+            Primitive::Parameter(_) | Primitive::Hyphenation(_) => true,
+            Primitive::Runtime(command) => command.assignment(),
+            Primitive::Page(command) => command.assignment(),
+            Primitive::Character(command) => command.assignment(),
+            Primitive::Stream(command) => matches!(
+                command,
+                super::streams::Command::Read
+                    | super::streams::Command::Readline
+                    | super::streams::Command::Newlinechar
+            ),
+            Primitive::Font(command) => command.assignment(),
+            Primitive::Box(command) => command.assignment(),
+            Primitive::Expansion(command) => command.internal_integer(),
+            Primitive::Dimension(command) => command.assignment(),
+            Primitive::Extra(command) => command.assignment(),
+            Primitive::Def
+            | Primitive::Gdef
+            | Primitive::Edef
+            | Primitive::Xdef
+            | Primitive::Let
+            | Primitive::Catcode
+            | Primitive::Count
+            | Primitive::Advance
+            | Primitive::Multiply
+            | Primitive::Divide => true,
+            _ => false,
+        }
+    }
 }
 
 impl TexEngine<'_> {
+    pub(super) fn starts_assignment(&self, kind: TexTokenKind) -> bool {
+        match self.primitive_meaning(kind) {
+            Some(Primitive::Global | Primitive::Long | Primitive::Outer | Primitive::Protected) => {
+                true
+            }
+            Some(primitive) => primitive.is_assignment(),
+            None => {
+                self.count_meaning(kind).is_some()
+                    || self.tok_meaning(kind).is_some()
+                    || self.measurement_meaning(kind).is_some()
+                    || self.font_meaning(kind).is_some()
+            }
+        }
+    }
+
     /// Native compound helpers do not yet expose their real source-level
     /// intermediate assignments. Refuse an observable timing mismatch.
     pub(crate) fn check_native_callback_boundary(
@@ -260,38 +309,8 @@ impl TexEngine<'_> {
         &mut self,
         primitive: Primitive,
     ) -> Result<(), CompileError> {
-        let assignment = match primitive {
-            Primitive::Parameter(_) | Primitive::Hyphenation(_) => true,
-            Primitive::Runtime(command) => command.assignment(),
-            Primitive::Page(command) => command.assignment(),
-            Primitive::Character(command) => command.assignment(),
-            Primitive::Stream(command) => matches!(
-                command,
-                super::streams::Command::Read
-                    | super::streams::Command::Readline
-                    | super::streams::Command::Newlinechar
-            ),
-            Primitive::Font(command) => command.assignment(),
-            // Constructed boxes complete at opening, not after their bodies.
-            Primitive::Box(command) => {
-                command.assignment() && command != super::boxes::Command::Setbox
-            }
-            Primitive::Expansion(command) => command.internal_integer(),
-            Primitive::Dimension(command) => command.assignment(),
-            Primitive::Extra(command) => command.assignment(),
-            Primitive::Def
-            | Primitive::Gdef
-            | Primitive::Edef
-            | Primitive::Xdef
-            | Primitive::Let
-            | Primitive::Catcode
-            | Primitive::Count
-            | Primitive::Advance
-            | Primitive::Multiply
-            | Primitive::Divide => true,
-            _ => false,
-        };
-        if assignment {
+        // A constructed box completes at its opening, before its body.
+        if primitive.is_assignment() && primitive != Primitive::Box(super::boxes::Command::Setbox) {
             self.complete_assignment()?;
         }
         Ok(())

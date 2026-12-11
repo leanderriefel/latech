@@ -1,5 +1,5 @@
 //! Source math-mode execution. Native article Unicode math remains independent.
-use super::boxes::{BoxKind, BoxNode, TexBox};
+use super::boxes::{BoxKind, BoxNode, KernKind, TexBox};
 use super::diagnostics::MathError;
 use super::dimensions::{Glue, RegisterKind};
 use super::fonts::MathFontSize;
@@ -50,6 +50,22 @@ struct Target {
     index: usize,
     slot: Slot,
 }
+
+impl Target {
+    fn nucleus(index: usize) -> Self {
+        Self {
+            index,
+            slot: Slot::Nucleus,
+        }
+    }
+}
+
+enum MathInput {
+    Character(u16),
+    Active(char),
+    Other,
+}
+
 struct Frame {
     mode_entry: super::list_diagnostics::ModeEntry,
     // Completed fence segments, ending at the most recent left/middle noad.
@@ -58,7 +74,6 @@ struct Frame {
     prefix: Vec<MathNode>,
     nodes: Vec<MathNode>,
     fraction: Option<IncompleteFraction>,
-    pending: Option<Target>,
     target: Option<Target>,
     choice: Option<(usize, u8)>,
     group_level: usize,
@@ -169,7 +184,6 @@ impl TexEngine<'_> {
         token: TexToken,
     ) -> Result<bool, CompileError> {
         if !self.in_outer_display_math()
-            || self.math.frames[0].pending.is_some()
             || self
                 .groups
                 .last()
@@ -210,7 +224,7 @@ impl TexEngine<'_> {
             return Err(invalid());
         }
         let frame = &self.math.frames[0];
-        if frame.pending.is_some() || frame.group_level != self.group_depth() {
+        if frame.group_level != self.group_depth() {
             return Err(invalid());
         }
         if !frame.prefix.is_empty() || !frame.nodes.is_empty() || frame.fraction.is_some() {
@@ -278,18 +292,6 @@ impl TexEngine<'_> {
         shift: i64,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        if self
-            .math
-            .frames
-            .last()
-            .expect("math frame")
-            .pending
-            .is_some()
-        {
-            return Err(self
-                .source_map
-                .error(origin, "a box in a math field requires a braced subformula"));
-        }
         self.push_math_node(
             MathNode::Noad {
                 class: MathClass::Ord,
@@ -420,7 +422,8 @@ impl TexEngine<'_> {
         match token.kind {
             TexTokenKind::Space => return Ok(true),
             TexTokenKind::Character(_, CatCode::BeginGroup) => {
-                self.start_math_field_group(token.origin)?;
+                let index = self.blank_math_noad(MathClass::Ord, token.origin)?;
+                self.start_math_field_group(Target::nucleus(index), token.origin)?;
                 return Ok(true);
             }
             TexTokenKind::Character(_, CatCode::EndGroup) => {
@@ -428,7 +431,9 @@ impl TexEngine<'_> {
                 return Ok(true);
             }
             TexTokenKind::Character(_, CatCode::MathShift) => {
-                self.finish_source_math(token.origin)?;
+                if !self.recover_math_field_close(token)? {
+                    self.finish_source_math(token.origin)?;
+                }
                 return Ok(true);
             }
             TexTokenKind::Character(_, CatCode::Superscript) => {
@@ -439,58 +444,29 @@ impl TexEngine<'_> {
                 self.start_math_script(Slot::Subscript, token.origin)?;
                 return Ok(true);
             }
-            TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => {
-                let code = self.character_mathcode(character).ok_or_else(|| {
-                    self.source_map.error(
-                        token.origin,
-                        "source math characters require classic byte math codes",
-                    )
-                })?;
-                if code == 0x8000 {
-                    self.push_replay(
-                        vec![TexToken {
-                            kind: TexTokenKind::Active(character),
-                            origin: token.origin,
-                        }],
-                        false,
-                        token.origin,
-                    )?;
-                } else {
-                    self.append_math_character(code, token.origin)?;
-                }
-                return Ok(true);
-            }
-            TexTokenKind::MathCharacter(code) => {
-                self.append_math_character(code, token.origin)?;
-                return Ok(true);
-            }
             _ => {}
         }
-        if let Some(character) = self.character_code(token.kind) {
-            let character = char::from_u32(character).expect("validated character code");
-            let code = self.character_mathcode(character).ok_or_else(|| {
-                self.source_map.error(
-                    token.origin,
-                    "source math characters require classic byte math codes",
-                )
-            })?;
-            if code == 0x8000 {
-                self.push_replay(
-                    vec![TexToken {
-                        kind: TexTokenKind::Active(character),
-                        origin: token.origin,
-                    }],
-                    false,
-                    token.origin,
-                )?;
-            } else {
-                self.append_math_character(code, token.origin)?;
+        match self.math_input(token)? {
+            MathInput::Character(code) => {
+                let class = match (code >> 12).min(7) {
+                    0 | 7 => MathClass::Ord,
+                    1 => MathClass::Op,
+                    2 => MathClass::Bin,
+                    3 => MathClass::Rel,
+                    4 => MathClass::Open,
+                    5 => MathClass::Close,
+                    6 => MathClass::Punct,
+                    _ => unreachable!(),
+                };
+                let index = self.blank_math_noad(class, token.origin)?;
+                self.set_math_character(Target::nucleus(index), code, token.origin);
+                return Ok(true);
             }
-            return Ok(true);
-        }
-        if let Some(code) = self.math_character_meaning(token.kind) {
-            self.append_math_character(code, token.origin)?;
-            return Ok(true);
+            MathInput::Active(character) => {
+                self.activate_math_character(character, token.origin)?;
+                return Ok(true);
+            }
+            MathInput::Other => {}
         }
         if frozen
             && matches!(
@@ -504,31 +480,6 @@ impl TexEngine<'_> {
             ));
         }
         let primitive = self.primitive_meaning(token.kind);
-        if self
-            .math
-            .frames
-            .last()
-            .expect("math frame")
-            .pending
-            .is_some()
-            && !matches!(
-                primitive,
-                Some(
-                    Primitive::Relax
-                        | Primitive::NoexpandRelax
-                        | Primitive::Extra(super::primitives::Command::Char)
-                        | Primitive::Character(
-                            super::characters::Command::Mathchar
-                                | super::characters::Command::Delimiter
-                        )
-                )
-            )
-        {
-            return Err(self.source_map.error(
-                token.origin,
-                "math field requires a character or braced subformula",
-            ));
-        }
         match primitive {
             Some(Primitive::ExplicitSpace) => {
                 // WEB mmode+ex_space uses current-font/spaceskip normal
@@ -541,7 +492,19 @@ impl TexEngine<'_> {
                 self.execute_insertion(command, token.origin)?;
                 Ok(true)
             }
-            Some(Primitive::Character(super::characters::Command::Mathaccent)) => {
+            Some(Primitive::Character(
+                command @ (super::characters::Command::Accent
+                | super::characters::Command::Mathaccent),
+            )) => {
+                if command == super::characters::Command::Accent {
+                    let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                        self.source_map.error(
+                            token.origin,
+                            "Please use \\mathaccent for accents in math mode",
+                        )
+                    })?;
+                    self.report_math_error(MathError::TextAccent, recovery, token.origin)?;
+                }
                 self.start_math_accent(token.origin)?;
                 Ok(true)
             }
@@ -549,14 +512,14 @@ impl TexEngine<'_> {
                 self.start_math_radical(token.origin)?;
                 Ok(true)
             }
-            Some(Primitive::Character(super::characters::Command::Delimiter)) => {
-                let code = self.read_math_delimiter_code(token.origin)?;
-                // Outside scan_delimiter, delim_num supplies the small math
-                // character, retaining its encoded class and family.
-                self.append_math_character((code >> 12) as u16, token.origin)?;
-                Ok(true)
-            }
             Some(Primitive::Math(command)) => {
+                if matches!(
+                    command,
+                    Command::Fence(MathFenceSide::Right | MathFenceSide::Middle)
+                ) && self.recover_math_field_close(token)?
+                {
+                    return Ok(true);
+                }
                 self.execute_math_command(command, token.origin)?;
                 Ok(true)
             }
@@ -564,11 +527,16 @@ impl TexEngine<'_> {
                 self.append_source_math_passthrough(
                     BoxNode::Kern {
                         width: 0,
-                        explicit: false,
+                        kind: KernKind::Normal,
                         origin: token.origin,
                     },
                     token.origin,
                 )?;
+                Ok(true)
+            }
+            Some(Primitive::Box(command @ super::boxes::Command::Vrule)) => {
+                let rule = self.scan_rule(command, token.origin)?;
+                self.append_source_math_passthrough(rule, token.origin)?;
                 Ok(true)
             }
             Some(Primitive::Box(super::boxes::Command::Kern)) => {
@@ -614,6 +582,8 @@ impl TexEngine<'_> {
                 | super::boxes::Command::Copy
                 | super::boxes::Command::Raise
                 | super::boxes::Command::Lower
+                | super::boxes::Command::Discretionary
+                | super::boxes::Command::DiscretionaryHyphen
                 | super::boxes::Command::Penalty
                 | super::boxes::Command::Unhbox
                 | super::boxes::Command::Unhcopy
@@ -686,7 +656,6 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "unclosed source math formula")
         })?;
-        let frozen = self.raw_frozen;
         let outer = self
             .boxes
             .active
@@ -716,7 +685,7 @@ impl TexEngine<'_> {
             return Ok(());
         }
         self.begin_math_shift(origin)?;
-        self.back_replay(vec![next], frozen, origin)?;
+        self.unread(next);
         self.extra_replay_shared(self.tok_value(45004), false, origin)
     }
 
@@ -735,7 +704,6 @@ impl TexEngine<'_> {
             prefix: Vec::new(),
             nodes: Vec::new(),
             fraction: None,
-            pending: None,
             target: None,
             choice: None,
             group_level: self.group_depth(),
@@ -746,10 +714,7 @@ impl TexEngine<'_> {
 
     fn finish_source_math(&mut self, origin: Origin) -> Result<(), CompileError> {
         let frame = self.math.frames.last().expect("math frame");
-        if self.math.frames.len() != 1
-            || self.group_depth() != frame.group_level
-            || frame.pending.is_some()
-        {
+        if self.math.frames.len() != 1 || self.group_depth() != frame.group_level {
             return Err(self.source_map.error(
                 origin,
                 "unfinished field or group before closing math shift",
@@ -875,7 +840,7 @@ impl TexEngine<'_> {
                 origin,
             )?;
             let mut value =
-                self.pack_display_nodes(nodes, super::boxes::Packing::Natural, origin)?;
+                self.pack_horizontal_nodes(nodes, super::boxes::Packing::Natural, origin)?;
             Rc::make_mut(&mut value).mark_display();
             self.end_group(GroupKind::MathShift, origin)?;
             formula = self.finish_math_frame(origin)?;
@@ -1002,7 +967,58 @@ impl TexEngine<'_> {
             _ => unreachable!("math field target"),
         }
     }
-    fn append_math_character(&mut self, code: u16, origin: Origin) -> Result<(), CompileError> {
+    fn math_input(&mut self, token: TexToken) -> Result<MathInput, CompileError> {
+        if let Some(code) = self.math_character_meaning(token.kind) {
+            return Ok(MathInput::Character(code));
+        }
+        let character = match token.kind {
+            TexTokenKind::Character(c, CatCode::Letter | CatCode::Other) => c,
+            _ => match self.primitive_meaning(token.kind) {
+                Some(Primitive::Extra(super::primitives::Command::Char)) => {
+                    let value = self.read_integer(token.origin)?;
+                    self.extra_character(value, token.origin)?
+                }
+                Some(Primitive::Character(super::characters::Command::Mathchar)) => {
+                    return self
+                        .read_math_character(token.origin)
+                        .map(MathInput::Character);
+                }
+                Some(Primitive::Character(super::characters::Command::Delimiter)) => {
+                    let code = self.read_math_delimiter_code(token.origin)?;
+                    return Ok(MathInput::Character((code >> 12) as u16));
+                }
+                _ => match self.character_code(token.kind) {
+                    Some(code) => char::from_u32(code).expect("validated character code"),
+                    None => return Ok(MathInput::Other),
+                },
+            },
+        };
+        match self.character_mathcode(character) {
+            Some(0x8000) => Ok(MathInput::Active(character)),
+            Some(code) => Ok(MathInput::Character(code)),
+            None => Err(self.source_map.error(
+                token.origin,
+                "source math characters require classic byte math codes",
+            )),
+        }
+    }
+
+    fn activate_math_character(
+        &mut self,
+        character: char,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.push_replay(
+            vec![TexToken {
+                kind: TexTokenKind::Active(character),
+                origin,
+            }],
+            false,
+            origin,
+        )
+    }
+
+    fn set_math_character(&mut self, target: Target, code: u16, origin: Origin) {
         let variable = code >= 0x7000;
         let fam = self.count_value(FAM);
         let family = if variable && (0..16).contains(&fam) {
@@ -1010,52 +1026,38 @@ impl TexEngine<'_> {
         } else {
             ((code >> 8) & 15) as u8
         };
-        let class = match (code >> 12).min(7) {
-            0 | 7 => MathClass::Ord,
-            1 => MathClass::Op,
-            2 => MathClass::Bin,
-            3 => MathClass::Rel,
-            4 => MathClass::Open,
-            5 => MathClass::Close,
-            6 => MathClass::Punct,
-            _ => unreachable!(),
-        };
-        let field = MathField::Character {
+        *self.math_field_mut(target) = MathField::Character {
             family,
             character: code as u8,
             origin,
         };
-        let target = if let Some(target) = self
-            .math
-            .frames
-            .last_mut()
-            .expect("math frame")
-            .pending
-            .take()
-        {
-            target
-        } else {
-            Target {
-                index: self.blank_math_noad(class, origin)?,
-                slot: Slot::Nucleus,
-            }
-        };
-        *self.math_field_mut(target) = field;
-        Ok(())
     }
-    fn start_math_script(&mut self, slot: Slot, origin: Origin) -> Result<(), CompileError> {
-        if self
-            .math
-            .frames
-            .last()
-            .expect("math frame")
-            .pending
-            .is_some()
-        {
-            return Err(self
-                .source_map
-                .error(origin, "missing math field before script"));
+
+    fn scan_math_field(&mut self, target: Target, origin: Origin) -> Result<(), CompileError> {
+        loop {
+            let token = self
+                .next_nonspace_nonrelax()?
+                .ok_or_else(|| self.source_map.error(origin, "missing math field"))?;
+            match self.math_input(token)? {
+                MathInput::Character(code) => {
+                    self.set_math_character(target, code, token.origin);
+                    return Ok(());
+                }
+                MathInput::Active(character) => {
+                    self.activate_math_character(character, token.origin)?
+                }
+                MathInput::Other => {
+                    self.require_left_brace(
+                        token,
+                        "math field requires a character or braced subformula",
+                    )?;
+                    return self.start_math_field_group(target, token.origin);
+                }
+            }
         }
+    }
+
+    fn start_math_script(&mut self, slot: Slot, origin: Origin) -> Result<(), CompileError> {
         let index = match self.math.frames.last().expect("math frame").nodes.last() {
             Some(
                 MathNode::Noad { .. }
@@ -1067,40 +1069,32 @@ impl TexEngine<'_> {
             ) => self.math.frames.last().expect("math frame").nodes.len() - 1,
             _ => self.blank_math_noad(MathClass::Ord, origin)?,
         };
-        let target = Target { index, slot };
+        let mut target = Target { index, slot };
         if !matches!(self.math_field_mut(target), MathField::Empty) {
-            return Err(self
-                .source_map
-                .error(origin, "double math superscript or subscript"));
+            let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                self.source_map
+                    .error(origin, "double math superscript or subscript")
+            })?;
+            target.index = self.blank_math_noad(MathClass::Ord, origin)?;
+            let error = match slot {
+                Slot::Superscript => MathError::DoubleSuperscript,
+                Slot::Subscript => MathError::DoubleSubscript,
+                Slot::Nucleus => unreachable!("script slot"),
+            };
+            self.report_math_error(error, recovery, origin)?;
         }
-        self.math.frames.last_mut().expect("math frame").pending = Some(target);
-        Ok(())
+        self.scan_math_field(target, origin)
     }
+
     pub(super) fn scan_math_construction_brace(
         &mut self,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        loop {
-            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, "missing math construction opening brace")
-            })?;
-            if self.raw_noexpand
-                || matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                continue;
-            }
-            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-                return Err(self.source_map.error(
-                    token.origin,
-                    "math construction body requires an opening brace",
-                ));
-            }
-            return Ok(());
-        }
+        let token = self.next_nonspace_nonrelax()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing math construction opening brace")
+        })?;
+        self.require_left_brace(token, "math construction body requires an opening brace")
     }
 
     fn start_math_choice(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -1138,7 +1132,6 @@ impl TexEngine<'_> {
             prefix: Vec::new(),
             nodes: Vec::new(),
             fraction: None,
-            pending: None,
             target: None,
             choice: Some((index, branch)),
             group_level: self.group_depth(),
@@ -1178,27 +1171,16 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn start_math_field_group(&mut self, origin: Origin) -> Result<(), CompileError> {
+    fn start_math_field_group(
+        &mut self,
+        target: Target,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         if self.math.frames.len() >= MAX_DEPTH {
             return Err(self
                 .source_map
                 .error(origin, "source math group depth limit exceeded"));
         }
-        let target = if let Some(target) = self
-            .math
-            .frames
-            .last_mut()
-            .expect("math frame")
-            .pending
-            .take()
-        {
-            target
-        } else {
-            Target {
-                index: self.blank_math_noad(MathClass::Ord, origin)?,
-                slot: Slot::Nucleus,
-            }
-        };
         self.math.frames.try_reserve(1).map_err(|_| {
             self.source_map
                 .error(origin, "unable to allocate math group")
@@ -1209,7 +1191,6 @@ impl TexEngine<'_> {
             prefix: Vec::new(),
             nodes: Vec::new(),
             fraction: None,
-            pending: None,
             target: Some(target),
             choice: None,
             group_level: self.group_depth(),
@@ -1217,13 +1198,39 @@ impl TexEngine<'_> {
         });
         Ok(())
     }
+
+    fn recover_math_field_close(&mut self, token: TexToken) -> Result<bool, CompileError> {
+        if !self
+            .groups
+            .last()
+            .is_some_and(|group| matches!(group.kind, GroupKind::MathGroup | GroupKind::MathChoice))
+        {
+            return Ok(false);
+        }
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Ok(false);
+        };
+        // The closing command is resolved again after unsave and aftergroup.
+        let token = self.alignment_back_token(token);
+        self.push_backed_token(token)?;
+        let end = TexToken {
+            kind: TexTokenKind::Character('}', CatCode::EndGroup),
+            origin: token.origin,
+        };
+        self.push_replay(vec![end], false, token.origin)?;
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
+        self.report_math_error(MathError::MissingRightBrace, recovery, token.origin)?;
+        Ok(true)
+    }
+
     fn finish_math_field_group(&mut self, origin: Origin) -> Result<(), CompileError> {
         let frame = self.math.frames.last().expect("math frame");
         let mismatch = || {
             self.source_map
                 .error(origin, "mismatched or unfinished math group")
         };
-        if frame.pending.is_some() || self.group_depth() != frame.group_level {
+        if self.group_depth() != frame.group_level {
             return Err(mismatch());
         }
         if self.math.frames.len() == 1 {
@@ -1326,7 +1333,6 @@ impl TexEngine<'_> {
             prefix,
             nodes: Vec::new(),
             fraction: None,
-            pending: None,
             target: None,
             choice: None,
             group_level: self.group_depth(),
@@ -1589,11 +1595,7 @@ impl TexEngine<'_> {
             unreachable!("radical tail")
         };
         *delimiter = MathDelimiter::from_code(code).with_origin(origin);
-        self.math.frames.last_mut().expect("math frame").pending = Some(Target {
-            index,
-            slot: Slot::Nucleus,
-        });
-        Ok(())
+        self.scan_math_field(Target::nucleus(index), origin)
     }
 
     fn start_math_accent(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -1633,11 +1635,7 @@ impl TexEngine<'_> {
         };
         *accent_family = family;
         *character = value as u8;
-        self.math.frames.last_mut().expect("math frame").pending = Some(Target {
-            index,
-            slot: Slot::Nucleus,
-        });
-        Ok(())
+        self.scan_math_field(Target::nucleus(index), origin)
     }
 
     fn execute_math_command(
@@ -1660,10 +1658,7 @@ impl TexEngine<'_> {
                     },
                     origin,
                 )?;
-                self.math.frames.last_mut().expect("math frame").pending = Some(Target {
-                    index,
-                    slot: Slot::Nucleus,
-                });
+                self.scan_math_field(Target::nucleus(index), origin)?;
             }
             Command::Underline => {
                 let index = self.math.frames.last().expect("math frame").nodes.len();
@@ -1678,10 +1673,7 @@ impl TexEngine<'_> {
                     },
                     origin,
                 )?;
-                self.math.frames.last_mut().expect("math frame").pending = Some(Target {
-                    index,
-                    slot: Slot::Nucleus,
-                });
+                self.scan_math_field(Target::nucleus(index), origin)?;
             }
             Command::Vcenter => {
                 let value = self.build_math_vcenter(origin)?;
@@ -1699,10 +1691,7 @@ impl TexEngine<'_> {
             Command::Fence(side) => self.execute_math_fence(side, origin)?,
             Command::Class(class) => {
                 let index = self.blank_math_noad(class, origin)?;
-                self.math.frames.last_mut().expect("math frame").pending = Some(Target {
-                    index,
-                    slot: Slot::Nucleus,
-                });
+                self.scan_math_field(Target::nucleus(index), origin)?;
             }
             Command::Limits(setting) => {
                 let Some(MathNode::Noad {
@@ -1717,6 +1706,13 @@ impl TexEngine<'_> {
                     .nodes
                     .last_mut()
                 else {
+                    if let Some(recovery) = self.runtime.active_error_recovery() {
+                        return self.report_math_error(
+                            MathError::MisplacedLimits,
+                            recovery,
+                            origin,
+                        );
+                    }
                     return Err(self.source_map.error(
                         origin,
                         "math limit controls must immediately follow an operator noad",

@@ -59,6 +59,7 @@ pub(super) enum Command {
     Uppercase,
     Mathchar,
     Mathchardef,
+    Accent,
     Mathaccent,
     Delimiter,
     Radical,
@@ -575,6 +576,7 @@ impl TexEngine<'_> {
             ("uppercase", Command::Uppercase),
             ("mathchar", Command::Mathchar),
             ("mathchardef", Command::Mathchardef),
+            ("accent", Command::Accent),
             ("mathaccent", Command::Mathaccent),
             ("delimiter", Command::Delimiter),
             ("radical", Command::Radical),
@@ -635,6 +637,7 @@ impl TexEngine<'_> {
                     origin,
                 )
             }
+            Command::Accent => self.make_text_accent(origin),
             Command::Mathaccent | Command::Delimiter | Command::Radical => {
                 // Source math execution consumes these before this fallback.
                 // Keep their primitive identity in definitions and snapshots;
@@ -810,7 +813,7 @@ impl TexEngine<'_> {
         self.characters.set(table, character, value);
     }
 
-    fn read_math_character(&mut self, origin: Origin) -> Result<u16, CompileError> {
+    pub(super) fn read_math_character(&mut self, origin: Origin) -> Result<u16, CompileError> {
         let value = self.read_integer(origin)?;
         if !(0..=MAX_MATH_CHARACTER).contains(&value) {
             self.recover_integer_range_error(IntegerRangeError::MathCharacter(value), origin)?;
