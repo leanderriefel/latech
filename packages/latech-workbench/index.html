@@ -220,10 +220,20 @@
 }</pre>
       <p>Include the dependencies your format and project use. Additional settings include <code>backend</code>, <code>psHeaders</code>, <code>eps</code>, <code>encodings</code>, <code>unicodeMap</code>, <code>managedOutputs</code>, <code>maxTokens</code>, <code>paper</code>, and <code>clock</code>.</p>
     </details>
-    <p class="bundle-feedback" id="bundle-feedback" role="status">Bundle resources are kept in memory until you reload or close the workbench.</p>
     <div class="dialog-actions">
       <button class="secondary-button" id="choose-bundle-files" type="button">Select flat bundle files</button>
       <button class="primary-button" id="choose-bundle-folder" type="button">Choose bundle folder</button>
+    </div>
+    <div class="bundle-storage">
+      <strong>Saved in this browser</strong>
+      <p class="dialog-note">Bundles stay in memory unless you save a copy. Anyone using this browser profile on this site can reopen saved files.</p>
+      <fieldset id="saved-choices" hidden>
+        <select id="saved-bundles" aria-label="Saved bundles"></select>
+        <button class="secondary-button" id="reopen-bundle" type="button">Reopen</button>
+        <button class="secondary-button" id="forget-bundle" type="button">Forget</button>
+      </fieldset>
+      <button class="secondary-button" id="save-bundle" type="button" hidden>Save current bundle</button>
+      <p class="bundle-feedback" id="bundle-feedback" role="status"></p>
     </div>
     <input type="file" id="bundle-folder-input" webkitdirectory multiple hidden>
     <input type="file" id="bundle-files-input" multiple hidden>

@@ -5,6 +5,7 @@
 //! reading; final widths are resolved only after every row has executed.
 
 use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
+use super::diagnostics::MathError;
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{GlueParameter, TAB_SKIP};
 use super::{
@@ -1090,20 +1091,6 @@ impl TexEngine<'_> {
         if matches!(token.kind, TexTokenKind::Space) {
             return Ok(true);
         }
-        if matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift)) {
-            let display = self
-                .alignments
-                .display
-                .take()
-                .expect("pending alignment display");
-            self.finish_alignment_display_math(
-                display.nodes,
-                display.previous_depth,
-                display.tail,
-                token.origin,
-            )?;
-            return Ok(true);
-        }
         let assignment = !frozen
             && (self.count_meaning(token.kind).is_some()
                 || self.tok_meaning(token.kind).is_some()
@@ -1142,10 +1129,30 @@ impl TexEngine<'_> {
         if assignment {
             return Ok(false);
         }
-        Err(self.source_map.error(
+        if matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift)) {
+            self.require_second_display_shift(token.origin)?;
+        } else {
+            let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                self.source_map.error(
+                    token.origin,
+                    "display alignment must be followed by assignments and two math shifts",
+                )
+            })?;
+            self.unread(token);
+            self.report_math_error(MathError::MissingAlignmentEnd, recovery, token.origin)?;
+        }
+        let display = self
+            .alignments
+            .display
+            .take()
+            .expect("pending alignment display");
+        self.finish_alignment_display_math(
+            display.nodes,
+            display.previous_depth,
+            display.tail,
             token.origin,
-            "display alignment must be followed by assignments and two math shifts",
-        ))
+        )?;
+        Ok(true)
     }
 
     pub(super) fn register_alignment_primitives(&mut self) {

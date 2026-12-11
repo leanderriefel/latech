@@ -194,10 +194,6 @@ enum Binding {
     Ambiguous(Vec<Definition>),
 }
 
-fn latech_settings(params: &Value) -> Option<&Value> {
-    params.get("settings")?.get("latech")
-}
-
 fn relevant(syntax: &CitationSyntax) -> bool {
     syntax.uncertain
         || !syntax.bibliographies.is_empty()

@@ -230,7 +230,6 @@ impl TexEngine<'_> {
         tail: Option<usize>,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        self.require_second_display_shift(origin)?;
         self.math
             .frames
             .pop()
@@ -394,6 +393,17 @@ impl TexEngine<'_> {
         frozen: bool,
     ) -> Result<bool, CompileError> {
         if !self.in_source_math() {
+            if !frozen
+                && let Some(recovery) = self.runtime.active_error_recovery()
+                && matches!(
+                    self.primitive_meaning(token.kind),
+                    Some(Primitive::Math(Command::Eqno(_)))
+                )
+            {
+                self.box_execution_boundary(token.origin)?;
+                self.report_illegal_mode(token, recovery)?;
+                return Ok(true);
+            }
             if matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift))
                 && self
                     .boxes
@@ -871,7 +881,10 @@ impl TexEngine<'_> {
         self.resume_display_paragraph(origin)
     }
 
-    fn require_second_display_shift(&mut self, origin: Origin) -> Result<(), CompileError> {
+    pub(super) fn require_second_display_shift(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let (token, frozen) = self.next_expanded_token()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "display math must end with two math shifts")
@@ -1328,11 +1341,14 @@ impl TexEngine<'_> {
                 // WEB scans even an unmatched outer right delimiter. e-TeX
                 // applies the same operand timing to an unmatched middle.
                 self.read_source_math_delimiter(origin)?;
-                let name = if side == MathFenceSide::Middle {
-                    "middle"
+                let (name, error) = if side == MathFenceSide::Middle {
+                    ("middle", MathError::ExtraMiddle)
                 } else {
-                    "right"
+                    ("right", MathError::ExtraRight)
                 };
+                if let Some(recovery) = self.runtime.active_error_recovery() {
+                    return self.report_math_error(error, recovery, origin);
+                }
                 return Err(self
                     .source_map
                     .error(origin, format!("extra math {name} without matching left")));
@@ -1493,20 +1509,34 @@ impl TexEngine<'_> {
             let value = match token.kind {
                 TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => {
                     self.character_delcode(character).ok_or_else(|| {
-                        self.source_map.error(token.origin, "math delimiter requires a classic byte character")
+                        self.source_map.error(
+                            token.origin,
+                            "math delimiter requires a classic byte character",
+                        )
                     })?
                 }
-                _ if primitive == Some(Primitive::Character(super::characters::Command::Delimiter)) => {
+                _ if primitive
+                    == Some(Primitive::Character(super::characters::Command::Delimiter)) =>
+                {
                     i64::from(self.read_math_delimiter_code(token.origin)?)
                 }
-                _ => return Err(self.source_map.error(token.origin,
-                    "missing math delimiter; expected a character with nonnegative delcode or delimiter primitive")),
+                _ => -1,
             };
             if value < 0 {
-                return Err(self.source_map.error(
-                    token.origin,
-                    "missing math delimiter; the character's delcode is negative",
-                ));
+                if let Some(recovery) = self.runtime.active_error_recovery() {
+                    self.unread(token);
+                    self.report_math_error(MathError::MissingDelimiter, recovery, token.origin)?;
+                    return Ok(MathDelimiter::NULL.with_origin(token.origin));
+                }
+                let message = match token.kind {
+                    TexTokenKind::Character(_, CatCode::Letter | CatCode::Other) => {
+                        "missing math delimiter; the character's delcode is negative"
+                    }
+                    _ => {
+                        "missing math delimiter; expected a character with nonnegative delcode or delimiter primitive"
+                    }
+                };
+                return Err(self.source_map.error(token.origin, message));
             }
             return Ok(MathDelimiter::from_code(value as u32).with_origin(token.origin));
         }

@@ -4,9 +4,10 @@ use std::{
 };
 
 use latech_core::{
-    BUNDLED_FONT, CatCode, CompileError, Font, Lexer, LineIndex, MathOptions, RasterMathOptions,
-    Severity, SourceMap, TexEngine, TexInteractionMode, TexTokenKind, compile_with_provider,
-    encode_png_rgba, lint, parse, render_math_raster_with_font, render_math_with_font,
+    BUNDLED_FONT, CatCode, CompileError, Font, Lexer, LineIndex, LintPolicy, MathOptions,
+    RasterMathOptions, Severity, SourceMap, TexEngine, TexInteractionMode, TexTokenKind,
+    compile_with_provider, encode_png_rgba, lint, parse, render_math_raster_with_font,
+    render_math_with_font,
 };
 use latech_host as files;
 mod bibtex;
@@ -18,7 +19,7 @@ mod type1_glyph;
 
 const TYPE1_HELP: &str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n";
 const SOURCE_PDF_HELP: &str = "\nExecuted source pages:\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts from explicit bindings or indexed TeX Live resources.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
-const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition, a missing value in an integer assignment or operand to \\number or \\romannumeral, an improper alphabetic constant, an invalid operand for \\the or \\showthe, a glue order above filll, a standalone last-item query, an out-of-range file stream index, a horizontal box assigned to an insertion class, infinite shrink on an insertion skip, an occupied box 255 before page output or after an output routine, an out-of-range scanned dimension, insufficient math fonts, an extra closing brace at the outer level of a formula, an improper outer display alignment, a missing second math shift after a display, infinite paragraph glue shrinkage, an invalid TeX font at-size, or a missing or malformed TeX font metric. During initex it can also continue after a bad token, nonletter, duplicate, or late load for \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format jobs, and source-pdf jobs.\n";
+const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition or \\setbox, a missing value in an integer assignment or operand to \\number or \\romannumeral, an improper alphabetic constant, an invalid operand for \\the or \\showthe, a glue order above filll, a standalone last-item query, an out-of-range file stream index, a horizontal box assigned to an insertion class, infinite shrink on an insertion skip, an occupied box 255 before page output or after an output routine, an out-of-range scanned dimension, insufficient math fonts, an extra closing brace at the outer level of a formula, an improper outer display alignment, an improper \\setbox or missing $$ after a display alignment, a missing second math shift after a display, \\eqno or \\leqno outside math, a missing math delimiter, an unmatched outer \\right or \\middle, infinite paragraph glue shrinkage, an invalid TeX font at-size, or a missing or malformed TeX font metric. During initex it can also continue after a bad token, nonletter, duplicate, or late load for \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format jobs, and source-pdf jobs.\n";
 
 fn parse_interaction_option(
     option: &str,
@@ -350,7 +351,7 @@ fn run_source_format(
     })
 }
 
-const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex>\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
+const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
@@ -359,7 +360,8 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         .filter(|command| command != "--help" && command != "-h")
     else {
         print!(
-            "{HELP}{INTERACTION_HELP}{TYPE1_HELP}{SOURCE_PDF_HELP}{}{}",
+            "{HELP}Repeat --lint CODE=LEVEL to configure {}. Levels are off, warning (default), and error.\n{INTERACTION_HELP}{TYPE1_HELP}{SOURCE_PDF_HELP}{}{}",
+            LintPolicy::CODES.join(", "),
             native_format::HELP,
             bibtex::HELP
         );
@@ -442,7 +444,23 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut token_budget = None;
     let mut interaction = None;
     let mut font_path = None;
-    let output = if command == "math" {
+    let mut lint_policy = LintPolicy::default();
+    let output = if command == "check" {
+        while let Some(option) = args.next() {
+            if option != "--lint" {
+                return Err("check expects --lint CODE=LEVEL".into());
+            }
+            let setting = args.next().ok_or("--lint expects CODE=LEVEL")?;
+            let (code, level) = setting
+                .to_str()
+                .and_then(|value| value.split_once('='))
+                .ok_or("--lint expects CODE=LEVEL")?;
+            lint_policy
+                .set(code, level)
+                .map_err(|error| format!("--lint {code:?}: {error}"))?;
+        }
+        None
+    } else if command == "math" {
         let mut output = None;
         while let Some(option) = args.next() {
             match option.to_str() {
@@ -930,7 +948,8 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         );
     } else {
         let index = LineIndex::new(&source);
-        let diagnostics = lint(&source);
+        let mut diagnostics = lint(&source);
+        lint_policy.apply(&mut diagnostics);
         for diagnostic in &diagnostics {
             let position = index
                 .position(diagnostic.span.start)

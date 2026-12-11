@@ -44,7 +44,7 @@ pub use glyph_names::{
     glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
 };
 pub use lexer::{Lexer, Token, TokenKind};
-pub use lint::{Diagnostic, Severity, lint};
+pub use lint::{Diagnostic, LintPolicy, Severity, lint};
 pub use math::RgbColor;
 pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,

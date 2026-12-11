@@ -43,13 +43,16 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | --- | --- |
 | Variables, numbers, arithmetic and comparisons | `x`, `3.14`, `+`, `-`, `\times`, `\cdot`, `\pm`, `\leq`, `\neq`, `\approx` |
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
+| Local macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Fractions and roots | `\frac{a}{b}`, `\dfrac{a}{b}`, `\tfrac{a}{b}`, `\sqrt{x}`, `\sqrt[3]{x}` |
+| Binomial coefficients | `\binom{n}{k}`, `\dbinom{n}{k}`, `\tbinom{n}{k}` |
 | Large operators and limits | `\sum_{k=1}^n`, `\int_0^1`, `\prod`, `\lim_{x\to 0}`, `\limits`, `\nolimits`, `\displaylimits` |
 | Stacked limits | `\sum_{\substack{i=1\\i\neq 3}} x_i` |
 | Greek, constants and relations | `\alpha`, `\Gamma`, `\infty`, `\partial`, `\subseteq`, `\in`, `\to` |
+| Arrows and relations | `\longrightarrow`, `\hookrightarrow`, `\rightleftharpoons`, `\ll`, `\models` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
-| Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\mathrm{d}x`, `\text{for all }` |
+| Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
 | Brace accents | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}` |
 | Phantom spacing and smash | `\phantom{xy}`, `\hphantom{x}`, `\vphantom{x}`, `\smash[t]{x}` |
@@ -102,11 +105,47 @@ and the explicit `[c]` option. The `[t]` and `[b]` positions and unsupported
 environment names raise a `ParseError`. These tables reject optional row
 spacing such as `\\[2pt]`.
 
+## Local macros
+
+Define a control word before its first use in the same expression. Names use
+ASCII letters. Each render starts with the built-in commands. Braces,
+`\begingroup` and `\endgroup`, paired `\left` and `\right` delimiters, and table
+cells limit the lifetime of a definition.
+
+```tex
+\newcommand{\coef}[2][n]{\binom{#1}{#2}}
+\coef{k} + \coef[m]{k+1}
+```
+
+Here `[2]` declares two parameters. The first call uses the default `n` for
+`#1`. The second supplies `m`. The value of `#2` is `k` in the first call and
+`k+1` in the second. Use `\newcommand` for a fresh name, `\renewcommand` to
+replace an existing command, or `\providecommand` to supply a missing one.
+
+`\def` can create or replace a macro. Number its parameters consecutively
+from `#1` through at most `#9`. Each undelimited argument consumes one token
+or a balanced group. Delimiters match outside nested braces. For example,
+`\def\ratio#1,#2;{\frac{#1}{#2}}\ratio {a,b},c;` gives `\frac{a,b}{c}`.
+Arguments expand when the replacement uses them. Write `##` for a parameter
+marker in a nested definition. Group multi-token macro calls inside arguments
+to built-in commands. For example, with `\def\term{xy}`, `\sqrt\term` gives
+`\sqrt{x}y`. Write `\sqrt{\term}` to place both letters under the radical.
+An indexed root such as `\sqrt[3]\term` already takes the whole expansion.
+
+The renderer reserves structural commands such as `\frac`, `\left`, and
+`\begin`. It does not support global definitions, category code changes, or
+general TeX execution. Each render allows up to 4,096 macro calls. A separate
+work limit bounds intermediate substitutions and delimiter searches. Both the
+source and the expanded expression must fit the input length limit.
+
+## Errors and limits
+
 Unknown commands, malformed arguments and expressions beyond 32,768 UTF-16 code
 units or 64 nested parse levels raise a `ParseError`. Its `position` is a
 zero-based UTF-16 offset suitable for a browser text field, including the end of
-input when a closing token or operand is missing.
+input when a closing token or operand is missing. Errors in substituted tokens
+point to the original argument or definition.
 
-Use the separate LaTech compiler for documents, macro expansion, and broader
-TeX execution. Native MathML spacing and glyph metrics can vary by browser and
-installed math fonts.
+Use the separate LaTech compiler for documents and broader TeX execution.
+Native MathML spacing and glyph metrics can vary by browser and installed math
+fonts.

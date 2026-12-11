@@ -211,7 +211,10 @@ export interface Analysis {
   root: number; nodes: SyntaxNode[]; symbols: SymbolOccurrence[]; diagnostics: Diagnostic[];
   tokens?: { kind: string; span: Span }[];
 }
-export interface AnalyzeOptions { includeTokens?: boolean }
+export interface AnalyzeOptions {
+  includeTokens?: boolean;
+  lint?: Partial<Record<"L0003" | "L0010" | "L0011" | "L0012", "off" | "warning" | "error">>;
+}
 export interface LoadedFont {
   readonly byteLength: number;
   readonly postscriptName: string;
@@ -834,8 +837,11 @@ export class LatechMath {
 
   analyze(source: string, options?: AnalyzeOptions): Analysis {
     if (typeof source !== "string") throw new TypeError("source must be a string");
-    const checked = objectOptions(options, ["includeTokens"]);
-    return this.request<Analysis>({ operation: "analyze", source, includeTokens: optionalBoolean(checked, "includeTokens") }).result;
+    const checked = objectOptions(options, ["includeTokens", "lint"]);
+    return this.request<Analysis>({
+      operation: "analyze", source, includeTokens: optionalBoolean(checked, "includeTokens"),
+      lint: stringRecord(checked.lint, "lint"),
+    }).result;
   }
 
   /** Native, unhinted TrueType/CFF1 rasterization. Pixels are top-down straight-alpha RGBA. */

@@ -13,8 +13,8 @@ use std::{
 };
 
 use latech_core::{
-    BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, NodeKind, Severity, SourceMap,
-    Span, SymbolKind, SyntaxTree, TokenKind, compile_with_provider, parse,
+    BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, LintPolicy, NodeKind, Severity,
+    SourceMap, Span, SymbolKind, SyntaxTree, TokenKind, compile_with_provider, parse,
 };
 use latech_json::{Object as Map, Value};
 use latech_lsp_wire::{
@@ -1531,11 +1531,16 @@ fn raw_diagnostics(
         .syntax
         .diagnostics
         .iter()
-        .filter(|item| item.code != "L0011" || !project.label_is_known(documents, uri, item.span))
         .filter_map(|item| {
+            let severity = project.lint.severity(item)?;
+            if item.code == LintPolicy::UNDEFINED_LABEL
+                && project.label_is_known(documents, uri, item.span)
+            {
+                return None;
+            }
             Some(Diagnostic {
                 range: document.range(item.span)?,
-                severity: Some(match item.severity {
+                severity: Some(match severity {
                     Severity::Error => DiagnosticSeverity::ERROR,
                     Severity::Warning => DiagnosticSeverity::WARNING,
                 }),
@@ -1798,6 +1803,15 @@ fn notification(
             }
             if changed {
                 project.refresh_citations(documents);
+            }
+            match project.configure_lint(&message.params) {
+                Ok(applied) => changed |= applied,
+                Err(error) => output.send(Message::Notification(Notification::new(
+                    "window/logMessage".into(),
+                    json!({"type": 1, "message": format!("Lint settings rejected: {error}")}),
+                )))?,
+            }
+            if changed {
                 refresh_roots(output, documents, compiler, versions, "", project)?;
             }
         }

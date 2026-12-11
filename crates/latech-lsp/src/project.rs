@@ -59,6 +59,7 @@ impl SourceAnalysis {
 
 #[derive(Default)]
 pub(super) struct Project {
+    pub(super) lint: LintPolicy,
     cached: HashMap<String, Document>,
     analysis: HashMap<String, Arc<SourceAnalysis>>,
     aliases: HashMap<String, String>,
@@ -80,7 +81,27 @@ fn key(uri: &str) -> String {
         .unwrap_or_else(|| uri.to_owned())
 }
 
+fn latech_settings(params: &Value) -> Option<&Value> {
+    params.get("settings")?.get("latech")
+}
+
 impl Project {
+    pub(super) fn configure_lint(&mut self, params: &Value) -> Result<bool, &'static str> {
+        let Some(value) = latech_settings(params).and_then(|settings| settings.get("lint")) else {
+            return Ok(false);
+        };
+        let mut policy = LintPolicy::default();
+        if !value.is_null() {
+            let rules = value.as_object().ok_or("lint must be an object or null")?;
+            for (code, level) in rules.iter() {
+                policy.set(code, level.as_str().ok_or("lint level must be a string")?)?;
+            }
+        }
+        let changed = self.lint != policy;
+        self.lint = policy;
+        Ok(changed)
+    }
+
     pub(super) fn document<'a>(
         &'a self,
         open: &'a HashMap<String, Document>,

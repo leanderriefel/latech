@@ -679,6 +679,7 @@ impl TexEngine<'_> {
                 .error(origin, "paragraph line count overflow")
         })?;
         self.set_paragraph_prev_graf(previous);
+        self.request_page_build();
         let language = self.source_language(self.count_value(super::parameters::LANGUAGE));
         self.boxes.active.push(Builder {
             mode_entry: self.current_mode_entry(),
@@ -697,14 +698,11 @@ impl TexEngine<'_> {
         });
         self.boxes.paragraphs.languages.push(language);
         // get_x_token occurs in the resumed horizontal nest, after unsave.
-        if let Some((token, frozen)) = self.next_expanded_token()?
+        if let Some((token, _)) = self.next_expanded_token()?
             && (token.kind != TexTokenKind::Space || self.raw_noexpand)
         {
-            // back_input retains the token, not noexpand's temporary relax
-            // command; a noexpanded macro is expandable when read again.
-            self.back_replay(vec![token], frozen && !self.raw_noexpand, token.origin)?;
+            self.unread(token);
         }
-        self.request_page_build();
         Ok(())
     }
 

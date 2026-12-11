@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**45 of 85 milestones verified (53% overall).** Each item separated by `·`
+**49 of 85 milestones verified (58% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code.
@@ -15,13 +15,13 @@ works on representative inputs using the published code.
 | --- | ---: | --- | --- |
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion and registers · Paragraph and page building · TeX math lists and TFM metrics · Versioned saved formats | Full TRIP and e-TRIP passes · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
 | [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 56% (5/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) | Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
-| [Native compiler CLI](docs/SOURCE-PDF.md) | 57% (4/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure | One-command multi-pass builds · TeX distribution-style resource discovery · Packaged cross-platform releases |
+| [Native compiler CLI](docs/SOURCE-PDF.md) | 71% (5/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · One-command multi-pass builds | TeX distribution-style resource discovery · Packaged cross-platform releases |
 | [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1, and Type 1 fonts · PNG, JPEG, and imported PDF pages · Unicode text extraction · Native unhinted rasterization and PNG/PDF compression · Native magnification and physical origins | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
-| [Source parser and linter](docs/EDITOR.md) | 57% (4/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics | Full source syntax coverage · Configurable lint rules · Broader package-aware diagnostics |
+| [Source parser and linter](docs/EDITOR.md) | 71% (5/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules | Full source syntax coverage · Broader package-aware diagnostics |
 | [Language server](docs/EDITOR.md) | 63% (5/8) | Incremental UTF-16 edits · Background diagnostics and PDF commands · Definitions, references, and rename · Completion, fixes, and semantic token deltas · Scoped citation navigation | Full workspace symbol index · Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
 | [Full browser and Node library](packages/latech-math/README.md) | 44% (4/9) | PDF builds from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps | In-browser kernel initialization · Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
-| [Browser Workbench](docs/WEB.md) | 50% (3/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files | Persistent source-format bundles · Automatic reference and bibliography reruns · Cross-browser project checks |
-| [Fast Math](packages/latech-fast-math/README.md) | 57% (4/7) | Synchronous MathML API with zero runtime dependencies · Common math, matrices, fixed-column arrays, and alignment · Browser playground · Local expression benchmark | Array rules, spanning cells, and matrix controls · Scoped user macros and broader command coverage · Matched-feature comparisons across browsers |
+| [Browser Workbench](docs/WEB.md) | 67% (4/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Persistent source-format bundles | Automatic reference and bibliography reruns · Cross-browser project checks |
+| [Fast Math](packages/latech-fast-math/README.md) | 71% (5/7) | Synchronous MathML API with zero runtime dependencies · Common math, matrices, fixed-column arrays, and alignment · Browser playground · Local expression benchmark · Scoped user macros and broader command coverage | Array rules, spanning cells, and matrix controls · Matched-feature comparisons across browsers |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 43% (3/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes | Safe incremental TeX execution · Allocation and peak memory budgets · Equal-output native engine comparisons · Cross-engine performance targets on the shared corpus |
 
@@ -134,8 +134,23 @@ local input/class/package lookup. `expand --latex` initializes the source bootst
 Compiler messages retain file-local locations and expansion notes, including
 warnings before a later fatal error.
 
-The executed LaTeX source profile writes `article.aux` on the first `source-pdf`
-pass. Run `latech bibtex` on that file to generate the bibliography.
+For a document that uses BibTeX, [build the format](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+once. Run this from the directory containing [article.tex and refs.bib](examples/source-bibliography)
+with the saved format and your TeX Live paths.
+
+```sh
+latech source-pdf article.tex --format /path/to/pdflatex.ltf --max-tokens 32000000 \
+  --texmf-tree /path/to/texmf-var --texmf-tree /path/to/texmf-dist \
+  --managed-output article.aux --bibtex -o article.pdf
+```
+
+For cross-references alone, replace `--bibtex` with `--rerun`. Grant each
+additional file the document reads and rewrites, such as `--managed-output article.toc`.
+The [native build](docs/SOURCE-PDF.md#resolve-references-and-bibliographies)
+keeps intermediate files in memory and publishes the stable result. Without
+these options or `--max-passes`, `source-pdf` still runs once.
+
+To run just the bibliography step on an existing AUX file, use the standalone command.
 
 ```sh
 latech bibtex article.aux --texmf-tree /path/to/texmf-dist

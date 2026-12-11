@@ -123,6 +123,22 @@ const IMPROPER_DISPLAY_ALIGNMENT_HELP: &str = concat!(
     "only if nothing but the alignment itself is between $$'s.\n",
     "So I've deleted the formulas that preceded this alignment.",
 );
+const IMPROPER_SETBOX_HELP: &str = concat!(
+    "Sorry, \\setbox is not allowed after \\halign in a display,\n",
+    "or between \\accent and an accented character.",
+);
+const MISSING_DISPLAY_SHIFTS_HELP: &str = concat!(
+    "Displays can use special alignments (like \\eqalignno)\n",
+    "only if nothing but the alignment itself is between $$'s.",
+);
+const MISSING_DELIMITER_HELP: &str = concat!(
+    "I was expecting to see something like `(' or `\\{' or\n",
+    "`\\}' here. If you typed, e.g., `{' instead of `\\{', you\n",
+    "should probably delete the `{' by typing `1' now, so that\n",
+    "braces don't get unbalanced. Otherwise just proceed.\n",
+    "Acceptable delimiters are characters whose \\delcode is\n",
+    "nonnegative, or you can use `\\delimiter <delimiter code>'.",
+);
 const DISPLAY_SHIFT_HELP: &str = concat!(
     "The `$' that I just saw supposedly matches a previous `$$'.\n",
     "So I shall assume that you typed `$$' both times.",
@@ -158,6 +174,11 @@ pub(super) enum MathError {
     ExtraRightBrace,
     MissingEndGroup,
     ImproperDisplayAlignment,
+    ImproperSetbox,
+    MissingDelimiter,
+    ExtraRight,
+    ExtraMiddle,
+    MissingAlignmentEnd,
     MissingDisplayShift,
 }
 
@@ -548,6 +569,25 @@ impl TexEngine<'_> {
                 format!("Improper {}halign inside $$'s", self.escape_prefix()),
                 IMPROPER_DISPLAY_ALIGNMENT_HELP,
             ),
+            MathError::MissingDelimiter => (
+                "Missing delimiter (. inserted)".into(),
+                MISSING_DELIMITER_HELP,
+            ),
+            MathError::ExtraRight => (
+                format!("Extra {}right", self.escape_prefix()),
+                "I'm ignoring a \\right that had no matching \\left.",
+            ),
+            MathError::ExtraMiddle => (
+                format!("Extra {}middle", self.escape_prefix()),
+                "I'm ignoring a \\middle that had no matching \\left.",
+            ),
+            MathError::ImproperSetbox => (
+                format!("Improper {}setbox", self.escape_prefix()),
+                IMPROPER_SETBOX_HELP,
+            ),
+            MathError::MissingAlignmentEnd => {
+                ("Missing $$ inserted".into(), MISSING_DISPLAY_SHIFTS_HELP)
+            }
             MathError::MissingDisplayShift => {
                 ("Display math should end with $$".into(), DISPLAY_SHIFT_HELP)
             }

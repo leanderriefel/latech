@@ -2,7 +2,9 @@ import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {activeExample, canonicalPath, checkPathAvailable, examples, fileName, fileTree, openProject, saveProject} from "./ui/project.js";
-import {nextSourceJournal, readSourceBundle, sourceJob} from "./ui/source-bundle.js";
+import {
+  forgetBundle, nextSourceJournal, readSourceBundle, reopenBundle, saveBundle, savedBundles, sourceJob,
+} from "./ui/source-bundle.js";
 
 const byId = id => document.getElementById(id);
 const rootSelect = byId("root-file");
@@ -13,6 +15,7 @@ const examplesDialog = byId("examples-dialog");
 const fileDialog = byId("file-dialog");
 const deleteDialog = byId("delete-dialog");
 const bundleDialog = byId("bundle-dialog");
+const savedSelect = byId("saved-bundles");
 const filePath = byId("file-path");
 const sourceExtensions = /\.(?:tex|sty|cls|bib|ltx|def|cfg|clo|bst|txt|fd|dtx|ins)$/i;
 const profileNames = {article: "Browser article", "source-format": "Source format"};
@@ -523,24 +526,70 @@ function bundleFeedback(text, error = false) {
   feedback.dataset.tone = error ? "error" : "neutral";
 }
 
+async function showSavedBundles(id, reportUnavailable = false) {
+  const choices = byId("saved-choices");
+  choices.hidden = true;
+  const save = byId("save-bundle");
+  save.disabled = true;
+  try {
+    const copies = await savedBundles();
+    if (id !== bundleLoadRequest) return;
+    savedSelect.replaceChildren(...copies.map(({label}, index) => new Option(label, index)));
+    choices.disabled = false;
+    choices.hidden = !copies.length;
+    save.disabled = !sourceBundle;
+    byId("reopen-bundle").onclick = () => {
+      const {key} = copies[savedSelect.selectedIndex];
+      loadBundle(() => reopenBundle(key));
+    };
+    byId("forget-bundle").onclick = () => {
+      const {key, label} = copies[savedSelect.selectedIndex];
+      if (confirm("Forget the saved copy of " + label + "? This leaves the original files unchanged.")) {
+        updateSavedBundles(() => forgetBundle(key), "Saved copy removed.");
+      }
+    };
+  } catch {
+    if (reportUnavailable && id === bundleLoadRequest) {
+      bundleFeedback("Browser storage unavailable. You can still load local files.", true);
+    }
+  }
+}
+
+function beginBundleAction(message) {
+  byId("saved-choices").disabled = true;
+  byId("save-bundle").disabled = true;
+  bundleFeedback(message);
+  return ++bundleLoadRequest;
+}
+
+async function updateSavedBundles(action, message) {
+  const id = beginBundleAction("Updating browser storage…");
+  try {
+    await action();
+    if (id === bundleLoadRequest) bundleFeedback(message);
+  } catch (error) {
+    if (id === bundleLoadRequest) bundleFeedback("Could not update browser storage. " + error.message, true);
+  } finally {
+    if (id === bundleLoadRequest) void showSavedBundles(id);
+  }
+}
+
 function manageBundle() {
   if (sourceCapability === "unavailable") {
     void probeEngine();
     return;
   }
+  byId("save-bundle").hidden = !sourceBundle;
   bundleFeedback(sourceBundle ? "Current bundle " + sourceBundle.name + "." :
-    "Bundle resources are kept in memory until you reload or close the workbench.");
+    "To save a local bundle after loading it, choose Change bundle.");
   bundleDialog.showModal();
+  void showSavedBundles(++bundleLoadRequest, true);
 }
 
-async function importBundle(input, folder) {
-  const selected = Array.from(input.files);
-  input.value = "";
-  if (!selected.length) return;
-  const id = ++bundleLoadRequest;
-  bundleFeedback("Reading local bundle…");
+async function loadBundle(read) {
+  const id = beginBundleAction("Reading local bundle…");
   try {
-    const bundle = await readSourceBundle(selected, folder);
+    const bundle = await read();
     if (id !== bundleLoadRequest || !bundleDialog.open) return;
     replaceSourceBundle(bundle);
     bundleDialog.close();
@@ -548,7 +597,10 @@ async function importBundle(input, folder) {
     sourceChanged();
     status("Loaded " + bundle.name + ". Compile to preview.");
   } catch (error) {
-    if (id === bundleLoadRequest && bundleDialog.open) bundleFeedback(error.message, true);
+    if (id === bundleLoadRequest && bundleDialog.open) {
+      bundleFeedback(error.message, true);
+      void showSavedBundles(id);
+    }
   }
 }
 
@@ -717,11 +769,18 @@ byId("open-examples").addEventListener("click", showExamples);
 compileButton.addEventListener("click", compile);
 profileSelect.addEventListener("change", changeProfile);
 byId("manage-source-bundle").addEventListener("click", manageBundle);
+byId("save-bundle").addEventListener("click", () => {
+  updateSavedBundles(() => saveBundle(sourceBundle), "Saved a copy of " + sourceBundle.name + " in this browser.");
+});
 bundleDialog.addEventListener("close", () => { ++bundleLoadRequest; });
 for (const [action, picker, folder] of [["choose-bundle-folder", "bundle-folder-input", true], ["choose-bundle-files", "bundle-files-input", false]]) {
   const input = byId(picker);
   byId(action).addEventListener("click", () => input.click());
-  input.addEventListener("change", () => importBundle(input, folder));
+  input.addEventListener("change", () => {
+    const selected = Array.from(input.files);
+    input.value = "";
+    if (selected.length) loadBundle(() => readSourceBundle(selected, folder));
+  });
 }
 byId("view-problems").addEventListener("click", showProblems);
 rootSelect.addEventListener("change", () => {

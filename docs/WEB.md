@@ -33,9 +33,23 @@ prints both URLs and its process ID. Press Ctrl+C when finished.
 The Workbench's **Source format** profile takes a saved [native `.ltf`](NATIVE-FORMAT.md)
 with supported execution profiles and a local resource bundle. In that profile the worker
 executes the saved kernel and paints its shipouts with the Rust PDF backend.
-Its build details identify the format and the chosen renderer. The bundle stays
-in the page's memory, so selecting the profile after a reload requires loading
-the bundle again.
+Its build details identify the format and the chosen renderer.
+
+By default, the bundle lasts until you reload or close the page. To keep a
+copy, choose **Change bundle** and **Save current bundle**. Workbench copies
+the manifest, format, and referenced resources into IndexedDB. Other files in
+the folder, generated files, and the PDF stay out of the copy. The editor
+saves your project separately.
+
+Anyone using the same browser profile on this site can reopen saved bundles.
+Use the same address and port each time. After a reload, choose **Source format**,
+open **Load bundle**, select a saved copy, and choose **Reopen**. Workbench
+checks the manifest and resources again. Changes to the original files do
+not update a saved copy. To remove it, choose **Forget** and confirm. The
+current session keeps its loaded bundle.
+
+Keep the originals. Browsers can evict site data or limit storage in private
+windows. If storage fills up, forget an older copy or keep using local files.
 
 To reuse a profile 2 bundle, upgrade its snapshot with `latech upgrade-format`
 and replace the `.ltf` file before selecting the bundle in Workbench. See

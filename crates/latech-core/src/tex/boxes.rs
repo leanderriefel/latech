@@ -4,10 +4,12 @@
 //! by `\copy`; each copy retains an independent, mutable box header. Register
 //! saves and destructive extraction follow TeX's assignment levels.
 
+use super::diagnostics::MathError;
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::GlueParameter;
 use super::{
-    CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
+    CatCode, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
+    TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::collections::{HashMap, VecDeque};
@@ -1152,7 +1154,15 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn read_box_index(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        u16::try_from(self.read_integer(origin)?)
+        self.scan_box_index(origin, MissingNumber::Fatal)
+    }
+
+    fn scan_box_index(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+    ) -> Result<u16, CompileError> {
+        u16::try_from(self.scan_integer(origin, missing_number)?)
             .ok()
             .filter(|index| *index <= MAX_REGISTER)
             .ok_or_else(|| {
@@ -1266,12 +1276,6 @@ impl TexEngine<'_> {
         origin: Origin,
         global: bool,
     ) -> Result<(), CompileError> {
-        if command == Command::Setbox && self.alignment_display_waiting() {
-            return Err(self.source_map.error(
-                origin,
-                "setbox is not allowed after an alignment inside a display",
-            ));
-        }
         if matches!(
             command,
             Command::Par
@@ -1335,8 +1339,18 @@ impl TexEngine<'_> {
                 Ok(())
             }
             Command::Setbox => {
-                let index = self.read_box_index(origin)?;
+                let index = self.scan_box_index(origin, MissingNumber::Recover)?;
                 self.consume_optional_equals()?;
+                if self.alignment_display_waiting() {
+                    let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                        self.source_map.error(
+                            origin,
+                            "setbox is not allowed after an alignment inside a display",
+                        )
+                    })?;
+                    self.report_math_error(MathError::ImproperSetbox, recovery, origin)?;
+                    return self.complete_assignment();
+                }
                 let token = self
                     .next_nonspace_expanded()?
                     .ok_or_else(|| self.source_map.error(origin, "missing box after setbox"))?;

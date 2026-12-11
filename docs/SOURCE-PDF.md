@@ -23,6 +23,47 @@ behavior. Repeated boxes suppress deferred stream operations and retain each
 executed special, which still requires an explicit supported PDF backend.
 Saved native formats retain the patterns and their shared box identities.
 
+## Resolve references and bibliographies
+
+Use `--rerun` for documents with labels, references or tables of contents.
+For example, after [saving a stock PDF format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format),
+run this command from the document directory. Adjust both TeX Live paths for
+your installation.
+
+```powershell
+latech source-pdf book.tex --format pdflatex.ltf --max-tokens 32000000 `
+  --texmf-tree D:/texlive/2026/texmf-var --texmf-tree D:/texlive/2026/texmf-dist `
+  --managed-output book.aux --managed-output book.toc --rerun -o book.pdf
+```
+
+Each pass starts a fresh engine from the same source and initial state.
+Initialization runs once. The first pass can read existing auxiliary files.
+Later passes see the preceding pass's generated files in memory before disk
+inputs. Use a separate `--managed-output` for every auxiliary input that TeX
+must replace. Paths are relative to the main input's directory. The PDF,
+format, main source and ordinary binary resources cannot serve as replaceable
+auxiliary inputs.
+
+The command compares generated file names and contents after each TeX pass.
+A document that produces no files can finish in one pass. Otherwise two
+consecutive sets must match. Only the final pass paints the PDF. The default
+limit is six passes. `--max-passes N` enables reruns and sets a limit from 2
+through 16. The token budget applies separately to each pass. Stable files
+can still contain unresolved references, so check the final diagnostics.
+
+For traditional BibTeX, use `--bibtex` instead of `--rerun`. It runs the native
+bibliography processor on the job's generated AUX and any included AUX files
+after each change. The database and style come from disk. The job's BBL and
+BLG are staged alongside the TeX files. The next pass reads the new BBL.
+The processor uses the usual minimum of two cross-references. BibLaTeX,
+Biber and arbitrary external commands are unsupported.
+
+If TeX reports an error, bibliography processing fails, painting fails or the
+pass limit is reached, the build leaves the previous PDF and auxiliary files
+in place. A limit error names a file that changed. The single-pass command
+and standalone `latech bibtex` remain available for inspecting intermediate
+output. The multi-pass options apply to the native `source-pdf` command.
+
 ## Run the example
 
 The example uses real Computer Modern regular, bold and italic font programs,

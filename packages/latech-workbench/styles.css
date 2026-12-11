@@ -520,6 +520,10 @@ dialog::backdrop { background: #28332d5c; }
 .manifest-help pre { overflow: auto; margin: 6px 0; padding: 8px; border-radius: 4px; background: var(--muted-surface); font: 11px/1.5 var(--mono); }
 .manifest-help p { margin: 6px 0 0; }
 .bundle-dialog code { font: .94em var(--mono); }
+.bundle-storage { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+.bundle-storage fieldset { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; border: 0; margin: 0 0 8px; padding: 0; }
+.bundle-storage select { flex: 1 1 190px; min-width: 0; padding: 6px; border: 1px solid var(--strong-line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 13px; }
+#forget-bundle { color: var(--red); }
 .bundle-feedback { min-height: 1.5em; margin: 10px 0 0; color: var(--soft-ink); font-size: 12px; overflow-wrap: anywhere; }
 .bundle-feedback[data-tone="error"] { color: var(--red); }
 
@@ -572,6 +576,7 @@ dialog::backdrop { background: #28332d5c; }
   #highlight, #source { padding-inline: 8px; }
   .status-bar { flex-wrap: wrap; }
   .bundle-dialog .dialog-actions { flex-wrap: wrap; }
+  .bundle-storage select { flex-basis: 100%; }
 }
 @media (max-width: 380px) {
   .header-divider, .app-name { display: none; }

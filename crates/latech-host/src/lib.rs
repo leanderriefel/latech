@@ -16,7 +16,7 @@ pub mod bibtex;
 mod publication;
 mod texmf;
 pub use publication::{
-    PrimaryOutput, PublicationError, ValidatedOutputs, validate_outputs,
+    BuildInputs, PrimaryOutput, PublicationError, ValidatedOutputs, validate_outputs,
     validate_outputs_with_initialization, write_output,
 };
 use std::io::{self, Read};
@@ -53,7 +53,7 @@ pub struct LocalFiles {
     roots: Vec<PathBuf>,
     texmf_trees: Vec<Rc<TexLiveTree>>,
     cache: HashMap<PathBuf, SourceText>,
-    overlays: HashMap<PathBuf, Rc<str>>,
+    overlays: HashMap<PathBuf, SourceText>,
     binary_cache: HashMap<PathBuf, Rc<[u8]>>,
     managed_outputs: HashSet<PathBuf>,
     initialization_outputs: HashSet<PathBuf>,
@@ -155,8 +155,41 @@ impl LocalFiles {
         Ok(())
     }
     pub fn overlay(&mut self, path: &Path, text: impl Into<Rc<str>>) -> Result<(), String> {
-        self.overlays.insert(output_identity(path)?, text.into());
+        self.overlay_source_text(path, SourceText::utf8(text))
+    }
+
+    pub fn overlay_source_text(&mut self, path: &Path, text: SourceText) -> Result<(), String> {
+        let path = output_identity(path)?;
+        if cfg!(windows)
+            && !self.overlays.contains_key(&path)
+            && let Some((_, existing)) = self
+                .overlays
+                .iter_mut()
+                .find(|(key, _)| same_identity(key, &path))
+        {
+            *existing = text;
+        } else {
+            self.overlays.insert(path, text);
+        }
         Ok(())
+    }
+
+    /// Start a fresh pass with the original grants and immutable search indexes.
+    /// Overlays supply contents only. They never authorize a file replacement.
+    pub fn for_pass(&self, outputs: &[latech_core::GeneratedFile]) -> Result<Self, String> {
+        let mut files = Self {
+            roots: self.roots.clone(),
+            texmf_trees: self.texmf_trees.clone(),
+            overlays: self.overlays.clone(),
+            managed_outputs: self.managed_outputs.clone(),
+            initialization_outputs: self.initialization_outputs.clone(),
+            cache: HashMap::new(),
+            binary_cache: HashMap::new(),
+        };
+        for file in outputs {
+            files.overlay(Path::new(&file.path), file.text.as_str())?;
+        }
+        Ok(files)
     }
     /// Resolve a source PDF resource and record the actual loaded bytes. A
     /// painted input loses any replacement grant held by a prior size probe.
@@ -248,7 +281,7 @@ impl LocalFiles {
         Ok(None)
     }
 
-    fn overlay_source(&self, path: &Path) -> Option<(&PathBuf, &Rc<str>)> {
+    fn overlay_source(&self, path: &Path) -> Option<(&PathBuf, &SourceText)> {
         if let Some(source) = self.overlays.get_key_value(path) {
             return Some(source);
         }
@@ -367,9 +400,15 @@ impl LocalFiles {
     ) -> Result<Option<InputSnapshot>, String> {
         let path = identity(candidate)?;
         if let Some((path, text)) = self.overlay_source(&path) {
+            if !allow_raw && !text.is_utf8() {
+                return Err(format!(
+                    "cannot read {}: stream did not contain valid UTF-8",
+                    path.display()
+                ));
+            }
             return Ok(Some(InputSnapshot {
                 path: path.to_string_lossy().into_owned(),
-                text: SourceText::utf8(Rc::clone(text)),
+                text: text.clone(),
             }));
         }
         let metadata = match fs::metadata(&path) {
@@ -532,11 +571,12 @@ impl InputProvider for LocalFiles {
         if null_device_name(requested) {
             return Err("output to a host null device is unsupported".into());
         }
-        output_identity(&lookup_path(
+        let path = output_identity(&lookup_path(
             Path::new(root).parent().unwrap_or(Path::new(".")),
             Path::new(requested),
-        ))
-        .map(|path| path.to_string_lossy().into_owned())
+        ))?;
+        let path = self.overlay_source(&path).map_or(&path, |(key, _)| key);
+        Ok(path.to_string_lossy().into_owned())
     }
     fn load_binary(&mut self, parent: &str, requested: &str) -> Result<BinaryInputSource, String> {
         self.try_load_binary(parent, requested)?

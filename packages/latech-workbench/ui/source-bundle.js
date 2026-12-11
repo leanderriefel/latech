@@ -70,7 +70,7 @@ function resourceMappings(mapping, label, files, claimed) {
     if (!file) throw new Error("Bundle file " + path + " is missing.");
     if (claimed.has(virtualPath)) throw new Error("More than one bundle resource uses " + virtualPath + ".");
     claimed.add(virtualPath);
-    return [virtualPath, file];
+    return [virtualPath, file, path];
   });
 }
 
@@ -109,7 +109,10 @@ async function readManifest(file) {
 }
 
 export async function readSourceBundle(selected, folder) {
-  const files = filesByPath(selected, folder);
+  return parseBundle(filesByPath(selected, folder));
+}
+
+async function parseBundle(files) {
   const manifestFile = files.get(manifestName);
   if (!manifestFile) throw new Error("Choose a bundle containing " + manifestName + " at its root.");
   const manifest = await readManifest(manifestFile);
@@ -125,7 +128,11 @@ export async function readSourceBundle(selected, folder) {
   if (claimed.size > maxResources) throw new Error("A source bundle can contain up to 1024 virtual resources.");
   const formatCharge = retainedFormatCharge(formatFile.size);
   let resourceBytes = 0;
-  for (const [, file] of [...text, ...binary]) resourceBytes += file.size;
+  const inputs = new Map([[manifestName, manifestFile], [formatPath, formatFile]]);
+  for (const [, file, path] of [...text, ...binary]) {
+    resourceBytes += file.size;
+    inputs.set(path, file);
+  }
   const jobBytes = formatCharge + resourceBytes;
   if (jobBytes > MAX_SOURCE_BYTES) throw new Error("Format and bundle resources exceed the 64 MiB job limit.");
 
@@ -154,12 +161,78 @@ export async function readSourceBundle(selected, folder) {
     resourceCount: claimed.size,
     byteLength: formatFile.size + resourceBytes,
     jobBytes,
+    inputs,
     format,
     files: textFiles,
     binaryFiles,
     managedOutputs,
     settings,
   };
+}
+
+async function bundleStore(mode, action) {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open("latech.workbench.bundles", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("bundles");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction("bundles", mode);
+      const request = action(transaction.objectStore("bundles"));
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onabort = () => reject(transaction.error ?? new Error("The browser canceled the storage operation."));
+    });
+  } catch (error) {
+    if (error?.name === "QuotaExceededError") {
+      throw new Error("Not enough browser storage. Forget an old copy or free space and try again.");
+    }
+    if (error?.name === "NotReadableError") {
+      throw new Error("Could not read the bundle files. Choose the original files again.");
+    }
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+export async function savedBundles() {
+  const keys = await bundleStore("readonly", store => store.getAllKeys());
+  return keys.reverse().map(key => {
+    const [saved, name, bytes] = Array.isArray(key) ? key : [];
+    const label = typeof name === "string" && Number.isSafeInteger(saved) && Number.isSafeInteger(bytes)
+      ? name + " · " + (bytes / 1048576).toFixed(1) + " MiB · " + new Date(saved).toLocaleString()
+      : "Invalid saved bundle";
+    return {key, label};
+  });
+}
+
+export async function saveBundle(bundle) {
+  const key = [Date.now(), bundle.name, bundle.byteLength, crypto.randomUUID()];
+  const inputs = new Map();
+  for (const [path, file] of bundle.inputs) inputs.set(path, file.slice());
+  await bundleStore("readwrite", store => store.add(inputs, key));
+}
+
+export function forgetBundle(key) {
+  return bundleStore("readwrite", store => store.delete(key));
+}
+
+export async function reopenBundle(key) {
+  const inputs = await bundleStore("readonly", store => store.get(key));
+  if (inputs === undefined) throw new Error("This saved copy is gone. Choose the original files again.");
+  if (!(inputs instanceof Map) || inputs.size > maxResources + 2) throw new Error("Invalid saved bundle.");
+  for (const [path, blob] of inputs) {
+    if (checkedPath(path, "Saved file") !== path || !(blob instanceof Blob)) {
+      throw new Error("Invalid saved bundle file.");
+    }
+  }
+  const bundle = await parseBundle(inputs);
+  if (bundle.name !== key[1] || bundle.byteLength !== key[2] || bundle.inputs.size !== inputs.size) {
+    throw new Error("The saved bundle is incomplete or damaged. Choose the original files again.");
+  }
+  return bundle;
 }
 
 function canRetain(bundle, project, path) {

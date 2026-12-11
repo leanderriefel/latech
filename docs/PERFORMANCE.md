@@ -25,6 +25,24 @@ serialization benchmarks identify local bottlenecks; their ratios do not measure
 compiler speed. Initialization and the restored job must both remain visible:
 an in-memory format benchmark cannot stand in for a cold CLI invocation.
 
+## One-command bibliography build
+
+The [one-citation article](../examples/source-bibliography) used a saved
+TeX Live 2026 PDF format, the distribution and variable data trees, and
+`plain.bst`. On Windows x64 with a Ryzen 9 3900X, the median time to a resolved
+PDF was 2.896 s for the four-command workflow at `9843058` and 1.606 s for
+[`source-pdf --bibtex`](SOURCE-PDF.md#resolve-references-and-bibliographies).
+This measures a 44.5% reduction in elapsed time for this workflow. The new
+command reuses the loaded format and skips painting intermediate PDFs.
+
+Both release builds used three TeX passes per document. The earlier workflow
+ran `source-pdf`, `bibtex`, then `source-pdf` twice. Timings include process startup
+through final publication, with the OS file cache warm and a fresh output
+directory for each build. After one warmup pair, seven pairs alternated order.
+The four commands took 2.670–3.801 s and the combined command took 1.327–1.813 s.
+PDF, AUX, BBL and BLG bytes matched in every pair. This comparison covers
+one document. Single-pass execution and other compilers were outside its scope.
+
 ## Measurement and review
 
 Use optimized frozen baseline and candidate artifacts on the same inputs.

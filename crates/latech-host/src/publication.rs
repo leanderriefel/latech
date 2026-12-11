@@ -1,7 +1,7 @@
 use super::{output_identity, same_identity};
-use latech_core::SourceMap;
+use latech_core::{InputSnapshot, SourceMap};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     error::Error,
     fmt, fs,
     io::{self, Write},
@@ -116,7 +116,7 @@ pub fn validate_outputs(
     map: &SourceMap,
     primary: Option<&Path>,
 ) -> Result<ValidatedOutputs, String> {
-    validate_output_batches(map, primary, None)
+    validate_output_batches(map, primary, None, None, &[])
 }
 
 /// Validate a combined source-PDF job. The caller appends surviving outputs
@@ -133,6 +133,8 @@ pub fn validate_outputs_with_initialization(
         map,
         primary,
         Some((initialization, first_initialization_output)),
+        None,
+        &[],
     )
 }
 
@@ -141,30 +143,126 @@ enum OutputBatch {
     Primary,
     Document(usize),
     Initialization(usize),
+    Additional(usize),
+}
+
+/// All passes share publication policy, but each engine owns its source map.
+/// Retain only file identities and the intersection of replacement permissions.
+#[derive(Default)]
+pub struct BuildInputs {
+    inputs: HashMap<PathBuf, Protection>,
+    managed: HashSet<PathBuf>,
+}
+
+struct Protection {
+    id: Option<platform::FileId>,
+    document: bool,
+    initialization: bool,
+}
+
+impl BuildInputs {
+    /// A pass may read a managed file before a later pass first opens it
+    /// for output. Keep grants across engines without granting binary loads.
+    pub fn new(files: &super::LocalFiles, feedback: Option<PathBuf>) -> Self {
+        let mut managed = files.managed_outputs.clone();
+        managed.extend(feedback);
+        Self {
+            managed,
+            inputs: HashMap::new(),
+        }
+    }
+
+    fn manages(&self, path: &Path) -> bool {
+        self.managed.contains(path)
+            || (cfg!(windows) && self.managed.iter().any(|grant| same_identity(grant, path)))
+    }
+
+    pub fn protect(&mut self, path: &Path) -> Result<(), String> {
+        self.remember(output_identity(path)?, false, false)
+    }
+
+    fn remember(
+        &mut self,
+        path: PathBuf,
+        document: bool,
+        initialization: bool,
+    ) -> Result<(), String> {
+        use std::collections::hash_map::Entry;
+        match self.inputs.entry(path) {
+            Entry::Occupied(mut entry) => {
+                let prior = entry.get_mut();
+                prior.document &= document;
+                prior.initialization &= initialization;
+            }
+            Entry::Vacant(entry) => {
+                let id = existing_file_id(entry.key()).map_err(|error| error.to_string())?;
+                entry.insert(Protection {
+                    id,
+                    document,
+                    initialization,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_pass(
+        &mut self,
+        map: &SourceMap,
+        primary: &Path,
+        initialization: Option<(&SourceMap, usize)>,
+        additional: &[InputSnapshot],
+    ) -> Result<ValidatedOutputs, String> {
+        validate_output_batches(map, Some(primary), initialization, Some(self), additional)
+    }
+
+    fn conflicts(&self, path: &Path, id: Option<platform::FileId>, batch: OutputBatch) -> bool {
+        self.inputs.iter().any(|(input, protection)| {
+            if same_identity(input, path) {
+                match batch {
+                    OutputBatch::Primary => true,
+                    OutputBatch::Document(_) | OutputBatch::Additional(_) => !protection.document,
+                    OutputBatch::Initialization(_) => !protection.initialization,
+                }
+            } else {
+                id.is_some() && protection.id == id
+            }
+        })
+    }
 }
 
 fn validate_output_batches(
     map: &SourceMap,
     primary: Option<&Path>,
     initialization: Option<(&SourceMap, usize)>,
+    mut build: Option<&mut BuildInputs>,
+    additional: &[InputSnapshot],
 ) -> Result<ValidatedOutputs, String> {
+    let replaces_input = |path: &str| {
+        build
+            .as_ref()
+            .is_some_and(|history| history.manages(Path::new(path)))
+    };
     let first_initialization_output =
         initialization.map_or(map.generated_files.len(), |(_, first)| first);
-    let inputs: Vec<_> = map
+    let mut inputs: Vec<_> = map
         .sources
         .iter()
         .enumerate()
         .filter(|(index, file)| {
             !file.path.starts_with("latech:")
-                && (*index <= map.main_source
-                    || (!map.stream_sources.contains(index)
-                        && !map.generated_sources.contains(index)))
+                && (*index <= map.main_source || !map.generated_sources.contains(index))
         })
         .map(|(index, file)| {
             output_identity(Path::new(&file.path)).map(|path| {
                 (
                     path,
-                    index > map.main_source && map.managed_sources.contains(&index),
+                    index > map.main_source
+                        // A read stream may be reopened for TeX output at its own
+                        // name. It still protects against PDF and alias collisions.
+                        && (map.stream_sources.contains(&index)
+                            || map.managed_sources.contains(&index)
+                            || replaces_input(&file.path)),
                     initialization.is_some_and(|(init, _)| {
                         index > init.main_source
                             && index < map.main_source
@@ -181,7 +279,10 @@ fn validate_output_batches(
                 .enumerate()
                 .filter(|(_, file)| !file.path.starts_with("latech:"))
                 .map(|(index, file)| {
-                    let managed = map.is_managed_binary_source(index);
+                    let managed = map.is_managed_binary_source(index)
+                        || (index >= map.binary_main
+                            && map.is_binary_query(index)
+                            && replaces_input(&file.path));
                     output_identity(Path::new(&file.path)).map(|path| {
                         (
                             path,
@@ -194,8 +295,14 @@ fn validate_output_batches(
                 }),
         )
         .collect::<Result<_, _>>()?;
-    let mut destinations =
-        Vec::with_capacity(map.generated_files.len() + usize::from(primary.is_some()));
+    if let Some(history) = build.as_deref_mut() {
+        for (path, document, initialization) in inputs.drain(..) {
+            history.remember(path, document, document || initialization)?;
+        }
+    }
+    let mut destinations = Vec::with_capacity(
+        map.generated_files.len() + additional.len() + usize::from(primary.is_some()),
+    );
     if let Some(path) = primary {
         destinations.push((path, OutputBatch::Primary));
     }
@@ -207,23 +314,45 @@ fn validate_output_batches(
         };
         (Path::new(&file.path), batch)
     }));
+    destinations.extend(
+        additional
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (Path::new(&file.path), OutputBatch::Additional(index))),
+    );
     let mut validated = Vec::<(Entry<PathBuf>, PathBuf)>::with_capacity(destinations.len());
+    let mut identities = Vec::new();
     for (path, batch) in destinations {
         let canonical = output_identity(path)?;
-        if inputs
-            .iter()
-            .any(|(input, document_managed, initialization_managed)| {
-                let replaceable = match batch {
-                    OutputBatch::Primary => false,
-                    OutputBatch::Document(_) => *document_managed,
-                    OutputBatch::Initialization(_) => *document_managed || *initialization_managed,
-                };
-                !replaceable && same_identity(input, &canonical)
-            })
+        let prior_conflict = if let Some(history) = build.as_deref() {
+            let id = existing_file_id(&canonical).map_err(|error| error.to_string())?;
+            if let Some(id) = id {
+                if identities.contains(&id) {
+                    return Err(format!("output destinations collide: {}", path.display()));
+                }
+                identities.push(id);
+            }
+            history.conflicts(&canonical, id, batch)
+        } else {
+            false
+        };
+        if prior_conflict
+            || inputs
+                .iter()
+                .any(|(input, document_managed, initialization_managed)| {
+                    let replaceable = match batch {
+                        OutputBatch::Primary => false,
+                        OutputBatch::Document(_) | OutputBatch::Additional(_) => *document_managed,
+                        OutputBatch::Initialization(_) => {
+                            *document_managed || *initialization_managed
+                        }
+                    };
+                    !replaceable && same_identity(input, &canonical)
+                })
         {
             let kind = match batch {
                 OutputBatch::Primary => "primary output",
-                OutputBatch::Document(_) | OutputBatch::Initialization(_) => "generated output",
+                _ => "generated output",
             };
             return Err(format!(
                 "{kind} path refers to an input dependency: {}",
@@ -276,6 +405,7 @@ fn validate_output_batches(
         entries,
         generated: map.generated_files.len(),
         has_primary: primary.is_some(),
+        additional: additional.to_vec(),
     })
 }
 
@@ -285,6 +415,7 @@ pub struct ValidatedOutputs {
     entries: Entries,
     generated: usize,
     has_primary: bool,
+    additional: Vec<InputSnapshot>,
 }
 
 enum Entries {
@@ -322,7 +453,9 @@ impl ValidatedOutputs {
         match self.entries {
             Entries::Empty => Ok(Vec::new()),
             Entries::Single(entry) => {
-                let bytes = entry.batch.payload(&entry.target, map, primary)?;
+                let bytes = entry
+                    .batch
+                    .payload(&entry.target, map, primary, &self.additional)?;
                 write_output(&entry.target, bytes)
                     .map_err(|error| PublicationError::at("write", &entry.target, error))?;
                 Ok(Vec::new())
@@ -334,7 +467,12 @@ impl ValidatedOutputs {
                 let payloads = entries
                     .into_iter()
                     .map(|entry| {
-                        let bytes = entry.batch.payload(&entry.target.requested, map, primary)?;
+                        let bytes = entry.batch.payload(
+                            &entry.target.requested,
+                            map,
+                            primary,
+                            &self.additional,
+                        )?;
                         Ok((entry.target, bytes))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -350,12 +488,18 @@ impl OutputBatch {
         path: &Path,
         map: &'a SourceMap,
         primary: Option<PrimaryOutput<'a>>,
+        additional: &'a [InputSnapshot],
     ) -> Result<&'a [u8], PublicationError> {
         match self {
             Self::Primary => match primary {
                 Some(PrimaryOutput::First(bytes) | PrimaryOutput::Last(bytes)) => Ok(bytes),
                 None => Err(PublicationError::invalid_payload()),
             },
+            Self::Additional(index) => additional
+                .get(index)
+                .filter(|file| Path::new(&file.path) == path)
+                .map(|file| file.text.as_bytes())
+                .ok_or_else(PublicationError::invalid_payload),
             Self::Document(index) | Self::Initialization(index) => map
                 .generated_files
                 .get(index)

@@ -17,10 +17,10 @@
 use std::cell::RefCell;
 
 use latech_core::{
-    CompileError, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex, MathOptions,
-    MemoryFiles, NodeKind, Origin, RasterMathOptions, RasterOptions, Severity, SourceMap,
-    SourceRun, Span, TokenKind, compile_with_provider, math_commands, parse, render_math,
-    render_math_raster, render_math_raster_with_font, render_math_with_font,
+    CompileError, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex, LintPolicy,
+    MathOptions, MemoryFiles, NodeKind, Origin, RasterMathOptions, RasterOptions, Severity,
+    SourceMap, SourceRun, Span, TokenKind, compile_with_provider, math_commands, parse,
+    render_math, render_math_raster, render_math_raster_with_font, render_math_with_font,
 };
 use latech_json::{JsonError, JsonErrorKind, Limits, Number, Object, OutputLimit, Value};
 
@@ -787,9 +787,22 @@ fn dispatch(
             compile_request(source, object, fonts)
         }
         "analyze" => {
-            known_fields(object, &["operation", "source", "includeTokens"])?;
+            known_fields(object, &["operation", "source", "includeTokens", "lint"])?;
+            let mut lint = LintPolicy::default();
+            if let Some(value) = object.get("lint") {
+                let rules = value
+                    .as_object()
+                    .ok_or_else(|| failure("options", "lint must be an object"))?;
+                for (code, level) in rules.iter() {
+                    let level = level
+                        .as_str()
+                        .ok_or_else(|| failure("options", "lint level must be a string"))?;
+                    lint.set(code, level)
+                        .map_err(|error| failure("options", error))?;
+                }
+            }
             Ok((
-                analyze_request(source, bool_field(object, "includeTokens", false)?)?,
+                analyze_request(source, bool_field(object, "includeTokens", false)?, lint)?,
                 Vec::new(),
             ))
         }
@@ -1562,9 +1575,10 @@ fn diagnostic_json(index: &LineIndex<'_>, diagnostic: &Diagnostic) -> JsonResult
     ])
 }
 
-fn analyze_request(source: &str, include_tokens: bool) -> JsonResult<Value> {
+fn analyze_request(source: &str, include_tokens: bool, lint: LintPolicy) -> JsonResult<Value> {
     let index = LineIndex::new(source);
-    let tree = parse(source);
+    let mut tree = parse(source);
+    lint.apply(&mut tree.diagnostics);
     let mut result = fields([
         ("mode", string("raw-source")?),
         ("root", tree.root.into()),

@@ -41,7 +41,9 @@ try {
   );
   await writeFile("article.pdf", document.pdf);
   console.log(document.pageCount, document.sourceMap, document.pages);
-  console.log(engine.analyze(String.raw`\section{Title}\label{intro}\ref{intro}`));
+  console.log(engine.analyze(String.raw`\section{Title}\label{intro}\label{intro}\ref{other}`, {
+    lint: { L0010: "error", L0011: "off" },
+  }));
 } catch (error) {
   if (error instanceof ParseError) console.error(error.message, error.path, error.range, error.notes);
   else throw error;
@@ -49,6 +51,11 @@ try {
   engine.dispose();
 }
 ```
+
+The optional `lint` object applies to one `analyze` call. The example reports
+duplicate labels as errors and hides unresolved references. Each
+[raw-source rule](../../docs/EDITOR.md#configure-raw-source-warnings) accepts
+`off`, `warning` (default), or `error`. Syntax errors stay visible.
 
 PDF bytes are returned as an independent `Uint8Array` copy. With `includeLayout`, positioned runs include `xScale` and `yScale` so clients can reproduce stretched glyph geometry. A run's optional `glyphId` selects a physical glyph in the supplied font, while its range identifies the original text. Positioned runs and rules with explicit paint include a three-byte RGB color. When a line's `positioned` flag is true, its explicit runs/rules are authoritative even when its run array is empty; invisible phantom content must not fall back to drawing the plain text. Virtual main-file paths and dependency paths normalize separators and `.`/`..` segments to a common identity; paths escaping the project root fail. Virtual files are explicitly supplied; the WASM module cannot read files, make network requests, execute shell commands, or load installed TeX packages. `analyze` returns the recoverable raw-source syntax tree, symbols, lint diagnostics, and the native `mathCommands` registry under ordinary LaTeX category assumptions. Its `mathCommands` array exposes the native command registry without leading backslashes for completion tooling; glyph coverage still depends on the bundled font. It does not replace TeX's category-aware execution tokenizer or promise semantic compiler diagnostics; `compilePdf` runs that compiler separately.
 

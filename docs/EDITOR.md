@@ -78,7 +78,50 @@ server sends full tokens when the previous result ID is unavailable. The cache
 holds up to 64 results and up to 8 MiB of token data across documents. Full
 replies near the JSON node limit omit the result ID.
 
-### Citation keys
+## Configure raw-source warnings
+
+Each rule defaults to `warning`. Use `off` to hide the warning or `error` to
+make it fail `latech check`. These settings leave syntax errors, quick fixes,
+citation diagnostics, and compiler messages unchanged.
+
+| Code | Warning |
+| --- | --- |
+| `L0003` | A category change makes later source structure approximate. |
+| `L0010` | A label has multiple definitions. |
+| `L0011` | A reference has no known label. |
+| `L0012` | A scope repeats a `\newcommand` definition. |
+
+Use one `--lint CODE=LEVEL` per override. The last setting for each code wins.
+Unknown codes, fixed error codes, and invalid levels fail the command.
+
+```sh
+latech check chapter.tex --lint L0011=off --lint L0010=error
+```
+
+The CLI and Wasm analyze a single buffer. A label in another file can trigger
+`L0011`. The language server also checks connected files for the label.
+To apply the same overrides to all open buffers, send this notification.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "workspace/didChangeConfiguration",
+  "params": {
+    "settings": { "latech": { "lint": { "L0011": "off", "L0010": "error" } } }
+  }
+}
+```
+
+The server replaces the full `lint` object and republishes diagnostics for
+unsaved buffers when the policy changes. Send `"lint": {}` or `"lint": null`
+to restore defaults. Omitting `lint` preserves the active settings. If any
+entry is invalid, the server logs the error with `window/logMessage` and keeps
+the previous lint settings.
+
+In `@latech/math`, pass `engine.analyze(source, { lint: { L0011: "off", L0010: "error" } })`.
+Each call starts with the defaults.
+
+## Citation keys
 
 Open a root document to establish its directed bibliography scope. Literal
 inputs contribute citation calls, bibliography filenames, and inline
@@ -101,6 +144,8 @@ disk selection. Watched-file updates refresh changed database snapshots.
 Classic BibTeX lookup uses ASCII case folding and reports unique spelling
 differences. Inline and BibLaTeX keys use their exact spelling. Ambiguous keys
 report related definitions. Missing-key warnings require a complete scope.
+
+## Compiler diagnostics
 
 Raw diagnostics are published on each accepted open/change. A cached raw-source
 hint recognizes a complete literal top-level `\documentclass` (including optional

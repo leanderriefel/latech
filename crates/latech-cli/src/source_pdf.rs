@@ -4,8 +4,7 @@ use latech_core::{
 };
 use latech_host::{LocalFiles, TexLiveTree};
 use latech_pdf::{
-    SourceBackend, SourceExecution, SourcePaintError, SourcePaintOptions, SourceRenderData,
-    execute_source, paint_source,
+    SourceBackend, SourcePaintError, SourcePaintOptions, execute_source, paint_source,
 };
 use std::{
     collections::BTreeMap,
@@ -17,7 +16,11 @@ use std::{
     rc::Rc,
 };
 
-const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
+mod passes;
+use passes::Passes;
+
+const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
+--rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex (native BibTeX on the job AUX) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n\
 --format restores a compatible native snapshot and inherits its input mode. Use either --format or --init. Input defaults to Unicode scalars. --pdftex-compat selects classic-byte input and pdfTeX compatibility metadata for fresh source jobs and --init. classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. Supply search roots and output grants for each job.\n\
 --texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. Equal-tier collisions require disambiguation.\n\
 Font bindings use --font-map first, then matching --dvips-map records, then the indexed pdftex.map (native) or psfonts.map (dvips). Supply both the tree with the generated map (usually texmf-var) and the tree with the fonts and encodings (usually texmf-dist). Supported map records specify PFB programs and literal ReEncodeFont vectors.\n\
@@ -36,6 +39,7 @@ struct Config {
     managed: Vec<PathBuf>,
     budget: Option<usize>,
     interaction: Option<TexInteractionMode>,
+    passes: passes::Options,
 }
 
 fn assignment(value: OsString, map: &mut BTreeMap<String, String>) -> Result<(), Box<dyn Error>> {
@@ -71,6 +75,7 @@ impl Config {
             managed: Vec::new(),
             budget: None,
             interaction: None,
+            passes: passes::Options::default(),
         };
         let mut ps_headers = BTreeMap::new();
         let mut eps = BTreeMap::new();
@@ -169,6 +174,14 @@ impl Config {
                         args.next().ok_or("--managed-output requires a path")?,
                     ));
                 }
+                Some("--rerun") if !value.passes.rerun => value.passes.rerun = true,
+                Some("--bibtex") if !value.passes.bibtex => value.passes.bibtex = true,
+                Some("--max-passes") if value.passes.limit.is_none() => {
+                    let count = args.next().ok_or("--max-passes requires a count")?;
+                    value
+                        .passes
+                        .set_limit(count.to_str().ok_or("pass count must be UTF-8")?)?;
+                }
                 Some("--max-tokens") if value.budget.is_none() => {
                     let text = args.next().ok_or("--max-tokens requires a count")?;
                     value.budget = Some(text.to_str().ok_or("token count must be UTF-8")?.parse()?);
@@ -231,19 +244,6 @@ impl Config {
             return Err("--eps requires --backend dvips".into());
         }
         Ok(value)
-    }
-}
-
-fn execute(
-    engine: &mut TexEngine<'_>,
-) -> Result<(SourceExecution, SourceRenderData), ProjectError> {
-    let mut job = execute_source(engine)?;
-    match job.prepare_render_data(engine) {
-        Ok(data) => Ok((job, data)),
-        Err(error) => Err(ProjectError {
-            error,
-            source_map: Box::new(job.map),
-        }),
     }
 }
 
@@ -313,6 +313,46 @@ fn same_path(left: &str, right: &str) -> bool {
     }
 }
 
+fn include_initialization<'a>(
+    map: &mut SourceMap,
+    initialized: Option<&'a Initialized>,
+) -> Option<(&'a SourceMap, usize)> {
+    let first_initialization_output = map.generated_files.len();
+    if let Some(init) = &initialized {
+        for generated in &init.map.generated_files {
+            for (index, source) in map.sources.iter().enumerate() {
+                if index > map.main_source
+                    && same_path(&source.path, &generated.path)
+                    && map.source_bytes(source.span) == Some(generated.text.as_bytes())
+                    && !map.generated_sources.contains(&index)
+                {
+                    map.generated_sources.push(index);
+                }
+            }
+            if !map
+                .generated_files
+                .iter()
+                .any(|file| same_path(&file.path, &generated.path))
+            {
+                map.generated_files.push(generated.clone());
+            }
+        }
+    }
+    // The native snapshot has its own bounded read budget. Record its actual
+    // byte dependency after painting so it cannot consume the ordinary font
+    // and PostScript resource budget or acquire a metadata replacement grant.
+    if let Some((path, byte_len)) = initialized.and_then(|init| init.format_input.as_ref()) {
+        map.binary_sources.push(BinarySource {
+            path: path.clone(),
+            byte_len: *byte_len,
+            loaded_from: map.main_origin(),
+        });
+    }
+    initialized
+        .filter(|init| init.format_input.is_none())
+        .map(|init| (&init.map, first_initialization_output))
+}
+
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
     let input = args.next().ok_or(HELP)?;
     if input == "--help" || input == "-h" {
@@ -358,9 +398,14 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         Some(source) => source,
         None => super::native_format::read_source_snapshot(&config.input, mode)?,
     };
-    let (mut job, render_data) = {
+    let mut passes = Passes::new(&config, &files)?;
+    let mut next_pass = None;
+    let mut number = 0;
+    loop {
+        number += 1;
+        let provider = next_pass.as_mut().unwrap_or(&mut files);
         let mut engine = if let Some(init) = &initialized {
-            match init.format.start_job_with_source(source, &mut files) {
+            match init.format.start_job_with_source(source.clone(), provider) {
                 Ok(engine) => engine,
                 Err(error) => {
                     super::report_project_error(init.format.source_map(), &error);
@@ -368,7 +413,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                 }
             }
         } else {
-            let mut engine = TexEngine::initialization_with_source(source, mode, &mut files)?;
+            let mut engine = TexEngine::initialization_with_source(source.clone(), mode, provider)?;
             if config.pdftex_compat {
                 engine.enable_pdftex_compatibility()?;
             }
@@ -384,101 +429,102 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
             engine.enable_error_recovery(mode)?;
         }
         engine.enable_source_typesetting()?;
-        match execute(&mut engine) {
+        let mut job = match execute_source(&mut engine) {
             Ok(value) => value,
             Err(error) => {
                 report(&error);
                 return Ok(ExitCode::FAILURE);
             }
-        }
-    };
-    if let Some(init) = &initialized {
-        job.diagnostics += init.diagnostics;
-        super::report_project_diagnostics(&init.map, None);
-    }
-    super::report_project_diagnostics(&job.map, None);
-    let painted = match paint_source(
-        &mut job,
-        &render_data,
-        &config.paint,
-        &mut files,
-        LocalFiles::read_pdf_resource,
-    ) {
-        Ok(painted) => painted,
-        Err(SourcePaintError::Pdf {
-            message,
-            origin: Some(origin),
-        }) => {
-            super::report_project_error(&job.map, &job.map.error(origin, message));
-            return Ok(ExitCode::FAILURE);
-        }
-        Err(SourcePaintError::Font(message) | SourcePaintError::Pdf { message, .. }) => {
-            return Err(message.into());
-        }
-    };
-    let first_initialization_output = job.map.generated_files.len();
-    if let Some(init) = &initialized {
-        for generated in &init.map.generated_files {
-            for (index, source) in job.map.sources.iter().enumerate() {
-                if index > job.map.main_source
-                    && same_path(&source.path, &generated.path)
-                    && job.map.source_bytes(source.span) == Some(generated.text.as_bytes())
-                    && !job.map.generated_sources.contains(&index)
-                {
-                    job.map.generated_sources.push(index);
-                }
-            }
-            if !job
-                .map
-                .generated_files
-                .iter()
-                .any(|file| same_path(&file.path, &generated.path))
-            {
-                job.map.generated_files.push(generated.clone());
+        };
+        if let Some(init) = &initialized {
+            job.diagnostics += init.diagnostics;
+            if number == 1 {
+                super::report_project_diagnostics(&init.map, None);
             }
         }
-    }
-    // The native snapshot has its own bounded read budget. Record its actual
-    // byte dependency after painting so it cannot consume the ordinary font
-    // and PostScript resource budget or acquire a metadata replacement grant.
-    if let Some((path, byte_len)) = initialized
-        .as_ref()
-        .and_then(|init| init.format_input.as_ref())
-    {
-        job.map.binary_sources.push(BinarySource {
-            path: path.clone(),
-            byte_len: *byte_len,
-            loaded_from: job.map.main_origin(),
+        if let Some(passes) = &mut passes {
+            if job.diagnostics != 0 {
+                super::report_project_diagnostics(&job.map, None);
+                return Err(format!(
+                    "pass {number} reported TeX errors, preserving previous outputs"
+                )
+                .into());
+            }
+            if !passes.stable(&job.map.generated_files) {
+                drop(engine);
+                let initialization = include_initialization(&mut job.map, initialized.as_ref());
+                next_pass = Some(passes.advance(
+                    number,
+                    &files,
+                    &mut job.map,
+                    &config.output,
+                    initialization,
+                )?);
+                continue;
+            }
+        }
+        super::report_project_diagnostics(&job.map, None);
+        let render_data = match job.prepare_render_data(&engine) {
+            Ok(data) => data,
+            Err(error) => {
+                super::report_project_error(&job.map, &error);
+                return Ok(ExitCode::FAILURE);
+            }
+        };
+        drop(engine);
+        let painted = match paint_source(
+            &mut job,
+            &render_data,
+            &config.paint,
+            provider,
+            LocalFiles::read_pdf_resource,
+        ) {
+            Ok(painted) => painted,
+            Err(SourcePaintError::Pdf {
+                message,
+                origin: Some(origin),
+            }) => {
+                super::report_project_error(&job.map, &job.map.error(origin, message));
+                return Ok(ExitCode::FAILURE);
+            }
+            Err(SourcePaintError::Font(message) | SourcePaintError::Pdf { message, .. }) => {
+                return Err(message.into());
+            }
+        };
+        let initialization = include_initialization(&mut job.map, initialized.as_ref());
+        let outputs = if let Some(passes) = &mut passes {
+            passes.validate(&job.map, &config.output, initialization)?
+        } else {
+            super::native_format::validate_outputs(
+                &job.map,
+                &config.output,
+                &config.trees,
+                initialization,
+            )?
+        };
+        super::publish_outputs(
+            outputs,
+            &job.map,
+            Some(latech_host::PrimaryOutput::Last(&painted.pdf)),
+        )?;
+        if passes.is_some() {
+            let unit = if number == 1 { "pass" } else { "passes" };
+            println!("Auxiliary files stable after {number} {unit}.");
+        }
+        println!(
+            "Compiled {} executed source page(s) to {} ({} bytes; {} mapped Type1 font instance(s), {} paragraph(s), {} line(s), {} generated file(s))",
+            job.pages.pages().len(),
+            config.output.display(),
+            painted.pdf.len(),
+            painted.mapped_fonts,
+            job.paragraphs.paragraphs,
+            job.paragraphs.lines,
+            job.map.generated_files.len()
+        );
+        return Ok(if job.diagnostics == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         });
     }
-    let initialization = initialized
-        .as_ref()
-        .filter(|init| init.format_input.is_none())
-        .map(|init| (&init.map, first_initialization_output));
-    let outputs = super::native_format::validate_outputs(
-        &job.map,
-        &config.output,
-        &config.trees,
-        initialization,
-    )?;
-    super::publish_outputs(
-        outputs,
-        &job.map,
-        Some(latech_host::PrimaryOutput::Last(&painted.pdf)),
-    )?;
-    println!(
-        "Compiled {} executed source page(s) to {} ({} bytes; {} mapped Type1 font instance(s), {} paragraph(s), {} line(s), {} generated file(s))",
-        job.pages.pages().len(),
-        config.output.display(),
-        painted.pdf.len(),
-        painted.mapped_fonts,
-        job.paragraphs.paragraphs,
-        job.paragraphs.lines,
-        job.map.generated_files.len()
-    );
-    Ok(if job.diagnostics == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
 }

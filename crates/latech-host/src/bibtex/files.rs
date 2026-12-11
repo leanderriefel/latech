@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::publication::publish_byte_files;
+use crate::{LocalFiles, publication::publish_byte_files};
 
 use super::{
     Diagnostic, InputFile, JobLog, MAX_INPUT_BYTES, Reference, Severity, StyleOutput,
@@ -44,15 +44,80 @@ pub struct Publication {
     pub status: JobStatus,
 }
 
+#[derive(Debug)]
+pub struct PreparedBibliography {
+    pub bbl: Option<Vec<u8>>,
+    pub log: Vec<u8>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub messages: Vec<Vec<u8>>,
+    pub status: JobStatus,
+    /// Disk inputs to protect during publication, including TeX Live indexes.
+    pub inputs: HashSet<PathBuf>,
+}
+
 /// Resolve a bibliography job and publish the BBL and job log together.
 /// An unsuccessful job can publish its log while retaining the previous BBL.
 pub fn write_bibliography(job: FileJob<'_>) -> io::Result<Publication> {
     let path = fs::canonicalize(job.auxiliary)?;
-    let parent = path
+    let lookup = BibliographyLookup::new(job.include_directories, job.texmf_trees)?;
+    let prepared = prepare(
+        &path,
+        job.auxiliary.as_os_str(),
+        &lookup,
+        None,
+        job.min_crossrefs,
+    )?;
+    let log_path = job.auxiliary.with_extension("blg");
+    let log = (log_path.as_path(), prepared.log.as_slice());
+    let cleanup_warnings = if let Some(bytes) = prepared.bbl.as_deref() {
+        publish_byte_files(&[(job.output, bytes), log], &prepared.inputs, None)?
+    } else {
+        publish_byte_files(&[log], &prepared.inputs, Some(job.output))?
+    };
+    Ok(Publication {
+        diagnostics: prepared.diagnostics,
+        messages: prepared.messages,
+        wrote_output: prepared.status == JobStatus::Success,
+        cleanup_warnings,
+        status: prepared.status,
+    })
+}
+
+/// Run BibTeX without publishing files. Staged AUX files take precedence over
+/// disk copies. The database and style must come from disk.
+pub fn prepare_bibliography(
+    auxiliary: &Path,
+    lookup: &BibliographyLookup,
+    overlays: &LocalFiles,
+    min_crossrefs: usize,
+) -> io::Result<PreparedBibliography> {
+    let name = auxiliary
+        .file_name()
+        .ok_or_else(|| io::Error::other("AUX path has no filename"))?;
+    let path = match overlays.overlay_source(auxiliary) {
+        Some((path, _)) => path.clone(),
+        None => fs::canonicalize(auxiliary)?,
+    };
+    prepare(&path, name, lookup, Some(overlays), min_crossrefs)
+}
+
+fn prepare(
+    path: &Path,
+    name: &OsStr,
+    lookup: &BibliographyLookup,
+    overlays: Option<&LocalFiles>,
+    min_crossrefs: usize,
+) -> io::Result<PreparedBibliography> {
+    let root = path
         .parent()
         .ok_or_else(|| io::Error::other("AUX path has no parent directory"))?;
-    let mut files = Files::new(parent, &job)?;
-    let main = files.open(path, job.auxiliary.as_os_str(), MAX_INPUT_BYTES)?;
+    let mut files = Files {
+        root,
+        lookup,
+        overlays,
+        inputs: lookup.index_paths().map(Path::to_path_buf).collect(),
+    };
+    let main = files.open(path, name, Kind::Aux, MAX_INPUT_BYTES)?;
     let location = main.location(0, 0);
     let mut log = JobLog::new(main.name());
     let aux = read_aux_recorded(
@@ -86,7 +151,7 @@ pub fn write_bibliography(job: FileJob<'_>) -> io::Result<Publication> {
             }
         };
         log.style(b"The style file: ", style.name());
-        let style = run_style_recorded(style, job.min_crossrefs, Some(&mut log), |schema, log| {
+        let style = run_style_recorded(style, min_crossrefs, Some(&mut log), |schema, log| {
             read_databases_recorded(
                 &plan,
                 schema,
@@ -118,43 +183,24 @@ pub fn write_bibliography(job: FileJob<'_>) -> io::Result<Publication> {
         (_, 1.., false) => (JobStatus::BibliographyError, None),
         _ => (JobStatus::NativeFailure, None),
     };
-    let log_bytes = log.finish(errors, warnings);
-    let log_path = job.auxiliary.with_extension("blg");
-    let cleanup_warnings = if let Some(bytes) = bbl.as_deref() {
-        publish_byte_files(
-            &[(job.output, bytes), (&log_path, &log_bytes)],
-            &files.inputs,
-            None,
-        )?
-    } else {
-        publish_byte_files(&[(&log_path, &log_bytes)], &files.inputs, Some(job.output))?
-    };
-    Ok(Publication {
+    Ok(PreparedBibliography {
+        bbl,
+        log: log.finish(errors, warnings),
         diagnostics,
         messages,
-        wrote_output: status == JobStatus::Success,
-        cleanup_warnings,
         status,
+        inputs: files.inputs,
     })
 }
 
-struct Files {
-    root: PathBuf,
-    lookup: BibliographyLookup,
+struct Files<'a> {
+    root: &'a Path,
+    lookup: &'a BibliographyLookup,
+    overlays: Option<&'a LocalFiles>,
     inputs: HashSet<PathBuf>,
 }
 
-impl Files {
-    fn new(parent: &Path, job: &FileJob<'_>) -> io::Result<Self> {
-        let lookup = BibliographyLookup::new(job.include_directories, job.texmf_trees)?;
-        let inputs = lookup.index_paths().map(Path::to_path_buf).collect();
-        Ok(Self {
-            root: parent.to_owned(),
-            lookup,
-            inputs,
-        })
-    }
-
+impl Files<'_> {
     fn resolve(
         &mut self,
         reference: &Reference,
@@ -162,23 +208,41 @@ impl Files {
         limit: usize,
     ) -> io::Result<InputFile> {
         let name = requested_name(&reference.name, kind)?;
-        let Some(candidate) = self.lookup.select(&self.root, &name, kind, None)? else {
+        let Some(candidate) = self.lookup.select(self.root, &name, kind, self.overlays)? else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{} was not found", Path::new(&name).display()),
             ));
         };
-        self.open(candidate.into_path(), &name, limit)
+        self.open(&candidate.into_path(), &name, kind, limit)
     }
 
-    fn open(&mut self, path: PathBuf, name: &OsStr, limit: usize) -> io::Result<InputFile> {
-        self.inputs.insert(path.clone());
-        require_regular_file(&path)?;
-        let mut bytes = Vec::new();
-        fs::File::open(&path)?
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        let mut input = InputFile::new(path, bytes);
+    fn open(
+        &mut self,
+        path: &Path,
+        name: &OsStr,
+        kind: Kind,
+        limit: usize,
+    ) -> io::Result<InputFile> {
+        let mut input = if let Some((path, text)) =
+            self.overlays.and_then(|files| files.overlay_source(path))
+        {
+            if !matches!(kind, Kind::Aux) {
+                return Err(io::Error::other(format!(
+                    "bibliography database or style conflicts with a staged file: {}",
+                    path.display()
+                )));
+            }
+            InputFile::new(path, text.as_bytes()[..text.len().min(limit + 1)].to_vec())
+        } else {
+            self.inputs.insert(path.to_owned());
+            require_regular_file(path)?;
+            let mut bytes = Vec::new();
+            fs::File::open(path)?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            InputFile::new(path, bytes)
+        };
         input.logical_name = Some(name.as_encoded_bytes().to_vec());
         Ok(input)
     }

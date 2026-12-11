@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::{Diagnostic, Lexer, Severity, Span, Token, TokenKind};
+use crate::{Diagnostic, Lexer, LintPolicy, Severity, Span, Token, TokenKind};
 
 mod citations;
 pub use citations::{
@@ -1653,7 +1653,7 @@ fn symbols_and_semantics(
                     tree.diagnostics.push(diagnostic(
                         symbol.span,
                         Severity::Warning,
-                        "L0011",
+                        LintPolicy::UNDEFINED_LABEL,
                         format!("Reference to undefined label {:?}", symbol.name),
                     ));
                 }
@@ -1702,7 +1702,7 @@ fn symbols_and_semantics(
             tree.diagnostics.push(diagnostic(
                 symbol.span,
                 Severity::Warning,
-                "L0010",
+                LintPolicy::DUPLICATE_LABEL,
                 format!("Duplicate label {:?}", symbol.name),
             ));
         }
@@ -1714,7 +1714,7 @@ fn symbols_and_semantics(
             tree.diagnostics.push(diagnostic(
                 symbol.span,
                 Severity::Warning,
-                "L0012",
+                LintPolicy::DUPLICATE_COMMAND,
                 format!(
                     "Duplicate \\newcommand definition for {} in this scope",
                     symbol.name
@@ -1763,7 +1763,7 @@ pub fn parse(source: &str) -> SyntaxTree {
             tree.diagnostics.push(diagnostic(
                 token.span,
                 Severity::Warning,
-                "L0003",
+                LintPolicy::CATEGORY_CHANGE,
                 "Source structure after category-code changes is approximate",
             ));
         }

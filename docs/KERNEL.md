@@ -208,8 +208,8 @@ Still missing:
   remaining math noad families and additional token/string conversions. Engine
   characters are Unicode scalars; this is not an 8-bit input-encoding emulation.
 - Full document execution of modern kernel/expl3 hooks, complete class
-  families, resource extension conventions, general multipass stabilization,
-  graphics, bibliographies and floats.
+  families, resource extension conventions, graphics, BibLaTeX and floats.
+  The native CLI supports [multi-pass references and BibTeX](SOURCE-PDF.md#resolve-references-and-bibliographies).
 
 These gaps are reported rather than ignored. Renderer coverage is in
 [ARTICLE.md](ARTICLE.md) and [MATH.md](MATH.md). Full compatibility and production
@@ -396,8 +396,21 @@ display, recovery inserts `\endgroup`. The engine runs any `\aftergroup`
 tokens before looking up the alignment command again. If a formula precedes
 the alignment in the display, recovery reports the error and discards that
 formula. An unfinished math field still stops execution.
-After a display, a missing second math shift reports an error and
-replays the next token after the display closes. Paragraphs report infinite
+
+Recovery substitutes zero for a missing `\setbox` register number. After a
+display alignment, TeX scans the register and optional equals sign, reports
+an improper `\setbox`, and leaves the box operand in the input. If the next
+nonassignment token is not a math shift, recovery inserts `$$` and replays
+the token in the resumed paragraph. The page builder can run the output
+routine before that token executes. A single closing shift still triggers
+the separate missing-second-shift diagnostic.
+
+Outside math, recovery reports and ignores `\eqno` and `\leqno`. A missing
+math delimiter inserts a null delimiter and preserves the offending token.
+At the outer level of a formula, TeX scans the delimiter before reporting
+and ignoring an unmatched `\right` or `\middle`.
+
+Paragraphs report infinite
 shrinkage once and make the offending shrink order finite before finding line
 breaks. An offending left or right skip is replaced at its current assignment
 level. Specs held by other registers or packed boxes keep their values. An

@@ -189,7 +189,11 @@ impl TexEngine<'_> {
     /// after a display. It discards an extra closing brace at the outer level
     /// of a formula and uses the digit `0` for an improper
     /// alphabetic constant. Before an outer display alignment, it can
-    /// close explicit groups and discard a preceding formula.
+    /// close explicit groups and discard a preceding formula. It can recover
+    /// a missing box number in `\setbox`, an improper `\setbox` or missing
+    /// `$$` after a display alignment, and `\eqno` or `\leqno` outside math.
+    /// It substitutes a null delimiter for a missing one and ignores an
+    /// unmatched `\right` or `\middle` in the outer math list.
     /// It makes infinite paragraph glue shrinkage finite.
     /// It uses nullfont when a TeX metric is missing or malformed and uses 10pt
     /// after an invalid font at-size.

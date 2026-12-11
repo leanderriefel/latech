@@ -21,7 +21,9 @@ pub use auxiliary::{AuxPlan, read_aux};
 pub use bib::{
     Entry, EntryIndex, IndexedEntry, ReadData, ReadSchema, Value, index_entries, read_databases,
 };
-pub use files::{FileJob, JobStatus, Publication, write_bibliography};
+pub use files::{
+    FileJob, JobStatus, PreparedBibliography, Publication, prepare_bibliography, write_bibliography,
+};
 pub use lookup::{BibliographyLookup, DatabaseName};
 pub use style::{StyleOutput, run_style};
 
