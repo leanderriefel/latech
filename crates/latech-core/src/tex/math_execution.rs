@@ -1229,7 +1229,7 @@ impl TexEngine<'_> {
         if self.math.frames.len() == 1 {
             let recovery = self.runtime.active_error_recovery().ok_or_else(mismatch)?;
             self.report_math_error(MathError::ExtraRightBrace, recovery, origin)?;
-            self.alignment_discard_extra_right_brace();
+            self.alignment_increment_brace_depth();
             return Ok(());
         }
         if frame.choice.is_some() {

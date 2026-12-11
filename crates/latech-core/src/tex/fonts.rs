@@ -98,6 +98,16 @@ pub(super) enum MathFontSize {
     ScriptScript,
 }
 
+impl MathFontSize {
+    pub(super) fn primitive_name(self) -> &'static str {
+        match self {
+            Self::Text => "textfont",
+            Self::Script => "scriptfont",
+            Self::ScriptScript => "scriptscriptfont",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
     Font,

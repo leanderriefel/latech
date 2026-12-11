@@ -8,6 +8,7 @@ use super::TexEngine;
 use super::boxes::{
     BoxKind, BoxNode, Builder, FontGlyph, GlueKind, GlyphComponents, Packing, TexBox,
 };
+use super::diagnostics::MathError;
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::fonts::MathFontSize;
 use super::parameters::GlueParameter;
@@ -278,7 +279,7 @@ impl TexEngine<'_> {
         let MathNode::Accent {
             family,
             character: initial,
-            nucleus,
+            mut nucleus,
             mut superscript,
             mut subscript,
             origin,
@@ -292,10 +293,7 @@ impl TexEngine<'_> {
                 .error(origin, "source math font family must be in 0..15"));
         }
         let font = self.source_math_family_font(family, style.size());
-        // fetch clears a missing accent field, leaving the nucleus and its
-        // scripts untouched. Undefined families retain math_fetch's explicit
-        // error; an absent glyph in an assigned TFM follows char_warning.
-        if self.source_font_is_tfm(font)
+        let accent = if self.source_font_is_tfm(font)
             && !self.source_font_has_character(font, char::from(initial))
         {
             let tracing_lost_chars = self.counts.get(&41027).copied().unwrap_or(0);
@@ -311,6 +309,18 @@ impl TexEngine<'_> {
             if tracing_lost_chars > 0 {
                 self.font_character_present(font, char::from(initial), origin)?;
             }
+            None
+        } else {
+            self.math_fetch(
+                &mut MathField::Character {
+                    family,
+                    character: initial,
+                    origin,
+                },
+                style,
+            )?
+        };
+        let Some(accent) = accent else {
             return Ok(MathNode::Noad {
                 class: MathClass::Ord,
                 limits: MathLimits::Normal,
@@ -319,23 +329,20 @@ impl TexEngine<'_> {
                 subscript,
                 origin,
             });
-        }
-        let accent = self.math_fetch(family, initial, style, origin)?;
+        };
         let mut skew = 0;
         let scripted_character = if let MathField::Character {
-            family,
-            character,
-            origin,
-        } = &nucleus
+            character, origin, ..
+        } = nucleus
+            && let Some(glyph) = self.math_fetch(&mut nucleus, style)?
         {
-            let glyph = self.math_fetch(*family, *character, style, *origin)?;
             if let Ok(skew_char) = u8::try_from(self.source_font_skew_char(glyph.font))
                 && let Some((instruction, kern)) = self.source_font_reconstitution_pair(
                     glyph.font,
-                    u16::from(*character),
+                    u16::from(character),
                     u16::from(skew_char),
                     budget,
-                    *origin,
+                    origin,
                     "source math list work budget exceeded",
                 )?
                 && instruction.op >= 128
@@ -1052,11 +1059,17 @@ impl TexEngine<'_> {
 
     fn math_fetch(
         &mut self,
-        family: u8,
-        character: u8,
+        field: &mut MathField,
         style: MathStyle,
-        origin: Origin,
-    ) -> Result<FontGlyph, CompileError> {
+    ) -> Result<Option<FontGlyph>, CompileError> {
+        let MathField::Character {
+            family,
+            character,
+            origin,
+        } = *field
+        else {
+            return Ok(None);
+        };
         if family > 15 {
             return Err(self
                 .source_map
@@ -1064,13 +1077,26 @@ impl TexEngine<'_> {
         }
         let font = self.source_math_family_font(family, style.size());
         if font == 0 {
-            return Err(self.source_map.error(
+            let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                self.source_map.error(
+                    origin,
+                    format!(
+                        "undefined source math font family {family} at style {}",
+                        style.0
+                    ),
+                )
+            })?;
+            self.report_math_error(
+                MathError::UndefinedFont {
+                    size: style.size(),
+                    family,
+                    character,
+                },
+                recovery,
                 origin,
-                format!(
-                    "undefined source math font family {family} at style {}",
-                    style.0
-                ),
-            ));
+            )?;
+            *field = MathField::Empty;
+            return Ok(None);
         }
         if !self.source_font_is_tfm(font) {
             return Err(self
@@ -1084,6 +1110,7 @@ impl TexEngine<'_> {
             ));
         }
         self.font_glyph(font, char::from(character), origin)
+            .map(Some)
     }
 
     fn math_pack(
@@ -1491,36 +1518,35 @@ impl TexEngine<'_> {
                             shift,
                             origin,
                         }],
-                        MathField::Character {
-                            family,
-                            character,
-                            origin,
-                        } => {
-                            let mut glyph = self.math_fetch(family, character, style, origin)?;
-                            if let Some(root) = current.components {
-                                self.math_materialize_components(
-                                    root,
-                                    &components,
-                                    &mut glyph,
-                                    budget,
-                                )?;
+                        mut field @ MathField::Character { origin, .. } => {
+                            if let Some(mut glyph) = self.math_fetch(&mut field, style)? {
+                                if let Some(root) = current.components {
+                                    self.math_materialize_components(
+                                        root,
+                                        &components,
+                                        &mut glyph,
+                                        budget,
+                                    )?;
+                                }
+                                delta = glyph.italic;
+                                if current.text_character
+                                    && self.source_font_parameter(glyph.font, 2).unwrap_or(0) != 0
+                                {
+                                    delta = 0;
+                                }
+                                let mut nodes = vec![BoxNode::Glyph(glyph)];
+                                if subscript.empty() && delta != 0 {
+                                    nodes.push(BoxNode::Kern {
+                                        width: delta,
+                                        explicit: false,
+                                        origin,
+                                    });
+                                    delta = 0;
+                                }
+                                nodes
+                            } else {
+                                Vec::new()
                             }
-                            delta = glyph.italic;
-                            if current.text_character
-                                && self.source_font_parameter(glyph.font, 2).unwrap_or(0) != 0
-                            {
-                                delta = 0;
-                            }
-                            let mut nodes = vec![BoxNode::Glyph(glyph)];
-                            if subscript.empty() && delta != 0 {
-                                nodes.push(BoxNode::Kern {
-                                    width: delta,
-                                    explicit: false,
-                                    origin,
-                                });
-                                delta = 0;
-                            }
-                            nodes
                         }
                         MathField::List(list) => {
                             let list = self.convert_math_list(
@@ -1704,39 +1730,34 @@ impl TexEngine<'_> {
             || (limits == MathLimits::Normal && style.0 < MathStyle::TEXT.0);
         let mut delta = 0;
         let mut nodes = match nucleus {
-            MathField::Character {
+            mut field @ MathField::Character {
                 family,
-                mut character,
+                character,
                 origin,
             } => {
-                let mut glyph = self.math_fetch(family, character, style, origin)?;
-                if style.0 < MathStyle::TEXT.0 {
-                    // A snapshot shares its validated TFM tables. No font
-                    // selection or parameter assignment occurs during fetch.
-                    if let Some(super::fonts::TexFontSnapshot {
-                        source: super::fonts::TexFontSource::Metric { metrics, .. },
-                        ..
-                    }) = self.font_snapshot(glyph.font)
-                        && let Some(crate::TfmGlyphTag::NextLarger { code }) =
-                            metrics.glyph(character).map(|value| value.tag)
-                        && self.source_font_has_character(glyph.font, char::from(code))
-                    {
-                        character = code;
-                        glyph = self.math_fetch(family, character, style, origin)?;
+                if let Some(mut glyph) = self.math_fetch(&mut field, style)? {
+                    if style.0 < MathStyle::TEXT.0 {
+                        // A snapshot shares its validated TFM tables. No font
+                        // selection or parameter assignment occurs during fetch.
+                        if let Some(super::fonts::TexFontSnapshot {
+                            source: super::fonts::TexFontSource::Metric { metrics, .. },
+                            ..
+                        }) = self.font_snapshot(glyph.font)
+                            && let Some(crate::TfmGlyphTag::NextLarger { code }) =
+                                metrics.glyph(character).map(|value| value.tag)
+                            && self.source_font_has_character(glyph.font, char::from(code))
+                        {
+                            field = MathField::Character {
+                                family,
+                                character: code,
+                                origin,
+                            };
+                            glyph = self.font_glyph(glyph.font, char::from(code), origin)?;
+                        }
                     }
+                    delta = glyph.italic;
                 }
-                delta = glyph.italic;
-                let mut value = self.math_clean_box(
-                    MathField::Character {
-                        family,
-                        character,
-                        origin,
-                    },
-                    style,
-                    origin,
-                    depth,
-                    budget,
-                )?;
+                let mut value = self.math_clean_box(field, style, origin, depth, budget)?;
                 if let Some((root, components)) = nucleus_components {
                     let [BoxNode::Glyph(glyph)] = Rc::make_mut(&mut value.nodes) else {
                         return Err(self.source_map.error(
@@ -2083,23 +2104,25 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         loop {
             let MathNode::Noad {
-                nucleus:
-                    MathField::Character {
-                        family,
-                        character,
-                        origin,
-                    },
+                nucleus,
                 superscript,
                 subscript,
                 ..
-            } = &current.node
+            } = &mut current.node
+            else {
+                return Ok(());
+            };
+            let MathField::Character {
+                family,
+                character,
+                origin,
+            } = *nucleus
             else {
                 return Ok(());
             };
             if current.text_character || !superscript.empty() || !subscript.empty() {
                 return Ok(());
             }
-            let (family, character, origin) = (*family, *character, *origin);
             let Some(WorkNode {
                 node:
                     MathNode::Noad {
@@ -2123,7 +2146,9 @@ impl TexEngine<'_> {
             }
             let right = *right;
             current.text_character = true;
-            let glyph = self.math_fetch(family, character, style, origin)?;
+            let Some(glyph) = self.math_fetch(nucleus, style)? else {
+                return Ok(());
+            };
             let Some((instruction, kern)) = self.source_font_reconstitution_pair(
                 glyph.font,
                 u16::from(character),

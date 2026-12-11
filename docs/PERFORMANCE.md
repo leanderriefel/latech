@@ -25,6 +25,24 @@ serialization benchmarks identify local bottlenecks; their ratios do not measure
 compiler speed. Initialization and the restored job must both remain visible:
 an in-memory format benchmark cannot stand in for a cold CLI invocation.
 
+## Fast Math arrays
+
+The array renderer now supports rules, spanning cells and matrix controls.
+On a shared Windows x64 Ryzen 9 3900X running Node 24.19.0, an initial
+implementation took 3.044 µs per render. Slicing environment names at
+comment and group boundaries and starting each row with a fresh cell
+array brought that median to 2.732 µs in the same run. The revised
+implementation won 29 of 31 alternating pairs. Two noisier repeats had
+smaller win counts of 9 of 13 and 19 of 31.
+
+A separate comparison against `a42f25a` measured 2.445 µs on that release
+and 2.547 µs with the added features and optimization. The newer renderer
+won 11 of 31 pairs. Each warmed process rendered 35 existing table
+expressions in inline and display modes, 500 times per sample, with a
+checksum over the generated MathML. All 70 outputs matched. These results
+cover string generation on the shared subset. Chrome layout samples
+overlapped, so the browser speed difference remains unresolved.
+
 ## One-command bibliography build
 
 The [one-citation article](../examples/source-bibliography) used a saved

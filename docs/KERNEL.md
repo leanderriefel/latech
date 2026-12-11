@@ -379,7 +379,12 @@ standalone `\badness`, `\inputlineno`, `\lastpenalty`, `\lastkern`, `\lastskip`,
 `\lastnodetype` reports the current mode and execution continues. In source
 jobs, an out-of-range stream index in
 `\openin`, `\closein`, `\openout`, or `\ifeof` reports an error and uses stream
-zero. The page builder reports a horizontal box in an insertion class and
+zero. For `\insert`, recovery uses class zero when the class is missing,
+outside 0 through 255, or reserved for the output box (255). Each case
+has its own diagnostic. If `\insert` or `\vadjust` lacks an opening brace,
+recovery supplies the brace and replays the first token of the body.
+
+The page builder reports a horizontal box in an insertion class and
 discards it. It reports infinite shrink on an insertion class's `\skip` and
 counts its shrink amount as finite for the page. The register keeps its
 original value. The page builder also reports and discards an occupied box 255
@@ -393,6 +398,11 @@ separate diagnostic. TeX assumes `pt` for dimensions and ordinary glue, or
 
 If a symbol or extension font family lacks the
 required dimensions, TeX reports the error and discards the current math list.
+If a character uses an undefined `\textfont`, `\scriptfont`, or
+`\scriptscriptfont`, recovery reports the family and character when the
+formula closes. It clears only that character field. The surrounding spacing
+and scripts remain. An undefined accent leaves its base intact.
+
 An extra right brace at the outer level of a formula reports an error and
 is discarded. The formula stays open until the closing math shift.
 

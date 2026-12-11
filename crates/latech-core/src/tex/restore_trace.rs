@@ -4,7 +4,6 @@ use super::boxes::{BoxKind, GlueSign, TexBox};
 use super::diagnostics::diagnostic_literal_lf;
 use super::dimensions::{measurement_text, print_scaled};
 use super::expansion::DisplayToken;
-use super::fonts::MathFontSize;
 use super::{Primitive, SavedKey, TexEngine};
 use crate::{CompileError, Origin};
 
@@ -100,11 +99,7 @@ impl TexEngine<'_> {
                 )
             }
             SavedKey::MathFamilyFont(family, size) => {
-                let name = match size {
-                    MathFontSize::Text => "textfont",
-                    MathFontSize::Script => "scriptfont",
-                    MathFontSize::ScriptScript => "scriptscriptfont",
-                };
+                let name = size.primitive_name();
                 let font = self.font_identifier(self.source_math_family_font(family, size));
                 format!("{escape}{name}{family}={escape}{font}")
             }

@@ -181,8 +181,10 @@ impl TexEngine<'_> {
     /// `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register
     /// index in a shorthand definition, a glue order above `filll`,
     /// a missing operand for `\number` or `\romannumeral`, a standalone last-item
-    /// query, an out-of-range file stream index, or a horizontal box in an
-    /// insertion class, infinite shrink on an insertion skip, or an occupied
+    /// query, or an out-of-range file stream index. It uses insertion class
+    /// zero for a missing or invalid class and supplies a missing opening
+    /// brace for an insertion or adjustment. It also recovers a horizontal box
+    /// in an insertion class, infinite shrink on an insertion skip, or an occupied
     /// box 255 before page output or after an output routine. It reports and
     /// saturates an out-of-range scanned dimension. It uses zero for a missing
     /// dimension number and assumes `pt` or `mu` for an invalid unit. It scans

@@ -3,6 +3,7 @@
 
 use super::boxes::TexBox;
 use super::dimensions::RegisterKind;
+use super::fonts::MathFontSize;
 use super::primitives::Command;
 use super::{
     BodyItem, CatCode, InputFrame, Key, Macro, Meaning, MissingNumber, Primitive, TexEngine,
@@ -58,6 +59,17 @@ const IMPROPER_ALPHABETIC_CONSTANT_HELP: &str = concat!(
     "So I'm essentially inserting \\0 here.",
 );
 const INVALID_INTERNAL_QUANTITY_HELP: &str = "I'm forgetting what you said and using zero instead.";
+
+const REGISTER_CODE_HELP: &str = concat!(
+    "A register number must be between 0 and 255.\n",
+    "I changed this one to zero.",
+);
+const MISSING_LEFT_BRACE_HELP: &str = concat!(
+    "A left brace was mandatory here, so I've put one in.\n",
+    "You might want to delete and/or insert some corrections\n",
+    "so that I will find a matching right brace soon.\n",
+    "(If you're confused by all this, try typing `I}' now.)",
+);
 
 const INSERTION_BOX_HELP: &str = concat!(
     "Tut tut: You're trying to \\insert into a\n",
@@ -118,6 +130,12 @@ const EXTENSION_FONTS_HELP: &str = concat!(
     "Sorry, but I can't typeset math unless \\textfont 3\n",
     "and \\scriptfont 3 and \\scriptscriptfont 3 have all\n",
     "the \\fontdimen values needed in math extension fonts.",
+);
+const UNDEFINED_MATH_FONT_HELP: &str = concat!(
+    "Somewhere in the math formula just ended, you used the\n",
+    "stated character from an undefined font family. For example,\n",
+    "plain TeX doesn't allow \\it or \\sl in subscripts. Proceed,\n",
+    "and I'll try to forget that I needed that character.",
 );
 const EXTRA_RIGHT_BRACE_HELP: &str = concat!(
     "I've deleted a group-closing symbol because it seems to be\n",
@@ -191,6 +209,11 @@ pub(super) enum FontMetricError {
 pub(super) enum MathError {
     SymbolFonts,
     ExtensionFonts,
+    UndefinedFont {
+        size: MathFontSize,
+        family: u8,
+        character: u8,
+    },
     ExtraRightBrace,
     MissingEndGroup,
     ImproperDisplayAlignment,
@@ -380,6 +403,47 @@ impl TexEngine<'_> {
             },
             recovery,
             token.origin,
+        )
+    }
+
+    pub(super) fn recover_insertion_class(
+        &mut self,
+        value: i64,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map.error(
+                origin,
+                "insertion class must be 0..254; box 255 is reserved for output",
+            )
+        })?;
+        let (message, help) = if value == 255 {
+            (
+                format!("You can't {}insert255", self.escape_prefix()),
+                "I'm changing to \\insert0; box 255 is special.",
+            )
+        } else {
+            (format!("Bad register code ({value})"), REGISTER_CODE_HELP)
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_missing_left_brace(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Missing { inserted".into(),
+                help: MISSING_LEFT_BRACE_HELP,
+            },
+            recovery,
+            origin,
         )
     }
 
@@ -578,6 +642,22 @@ impl TexEngine<'_> {
             MathError::ExtensionFonts => (
                 "Math formula deleted: Insufficient extension fonts".into(),
                 EXTENSION_FONTS_HELP,
+            ),
+            MathError::UndefinedFont {
+                size,
+                family,
+                character,
+            } => (
+                diagnostic_literal_lf(
+                    format!(
+                        "{}{} {family} is undefined (character {})",
+                        self.escape_prefix(),
+                        size.primitive_name(),
+                        char::from(character),
+                    ),
+                    self.integer_parameters[5],
+                ),
+                UNDEFINED_MATH_FONT_HELP,
             ),
             MathError::ExtraRightBrace => {
                 ("Extra }, or forgotten $".into(), EXTRA_RIGHT_BRACE_HELP)

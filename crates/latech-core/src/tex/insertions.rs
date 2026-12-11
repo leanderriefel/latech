@@ -4,7 +4,7 @@ use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
 use super::diagnostics::BoxError;
 use super::dimensions::{Glue, RegisterKind};
 use super::page_break::{InsertionContext, InsertionSettings};
-use super::{CatCode, GroupKind, Key, Meaning, Primitive, TexEngine, TexTokenKind};
+use super::{CatCode, GroupKind, Key, Meaning, MissingNumber, Primitive, TexEngine, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -228,18 +228,14 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let class = if command == Command::Insert {
-            let value = self.read_integer(origin)?;
-            Some(
-                u8::try_from(value)
-                    .ok()
-                    .filter(|value| *value < 255)
-                    .ok_or_else(|| {
-                        self.source_map.error(
-                            origin,
-                            "insertion class must be 0..254; box 255 is reserved for output",
-                        )
-                    })?,
-            )
+            let value = self.scan_integer(origin, MissingNumber::Recover)?;
+            Some(match u8::try_from(value) {
+                Ok(class @ 0..=254) => class,
+                _ => {
+                    self.recover_insertion_class(value, origin)?;
+                    0
+                }
+            })
         } else {
             None
         };
@@ -268,30 +264,21 @@ impl TexEngine<'_> {
         // scan_left_brace expands in the original semantic nest, but after
         // insert_group has already been installed on the save stack.
         self.begin_group(GroupKind::Insert, origin);
-        let opening = loop {
-            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, "missing adjustment opening brace")
-            })?;
-            // WEB scan_left_brace skips relax by meaning, including aliases
-            // and a control sequence temporarily made relax by noexpand.
-            if self.raw_noexpand
-                || matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                continue;
-            }
-            break token;
-        };
+        let opening = self.next_box_group_token()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing adjustment opening brace")
+        })?;
         if !matches!(
             opening.kind,
             TexTokenKind::Character(_, CatCode::BeginGroup)
         ) {
-            return Err(self
-                .source_map
-                .error(opening.origin, "adjustment body requires an opening brace"));
+            let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                self.source_map
+                    .error(opening.origin, "adjustment body requires an opening brace")
+            })?;
+            self.unread(opening);
+            self.report_missing_left_brace(recovery, opening.origin)?;
+            self.alignment_increment_brace_depth();
         }
         self.normal_source_paragraph();
         let suspended = self.suspend_source_math();

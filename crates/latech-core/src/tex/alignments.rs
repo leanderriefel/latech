@@ -1203,7 +1203,7 @@ impl TexEngine<'_> {
         token
     }
 
-    pub(super) fn alignment_discard_extra_right_brace(&mut self) {
+    pub(super) fn alignment_increment_brace_depth(&mut self) {
         if self.alignment_active() {
             // TeX increments align_state even for a control sequence let to a brace.
             self.alignments.raw_state += 1;
@@ -1212,9 +1212,7 @@ impl TexEngine<'_> {
 
     pub(super) fn alignment_begin_rescan(&mut self) -> i64 {
         let saved = self.alignments.raw_state;
-        if self.alignment_active() {
-            self.alignments.raw_state += 1;
-        }
+        self.alignment_increment_brace_depth();
         saved
     }
 

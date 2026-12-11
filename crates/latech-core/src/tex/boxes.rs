@@ -2200,7 +2200,7 @@ impl TexEngine<'_> {
         Ok(builder.nodes.into())
     }
 
-    fn next_box_group_token(&mut self) -> Result<Option<TexToken>, CompileError> {
+    pub(super) fn next_box_group_token(&mut self) -> Result<Option<TexToken>, CompileError> {
         // WEB scan_left_brace skips relax by meaning after the packing spec.
         while let Some(token) = self.next_nonspace_expanded()? {
             if !self.raw_noexpand

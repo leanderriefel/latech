@@ -56,9 +56,10 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
 | Brace accents | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}` |
 | Phantom spacing and smash | `\phantom{xy}`, `\hphantom{x}`, `\vphantom{x}`, `\smash[t]{x}` |
-| Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix` |
-| Fixed-column arrays | `\begin{array}{lr}a&b\\c&d\end{array}` |
-| Piecewise functions and aligned equations | `cases`, `aligned`, `alignedat` |
+| Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `pmatrix*` |
+| Arrays and spanning cells | `array`, `darray`, `\multicolumn{2}{c}{x+y}` |
+| Horizontal rules | `\hline`, `\hdashline`, `\cline{2-3}` |
+| Piecewise functions and aligned equations | `cases`, `aligned`, `alignedat`, `gathered` |
 
 `\mathchoice` selects its display, text, script, or scriptscript branch from the
 surrounding math style. All four branches must be braced and valid. To attach a
@@ -84,26 +85,61 @@ box command and its argument to attach a script to the box itself, as in
 plain text groups with escaped TeX punctuation, such as `\text{A \& B}`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
 
-Write matrices and alignments with `\begin{name}` and `\end{name}`. Use `&`
-between columns and `\\` between rows. Row breaks also accept `\\*` and `\cr`.
-`\begin{pmatrix}a&b\\c&d\end{pmatrix}` creates a two-by-two matrix in
-parentheses. These environments accept empty cells, ragged rows, and nested
-tables. Matrix cells are centered. `cases` allows up to two left-aligned columns.
-`aligned` and `alignedat` use right-left column pairs in display style.
+## Matrices and arrays
 
-`array` uses text-style cells and a braced preamble of left (`l`), centered
-(`c`), or right (`r`) columns. Rows may omit trailing cells. An extra `&`
-beyond the declared columns raises a `ParseError`. Column rules, preamble
-modifiers, and spanning cells are unsupported.
+Use `&` between columns and `\\` between rows. Tables accept empty cells,
+ragged rows, and nested tables. Row breaks also accept `\\*`, `\cr`, and `\crcr`.
+
+Matrix cells are centered. Use a starred matrix with `[l]`, `[c]`, or `[r]` to
+set the alignment of all columns. For example, `\begin{pmatrix*}[r]1&2\\123&456\end{pmatrix*}`
+right-aligns both columns. The unstarred forms treat brackets as cell content.
+For script-style cells, replace `matrix` with `smallmatrix` in any of the six
+matrix names. The compact forms also accept a star and alignment option.
+
+`array` uses text style and `darray` uses display style. The braced preamble
+declares left (`l`), centered (`c`), or right (`r`) columns. A single `|`
+draws a vertical rule, `||` draws a double rule, and `:` draws a dashed rule.
+Use `*{3}{c|}` to repeat a column pattern three times. An empty `@{}` removes
+the default padding at a column boundary. Other preamble modifiers raise a
+`ParseError`.
+
+```tex
+\begin{array}{|l|r|r|}
+  \hline
+  \multicolumn{2}{|c|}{x+y} & z \\
+  \cline{2-3}
+  1 & 2 & 3 \\
+  \hline
+\end{array}
+```
+
+In arrays and full-size matrices, put `\hline`, `\hdashline`, or `\cline{2-3}`
+before the first row or after a row break. Consecutive `\cline` commands draw
+on the same line. Column numbers start at one and include both endpoints.
+Use `\multicolumn{count}{format}{body}` as a whole cell. Its format replaces
+the spanned columns with one alignment and optional rules for that row.
+Extra cells, oversized spans, and invalid rule ranges raise a `ParseError`.
+
+Write `\\[2pt]` or `\\*[.5em]` to add space after a row. The length must be
+nonnegative and use `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, or `ex`.
+In a matrix, a space before the bracket makes it part of the next cell.
+Use a local definition such as `\renewcommand{\arraystretch}{1.5}` to scale
+the minimum row height of arrays and full-size matrices. The factor must be
+a positive decimal literal at most 1,000.
+
+## Aligned equations
+
+`cases` allows up to two left-aligned columns. `gathered` centers one column
+in display style. `aligned` and `alignedat` use right-left column pairs in
+display style.
 
 `alignedat` uses a braced positive decimal pair count and adds no space between
 pairs. For example, `\begin{alignedat}{2}a&=b &u&=v\\c&=d &x&=y\end{alignedat}`
 allows up to four cells per row.
 
-`aligned`, `alignedat`, and `array` accept their default centered position
-and the explicit `[c]` option. The `[t]` and `[b]` positions and unsupported
-environment names raise a `ParseError`. These tables reject optional row
-spacing such as `\\[2pt]`.
+`aligned`, `alignedat`, `gathered`, `array`, and `darray` accept their default
+centered position and the explicit `[c]` option. The `[t]` and `[b]` positions
+and unsupported environment names raise a `ParseError`.
 
 ## Local macros
 
@@ -145,6 +181,12 @@ units or 64 nested parse levels raise a `ParseError`. Its `position` is a
 zero-based UTF-16 offset suitable for a browser text field, including the end of
 input when a closing token or operand is missing. Errors in substituted tokens
 point to the original argument or definition.
+
+Arrays and matrices support up to 1,000 columns. Tables share a limit of
+262,144 grid positions per expression. Each table counts its width times
+its row count, including horizontal rules. Row spacing is limited to
+16,383 TeX points. The limit assumes 10 points per `em` and 4.3 points per
+`ex`. The browser uses its actual font metrics to draw relative lengths.
 
 Use the separate LaTech compiler for documents and broader TeX execution.
 Native MathML spacing and glyph metrics can vary by browser and installed math
