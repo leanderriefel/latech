@@ -3,7 +3,7 @@
 use crate::{missing_input, same_identity};
 use latech_pdf::IndexedPdfResource;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
@@ -78,6 +78,27 @@ struct Directory {
     namespace: Namespace,
 }
 
+enum Candidates {
+    One(u32),
+    Many(Vec<u32>),
+}
+
+impl Candidates {
+    fn ids(&self) -> &[u32] {
+        match self {
+            Self::One(id) => std::slice::from_ref(id),
+            Self::Many(ids) => ids,
+        }
+    }
+
+    fn push(&mut self, id: u32) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, id]),
+            Self::Many(ids) => ids.push(id),
+        }
+    }
+}
+
 /// A parsed `DIR/ls-R`, explicitly supplied by the caller. TeX source and font
 /// metrics use their own namespaces, separate from the renderer's map, Type1,
 /// encoding and dvips header requests. Database names are matched exactly,
@@ -91,7 +112,7 @@ struct Directory {
 pub struct TexLiveTree {
     root: PathBuf,
     directories: Box<[Directory]>,
-    files: HashMap<String, Box<[u32]>>,
+    files: HashMap<Box<str>, Candidates>,
     statistics: TexLiveTreeStatistics,
 }
 
@@ -146,8 +167,8 @@ impl TexLiveTree {
             return Err("TeX tree ls-R has no supported filename-database header".into());
         }
         let mut directories = Vec::new();
-        let mut files = HashMap::<String, Vec<u32>>::new();
-        let mut current: Option<(String, Option<u32>)> = None;
+        let mut files = HashMap::<Box<str>, Candidates>::new();
+        let mut current: Option<(&str, Option<u32>)> = None;
         let mut sections = 0;
         let mut entries = 0;
         let mut indexed = 0;
@@ -180,13 +201,13 @@ impl TexLiveTree {
                     });
                     id
                 });
-                current = Some((path.to_owned(), id));
+                current = Some((path, id));
                 continue;
             }
             if !component(line) {
                 return Err(fail("filename must be a single relative path component"));
             }
-            let Some((directory, id)) = &current else {
+            let Some((directory, id)) = current else {
                 return Err(fail("filename appears before its directory section"));
             };
             if directory.len() + 1 + line.len() > MAX_PATH_BYTES {
@@ -197,22 +218,29 @@ impl TexLiveTree {
                 return Err(fail("filename-entry limit exceeded"));
             }
             let Some(id) = id else { continue };
-            if !directories[*id as usize].namespace.indexes(line) {
+            if !directories[id as usize].namespace.indexes(line) {
                 continue;
             }
-            let candidates = files.entry(line.to_owned()).or_default();
-            // Repeated listings are legal, but may not multiply a basename's
-            // lookup work. Repeated directory sections use separate IDs.
-            if candidates
-                .iter()
-                .any(|&old| directories[old as usize].path == *directory)
-            {
-                continue;
+            match files.entry(line.into()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(Candidates::One(id));
+                }
+                Entry::Occupied(mut slot) => {
+                    // Repeated directory sections use separate IDs for the same path.
+                    let candidates = slot.get_mut();
+                    let ids = candidates.ids();
+                    if ids
+                        .iter()
+                        .any(|&old| directories[old as usize].path == directory)
+                    {
+                        continue;
+                    }
+                    if ids.len() == MAX_NAME_CANDIDATES {
+                        return Err(fail("indexed basename exceeds 64 directory candidates"));
+                    }
+                    candidates.push(id);
+                }
             }
-            if candidates.len() == MAX_NAME_CANDIDATES {
-                return Err(fail("indexed basename exceeds 64 directory candidates"));
-            }
-            candidates.push(*id);
             indexed += 1;
         }
         if sections == 0 {
@@ -228,10 +256,7 @@ impl TexLiveTree {
         Ok(Self {
             root,
             directories: directories.into_boxed_slice(),
-            files: files
-                .into_iter()
-                .map(|(name, ids)| (name, ids.into_boxed_slice()))
-                .collect(),
+            files,
             statistics,
         })
     }
@@ -282,11 +307,11 @@ impl TexLiveTree {
         for &namespace in namespaces {
             for name in std::iter::once(requested).chain(with_extension.as_deref()) {
                 let basename = name.rsplit('/').next().unwrap_or(name);
-                let Some(ids) = self.files.get(basename) else {
+                let Some(candidates) = self.files.get(basename) else {
                     continue;
                 };
                 let mut matches = Vec::<PathBuf>::new();
-                for &id in ids {
+                for &id in candidates.ids() {
                     let directory = &self.directories[id as usize];
                     if directory.namespace != namespace {
                         continue;

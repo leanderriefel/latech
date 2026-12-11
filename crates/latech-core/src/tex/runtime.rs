@@ -202,6 +202,12 @@ impl TexEngine<'_> {
     /// `$$` after a display alignment, and `\eqno` or `\leqno` outside math.
     /// It substitutes a null delimiter for a missing one and ignores an
     /// unmatched `\right` or `\middle` in the outer math list.
+    /// It inserts missing math group terminators, repairs malformed alignment
+    /// templates, and treats an extra alignment tab as a row ending.
+    /// It recovers malformed definition targets, invalid assignment prefixes,
+    /// missing font identifiers, and invalid removals from the outer page.
+    /// It saturates oversized integer literals and leaves registers unchanged
+    /// on multiplication overflow or division by zero.
     /// It makes infinite paragraph glue shrinkage finite.
     /// It uses nullfont when a TeX metric is missing or malformed and uses 10pt
     /// after an invalid font at-size.

@@ -494,17 +494,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "missing read target control sequence")
         })?;
-        let key = match target.kind {
-            TexTokenKind::Control(id) => Some(Key::Control(id)),
-            TexTokenKind::Active(ch) => Some(Key::Active(ch)),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            self.source_map.error(
-                target.origin,
-                "read target must be a control sequence or active character",
-            )
-        })?;
+        let key = self.definition_key(target, "read")?;
         let index = usize::try_from(index)
             .ok()
             .filter(|&n| n < 16)

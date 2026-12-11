@@ -42,6 +42,7 @@ pub struct TexFormat {
     toks: HashMap<u16, Rc<[TexToken]>>,
     next_toks: u16,
     conditional_relax: Option<u32>,
+    frozen_protection: Option<u32>,
     alignment_controls: alignments::FrozenControls,
     runtime: runtime::State,
     dump_origin: Origin,
@@ -163,6 +164,7 @@ impl TexFormat {
         engine.toks = self.toks.clone();
         engine.next_toks = self.next_toks;
         engine.conditional_relax = self.conditional_relax;
+        engine.frozen_protection = self.frozen_protection;
         engine.alignments.frozen = self.alignment_controls;
         engine.prepare_input_line();
         engine.replay_every_job()?;
@@ -276,6 +278,7 @@ impl TexEngine<'_> {
             toks: self.toks.clone(),
             next_toks: self.next_toks,
             conditional_relax: self.conditional_relax,
+            frozen_protection: self.frozen_protection,
             alignment_controls: self.alignments.frozen,
             runtime: self.runtime.format_job(),
             dump_origin: origin,

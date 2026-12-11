@@ -617,11 +617,11 @@ impl TexEngine<'_> {
                     self.source_map
                         .error(origin, "missing control sequence after \\mathchardef")
                 })?;
-                let key = self.target_key(target, "\\mathchardef")?;
+                let key = self.definition_key(target, "\\mathchardef")?;
                 // TeX first defines the target as relax, which matters when
                 // its previous meaning occurs while scanning the new value.
                 self.assign_meaning(key, Meaning::Primitive(Primitive::Relax), global);
-                self.consume_character_equals()?;
+                self.consume_optional_equals()?;
                 let value = self.read_math_character(origin)?;
                 self.assign_meaning(key, Meaning::MathCharacter(value), global);
                 Ok(())
@@ -814,7 +814,7 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn read_math_character(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        let value = self.read_integer(origin)?;
+        let value = self.scan_integer(origin, super::MissingNumber::Recover)?;
         if !(0..=MAX_MATH_CHARACTER).contains(&value) {
             self.recover_integer_range_error(IntegerRangeError::MathCharacter(value), origin)?;
             return Ok(0);

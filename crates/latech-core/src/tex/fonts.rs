@@ -771,10 +771,18 @@ impl TexEngine<'_> {
         let token = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "Missing font identifier"))?;
-        self.font_identity_value(token)?.ok_or_else(|| {
-            self.source_map
-                .error(token.origin, "Missing font identifier")
-        })
+        if let Some(id) = self.font_identity_value(token)? {
+            return Ok(id);
+        }
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self
+                .source_map
+                .error(token.origin, "Missing font identifier"));
+        };
+        self.unread(token);
+        self.diagnostic_frame = None;
+        self.report_missing_font_identifier(recovery, token.origin)?;
+        Ok(0)
     }
 
     /// The scan_font_ident cases are also internal font values for \the and
@@ -1127,15 +1135,14 @@ impl TexEngine<'_> {
                     self.source_map
                         .error(origin, "missing font definition target")
                 })?;
-                let key = self.target_key(target, "font definition")?;
+                let key = self.definition_key(target, "font definition")?;
                 // TeX binds the target to nullfont while it scans the filename
                 // and size, so recursive use cannot expand its old meaning.
                 self.assign_meaning(key, Meaning::Font(0), global);
-                let identifier = match target.kind {
-                    TexTokenKind::Control(id) if self.name(id).is_empty() => "FONT".into(),
-                    TexTokenKind::Control(id) => self.name(id).to_owned(),
-                    TexTokenKind::Active(c) => format!("FONT{c}"),
-                    _ => unreachable!(),
+                let identifier = match key {
+                    Key::Control(id) if self.name(id).is_empty() => "FONT".into(),
+                    Key::Control(id) => self.name(id).to_owned(),
+                    Key::Active(c) => format!("FONT{c}"),
                 };
                 self.consume_optional_equals()?;
                 let name = self.scan_font_filename(origin)?;
@@ -1159,7 +1166,7 @@ impl TexEngine<'_> {
                     }
                     FontFaceLoad::Unavailable { reason, recovery } => {
                         let mut specification = String::new();
-                        self.append_write_token(&mut specification, target.kind, false, false);
+                        self.append_write_token(&mut specification, key.token(), false, false);
                         specification.push('=');
                         specification.push_str(font_name_without_extension(&name));
                         specification.push_str(&size.diagnostic_suffix());

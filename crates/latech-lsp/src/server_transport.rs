@@ -2,7 +2,8 @@
 //! happen outside application locks; generation checks and admission are atomic.
 use super::{VersionMap, VersionState};
 use latech_lsp_wire::{
-    AdmissionKind, ErrorCode, Message, Outbound, PreparedFrame, Response, WaitStatus,
+    AdmissionError, AdmissionKind, ErrorCode, Message, Outbound, PreparedFrame, Response,
+    WaitStatus,
 };
 use std::{
     io,
@@ -50,71 +51,21 @@ impl Output {
         }
     }
 
-    fn admit(&self, mut frame: PreparedFrame) -> io::Result<()> {
-        loop {
-            if self.is_aborted() {
-                return Err(io::Error::other("LSP output admission stopped"));
-            }
-            match self.outbound.try_send(frame) {
-                Ok(()) => return Ok(()),
-                Err(error) if error.kind == AdmissionKind::Full => {
-                    frame = error.frame;
-                    self.wait(frame.len())?;
-                }
-                Err(error) => {
-                    return Err(io::Error::other(format!(
-                        "LSP output unavailable: {:?}",
-                        error.kind
-                    )));
-                }
-            }
-        }
-    }
-
-    pub(super) fn send(&self, message: Message) -> io::Result<()> {
-        let frame = self.outbound.prepare(message).map_err(io::Error::other)?;
-        self.admit(frame)
-    }
-
-    /// Oversized result bodies receive a bounded error response. In particular,
-    /// a command result failing serialization does not undo published files.
-    pub(super) fn respond(&self, response: Response) -> io::Result<()> {
-        let id = response.id.clone();
-        let frame = match self.outbound.prepare(Message::Response(response)) {
-            Ok(frame) => frame,
-            Err(error) => self
-                .outbound
-                .prepare(Message::Response(Response::error(
-                    id,
-                    ErrorCode::RequestFailed as i32,
-                    format!("LSP response exceeds output limits: {error}"),
-                )))
-                .map_err(io::Error::other)?,
-        };
-        self.admit(frame)
-    }
-
-    pub(super) fn publish_current(
+    pub(super) fn publish_if(
         &self,
         message: Message,
-        versions: &VersionMap,
-        uri: &str,
-        generation: u64,
+        mut attempt: impl FnMut(&Outbound, PreparedFrame) -> Option<Result<(), AdmissionError>>,
     ) -> io::Result<bool> {
-        let mut frame = self.outbound.prepare(message).map_err(io::Error::other)?;
+        let mut frame = match message {
+            Message::Response(response) => self.prepare_response(response)?,
+            other => self.outbound.prepare(other).map_err(io::Error::other)?,
+        };
         loop {
             if self.is_aborted() {
                 return Err(io::Error::other("LSP output admission stopped"));
             }
-            let admission = {
-                let current: std::sync::MutexGuard<'_, VersionState> =
-                    versions.lock().expect("version state lock");
-                if current.latest.get(uri) != Some(&generation) {
-                    return Ok(false);
-                }
-                // No serialization, queue-space wait, IO, or application work
-                // occurs while this generation is protected.
-                self.outbound.try_send(frame)
+            let Some(admission) = attempt(&self.outbound, frame) else {
+                return Ok(false);
             };
             match admission {
                 Ok(()) => return Ok(true),
@@ -130,5 +81,49 @@ impl Output {
                 }
             }
         }
+    }
+
+    pub(super) fn send(&self, message: Message) -> io::Result<()> {
+        self.publish_if(message, |outbound, frame| Some(outbound.try_send(frame)))?;
+        Ok(())
+    }
+
+    pub(super) fn respond(&self, response: Response) -> io::Result<()> {
+        self.send(Message::Response(response))
+    }
+
+    /// Oversized result bodies receive a bounded error response. In particular,
+    /// a command result failing serialization does not undo published files.
+    fn prepare_response(&self, response: Response) -> io::Result<PreparedFrame> {
+        let id = response.id.clone();
+        let frame = match self.outbound.prepare(Message::Response(response)) {
+            Ok(frame) => frame,
+            Err(error) => self
+                .outbound
+                .prepare(Message::Response(Response::error(
+                    id,
+                    ErrorCode::RequestFailed as i32,
+                    format!("LSP response exceeds output limits: {error}"),
+                )))
+                .map_err(io::Error::other)?,
+        };
+        Ok(frame)
+    }
+
+    pub(super) fn publish_current(
+        &self,
+        message: Message,
+        versions: &VersionMap,
+        uri: &str,
+        generation: u64,
+    ) -> io::Result<bool> {
+        self.publish_if(message, |outbound, frame| {
+            let current: std::sync::MutexGuard<'_, VersionState> =
+                versions.lock().expect("version state lock");
+            if current.latest.get(uri) != Some(&generation) {
+                return None;
+            }
+            Some(outbound.try_send(frame))
+        })
     }
 }

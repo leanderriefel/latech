@@ -97,6 +97,43 @@ pub const MAX_EXECUTION_TOKEN_BUDGET: usize = 1_024_000_000;
 /// Stop expansion cycles which never deliver a token to an execution scanner.
 pub const MAX_UNPRODUCTIVE_EXPANSIONS: usize = 4_096;
 const MAX_TEX_INTEGER: i64 = 2_147_483_647;
+
+// TeX advances the register directly, without scanning the sum as a
+// literal or passing it through the bounded multiply/divide routine.
+fn register_sum(left: i64, right: i64) -> Option<i64> {
+    i32::try_from(left.checked_add(right)?).ok().map(i64::from)
+}
+
+#[derive(Default)]
+struct IntegerDigits {
+    value: i64,
+    overflowed: bool,
+}
+
+impl IntegerDigits {
+    fn push(
+        &mut self,
+        engine: &mut TexEngine<'_>,
+        radix: i64,
+        digit: i64,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        // A 31-bit magnitude times even the largest radix fits in i64.
+        // On overflow TeX reports the first offending digit, then keeps
+        // scanning through macros and the optional terminating space.
+        let next = self.value * radix + digit;
+        if next <= MAX_TEX_INTEGER {
+            self.value = next;
+        } else if !self.overflowed {
+            engine.report_number_too_big(origin)?;
+            self.value = MAX_TEX_INTEGER;
+            self.overflowed = true;
+        }
+        Ok(())
+    }
+}
+
+const FROZEN_PROTECTION_NAME: &str = "inaccessible";
 pub const MAX_INPUT_DEPTH: usize = 32;
 // Stock LaTeX formats can retain hundreds of language and kernel inputs.
 // The separate source byte and active nesting budgets also apply.
@@ -550,6 +587,7 @@ pub struct TexEngine<'a> {
     groups: Vec<Group>,
     conditionals: Vec<Conditional>,
     conditional_relax: Option<u32>,
+    frozen_protection: Option<u32>,
     saves: scoping::SaveStack,
     raw_tokens: usize,
     token_budget: usize,
@@ -640,6 +678,7 @@ impl<'a> TexEngine<'a> {
             groups: Vec::new(),
             conditionals: Vec::new(),
             conditional_relax: None,
+            frozen_protection: None,
             saves: scoping::SaveStack::default(),
             raw_tokens: 0,
             token_budget: MAX_TOKEN_BUDGET,
@@ -2091,102 +2130,22 @@ impl<'a> TexEngine<'a> {
         mut outer: bool,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        loop {
-            let next = self.next_nonspace_expanded()?.ok_or_else(|| {
+        let (next, primitive) = loop {
+            let next = self.next_nonspace_nonrelax()?.ok_or_else(|| {
                 self.source_map
                     .error(origin, "expected assignment after prefix")
             })?;
-            // TeX's prefixed_command seeks a non-blank, non-relax command.
-            // A noexpanded prefix or outer macro is currently relax257; its
-            // saved control identity must not contribute definition flags.
-            if self.raw_noexpand
-                || matches!(
-                    self.primitive_meaning(next.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                continue;
-            }
-            let Some(primitive) = self.primitive_meaning(next.kind) else {
-                if !long
-                    && !protected
-                    && !outer
-                    && let Some(id) = self.font_meaning(next.kind)
-                {
-                    self.select_font(id, global, next.origin)?;
-                    return self.complete_font_assignment();
-                }
-                if !long
-                    && !protected
-                    && !outer
-                    && let Some((kind, index)) = self.measurement_meaning(next.kind)
-                {
-                    self.assign_measurement(kind, index, global, next.origin)?;
-                    return self.complete_assignment();
-                }
-                if !long
-                    && !protected
-                    && !outer
-                    && let Some(index) = self.count_meaning(next.kind)
-                {
-                    self.assign_count(index, global, next.origin)?;
-                    return self.complete_assignment();
-                }
-                if !long
-                    && !protected
-                    && !outer
-                    && let Some(index) = self.tok_meaning(next.kind)
-                {
-                    self.assign_toks(index, global, next.origin)?;
-                    return self.complete_assignment();
-                }
-                return Err(self
-                    .source_map
-                    .error(next.origin, "prefix must precede an assignment"));
-            };
-            match primitive {
-                Primitive::Parameter(command) if !long && !protected && !outer => {
-                    return self.execute_primitive(
-                        Primitive::Parameter(command),
-                        next.origin,
-                        global,
-                    );
-                }
-                Primitive::Runtime(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(
-                        Primitive::Runtime(command),
-                        next.origin,
-                        global,
-                    );
-                }
-                Primitive::Character(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(
-                        Primitive::Character(command),
-                        next.origin,
-                        global,
-                    );
-                }
-                Primitive::Stream(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(Primitive::Stream(command), next.origin, global);
-                }
-                Primitive::Hyphenation(command) if !long && !protected && !outer => {
-                    return self.execute_primitive(
-                        Primitive::Hyphenation(command),
-                        next.origin,
-                        global,
-                    );
-                }
-                Primitive::Global => global = true,
-                Primitive::Long => long = true,
-                Primitive::Outer => outer = true,
-                Primitive::Protected => protected = true,
-                Primitive::Def | Primitive::Gdef | Primitive::Edef | Primitive::Xdef => {
+            match self.primitive_meaning(next.kind) {
+                Some(Primitive::Global) => global = true,
+                Some(Primitive::Long) => long = true,
+                Some(Primitive::Outer) => outer = true,
+                Some(Primitive::Protected) => protected = true,
+                Some(
+                    primitive @ (Primitive::Def
+                    | Primitive::Gdef
+                    | Primitive::Edef
+                    | Primitive::Xdef),
+                ) => {
                     self.define(
                         global || matches!(primitive, Primitive::Gdef | Primitive::Xdef),
                         matches!(primitive, Primitive::Edef | Primitive::Xdef),
@@ -2197,62 +2156,73 @@ impl<'a> TexEngine<'a> {
                     )?;
                     return self.complete_assignment();
                 }
-                Primitive::Let
-                | Primitive::Catcode
-                | Primitive::Count
-                | Primitive::Advance
-                | Primitive::Multiply
-                | Primitive::Divide
-                    if !long && !protected && !outer =>
-                {
-                    return self.execute_primitive(primitive, next.origin, global);
-                }
-                Primitive::Font(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(Primitive::Font(command), next.origin, global);
-                }
-                Primitive::Box(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(Primitive::Box(command), next.origin, global);
-                }
-                Primitive::Page(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(Primitive::Page(command), next.origin, global);
-                }
-                Primitive::Extra(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(Primitive::Extra(command), next.origin, global);
-                }
-                Primitive::Dimension(command)
-                    if !long && !protected && !outer && command.assignment() =>
-                {
-                    return self.execute_primitive(
-                        Primitive::Dimension(command),
-                        next.origin,
-                        global,
-                    );
-                }
-                Primitive::Expansion(command)
-                    if !long && !protected && !outer && command.internal_integer() =>
-                {
-                    return self.execute_primitive(
-                        Primitive::Expansion(command),
-                        next.origin,
-                        global,
-                    );
-                }
-                _ => {
-                    return Err(self.source_map.error(
-                        next.origin,
-                        "prefix must precede a supported definition or assignment",
-                    ));
-                }
+                primitive => break (next, primitive),
             }
+        };
+        let assignment = match primitive {
+            // Opening and closing input streams are non-prefixable in TeX.
+            Some(Primitive::Stream(streams::Command::Openin | streams::Command::Closein)) => false,
+            Some(Primitive::Stream(command)) => command.assignment(),
+            _ => self.starts_assignment(next.kind),
+        };
+        if !assignment || long || protected || outer {
+            let unsupported = primitive.is_none()
+                && matches!(
+                    next.kind,
+                    TexTokenKind::Control(_) | TexTokenKind::Active(_)
+                )
+                && !assignment
+                && self.character_code(next.kind).is_none()
+                && self.math_character_meaning(next.kind).is_none();
+            let Some(recovery) = self
+                .runtime
+                .active_error_recovery()
+                .filter(|_| !unsupported)
+            else {
+                let message = if primitive.is_some() {
+                    "prefix must precede a supported definition or assignment"
+                } else {
+                    "prefix must precede an assignment"
+                };
+                return Err(self.source_map.error(next.origin, message));
+            };
+            if !assignment {
+                self.unread(next);
+                self.lookahead_frozen = false;
+                self.diagnostic_frame = None;
+                return self.report_invalid_prefix(
+                    next,
+                    diagnostics::PrefixError::NonAssignment,
+                    protected,
+                    recovery,
+                );
+            }
+            self.report_invalid_prefix(
+                next,
+                diagnostics::PrefixError::DefinitionOnly,
+                protected,
+                recovery,
+            )?;
         }
+        if let Some(primitive) = primitive {
+            return self.execute_primitive(primitive, next.origin, global);
+        }
+        if let Some(id) = self.font_meaning(next.kind) {
+            self.select_font(id, global, next.origin)?;
+            return self.complete_font_assignment();
+        }
+        if let Some((kind, index)) = self.measurement_meaning(next.kind) {
+            self.assign_measurement(kind, index, global, next.origin)?;
+        } else if let Some(index) = self.count_meaning(next.kind) {
+            self.assign_count(index, global, next.origin)?;
+        } else if let Some(index) = self.tok_meaning(next.kind) {
+            self.assign_toks(index, global, next.origin)?;
+        } else {
+            return Err(self
+                .source_map
+                .error(next.origin, "prefix must precede an assignment"));
+        }
+        self.complete_assignment()
     }
 
     pub(super) fn collecting_definition_tokens(&self) -> bool {
@@ -2902,13 +2872,7 @@ impl<'a> TexEngine<'a> {
         let id = if let Some(id) = self.conditional_relax {
             id
         } else {
-            // TeX's frozen_relax has an ordinary printed name but cannot be
-            // found/redefined through the public control-sequence namespace.
-            let id = u32::try_from(self.source_map.names.len()).map_err(|_| {
-                self.source_map
-                    .error(token.origin, "control sequence name limit exceeded")
-            })?;
-            self.source_map.names.push("relax".to_owned());
+            let id = self.private_control_id("relax", token.origin)?;
             self.bindings
                 .insert(Key::Control(id), Meaning::Primitive(Primitive::Relax));
             self.conditional_relax = Some(id);
@@ -3174,7 +3138,7 @@ impl<'a> TexEngine<'a> {
         let result = self.read_integer_inner(origin, missing_number);
         self.number_depth -= 1;
         result.and_then(|value| {
-            if (-MAX_TEX_INTEGER..=MAX_TEX_INTEGER).contains(&value) {
+            if i32::try_from(value).is_ok() {
                 Ok(value)
             } else {
                 Err(self
@@ -3242,7 +3206,7 @@ impl<'a> TexEngine<'a> {
                 .ok_or_else(|| self.source_map.error(origin, "missing integer digits"))?
                 .0;
         }
-        let mut value = 0_i64;
+        let mut digits = IntegerDigits::default();
         let mut found = false;
         loop {
             // Digits match by token identity. A trailing space matches by meaning.
@@ -3263,10 +3227,7 @@ impl<'a> TexEngine<'a> {
                 break;
             };
             found = true;
-            value = value
-                .checked_mul(i64::from(radix))
-                .and_then(|value| value.checked_add(i64::from(digit)))
-                .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))?;
+            digits.push(self, i64::from(radix), i64::from(digit), token.origin)?;
             let Some((next, _)) = self.next_expanded_token()? else {
                 break;
             };
@@ -3279,6 +3240,7 @@ impl<'a> TexEngine<'a> {
             self.report_missing_number(recovery, origin)?;
             return Ok(0);
         }
+        let value = digits.value;
         Ok(if negative { -value } else { value })
     }
 
@@ -3540,18 +3502,26 @@ impl<'a> TexEngine<'a> {
         let operand = self.read_integer(origin)?;
         let current = self.count_value(index);
         let value = match primitive {
-            Primitive::Advance => current.checked_add(operand),
-            Primitive::Multiply => current.checked_mul(operand),
-            Primitive::Divide if operand != 0 => current.checked_div(operand),
-            Primitive::Divide => {
-                return Err(self
-                    .source_map
-                    .error(origin, "division by zero in count arithmetic"));
+            Primitive::Advance => {
+                let value = register_sum(current, operand)
+                    .ok_or_else(|| self.source_map.error(origin, "count arithmetic overflow"))?;
+                self.assign_count_value(index, value, global);
+                return Ok(());
             }
+            Primitive::Multiply => current.checked_mul(operand),
+            Primitive::Divide => current.checked_div(operand),
             _ => unreachable!(),
-        }
-        .filter(|value| (-MAX_TEX_INTEGER..=MAX_TEX_INTEGER).contains(value))
-        .ok_or_else(|| self.source_map.error(origin, "count arithmetic overflow"))?;
+        };
+        let Some(value) =
+            value.filter(|value| (-MAX_TEX_INTEGER..=MAX_TEX_INTEGER).contains(value))
+        else {
+            let message = if operand == 0 && primitive == Primitive::Divide {
+                "division by zero in count arithmetic"
+            } else {
+                "count arithmetic overflow"
+            };
+            return self.recover_register_overflow(self.source_map.error(origin, message), origin);
+        };
         self.assign_count_value(index, value, global);
         Ok(())
     }
@@ -3598,7 +3568,7 @@ impl<'a> TexEngine<'a> {
             self.source_map
                 .error(origin, "expected control sequence after \\def")
         })?;
-        let key = self.target_key(target, "\\def")?;
+        let key = self.definition_key(target, "\\def")?;
         self.scan_restricted(outer::ScannerStatus::Defining, target.origin, |engine| {
             engine.define_replacement(
                 key,
@@ -4193,7 +4163,7 @@ impl<'a> TexEngine<'a> {
             self.source_map
                 .error(origin, "expected control sequence after \\let")
         })?;
-        let key = self.target_key(target, "\\let")?;
+        let key = self.definition_key(target, "\\let")?;
         let mut value = self
             .next_nonspace_raw()?
             .ok_or_else(|| self.source_map.error(origin, "expected value for \\let"))?;
@@ -4562,11 +4532,56 @@ impl<'a> TexEngine<'a> {
         Ok(())
     }
 
+    // TeX's get_r_token is specific to primitive definitions. Native helpers
+    // validate their own targets without inserting a replacement.
+    fn definition_key(&mut self, mut token: TexToken, command: &str) -> Result<Key, CompileError> {
+        loop {
+            let error = match self.target_key(token, command) {
+                Ok(key) => return Ok(key),
+                Err(error) => error,
+            };
+            let Some(recovery) = self.runtime.active_error_recovery() else {
+                return Err(error);
+            };
+            let origin = token.origin;
+            let id = if let Some(id) = self.frozen_protection {
+                id
+            } else {
+                let id = self.private_control_id(FROZEN_PROTECTION_NAME, origin)?;
+                self.frozen_protection = Some(id);
+                id
+            };
+            self.diagnostic_backup = None;
+            self.diagnostic_frame = None;
+            // Only non-control tokens are put back. A font identifier from
+            // \the is itself a frozen control sequence in TeX.
+            if !matches!(token.kind, TexTokenKind::Control(_) | TexTokenKind::Font(_)) {
+                let backed = self.alignment_back_token(token);
+                self.push_backed_token(backed)?;
+            }
+            let replacement = TexToken {
+                kind: TexTokenKind::Control(id),
+                origin,
+            };
+            self.push_replay(vec![replacement], false, origin)?;
+            self.report_missing_control_sequence(recovery, origin)?;
+            token = self.next_nonspace_raw()?.ok_or(error)?;
+        }
+    }
+
     fn target_key(&self, token: TexToken, command: &str) -> Result<Key, CompileError> {
         match token.kind {
             TexTokenKind::Control(id) if Some(id) == self.conditional_relax => Err(self
                 .source_map
                 .error(token.origin, "cannot redefine TeX's frozen relax token")),
+            TexTokenKind::Control(id)
+                if Some(id) == self.alignments.frozen.preamble_marker
+                    || Some(id) == self.alignments.frozen.end_template =>
+            {
+                Err(self
+                    .source_map
+                    .error(token.origin, "cannot redefine TeX's frozen alignment token"))
+            }
             TexTokenKind::Control(id) => Ok(Key::Control(id)),
             TexTokenKind::Active(ch) => Ok(Key::Active(ch)),
             _ => Err(self.source_map.error(
@@ -4676,6 +4691,16 @@ impl<'a> TexEngine<'a> {
                 }
             })
         }
+    }
+
+    // Frozen controls have printed names but no public entry for \csname.
+    fn private_control_id(&mut self, name: &str, origin: Origin) -> Result<u32, CompileError> {
+        let id = u32::try_from(self.source_map.names.len()).map_err(|_| {
+            self.source_map
+                .error(origin, "control sequence name limit exceeded")
+        })?;
+        self.source_map.names.push(name.to_owned());
+        Ok(id)
     }
 
     fn intern(&mut self, name: &str) -> u32 {

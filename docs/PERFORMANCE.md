@@ -148,6 +148,27 @@ checksum over the generated MathML. All 70 outputs matched. These results
 cover string generation on the shared subset. Chrome layout samples
 overlapped, so the browser speed difference remains unresolved.
 
+## TeX Live lookup in a fresh process
+
+The native host builds one index while reading `ls-R`. For the TeX Live
+2026 distribution tree this covered 151,936 distinct file names. Lookup
+order and duplicate handling stay the same. Each new process rebuilds the
+index.
+
+On Windows, a fresh `source-pdf` process using `--texlive-root`, a saved
+plain format and a clean output directory took a median **229 ms** with
+the new index and **336 ms** at `13c3fe3`. This comparison isolated the
+index change. It included PDF publication and used warm operating system
+caches. After one warm-up per build, 11 alternating runs per build gave
+ranges of 201–273 ms and 316–394 ms respectively. Reversing the order and
+rebuilding the baseline gave medians of 212 ms and 325 ms.
+
+The plain document, 13-page book and Natbib article all produced identical
+file sets and hashes between the two index implementations. Book and article
+timings overlapped. These measurements establish a saving on the small
+plain document and leave larger workloads and comparisons with other
+engines open.
+
 ## One-command bibliography build
 
 The [one-citation article](../examples/source-bibliography) used a saved

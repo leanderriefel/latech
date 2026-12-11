@@ -198,6 +198,12 @@ pub(super) enum IntegerRangeError {
     MathFontFamily(i64),
 }
 
+pub(super) enum AlignmentError {
+    MissingParameter,
+    ExtraParameter,
+    ExtraTab,
+}
+
 pub(super) enum BoxError {
     InsertionClass,
     OccupiedOutput,
@@ -218,7 +224,11 @@ pub(super) enum MathError {
         family: u8,
         character: u8,
     },
-    ExtraRightBrace,
+    ExtraRightBrace {
+        fence: bool,
+    },
+    MissingRight,
+    MissingMathShift,
     MissingEndGroup,
     MissingRightBrace,
     DoubleSubscript,
@@ -240,6 +250,11 @@ pub(super) enum PatternError {
     Nonletter,
     Duplicate { origin: Origin, previous: Origin },
     TooLate,
+}
+
+pub(super) enum PrefixError {
+    NonAssignment,
+    DefinitionOnly,
 }
 
 enum RecoverableError {
@@ -401,6 +416,116 @@ impl TexEngine<'_> {
             MissingNumber::Fatal => None,
             MissingNumber::Recover => self.runtime.active_error_recovery(),
         }
+    }
+
+    pub(super) fn recover_alignment_error(
+        &mut self,
+        error: AlignmentError,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            let message = match error {
+                AlignmentError::MissingParameter => {
+                    "missing parameter mark in TeX alignment preamble"
+                }
+                AlignmentError::ExtraParameter => {
+                    "multiple parameter marks in TeX alignment template"
+                }
+                AlignmentError::ExtraTab => "extra tab or span in TeX alignment row",
+            };
+            self.source_map.error(origin, message)
+        })?;
+        let (message, help) = match error {
+            AlignmentError::MissingParameter => (
+                "Missing # inserted in alignment preamble".into(),
+                concat!(
+                    "There should be exactly one # between &'s, when an\n",
+                    "\\halign or \\valign is being set up. In this case you had\n",
+                    "none, so I've put one in; maybe that will work.",
+                ),
+            ),
+            AlignmentError::ExtraParameter => (
+                "Only one # is allowed per tab".into(),
+                concat!(
+                    "There should be exactly one # between &'s, when an\n",
+                    "\\halign or \\valign is being set up. In this case you had\n",
+                    "more than one, so I'm ignoring all but the first.",
+                ),
+            ),
+            AlignmentError::ExtraTab => (
+                format!(
+                    "Extra alignment tab has been changed to {}cr",
+                    self.escape_prefix()
+                ),
+                concat!(
+                    "You have given more \\span or & marks than there were\n",
+                    "in the preamble to the \\halign or \\valign now in progress.\n",
+                    "So I'll assume that you meant to type \\cr instead.",
+                ),
+            ),
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn recover_register_overflow(
+        &mut self,
+        error: CompileError,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(error);
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Arithmetic overflow".into(),
+                help: "I can't carry out that multiplication or division,\nsince the result is out of range.",
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_number_too_big(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map
+                .error(origin, "integer overflow (allowed magnitude is 2147483647)")
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Number too big".into(),
+                help: concat!(
+                    "I can only go up to 2147483647='17777777777=\"7FFFFFFF,\n",
+                    "so I'm using that number instead of yours.",
+                ),
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_missing_control_sequence(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Missing control sequence inserted".into(),
+                help: concat!(
+                    "Please don't say `\\def cs{...}', say `\\def\\cs{...}'.\n",
+                    "I've inserted an inaccessible control sequence so that your\n",
+                    "definition will be completed without mixing me up too badly.\n",
+                    "You can recover graciously from this error, if you're\n",
+                    "careful; see exercise 27.2 in The TeXbook.",
+                ),
+            },
+            recovery,
+            origin,
+        )
     }
 
     pub(super) fn report_missing_number(
@@ -591,6 +716,58 @@ impl TexEngine<'_> {
         self.report_traced_diagnostic(text, false, origin)
     }
 
+    pub(super) fn recover_page_removal(
+        &mut self,
+        command: Primitive,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        use super::page::Command::{Unkern, Unpenalty, Unskip};
+        let lastbox = Primitive::Box(super::boxes::Command::Lastbox);
+        let Some(recovery) = self
+            .runtime
+            .active_error_recovery()
+            .filter(|_| !self.runtime.native_bootstrap)
+        else {
+            let message = if command == lastbox {
+                "lastbox requires an active restricted list"
+            } else {
+                "cannot remove a node already passed to the outer TeX page builder"
+            };
+            return Err(self.source_map.error(origin, message));
+        };
+        macro_rules! help {
+            ($line:literal) => {
+                concat!(
+                    "Sorry...I usually can't take things from the current page.\n",
+                    $line
+                )
+            };
+        }
+        let (name, help) = match command {
+            Primitive::Page(Unskip) => ("unskip", help!("Try `I\\vskip-\\lastskip' instead.")),
+            Primitive::Page(Unkern) => ("unkern", help!("Try `I\\kern-\\lastkern' instead.")),
+            Primitive::Page(Unpenalty) => (
+                "unpenalty",
+                help!("Perhaps you can make the output routine do it."),
+            ),
+            Primitive::Box(super::boxes::Command::Lastbox) => {
+                ("lastbox", help!("This \\lastbox will therefore be void."))
+            }
+            _ => unreachable!("outer vertical list removal"),
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!(
+                    "You can't use `{}{name}' in vertical mode",
+                    self.escape_prefix()
+                ),
+                help,
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_discretionary_list(
         &mut self,
         nodes: &[BoxNode],
@@ -743,6 +920,21 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn report_missing_font_identifier(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Missing font identifier".into(),
+                help: "I was looking for a control sequence whose\ncurrent meaning has been defined by \\font.",
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn report_improper_font_at_size(
         &mut self,
         size: i64,
@@ -857,9 +1049,19 @@ impl TexEngine<'_> {
                 ),
                 UNDEFINED_MATH_FONT_HELP,
             ),
-            MathError::ExtraRightBrace => {
-                ("Extra }, or forgotten $".into(), EXTRA_RIGHT_BRACE_HELP)
-            }
+            MathError::ExtraRightBrace { fence } => (
+                if fence {
+                    format!("Extra }}, or forgotten {}right", self.escape_prefix())
+                } else {
+                    "Extra }, or forgotten $".into()
+                },
+                EXTRA_RIGHT_BRACE_HELP,
+            ),
+            MathError::MissingRight => (
+                format!("Missing {}right. inserted", self.escape_prefix()),
+                INSERTED_CLOSE_HELP,
+            ),
+            MathError::MissingMathShift => ("Missing $ inserted".into(), INSERTED_CLOSE_HELP),
             MathError::MissingRightBrace => ("Missing } inserted".into(), INSERTED_CLOSE_HELP),
             MathError::DoubleSubscript => (
                 "Double subscript".into(),
@@ -1006,6 +1208,42 @@ impl TexEngine<'_> {
                 error
             }
         })
+    }
+
+    pub(super) fn report_invalid_prefix(
+        &mut self,
+        token: TexToken,
+        error: PrefixError,
+        protected: bool,
+        recovery: ErrorRecovery,
+    ) -> Result<(), CompileError> {
+        let command = self.token_meaning(token.kind)?;
+        let escape = self.escape_prefix();
+        let (message, help) = match error {
+            PrefixError::NonAssignment => (
+                format!("You can't use a prefix with `{command}'"),
+                if protected {
+                    "I'll pretend you didn't say \\long or \\outer or \\global or \\protected."
+                } else {
+                    "I'll pretend you didn't say \\long or \\outer or \\global."
+                },
+            ),
+            PrefixError::DefinitionOnly if protected => (
+                format!(
+                    "You can't use `{escape}long' or `{escape}outer' or `{escape}protected' with `{command}'"
+                ),
+                "I'll pretend you didn't say \\long or \\outer or \\protected here.",
+            ),
+            PrefixError::DefinitionOnly => (
+                format!("You can't use `{escape}long' or `{escape}outer' with `{command}'"),
+                "I'll pretend you didn't say \\long or \\outer here.",
+            ),
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            token.origin,
+        )
     }
 
     pub(super) fn report_illegal_mode(
@@ -1423,7 +1661,13 @@ impl TexEngine<'_> {
                     }
                     ("<argument> ".to_owned(), before, after)
                 }
-                InputFrame::AlignmentTemplate { tokens, index, .. } => {
+                InputFrame::AlignmentTemplate {
+                    tokens,
+                    index,
+                    prefix,
+                    emitted_end,
+                    ..
+                } => {
                     let mut before = String::new();
                     let mut after = String::new();
                     for (i, token) in tokens.iter().enumerate() {
@@ -1432,6 +1676,23 @@ impl TexEngine<'_> {
                             token.kind,
                             origin,
                         )?;
+                    }
+                    if !prefix {
+                        let end = format!("{}endtemplate ", self.escape_prefix());
+                        if *emitted_end {
+                            // Ligature lookahead backs up the template end
+                            // when it terminates a run of characters.
+                            if contexts.is_empty() && self.has_pending_box_word() {
+                                contexts.push((
+                                    "<recently read> ".to_owned(),
+                                    end.clone(),
+                                    String::new(),
+                                ));
+                            }
+                            before.push_str(&end);
+                        } else {
+                            after.push_str(&end);
+                        }
                     }
                     ("<template> ".to_owned(), before, after)
                 }

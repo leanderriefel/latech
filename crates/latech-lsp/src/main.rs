@@ -2730,9 +2730,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                         unreachable!()
                     };
                     commands.cancel_all();
-                    workspace.cancel_all();
+                    let cancelled_searches = workspace.cancel_all();
                     versions.lock().expect("version state lock").latest.clear();
                     compiler_queue.close();
+                    for response in cancelled_searches {
+                        output.respond(response)?;
+                    }
                     output.respond(Lifecycle::shutdown_result(request.id))?;
                     lifecycle.shutdown_response_sent()?;
                 }
@@ -2772,7 +2775,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Message::Notification(message) => {
                         if message.method == "$/cancelRequest" {
                             commands.cancel(&message.params);
-                            workspace.cancel(&message.params);
+                            if let Some(response) = workspace.cancel(&message.params) {
+                                output.respond(response)?;
+                            }
                         } else if message.method == "workspace/didChangeWorkspaceFolders" {
                             workspace.change_folders(&message.params);
                         } else {

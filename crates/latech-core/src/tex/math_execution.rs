@@ -191,23 +191,7 @@ impl TexEngine<'_> {
         {
             return Ok(false);
         }
-        let Some(recovery) = self.runtime.active_error_recovery() else {
-            return Ok(false);
-        };
-        // Re-read the original control sequence after unsave and aftergroup:
-        // it may no longer mean halign. The inserted endgroup is frozen.
-        self.push_backed_token(token)?;
-        let end = TexToken {
-            kind: TexTokenKind::Control(self.intern("endgroup")),
-            origin: token.origin,
-        };
-        self.push_replay(vec![end], true, token.origin)?;
-        self.diagnostic_frame = None;
-        self.diagnostic_backup = None;
-        self.report_math_error(MathError::MissingEndGroup, recovery, token.origin)?;
-        self.next_raw()?;
-        self.execute_primitive(Primitive::Endgroup, token.origin, false)?;
-        Ok(true)
+        self.recover_math_close(token, GroupKind::MathShift)
     }
 
     pub(super) fn suspend_alignment_display(
@@ -431,7 +415,7 @@ impl TexEngine<'_> {
                 return Ok(true);
             }
             TexTokenKind::Character(_, CatCode::MathShift) => {
-                if !self.recover_math_field_close(token)? {
+                if !self.recover_math_close(token, GroupKind::MathShift)? {
                     self.finish_source_math(token.origin)?;
                 }
                 return Ok(true);
@@ -481,6 +465,7 @@ impl TexEngine<'_> {
         }
         let primitive = self.primitive_meaning(token.kind);
         match primitive {
+            Some(Primitive::Endgroup) => self.recover_math_close(token, GroupKind::Explicit),
             Some(Primitive::ExplicitSpace) => {
                 // WEB mmode+ex_space uses current-font/spaceskip normal
                 // interword glue, without mu scaling or spacefactor changes.
@@ -516,7 +501,7 @@ impl TexEngine<'_> {
                 if matches!(
                     command,
                     Command::Fence(MathFenceSide::Right | MathFenceSide::Middle)
-                ) && self.recover_math_field_close(token)?
+                ) && self.recover_math_close(token, GroupKind::MathLeft)?
                 {
                     return Ok(true);
                 }
@@ -1199,28 +1184,73 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn recover_math_field_close(&mut self, token: TexToken) -> Result<bool, CompileError> {
-        if !self
-            .groups
-            .last()
-            .is_some_and(|group| matches!(group.kind, GroupKind::MathGroup | GroupKind::MathChoice))
-        {
+    /// TeX's off_save backs up the *original* token. Unsave and aftergroup
+    /// can change its meaning before it is read again.
+    fn recover_math_close(
+        &mut self,
+        token: TexToken,
+        expected: GroupKind,
+    ) -> Result<bool, CompileError> {
+        let Some(group) = self.groups.last().map(|g| g.kind) else {
+            return Ok(false);
+        };
+        if group == expected {
             return Ok(false);
         }
         let Some(recovery) = self.runtime.active_error_recovery() else {
             return Ok(false);
         };
-        // The closing command is resolved again after unsave and aftergroup.
-        let token = self.alignment_back_token(token);
-        self.push_backed_token(token)?;
-        let end = TexToken {
-            kind: TexTokenKind::Character('}', CatCode::EndGroup),
-            origin: token.origin,
+        let origin = token.origin;
+        let (error, insert) = match group {
+            GroupKind::MathGroup | GroupKind::MathChoice => (
+                MathError::MissingRightBrace,
+                TexTokenKind::Character('}', CatCode::EndGroup),
+            ),
+            GroupKind::MathLeft => (
+                MathError::MissingRight,
+                TexTokenKind::Control(self.intern("right")),
+            ),
+            GroupKind::Explicit => (
+                MathError::MissingEndGroup,
+                TexTokenKind::Control(self.intern("endgroup")),
+            ),
+            GroupKind::MathShift if expected == GroupKind::Explicit => (
+                MathError::MissingMathShift,
+                TexTokenKind::Character('$', CatCode::MathShift),
+            ),
+            // An unmatched right delimiter at the outer shift must still
+            // scan its operand, then report an extra delimiter.
+            _ => return Ok(false),
         };
-        self.push_replay(vec![end], false, token.origin)?;
+        let backed = self.alignment_back_token(token);
+        self.push_backed_token(backed)?;
+        let mut inserted = vec![TexToken {
+            kind: insert,
+            origin,
+        }];
+        if group == GroupKind::MathLeft {
+            inserted.push(TexToken {
+                kind: TexTokenKind::Character('.', CatCode::Other),
+                origin,
+            });
+        }
+        self.push_replay(inserted, false, origin)?;
         self.diagnostic_frame = None;
         self.diagnostic_backup = None;
-        self.report_math_error(MathError::MissingRightBrace, recovery, token.origin)?;
+        self.report_math_error(error, recovery, origin)?;
+        // These control sequences are frozen in TeX. Execute the primitive
+        // even if its public name was redefined. The dot still uses delcode.
+        match group {
+            GroupKind::MathLeft => {
+                self.next_raw()?;
+                self.execute_math_fence(MathFenceSide::Right, origin)?;
+            }
+            GroupKind::Explicit => {
+                self.next_raw()?;
+                self.execute_primitive(Primitive::Endgroup, origin, false)?;
+            }
+            _ => {}
+        }
         Ok(true)
     }
 
@@ -1233,9 +1263,13 @@ impl TexEngine<'_> {
         if self.group_depth() != frame.group_level {
             return Err(mismatch());
         }
-        if self.math.frames.len() == 1 {
+        let fence = self
+            .groups
+            .last()
+            .is_some_and(|g| g.kind == GroupKind::MathLeft);
+        if fence || self.math.frames.len() == 1 {
             let recovery = self.runtime.active_error_recovery().ok_or_else(mismatch)?;
-            self.report_math_error(MathError::ExtraRightBrace, recovery, origin)?;
+            self.report_math_error(MathError::ExtraRightBrace { fence }, recovery, origin)?;
             self.alignment_increment_brace_depth();
             return Ok(());
         }

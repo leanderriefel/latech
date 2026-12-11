@@ -739,10 +739,7 @@ impl TexEngine<'_> {
                 {
                     return Ok(());
                 }
-                return Err(self.source_map.error(
-                    origin,
-                    "cannot remove a node already passed to the outer TeX page builder",
-                ));
+                return self.recover_page_removal(Primitive::Page(command), origin);
             }
             if self
                 .page
@@ -1648,21 +1645,23 @@ impl TexEngine<'_> {
                         .source_map
                         .error(origin, "lastbox is unavailable in math mode"));
                 }
-                if self.boxes.active.is_empty() && self.page.output_active {
-                    if let Some(value) = self.alignment_tail_lastbox() {
-                        return Ok(value.map(|value| (value, 0)));
-                    }
-                    return Ok(self.output_lastbox().map(|value| (value, 0)));
-                }
-                if !self.boxes.active.is_empty()
-                    && let Some(value) = self.alignment_tail_lastbox()
-                {
+                if let Some(value) = self.alignment_tail_lastbox() {
                     return Ok(value.map(|value| (value, 0)));
                 }
                 let Some(builder) = self.boxes.active.last_mut() else {
-                    return Err(self
-                        .source_map
-                        .error(origin, "lastbox requires an active restricted list"));
+                    if self.page.output_active {
+                        return Ok(self.output_lastbox().map(|value| (value, 0)));
+                    }
+                    match self.page.builder.pending_tail() {
+                        None => self.recover_page_removal(Primitive::Box(command), origin)?,
+                        Some(BoxNode::Box { value, .. }) if !value.unresolved_alignment => {
+                            let value = Rc::clone(value);
+                            self.page.builder.pop_pending_tail();
+                            return Ok(Some((value, 0)));
+                        }
+                        Some(_) => {}
+                    }
+                    return Ok(None);
                 };
                 if !matches!(builder.nodes.last(), Some(BoxNode::Box { value, .. }) if !value.unresolved_alignment)
                 {

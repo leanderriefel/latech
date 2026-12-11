@@ -269,9 +269,30 @@ impl TexFormat {
             }
         }
         let frozen_count = frozen_ids.iter().flatten().count();
-        if name_ids.len() + frozen_count != reader.source_map.names.len() {
-            return reader.fail("source name is missing from its public interner");
-        }
+        // A recovered definition may add one private name. Its absence from
+        // the public interner distinguishes it without changing the wire layout.
+        let frozen_protection =
+            if name_ids.len() + frozen_count + 1 == reader.source_map.names.len() {
+                let public = name_ids.get(FROZEN_PROTECTION_NAME).copied();
+                let id = reader
+                    .source_map
+                    .names
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, name)| {
+                        let id = i as u32;
+                        (name == FROZEN_PROTECTION_NAME && Some(id) != public).then_some(id)
+                    })
+                    .ok_or("invalid frozen definition target")?;
+                if primitive_labels.iter().any(|&(_, label)| label == id) {
+                    return reader.fail("primitive label uses frozen definition target");
+                }
+                Some(id)
+            } else if name_ids.len() + frozen_count != reader.source_map.names.len() {
+                return reader.fail("source name is missing from its public interner");
+            } else {
+                None
+            };
         let runtime = runtime::State::from_format_interaction_mode(reader.u8()?)
             .ok_or("native format has an invalid interaction mode")?;
         let dump_origin = reader.origin()?;
@@ -320,6 +341,7 @@ impl TexFormat {
             toks,
             next_toks,
             conditional_relax,
+            frozen_protection,
             alignment_controls: alignments::FrozenControls {
                 preamble_marker,
                 end_template,

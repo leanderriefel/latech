@@ -12,6 +12,7 @@ const MAX_SYMBOLS: usize = 65_536;
 const MAX_NAME_BYTES: usize = 16 * MAX_FILE_BYTES;
 const MAX_RAW_TOKENS: usize = 262_144;
 const MAX_GROUP_BYTES: usize = 16 * MAX_FILE_BYTES;
+const RANGE_CHUNK_BYTES: usize = 16 * 1024;
 
 struct Symbol {
     folded: String,
@@ -31,12 +32,21 @@ struct IndexedFile {
 }
 
 impl IndexedFile {
-    fn new(uri: String, text: Arc<str>, source: &Source, declarations: &Declarations) -> Self {
+    fn new(
+        uri: String,
+        text: Arc<str>,
+        source: &Source,
+        declarations: &Declarations,
+        search: &Search,
+    ) -> Option<Self> {
         let mut incomplete = declarations.incomplete;
         let mut symbols = Vec::new();
         let mut endpoints = Vec::new();
         let mut name_bytes = 0;
         for &(kind, span) in &declarations.spans {
+            if search.cancelled() {
+                return None;
+            }
             let Some(name) = text.get(span.start..span.end) else {
                 incomplete = true;
                 continue;
@@ -64,17 +74,24 @@ impl IndexedFile {
         let mut previous = 0;
         let mut position = Position::default();
         for (offset, index, end) in endpoints {
-            for (relative, ch) in text[previous..offset].char_indices() {
-                if ch == '\n'
-                    || (ch == '\r' && text.as_bytes().get(previous + relative + 1) != Some(&b'\n'))
-                {
-                    position.line += 1;
-                    position.character = 0;
-                } else {
-                    position.character += ch.len_utf16() as u32;
+            while previous < offset {
+                if search.cancelled() {
+                    return None;
                 }
+                let next = text.floor_char_boundary(offset.min(previous + RANGE_CHUNK_BYTES));
+                for (relative, ch) in text[previous..next].char_indices() {
+                    if ch == '\n'
+                        || (ch == '\r'
+                            && text.as_bytes().get(previous + relative + 1) != Some(&b'\n'))
+                    {
+                        position.line += 1;
+                        position.character = 0;
+                    } else {
+                        position.character += ch.len_utf16() as u32;
+                    }
+                }
+                previous = next;
             }
-            previous = offset;
             let range = &mut symbols[index].range;
             if end {
                 range.end = position;
@@ -82,14 +99,14 @@ impl IndexedFile {
                 range.start = position;
             }
         }
-        Self {
+        Some(Self {
             uri,
             text,
             source: std::mem::discriminant(source),
             symbols: symbols.into(),
             name_bytes,
             incomplete,
-        }
+        })
     }
 }
 
@@ -132,7 +149,7 @@ impl Index {
                 scan.incomplete = true;
             }
         }
-        if search.cancelled.load(Ordering::Relaxed) {
+        if search.cancelled() {
             return (Value::Null, None);
         }
         let incomplete = scan.incomplete;
@@ -142,6 +159,9 @@ impl Index {
         let mut truncated = false;
         for file in self.files.values() {
             for symbol in file.symbols.iter() {
+                if search.cancelled() {
+                    return (Value::Null, None);
+                }
                 if symbol.folded.contains(&search.query) {
                     let range = symbol.range;
                     let name = &file.text[symbol.span.start..symbol.span.end];
@@ -196,10 +216,13 @@ impl Scan<'_> {
             self.incomplete = true;
             return true;
         }
-        self.search.cancelled.load(Ordering::Relaxed)
+        self.search.cancelled()
     }
 
     fn add(&mut self, key: String, uri: String, text: Arc<str>, source: &Source) {
+        if self.search.cancelled() {
+            return;
+        }
         let file = if let Some(file) = self.previous.get(&key).filter(|file| {
             file.source == std::mem::discriminant(source)
                 && (Arc::ptr_eq(&file.text, &text) || file.text == text)
@@ -218,8 +241,11 @@ impl Scan<'_> {
                         !bib.complete,
                     )
                 }
-                Source::DiskTex if within_parse_limits(&text) => {
+                Source::DiskTex if within_parse_limits(&text, self.search) => {
                     let syntax = parse(&text);
+                    if self.search.cancelled() {
+                        return;
+                    }
                     &Declarations::tex(&text, &syntax, &syntax.citation_syntax(&text))
                 }
                 Source::DiskTex => {
@@ -227,7 +253,10 @@ impl Scan<'_> {
                     return;
                 }
             };
-            IndexedFile::new(uri, text, source, declarations)
+            let Some(file) = IndexedFile::new(uri, text, source, declarations, self.search) else {
+                return;
+            };
+            file
         };
         if file.symbols.len() > self.symbols || file.name_bytes > self.names {
             self.incomplete = true;
@@ -251,7 +280,7 @@ impl Scan<'_> {
         };
         let mut names = Vec::new();
         for entry in entries {
-            if self.search.cancelled.load(Ordering::Relaxed) {
+            if self.search.cancelled() {
                 return;
             }
             if self.entries == 0 {
@@ -327,13 +356,16 @@ impl Scan<'_> {
     }
 }
 
-fn within_parse_limits(text: &str) -> bool {
+fn within_parse_limits(text: &str, search: &Search) -> bool {
     // A nested heading can copy the same source into many enclosing titles.
     let mut group_bytes = MAX_GROUP_BYTES;
     let mut depth = 0usize;
     for (index, token) in latech_core::Lexer::new(text).enumerate() {
         let length = token.span.end - token.span.start;
-        if index >= MAX_RAW_TOKENS || length.saturating_mul(depth) > group_bytes {
+        if index >= MAX_RAW_TOKENS
+            || length.saturating_mul(depth) > group_bytes
+            || search.cancelled()
+        {
             return false;
         }
         group_bytes -= length * depth;
@@ -343,7 +375,7 @@ fn within_parse_limits(text: &str) -> bool {
             _ => {}
         }
     }
-    true
+    !search.cancelled()
 }
 
 fn local_directory(path: &Path) -> bool {

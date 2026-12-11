@@ -1,7 +1,7 @@
 use super::*;
 use latech_lsp_wire::RequestId;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::Component,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -156,46 +156,106 @@ struct Search {
     query: String,
     folders: Folders,
     overlays: BTreeMap<String, Overlay>,
-    cancelled: Arc<AtomicBool>,
+    cancelled: AtomicBool,
 }
 
-type Pending = Arc<Mutex<HashMap<RequestId, Arc<AtomicBool>>>>;
+impl Search {
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+enum Pending {
+    Search(Arc<Search>),
+    Publishing(RequestId),
+}
+
+impl Pending {
+    fn id(&self) -> &RequestId {
+        match self {
+            Self::Search(search) => &search.id,
+            Self::Publishing(id) => id,
+        }
+    }
+}
+
+type Queue = Arc<Mutex<VecDeque<Pending>>>;
+
+fn run_search(
+    index: &mut Index,
+    search: &Arc<Search>,
+    queue: &Queue,
+    output: &Output,
+) -> std::io::Result<()> {
+    let (symbols, warning) = index.search(search);
+    if search.cancelled() {
+        return Ok(());
+    }
+    let log = warning.map(|message| {
+        Message::Notification(Notification::new(
+            "window/logMessage".into(),
+            json!({"type": 2, "message": message}),
+        ))
+    });
+    let response = Message::Response(Response::new_ok(search.id.clone(), symbols));
+    for message in log.into_iter().chain([response]) {
+        let is_warning = matches!(message, Message::Notification(_));
+        if !output.publish_if(message, |outbound, frame| {
+            let mut queue = queue.lock().expect("pending searches");
+            let head = queue.front_mut()?;
+            let current = match head {
+                Pending::Search(active) => Arc::ptr_eq(active, search),
+                Pending::Publishing(id) => !is_warning && *id == search.id,
+            };
+            if !current {
+                return None;
+            }
+            let admission = outbound.try_send(frame);
+            if admission.is_ok() {
+                if is_warning {
+                    *head = Pending::Publishing(search.id.clone());
+                } else {
+                    queue.pop_front();
+                }
+            }
+            Some(admission)
+        })? {
+            break;
+        }
+    }
+    Ok(())
+}
 
 pub(super) struct Worker {
     folders: FolderSet,
-    sender: mpsc::SyncSender<Search>,
-    pending: Pending,
+    wake: mpsc::SyncSender<()>,
+    pending: Queue,
     thread: thread::JoinHandle<()>,
     finished: mpsc::Receiver<()>,
 }
 
 impl Worker {
     pub(super) fn new(output: Output) -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<Search>(MAX_PENDING);
+        let (wake, receiver) = mpsc::sync_channel(1);
         let (done, finished) = mpsc::channel();
-        let pending = Pending::default();
+        let pending = Queue::default();
         let active = Arc::clone(&pending);
         let thread = thread::spawn(move || {
             let mut index = Index::default();
-            while let Ok(search) = receiver.recv() {
-                let (symbols, warning) = index.search(&search);
-                active.lock().expect("pending searches").remove(&search.id);
-                let response = if search.cancelled.load(Ordering::Relaxed) {
-                    Response::new_err(
-                        search.id,
-                        ErrorCode::RequestCanceled as i32,
-                        "Workspace symbol search cancelled".into(),
-                    )
-                } else {
-                    if let Some(message) = warning {
-                        let _ = output.send(Message::Notification(Notification::new(
-                            "window/logMessage".into(),
-                            json!({"type": 2, "message": message}),
-                        )));
+            loop {
+                let search = {
+                    let queue = active.lock().expect("pending searches");
+                    match queue.front() {
+                        Some(Pending::Search(search)) => Some(Arc::clone(search)),
+                        Some(Pending::Publishing(_)) => unreachable!(),
+                        None => None,
                     }
-                    Response::new_ok(search.id, symbols)
                 };
-                if output.respond(response).is_err() {
+                if let Some(search) = search {
+                    if run_search(&mut index, &search, &active, &output).is_err() {
+                        break;
+                    }
+                } else if receiver.recv().is_err() {
                     break;
                 }
             }
@@ -203,7 +263,7 @@ impl Worker {
         });
         Self {
             folders: FolderSet::default(),
-            sender,
+            wake,
             pending,
             thread,
             finished,
@@ -248,10 +308,9 @@ impl Worker {
                     "Expected a query up to 4096 bytes",
                 )
             })?;
-        let cancelled = Arc::new(AtomicBool::new(false));
         {
-            let mut active = self.pending.lock().expect("pending searches");
-            if active.contains_key(&request.id) {
+            let active = self.pending.lock().expect("pending searches");
+            if active.iter().any(|entry| entry.id() == &request.id) {
                 return Err(fail(ErrorCode::InvalidRequest, "Search ID already in use"));
             }
             if active.len() >= MAX_PENDING {
@@ -260,7 +319,6 @@ impl Worker {
                     "Workspace symbol queue is full",
                 ));
             }
-            active.insert(request.id.clone(), Arc::clone(&cancelled));
         }
         let mut folders = self.folders.snapshot();
         let mut overlays = BTreeMap::new();
@@ -291,21 +349,17 @@ impl Worker {
                 source,
             });
         }
-        if self
-            .sender
-            .try_send(Search {
-                id: request.id.clone(),
-                query: query.to_lowercase(),
-                folders,
-                overlays,
-                cancelled,
-            })
-            .is_err()
-        {
-            self.pending
-                .lock()
-                .expect("pending searches")
-                .remove(&request.id);
+        let search = Arc::new(Search {
+            id: request.id.clone(),
+            query: query.to_lowercase(),
+            folders,
+            overlays,
+            cancelled: AtomicBool::new(false),
+        });
+        let mut queue = self.pending.lock().expect("pending searches");
+        queue.push_back(Pending::Search(search));
+        if let Err(mpsc::TrySendError::Disconnected(())) = self.wake.try_send(()) {
+            queue.pop_back();
             return Err(fail(
                 ErrorCode::RequestFailed,
                 "Workspace symbol worker unavailable",
@@ -314,28 +368,45 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn cancel(&self, params: &Value) {
-        if let Some(id) = params.get("id").and_then(RequestId::from_value)
-            && let Some(flag) = self.pending.lock().expect("pending searches").get(&id)
-        {
-            flag.store(true, Ordering::Relaxed);
-        }
+    pub(super) fn cancel(&self, params: &Value) -> Option<Response> {
+        let id = params.get("id").and_then(RequestId::from_value)?;
+        self.cancel_matching(|candidate| candidate == &id).pop()
     }
 
-    pub(super) fn cancel_all(&self) {
-        for flag in self.pending.lock().expect("pending searches").values() {
-            flag.store(true, Ordering::Relaxed);
-        }
+    pub(super) fn cancel_all(&self) -> Vec<Response> {
+        self.cancel_matching(|_| true)
+    }
+
+    fn cancel_matching(&self, matches: impl Fn(&RequestId) -> bool) -> Vec<Response> {
+        let mut replies = Vec::new();
+        let mut queue = self.pending.lock().expect("pending searches");
+        queue.retain(|entry| {
+            if let Pending::Search(search) = entry
+                && matches(&search.id)
+            {
+                search.cancelled.store(true, Ordering::Relaxed);
+                replies.push(Response::new_err(
+                    search.id.clone(),
+                    ErrorCode::RequestCanceled as i32,
+                    "Workspace symbol search cancelled".into(),
+                ));
+                return false;
+            }
+            true
+        });
+        replies
     }
 
     pub(super) fn stop(self) {
-        self.cancel_all();
-        drop(self.sender);
+        drop(self.cancel_all());
+        drop(self.wake);
+        let publishing = !self.pending.lock().expect("pending searches").is_empty();
         // A filesystem call can stall even after cancellation. Do not hold exit open for it.
-        if self
-            .finished
-            .recv_timeout(Duration::from_millis(250))
-            .is_ok()
+        if publishing
+            || self
+                .finished
+                .recv_timeout(Duration::from_millis(250))
+                .is_ok()
         {
             let _ = self.thread.join();
         }

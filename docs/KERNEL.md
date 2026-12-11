@@ -402,6 +402,24 @@ outside 0 through 255, or reserved for the output box (255). Each case
 has its own diagnostic. If `\insert` or `\vadjust` lacks an opening brace,
 recovery supplies the brace and replays the first token of the body.
 
+If a definition lacks a control sequence, TeX inserts a private target.
+The public `\inaccessible` keeps its meaning. A misplaced prefix on a
+nonassignment reports an error and replays the command. A definition-only
+prefix on a different assignment is discarded, preserving `\global`.
+A missing font identifier selects `\nullfont` and leaves the next token
+available for execution.
+
+Oversized decimal, octal and hexadecimal literals report `Number too big` once.
+The scanner consumes the remaining digits and applies the sign to 2,147,483,647.
+An overflowing `\multiply` or a `\divide` by zero leaves the entire register
+unchanged, including glue stretch and shrink. A pending `\afterassignment`
+still runs.
+
+When `\unskip`, `\unkern`, `\unpenalty` or `\lastbox` cannot remove material
+already passed to the outer page builder, recovery reports the invalid
+operation and preserves the page. Pending contributions and inner lists
+still allow normal removals.
+
 The page builder reports a horizontal box in an insertion class and
 discards it. It reports infinite shrink on an insertion class's `\skip` and
 counts its shrink amount as finite for the page. The register keeps its
@@ -474,8 +492,13 @@ and ignoring an unmatched `\right` or `\middle`. If a second infix fraction
 occurs in the same math list, TeX scans its delimiters and thickness as
 required, reports the ambiguity, and keeps building the first denominator.
 
-Paragraphs report infinite
-shrinkage once and make the offending shrink order finite before finding line
+For mismatched math groups, recovery supplies the missing closing token
+and retries the original token after group restoration. A missing `\right`
+gets a null delimiter. Alignment templates with no parameter get a `#` at
+the end. TeX discards duplicate parameters and treats an extra alignment
+tab or span beyond the last nonrepeating column as `\cr`.
+
+Paragraphs report infinite shrinkage once and make the offending shrink order finite before finding line
 breaks. An offending left or right skip is replaced at its current assignment
 level. Specs held by other registers or packed boxes keep their values. An
 ordinary font definition with an invalid at-size reports an error and uses 10pt.
@@ -877,10 +900,12 @@ up to 1,024 million steps; input, storage, depth and loop guards still apply.
 The CLI reports initialization consumption and open read-stream positions on
 failure. Large real Unicode table construction needs an explicit larger budget.
 Nested integer expression depth
-is 32. Integers and count arithmetic have maximum magnitude 2,147,483,647.
-Dimensions use 65,536 scaled points per TeX point and maximum magnitude
-1,073,741,823. Dimension/glue register indices are 0–32,767; expression nesting is
-32. `true` units remain explicitly unsupported until magnification exists.
+is 32. The maximum literal integer magnitude is 2,147,483,647.
+Scanned dimensions use 65,536 scaled points per TeX point and have a maximum
+magnitude of 1,073,741,823 scaled points. Direct `\advance` operations can
+store sums across the full signed 32-bit range. Sums outside this range stop
+execution. Dimension and glue register indices run from 0 to 32,767.
+Expressions can nest 32 levels deep. `true` units remain explicitly unsupported until magnification exists.
 The article/math frontends supply resident font metrics for `em`/`ex`; font
 measurements restore through TeX group undo. A font lacking usable x-height
 reports an error when `ex` is requested. Raw expansion uses default CMR10

@@ -1,11 +1,11 @@
-use crate::source::RejectSpecials;
+use crate::source::PageBackend;
 use crate::{
     DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources, SourceExecution,
     SourceGlyphMapping, SourcePdfOptions, SourceRenderData, SourceType1Font,
 };
 use latech_core::{
     BinaryInputSource, InputProvider, Origin, SourceMap, TexFontSnapshot, TexFontSource,
-    TexOutputMode, Type1Encoding, Type1Font, glyph_name_to_unicode_strict,
+    TexOutputMode, Tfm, Type1Encoding, Type1Font, glyph_name_to_unicode_strict,
     glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
 };
 use std::{collections::BTreeMap, rc::Rc};
@@ -136,16 +136,20 @@ pub fn paint_source<Files: InputProvider>(
     .map_err(SourcePaintError::Font)?;
     let borrowed: Vec<_> = fonts
         .iter()
-        .map(|font| SourceType1Font {
-            id: font.id,
+        .map(|(&id, font)| SourceType1Font {
+            id,
             font: &font.program,
             glyphs: &font.glyphs,
         })
         .collect();
     let (rendered, origin) = match &options.backend {
         SourceBackend::Native => (
-            job.pages
-                .paint_with_specials(&borrowed, options.paper, &mut RejectSpecials, &packets),
+            job.pages.paint_with_specials(
+                &borrowed,
+                options.paper,
+                PageBackend::Native(&fonts),
+                &packets,
+            ),
             None,
         ),
         SourceBackend::Dvips { headers, eps } => {
@@ -166,9 +170,12 @@ pub fn paint_source<Files: InputProvider>(
                 },
                 job.pages.attachment_inputs.clone(),
             );
-            let rendered =
-                job.pages
-                    .paint_with_specials(&borrowed, options.paper, &mut backend, &packets);
+            let rendered = job.pages.paint_with_specials(
+                &borrowed,
+                options.paper,
+                PageBackend::Specials(&mut backend),
+                &packets,
+            );
             (rendered, backend.failure_origin())
         }
     };
@@ -242,8 +249,9 @@ where
     }
 }
 
-struct PaintFont {
-    id: u16,
+pub(crate) struct PaintFont {
+    pub(crate) width_group: u16,
+    pub(crate) metrics: Tfm,
     program: Rc<Type1Font>,
     glyphs: BTreeMap<char, SourceGlyphMapping>,
 }
@@ -286,7 +294,7 @@ fn paint_fonts(
     data: &SourceRenderData,
     options: &SourcePaintOptions,
     mut load: impl FnMut(PdfResource<'_>) -> Result<Option<BinaryInputSource>, String>,
-) -> Result<(Vec<PaintFont>, virtual_fonts::Packets), String> {
+) -> Result<(BTreeMap<u16, PaintFont>, virtual_fonts::Packets), String> {
     let mut maps = font_map::FontMaps::default();
     for path in &options.dvips_maps {
         let resource = PdfResource::Explicit(path);
@@ -308,15 +316,16 @@ fn paint_fonts(
     let (packets, physical) = virtual_fonts::prepare(data, options, &maps, &indexed, &mut load)?;
     let data = physical.as_ref().unwrap_or(data);
     let mut programs = BTreeMap::<String, Rc<Type1Font>>::new();
-    let mut fonts = Vec::new();
+    let mut fonts = BTreeMap::new();
+    let mut width_groups = BTreeMap::new();
     for (&id, needed) in &data.needed {
         let snapshot = &data.fonts[&id];
-        if !matches!(snapshot.source, TexFontSource::Metric { .. }) {
+        let TexFontSource::Metric { path, metrics } = &snapshot.source else {
             return Err(format!(
                 "source PDF font {id} ({:?}) requires a supported explicit TFM/Type1 binding",
                 snapshot.name
             ));
-        }
+        };
         let explicit = binding(&options.font_map, snapshot);
         let mapped = if explicit.is_some() {
             None
@@ -358,7 +367,8 @@ fn paint_fonts(
         if let Some(entry) = &mapped {
             entry.verify_font_name(font.postscript_name())?;
         }
-        let encoding = if let Some(path) = binding(&options.encodings, snapshot) {
+        let encoding_override = binding(&options.encodings, snapshot);
+        let encoding = if let Some(path) = encoding_override {
             let resource = PdfResource::Explicit(path);
             let bytes = require_resource(resource, load(resource)?)?;
             let text = std::str::from_utf8(&bytes.data).map_err(|error| error.to_string())?;
@@ -423,11 +433,25 @@ fn paint_fonts(
                 },
             );
         }
-        fonts.push(PaintFont {
+        // A PFB may serve unrelated TFMs and reencodings. Only instances
+        // resolving the same TeX name and map can share pdfTeX widths.
+        let identity = (
+            &snapshot.name,
+            path,
+            Rc::as_ptr(&font),
+            explicit,
+            encoding_override,
+        );
+        let width_group = *width_groups.entry(identity).or_insert(id);
+        fonts.insert(
             id,
-            program: font,
-            glyphs,
-        });
+            PaintFont {
+                width_group,
+                metrics: metrics.clone(),
+                program: font,
+                glyphs,
+            },
+        );
     }
     Ok((fonts, packets))
 }

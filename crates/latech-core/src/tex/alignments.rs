@@ -5,7 +5,7 @@
 //! reading; final widths are resolved only after every row has executed.
 
 use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
-use super::diagnostics::MathError;
+use super::diagnostics::{AlignmentError, MathError};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{GlueParameter, TAB_SKIP};
 use super::{
@@ -469,10 +469,10 @@ impl TexEngine<'_> {
                         frame.repeat_from = Some(frame.columns.len());
                         continue;
                     }
-                    return Err(self.source_map.error(
-                        token.origin,
-                        "missing parameter mark in TeX alignment preamble",
-                    ));
+                    // Back up the delimiter so the suffix ends immediately.
+                    self.unread(token);
+                    self.recover_alignment_error(AlignmentError::MissingParameter, token.origin)?;
+                    break token.origin;
                 }
                 if token.kind != TexTokenKind::Space || !prefix.is_empty() {
                     self.count_source_node(token.origin)?;
@@ -488,10 +488,8 @@ impl TexEngine<'_> {
                     break (delimiter, token.origin);
                 }
                 if self.alignment_category(token.kind, CatCode::Parameter) {
-                    return Err(self.source_map.error(
-                        token.origin,
-                        "multiple parameter marks in TeX alignment template",
-                    ));
+                    self.recover_alignment_error(AlignmentError::ExtraParameter, token.origin)?;
+                    continue;
                 }
                 self.count_source_node(token.origin)?;
                 suffix.push(token);
@@ -657,18 +655,16 @@ impl TexEngine<'_> {
         if self.in_source_paragraph() {
             self.execute_paragraph_command(super::boxes::Command::Par, origin, false)?;
         }
-        self.frames.pop();
         let frame = self.alignments.frames.last().expect("alignment frame");
         let delimiter = frame.delimiter.expect("alignment suffix delimiter");
         let column = frame.column;
         let span_start = frame.span_start;
+        let delimiter = self.resolve_alignment_delimiter(delimiter, column + 1, origin)?;
+        self.frames.pop();
         if delimiter == Delimiter::Span && column - span_start + 2 > MAX_SPAN {
             return Err(self
                 .source_map
                 .error(origin, "TeX alignment span exceeds 256 columns"));
-        }
-        if delimiter != Delimiter::Row {
-            self.ensure_alignment_column(column + 1, origin)?;
         }
         if delimiter != Delimiter::Span {
             self.flush_box_word(origin)?;
@@ -773,19 +769,19 @@ impl TexEngine<'_> {
         self.start_alignment_column(first)
     }
 
-    fn ensure_alignment_column(
+    fn resolve_alignment_delimiter(
         &mut self,
+        delimiter: Delimiter,
         index: usize,
         origin: Origin,
-    ) -> Result<(), CompileError> {
+    ) -> Result<Delimiter, CompileError> {
         let frame = self.alignments.frames.last_mut().expect("alignment frame");
-        if index < frame.columns.len() {
-            return Ok(());
+        if delimiter == Delimiter::Row || index < frame.columns.len() {
+            return Ok(delimiter);
         }
         let Some(repeat) = frame.repeat_from else {
-            return Err(self
-                .source_map
-                .error(origin, "extra tab or span in TeX alignment row"));
+            self.recover_alignment_error(AlignmentError::ExtraTab, origin)?;
+            return Ok(Delimiter::Row);
         };
         if index >= MAX_COLUMNS || repeat >= frame.original_columns {
             return Err(self
@@ -804,7 +800,7 @@ impl TexEngine<'_> {
                 .error(origin, "unable to extend periodic alignment preamble")
         })?;
         frame.columns.push(column);
-        Ok(())
+        Ok(delimiter)
     }
 
     fn finish_alignment_row(&mut self, origin: Origin) -> Result<(), CompileError> {

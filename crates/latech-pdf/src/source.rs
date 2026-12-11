@@ -2,14 +2,16 @@
 //! are explicit caller inputs; source character slots are never Unicode guesses.
 
 use super::{MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name};
+use crate::paint::PaintFont;
 use crate::paint::virtual_fonts::{FontWarnings, Packets};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
 use crate::source_images::{FormImports, PageImages};
 use latech_core::{
-    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ShippedGlyphComponent,
-    ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font, Type1Program,
+    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ScaledTfm,
+    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font,
+    Type1Program,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,15 +81,20 @@ impl SourcePdfPages {
         options: SourcePdfOptions,
         special_handler: &mut dyn SourceSpecialHandler,
     ) -> Result<Vec<u8>, String> {
-        self.paint_with_specials(fonts, options, special_handler, &Packets::default())
-            .map(|painted| painted.pdf)
+        self.paint_with_specials(
+            fonts,
+            options,
+            PageBackend::Specials(special_handler),
+            &Packets::default(),
+        )
+        .map(|painted| painted.pdf)
     }
 
     pub(crate) fn paint_with_specials(
         &mut self,
         fonts: &[SourceType1Font<'_>],
         options: SourcePdfOptions,
-        special_handler: &mut dyn SourceSpecialHandler,
+        backend: PageBackend<'_>,
         packets: &Packets,
     ) -> Result<PaintedSourcePages, String> {
         render_cached(
@@ -96,7 +103,7 @@ impl SourcePdfPages {
             self.settings,
             fonts,
             options,
-            special_handler,
+            backend,
             packets,
         )
     }
@@ -371,7 +378,7 @@ pub fn render_source(
     render_source_with_specials(pages, fonts, options, &mut RejectSpecials)
 }
 
-pub(crate) struct RejectSpecials;
+struct RejectSpecials;
 impl SourceSpecialHandler for RejectSpecials {
     fn preflight_pdf_graphics(&mut self, _origin: Origin) -> Result<(), String> {
         Ok(())
@@ -396,6 +403,7 @@ impl SourceSpecialHandler for RejectSpecials {
 struct GlyphKey<'a> {
     name: &'a str,
     unicode: Cow<'a, str>,
+    tex_slot: Option<u8>,
 }
 
 struct PreparedFont<'a> {
@@ -437,10 +445,15 @@ pub fn render_source_with_specials(
         PdfSettings::default(),
         fonts,
         options,
-        special_handler,
+        PageBackend::Specials(special_handler),
         &Packets::default(),
     )
     .map(|painted| painted.pdf)
+}
+
+pub(crate) enum PageBackend<'a> {
+    Native(&'a BTreeMap<u16, PaintFont>),
+    Specials(&'a mut dyn SourceSpecialHandler),
 }
 
 pub(crate) struct PaintedSourcePages {
@@ -455,9 +468,17 @@ fn render_cached(
     settings: PdfSettings,
     fonts: &[SourceType1Font<'_>],
     options: SourcePdfOptions,
-    special_handler: &mut dyn SourceSpecialHandler,
+    backend: PageBackend<'_>,
     packets: &Packets,
 ) -> Result<PaintedSourcePages, String> {
+    let mut reject_specials = RejectSpecials;
+    let (native, special_handler) = match backend {
+        PageBackend::Native(fonts) => (
+            Some(fonts),
+            &mut reject_specials as &mut dyn SourceSpecialHandler,
+        ),
+        PageBackend::Specials(handler) => (None, handler),
+    };
     Geometry::new(
         options.configured_size_sp().map(|sp| sp as f64 * SP_TO_BP),
         options.offset_x_sp,
@@ -491,6 +512,7 @@ fn render_cached(
         }
     }
     let mut used: BTreeMap<u16, BTreeSet<GlyphKey<'_>>> = BTreeMap::new();
+    let mut width_sizes = BTreeMap::new();
     let mut rasters = RasterImages::default();
     let mut forms = FormImports::default();
     let mut next_id = 3u32;
@@ -536,6 +558,7 @@ fn render_cached(
                 font,
                 character,
                 components,
+                size_sp,
                 ..
             } = item
             {
@@ -545,8 +568,23 @@ fn render_cached(
                         page_index + 1
                     )
                 })?;
-                let key = glyph_key(binding, *character, components.as_deref(), logical)?;
                 let keys = used.entry(*font).or_default();
+                if keys.is_empty()
+                    && let Some(fonts) = native
+                {
+                    // pdfTeX chooses the width table at first physical use,
+                    // even for slots first painted at a different size.
+                    width_sizes
+                        .entry(fonts[font].width_group)
+                        .or_insert(*size_sp);
+                }
+                let key = glyph_key(
+                    binding,
+                    *character,
+                    components.as_deref(),
+                    logical,
+                    (native.is_some() && geometry.digits.is_some()).then_some(*character as u8),
+                )?;
                 if !keys.contains(&key) {
                     mapping_bytes = mapping_bytes
                         .checked_add(key.name.len())
@@ -709,8 +747,20 @@ fn render_cached(
     pdf.object(2, &tree);
     rasters.write(&mut pdf)?;
     forms.write(&mut pdf)?;
-    for font in prepared.values() {
-        embed_font(&mut pdf, font)?;
+    for (id, font) in &prepared {
+        let metrics = if let Some(fonts) = native
+            && font.keys.iter().any(|key| key.tex_slot.is_some())
+        {
+            let instance = &fonts[id];
+            Some(
+                instance
+                    .metrics
+                    .scaled(width_sizes[&instance.width_group])?,
+            )
+        } else {
+            None
+        };
+        embed_font(&mut pdf, font, metrics.as_ref())?;
     }
     let mut content_bytes = 0usize;
     let mut content = Vec::new();
@@ -736,6 +786,7 @@ fn render_cached(
         };
         let mut graphics = PdfGraphicsState::new();
         let mut text_run = TextRun::default();
+        let grouped = native.is_some() && geometry.digits.is_some();
         special_handler.begin_page(paint_page, &mut content)?;
         let mag = pages[page_index].magnification();
         if geometry.digits.is_some() && mag != Magnification::NORMAL {
@@ -751,6 +802,7 @@ fn render_cached(
                     | ShippedItem::Language { .. }
                     | ShippedItem::MathBoundary { .. }
             ) {
+                text_run.finish(&mut content);
                 text_run = TextRun::default();
             }
             match item {
@@ -765,7 +817,13 @@ fn render_cached(
                     origin,
                 } => {
                     let face = &prepared[font];
-                    let key = glyph_key(face.binding, *character, components.as_deref(), logical)?;
+                    let key = glyph_key(
+                        face.binding,
+                        *character,
+                        components.as_deref(),
+                        logical,
+                        grouped.then_some(*character as u8),
+                    )?;
                     let index = face.lookup[&key];
                     let (bank, code) = (index / 256, index % 256);
                     let font_id = face.banks[bank].0;
@@ -778,67 +836,79 @@ fn render_cached(
                         ));
                     }
                     let (x, y) = geometry.position(*x_sp, *baseline_sp)?;
-                    // A retained ligature insertion can paint without owning
-                    // source text. ActualText prevents glyph-name fallback from
-                    // inventing another logical character during extraction.
-                    native_pdf.clear();
-                    if key.unicode.is_empty() {
-                        native_pdf.extend_from_slice(b"/Span << /ActualText () >> BDC\n");
-                    }
-                    // Reuse only exact command fragments within this render.
-                    // Position validation and the backend callback still run for
-                    // every glyph; signed zero keeps its original PDF spelling.
-                    if text_font != Some((font_id, size.to_bits())) {
-                        text_prefix.clear();
-                        put!(
-                            text_prefix,
-                            "BT /F{font_id} {} Tf 1 0 0 1 ",
-                            geometry.size(size)
-                        );
-                        text_font = Some((font_id, size.to_bits()));
-                    }
-                    if text_baseline != Some(y.to_bits()) {
-                        text_baseline_pdf.clear();
-                        put!(text_baseline_pdf, "{}", geometry.coordinate(y));
-                        text_baseline = Some(y.to_bits());
-                    }
-                    native_pdf.extend_from_slice(&text_prefix);
-                    let (anchor, shift) = match geometry.digits {
+                    let (anchor, shift, adjustment) = match geometry.digits {
                         Some(digits) => text_run.position(
                             geometry.x_offset + *x_sp,
                             *baseline_sp,
-                            *size_sp,
-                            *advance_sp,
+                            TextMetrics::new(*size_sp, *advance_sp)?,
                             digits,
-                        )?,
-                        None => (PdfNumber::Host(x), 0),
+                        ),
+                        None => (PdfNumber::Host(x), 0, None),
                     };
-                    put!(native_pdf, "{anchor} ");
-                    native_pdf.extend_from_slice(&text_baseline_pdf);
-                    if shift == 0 {
-                        put!(native_pdf, " Tm <{code:02X}> Tj ET\n");
-                    } else {
-                        put!(
-                            native_pdf,
-                            " Tm [{} <{code:02X}>] TJ ET\n",
-                            -(shift as f64) / 10.
+                    if grouped {
+                        text_run.show(
+                            &mut content,
+                            font_id,
+                            key.unicode.is_empty(),
+                            match adjustment {
+                                Some(delta) => TextMove::Adjust(delta),
+                                None => TextMove::Start(anchor, geometry.coordinate(y)),
+                            },
+                            code,
                         );
+                    } else {
+                        // A retained ligature insertion can paint without owning
+                        // source text. ActualText prevents glyph-name fallback from
+                        // inventing another logical character during extraction.
+                        native_pdf.clear();
+                        if key.unicode.is_empty() {
+                            native_pdf.extend_from_slice(b"/Span << /ActualText () >> BDC\n");
+                        }
+                        // Reuse only exact command fragments within this render.
+                        // Position validation and the backend callback still run for
+                        // every glyph; signed zero keeps its original PDF spelling.
+                        if text_font != Some((font_id, size.to_bits())) {
+                            text_prefix.clear();
+                            put!(
+                                text_prefix,
+                                "BT /F{font_id} {} Tf 1 0 0 1 ",
+                                geometry.size(size)
+                            );
+                            text_font = Some((font_id, size.to_bits()));
+                        }
+                        if text_baseline != Some(y.to_bits()) {
+                            text_baseline_pdf.clear();
+                            put!(text_baseline_pdf, "{}", geometry.coordinate(y));
+                            text_baseline = Some(y.to_bits());
+                        }
+                        native_pdf.extend_from_slice(&text_prefix);
+                        put!(native_pdf, "{anchor} ");
+                        native_pdf.extend_from_slice(&text_baseline_pdf);
+                        if shift == 0 {
+                            put!(native_pdf, " Tm <{code:02X}> Tj ET\n");
+                        } else {
+                            put!(
+                                native_pdf,
+                                " Tm [{} <{code:02X}>] TJ ET\n",
+                                -(shift as f64) / 10.
+                            );
+                        }
+                        if key.unicode.is_empty() {
+                            native_pdf.extend_from_slice(b"EMC\n");
+                        }
+                        special_handler.paint_glyph(
+                            SourcePaintGlyph {
+                                character: *character,
+                                x_bp: x,
+                                y_bp: y,
+                                advance_bp: face.widths[index] * size / 1000.,
+                                advance_y_bp: face.vertical_advances[index] * size / 1000.,
+                                pdf: &native_pdf,
+                                origin: *origin,
+                            },
+                            &mut content,
+                        )?;
                     }
-                    if key.unicode.is_empty() {
-                        native_pdf.extend_from_slice(b"EMC\n");
-                    }
-                    special_handler.paint_glyph(
-                        SourcePaintGlyph {
-                            character: *character,
-                            x_bp: x,
-                            y_bp: y,
-                            advance_bp: face.widths[index] * size / 1000.,
-                            advance_y_bp: face.vertical_advances[index] * size / 1000.,
-                            pdf: &native_pdf,
-                            origin: *origin,
-                        },
-                        &mut content,
-                    )?;
                 }
                 ShippedItem::Rule {
                     x_sp,
@@ -980,6 +1050,7 @@ fn render_cached(
                 return Err("source PDF page content exceeds 256 MiB".into());
             }
         }
+        text_run.finish(&mut content);
         special_handler.end_page(paint_page, &mut content)?;
         if content.len() > MAX_CONTENT {
             return Err("source PDF page content exceeds 256 MiB".into());
@@ -1053,6 +1124,7 @@ fn glyph_key<'a>(
     character: char,
     components: Option<&[ShippedGlyphComponent]>,
     logical: Option<String>,
+    tex_slot: Option<u8>,
 ) -> Result<GlyphKey<'a>, String> {
     let mapping = font.glyphs.get(&character).ok_or_else(|| {
         format!(
@@ -1111,6 +1183,7 @@ fn glyph_key<'a>(
     Ok(GlyphKey {
         name: &mapping.glyph_name,
         unicode,
+        tex_slot,
     })
 }
 
@@ -1151,7 +1224,11 @@ fn transformed_bbox(bbox: [f64; 4], matrix: [f64; 6]) -> Result<[f64; 4], String
     Ok(result)
 }
 
-fn embed_font(pdf: &mut Pdf, font: &PreparedFont<'_>) -> Result<(), String> {
+fn embed_font(
+    pdf: &mut Pdf,
+    font: &PreparedFont<'_>,
+    metrics: Option<&ScaledTfm>,
+) -> Result<(), String> {
     let face = font.binding.font;
     let name = pdf_name(face.postscript_name());
     if font.write_program {
@@ -1203,8 +1280,14 @@ fn embed_font(pdf: &mut Pdf, font: &PreparedFont<'_>) -> Result<(), String> {
             "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar 0 /LastChar {} /Widths [",
             keys.len() - 1
         );
-        for width in &font.widths[bank * 256..bank * 256 + keys.len()] {
-            put!(body, " {width:.8}");
+        for (index, key) in keys.iter().enumerate() {
+            if let (Some(metrics), Some(slot)) = (metrics, key.tex_slot) {
+                let glyph = metrics.glyph(slot).ok_or("missing source font width")?;
+                let width = TextMetrics::new(metrics.size_sp(), glyph.width_sp)?.width;
+                put!(body, " {}", width as f64 / 10.);
+            } else {
+                put!(body, " {:.8}", font.widths[bank * 256 + index]);
+            }
         }
         put!(
             body,
@@ -1278,6 +1361,43 @@ fn scaled_ratio(value: i64, divisor: i64, scale: i64) -> (i64, i64) {
     )
 }
 
+// /Widths uses the first painted size. TJ corrections always use the current
+// size. Both round advances to ten-thousandths of an em.
+struct TextMetrics {
+    font_size: i64,
+    font_sp: i64,
+    width: i64,
+    advance_sp: i64,
+}
+
+impl TextMetrics {
+    fn new(size: i64, advance: i64) -> Result<Self, String> {
+        let (font_size, font_sp) = scaled_ratio(size, HUNDRED_BP, 1_000_000);
+        if font_size == 0 || font_sp <= 0 {
+            return Err("PDF font size rounds to zero at four decimal places".into());
+        }
+        let (width, advance_sp) = scaled_ratio(advance, font_sp, 10_000);
+        Ok(Self {
+            font_size,
+            font_sp,
+            width,
+            advance_sp,
+        })
+    }
+}
+
+#[derive(PartialEq)]
+struct TextString {
+    font_id: u32,
+    font_size: i64,
+    suppress_text: bool,
+}
+
+enum TextMove {
+    Start(PdfNumber, PdfNumber),
+    Adjust(i64),
+}
+
 #[derive(Default)]
 struct TextRun {
     baseline: i64,
@@ -1285,28 +1405,86 @@ struct TextRun {
     anchor: i64,
     next_sp: i64,
     offset: i64,
+    string: Option<TextString>,
 }
 
 impl TextRun {
+    fn end_string(&mut self, out: &mut Vec<u8>) {
+        if let Some(string) = self.string.take() {
+            out.extend_from_slice(b">] TJ\n");
+            if string.suppress_text {
+                out.extend_from_slice(b"EMC\n");
+            }
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        if self.string.is_some() {
+            self.end_string(out);
+            out.extend_from_slice(b"ET\n");
+        }
+    }
+
+    fn show(
+        &mut self,
+        out: &mut Vec<u8>,
+        font_id: u32,
+        suppress_text: bool,
+        movement: TextMove,
+        code: usize,
+    ) {
+        let adjust = match movement {
+            TextMove::Start(x, y) => {
+                self.finish(out);
+                put!(out, "BT 1 0 0 1 {x} {y} Tm\n");
+                0
+            }
+            TextMove::Adjust(delta) => delta,
+        };
+        let string = TextString {
+            font_id,
+            font_size: self.font_size,
+            suppress_text,
+        };
+        if self.string.as_ref() != Some(&string) {
+            self.end_string(out);
+            put!(out, "/F{font_id} {} Tf\n", self.font_size as f64 / 10_000.);
+            if suppress_text {
+                out.extend_from_slice(b"/Span << /ActualText () >> BDC\n");
+            }
+            out.push(b'[');
+            if adjust != 0 {
+                put!(out, "{}", -adjust);
+            }
+            out.push(b'<');
+            self.string = Some(string);
+        } else if adjust != 0 {
+            put!(out, ">{}<", -adjust);
+        }
+        put!(out, "{code:02X}");
+    }
+
     // Both the PDF font size (bp) and glyph advance (em) have four decimals.
     const ANCHOR_SCALE: i64 = 10_000 * 10_000;
 
-    // Keep each glyph independently paintable while applying the selected
-    // precision to its line origin. TJ corrections use thousandths of an em.
+    // The standalone glyph callback needs a cumulative shift from the anchor.
+    // Native strings use only the relative TJ correction in thousandths of an em.
     fn position(
         &mut self,
         x: i64,
         baseline: i64,
-        size: i64,
-        advance: i64,
+        metrics: TextMetrics,
         digits: u8,
-    ) -> Result<(PdfNumber, i64), String> {
-        let (font_size, font_sp) = scaled_ratio(size, HUNDRED_BP, 1_000_000);
-        if font_size == 0 || font_sp <= 0 {
-            return Err("PDF font size rounds to zero at four decimal places".into());
-        }
+    ) -> (PdfNumber, i64, Option<i64>) {
+        let TextMetrics {
+            font_size,
+            font_sp,
+            width,
+            advance_sp,
+        } = metrics;
         let (adjust, distance) = scaled_ratio(x - self.next_sp, font_sp, 1000);
-        if self.font_size == 0 || self.baseline != baseline || adjust.abs() >= 32_768 {
+        let reset = self.font_size == 0 || self.baseline != baseline || adjust.abs() >= 32_768;
+        if reset {
             let scale = 10_i64.pow(u32::from(digits));
             let (origin, represented) = scaled_ratio(x, HUNDRED_BP, 100 * scale);
             self.anchor = origin * (Self::ANCHOR_SCALE / scale);
@@ -1325,11 +1503,14 @@ impl TextRun {
         }
         self.font_size = font_size;
         let shift = self.offset;
-        let (width, represented) = scaled_ratio(advance, font_sp, 10_000);
-        self.next_sp += represented;
+        self.next_sp += advance_sp;
         self.offset += width;
         let anchor = self.anchor as f64 / Self::ANCHOR_SCALE as f64;
-        Ok((PdfNumber::Decimal(anchor), shift))
+        (
+            PdfNumber::Decimal(anchor),
+            shift,
+            (!reset).then_some(adjust),
+        )
     }
 }
 

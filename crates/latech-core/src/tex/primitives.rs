@@ -376,7 +376,7 @@ impl TexEngine<'_> {
                 let target = self.extra_target("\\chardef", origin)?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
                 self.consume_optional_equals()?;
-                let value = self.read_integer(origin)?;
+                let value = self.scan_integer(origin, MissingNumber::Recover)?;
                 let ch = self.extra_character(value, origin)?;
                 self.assign_meaning(target, Meaning::CharacterCode(ch as u32), global);
                 Ok(())
@@ -395,7 +395,8 @@ impl TexEngine<'_> {
                 self.assign_toks(index, global, origin)
             }
             Command::Newtoks => {
-                let target = self.extra_target("\\newtoks", origin)?;
+                let token = self.extra_target_token("\\newtoks", origin)?;
+                let target = self.target_key(token, "\\newtoks")?;
                 if self.next_toks > 32767 {
                     return Err(self
                         .source_map
@@ -674,11 +675,19 @@ impl TexEngine<'_> {
     }
 
     fn extra_target(&mut self, command: &str, origin: Origin) -> Result<Key, CompileError> {
-        let token = self.next_nonspace_raw()?.ok_or_else(|| {
+        let token = self.extra_target_token(command, origin)?;
+        self.definition_key(token, command)
+    }
+
+    fn extra_target_token(
+        &mut self,
+        command: &str,
+        origin: Origin,
+    ) -> Result<TexToken, CompileError> {
+        self.next_nonspace_raw()?.ok_or_else(|| {
             self.source_map
                 .error(origin, format!("missing target after {command}"))
-        })?;
-        self.target_key(token, command)
+        })
     }
 
     pub(super) fn extra_character(&self, value: i64, origin: Origin) -> Result<char, CompileError> {
@@ -707,7 +716,8 @@ impl TexEngine<'_> {
     }
 
     fn extra_newif(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let target = self.extra_target("\\newif", origin)?;
+        let token = self.extra_target_token("\\newif", origin)?;
+        let target = self.target_key(token, "\\newif")?;
         let Key::Control(id) = target else {
             return Err(self.source_map.error(
                 origin,

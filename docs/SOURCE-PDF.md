@@ -147,12 +147,18 @@ decimal places. The register keeps its assigned value for TeX queries.
 A later assignment leaves output precision unchanged. With no assignment,
 the register reads as 3 and the writer keeps its original precision.
 
-Font sizes use four decimal places. Text positioning starts from a rounded
-origin and preserves relative spacing between glyphs. Changing font size
-on the same baseline keeps the current text position. The writer accounts
-for the previous glyph advances at the old size before applying spacing
-at the new size. At low precision, thin rules can become device hairlines.
-The writer rejects a page dimension that rounds to zero.
+With explicit coordinate precision, native text starts from a rounded
+origin. The writer groups compatible glyphs in PDF `TJ` arrays and uses
+relative adjustments for kerning and spacing. Font sizes use four decimal
+places. The first painted size of a TeX font determines its PDF widths,
+rounded to a tenth of a thousandth of an em. Each size uses its own advances
+to calculate spacing. Two TeX fonts can share a Type 1 program while using
+different metrics or encodings.
+
+Text groups end at graphics and text extraction boundaries. Custom special
+handlers still receive individual glyphs. At low precision, thin rules can
+become device hairlines. The writer rejects a page dimension that rounds
+to zero.
 
 `\pdfpkresolution` is a scoped integer. On the first shipout in explicit
 PDF mode, a zero value becomes 72. This setting does not affect vector

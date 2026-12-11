@@ -120,9 +120,23 @@ the incomplete warning until the session ends. These limits apply per search.
 | Strings | 4,096 UTF-8 bytes per query or name, 8,192 bytes per URI |
 
 The worker accepts three outstanding searches. A full queue returns
-`RequestFailed` (`-32803`). Send `$/cancelRequest` with the original ID to stop
-a search. Cancellation takes effect between files and directory entries.
-The worker can finish its current parse or filesystem call first.
+`RequestFailed` (`-32803`). Send `$/cancelRequest` with the original numeric
+or string ID to cancel a queued or running search. The server frees the slot
+and replies with `RequestCancelled` (`-32800`) without waiting for the worker.
+Wait for the reply before reusing the ID.
+
+Cancellation can still take effect while the first output frame waits for
+queue space. Once the queue accepts the warning or, for searches without a
+warning, the result, the server finishes that reply and ignores a late cancel.
+Shutdown cancels outstanding searches that have yet to publish and queues
+their cancellation replies before its own response.
+
+The worker checks for cancellation between directory entries and files,
+during the disk token limit check, while building symbol ranges, and while
+matching names. A filesystem call, a parser call or a sort already in progress
+can delay the next search. The request loop still captures open declarations
+before it can process the next notification. A client that stops reading
+can delay all replies.
 
 ## Configure raw-source warnings
 
@@ -336,7 +350,8 @@ active command is rejected. Clients must wait for its response before reusing it
 Shutdown stops command acceptance, cancels workspace searches and jobs which
 have not begun publication, and suppresses pending diagnostic results. Requests
 after the shutdown response receive `InvalidRequest`. On `exit`, the server waits
-up to 250 ms for the search worker and joins the compiler and command workers.
+up to 250 ms for a cancelled search worker. It drains any search reply already
+committed by a warning and joins the compiler and command workers.
 An exit without shutdown reports failure after the same cleanup. A current
 compiler/render phase can delay final process exit until its bounded work returns.
 Both `shutdown` and `exit` accept absent or null parameters. A malformed shutdown

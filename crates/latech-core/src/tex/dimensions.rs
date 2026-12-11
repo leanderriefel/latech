@@ -1025,7 +1025,7 @@ impl TexEngine<'_> {
                     self.source_map
                         .error(origin, "missing measurement alias target")
                 })?;
-                let target = self.target_key(token, "measurement register definition")?;
+                let target = self.definition_key(token, "measurement register definition")?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
                 self.consume_optional_equals()?;
                 let index = self.read_measurement_index(origin, MissingNumber::Recover)?;
@@ -1337,7 +1337,7 @@ impl TexEngine<'_> {
                 fraction: 0,
             });
         }
-        let mut integer = 0_i64;
+        let mut integer = super::IntegerDigits::default();
         let mut digits = [0_i64; 17];
         let mut digit_count = 0;
         let mut found = false;
@@ -1356,14 +1356,7 @@ impl TexEngine<'_> {
                             digit_count += 1;
                         }
                     } else {
-                        integer = integer
-                            .checked_mul(10)
-                            .and_then(|value| value.checked_add(digit))
-                            .filter(|value| *value <= super::MAX_TEX_INTEGER)
-                            .ok_or_else(|| {
-                                self.source_map
-                                    .error(token.origin, "measurement number is too large")
-                            })?;
+                        integer.push(self, 10, digit, token.origin)?;
                     }
                 }
                 TexTokenKind::Character('.' | ',', CatCode::Other) if !fraction => {
@@ -1384,7 +1377,7 @@ impl TexEngine<'_> {
             rounded = (rounded + digit * 2 * UNITY) / 10;
         }
         Ok(DimensionCoefficient {
-            integer,
+            integer: integer.value,
             fraction: (rounded + 1) / 2,
         })
     }
@@ -1593,10 +1586,13 @@ impl TexEngine<'_> {
         let current = self.measurement_value(kind, index);
         let value = if primitive == Primitive::Advance {
             let operand = self.read_measurement(kind, origin)?;
-            self.add_measurements(current, operand, false, origin)?
+            Self::combine_measurements(current, operand, |a, b| {
+                super::register_sum(a, b)
+                    .ok_or_else(|| self.source_map.error(origin, "dimension register overflow"))
+            })?
         } else {
             let operand = self.read_integer(origin)?;
-            self.scale_measurement(
+            let scaled = self.scale_measurement(
                 current,
                 if primitive == Primitive::Multiply {
                     operand
@@ -1610,7 +1606,14 @@ impl TexEngine<'_> {
                 },
                 false,
                 origin,
-            )?
+            );
+            match scaled {
+                Ok(value) => value,
+                Err(error) => {
+                    self.recover_register_overflow(error, origin)?;
+                    return Ok(true);
+                }
+            }
         };
         self.assign_measurement_value(
             kind,
@@ -1630,6 +1633,16 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Glue, CompileError> {
         let rhs = if subtract { rhs.negated() } else { rhs };
+        Self::combine_measurements(lhs, rhs, |a, b| {
+            self.measurement_range(a.checked_add(b), origin)
+        })
+    }
+
+    fn combine_measurements(
+        lhs: Glue,
+        rhs: Glue,
+        add: impl Fn(i64, i64) -> Result<i64, CompileError>,
+    ) -> Result<Glue, CompileError> {
         let combine = |lhs: Flex, rhs: Flex| -> Result<Flex, CompileError> {
             if lhs.amount == 0 {
                 return Ok(rhs);
@@ -1638,7 +1651,7 @@ impl TexEngine<'_> {
                 return Ok(lhs);
             }
             if lhs.order == rhs.order {
-                let amount = self.measurement_range(lhs.amount.checked_add(rhs.amount), origin)?;
+                let amount = add(lhs.amount, rhs.amount)?;
                 Ok(Flex {
                     amount,
                     order: if amount == 0 { 0 } else { lhs.order },
@@ -1650,7 +1663,7 @@ impl TexEngine<'_> {
             }
         };
         Ok(Glue {
-            width: self.measurement_range(lhs.width.checked_add(rhs.width), origin)?,
+            width: add(lhs.width, rhs.width)?,
             stretch: combine(lhs.stretch, rhs.stretch)?,
             shrink: combine(lhs.shrink, rhs.shrink)?,
         })
