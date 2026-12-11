@@ -190,6 +190,7 @@ const ILLEGAL_MODE_HELP: &str = concat!(
 );
 
 pub(super) enum IntegerRangeError {
+    SpaceFactor(i64),
     Character(i64),
     MathCharacter(i64),
     FontScale(i64),
@@ -303,6 +304,33 @@ impl TexEngine<'_> {
         self.report_recovered_error(RecoverableError::ErrMessage(message), recovery, origin)
     }
 
+    pub(super) fn recover_undefined_control(
+        &mut self,
+        origin: Origin,
+    ) -> Result<bool, CompileError> {
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Ok(false);
+        };
+        if self.runtime.native_bootstrap {
+            return Ok(false);
+        }
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Undefined control sequence".into(),
+                help: concat!(
+                    "The control sequence at the end of the top line\n",
+                    "of your error message was never \\def'ed. If you have\n",
+                    "misspelled it (e.g., `\\hobx'), type `I' and the correct\n",
+                    "spelling (e.g., `I\\hbox'). Otherwise just continue,\n",
+                    "and I'll forget about whatever was undefined.",
+                ),
+            },
+            recovery,
+            origin,
+        )?;
+        Ok(true)
+    }
+
     pub(super) fn recover_integer_range_error(
         &mut self,
         error: IntegerRangeError,
@@ -320,6 +348,12 @@ impl TexEngine<'_> {
                 "Bad mathchar",
                 "math character value must be 0..32767",
                 BAD_MATH_CHARACTER_HELP,
+            ),
+            IntegerRangeError::SpaceFactor(value) => (
+                value,
+                "Bad space factor",
+                "spacefactor must be 1..32767",
+                "I allow only values in the range 1..32767 here.",
             ),
             IntegerRangeError::FontScale(value) => (
                 value,
@@ -508,7 +542,7 @@ impl TexEngine<'_> {
             origin,
         )?;
         let text = self.deleted_box_diagnostic(value, origin)?;
-        self.report_deleted_list(text, origin)
+        self.report_traced_diagnostic(text, false, origin)
     }
 
     pub(super) fn recover_discretionary_list(
@@ -529,17 +563,63 @@ impl TexEngine<'_> {
             origin,
         )?;
         let text = self.deleted_discretionary_diagnostic(nodes, origin)?;
-        self.report_deleted_list(text, origin)
+        self.report_traced_diagnostic(text, false, origin)
     }
 
-    fn report_deleted_list(&mut self, text: String, origin: Origin) -> Result<(), CompileError> {
+    pub(super) fn report_missing_math_character(
+        &mut self,
+        font: u16,
+        character: u8,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let tracing = self.count_value(super::parameters::TRACING_LOST_CHARS);
+        if tracing <= 0 {
+            return Ok(());
+        }
+        let name = self.source_font_name(font);
+        let ch = char::from(character);
+        let newline = self.integer_parameters[5];
+        if tracing > 2 {
+            let message = diagnostic_literal_lf(
+                format!("Missing character: There is no {ch} (\"{character:X}) in font {name}"),
+                newline,
+            );
+            let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                self.source_map.error(
+                    origin,
+                    print_diagnostic(
+                        &format!("! {message}."),
+                        newline,
+                        self.diagnostic_byte_print(),
+                    ),
+                )
+            })?;
+            return self.report_recovered_error(
+                RecoverableError::BuiltIn { message, help: "" },
+                recovery,
+                origin,
+            );
+        }
+        let message = diagnostic_literal_lf(
+            format!("Missing character: There is no {ch} in font {name}!"),
+            newline,
+        );
+        self.report_traced_diagnostic(message, tracing > 1, origin)
+    }
+
+    fn report_traced_diagnostic(
+        &mut self,
+        text: String,
+        force_online: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let text = print_diagnostic(
             &text,
             self.integer_parameters[5],
             self.diagnostic_byte_print(),
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
-        let online = self.count_value(super::parameters::TRACING_ONLINE) > 0;
+        let online = force_online || self.count_value(super::parameters::TRACING_ONLINE) > 0;
         let batch =
             self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8;
         if online && !batch {
@@ -1250,7 +1330,8 @@ impl TexEngine<'_> {
         let pending = self.frames.iter().rev().map(|frame| (frame, false));
         for (frame, completed) in completed.chain(pending) {
             let (label, before, after) = match frame {
-                InputFrame::Replay { tokens, index, .. } => {
+                InputFrame::Replay { tokens, index, .. }
+                | InputFrame::BackedList { tokens, index } => {
                     let mut before = String::new();
                     let mut after = String::new();
                     for (i, token) in tokens.iter().enumerate() {
@@ -1260,7 +1341,12 @@ impl TexEngine<'_> {
                             origin,
                         )?;
                     }
-                    ("<inserted text> ".to_owned(), before, after)
+                    let label = match frame {
+                        InputFrame::BackedList { .. } if completed => "<recently read> ",
+                        InputFrame::BackedList { .. } => "<to be read again> ",
+                        _ => "<inserted text> ",
+                    };
+                    (label.to_owned(), before, after)
                 }
                 InputFrame::Argument { tokens, index, .. } => {
                     let mut before = String::new();

@@ -13,8 +13,8 @@ use std::{
 };
 
 use latech_core::{
-    BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, LintPolicy, NodeKind, Severity,
-    SourceMap, Span, SymbolKind, SyntaxTree, TokenKind, compile_with_provider, parse,
+    BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, LintPolicy, Node, NodeKind,
+    Severity, SourceMap, Span, SymbolKind, SyntaxTree, TokenKind, compile_with_provider, parse,
 };
 use latech_json::{Object as Map, Value};
 use latech_lsp_wire::{
@@ -2295,8 +2295,149 @@ fn folding_ranges(document: &Document) -> Value {
     )
 }
 
-fn code_actions(document: &Document, uri: &str, requested: Range) -> Value {
+fn significant_children<'a>(
+    tree: &'a SyntaxTree,
+    node: &'a Node,
+) -> impl DoubleEndedIterator<Item = &'a Node> {
+    node.children
+        .iter()
+        .map(|&i| &tree.nodes[i])
+        .filter(|node| {
+            !matches!(
+                node.kind,
+                NodeKind::Comment | NodeKind::Token(TokenKind::Whitespace)
+            )
+        })
+}
+
+fn package_action(
+    document: &Document,
+    uri: &str,
+    requested: Range,
+    lint: LintPolicy,
+) -> Option<Value> {
+    let tree = &document.syntax;
+    let mut misplaced = tree
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == LintPolicy::PACKAGE_POSITION);
+    let diagnostic = misplaced.next()?;
+    lint.severity(diagnostic)?;
+    let command = diagnostic.span;
+    let line = document.position(command.start)?.line;
+    if line < requested.start.line
+        || line > requested.end.line
+        || misplaced.next().is_some()
+        || tree
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        || !matches!(
+            &document.text[command.start..command.end],
+            "\\usepackage" | "\\RequirePackage"
+        )
+    {
+        return None;
+    }
+    let start = document.line_starts[line as usize];
+    let end = *document.line_starts.get(line as usize + 1)?;
+
+    let mut root = significant_children(tree, &tree.nodes[tree.root])
+        .filter(|n| !(start..end).contains(&n.span.start));
+    let body = root.next_back()?;
+    if !matches!(&body.kind, NodeKind::Environment { name } if name == "document") {
+        return None;
+    }
+
+    let simple_options = |node: &Node| {
+        node.kind == NodeKind::OptionalArgument
+            && document.text[node.span.start..node.span.end]
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .is_some_and(|s| {
+                    s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.=, \t".contains(&b))
+                })
+    };
+    // Only cross the class declaration. Other loads could change package order or options.
+    let class = root.next()?;
+    let name = root.next_back()?;
+    if class.kind != NodeKind::Command
+        || &document.text[class.span.start..class.span.end] != "\\documentclass"
+        || name.kind != NodeKind::Group
+        || !root.all(simple_options)
+    {
+        return None;
+    }
+    let parent = if command.start < body.span.start {
+        &tree.nodes[tree.root]
+    } else {
+        // Skip the opening command and its environment name, then cross only plain text.
+        if significant_children(tree, body)
+            .skip(2)
+            .take_while(|n| n.span.start < command.start)
+            .any(|n| n.kind != NodeKind::Token(TokenKind::Text))
+        {
+            return None;
+        }
+        body
+    };
+    let mut declaration = significant_children(tree, parent)
+        .skip_while(|n| n.span.start < command.start)
+        .peekable();
+    if declaration.next()?.span != command {
+        return None;
+    }
+    declaration.next_if(|node| simple_options(node));
+    let argument = declaration.next()?;
+    let package = document.text[argument.span.start..argument.span.end]
+        .strip_prefix('{')?
+        .strip_suffix('}')?;
+    if argument.kind != NodeKind::Group
+        || package.is_empty()
+        || !package
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        || declaration
+            .next()
+            .is_some_and(|n| n.kind == NodeKind::OptionalArgument)
+        || !document.text[start..command.start]
+            .trim_matches([' ', '\t'])
+            .is_empty()
+        || !document
+            .text
+            .get(argument.span.end..end)?
+            .trim_ascii()
+            .is_empty()
+    {
+        return None;
+    }
+
+    let target = document.position(body.span.start)?.line;
+    let insertion = document.line_starts[target as usize];
+    if !document.text[insertion..body.span.start]
+        .trim_matches([' ', '\t'])
+        .is_empty()
+    {
+        return None;
+    }
+    let at = Position::new(target, 0);
+    let edits = json!([
+        {"range": Range::new(at, at), "newText": &document.text[start..end]},
+        {"range": document.range(Span { start, end })?, "newText": ""}
+    ]);
+    Some(json!({
+        "title": format!("Move {package} to the preamble"),
+        "kind": "quickfix",
+        "edit": workspace_edit(uri, edits)
+    }))
+}
+
+fn code_actions(document: &Document, uri: &str, requested: Range, lint: LintPolicy) -> Value {
     let mut actions = Vec::new();
+    if let Some(action) = package_action(document, uri, requested, lint) {
+        actions.push(action);
+    }
     for diagnostic in &document.syntax.diagnostics {
         if !matches!(
             diagnostic.code,
@@ -2479,7 +2620,7 @@ fn handle_request(
         "textDocument/codeAction" => params
             .get("range")
             .and_then(Range::decode)
-            .map(|range| code_actions(document, uri, range)),
+            .map(|range| code_actions(document, uri, range, project.lint)),
         _ => {
             return Response::new_err(
                 request.id,

@@ -245,13 +245,26 @@ inspect the active conditional stack. Type codes follow e-TeX's one-based
 numbering and use a negative sign for `\unless`. The selected then and `\or`
 branches report 1, the selected `\else` branch reports -1, and an unfinished
 test operand scan reports 0. Outside a conditional all three values are 0.
+With source error recovery enabled, expanding an explicitly undefined
+alias or a control sequence that a scope restored to undefined reports
+`Undefined control sequence`. TeX discards the offending control and resumes
+expansion. This also applies to the second token of `\expandafter`. Names
+with no binding history still reach frontend dispatch or an unsupported
+command error. The restoration history is local to the job.
+
+An assignment to `\spacefactor` accepts 1 through 32767 in horizontal mode.
+In recovery mode, an out-of-range value reports `Bad space factor` and
+retains the previous value. The assignment still consumes any pending
+`\afterassignment` token. Strict jobs stop at the invalid assignment.
+
 `\afterassignment` keeps one global raw token and replays it after the next
 supported TeX assignment. Constructed `\setbox` inserts it at box opening,
 before everybox and body tokens; copied boxes complete after storage. Plain
 boxes and openin/closein do not consume the pending token. `\aftergroup` keeps
 raw tokens in order and replays them after scope restoration; top-level tokens
 are consumed without being saved. Callback identities, categories and physical
-origins survive delayed execution.
+origins survive delayed execution. Diagnostics show the backed-up list as
+`<to be read again>` while tokens remain and `<recently read>` at the end.
 Pending `\afterassignment` through native compound definition, allocation,
 class/package, metadata or rendering helpers is rejected with a located note.
 These helpers do not yet expose LaTeX's intermediate source assignments;
@@ -406,6 +419,15 @@ If a character uses an undefined `\textfont`, `\scriptfont`, or
 `\scriptscriptfont`, recovery reports the family and character when the
 formula closes. It clears only that character field. The surrounding spacing
 and scripts remain. An undefined accent leaves its base intact.
+
+If an assigned math font lacks the requested glyph, TeX clears that field
+and keeps the rest of the atom. The same lookup handles accents, operators,
+scripts and characters scanned for math ligatures. A missing accent leaves
+its base intact. A nonpositive `\tracinglostchars` suppresses the warning.
+Level 1 follows `\tracingonline`. Level 2 also reports the warning on the
+terminal outside batch mode. Level 3 or higher reports an error with the
+hexadecimal character code. Strict jobs stop there. Recovery continues with
+the empty field.
 
 The math-field scanner expands tokens and skips spaces and `\relax`.
 A character, `\char`, `\mathchar`, `\delimiter` or a character definition can

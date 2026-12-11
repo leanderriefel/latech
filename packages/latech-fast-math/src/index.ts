@@ -454,6 +454,9 @@ type Macro = {
 };
 
 const definitionNames = new Set(["def", "newcommand", "renewcommand", "providecommand"]);
+const startsWithExpansion = new RegExp(
+  "^\\\\(?:" + [...definitionNames, "begingroup"].join("|") + ")(?![a-zA-Z])",
+);
 const twoArguments = new Set(["frac", "dfrac", "tfrac", "binom", "dbinom", "tbinom"]);
 const oneArgument = new Set([
   "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
@@ -471,25 +474,23 @@ function macroTokens(source: string): MacroToken[] {
   const tokens: MacroToken[] = [];
   let skipSpace = false;
   const pattern = /\\(?:[a-zA-Z]+|\r\n|.)|%[^\r\n]*(?:\r\n?|\n)?[ \t]*|[ \t\r\n]+|./gsu;
-  for (const match of source.matchAll(pattern)) {
+  for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
     let text = match[0];
-    if (text === "\\") throw new ParseError("Expected a control sequence", match.index!);
+    if (text === "\\") throw new ParseError("Expected a control sequence", match.index);
     if (text[0] === "%") continue;
     if (isSpace(text.charCodeAt(0))) {
       if (skipSpace) continue;
       text = " ";
     }
     skipSpace = text[0] === "\\" && isLetter(text.charCodeAt(1));
-    tokens.push({ text, position: match.index! });
+    tokens.push({ text, position: match.index });
   }
   return tokens.reverse();
 }
 
 class MacroExpander {
   private readonly pending: MacroToken[];
-  private readonly scopes: { end: string; names: Map<string, Macro> }[] = [
-    { end: "", names: new Map() },
-  ];
+  private readonly scopes: { end: string; names?: Map<string, Macro> }[] = [{ end: "" }];
   private remaining = 8 * MAX_SOURCE_LENGTH;
   private expansions = 0;
 
@@ -504,7 +505,7 @@ class MacroExpander {
   }
 
   private peek(): string | undefined {
-    return this.pending.at(-1)?.text;
+    return this.pending[this.pending.length - 1]?.text;
   }
 
   private skipSpaces(): void {
@@ -527,7 +528,7 @@ class MacroExpander {
 
   private matches(delimiter: MacroToken[]): boolean {
     for (let i = 0; i < delimiter.length; i++) {
-      const next = this.pending.at(-1 - i);
+      const next = this.pending[this.pending.length - 1 - i];
       if (!next) return false;
       this.charge(next.text.length, next.position);
       if (next.text !== delimiter[i]!.text) return false;
@@ -564,7 +565,7 @@ class MacroExpander {
 
   private lookup(name: string): Macro | undefined {
     for (let i = this.scopes.length - 1; i >= 0; i--) {
-      const macro = this.scopes[i]!.names.get(name);
+      const macro = this.scopes[i]!.names?.get(name);
       if (macro) return macro;
     }
     return undefined;
@@ -649,7 +650,8 @@ class MacroExpander {
       }
     }
     if (command !== "providecommand" || !defined) {
-      this.scopes.at(-1)!.names.set(name, { prefix, delimiters, firstDefault, body });
+      const names = this.scopes.at(-1)!.names ??= new Map();
+      names.set(name, { prefix, delimiters, firstDefault, body });
     }
   }
 
@@ -762,7 +764,7 @@ class MacroExpander {
         else if (oneArgument.has(name) || accents[name] !== undefined) this.protectArguments(name, 1);
       }
 
-      const scope = this.scopes.at(-1)!;
+      const scope = this.scopes[this.scopes.length - 1]!;
       if (scope.end === "delimiter") {
         if (value === " ") continue;
         this.scopes.pop();
@@ -776,7 +778,7 @@ class MacroExpander {
         }
         const end = value === "{" ? "}" : value === "\\left" ? "\\right" :
           value === "\\begin" ? "\\end" : "\\endgroup";
-        this.scopes.push({ end, names: new Map() });
+        this.scopes.push({ end });
         if (value === "\\begingroup") continue;
       } else if (value === scope.end) {
         if (value === "\\right") scope.end = "delimiter";
@@ -785,7 +787,7 @@ class MacroExpander {
       } else if (value === "}" || value === "\\endgroup" || value === "\\right" || value === "\\end") {
         throw new ParseError("Unexpected " + value, token.position);
       } else if (value === "&" || value === "\\\\" || value === "\\cr" || value === "\\crcr") {
-        scope.names.clear();
+        scope.names?.clear();
       }
 
       if (afterWord && isLetter(value.charCodeAt(0))) {
@@ -815,11 +817,18 @@ class Parser {
   constructor(private readonly source: string, private readonly tableStretches?: Map<number, number>) {}
 
   parse(style: MathStyle): string {
+    if (this.source.charCodeAt(0) === Code.Backslash && startsWithExpansion.test(this.source)) {
+      return this.parseExpanded(style);
+    }
     try {
       return this.readList(End.Source, 0, false, style);
     } catch (error) {
       if (error !== NEEDS_EXPANSION) throw error;
+      return this.parseExpanded(style);
     }
+  }
+
+  private parseExpanded(style: MathStyle): string {
     const { text, positions, tableStretches } = new MacroExpander(this.source).resolve();
     try {
       return new Parser(text, tableStretches).readList(End.Source, 0, false, style);
@@ -840,13 +849,13 @@ class Parser {
 
   private skipSpace(): number {
     const { source } = this;
-    let code = source.charCodeAt(this.position);
-    while (isSpace(code) || code === Code.Percent) {
+    while (this.position < source.length) {
+      const code = source.charCodeAt(this.position);
+      if (code > Code.Percent || (!isSpace(code) && code !== Code.Percent)) return code;
       this.position++;
       if (code === Code.Percent) this.skipComment();
-      code = source.charCodeAt(this.position);
     }
-    return code;
+    return End.Source;
   }
 
   private readControlName(): string {
@@ -968,7 +977,7 @@ class Parser {
   ): string {
     this.checkDepth(depth);
     const code = this.skipSpace();
-    if (Number.isNaN(code) || code === Code.CloseBrace || isScript(code)) {
+    if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
       throw new ParseError("Expected a math argument", this.position);
     }
     return markup(this.readAtom(code, depth, roman, style, context));
@@ -1199,7 +1208,7 @@ class Parser {
   private readDelimiter(form: "prefix" | "postfix"): string {
     const code = this.skipSpace();
     const start = this.position;
-    if (Number.isNaN(code)) throw new ParseError("Expected a delimiter", start);
+    if (code === End.Source) throw new ParseError("Expected a delimiter", start);
     this.position++;
     const name = code === Code.Backslash ? "\\" + this.readControlName() : this.source[start]!;
     const delimiter = delimiters[name];

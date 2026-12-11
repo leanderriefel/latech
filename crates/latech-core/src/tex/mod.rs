@@ -374,6 +374,10 @@ enum InputFrame {
         index: usize,
         frozen: bool,
     },
+    BackedList {
+        tokens: Rc<[TexToken]>,
+        index: usize,
+    },
     AlignmentTemplate {
         alignment: u64,
         tokens: Rc<[TexToken]>,
@@ -407,6 +411,16 @@ enum FrameStep {
     Argument(Rc<[TexToken]>, u32, Option<ArgumentParent>),
     Pop,
     AlignmentPrefixEnd(u64, Origin),
+}
+
+impl FrameStep {
+    fn list_token(tokens: &[TexToken], index: &mut usize, frozen: bool) -> Self {
+        let Some(token) = tokens.get(*index) else {
+            return Self::Pop;
+        };
+        *index += 1;
+        Self::Token(*token, frozen)
+    }
 }
 
 struct ArgumentParent {
@@ -2261,6 +2275,17 @@ impl<'a> TexEngine<'a> {
         result
     }
 
+    // A name restored to undefined is a TeX error on expansion. A name with
+    // no binding history can still be an unsupported primitive or frontend command.
+    fn expansion_meaning(&self, key: Key) -> Option<Meaning> {
+        self.bindings.get(&key).cloned().or_else(|| {
+            self.runtime
+                .restored_undefined
+                .contains(&key)
+                .then_some(Meaning::Undefined)
+        })
+    }
+
     fn next_expanded_token_inner(&mut self) -> Result<Option<(TexToken, bool)>, CompileError> {
         loop {
             let Some(token) = self.next_raw()? else {
@@ -2277,7 +2302,8 @@ impl<'a> TexEngine<'a> {
             let Some(key) = key else {
                 return Ok(Some((token, false)));
             };
-            match self.bindings.get(&key).cloned() {
+            match self.expansion_meaning(key) {
+                Some(Meaning::Undefined) if self.recover_undefined_control(token.origin)? => {}
                 Some(Meaning::Macro(definition)) => {
                     if definition.protected && self.collecting_definition_tokens() {
                         return Ok(Some((token, true)));
@@ -2402,6 +2428,16 @@ impl<'a> TexEngine<'a> {
         if tokens.is_empty() {
             return Ok(());
         }
+        self.prepare_replay(origin)?;
+        self.frames.push(InputFrame::Replay {
+            tokens: tokens.into(),
+            index: 0,
+            frozen,
+        });
+        Ok(())
+    }
+
+    fn prepare_replay(&mut self, origin: Origin) -> Result<(), CompileError> {
         let needed = 1 + usize::from(self.lookahead.is_some());
         if self.frames.len() + needed > MAX_EXPANSION_DEPTH {
             return Err(self
@@ -2415,11 +2451,6 @@ impl<'a> TexEngine<'a> {
                 frozen: self.lookahead_frozen,
             });
         }
-        self.frames.push(InputFrame::Replay {
-            tokens: tokens.into(),
-            index: 0,
-            frozen,
-        });
         Ok(())
     }
 
@@ -2455,12 +2486,8 @@ impl<'a> TexEngine<'a> {
             TexTokenKind::Active(ch) => Some(Key::Active(ch)),
             _ => None,
         };
-        match key.and_then(|key| {
-            self.bindings
-                .get(&key)
-                .cloned()
-                .map(|meaning| (key, meaning))
-        }) {
+        match key.and_then(|key| self.expansion_meaning(key).map(|meaning| (key, meaning))) {
+            Some((_, Meaning::Undefined)) if self.recover_undefined_control(second.origin)? => {}
             Some((key, Meaning::Macro(definition))) => {
                 self.expand(key, second.origin, definition)?
             }
@@ -4842,13 +4869,10 @@ impl<'a> TexEngine<'a> {
                         tokens,
                         index,
                         frozen,
-                    }) => match tokens.get(*index).copied() {
-                        Some(token) => {
-                            *index += 1;
-                            FrameStep::Token(token, *frozen)
-                        }
-                        None => FrameStep::Pop,
-                    },
+                    }) => FrameStep::list_token(tokens, index, *frozen),
+                    Some(InputFrame::BackedList { tokens, index }) => {
+                        FrameStep::list_token(tokens, index, false)
+                    }
                     Some(InputFrame::AlignmentTemplate {
                         alignment,
                         tokens,
@@ -4963,7 +4987,9 @@ impl<'a> TexEngine<'a> {
                 definition, index, ..
             }) => *index == definition.body.len(),
             Some(InputFrame::Argument { tokens, index, .. }) => *index == tokens.len(),
-            Some(InputFrame::Replay { tokens, index, .. }) => *index == tokens.len(),
+            Some(
+                InputFrame::Replay { tokens, index, .. } | InputFrame::BackedList { tokens, index },
+            ) => *index == tokens.len(),
             Some(InputFrame::AlignmentTemplate { .. }) => false,
             Some(InputFrame::Boundary) => false,
             Some(InputFrame::File { .. }) => false,

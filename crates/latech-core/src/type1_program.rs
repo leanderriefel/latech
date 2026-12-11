@@ -277,10 +277,10 @@ impl<'a> Reader<'a> {
         Err("unsupported Type 1 dictionary/array assignment procedure".into())
     }
 
-    fn procedure_definition(&mut self) -> Result<(), String> {
+    fn procedure_definition(&mut self, operation: &[u8]) -> Result<(), String> {
         for _ in 0..5 {
             let next = self.required()?;
-            if next.word(b"def") {
+            if next.word(operation) {
                 return Ok(());
             }
             if !next.word(b"bind")
@@ -315,7 +315,13 @@ impl Type1Program {
         let mut rd = Vec::<Vec<u8>>::new();
         let mut nd = vec![b"def".to_vec()];
         let mut np = vec![b"put".to_vec()];
+        let mut userdict = false;
         while let Some(token) = r.next()? {
+            // Some PFBs (including Bitstream Charter) install the binary
+            // helpers in userdict before opening /Private. The name must
+            // immediately follow userdict and the assignment must end in put.
+            let user_assignment = userdict;
+            userdict = !private && token.word(b"userdict");
             if token.word(b"closefile") {
                 closed = true;
                 break;
@@ -416,7 +422,8 @@ impl Type1Program {
                     }
                     glyphs = Some(entries);
                 }
-                _ if private => {
+                _ if private || user_assignment => {
+                    let operation: &[u8] = if private { b"def" } else { b"put" };
                     // Recognize binary I/O aliases by procedure contents, not by
                     // a guessed conventional name. Custom executable readers fail.
                     let checkpoint = r.pos;
@@ -433,17 +440,17 @@ impl Type1Program {
                                 b"pop",
                             ]
                         {
-                            r.procedure_definition()?;
+                            r.procedure_definition(operation)?;
                             rd.push(token.bytes[1..].to_vec());
                         } else if words == [b"noaccess".as_slice(), b"def"]
                             || words == [b"def".as_slice()]
                         {
-                            r.procedure_definition()?;
+                            r.procedure_definition(operation)?;
                             nd.push(token.bytes[1..].to_vec());
                         } else if words == [b"noaccess".as_slice(), b"put"]
                             || words == [b"put".as_slice()]
                         {
-                            r.procedure_definition()?;
+                            r.procedure_definition(operation)?;
                             np.push(token.bytes[1..].to_vec());
                         }
                     } else {

@@ -86,6 +86,9 @@ impl SavedValue {
                 }
                 None => {
                     engine.bindings.remove(&key);
+                    if !engine.runtime.native_bootstrap && engine.runtime.error_recovery.is_some() {
+                        engine.runtime.restored_undefined.insert(key);
+                    }
                 }
             },
             Self::Font(previous) => {

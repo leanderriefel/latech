@@ -2,7 +2,7 @@
 //! are explicit caller inputs; source character slots are never Unicode guesses.
 
 use super::{MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name};
-use crate::paint::virtual_fonts::Packets;
+use crate::paint::virtual_fonts::{FontWarnings, Packets};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
@@ -444,6 +444,7 @@ pub fn render_source_with_specials(
 }
 
 pub(crate) struct PaintedSourcePages {
+    pub warnings: FontWarnings,
     pub pdf: Vec<u8>,
     pub first_page_size_bp: [f64; 2],
 }
@@ -495,6 +496,7 @@ fn render_cached(
     let mut next_id = 3u32;
     special_handler.configure_document(options)?;
     special_handler.begin_document()?;
+    let mut warnings = FontWarnings::default();
     let mut remaining_source_items = MAX_ITEMS;
     let mut item_count = 0usize;
     let mut mapping_bytes = 0usize;
@@ -505,7 +507,7 @@ fn render_cached(
         remaining_source_items = remaining_source_items
             .checked_sub(items.len())
             .ok_or("source PDF exceeds the 2000000-item limit")?;
-        let mut cursor = packets.cursor(&items, &bindings);
+        let mut cursor = packets.cursor(&items, &bindings, Some(&mut warnings));
         while let Some((item, logical)) = cursor.next()? {
             item_count += 1;
             if item_count > MAX_ITEMS {
@@ -741,7 +743,7 @@ fn render_cached(
             let scale = f64::from(mag.per_thousand()) / 1000.;
             put!(content, "{scale} 0 0 {scale} 0 0 cm\n");
         }
-        let mut cursor = packets.cursor(&items, &bindings);
+        let mut cursor = packets.cursor(&items, &bindings, None);
         while let Some((item, logical)) = cursor.next()? {
             if !matches!(
                 item,
@@ -1031,6 +1033,7 @@ fn render_cached(
         None => pdf.finish(),
     }?;
     Ok(PaintedSourcePages {
+        warnings,
         pdf,
         first_page_size_bp: [page_geometry[0].width, page_geometry[0].height]
             .map(|size| page_geometry[0].paper(size).value()),

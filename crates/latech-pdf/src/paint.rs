@@ -173,6 +173,11 @@ pub fn paint_source<Files: InputProvider>(
         }
     };
     let painted = rendered.map_err(|message| SourcePaintError::Pdf { message, origin })?;
+    for (origin, message) in painted.warnings.notices {
+        job.map
+            .warnings
+            .push(job.map.error(origin, message.as_ref()));
+    }
     Ok(SourcePaint {
         pdf: painted.pdf,
         mapped_fonts: fonts.len(),

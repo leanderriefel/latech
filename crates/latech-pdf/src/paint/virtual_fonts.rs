@@ -34,6 +34,7 @@ enum Ink {
         height: i64,
     },
     Special(Rc<[u8]>),
+    MissingGlyph(Rc<str>),
 }
 
 #[derive(Clone)]
@@ -402,6 +403,24 @@ where
         })
         .map_err(|error| format!("{}.vf slot {slot}: {error}", font.name))?;
         self.active.pop();
+        // Fontinst puts this notice immediately after the fallback rule.
+        // Recognize only that complete packet shape. The rule must still paint.
+        if let [
+            Mark {
+                ink: Ink::Rule { .. },
+                ..
+            },
+            Mark { ink: notice, .. },
+        ] = out.as_mut_slice()
+            && let Ink::Special(bytes) = notice
+            && let Some(name) = missing_glyph_name(bytes)
+        {
+            let message = format!(
+                "{}.vf slot {slot}: missing glyph {name:?}, drawing the font's placeholder rule",
+                font.name
+            );
+            *notice = Ink::MissingGlyph(message.into());
+        }
         let program: Program = out.into();
         self.compiled.insert(key, Rc::clone(&program));
         Ok(program)
@@ -421,6 +440,40 @@ fn add(a: i64, b: i64) -> Result<i64, String> {
         .ok_or_else(|| "virtual font position overflow".into())
 }
 
+fn missing_glyph_name(bytes: &[u8]) -> Option<&str> {
+    let name = bytes
+        .strip_prefix(b"Warning: missing glyph `")?
+        .strip_suffix(b"'")?;
+    if !(1..=127).contains(&name.len())
+        || !name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(b))
+    {
+        return None;
+    }
+    std::str::from_utf8(name).ok()
+}
+
+/// Retain the first physical source location of each distinct warning.
+/// Collect on preflight only. Component-only packets never reach the cursor.
+#[derive(Default)]
+pub(crate) struct FontWarnings {
+    seen: std::collections::BTreeSet<Rc<str>>,
+    pub(crate) notices: Vec<(Origin, Rc<str>)>,
+}
+
+impl FontWarnings {
+    fn record(&mut self, origin: Origin, message: &Rc<str>) -> Result<(), String> {
+        if self.seen.insert(Rc::clone(message)) {
+            if self.seen.len() > 256 {
+                return Err("more than 256 distinct virtual font warnings".into());
+            }
+            self.notices.push((origin, Rc::clone(message)));
+        }
+        Ok(())
+    }
+}
+
 struct Pending<'a> {
     x: i64,
     y: i64,
@@ -435,6 +488,7 @@ pub(crate) struct Cursor<'a> {
     packets: &'a Packets,
     pending: Option<Pending<'a>>,
     placed: Option<ShippedItem>,
+    warnings: Option<&'a mut FontWarnings>,
     bindings: &'a BTreeMap<u16, &'a SourceType1Font<'a>>,
 }
 
@@ -443,12 +497,14 @@ impl Packets {
         &'a self,
         items: &'a [ShippedItem],
         bindings: &'a BTreeMap<u16, &'a SourceType1Font<'a>>,
+        warnings: Option<&'a mut FontWarnings>,
     ) -> Cursor<'a> {
         Cursor {
             items: items.iter(),
             packets: self,
             pending: None,
             placed: None,
+            warnings,
             bindings,
         }
     }
@@ -528,6 +584,12 @@ impl Cursor<'_> {
                             height_sp: *height,
                             origin,
                         },
+                        Ink::MissingGlyph(message) => {
+                            if let Some(warnings) = &mut self.warnings {
+                                warnings.record(origin, message)?;
+                            }
+                            continue;
+                        }
                         Ink::Special(payload) => ShippedItem::Special {
                             payload: Rc::clone(payload),
                             x_sp,

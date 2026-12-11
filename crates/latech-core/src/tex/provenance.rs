@@ -132,7 +132,7 @@ impl TexEngine<'_> {
                 ..
             } => *index < tokens.len() && *active == trace,
             InputFrame::AlignmentTemplate { trace: active, .. } => *active == trace,
-            InputFrame::Replay { tokens, index, .. } => {
+            InputFrame::Replay { tokens, index, .. } | InputFrame::BackedList { tokens, index } => {
                 tokens[*index..].iter().any(|token| refers(token.origin))
             }
             InputFrame::Noexpand { token } | InputFrame::BackedUp { token, .. } => {

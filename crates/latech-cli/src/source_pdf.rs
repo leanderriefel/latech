@@ -452,22 +452,23 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                 continue;
             }
         }
-        super::report_project_diagnostics(&job.map, None);
         let render_data = match job.prepare_render_data(&engine) {
             Ok(data) => data,
             Err(error) => {
-                super::report_project_error(&job.map, &error);
+                super::report_project_diagnostics(&job.map, Some(&error));
                 return Ok(ExitCode::FAILURE);
             }
         };
         drop(engine);
-        let painted = match paint_source(
+        let painted = paint_source(
             &mut job,
             &render_data,
             &config.paint,
             provider,
             LocalFiles::read_pdf_resource,
-        ) {
+        );
+        super::report_project_diagnostics(&job.map, None);
+        let painted = match painted {
             Ok(painted) => painted,
             Err(SourcePaintError::Pdf {
                 message,

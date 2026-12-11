@@ -287,39 +287,14 @@ impl TexEngine<'_> {
         else {
             unreachable!("math_accent requires an accent noad");
         };
-        if family > 15 {
-            return Err(self
-                .source_map
-                .error(origin, "source math font family must be in 0..15"));
-        }
-        let font = self.source_math_family_font(family, style.size());
-        let accent = if self.source_font_is_tfm(font)
-            && !self.source_font_has_character(font, char::from(initial))
-        {
-            let tracing_lost_chars = self.counts.get(&41027).copied().unwrap_or(0);
-            // Modern pdfTeX promotes char_warning to an error above level 2.
-            // Fail before publication, retaining the accent primitive's origin.
-            if tracing_lost_chars >= 3 {
-                let name = self.font_snapshot(font).expect("assigned TFM font").name;
-                return Err(self.source_map.error(
-                    origin,
-                    format!("Missing character: font {name:?} has no character U+{initial:04X}"),
-                ));
-            }
-            if tracing_lost_chars > 0 {
-                self.font_character_present(font, char::from(initial), origin)?;
-            }
-            None
-        } else {
-            self.math_fetch(
-                &mut MathField::Character {
-                    family,
-                    character: initial,
-                    origin,
-                },
-                style,
-            )?
-        };
+        let accent = self.math_fetch(
+            &mut MathField::Character {
+                family,
+                character: initial,
+                origin,
+            },
+            style,
+        )?;
         let Some(accent) = accent else {
             return Ok(MathNode::Noad {
                 class: MathClass::Ord,
@@ -601,7 +576,7 @@ impl TexEngine<'_> {
     /// larger font sizes, first for the small field and then the large field.
     /// It takes the first sufficient variant in that search order; otherwise
     /// it retains the tallest encountered variant. Missing candidates are
-    /// normal here and must not go through math_fetch's missing-glyph error.
+    /// normal here and must not trigger a missing-character diagnostic.
     fn math_var_delimiter(
         &mut self,
         delimiter: MathDelimiter,
@@ -1104,10 +1079,9 @@ impl TexEngine<'_> {
                 .error(origin, "source TeX math requires genuine TFM font metrics"));
         }
         if !self.source_font_has_character(font, char::from(character)) {
-            return Err(self.source_map.error(
-                origin,
-                format!("source math font family {family} has no character {character}"),
-            ));
+            self.report_missing_math_character(font, character, origin)?;
+            *field = MathField::Empty;
+            return Ok(None);
         }
         self.font_glyph(font, char::from(character), origin)
             .map(Some)

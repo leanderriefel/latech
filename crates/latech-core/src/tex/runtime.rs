@@ -3,6 +3,7 @@ use super::{
     CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, diagnostics::ErrorRecovery,
 };
 use crate::{CompileError, Origin};
+use std::collections::HashSet;
 
 mod random;
 
@@ -113,6 +114,7 @@ pub(super) struct State {
     // TeX keeps the mode outside eqtb, so neither groups nor globaldefs restore it.
     interaction_mode: TexInteractionMode,
     pub(super) error_recovery: Option<ErrorRecovery>,
+    pub(super) restored_undefined: HashSet<Key>,
     // This timestamp is job metadata, independent from mutable TeX registers.
     // A provider supplies civil minute precision without a known time zone.
     creation_date: String,
@@ -139,6 +141,7 @@ impl Default for State {
             stop_token: None,
             interaction_mode: TexInteractionMode::default(),
             error_recovery: None,
+            restored_undefined: HashSet::new(),
             creation_date,
             clock_values,
             random: random::JobRandom::with_seed(seed),

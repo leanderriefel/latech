@@ -905,6 +905,9 @@ impl TexEngine<'_> {
     pub(super) fn font_identifier(&self, id: u16) -> &str {
         &self.fonts.fonts[usize::from(id)].identifier
     }
+    pub(super) fn source_font_name(&self, id: u16) -> &str {
+        &self.fonts.fonts[usize::from(id)].name
+    }
     pub(super) fn font_description(&self, id: u16) -> String {
         let font = &self.fonts.fonts[usize::from(id)];
         if font.size == font.design_size || id == 0 {

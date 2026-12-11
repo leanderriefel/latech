@@ -318,11 +318,26 @@ impl TexEngine<'_> {
 
     pub(super) fn replay_after_group(
         &mut self,
-        tokens: Vec<TexToken>,
+        mut tokens: Vec<TexToken>,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        if tokens.is_empty() {
+            return Ok(());
+        }
         self.callbacks.after_group_tokens -= tokens.len();
-        self.back_replay(tokens, false, origin)
+        self.prepare_replay(origin)?;
+        for token in tokens.iter_mut().rev() {
+            *token = self.alignment_back_token(*token);
+        }
+        // Unsave backs up the whole list. TeX's back_input first drops
+        // exhausted input, including the token that closed the group.
+        self.diagnostic_backup = None;
+        self.diagnostic_frame = None;
+        self.frames.push(InputFrame::BackedList {
+            tokens: tokens.into(),
+            index: 0,
+        });
+        Ok(())
     }
 
     pub(super) fn callbacks_refer_to_trace(&self, trace: u32) -> bool {

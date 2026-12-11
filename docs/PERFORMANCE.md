@@ -25,6 +25,47 @@ serialization benchmarks identify local bottlenecks; their ratios do not measure
 compiler speed. Initialization and the restored job must both remain visible:
 an in-memory format benchmark cannot stand in for a cold CLI invocation.
 
+## Fast Math macro expansion
+
+Fast Math now expands an initial macro definition or `\begingroup` directly.
+Previously it started parsing, threw an internal signal and restarted with
+expansion. Groups now allocate a macro map only when they define a name.
+The parser also checks the end of the input before reading past whitespace.
+Separate Node CPU profiles covered 151,800 calls to `renderToString` per
+build on inputs with macros. The tokenizer accounted for 258 of 1,196 samples
+before and 102 of 882 after switching from `matchAll` to a local regular
+expression loop.
+Macro expansion remained the largest cost on those inputs.
+
+On the [102 browser inputs](#fast-math-in-browsers), the median time per
+warmed `renderToString` call fell from 2.471 to 2.205 µs. The following
+measurements compare the TypeScript 5.1.6 builds against `ef563a0` on a
+shared Windows x64 Ryzen 9 3900X. Both modules ran in one Node 24.19.0
+process. Four warmup pairs preceded 15 measured pairs per workload. The
+modules alternated first position. Each cell gives the median and range
+of batch averages in microseconds per call.
+
+| Workload | Previous | Revised | Pairs with lower revised time |
+| --- | ---: | ---: | ---: |
+| 102 browser inputs | 2.471 (2.283–2.929) | 2.205 (2.041–2.611) | 13/15 |
+| Same inputs with a new numeric term per call | 4.013 (3.069–4.294) | 3.595 (2.892–3.872) | 14/15 |
+| 30 local macro formulas in both modes | 11.630 (10.215–14.489) | 9.357 (7.957–12.457) | 13/15 |
+| 144 [Node inputs](../packages/latech-fast-math/bench/corpus.mjs) without macros | 3.705 (3.213–4.567) | 3.719 (2.865–4.129) | 8/15 |
+
+Each batch repeated the browser corpus 400 times, the macro cases 110 times
+or the Node corpus 150 times. The timer included reading each result's length
+and a rotating character. The varied run also appended `+` and the zero-based
+call index to each source inside the timer. The output bytes matched for all
+40,800 varied expressions. In a separate 13-pair repeat the revised build
+took less time in 12 pairs for both browser workloads. The nonmacro run
+showed no clear change.
+
+In Chrome 158, warm string generation for the 102 inputs took 1.992 µs
+(1.760–2.050) before and 1.783 µs (1.702–1.934) after, with a lower time
+in 10 of 11 pairs. The corresponding `render` calls with forced layout took
+374 µs (294–462) and 370 µs (323–453). The revised layout was faster in
+five pairs. The string improvement did not establish a layout improvement.
+
 ## Fast Math in browsers
 
 The [offline comparison](../packages/latech-fast-math/README.md#compare-mathml-in-local-browsers)

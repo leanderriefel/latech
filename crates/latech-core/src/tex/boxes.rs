@@ -4,7 +4,7 @@
 //! by `\copy`; each copy retains an independent, mutable box header. Register
 //! saves and destructive extraction follow TeX's assignment levels.
 
-use super::diagnostics::MathError;
+use super::diagnostics::{IntegerRangeError, MathError};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::GlueParameter;
 use super::{
@@ -1409,9 +1409,10 @@ impl TexEngine<'_> {
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
                 if !(1..=32_767).contains(&value) {
-                    return Err(self
-                        .source_map
-                        .error(origin, "spacefactor must be 1..32767"));
+                    return self.recover_integer_range_error(
+                        IntegerRangeError::SpaceFactor(value),
+                        origin,
+                    );
                 }
                 self.boxes
                     .active

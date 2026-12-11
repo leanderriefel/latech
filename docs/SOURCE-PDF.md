@@ -1226,11 +1226,13 @@ slot once and retain the primitive's physical source origin.
 Scripts on a direct character nucleus move inside the accent. A single plain
 group such as `{x}` collapses to that character field; `{x_i}` stays a subformula.
 A lone accent group used as an ordinary nucleus is spliced into its parent, so
-later scripts still attach to the accent. Missing initial accent glyphs in an
-assigned TFM font retain the unaccented nucleus: tracing levels at most zero
-are quiet, levels 1/2 warn, and levels at least 3 fail before publication.
-Undefined families, non-TFM fonts and missing nucleus glyphs remain explicit
-errors; general math missing-character recovery is still unfinished.
+later scripts still attach to the accent. A missing accent glyph in an assigned
+TFM font leaves the nucleus intact. Other missing math characters leave
+empty fields. With `\tracinglostchars=1`, the warning follows the usual
+online tracing setting. Level 2 also reports it on the terminal outside
+batch mode. Nonpositive levels suppress it. Level 3 or higher raises an
+error that stops a strict job. Recovery modes continue with the empty field.
+Undefined families and non-TFM fonts have separate diagnostics.
 
 The runnable `examples/source-math/accents.tex` defines the accent macros from
 scratch. It uses the same ten font bindings, with explicit wide-accent and
@@ -1390,6 +1392,12 @@ whole-line `#` comments are allowed; duplicate names, empty text and invalid
 Unicode scalars fail. Mapping text cannot fabricate a missing font glyph.
 All three binding options share the same key precedence.
 
+The Type 1 reader recognizes binary helpers by their literal procedure
+bodies. Bitstream Charter declares its reader and assignment helper in
+`userdict` with `put` before opening `/Private`. Inside the private dictionary
+the helpers use `def`. The reader rejects unknown binary procedures. It
+does not run a PostScript interpreter to discover their behavior.
+
 The PDF embeds the original Type1 bytes. It preserves TFM glyph positions,
 sizes, kerning and glue independently of the program's PDF widths. ToUnicode
 maps retain logical ligature components: a composed `fi` extracts as `fi`, while
@@ -1446,9 +1454,15 @@ The driver parses short and long packets for 8-bit TFM slots. It validates
 design sizes, nonzero checksums and used widths, scales movement registers
 and rules in TeX units, and handles local font changes, nested packets,
 push, pop, set and put. Each used packet is compiled once per font instance.
-Specials follow the selected backend's policy. A packet cannot select the
-document paper size. A missing-glyph warning special therefore still fails
-on the native backend. Direct composites can extract as separate physical
+Some virtual fonts draw a rule for a missing glyph. When the packet consists
+of that rule and a standard missing-glyph warning, Latech paints the rule
+and records the first use of that font, slot and glyph in the source map.
+The CLI, language server and browser library report up to 256 distinct
+warnings per job. Exceeding that limit fails the job. A warning does not
+supply an outline or Unicode text for the missing character.
+
+Other specials follow the selected backend's policy. A packet cannot select
+the document paper size. Direct composites can extract as separate physical
 accent and base characters. Ligature components preserve source text, so
 two hyphens can extract as two hyphens even when they paint an en dash.
 

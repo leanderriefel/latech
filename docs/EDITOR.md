@@ -70,7 +70,7 @@ followed by another valid frame, while invalid framing ends the connection.
 | Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
 | Semantic tokens | Full and delta UTF-16 results for raw-source commands, comments, operators, and parameters. |
 | Citation keys | Completion, definition, and references for literal citations, bibliography resources, and inline bibliography items. |
-| Code actions | Quick fixes for obvious unmatched braces/brackets and environment endings. |
+| Code actions | Quick fixes for unmatched braces, brackets, environment endings, and misplaced package loads. |
 | `latech.compile` | Explicit PDF generation from captured open buffers on a bounded FIFO worker, to a caller-specified absolute output path. |
 
 Semantic token deltas edit the previous result's encoded integer array. The
@@ -127,7 +127,7 @@ The worker can finish its current parse or filesystem call first.
 ## Configure raw-source warnings
 
 Each rule defaults to `warning`. Use `off` to hide the warning or `error` to
-make it fail `latech check`. These settings leave syntax errors, quick fixes,
+make it fail `latech check`. These settings leave syntax errors, syntax fixes,
 citation diagnostics, and compiler messages unchanged.
 
 | Code | Warning |
@@ -182,6 +182,12 @@ parser does not execute classes, expand aliases, or infer implicit loads.
   `\RequirePackage` can precede the class. In the document body, this rule
   flags `\usepackage`, `\RequirePackage`, `\RequirePackageWithOptions`, and
   `\PassOptionsToPackage`.
+  The language server can move one standalone `\usepackage` or
+  `\RequirePackage` line just before `\begin{document}`. The fix preserves
+  indentation, simple options, and the original line ending. It requires a
+  complete document with only a class declaration in the preamble and plain
+  text before a misplaced load in the body. It skips package lists, trailing
+  comments, and version arguments. Disabling `L0015` hides this fix.
 - `L0016` compares simple, comma-separated options for `amsmath`, `color`,
   `geometry`, `graphics`, `graphicx`, `hyperref`, `inputenc`, and `natbib`.
   For example, `\usepackage{graphicx}\usepackage[draft]{graphicx}`
