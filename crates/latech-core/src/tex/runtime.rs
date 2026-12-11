@@ -43,6 +43,9 @@ pub(super) enum Command {
     Uniformdeviate,
     Etexversion,
     Etexrevision,
+    Pdftexversion,
+    Pdftexrevision,
+    Pdftexbanner,
     Currentgrouplevel,
     Currentgrouptype,
     Currentiflevel,
@@ -56,6 +59,12 @@ pub(super) enum Command {
     End,
     Dump,
 }
+pub(super) const PDFTEX_IDENTITY: [(&str, Command); 3] = [
+    ("pdftexversion", Command::Pdftexversion),
+    ("pdftexrevision", Command::Pdftexrevision),
+    ("pdftexbanner", Command::Pdftexbanner),
+];
+
 impl Command {
     pub(super) fn parameter(self) -> Option<u16> {
         match self {
@@ -69,7 +78,12 @@ impl Command {
     pub(super) fn expandable(self) -> bool {
         matches!(
             self,
-            Self::Jobname | Self::Creationdate | Self::Etexrevision | Self::Uniformdeviate
+            Self::Jobname
+                | Self::Creationdate
+                | Self::Etexrevision
+                | Self::Pdftexrevision
+                | Self::Pdftexbanner
+                | Self::Uniformdeviate
         )
     }
     pub(super) fn assignment(self) -> bool {
@@ -323,17 +337,41 @@ impl TexEngine<'_> {
         self.register_pdf_graphics_primitives();
         self.register_paragraph_primitives();
         self.register_discretionary_primitives();
-        for (name, command) in [("end", Command::End), ("dump", Command::Dump)] {
-            let id = self.intern(name);
-            let primitive = Primitive::Runtime(command);
-            self.bindings
-                .insert(Key::Control(id), Meaning::Primitive(primitive));
-            self.primitive_labels.push((primitive, id));
+        self.register_source_runtime("end", Command::End);
+        self.register_source_runtime("dump", Command::Dump);
+    }
+
+    fn register_source_runtime(&mut self, name: &str, command: Command) {
+        let id = self.intern(name);
+        let primitive = Primitive::Runtime(command);
+        self.bindings
+            .insert(Key::Control(id), Meaning::Primitive(primitive));
+        self.primitive_labels.push((primitive, id));
+    }
+
+    /// Make the pdfTeX 1.40.29 compatibility target visible to source packages.
+    /// Packages decide on a driver during initialization. The ordinary format
+    /// bindings retain that decision, including aliases and redefinitions.
+    pub fn enable_pdftex_compatibility(&mut self) -> Result<(), &'static str> {
+        if !self.runtime.initialization || self.raw_tokens != 0 || self.runtime.finished {
+            return Err("select pdfTeX compatibility before executing initialization source");
         }
+        if self.input_mode != super::TexInputMode::ClassicBytes {
+            return Err("pdfTeX compatibility requires classic-byte input");
+        }
+        if self.input_mode_locked {
+            return Ok(());
+        }
+        self.input_mode_locked = true;
+        for (name, command) in PDFTEX_IDENTITY {
+            self.register_source_runtime(name, command);
+        }
+        Ok(())
     }
     pub(super) fn runtime_integer(&self, command: Command) -> Option<i64> {
         match command {
             Command::Etexversion => Some(2),
+            Command::Pdftexversion => Some(140),
             Command::Currentgrouplevel => Some(self.group_depth() as i64),
             Command::Currentgrouptype => Some(
                 self.groups
@@ -443,6 +481,13 @@ impl TexEngine<'_> {
             }
             Command::Creationdate => self.runtime.creation_date.clone(),
             Command::Etexrevision => ".0".to_owned(),
+            Command::Pdftexrevision => "29".to_owned(),
+            Command::Pdftexbanner => concat!(
+                "This is Latech ",
+                env!("CARGO_PKG_VERSION"),
+                " (pdfTeX compatibility target 1.40.29)"
+            )
+            .to_owned(),
             Command::Jobname => {
                 let path = self.source_map.sources[self.source_map.main_source]
                     .path

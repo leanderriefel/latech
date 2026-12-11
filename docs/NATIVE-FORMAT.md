@@ -20,7 +20,7 @@ your PATH. Copy the initialization file so that the kernel can write
 $dist = 'D:/texlive/2026/texmf-dist'
 $var = 'D:/texlive/2026/texmf-var'
 Copy-Item -LiteralPath "$dist/tex/latex/tex-ini-files/pdflatex.ini" -Destination ./pdflatex.ini
-latech make-format pdflatex.ini --input-mode classic-bytes --max-tokens 512000000 `
+latech make-format pdflatex.ini --pdftex-compat --max-tokens 512000000 `
   --texmf-tree $var --texmf-tree $dist -o pdflatex.ltf
 ```
 
@@ -33,7 +33,7 @@ language sets can change the work required.
 Save this as `article.tex`.
 
 ```tex
-\documentclass[pdftex]{article}
+\documentclass{article}
 \begin{document}
 \section{An ordinary document}
 This paragraph includes a formula, $a^2+b^2=c^2$, and a second line.
@@ -46,11 +46,26 @@ latech source-pdf article.tex --format pdflatex.ltf `
   --max-tokens 32000000 -o article.pdf
 ```
 
-Use the `pdftex` class option with this format. Without an explicit selection,
-the installed expl3 kernel chooses the LuaTeX backend and fails when it tries
-to load a Lua module. To leave an existing document unchanged, compile a
-wrapper such as the following in the same directory. Grant the wrapper's
-AUX filename and any other outputs the job needs.
+### How LaTeX chooses the driver
+
+`--pdftex-compat` selects classic-byte input and exposes three primitives
+before any initialization source runs. The read-only integer
+`\pdftexversion` returns 140. The expandable `\pdftexrevision` returns
+the digits 29. The expandable `\pdftexbanner` identifies Latech and the
+pdfTeX 1.40.29 compatibility target. These values let the installed expl3
+kernel identify the driver. Package code can still require unsupported
+primitives. The job's `\pdfoutput` controls PDF versus DVI selection.
+
+The format retains these bindings, including aliases and redefinitions.
+The CLI, language server, and browser inherit them on replay. To enable
+this behavior on an older snapshot, recapture it. Passing
+`--pdftex-compat` with `--format` or `--input-mode unicode` is an error.
+
+Formats built with `--input-mode classic-bytes` alone keep Latech's default
+engine identity. In PDF mode the installed expl3 kernel then chooses LuaTeX.
+Use `\documentclass[pdftex]{article}` or compile a wrapper in the same
+directory to select the driver explicitly. Grant the wrapper's AUX filename
+and any other outputs the job needs.
 
 ```tex
 \ExplSyntaxOn\sys_load_backend:n{pdftex}\ExplSyntaxOff

@@ -148,8 +148,8 @@ linting and a successful raw scan do not establish execution compatibility.
 ## Remaining upstream blockers
 
 This milestone is not a complete TeX format loader or LaTeX implementation.
-An unchanged installed `iftex.sty` (2024/12/12 v1.0g) executes successfully. Its
-pdfTeX, XeTeX, and LuaTeX flags are false. Its `\ifetex` flag is true because it
+An unchanged installed `iftex.sty` (2024/12/12 v1.0g) executes successfully. By default
+its pdfTeX, XeTeX, and LuaTeX flags are false. Its `\ifetex` flag is true because it
 tests for `\numexpr`; this capability probe does not establish full e-TeX support.
 Executing its engine-requirement failure paths can reach missing I/O primitives.
 Successfully loading a file does not establish support for every macro it defines.
@@ -182,9 +182,9 @@ configured English pattern sources and upstream first-aid file it reaches
 the configured roots exclude Babel's `hyphen.cfg`. A separate
 [stock TeX Live 2026 capture](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
 executes unmodified `pdflatex.ini` with Babel and the installed multilingual
-patterns. Replaying a PDF job from that format needs an explicit backend
-selection. The real kernel's startup hook and a metadata job also execute
-successfully in memory.
+patterns. Capturing with `--pdftex-compat` lets expl3 select the PDF driver
+without changes to an ordinary article. The real kernel's startup hook and
+a metadata job also execute successfully in memory.
 In a separate restored job, the actual kernel loads a custom class through
 `\documentclass`, processes declared/default/requested options and runs its
 end-of-class hook. Unchanged installed `iftex.sty`, `keyval.sty`, `amsgen.sty`,
@@ -291,6 +291,15 @@ registers do not alter this frozen timestamp. `\shellescape` and
 `\pdfshellescape` are aliases of a read-only internal integer returning zero:
 this engine does not execute shell commands. These capability primitives do not
 make the engine identify as pdfTeX or XeTeX.
+
+## Select the pdfTeX compatibility target
+
+For source initialization in classic-byte mode, call
+`TexEngine::enable_pdftex_compatibility` before reading the first token.
+The engine registers version, revision and banner primitives for packages
+that choose a driver by engine identity. This choice locks the input mode
+and leaves output mode under source control. The default engine keeps these
+names undefined. See the [capture example](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format).
 
 ## Reusable in-memory formats
 

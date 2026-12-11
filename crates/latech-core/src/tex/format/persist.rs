@@ -163,9 +163,8 @@ impl TexFormat {
         let count = reader.count(4096, 8)?;
         let mut primitive_labels = reader.vector(count)?;
         for _ in 0..count {
-            primitive_labels.push((reader.primitive()?, reader.name_id()?));
+            primitive_labels.push(reader.primitive_label()?);
         }
-        reader.validate_primitive_labels(&primitive_labels)?;
         let mut ascii_catcodes = [CatCode::Other; 128];
         for code in &mut ascii_catcodes {
             *code = read_category(reader)?;
@@ -196,6 +195,7 @@ impl TexFormat {
             previous = Some(id);
         }
         let bindings = bindings::Bindings::decode_format(reader)?;
+        reader.validate_primitive_labels(input_mode)?;
         let count = reader.count(65_536, 10)?;
         let mut counts = reader.map(count)?;
         let mut previous = None;

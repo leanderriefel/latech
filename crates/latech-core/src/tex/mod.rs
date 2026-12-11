@@ -960,7 +960,11 @@ impl<'a> TexEngine<'a> {
             return Ok(());
         }
         if self.input_mode_locked {
-            return Err("input mode is fixed by the restored format");
+            return Err(if self.runtime.initialization {
+                "input mode is fixed by pdfTeX compatibility"
+            } else {
+                "input mode is fixed by the restored format"
+            });
         }
         if self.raw_tokens != 0
             || self.cursor != 0

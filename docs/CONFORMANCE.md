@@ -148,8 +148,9 @@ python scripts/conformance.py --suite upstream `
 
 The [native TeX Live 2026 capture](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
 now reaches the stock `pdflatex.ini` dump with the installed PDF settings.
-Automatic selection still picks the LuaTeX backend in PDF mode. The seven
-pinned native comparisons above use the DVI replay path.
+With `--pdftex-compat`, an unmodified article and a two-page German
+document loading Babel, amsmath, and amssymb both select the pdfTeX driver.
+The seven pinned native comparisons above use the DVI replay path.
 `m3plain001` reached the expansion provenance limit while loading expl3.
 `m3file002` reached the end of the DVI replay but omitted the file-open
 markers at baseline line 7. These two fixtures remain unadapted.

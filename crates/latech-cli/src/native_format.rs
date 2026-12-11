@@ -18,7 +18,7 @@ use std::{
 mod replay;
 pub(super) use replay::replay;
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,
@@ -57,15 +57,28 @@ pub(super) fn read_source_snapshot(
     })
 }
 
+pub(super) fn initialization_mode(
+    mode: Option<TexInputMode>,
+    pdftex_compat: bool,
+) -> Result<TexInputMode, &'static str> {
+    match (mode, pdftex_compat) {
+        (Some(TexInputMode::Unicode), true) => {
+            Err("--pdftex-compat conflicts with --input-mode unicode")
+        }
+        (_, true) => Ok(TexInputMode::ClassicBytes),
+        (mode, false) => Ok(mode.unwrap_or_default()),
+    }
+}
+
 pub(super) fn capture(
     init: &Path,
     roots: &[PathBuf],
     trees: &[Rc<TexLiveTree>],
     budget: Option<usize>,
-    mode: Option<TexInputMode>,
+    mode: TexInputMode,
     interaction: Option<TexInteractionMode>,
+    pdftex_compat: bool,
 ) -> Result<Captured, Box<dyn Error>> {
-    let mode = mode.unwrap_or_default();
     let source = read_source_snapshot(init, mode)?;
     let mut files = LocalFiles::new(init.parent().ok_or("initialization has no parent")?);
     for root in roots {
@@ -75,6 +88,9 @@ pub(super) fn capture(
         files.add_texmf_tree(Rc::clone(tree));
     }
     let mut engine = TexEngine::initialization_with_source(source, mode, &mut files)?;
+    if pdftex_compat {
+        engine.enable_pdftex_compatibility()?;
+    }
     engine.enable_format_capture()?;
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;
@@ -258,6 +274,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     let mut budget = None;
     let mut mode = None;
     let mut interaction = None;
+    let mut pdftex_compat = false;
     while let Some(option) = args.next() {
         match option.to_str() {
             Some("-o") if !output_seen => {
@@ -284,6 +301,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                 let value = args.next().ok_or("--max-tokens requires a count")?;
                 budget = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
             }
+            Some("--pdftex-compat") if !pdftex_compat => pdftex_compat = true,
             Some("--input-mode") if mode.is_none() => {
                 mode = Some(
                     match args.next().as_deref().and_then(|mode| mode.to_str()) {
@@ -305,7 +323,16 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         }
     }
     let input = fs::canonicalize(input)?;
-    let captured = capture(&input, &roots, &trees, budget, mode, interaction)?;
+    let mode = initialization_mode(mode, pdftex_compat)?;
+    let captured = capture(
+        &input,
+        &roots,
+        &trees,
+        budget,
+        mode,
+        interaction,
+        pdftex_compat,
+    )?;
     let bytes = captured.format.to_bytes()?;
     // Saving a format may publish its initialization's staged files once.
     // The primary snapshot must also protect every input retained by that

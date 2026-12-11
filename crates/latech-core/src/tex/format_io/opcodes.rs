@@ -39,14 +39,16 @@ pub(super) fn opcode(primitive: Primitive) -> Option<u32> {
         .find_map(|&(id, entry)| (entry == primitive).then_some(id))
 }
 
-pub(super) fn primitive(opcode: u32) -> Option<Primitive> {
-    let index = CATALOGUE
-        .binary_search_by_key(&opcode, |&(id, _)| id)
-        .ok()?;
-    Some(CATALOGUE[index].1)
-}
+// Wire IDs are dense. A removed opcode must keep its slot.
+const _: () = {
+    let mut index = 0;
+    while index < CATALOGUE.len() {
+        assert!(CATALOGUE[index].0 as usize == index);
+        index += 1;
+    }
+};
 
-pub(super) fn legacy_v4_primitive(opcode: u32) -> Option<Primitive> {
+pub(super) fn legacy_v4_opcode(opcode: u32) -> Option<u32> {
     // The pinned producer inserted savinghyphcodes before parindent.
     let stable = match opcode {
         0..=377 => opcode,
@@ -54,7 +56,7 @@ pub(super) fn legacy_v4_primitive(opcode: u32) -> Option<Primitive> {
         379..=457 => opcode - 1,
         _ => return None,
     };
-    primitive(stable)
+    Some(stable)
 }
 
 pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
@@ -718,4 +720,7 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
         464,
         Primitive::Parameter(ParameterCommand::Integer(PDF_PK_RESOLUTION)),
     ),
+    (465, Primitive::Runtime(RuntimeCommand::Pdftexversion)),
+    (466, Primitive::Runtime(RuntimeCommand::Pdftexrevision)),
+    (467, Primitive::Runtime(RuntimeCommand::Pdftexbanner)),
 ];

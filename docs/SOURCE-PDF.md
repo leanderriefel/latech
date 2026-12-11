@@ -233,10 +233,14 @@ Compile this source with the same `source-pdf` command as the PNG example.
 
 ## Use the stock LaTeX PDF graphics driver
 
-With the [stock TeX Live format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format),
-select `pdftex` as a class option. To select the driver for every job at
-capture time, use this custom `pdf-init.tex` initialization source. The saved
-job hook selects expl3's pdfTeX backend before LaTeX reads the class.
+Capture the [stock TeX Live format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+with `--pdftex-compat` to let LaTeX select the pdfTeX driver. The same
+option works on `source-pdf` with a fresh source job or `--init`. It selects
+classic-byte input. With `--format`, the snapshot supplies these settings.
+
+To select the driver on every job while keeping Latech's default identity,
+use this custom `pdf-init.tex` initialization source. The saved job hook
+selects expl3's pdfTeX backend before LaTeX reads the class.
 
 ```tex
 \pdfoutput=1

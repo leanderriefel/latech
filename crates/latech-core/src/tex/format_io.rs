@@ -324,8 +324,16 @@ pub(super) enum OpcodeOrder {
     LegacyV4,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrimitiveUse {
+    Absent,
+    Referenced,
+    Labelled,
+}
+
 pub(crate) struct Decoder<'a> {
     opcode_order: OpcodeOrder,
+    primitives: [PrimitiveUse; opcodes::CATALOGUE.len()],
     bytes: &'a [u8],
     cursor: usize,
     allocation: usize,
@@ -345,6 +353,7 @@ impl<'a> Decoder<'a> {
     pub(super) fn new(bytes: &'a [u8], opcode_order: OpcodeOrder) -> Self {
         Self {
             opcode_order,
+            primitives: [PrimitiveUse::Absent; opcodes::CATALOGUE.len()],
             bytes,
             cursor: 0,
             allocation: 0,
@@ -631,32 +640,66 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    pub(super) fn primitive(&mut self) -> Result<Primitive> {
-        let id = self.u32()?;
-        let primitive = match self.opcode_order {
-            OpcodeOrder::Durable => opcodes::primitive(id),
-            OpcodeOrder::LegacyV4 => opcodes::legacy_v4_primitive(id),
+    fn primitive_index(&mut self) -> Result<usize> {
+        let wire = self.u32()?;
+        let id = match self.opcode_order {
+            OpcodeOrder::Durable => Some(wire),
+            OpcodeOrder::LegacyV4 => opcodes::legacy_v4_opcode(wire),
         };
-        primitive.ok_or_else(|| "native format contains an unknown primitive opcode".into())
+        id.map(|id| id as usize)
+            .filter(|&index| index < opcodes::CATALOGUE.len())
+            .ok_or_else(|| "native format contains an unknown primitive opcode".into())
     }
 
-    pub(super) fn validate_primitive_labels(&self, labels: &[(Primitive, u32)]) -> Result<()> {
-        if labels
-            .iter()
-            .any(|&(primitive, _)| primitive == super::alignments::END_TEMPLATE)
-        {
+    pub(super) fn primitive_label(&mut self) -> Result<(Primitive, u32)> {
+        let index = self.primitive_index()?;
+        let primitive = opcodes::CATALOGUE[index].1;
+        if primitive == super::alignments::END_TEMPLATE {
             return self.fail("frozen alignment template has a public primitive label");
         }
+        let name = self.name_id()?;
+        if let Primitive::Runtime(command) = primitive
+            && let Some(&(canonical, _)) = super::runtime::PDFTEX_IDENTITY
+                .iter()
+                .find(|&&(_, item)| item == command)
+            && (self.source_map.names[name as usize] != canonical
+                || self.primitives[index] == PrimitiveUse::Labelled)
+        {
+            return self.fail("invalid pdfTeX compatibility label");
+        }
+        self.primitives[index] = PrimitiveUse::Labelled;
+        Ok((primitive, name))
+    }
+
+    // Saved contexts can reference primitives before the label table. Ordinary
+    // and active aliases follow it. Validate their union once all are decoded.
+    pub(super) fn validate_primitive_labels(&self, mode: super::TexInputMode) -> Result<()> {
+        let mut identity = 0;
         for &(opcode, primitive) in opcodes::CATALOGUE {
-            if opcode <= opcodes::LAST_REQUIRED_OPCODE
+            let usage = self.primitives[opcode as usize];
+            if (opcode <= opcodes::LAST_REQUIRED_OPCODE || usage == PrimitiveUse::Referenced)
+                && usage != PrimitiveUse::Labelled
                 && !matches!(
                     primitive,
                     Primitive::NoexpandRelax | super::alignments::END_TEMPLATE
                 )
-                && !labels.iter().any(|&(value, _)| value == primitive)
             {
                 return self.fail("primitive has no registered diagnostic label");
             }
+            if usage == PrimitiveUse::Labelled
+                && let Primitive::Runtime(command) = primitive
+                && super::runtime::PDFTEX_IDENTITY
+                    .iter()
+                    .any(|&(_, item)| item == command)
+            {
+                identity += 1;
+            }
+        }
+        if identity != 0
+            && (identity != super::runtime::PDFTEX_IDENTITY.len()
+                || mode != super::TexInputMode::ClassicBytes)
+        {
+            return self.fail("inconsistent pdfTeX compatibility metadata");
         }
         Ok(())
     }
@@ -671,7 +714,13 @@ impl<'a> Decoder<'a> {
                 Meaning::MathCharacter(value)
             }
             1 => Meaning::Font(self.font_id()?),
-            2 => Meaning::Primitive(self.primitive()?),
+            2 => {
+                let index = self.primitive_index()?;
+                if self.primitives[index] == PrimitiveUse::Absent {
+                    self.primitives[index] = PrimitiveUse::Referenced;
+                }
+                Meaning::Primitive(opcodes::CATALOGUE[index].1)
+            }
             3 => Meaning::Macro(self.macro_definition()?),
             4 => Meaning::Token(self.token_kind()?),
             5 => Meaning::CountRegister(self.register_id()?),

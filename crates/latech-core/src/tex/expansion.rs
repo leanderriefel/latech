@@ -415,7 +415,12 @@ impl TexEngine<'_> {
                     .iter()
                     .find(|(p, _)| p == primitive)
                     .map(|(_, id)| *id)
-                    .expect("registered primitive label");
+                    .ok_or_else(|| {
+                        self.source_map.error(
+                            self.source_map.main_origin(),
+                            "primitive has no registered diagnostic label",
+                        )
+                    })?;
                 format!("{escape}{}", self.name(id))
             }
             Some(Meaning::CountRegister(index)) => format!("{escape}count{index}"),
