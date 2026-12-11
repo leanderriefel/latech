@@ -889,7 +889,8 @@ impl TexEngine<'_> {
         self.end_group(GroupKind::Alignment, origin)?;
         let mut frame = self.alignments.frames.pop().expect("alignment frame");
         self.alignments.raw_state = frame.saved_state;
-        let displacement = if frame.display.is_some() {
+        let in_display = frame.display.is_some();
+        let displacement = if in_display {
             self.measurement_value(RegisterKind::Dimen, 42011).width
         } else {
             0
@@ -977,6 +978,9 @@ impl TexEngine<'_> {
             }
             let mut header = (*row.provisional).clone();
             header.unresolved_alignment = false;
+            if in_display {
+                header.mark_display();
+            }
             orientation.set_extent(&mut header, orientation.extent(&prototype));
             header.glue_set = prototype.glue_set;
             header.nodes = nodes.into();
@@ -1190,6 +1194,13 @@ impl TexEngine<'_> {
             self.alignments.raw_state -= brace_change(token.kind);
         }
         token
+    }
+
+    pub(super) fn alignment_discard_extra_right_brace(&mut self) {
+        if self.alignment_active() {
+            // TeX increments align_state even for a control sequence let to a brace.
+            self.alignments.raw_state += 1;
+        }
     }
 
     pub(super) fn alignment_begin_rescan(&mut self) -> i64 {

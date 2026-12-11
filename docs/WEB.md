@@ -37,6 +37,10 @@ Its build details identify the format and the chosen renderer. The bundle stays
 in the page's memory, so selecting the profile after a reload requires loading
 the bundle again.
 
+To reuse a profile 2 bundle, upgrade its snapshot with `latech upgrade-format`
+and replace the `.ltf` file before selecting the bundle in Workbench. See
+[the saved-format upgrade instructions](NATIVE-FORMAT.md#reuse-a-profile-2-snapshot).
+
 When the WASM engine supports format handles, the worker decodes the selected
 format once and reuses it across compile requests. Each request starts a fresh
 TeX job with the current project files and output grants. Replacing the bundle

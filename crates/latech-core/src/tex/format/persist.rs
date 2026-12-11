@@ -8,8 +8,8 @@ use crate::{
 };
 
 impl TexFormat {
-    /// Encode the snapshot with its original capture producer and execution
-    /// profiles. The resulting bytes use the current native wire version.
+    /// Encode the snapshot with its original capture provenance and its
+    /// selected replay profile, using the current native wire version.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut writer = Encoder::new();
         writer.raw(&[0; envelope::HEADER_BYTES])?;
@@ -31,7 +31,23 @@ impl TexFormat {
         bytes: &[u8],
         allocation_limit: usize,
     ) -> Result<Self, String> {
-        let (metadata, mut reader) = envelope::read(bytes, allocation_limit)?;
+        Self::read_bytes(bytes, envelope::LoadIntent::Replay, allocation_limit)
+    }
+
+    /// Reuse eligible profile 2 initialization state under current replay
+    /// semantics. The snapshot keeps its capture profile and producer.
+    /// This operation validates the stored state without running TeX.
+    /// Later jobs can behave differently from jobs run under profile 2.
+    pub fn upgrade_replay_from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::read_bytes(bytes, envelope::LoadIntent::Upgrade, MAX_DECODE_ALLOCATION)
+    }
+
+    fn read_bytes(
+        bytes: &[u8],
+        intent: envelope::LoadIntent,
+        allocation_limit: usize,
+    ) -> Result<Self, String> {
+        let (metadata, mut reader) = envelope::read(bytes, intent, allocation_limit)?;
         let format = Self::decode_payload(&mut reader, metadata)?;
         reader.finish()?;
         Ok(format)
@@ -133,11 +149,12 @@ impl TexFormat {
         if input_mode == TexInputMode::Unicode && !reader.source_map.raw_sources.is_empty() {
             return reader.fail("Unicode format contains a raw source snapshot");
         }
-        let fonts = fonts::State::decode_format(reader)?;
+        let capture = metadata.capture_profile();
+        let fonts = fonts::State::decode_format(reader, capture)?;
         let characters = characters::State::decode_format(reader)?;
         let measurements = dimensions::State::decode_format(reader)?;
         let hyphenation = hyphenation::State::decode_format(reader)?;
-        let boxes = boxes::State::decode_format(reader)?;
+        let boxes = boxes::State::decode_format(reader, capture)?;
         let latex = latex::State::decode_format(reader)?;
         let mut integer_parameters = [0; 6];
         for value in &mut integer_parameters {

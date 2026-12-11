@@ -708,29 +708,49 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn paragraph_glue_metrics(
-        &self,
-        spec: Glue,
-        origin: Origin,
-    ) -> Result<super::line_break::Widths, CompileError> {
-        if spec.shrink.order != 0 && spec.shrink.amount != 0 {
-            return Err(self.source_map.error(
-                origin,
-                "infinite glue shrinkage in paragraph; interactive TeX recovery is unavailable",
-            ));
+    fn make_paragraph_shrink_finite(
+        &mut self,
+        spec: &mut Glue,
+        glue_origin: Origin,
+        pending_diagnostic: &mut Option<Origin>,
+    ) -> Result<bool, CompileError> {
+        if spec.shrink.order == 0 || spec.shrink.amount == 0 {
+            return Ok(false);
         }
+        if let Some(paragraph_end) = pending_diagnostic.take() {
+            self.recover_paragraph_shrink(glue_origin, paragraph_end)?;
+        }
+        spec.shrink.order = 0;
+        Ok(true)
+    }
+
+    fn paragraph_margin_skip(
+        &mut self,
+        index: u16,
+        pending_diagnostic: &mut Option<Origin>,
+        origin: Origin,
+    ) -> Result<Glue, CompileError> {
+        let mut spec = self.measurement_value(RegisterKind::Skip, index);
+        if self.make_paragraph_shrink_finite(&mut spec, origin, pending_diagnostic)? {
+            self.replace_skip_preserving_level(index, spec, origin)?;
+        }
+        Ok(spec)
+    }
+
+    fn paragraph_glue_metrics(spec: Glue) -> super::line_break::Widths {
         let mut value = super::line_break::Widths {
             width: spec.width,
             shrink: spec.shrink.amount,
             ..Default::default()
         };
         value.stretch[usize::from(spec.stretch.order)] = spec.stretch.amount;
-        Ok(value)
+        value
     }
 
     fn source_paragraph_candidates(
-        &self,
-        nodes: &[BoxNode],
+        &mut self,
+        nodes: &mut [BoxNode],
+        pending_diagnostic: &mut Option<Origin>,
         origin: Origin,
     ) -> Result<
         (
@@ -745,7 +765,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "unable to allocate paragraph metrics")
         })?;
-        for node in nodes {
+        for node in nodes.iter_mut() {
             widths.push(match node {
                 BoxNode::Glyph(glyph) => Widths {
                     width: glyph.width,
@@ -768,7 +788,8 @@ impl TexEngine<'_> {
                     ..Default::default()
                 },
                 BoxNode::Glue { spec, origin, .. } => {
-                    self.paragraph_glue_metrics(*spec, *origin)?
+                    self.make_paragraph_shrink_finite(spec, *origin, pending_diagnostic)?;
+                    Self::paragraph_glue_metrics(*spec)
                 }
                 BoxNode::Discretionary {
                     replace, origin, ..
@@ -900,13 +921,22 @@ impl TexEngine<'_> {
             self.measurement_value(RegisterKind::Skip, GlueParameter::ParagraphFill.index()),
             origin,
         ));
-        let (mut widths, mut breaks) = self.source_paragraph_candidates(&nodes, origin)?;
-        let left = self.measurement_value(RegisterKind::Skip, GlueParameter::Left.index());
-        let right = self.measurement_value(RegisterKind::Skip, GlueParameter::Right.index());
-        let background = self
-            .paragraph_glue_metrics(left, origin)?
-            .checked_add(self.paragraph_glue_metrics(right, origin)?)
+        let mut pending_shrink_diagnostic = Some(origin);
+        let left = self.paragraph_margin_skip(
+            GlueParameter::Left.index(),
+            &mut pending_shrink_diagnostic,
+            origin,
+        )?;
+        let right = self.paragraph_margin_skip(
+            GlueParameter::Right.index(),
+            &mut pending_shrink_diagnostic,
+            origin,
+        )?;
+        let background = Self::paragraph_glue_metrics(left)
+            .checked_add(Self::paragraph_glue_metrics(right))
             .map_err(|error| self.source_map.error(origin, error.to_string()))?;
+        let (mut widths, mut breaks) =
+            self.source_paragraph_candidates(&mut nodes, &mut pending_shrink_diagnostic, origin)?;
         let hsize = self.measurement_value(RegisterKind::Dimen, 42002).width;
         let hangindent = self.measurement_value(RegisterKind::Dimen, 42012).width;
         let shape = if !self.boxes.paragraphs.shape.is_empty() {
@@ -965,7 +995,11 @@ impl TexEngine<'_> {
                     self.hyphenation.freeze_patterns();
                 }
                 if self.hyphenate_source_paragraph(&mut nodes, language, origin)? {
-                    (widths, breaks) = self.source_paragraph_candidates(&nodes, origin)?;
+                    (widths, breaks) = self.source_paragraph_candidates(
+                        &mut nodes,
+                        &mut pending_shrink_diagnostic,
+                        origin,
+                    )?;
                 }
                 parameters.threshold = self.count_value(41001);
                 let emergency = self.measurement_value(RegisterKind::Dimen, 42015).width;

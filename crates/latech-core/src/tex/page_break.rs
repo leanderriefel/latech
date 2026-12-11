@@ -748,7 +748,7 @@ impl State {
 pub(super) fn node_type(node: &BoxNode) -> i64 {
     match node {
         BoxNode::Glyph(glyph) => {
-            if glyph.components.is_some() {
+            if glyph.ligature_components().is_some() {
                 7
             } else {
                 0

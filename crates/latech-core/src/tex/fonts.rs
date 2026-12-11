@@ -1,8 +1,9 @@
 //! Native font identities and TeX font metrics. A TFM never substitutes a visual face.
 
-use super::boxes::FontGlyph;
+use super::boxes::{FontGlyph, GlyphComponents};
 use super::diagnostics::IntegerRangeError;
 use super::dimensions::{Flex, Glue};
+use super::format::CaptureProfile;
 use super::format_io::{Decoder, Encoder, Result as FormatResult, SharedKind};
 use super::{
     CatCode, Key, Meaning, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
@@ -14,13 +15,54 @@ use std::{
     rc::Rc,
 };
 
+use super::diagnostics::{ErrorRecovery, FontMetricError};
+
 const UNITY: i64 = 65536;
 const MAX_FONT_SIZE: i64 = (1 << 27) - 1;
+const FONT_SIZE_ERROR: &str = "font size must be positive and below 2048pt";
 const MAX_FONTS: usize = 1024;
 // expl3 implements integer arrays through genuine font parameters, including
 // 65,536-entry regex tables. Keep both a per-font and a whole-job storage bound.
 const MAX_PARAMETERS: usize = 2_097_152;
 const MAX_PARAMETER_SLOTS: usize = 4_194_304;
+
+#[derive(Clone, Copy)]
+enum FontSize {
+    At(i64),
+    Scaled(i64),
+}
+
+impl FontSize {
+    fn resolve(self, design: i64) -> i64 {
+        match self {
+            Self::At(size) => size,
+            Self::Scaled(scale) => ((i128::from(design) * i128::from(scale)) / 1000) as i64,
+        }
+    }
+
+    fn diagnostic_suffix(self) -> String {
+        match self {
+            Self::At(size) => format!(" at {}pt", super::dimensions::print_scaled(size)),
+            Self::Scaled(1000) => String::new(),
+            Self::Scaled(scale) => format!(" scaled {scale}"),
+        }
+    }
+}
+
+enum FontFaceLoad {
+    Loaded(usize),
+    Unavailable {
+        reason: FontMetricError,
+        recovery: ErrorRecovery,
+    },
+}
+
+fn font_name_without_extension(name: &str) -> &str {
+    let start = name.rfind(['/', '\\']).map_or(0, |separator| separator + 1);
+    name[start..]
+        .rsplit_once('.')
+        .map_or(name, |(stem, _)| &name[..start + stem.len()])
+}
 
 /// Immutable visual-resource identity for a source font. A metric table is not
 /// a paintable face; a driver must explicitly bind it to a compatible program.
@@ -227,7 +269,10 @@ impl State {
         e.bool(self.initialized)
     }
 
-    pub(super) fn decode_format(d: &mut Decoder<'_>) -> FormatResult<Self> {
+    pub(super) fn decode_format(
+        d: &mut Decoder<'_>,
+        capture: CaptureProfile,
+    ) -> FormatResult<Self> {
         let count = d.count(MAX_FONTS, 2)?;
         if count == 0 {
             return d.fail("font state has no null face");
@@ -299,9 +344,12 @@ impl State {
                 Face::Tfm(tfm) => tfm.design_size_sp(),
                 Face::Resident { .. } => 10 * UNITY,
             };
+            if index == 0 && capture == CaptureProfile::Profile2 && identifier != "nullfont" {
+                return d.fail("profile 2 snapshot has an invalid null font identifier");
+            }
             if design_size != expected_design
                 || (index == 0
-                    && (face != 0 || size != 0 || name != "nullfont" || identifier != "nullfont"))
+                    && (face != 0 || size != 0 || name != "nullfont" || identifier.is_empty()))
                 || (index != 0 && (face == 0 || !(1..=MAX_FONT_SIZE).contains(&size)))
             {
                 return d.fail("invalid font size, design size, or null font");
@@ -630,14 +678,11 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<u16, CompileError> {
         if !(1..=MAX_FONT_SIZE).contains(&size) {
-            return Err(self
-                .source_map
-                .error(origin, "font size must be positive and below 2048pt"));
+            return Err(self.source_map.error(origin, FONT_SIZE_ERROR));
         }
-        let base = name.rsplit(['/', '\\']).next().unwrap_or(&name);
-        let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
-        let identity = format!("{}{}", &name[..name.len() - base.len()], stem);
-        let cache_key = (face, size, frontend, identity);
+        let identity = font_name_without_extension(&name);
+        let stem = identity.rsplit(['/', '\\']).next().unwrap_or(identity);
+        let cache_key = (face, size, frontend, identity.to_owned());
         if let Some(id) = self.fonts.font_ids.get(&cache_key) {
             return Ok(*id);
         }
@@ -913,66 +958,146 @@ impl TexEngine<'_> {
         }
         self.host_filename(name, origin)
     }
-    fn load_font_face(&mut self, name: &str, origin: Origin) -> Result<usize, CompileError> {
-        if let Some(id) = self.fonts.face_ids.get(name) {
-            return Ok(*id);
+    fn scan_font_size(&mut self, resident: bool, origin: Origin) -> Result<FontSize, CompileError> {
+        if self.measurement_keyword("at", origin)? {
+            let at = self.read_dimension(origin)?;
+            if (1..=MAX_FONT_SIZE).contains(&at) {
+                return Ok(FontSize::At(at));
+            }
+            if !resident && let Some(recovery) = self.runtime.active_error_recovery() {
+                self.report_improper_font_at_size(at, recovery, origin)?;
+                return Ok(FontSize::At(10 * UNITY));
+            }
+            return Err(self.source_map.error(origin, FONT_SIZE_ERROR));
         }
-        let requested = if name.to_ascii_lowercase().ends_with(".ttf") {
-            name.to_owned()
+        let scale = if self.measurement_keyword("scaled", origin)? {
+            self.read_integer(origin)?
         } else {
-            let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
-            format!("{}{}.tfm", &name[..name.len() - base.len()], stem)
+            1000
         };
-        let parent = self.source_map.sources[self.physical_source_index()]
-            .path
-            .clone();
-        let data = self
-            .provider
-            .as_mut()
-            .ok_or_else(|| {
+        if (1..=32768).contains(&scale) {
+            Ok(FontSize::Scaled(scale))
+        } else {
+            self.recover_integer_range_error(IntegerRangeError::FontScale(scale), origin)?;
+            Ok(FontSize::Scaled(1000))
+        }
+    }
+
+    fn load_font_face(
+        &mut self,
+        name: &str,
+        resident: bool,
+        size: FontSize,
+        parent: usize,
+        origin: Origin,
+    ) -> Result<FontFaceLoad, CompileError> {
+        let metric_recovery = if resident {
+            None
+        } else {
+            self.runtime.active_error_recovery()
+        };
+        let known = self.fonts.face_ids.get(name).copied();
+        let mut parsed = None;
+        let id = if let Some(id) = known {
+            id
+        } else {
+            let requested = if resident {
+                name.to_owned()
+            } else {
+                format!("{}.tfm", font_name_without_extension(name))
+            };
+            let parent = self.source_map.sources[parent].path.clone();
+            let provider = self.provider.as_mut().ok_or_else(|| {
                 self.source_map
                     .error(origin, "font file loading requires an input provider")
-            })?
-            .load_binary(&parent, &requested)
-            .map_err(|e| self.source_map.error(origin, e))?;
-        if let Some(id) = self.fonts.face_ids.get(&data.path).copied() {
-            self.fonts.face_ids.insert(name.to_owned(), id);
-            return Ok(id);
-        }
-        if data.data.len() > super::MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
-            return Err(self
-                .source_map
-                .error(origin, "binary font input byte budget exceeded"));
-        }
-        if self.fonts.faces.len() >= MAX_FONTS {
-            return Err(self.source_map.error(origin, "font face limit exceeded"));
-        }
-        self.input_bytes += data.data.len();
-        self.source_map.binary_sources.push(BinarySource {
-            path: data.path.clone(),
-            byte_len: data.data.len(),
-            loaded_from: origin,
-        });
-        let face = if requested.to_ascii_lowercase().ends_with(".ttf") {
-            let font = Font::parse(&data.data).map_err(|e| self.source_map.error(origin, e))?;
-            Face::Resident {
-                units: font.units_per_em(),
-                x_height: font.x_height(),
-                space: font.glyph(' ').map_or(0, |g| g.advance),
-                data: Rc::clone(&data.data),
-                bundled: None,
-                glyphs: RefCell::new(HashMap::new()),
+            })?;
+            let data = if let Some(recovery) = metric_recovery {
+                let Some(data) = provider
+                    .try_load_binary(&parent, &requested)
+                    .map_err(|error| self.source_map.error(origin, error))?
+                else {
+                    return Ok(FontFaceLoad::Unavailable {
+                        reason: FontMetricError::Missing,
+                        recovery,
+                    });
+                };
+                data
+            } else {
+                provider
+                    .load_binary(&parent, &requested)
+                    .map_err(|error| self.source_map.error(origin, error))?
+            };
+
+            if let Some(id) = self.fonts.face_ids.get(&data.path).copied() {
+                id
+            } else {
+                if data.data.len() > super::MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
+                    return Err(self
+                        .source_map
+                        .error(origin, "binary font input byte budget exceeded"));
+                }
+                if self.fonts.faces.len() >= MAX_FONTS {
+                    return Err(self.source_map.error(origin, "font face limit exceeded"));
+                }
+                self.input_bytes += data.data.len();
+                self.source_map.binary_sources.push(BinarySource {
+                    path: data.path.clone(),
+                    byte_len: data.data.len(),
+                    loaded_from: origin,
+                });
+                let face = if resident {
+                    let font = Font::parse(&data.data)
+                        .map_err(|error| self.source_map.error(origin, error))?;
+                    Face::Resident {
+                        units: font.units_per_em(),
+                        x_height: font.x_height(),
+                        space: font.glyph(' ').map_or(0, |glyph| glyph.advance),
+                        data: Rc::clone(&data.data),
+                        bundled: None,
+                        glyphs: RefCell::new(HashMap::new()),
+                    }
+                } else {
+                    match Tfm::parse(&data.data) {
+                        Ok(tfm) => Face::Tfm(tfm),
+                        Err(error) => {
+                            let Some(recovery) = metric_recovery else {
+                                return Err(self.source_map.error(origin, error));
+                            };
+                            return Ok(FontFaceLoad::Unavailable {
+                                reason: FontMetricError::Malformed,
+                                recovery,
+                            });
+                        }
+                    }
+                };
+                parsed = Some((data.path, face));
+                self.fonts.faces.len()
             }
-        } else {
-            Face::Tfm(Tfm::parse(&data.data).map_err(|e| self.source_map.error(origin, e))?)
         };
-        let id = self.fonts.faces.len();
-        self.fonts.faces.push(face);
-        self.fonts.face_paths.push(Some(data.path.clone()));
-        self.fonts.face_ids.insert(data.path, id);
-        self.fonts.face_ids.insert(name.to_owned(), id);
-        Ok(id)
+        if let Some(recovery) = metric_recovery {
+            let face = match &parsed {
+                Some((_, face)) => face,
+                None => &self.fonts.faces[id],
+            };
+            if let Face::Tfm(tfm) = face {
+                let size = size.resolve(tfm.design_size_sp());
+                if (1..=MAX_FONT_SIZE).contains(&size) && !tfm.zero_metrics_at_size(size) {
+                    return Ok(FontFaceLoad::Unavailable {
+                        reason: FontMetricError::Malformed,
+                        recovery,
+                    });
+                }
+            }
+        }
+        if let Some((path, face)) = parsed {
+            self.fonts.faces.push(face);
+            self.fonts.face_paths.push(Some(path.clone()));
+            self.fonts.face_ids.insert(path, id);
+        }
+        if known.is_none() {
+            self.fonts.face_ids.insert(name.to_owned(), id);
+        }
+        Ok(FontFaceLoad::Loaded(id))
     }
     pub(super) fn execute_font(
         &mut self,
@@ -998,40 +1123,42 @@ impl TexEngine<'_> {
                 // and size, so recursive use cannot expand its old meaning.
                 self.assign_meaning(key, Meaning::Font(0), global);
                 let identifier = match target.kind {
+                    TexTokenKind::Control(id) if self.name(id).is_empty() => "FONT".into(),
                     TexTokenKind::Control(id) => self.name(id).to_owned(),
-                    TexTokenKind::Active(c) => c.to_string(),
+                    TexTokenKind::Active(c) => format!("FONT{c}"),
                     _ => unreachable!(),
                 };
                 self.consume_optional_equals()?;
                 let name = self.scan_font_filename(origin)?;
-                let face = self.load_font_face(&name, origin)?;
-                let design = match &self.fonts.faces[face] {
-                    Face::Tfm(tfm) => tfm.design_size_sp(),
-                    _ => 10 * UNITY,
-                };
-                let size = if self.measurement_keyword("at", origin)? {
-                    self.read_dimension(origin)?
-                } else if self.measurement_keyword("scaled", origin)? {
-                    let scale = self.read_integer(origin)?;
-                    let scale = if (1..=32768).contains(&scale) {
-                        scale
-                    } else {
-                        self.recover_integer_range_error(
-                            IntegerRangeError::FontScale(scale),
+                let parent = self.physical_source_index();
+                let resident = name.to_ascii_lowercase().ends_with(".ttf");
+                let size = self.scan_font_size(resident, origin)?;
+                let id = match self.load_font_face(&name, resident, size, parent, origin)? {
+                    FontFaceLoad::Loaded(face) => {
+                        let design = match &self.fonts.faces[face] {
+                            Face::Tfm(tfm) => tfm.design_size_sp(),
+                            _ => 10 * UNITY,
+                        };
+                        self.font_instance(
+                            face,
+                            size.resolve(design),
+                            name,
+                            identifier.clone(),
+                            false,
                             origin,
-                        )?;
-                        1000
-                    };
-                    ((i128::from(design) * i128::from(scale)) / 1000) as i64
-                } else {
-                    design
+                        )?
+                    }
+                    FontFaceLoad::Unavailable { reason, recovery } => {
+                        let mut specification = String::new();
+                        self.append_write_token(&mut specification, target.kind, false, false);
+                        specification.push('=');
+                        specification.push_str(font_name_without_extension(&name));
+                        specification.push_str(&size.diagnostic_suffix());
+                        self.report_font_metric_error(specification, reason, recovery, origin)?;
+                        0
+                    }
                 };
-                let id = self.font_instance(face, size, name, identifier, false, origin)?;
-                self.fonts.fonts[usize::from(id)].identifier = match target.kind {
-                    TexTokenKind::Control(id) => self.name(id).to_owned(),
-                    TexTokenKind::Active(c) => c.to_string(),
-                    _ => unreachable!(),
-                };
+                self.fonts.fonts[usize::from(id)].identifier = identifier;
                 self.assign_meaning(key, Meaning::Font(id), global);
                 Ok(())
             }
@@ -1566,7 +1693,7 @@ impl TexEngine<'_> {
             slots.push(Slot::Boundary);
         }
         for glyph in word {
-            let parts = glyph.components.as_deref();
+            let parts = glyph.ligature_components();
             let originals = parts.unwrap_or(std::slice::from_ref(glyph));
             let root = originals.first().map(|first| {
                 let index = components.len();
@@ -1840,7 +1967,7 @@ impl TexEngine<'_> {
                                 }
                             }
                         }
-                        value.components = Some(originals.into());
+                        value.components = GlyphComponents::Ligature(originals.into());
                     }
                     Some(BoxNode::Glyph(value))
                 }
@@ -1942,7 +2069,7 @@ impl TexEngine<'_> {
             italic: values[3],
             size: font.size,
             origin,
-            components: None,
+            components: GlyphComponents::None,
             left_boundary_hit: false,
             right_boundary_hit: false,
         })

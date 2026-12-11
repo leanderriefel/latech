@@ -7,8 +7,8 @@ use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
 use crate::source_images::{FormImports, PageImages};
 use latech_core::{
-    Origin, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage,
-    Type1Font, Type1Program,
+    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfVersion, ShippedGlyphComponent, ShippedItem,
+    ShippedLayoutError, ShippedPage, SourceImage, Type1Font, Type1Program,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,7 @@ const MAX_RETAINED_CONTENT_BYTES: usize = 1024 * 1024;
 pub struct SourcePdfPages {
     pages: Vec<ShippedPage>,
     cache: DisplayLists,
+    pub(crate) version: Option<PdfVersion>,
     pub(crate) attachment_inputs: AttachmentInputs,
 }
 
@@ -42,6 +43,7 @@ impl SourcePdfPages {
         Self {
             pages,
             cache: DisplayLists::default(),
+            version: None,
             attachment_inputs: AttachmentInputs::default(),
         }
     }
@@ -88,6 +90,7 @@ impl SourcePdfPages {
         render_cached(
             &self.pages,
             &mut self.cache,
+            self.version,
             fonts,
             options,
             special_handler,
@@ -188,9 +191,9 @@ pub struct SourceType1Font<'a> {
     pub glyphs: &'a BTreeMap<char, SourceGlyphMapping>,
 }
 
-/// Paper and driver offsets, in TeX scaled points (72.27 pt per inch).
-/// Coordinates in a shipout's display list start at its top-left corner. Each
-/// page's captured TeX hoffset/voffset are added to these driver origin offsets.
+/// Physical paper and logical driver offsets, in TeX scaled points (72.27 pt per inch).
+/// Display-list coordinates start at the box's top-left corner. Native output adds
+/// the page's TeX offsets to its PDF origin before scaling.
 #[derive(Clone, Copy, Debug)]
 pub struct SourcePdfOptions {
     /// Explicit width override. An omitted native width follows the source
@@ -198,7 +201,9 @@ pub struct SourcePdfOptions {
     pub page_width_sp: Option<i64>,
     /// Explicit height override, with the same fallback policy as width.
     pub page_height_sp: Option<i64>,
+    /// Fallback horizontal origin. An assigned native PDF origin takes precedence.
     pub offset_x_sp: i64,
+    /// Fallback vertical origin, measured from the top of the paper.
     pub offset_y_sp: i64,
 }
 
@@ -207,8 +212,8 @@ impl Default for SourcePdfOptions {
         Self {
             page_width_sp: None,
             page_height_sp: None,
-            offset_x_sp: 4_736_287,
-            offset_y_sp: 4_736_287,
+            offset_x_sp: DEFAULT_PDF_ORIGIN_SP,
+            offset_y_sp: DEFAULT_PDF_ORIGIN_SP,
         }
     }
 }
@@ -425,6 +430,7 @@ pub fn render_source_with_specials(
     render_cached(
         pages,
         &mut DisplayLists::default(),
+        None,
         fonts,
         options,
         special_handler,
@@ -440,14 +446,16 @@ pub(crate) struct PaintedSourcePages {
 fn render_cached(
     pages: &[ShippedPage],
     cache: &mut DisplayLists,
+    version: Option<PdfVersion>,
     fonts: &[SourceType1Font<'_>],
     options: SourcePdfOptions,
     special_handler: &mut dyn SourceSpecialHandler,
 ) -> Result<PaintedSourcePages, String> {
     Geometry::new(
-        options.configured_size_sp(),
+        options.configured_size_sp().map(|sp| sp as f64 * SP_TO_BP),
         options.offset_x_sp,
         options.offset_y_sp,
+        SP_TO_BP,
     )?;
     if pages.is_empty() {
         return Err("source PDF requires at least one shipped page".into());
@@ -674,7 +682,7 @@ fn render_cached(
     for _ in pages {
         page_objects.push((allocate_id(&mut next_id)?, allocate_id(&mut next_id)?));
     }
-    let mut pdf = Pdf::new();
+    let mut pdf = Pdf::new(version);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut tree = Vec::new();
     put!(tree, "<< /Type /Pages /Count {} /Kids [", pages.len());
@@ -730,7 +738,7 @@ fn render_cached(
                     let (bank, code) = (index / 256, index % 256);
                     let font_id = face.banks[bank].0;
                     resources.insert(font_id);
-                    let size = *size_sp as f64 * SP_TO_BP;
+                    let size = geometry.length(*size_sp);
                     if !size.is_finite() || size <= 0.0 || size > f64::from(MAX_PAGE_POINTS) {
                         return Err(format!(
                             "invalid source font size on page {}",
@@ -748,10 +756,10 @@ fn render_cached(
                     // Reuse only exact command fragments within this render.
                     // Position validation and the backend callback still run for
                     // every glyph; signed zero keeps its original PDF spelling.
-                    if text_font != Some((font_id, *size_sp)) {
+                    if text_font != Some((font_id, size.to_bits())) {
                         text_prefix.clear();
                         put!(text_prefix, "BT /F{font_id} {size:.10} Tf 1 0 0 1 ");
-                        text_font = Some((font_id, *size_sp));
+                        text_font = Some((font_id, size.to_bits()));
                     }
                     if text_baseline != Some(y.to_bits()) {
                         text_baseline_pdf.clear();
@@ -789,8 +797,8 @@ fn render_cached(
                         .checked_add(*height_sp)
                         .ok_or("source rule coordinate overflow")?;
                     let (x, y) = geometry.position(*x_sp, bottom)?;
-                    let width = *width_sp as f64 * SP_TO_BP;
-                    let height = *height_sp as f64 * SP_TO_BP;
+                    let width = geometry.length(*width_sp);
+                    let height = geometry.length(*height_sp);
                     if width <= 0.0
                         || height <= 0.0
                         || width > f64::from(MAX_PAGE_POINTS) * 2.0
@@ -827,8 +835,8 @@ fn render_cached(
                         .checked_add(*height_sp)
                         .ok_or("source image coordinate overflow")?;
                     let (x, y) = geometry.position(*x_sp, bottom)?;
-                    let width = *width_sp as f64 * SP_TO_BP;
-                    let height = *height_sp as f64 * SP_TO_BP;
+                    let width = geometry.length(*width_sp);
+                    let height = geometry.length(*height_sp);
                     if width <= 0.0
                         || height <= 0.0
                         || width > f64::from(MAX_PAGE_POINTS) * 2.0
@@ -1167,6 +1175,7 @@ struct Geometry {
     height: f64,
     x_offset: i64,
     y_offset: i64,
+    sp_to_bp: f64,
 }
 impl Geometry {
     fn for_page(
@@ -1174,34 +1183,45 @@ impl Geometry {
         page: &ShippedPage,
         use_pdf_page_dimensions: bool,
     ) -> Result<Self, String> {
-        let x_offset = options
-            .offset_x_sp
+        let [h_origin, v_origin] = if use_pdf_page_dimensions {
+            page.pdf_origins_sp
+        } else {
+            [None; 2]
+        };
+        let x_offset = h_origin
+            .unwrap_or(options.offset_x_sp)
             .checked_add(page.hoffset_sp)
             .ok_or("source PDF hoffset overflow")?;
-        let y_offset = options
-            .offset_y_sp
+        let y_offset = v_origin
+            .unwrap_or(options.offset_y_sp)
             .checked_add(page.voffset_sp)
             .ok_or("source PDF voffset overflow")?;
-        let [mut width, mut height] = options.configured_size_sp();
+        let magnification = f64::from(page.magnification().per_thousand())
+            / f64::from(Magnification::NORMAL.per_thousand());
+        let sp_to_bp = SP_TO_BP * magnification;
+        let [mut width, mut height] = options.configured_size_sp().map(|sp| sp as f64 * SP_TO_BP);
         if use_pdf_page_dimensions
             && let Some([source_width, source_height]) = page.pdf_page_dimensions_sp
         {
             if options.page_width_sp.is_none() {
-                width = page_dimension(source_width, page.width_sp, x_offset)?;
+                width = page_dimension(source_width, page.width_sp, x_offset)? as f64 * sp_to_bp;
             }
             if options.page_height_sp.is_none() {
                 let extent = page
                     .height_sp
                     .checked_add(page.depth_sp)
                     .ok_or("source PDF page height overflow")?;
-                height = page_dimension(source_height, extent, y_offset)?;
+                height = page_dimension(source_height, extent, y_offset)? as f64 * sp_to_bp;
             }
         }
-        Self::new([width, height], x_offset, y_offset)
+        Self::new([width, height], x_offset, y_offset, sp_to_bp)
     }
-    fn new([width_sp, height_sp]: [i64; 2], x_offset: i64, y_offset: i64) -> Result<Self, String> {
-        let width = width_sp as f64 * SP_TO_BP;
-        let height = height_sp as f64 * SP_TO_BP;
+    fn new(
+        [width, height]: [f64; 2],
+        x_offset: i64,
+        y_offset: i64,
+        sp_to_bp: f64,
+    ) -> Result<Self, String> {
         if width <= 0.0
             || height <= 0.0
             || width > f64::from(MAX_PAGE_POINTS)
@@ -1214,22 +1234,25 @@ impl Geometry {
             height,
             x_offset,
             y_offset,
+            sp_to_bp,
         };
         value.position(0, 0)?;
         Ok(value)
+    }
+    fn length(&self, sp: i64) -> f64 {
+        sp as f64 * self.sp_to_bp
     }
     fn position(&self, x: i64, y: i64) -> Result<(f64, f64), String> {
         let x = self
             .x_offset
             .checked_add(x)
-            .ok_or("source PDF x coordinate overflow")? as f64
-            * SP_TO_BP;
-        let y = self.height
-            - self
-                .y_offset
-                .checked_add(y)
-                .ok_or("source PDF y coordinate overflow")? as f64
-                * SP_TO_BP;
+            .ok_or("source PDF x coordinate overflow")?;
+        let y = self
+            .y_offset
+            .checked_add(y)
+            .ok_or("source PDF y coordinate overflow")?;
+        let x = self.length(x);
+        let y = self.height - self.length(y);
         if x.abs() > f64::from(MAX_PAGE_POINTS) * 2.0 || y.abs() > f64::from(MAX_PAGE_POINTS) * 2.0
         {
             return Err("source PDF coordinate exceeds PDF geometry limits".into());

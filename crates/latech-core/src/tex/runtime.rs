@@ -170,7 +170,13 @@ impl TexEngine<'_> {
     /// query, an out-of-range file stream index, or a horizontal box in an
     /// insertion class, infinite shrink on an insertion skip, or an occupied
     /// box 255 before page output or after an output routine. It reports and
-    /// saturates an out-of-range scanned dimension.
+    /// saturates an out-of-range scanned dimension. It deletes a math list
+    /// with insufficient math fonts and recovers a missing second math shift
+    /// after a display. It discards an extra closing brace at the outer level
+    /// of a formula and uses the digit `0` for an improper
+    /// alphabetic constant. It makes infinite paragraph glue shrinkage finite.
+    /// It uses nullfont when a TeX metric is missing or malformed and uses 10pt
+    /// after an invalid font at-size.
     /// During initialization, this also recovers
     /// from bad `\patterns` tokens, nonletters, duplicates, and late loads.
     /// A snapshot retains its interaction value without retaining host opt-in.
@@ -395,6 +401,8 @@ impl TexEngine<'_> {
                 if !self.end_source_pages(origin)? {
                     return Ok(());
                 }
+                self.finish_pdf_output(origin)?;
+                self.trace_input_end_job()?;
                 self.runtime.finished = true;
                 Ok(())
             }

@@ -46,11 +46,11 @@ same process.
 Pass `--interaction=nonstopmode` or `--interaction=scrollmode` to keep running
 after a well-formed `\errmessage`, an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`, a missing register index in a shorthand
-definition, a missing operand for `\number` or `\romannumeral`, a glue order
-above `filll`, a standalone last-item query, a horizontal box in an
-insertion class, infinite shrink on an insertion skip, an occupied box 255
-before page output or after an output routine, or an out-of-range scanned
-dimension.
+definition, a missing operand in an integer assignment or in `\number` or
+`\romannumeral`, a glue order above `filll`, a standalone last-item query, a
+horizontal box in an insertion class, infinite shrink on an insertion skip,
+an occupied box 255 before page output or after an output routine, or an
+out-of-range scanned dimension.
 A completed replay can publish authorized auxiliary files and exits with
 status 1 when it reports a recovered error.
 
@@ -89,7 +89,7 @@ initialization retains that ordinary macro text. Earlier snapshots remain
 provenance and protected inputs; their old stream/generated roles grant no
 permission to overwrite them in a later job.
 
-## Compatibility and bounded loading
+## Wire format and compatibility
 
 Version 5 uses fixed-width little-endian fields and explicit primitive
 opcodes. The 76-byte header contains the native signature, wire version
@@ -98,38 +98,52 @@ opcodes. The 76-byte header contains the native signature, wire version
 checksum over the preceding header fields and payload.
 
 The capture profile identifies the contract for state saved at `\dump`.
-The replay profile identifies the execution semantics for jobs started from
-that state. This implementation supports capture and replay profile 2.
-Profile 2 captures per-language lowercase hyphenation codes and retains the
-conditional and named glue nodes. A change to captured state or observable
-replay behavior requires a new
-profile or an implementation that preserves the existing profile. Primitive
-registration order has no effect on existing wire opcodes.
+The replay profile identifies how the engine executes jobs from that state.
+New captures use profile 3 for both. They retain separate glyph metadata for
+text ligatures and math provenance, display box labels, and null-font identifiers
+from recovered font assignments. Profile 3 also changes job diagnostics and
+error recovery. When a change affects saved state or replay, the reader must
+keep the older contract or require a new profile. Primitive registration order
+has no effect on existing wire opcodes.
 
 The producer fingerprint records the original core source, workspace and
 core manifests, and embedded assets. It stays with the snapshot when
-rewritten. Compatible version 5 snapshots can load across changes to this
-fingerprint. The fingerprint and checksum provide provenance and integrity.
-They do not authenticate the producer.
+rewritten. The current reader uses the capture and replay profiles to check
+version 5 compatibility. The fingerprint and checksum provide provenance and
+integrity.
 
-The reader also accepts version 4 snapshots from commit
-`8a7faa0c52baf68303808871cbd14e0027b9b788` with producer fingerprint
-`4164d810463daf2ac36b919b7fc6d630`. That build uses the same captured state
-and replay semantics as profile 2. Migration translates its registration-order
-opcodes to stable wire opcodes. Versions that predate captured per-language
-hyphenation codes require a fresh capture. Run `make-format` to recreate a
-snapshot from other builds or to adopt changed initialization inputs.
+### Reuse a profile 2 snapshot
 
-The CLI, LSP and WASM can replay supported version 4 snapshots directly.
-To write a separate version 5 file, run:
+Use an explicit upgrade to keep eligible saved state and run future jobs with
+profile 3 behavior. A job that needs the original replay behavior can use its
+original snapshot and a profile 2 engine.
 
 ```powershell
-./target/release/latech migrate-format saved.ltf -o upgraded.ltf
+./target/release/latech upgrade-format saved.ltf -o upgraded.ltf
 ```
 
-The command validates the snapshot and preserves its original provenance,
-object sharing, and document-local IDs. It runs without executing initialization or TeX jobs.
-The original snapshot and retained input paths are protected from replacement.
+The command accepts version 5 snapshots with capture and replay profile 2 and
+version 4 snapshots from commit `8a7faa0c52baf68303808871cbd14e0027b9b788`
+with producer fingerprint `4164d810463daf2ac36b919b7fc6d630`. That version 4
+build uses profile 2 state and behavior. Upgrading it also translates its
+registration-order primitive IDs to stable wire opcodes. Other version 4
+builds require a fresh capture.
+
+The upgrade preserves the original state, producer fingerprint, object sharing
+and document-local IDs. It runs without executing initialization or TeX jobs.
+The resulting version 5 file records capture profile 2 and replay profile 3.
+It keeps historical horizontal boxes unmarked in diagnostics. Profile 2 used
+one glyph tag for both text ligatures and math provenance, so the upgrade
+rejects snapshots with that tag, including empty component arrays. Use
+`make-format` with the original initialization source if the saved state cannot
+be upgraded or if you need it to reflect profile 3 initialization behavior.
+
+The CLI, LSP and WASM check upgrade eligibility each time a profile 2 capture is
+opened for profile 3 replay. `migrate-format` rewrites supported files with their
+existing profiles. Both CLI commands require an explicit output and protect the
+original snapshot and retained input paths from replacement.
+
+## Decoder bounds
 
 The decoder rejects unknown tags, unsupported versions or profiles, truncated
 or trailing data, inconsistent lengths, duplicate identities, invalid references,

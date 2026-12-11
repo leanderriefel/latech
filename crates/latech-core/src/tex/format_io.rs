@@ -647,11 +647,13 @@ impl<'a> Decoder<'a> {
         {
             return self.fail("frozen alignment template has a public primitive label");
         }
-        for &(_, primitive) in opcodes::CATALOGUE {
-            if !matches!(
-                primitive,
-                Primitive::NoexpandRelax | super::alignments::END_TEMPLATE
-            ) && !labels.iter().any(|&(value, _)| value == primitive)
+        for &(opcode, primitive) in opcodes::CATALOGUE {
+            if opcode <= opcodes::LAST_REQUIRED_OPCODE
+                && !matches!(
+                    primitive,
+                    Primitive::NoexpandRelax | super::alignments::END_TEMPLATE
+                )
+                && !labels.iter().any(|&(value, _)| value == primitive)
             {
                 return self.fail("primitive has no registered diagnostic label");
             }

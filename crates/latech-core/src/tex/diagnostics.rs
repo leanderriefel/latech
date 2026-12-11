@@ -27,6 +27,21 @@ const BAD_MATH_CHARACTER_HELP: &str = concat!(
 );
 
 const FONT_SCALE_HELP: &str = "The magnification ratio must be between 1 and 32768.";
+const FONT_METRIC_HELP: &str = concat!(
+    "I wasn't able to read the size data for this font,\n",
+    "so I will ignore the font specification.\n",
+    "[Wizards can fix TFM files using TFtoPL/PLtoTF.]\n",
+    "You might try inserting a different font spec;\n",
+    "e.g., type `I\\font<same font id>=<substitute font name>'.",
+);
+const FONT_AT_SIZE_HELP: &str = concat!(
+    "I can only handle fonts at positive sizes that are\n",
+    "less than 2048pt, so I've changed what you said to 10pt.",
+);
+const INCOMPATIBLE_MAG_HELP: &str = concat!(
+    "I can handle only one magnification ratio per job. So I've\n",
+    "reverted to the magnification you used earlier on this run.",
+);
 const FILE_STREAM_RANGE_HELP: &str = concat!(
     "Since I expected to read a number between 0 and 15,\n",
     "I changed this one to zero.",
@@ -36,6 +51,12 @@ const MISSING_NUMBER_HELP: &str = concat!(
     "(If you can't figure out why I needed to see a number,\n",
     "look up `weird error' in the index to The TeXbook.)\n",
 );
+
+const IMPROPER_ALPHABETIC_CONSTANT_HELP: &str = concat!(
+    "A one-character control sequence belongs after a ` mark.\n",
+    "So I'm essentially inserting \\0 here.",
+);
+const INVALID_INTERNAL_QUANTITY_HELP: &str = "I'm forgetting what you said and using zero instead.";
 
 const INSERTION_BOX_HELP: &str = concat!(
     "Tut tut: You're trying to \\insert into a\n",
@@ -65,6 +86,36 @@ const INSERTION_SHRINK_HELP: &str = concat!(
     "since the offensive shrinkability has been made finite.",
 );
 
+const PARAGRAPH_SHRINK_HELP: &str = concat!(
+    "The paragraph just ended includes some glue that has\n",
+    "infinite shrinkability, e.g., `\\hskip 0pt minus 1fil'.\n",
+    "Such glue doesn't belong there---it allows a paragraph\n",
+    "of any length to fit on one line. But it's safe to proceed,\n",
+    "since the offensive shrinkability has been made finite.",
+);
+
+const SYMBOL_FONTS_HELP: &str = concat!(
+    "Sorry, but I can't typeset math unless \\textfont 2\n",
+    "and \\scriptfont 2 and \\scriptscriptfont 2 have all\n",
+    "the \\fontdimen values needed in math symbol fonts.",
+);
+const EXTENSION_FONTS_HELP: &str = concat!(
+    "Sorry, but I can't typeset math unless \\textfont 3\n",
+    "and \\scriptfont 3 and \\scriptscriptfont 3 have all\n",
+    "the \\fontdimen values needed in math extension fonts.",
+);
+const EXTRA_RIGHT_BRACE_HELP: &str = concat!(
+    "I've deleted a group-closing symbol because it seems to be\n",
+    "spurious, as in `$x}$'. But perhaps the } is legitimate and\n",
+    "you forgot something else, as in `\\hbox{$x}'. In such cases\n",
+    "the way to recover is to insert both the forgotten and the\n",
+    "deleted material, e.g., by typing `I$}'.",
+);
+const DISPLAY_SHIFT_HELP: &str = concat!(
+    "The `$' that I just saw supposedly matches a previous `$$'.\n",
+    "So I shall assume that you typed `$$' both times.",
+);
+
 const ILLEGAL_MODE_HELP: &str = concat!(
     "Sorry, but I'm not programmed to handle this case;\n",
     "I'll just pretend that you didn't ask for it.\n",
@@ -82,6 +133,18 @@ pub(super) enum BoxError {
     InsertionClass,
     OccupiedOutput,
     UnusedOutput,
+}
+
+pub(super) enum FontMetricError {
+    Missing,
+    Malformed,
+}
+
+pub(super) enum MathError {
+    SymbolFonts,
+    ExtensionFonts,
+    ExtraRightBrace,
+    MissingDisplayShift,
 }
 
 pub(super) enum PatternError {
@@ -217,6 +280,53 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_improper_alphabetic_constant(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map.error(
+                token.origin,
+                "backtick requires one character or control symbol",
+            )
+        })?;
+        self.unread(token);
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Improper alphabetic constant".into(),
+                help: IMPROPER_ALPHABETIC_CONSTANT_HELP,
+            },
+            recovery,
+            token.origin,
+        )
+    }
+
+    pub(super) fn recover_invalid_internal_quantity(
+        &mut self,
+        token: TexToken,
+        fail_fast: &'static str,
+    ) -> Result<(), CompileError> {
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .filter(|_| self.raw_noexpand || !self.token_command_expandable(token.kind))
+            .ok_or_else(|| self.source_map.error(token.origin, fail_fast))?;
+        let escape = self.escape_prefix();
+        let command = if self.raw_noexpand {
+            format!("{escape}relax")
+        } else {
+            self.token_meaning(token.kind)?
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("You can't use `{command}' after {escape}the"),
+                help: INVALID_INTERNAL_QUANTITY_HELP,
+            },
+            recovery,
+            token.origin,
+        )
+    }
+
     pub(super) fn recover_box_error(
         &mut self,
         error: BoxError,
@@ -269,6 +379,35 @@ impl TexEngine<'_> {
         }
     }
 
+    pub(super) fn report_magnification_error(
+        &mut self,
+        assigned: i64,
+        frozen: Option<i64>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let (message, help) = match frozen {
+            Some(frozen) => (
+                format!(
+                    "Incompatible magnification ({assigned}); the previous value will be retained ({frozen})"
+                ),
+                INCOMPATIBLE_MAG_HELP,
+            ),
+            None => (
+                format!("Illegal magnification has been changed to 1000 ({assigned})"),
+                FONT_SCALE_HELP,
+            ),
+        };
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, message.clone()))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn report_dimension_too_large(
         &mut self,
         recovery: ErrorRecovery,
@@ -302,6 +441,97 @@ impl TexEngine<'_> {
                     self.escape_prefix(),
                 ),
                 help: INSERTION_SHRINK_HELP,
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_improper_font_at_size(
+        &mut self,
+        size: i64,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!(
+                    "Improper `at' size ({}pt), replaced by 10pt",
+                    super::dimensions::print_scaled(size),
+                ),
+                help: FONT_AT_SIZE_HELP,
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_font_metric_error(
+        &mut self,
+        specification: String,
+        reason: FontMetricError,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let reason = match reason {
+            FontMetricError::Missing => "Metric (TFM) file not found",
+            FontMetricError::Malformed => "Bad metric (TFM) file",
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Font {specification} not loadable: {reason}"),
+                help: FONT_METRIC_HELP,
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn recover_paragraph_shrink(
+        &mut self,
+        glue_origin: Origin,
+        paragraph_end: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map.error(
+                glue_origin,
+                "infinite glue shrinkage in paragraph; interactive TeX recovery is unavailable",
+            )
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Infinite glue shrinkage found in a paragraph".into(),
+                help: PARAGRAPH_SHRINK_HELP,
+            },
+            recovery,
+            paragraph_end,
+        )
+    }
+
+    pub(super) fn report_math_error(
+        &mut self,
+        error: MathError,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let (message, help) = match error {
+            MathError::SymbolFonts => (
+                "Math formula deleted: Insufficient symbol fonts",
+                SYMBOL_FONTS_HELP,
+            ),
+            MathError::ExtensionFonts => (
+                "Math formula deleted: Insufficient extension fonts",
+                EXTENSION_FONTS_HELP,
+            ),
+            MathError::ExtraRightBrace => ("Extra }, or forgotten $", EXTRA_RIGHT_BRACE_HELP),
+            MathError::MissingDisplayShift => {
+                ("Display math should end with $$", DISPLAY_SHIFT_HELP)
+            }
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: message.into(),
+                help,
             },
             recovery,
             origin,
@@ -676,14 +906,18 @@ impl TexEngine<'_> {
         text: &mut String,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let first = self.next_nonspace_expanded()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing internal value after \\showthe")
-        })?;
-        if self.raw_noexpand {
+        let Some((first, _)) = self.next_expanded_token()? else {
             return Err(self
                 .source_map
-                .error(first.origin, "expected an internal value after \\showthe"));
+                .error(origin, "missing internal value after \\showthe"));
+        };
+        if self.raw_noexpand {
+            self.recover_invalid_internal_quantity(
+                first,
+                "expected an internal value after \\showthe",
+            )?;
+            text.push('0');
+            return Ok(());
         }
         let register = if let Some(index) = self.tok_meaning(first.kind) {
             Some(index)
@@ -712,14 +946,7 @@ impl TexEngine<'_> {
         } else if let Some((kind, value)) = self.internal_measurement(first, origin)? {
             text.push_str(&super::dimensions::measurement_text(kind, value));
         } else {
-            self.unread(first);
-            text.push_str(&self.read_internal_integer(origin)?.to_string());
-            if self.diagnostic_backup.is_some_and(|token| token == first) {
-                // This engine shares the integer scanner by peeking and
-                // rereading its initial internal token. TeX scans that token
-                // directly; this internal peek is not a backed-up input level.
-                self.diagnostic_backup = None;
-            }
+            text.push_str(&self.read_internal_integer(first, origin)?.to_string());
         }
         Ok(())
     }
@@ -1044,7 +1271,7 @@ fn pseudo_text(text: &str, byte_print: bool) -> String {
     out
 }
 
-fn diagnostic_character(ch: char, byte_print: bool) -> ([char; 4], usize) {
+pub(super) fn diagnostic_character(ch: char, byte_print: bool) -> ([char; 4], usize) {
     if ch.is_ascii() && (ch < ' ' || ch == '\x7f') {
         (['^', '^', char::from((ch as u8) ^ 64), '\0'], 3)
     } else if byte_print && ('\u{80}'..='\u{ff}').contains(&ch) {

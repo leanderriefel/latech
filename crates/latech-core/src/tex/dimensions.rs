@@ -3,7 +3,9 @@
 //! Dimension and glue scanners share the category-aware lazy expansion stream;
 //! units, expression intermediates, and register undo never pass through floats.
 
-use super::parameters::{PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH};
+use super::parameters::{
+    DEFAULT_MAG, MAG, PDF_H_ORIGIN, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_V_ORIGIN,
+};
 use super::{
     CatCode, InputFrame, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
     TexToken, TexTokenKind,
@@ -13,8 +15,26 @@ use std::{collections::HashMap, num::NonZeroU32};
 
 const UNITY: i64 = 65_536;
 pub(super) const MAX_DIMENSION: i64 = 1_073_741_823;
+/// pdfTeX's default page origin on either axis, one inch rounded to a scaled point.
+pub const DEFAULT_PDF_ORIGIN_SP: i64 = 4_736_287;
 const MAX_REGISTER: u16 = 32_767;
 const MAX_SCANNER_DEPTH: usize = 32;
+
+/// The validated TeX job magnification, in thousandths of the natural size.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Magnification(u16);
+
+impl Magnification {
+    pub const NORMAL: Self = Self(DEFAULT_MAG as u16);
+
+    fn from_count(value: i64) -> Option<Self> {
+        (1..=32768).contains(&value).then_some(Self(value as u16))
+    }
+
+    pub const fn per_thousand(self) -> u16 {
+        self.0
+    }
+}
 
 struct DimensionCoefficient {
     integer: i64,
@@ -166,22 +186,6 @@ impl RegisterValue {
             Self::Muskip(_) => RegisterKind::Muskip,
         }
     }
-
-    fn scanned(self) -> ScannedMeasurement {
-        match self {
-            Self::Dimen(width) => {
-                ScannedMeasurement::fresh(Glue::scalar(width.unwrap_or_default()))
-            }
-            Self::Skip(Some(value)) | Self::Muskip(Some(value)) => ScannedMeasurement {
-                glue: value.glue,
-                id: Some(value.id),
-            },
-            Self::Skip(None) | Self::Muskip(None) => ScannedMeasurement {
-                glue: Glue::default(),
-                id: Some(GlueId::ZERO),
-            },
-        }
-    }
 }
 
 pub(super) struct SavedMeasurement {
@@ -206,6 +210,7 @@ pub(super) struct State {
     last_glue_id: NonZeroU32,
     next: [u16; 3],
     scanner_depth: usize,
+    frozen_magnification: Option<Magnification>,
     pub(super) em: i64,
     pub(super) ex: i64,
     pub(super) ex_known: bool,
@@ -235,6 +240,7 @@ impl Default for State {
             last_glue_id: NonZeroU32::new(3).unwrap(),
             next: [10; 3],
             scanner_depth: 0,
+            frozen_magnification: None,
             em: 655_361,
             // CMR10's TFM x-height; replaced by the active font's metrics.
             ex: 282_168,
@@ -244,12 +250,13 @@ impl Default for State {
 }
 
 impl State {
-    fn register_value(&self, kind: RegisterKind, index: u16) -> RegisterValue {
+    fn saved_register(&self, kind: RegisterKind, index: u16) -> RegisterValue {
         match kind {
             RegisterKind::Dimen => RegisterValue::Dimen(match index {
-                // An absent PDF page dimension reads as zero in TeX but still
-                // selects the legacy paper policy when neither slot was set.
-                PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT => self.assigned_dimension(index),
+                // The native renderer distinguishes absent page settings from assignments.
+                PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT | PDF_H_ORIGIN | PDF_V_ORIGIN => {
+                    self.assigned_dimension(index)
+                }
                 _ => Some(self.dimension(index)),
             }),
             RegisterKind::Skip => RegisterValue::Skip(self.skip.get(&index).copied()),
@@ -257,8 +264,32 @@ impl State {
         }
     }
 
+    fn scanned_register(&self, kind: RegisterKind, index: u16) -> ScannedMeasurement {
+        let table = match kind {
+            RegisterKind::Dimen => {
+                return ScannedMeasurement::fresh(Glue::scalar(self.dimension(index)));
+            }
+            RegisterKind::Skip => &self.skip,
+            RegisterKind::Muskip => &self.muskip,
+        };
+        match table.get(&index) {
+            Some(value) => ScannedMeasurement {
+                glue: value.glue,
+                id: Some(value.id),
+            },
+            None => ScannedMeasurement {
+                glue: Glue::default(),
+                id: Some(GlueId::ZERO),
+            },
+        }
+    }
+
     fn dimension(&self, index: u16) -> i64 {
-        self.assigned_dimension(index).unwrap_or_default()
+        match self.assigned_dimension(index) {
+            Some(value) => value,
+            None if matches!(index, PDF_H_ORIGIN | PDF_V_ORIGIN) => DEFAULT_PDF_ORIGIN_SP,
+            None => 0,
+        }
     }
 
     pub(super) fn assigned_dimension(&self, index: u16) -> Option<i64> {
@@ -399,14 +430,15 @@ impl State {
             last_glue_id: NonZeroU32::new(specs.len() as u32 + 1).unwrap(),
             next,
             scanner_depth: 0,
+            frozen_magnification: None,
             em,
             ex,
             ex_known,
         })
     }
 
-    /// Retain typed registers and active font units, without scanner recursion
-    /// belonging to the format-building input job.
+    /// Retain registers and active font units. Scanner recursion and the
+    /// frozen magnification belong to the executing job.
     pub(super) fn clone_for_format(&self) -> Self {
         Self {
             dimen: self.dimen.clone(),
@@ -415,6 +447,7 @@ impl State {
             last_glue_id: self.last_glue_id,
             next: self.next,
             scanner_depth: 0,
+            frozen_magnification: None,
             em: self.em,
             ex: self.ex,
             ex_known: self.ex_known,
@@ -439,7 +472,7 @@ fn valid_format_register(kind: RegisterKind, index: u16) -> bool {
         || match kind {
             RegisterKind::Dimen => matches!(
                 index,
-                40000..=40002 | 40012 | 40013 | 42000..=42015 | PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT
+                40000..=40002 | 40012 | 40013 | 42000..=42015 | PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT | PDF_H_ORIGIN | PDF_V_ORIGIN
             ),
             RegisterKind::Skip => matches!(index, 40010 | 40011 | 40014 | 40015 | 43000..=43010),
             RegisterKind::Muskip => matches!(index, 44000..=44002),
@@ -705,12 +738,7 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn measurement_value(&self, kind: RegisterKind, index: u16) -> Glue {
-        let table = match kind {
-            RegisterKind::Dimen => return Glue::scalar(self.measurements.dimension(index)),
-            RegisterKind::Skip => &self.measurements.skip,
-            RegisterKind::Muskip => &self.measurements.muskip,
-        };
-        table.get(&index).map(|spec| spec.glue).unwrap_or_default()
+        self.measurements.scanned_register(kind, index).glue
     }
 
     pub(super) fn clear_measurement(&mut self, kind: RegisterKind, index: u16) {
@@ -720,6 +748,18 @@ impl TexEngine<'_> {
             RegisterKind::Muskip => RegisterValue::Muskip(None),
         };
         self.measurements.store_register(index, value);
+    }
+
+    pub(super) fn replace_skip_preserving_level(
+        &mut self,
+        index: u16,
+        spec: Glue,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let value = self.register_glue(ScannedMeasurement::fresh(spec), true, origin)?;
+        self.measurements
+            .store_register(index, RegisterValue::Skip(value));
+        Ok(())
     }
 
     pub(super) fn set_dimension_value(&mut self, index: u16, value: i64, global: bool) {
@@ -778,7 +818,7 @@ impl TexEngine<'_> {
     fn set_measurement_value(&mut self, index: u16, value: RegisterValue, global: bool) {
         let kind = value.kind();
         self.save_equivalent(SavedKey::Measurement(kind, index), global, |engine| {
-            let previous = engine.measurements.register_value(kind, index);
+            let previous = engine.measurements.saved_register(kind, index);
             (previous != value).then_some(SavedValue::Measurement(SavedMeasurement {
                 index,
                 value: previous,
@@ -877,7 +917,7 @@ impl TexEngine<'_> {
         if let Some((kind, index)) = self.measurement_reference(token)? {
             return Ok(Some((
                 kind,
-                self.measurements.register_value(kind, index).scanned(),
+                self.measurements.scanned_register(kind, index),
             )));
         }
         match self.primitive_meaning(token.kind) {
@@ -1223,12 +1263,6 @@ impl TexEngine<'_> {
             }
             Some(coefficient.scaled())
         } else {
-            if self.measurement_keyword("true", origin)? {
-                return Err(self.source_map.error(
-                    origin,
-                    "true units require TeX magnification state, which is not implemented",
-                ));
-            }
             let token = self
                 .next_nonspace_expanded()?
                 .ok_or_else(|| self.source_map.error(origin, "missing measurement unit"))?;
@@ -1356,17 +1390,78 @@ impl TexEngine<'_> {
         })
     }
 
+    pub(super) fn prepare_magnification(
+        &mut self,
+        origin: Origin,
+    ) -> Result<Magnification, CompileError> {
+        let assigned = self.counts.get(&MAG).copied().unwrap_or(DEFAULT_MAG);
+        let value = if let Some(frozen) = self.measurements.frozen_magnification {
+            let count = i64::from(frozen.per_thousand());
+            if count == assigned {
+                return Ok(frozen);
+            }
+            self.report_magnification_error(assigned, Some(count), origin)?;
+            frozen
+        } else if let Some(value) = Magnification::from_count(assigned) {
+            value
+        } else {
+            self.report_magnification_error(assigned, None, origin)?;
+            Magnification::NORMAL
+        };
+        let count = i64::from(value.per_thousand());
+        if count != assigned {
+            self.set_count_value(MAG, count, true);
+        }
+        self.measurements.frozen_magnification = Some(value);
+        Ok(value)
+    }
+
+    fn unit_tokens(&mut self) -> Result<[Option<TexToken>; 2], CompileError> {
+        Ok([
+            self.next_nonspace_expanded()?,
+            self.next_expanded_token()?.map(|(token, _)| token),
+        ])
+    }
+
+    fn literal_unit_letter(&mut self, token: Option<TexToken>, expected: char) -> bool {
+        token.is_some_and(|token| {
+            matches!(token.kind, TexTokenKind::Character(ch, _) if ch.eq_ignore_ascii_case(&expected))
+                && matches!(self.restore_token_alias(token).kind, TexTokenKind::Character(..))
+        })
+    }
+
     fn measurement_unit(
         &mut self,
         kind: RegisterKind,
-        coefficient: DimensionCoefficient,
+        mut coefficient: DimensionCoefficient,
         origin: Origin,
     ) -> Result<Option<i64>, CompileError> {
-        // All finite TeX units have exactly two characters. Decode once;
-        // trying each keyword separately would replay and allocate for every
-        // failed candidate, multiplying work on the common pt/cm/em paths.
-        let first = self.next_nonspace_expanded()?;
-        let second = self.next_expanded_token()?.map(|(token, _)| token);
+        // The ordinary finite path decodes its two letters once.
+        let mut first = self.next_nonspace_expanded()?;
+        let starts_absolute = kind != RegisterKind::Muskip && self.literal_unit_letter(first, 't');
+        let mut second = self.next_expanded_token()?.map(|(token, _)| token);
+        let absolute = starts_absolute && self.literal_unit_letter(second, 'r');
+        if absolute {
+            for letter in ['u', 'e'] {
+                let token = self.next_expanded_token()?.map(|(token, _)| token);
+                if !self.literal_unit_letter(token, letter) {
+                    return Err(self
+                        .source_map
+                        .error(origin, "illegal or missing dimension unit"));
+                }
+            }
+            let factor = self.prepare_magnification(origin)?;
+            if factor != Magnification::NORMAL {
+                let scaled = (i128::from(coefficient.integer) * i128::from(UNITY)
+                    + i128::from(coefficient.fraction))
+                    * i128::from(DEFAULT_MAG)
+                    / i128::from(factor.per_thousand());
+                let scaled = i64::try_from(scaled).unwrap_or(i64::MAX);
+                coefficient.integer = scaled / UNITY;
+                coefficient.fraction = scaled % UNITY;
+            }
+            [first, second] = self.unit_tokens()?;
+        }
         let character = |token: Option<TexToken>| match token.map(|token| token.kind) {
             Some(TexTokenKind::Character(ch, CatCode::Letter | CatCode::Other))
                 if ch.is_ascii() =>
@@ -1392,8 +1487,8 @@ impl TexEngine<'_> {
             (Some('d'), Some('d')) => (1238, 1157),
             (Some('c'), Some('c')) => (14856, 1157),
             (Some('s'), Some('p')) => return Ok(Some(coefficient.integer)),
-            (Some('e'), Some('m')) => (self.measurements.em, UNITY),
-            (Some('e'), Some('x')) => {
+            (Some('e'), Some('m')) if !absolute => (self.measurements.em, UNITY),
+            (Some('e'), Some('x')) if !absolute => {
                 if !self.measurements.ex_known { return Err(self.source_map.error(origin, "active font has no known x-height for ex units")); }
                 (self.measurements.ex, UNITY)
             },

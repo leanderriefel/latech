@@ -1,8 +1,11 @@
 //! Source-profile TeX page execution, separate from native article layout.
 use super::boxes::{BoxKind, BoxNode, GlueKind, TexBox};
 use super::diagnostics::BoxError;
-use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
-use super::parameters::{GlueParameter, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, TRACING_OUTPUT};
+use super::dimensions::{Glue, MAX_DIMENSION, Magnification, RegisterKind};
+use super::parameters::{
+    GlueParameter, H_OFFSET, PDF_H_ORIGIN, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_V_ORIGIN,
+    TRACING_OUTPUT, V_OFFSET,
+};
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::ListCoordinates;
 use super::specials::ShippedSpecial;
@@ -79,11 +82,19 @@ pub struct ShippedPage {
     /// pdfTeX paper parameters at shipout. Zero derives that axis from the
     /// shipped box and driver offsets. Absence selects legacy paper sizing.
     pub pdf_page_dimensions_sp: Option<[i64; 2]>,
+    /// Assigned pdfTeX origins. The renderer supplies the fallback for an absent axis.
+    pub pdf_origins_sp: [Option<i64>; 2],
     pub origin: Origin,
+    magnification: Magnification,
     pub(crate) value: Rc<TexBox>,
     specials: Vec<ShippedSpecial>,
 }
 impl ShippedPage {
+    /// Output scale frozen by TeX. The box and display list retain logical scaled points.
+    pub fn magnification(&self) -> Magnification {
+        self.magnification
+    }
+
     pub fn node_count(&self) -> usize {
         self.value.nodes.len()
     }
@@ -136,6 +147,7 @@ pub(super) struct State {
     output_prevdepth: i64,
     dead_cycles: i64,
     shipped: Vec<ShippedPage>,
+    dvi_magnification: Option<Magnification>,
     shipout_work: usize,
     pub(super) special_traces: std::collections::HashSet<u32>,
     pub(super) special_bytes: usize,
@@ -156,6 +168,7 @@ impl Default for State {
             output_prevdepth: IGNORE_DEPTH,
             dead_cycles: 0,
             shipped: Vec::new(),
+            dvi_magnification: None,
             shipout_work: 0,
             special_traces: std::collections::HashSet::new(),
             special_bytes: 0,
@@ -624,6 +637,7 @@ impl TexEngine<'_> {
         }
         self.run_page_builder()?;
         if self.page.builder.is_empty() && self.page.dead_cycles == 0 {
+            self.finish_dvi_magnification(origin)?;
             return Ok(true);
         }
         let token = self.runtime.stop_token.ok_or_else(|| {
@@ -676,6 +690,25 @@ impl TexEngine<'_> {
     pub(super) fn source_pages_pending(&self) -> bool {
         !self.runtime.native_bootstrap && (!self.page.builder.is_empty() || self.page.output_active)
     }
+    pub(super) fn finish_dvi_magnification(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if self.page.dvi_magnification.is_some() {
+            self.prepare_magnification(origin)?;
+        }
+        Ok(())
+    }
+
+    fn shipout_magnification(&mut self, origin: Origin) -> Result<Magnification, CompileError> {
+        // Only the DVI preamble and postamble consume the job magnification.
+        if let Some(magnification) = self.page.dvi_magnification {
+            return Ok(magnification);
+        }
+        let magnification = self.prepare_magnification(origin)?;
+        if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+            self.page.dvi_magnification = Some(magnification);
+        }
+        Ok(magnification)
+    }
+
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
         self.fix_shipout_mode(origin)?;
         let value = self.snapshot_alignment_box(value, origin)?;
@@ -685,16 +718,28 @@ impl TexEngine<'_> {
         if self.count_value(TRACING_OUTPUT) > 0 {
             self.report_shipout_trace(&value, origin)?;
         }
-        if value.height + value.depth > MAX_DIMENSION {
+        let hoffset_sp = self.measurement_value(RegisterKind::Dimen, H_OFFSET).width;
+        let voffset_sp = self.measurement_value(RegisterKind::Dimen, V_OFFSET).width;
+        let vertical_extent =
+            i128::from(value.height) + i128::from(value.depth) + i128::from(voffset_sp);
+        let horizontal_extent = i128::from(value.width) + i128::from(hoffset_sp);
+        if value.height > MAX_DIMENSION
+            || value.depth > MAX_DIMENSION
+            || vertical_extent > i128::from(MAX_DIMENSION)
+            || horizontal_extent > i128::from(MAX_DIMENSION)
+        {
             return Err(self
                 .source_map
                 .error(origin, "shipped page dimensions exceed TeX's maximum"));
         }
+        let magnification = self.shipout_magnification(origin)?;
         let width = self.measurements.assigned_dimension(PDF_PAGE_WIDTH);
         let height = self.measurements.assigned_dimension(PDF_PAGE_HEIGHT);
         let pdf_mode = matches!(self.fixed_output_mode(), Some((TexOutputMode::Pdf, _)));
         let pdf_page_dimensions_sp = (pdf_mode || width.is_some() || height.is_some())
             .then(|| [width.unwrap_or_default(), height.unwrap_or_default()]);
+        let pdf_origins_sp =
+            [PDF_H_ORIGIN, PDF_V_ORIGIN].map(|index| self.measurements.assigned_dimension(index));
         let mut effects = ShipoutEffects::default();
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
         if let Some(saved) = effects.pdf_saves.last() {
@@ -708,13 +753,11 @@ impl TexEngine<'_> {
                 .error(origin, "could not allocate shipped page")
         })?;
         self.page.shipped.push(ShippedPage {
-            hoffset_sp: self
-                .measurement_value(RegisterKind::Dimen, super::parameters::H_OFFSET)
-                .width,
-            voffset_sp: self
-                .measurement_value(RegisterKind::Dimen, super::parameters::V_OFFSET)
-                .width,
+            hoffset_sp,
+            voffset_sp,
             pdf_page_dimensions_sp,
+            pdf_origins_sp,
+            magnification,
             width_sp: value.width,
             height_sp: value.height,
             depth_sp: value.depth,

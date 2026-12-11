@@ -16,6 +16,7 @@ mod math;
 mod math_raster;
 mod math_render;
 mod pdf_input;
+mod pdf_version;
 mod project;
 mod raster;
 mod raster_jpeg;
@@ -53,6 +54,7 @@ pub use pdf_input::{
     EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PageGeometry, PdfPageImage,
     SourceImage,
 };
+pub use pdf_version::PdfVersion;
 pub use project::{
     BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
     MemoryFiles, ProjectError,
@@ -74,12 +76,12 @@ pub use syntax::{
     CitationSyntax, Node, NodeId, NodeKind, SymbolKind, SymbolOccurrence, SyntaxTree, parse,
 };
 pub use tex::{
-    CatCode, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET, MAX_EXPANSION_DEPTH,
-    MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES, MAX_TOKEN_BUDGET,
-    MAX_UNPRODUCTIVE_EXPANSIONS, ParagraphStatistics, PdfGraphicsOperation, PdfTransform,
-    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, ShippedSpecial, TexEngine,
-    TexFontSnapshot, TexFontSource, TexFormat, TexInputMode, TexInteractionMode, TexOutputMode,
-    TexToken, TexTokenKind, builtin_input,
+    CatCode, DEFAULT_PDF_ORIGIN_SP, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET,
+    MAX_EXPANSION_DEPTH, MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES,
+    MAX_TOKEN_BUDGET, MAX_UNPRODUCTIVE_EXPANSIONS, Magnification, ParagraphStatistics,
+    PdfGraphicsOperation, PdfTransform, ShippedGlyphComponent, ShippedItem, ShippedLayoutError,
+    ShippedPage, ShippedSpecial, TexEngine, TexFontSnapshot, TexFontSource, TexFormat,
+    TexInputMode, TexInteractionMode, TexOutputMode, TexToken, TexTokenKind, builtin_input,
 };
 pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,

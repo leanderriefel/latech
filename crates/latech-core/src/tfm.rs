@@ -624,6 +624,21 @@ impl Tfm {
         }
     }
 
+    pub(crate) fn zero_metrics_at_size(&self, size_sp: i64) -> bool {
+        self.scaled_zero_metrics(&Scale::new(size_sp))
+    }
+
+    fn scaled_zero_metrics(&self, scale: &Scale) -> bool {
+        [
+            self.data.width[0],
+            self.data.height[0],
+            self.data.depth[0],
+            self.data.italic[0],
+        ]
+        .into_iter()
+        .all(|value| scale.apply(value) == 0)
+    }
+
     /// Construct a font instance at 1..2^27-1 SP, matching TeX's font-size bound.
     /// Width/height/depth/italic zero entries are checked after conversion, as in
     /// TeX: tiny nonzero fix_words can legitimately truncate to zero at a size.
@@ -632,17 +647,14 @@ impl Tfm {
             return Err("TFM font size must be positive and below 2048 points".into());
         }
         let scale = Scale::new(size_sp);
+        if !self.scaled_zero_metrics(&scale) {
+            return Err("TFM zero metric entry is nonzero at the requested size".into());
+        }
         let table = |values: &[i32]| values.iter().map(|value| scale.apply(*value)).collect();
         let width: Vec<i64> = table(&self.data.width);
         let height: Vec<i64> = table(&self.data.height);
         let depth: Vec<i64> = table(&self.data.depth);
         let italic: Vec<i64> = table(&self.data.italic);
-        if [width[0], height[0], depth[0], italic[0]]
-            .into_iter()
-            .any(|value| value != 0)
-        {
-            return Err("TFM zero metric entry is nonzero at the requested size".into());
-        }
         let kern = table(&self.data.kern);
         let mut parameters = vec![0; self.data.parameters.len().max(7)];
         for (index, value) in self.data.parameters.iter().copied().enumerate() {

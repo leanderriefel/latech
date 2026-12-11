@@ -359,13 +359,13 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             BoxNode::Glyph(glyph) => {
                 self.escaped(self.engine.font_identifier(glyph.font))?;
                 write!(self, " {}", glyph.character)?;
-                if let Some(components) = &glyph.components {
+                if let Some(components) = glyph.ligature_components() {
                     self.write_str(" (ligature ")?;
                     if glyph.left_boundary_hit {
                         self.write_char('|')?;
                     }
                     let mut font = glyph.font;
-                    for component in components.iter() {
+                    for component in components {
                         if component.font != font {
                             self.escaped(self.engine.font_identifier(component.font))?;
                             self.write_char(' ')?;
@@ -599,6 +599,9 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         }
         if shift != 0 {
             write!(self, ", shifted {}", print_scaled(shift))?;
+        }
+        if value.is_display() {
+            self.write_str(", display")?;
         }
         self.nested('.', |display| display.nodes(value.nodes.iter()))
     }

@@ -18,7 +18,7 @@ use std::{
 mod replay;
 pub(super) use replay::replay;
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,
@@ -109,6 +109,13 @@ pub(super) fn capture(
 }
 
 pub(super) fn load(path: &Path) -> Result<(TexFormat, usize), Box<dyn Error>> {
+    load_with(path, TexFormat::from_bytes)
+}
+
+fn load_with(
+    path: &Path,
+    decode: fn(&[u8]) -> Result<TexFormat, String>,
+) -> Result<(TexFormat, usize), Box<dyn Error>> {
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
         return Err("native format input is not a regular file".into());
@@ -123,27 +130,37 @@ pub(super) fn load(path: &Path) -> Result<(TexFormat, usize), Box<dyn Error>> {
     if bytes.len() > MAX_NATIVE_FORMAT_BYTES {
         return Err("native format exceeds 256 MiB".into());
     }
-    let format = TexFormat::from_bytes(&bytes)?;
+    let format = decode(&bytes)?;
     Ok((format, bytes.len()))
 }
 
-pub(super) fn migrate(
+pub(super) enum Rewrite {
+    Migrate,
+    Upgrade,
+}
+
+pub(super) fn rewrite(
     mut args: impl Iterator<Item = OsString>,
+    operation: Rewrite,
 ) -> Result<ExitCode, Box<dyn Error>> {
+    let (command, action) = match operation {
+        Rewrite::Migrate => ("migrate-format", "Migrated"),
+        Rewrite::Upgrade => ("upgrade-format", "Upgraded"),
+    };
     let input = args.next().ok_or(HELP)?;
     if input == "--help" || input == "-h" {
         print!("{HELP}");
         return Ok(ExitCode::SUCCESS);
     }
     if args.next().is_none_or(|option| option != "-o") {
-        return Err("migrate-format expects -o <snapshot.ltf>".into());
+        return Err(format!("{command} expects -o <snapshot.ltf>").into());
     }
     let output = PathBuf::from(
         args.next()
-            .ok_or("migrate-format requires an output path")?,
+            .ok_or_else(|| format!("{command} requires an output path"))?,
     );
     if args.next().is_some() {
-        return Err("migrate-format expects exactly one output path".into());
+        return Err(format!("{command} expects exactly one output path").into());
     }
     let input = fs::canonicalize(input)?;
     if fs::canonicalize(&output).is_ok_and(|destination| destination == input) {
@@ -153,7 +170,10 @@ pub(super) fn migrate(
         )
         .into());
     }
-    let (format, byte_len) = load(&input)?;
+    let (format, byte_len) = match operation {
+        Rewrite::Migrate => load(&input)?,
+        Rewrite::Upgrade => load_with(&input, TexFormat::upgrade_replay_from_bytes)?,
+    };
     let source_map = format.source_map();
     let mut protected = SourceMap {
         sources: source_map.sources.clone(),
@@ -172,7 +192,7 @@ pub(super) fn migrate(
     let bytes = format.to_bytes()?;
     super::publish_outputs(outputs, &protected, Some(PrimaryOutput::Last(&bytes)))?;
     println!(
-        "Migrated native format to {} ({} bytes)",
+        "{action} native format to {} ({} bytes)",
         output.display(),
         bytes.len()
     );

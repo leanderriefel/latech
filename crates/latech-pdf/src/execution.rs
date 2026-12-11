@@ -94,13 +94,17 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
         Ok(())
     })();
     match result {
-        Ok(()) => Ok(SourceExecution {
-            pages: SourcePdfPages::new(engine.take_shipped_pages()),
-            output_mode: engine.fixed_output_mode(),
-            diagnostics: engine.diagnostic_count(),
-            paragraphs: engine.paragraph_statistics(),
-            map: engine.take_source_map(),
-        }),
+        Ok(()) => {
+            let mut pages = SourcePdfPages::new(engine.take_shipped_pages());
+            pages.version = engine.fixed_pdf_version();
+            Ok(SourceExecution {
+                pages,
+                output_mode: engine.fixed_output_mode(),
+                diagnostics: engine.diagnostic_count(),
+                paragraphs: engine.paragraph_statistics(),
+                map: engine.take_source_map(),
+            })
+        }
         Err(error) => Err(ProjectError {
             error,
             source_map: Box::new(engine.take_source_map()),

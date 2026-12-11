@@ -3,7 +3,9 @@ use crate::{
     source::allocate_id,
     source_images::{ImageGroup, ImageResource},
 };
-use latech_core::{JpegColor, JpegImage, PngColor, PngImage, PngTransparency, RasterImage};
+use latech_core::{
+    JpegColor, JpegImage, PdfVersion, PngColor, PngImage, PngTransparency, RasterImage,
+};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::rc::Rc;
@@ -191,6 +193,9 @@ impl RasterImages {
                     model,
                     color,
                 } => {
+                    if image.bits_per_component == 16 {
+                        pdf.require_version(PdfVersion::V1_5, "embedding 16-bit PNG samples")?;
+                    }
                     write_png(pdf, *id, image, *mask_id, *model, *color)?;
                 }
                 RasterObject::Jpeg { id, image } => write_jpeg(pdf, *id, image),

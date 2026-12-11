@@ -332,6 +332,16 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
         let configured = (options.page_width_sp.is_some() || options.page_height_sp.is_some())
             .then(|| options.configured_size_sp());
         self.failure_origin = None;
+        if let Some(page) = pages
+            .iter()
+            .find(|page| page.magnification() != latech_core::Magnification::NORMAL)
+        {
+            self.failure_origin = Some(page.origin);
+            return Err(format!(
+                "dvips source PDF does not support \\mag={}",
+                page.magnification().per_thousand()
+            ));
+        }
         for special in pages.iter().flat_map(ShippedPage::specials) {
             let Some(arguments) = paper_arguments(&special.payload) else {
                 continue;

@@ -187,15 +187,17 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn expand_the(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let first = self.next_nonspace_expanded()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing internal value after \\the")
-        })?;
+        let Some((first, _)) = self.next_expanded_token()? else {
+            return Err(self
+                .source_map
+                .error(origin, "missing internal value after \\the"));
+        };
         if self.raw_noexpand {
-            return Err(self.source_map.error(
-                first.origin,
+            self.recover_invalid_internal_quantity(
+                first,
                 "noexpanded control sequence is not an internal value after \\the",
-            ));
+            )?;
+            return self.push_decimal(0, origin);
         }
         let register = if let Some(index) = self.tok_meaning(first.kind) {
             Some(index)
@@ -231,8 +233,7 @@ impl TexEngine<'_> {
         } else if let Some((kind, value)) = self.internal_measurement(first, origin)? {
             self.push_measurement(kind, value, origin)
         } else {
-            self.unread(first);
-            let value = self.read_internal_integer(origin)?;
+            let value = self.read_internal_integer(first, origin)?;
             self.push_decimal(value, origin)
         }
     }

@@ -18,7 +18,10 @@ use super::super::{
     math_execution::{Command as MathCommand, FractionKind},
     math_list::{MathClass, MathFenceSide, MathLimits, MathStyle},
     page::Command as PageCommand,
-    parameters::{Command as ParameterCommand, SAVING_HYPH_CODES},
+    parameters::{
+        Command as ParameterCommand, PDF_H_ORIGIN, PDF_MINOR_VERSION, PDF_V_ORIGIN,
+        SAVING_HYPH_CODES,
+    },
     pdf_graphics::Command as PdfGraphicsCommand,
     primitives::Command as ExtraCommand,
     runtime::Command as RuntimeCommand,
@@ -27,6 +30,7 @@ use super::super::{
 };
 
 const SAVING_HYPH_CODES_OPCODE: u32 = 457;
+pub(super) const LAST_REQUIRED_OPCODE: u32 = SAVING_HYPH_CODES_OPCODE;
 
 pub(super) fn opcode(primitive: Primitive) -> Option<u32> {
     CATALOGUE
@@ -678,5 +682,23 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
     (
         SAVING_HYPH_CODES_OPCODE,
         Primitive::Parameter(ParameterCommand::Integer(SAVING_HYPH_CODES)),
+    ),
+    (
+        458,
+        Primitive::Parameter(ParameterCommand::Integer(PDF_MINOR_VERSION)),
+    ),
+    (
+        459,
+        Primitive::Parameter(ParameterCommand::Measurement(
+            RegisterKind::Dimen,
+            PDF_H_ORIGIN,
+        )),
+    ),
+    (
+        460,
+        Primitive::Parameter(ParameterCommand::Measurement(
+            RegisterKind::Dimen,
+            PDF_V_ORIGIN,
+        )),
     ),
 ];

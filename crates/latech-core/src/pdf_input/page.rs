@@ -1,6 +1,7 @@
 use super::syntax::{Dictionary, SourceRef, Value};
 use super::xref::{Blob, Objects, object_error};
-use super::{Budget, PdfResult, Version};
+use super::{Budget, PdfResult};
+use crate::PdfVersion;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -430,9 +431,9 @@ struct PageTree<'a> {
 pub(super) fn read_tree(
     objects: &mut Objects,
     root: SourceRef,
-    mut version: Version,
+    mut version: PdfVersion,
     budget: &mut Budget,
-) -> PdfResult<(Vec<PageRecord>, Version)> {
+) -> PdfResult<(Vec<PageRecord>, PdfVersion)> {
     let catalog = objects.required(root, budget)?;
     let dictionary = catalog.dictionary()?;
     if catalog.stream.is_some() || !dictionary.is_name(b"Type", b"Catalog") {
@@ -442,7 +443,8 @@ pub(super) fn read_tree(
         match objects.resolve(declared, budget)? {
             Value::Null => {}
             Value::Name(name) => {
-                let declared = Version::parse(&name).map_err(|error| object_error(root, error))?;
+                let declared =
+                    PdfVersion::parse(&name).map_err(|error| object_error(root, error))?;
                 version = version.max(declared);
             }
             _ => return Err(object_error(root, "invalid PDF catalog /Version")),

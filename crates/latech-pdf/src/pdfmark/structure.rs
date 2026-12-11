@@ -630,7 +630,10 @@ impl StructureTree {
         let mut associated = self.associated_objects()?;
         self.validate_page_labels(pages.len(), &mut associated)?;
         if let Some(root) = &self.root {
-            pdf.require_version(self.validate(root, pages.len(), associated, structure_target)?);
+            pdf.require_version(
+                self.validate(root, pages.len(), associated, structure_target)?,
+                "pdfmark structure",
+            )?;
             if let Some(page) = (0..pages.len())
                 .find(|page| self.coverage.get(page).is_some_and(|c| c.overlapping_paint))
             {
@@ -707,7 +710,7 @@ impl StructureTree {
             put!(catalog, " /Metadata {} 0 R", id(name));
         }
         if let Some(name) = &self.associated_files {
-            pdf.require_version(PdfVersion::V2_0);
+            pdf.require_version(PdfVersion::V2_0, "the associated files entry")?;
             put!(catalog, " /AF {} 0 R", id(name));
         }
         if let Some(labels) = self.page_labels.as_deref() {

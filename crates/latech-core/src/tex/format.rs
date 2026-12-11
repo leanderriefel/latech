@@ -9,6 +9,12 @@ mod persist;
 
 const EVERY_JOB_INDEX: u16 = 45000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaptureProfile {
+    Profile2 = 2,
+    Profile3 = 3,
+}
+
 /// A source-executed INITEX snapshot captured at an explicitly enabled `dump`.
 ///
 /// Each job owns mutable registers, meanings and execution stacks. Immutable

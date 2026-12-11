@@ -35,7 +35,7 @@ pub enum ShippedItem {
         baseline_sp: i64,
         size_sp: i64,
         advance_sp: i64,
-        /// Original ligature characters and physical origins, in source order.
+        /// Logical characters and physical origins for a ligature or math substitution.
         /// `None` uses the painted slot's logical text; `Some([])` paints a
         /// retained/insertion glyph that owns no additional source characters.
         components: Option<Vec<ShippedGlyphComponent>>,
@@ -227,13 +227,10 @@ impl Walker<'_> {
                     if !horizontal {
                         return Err(fail(glyph.origin, "glyph found in a shipped vertical list"));
                     }
-                    let components = if let Some(source) = &glyph.components {
+                    let components = if let Some(source) = glyph.source_components() {
                         let mut parts = Vec::new();
                         parts.try_reserve_exact(source.len()).map_err(|_| {
-                            fail(
-                                glyph.origin,
-                                "could not allocate shipped ligature components",
-                            )
+                            fail(glyph.origin, "could not allocate shipped glyph components")
                         })?;
                         parts.extend(source.iter().map(|part| ShippedGlyphComponent {
                             character: part.character,

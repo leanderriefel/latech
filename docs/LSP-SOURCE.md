@@ -58,6 +58,9 @@ notification for the configured format or an active tree's `ls-R` also creates
 a revision. For other watched files, the workers keep the format and read fresh
 inputs. Send these notifications or resend settings after external changes.
 After changing initialization sources, rebuild and reload the snapshot.
+To reuse a profile 2 snapshot, follow the
+[upgrade instructions](NATIVE-FORMAT.md#reuse-a-profile-2-snapshot) and point
+the LSP settings at the upgraded file.
 The loader checks the native envelope, execution profiles, integrity, and decoder limits.
 See [NATIVE-FORMAT.md](NATIVE-FORMAT.md).
 

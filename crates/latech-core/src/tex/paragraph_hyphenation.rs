@@ -165,7 +165,7 @@ impl TexEngine<'_> {
             self.hyphenation_scan_step(work, word_origin)?;
             match node {
                 BoxNode::Glyph(glyph) if glyph.font == font => {
-                    if let Some(parts) = &glyph.components {
+                    if let Some(parts) = glyph.ligature_components() {
                         if let Some(part) = parts.first() {
                             right_boundary = Some(self.hyphenation_character_code(part)?);
                         }
@@ -281,7 +281,7 @@ impl TexEngine<'_> {
             _ => (
                 first,
                 None,
-                matches!(nodes.get(first), Some(BoxNode::Glyph(glyph)) if glyph.components.is_some() && glyph.left_boundary_hit),
+                matches!(nodes.get(first), Some(BoxNode::Glyph(glyph)) if glyph.ligature_components().is_some() && glyph.left_boundary_hit),
             ),
         };
         Ok(Some(Word {
@@ -320,7 +320,7 @@ impl TexEngine<'_> {
 }
 
 fn first_component(glyph: &FontGlyph) -> Option<&FontGlyph> {
-    match &glyph.components {
+    match glyph.ligature_components() {
         Some(parts) => parts.first(),
         None => Some(glyph),
     }

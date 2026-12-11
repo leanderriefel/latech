@@ -5,7 +5,9 @@
 //! This is independent of the native article frontend's math parser.
 
 use super::TexEngine;
-use super::boxes::{BoxKind, BoxNode, Builder, FontGlyph, GlueKind, Packing, TexBox};
+use super::boxes::{
+    BoxKind, BoxNode, Builder, FontGlyph, GlueKind, GlyphComponents, Packing, TexBox,
+};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::fonts::MathFontSize;
 use super::parameters::GlueParameter;
@@ -714,11 +716,12 @@ impl TexEngine<'_> {
             italic: 0,
             size: glyph.size,
             origin,
-            components: None,
+            components: GlyphComponents::None,
             left_boundary_hit: false,
             right_boundary_hit: false,
         });
-        glyph.components = Some(components.into_iter().collect::<Vec<_>>().into());
+        glyph.components =
+            GlyphComponents::MathSource(components.into_iter().collect::<Vec<_>>().into());
         let mut value = TexBox::empty(BoxKind::Horizontal, width, origin);
         value.nodes = Rc::from([BoxNode::Glyph(glyph)]);
         value.height = height;
@@ -2034,7 +2037,7 @@ impl TexEngine<'_> {
                         italic: 0,
                         size: glyph.size,
                         origin,
-                        components: None,
+                        components: GlyphComponents::None,
                         left_boundary_hit: false,
                         right_boundary_hit: false,
                     });
@@ -2064,7 +2067,7 @@ impl TexEngine<'_> {
                 }
             }
         }
-        glyph.components = Some(originals.into());
+        glyph.components = GlyphComponents::MathSource(originals.into());
         Ok(())
     }
 

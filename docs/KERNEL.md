@@ -348,17 +348,24 @@ records each shipout's count registers and box listing before its deferred
 writes. LaTeX's `\showoutput` enables this trace and sets the listing limits.
 The headless transcript retains the listing, and the editor keeps shipout
 traces out of its warning diagnostics.
+Source jobs also record successful physical `\input` opens and closes in the
+ordered transcript. Paths inside the job directory appear relative to its main
+input. Batch mode retains the entries as log output.
 Opted-in execution continues in nonstop, scroll, or batch mode after a
 well-formed `\errmessage` or an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`. The engine reports the bad value and
 substitutes zero for a math character or 1000 for a font scale. It also reports a
 missing index and uses register zero in `\countdef`, `\dimendef`, `\skipdef`,
-`\muskipdef`, and `\toksdef`. A missing operand for `\number` or `\romannumeral`
-reports an error and uses zero. The scanner puts the offending token back
-into the input. For stretch or shrink above `filll`, the engine reports each
-excess `l` and uses `filll`. A standalone `\badness`, `\inputlineno`,
-`\lastpenalty`, `\lastkern`, `\lastskip`, or `\lastnodetype` reports the current
-mode and execution continues. In source jobs, an out-of-range stream index in
+`\muskipdef`, and `\toksdef`. An integer assignment, `\number`, or
+`\romannumeral` with a missing operand reports an error and uses zero. The
+scanner puts the offending token back into the input. An improper alphabetic constant uses the
+character code of `0` (48) and replays the offending token.
+`\the` and `\showthe`
+consume an invalid operand and use zero after reporting the error. For stretch
+or shrink above `filll`, the engine reports each excess `l` and uses `filll`. A
+standalone `\badness`, `\inputlineno`, `\lastpenalty`, `\lastkern`, `\lastskip`, or
+`\lastnodetype` reports the current mode and execution continues. In source
+jobs, an out-of-range stream index in
 `\openin`, `\closein`, `\openout`, or `\ifeof` reports an error and uses stream
 zero. The page builder reports a horizontal box in an insertion class and
 discards it. It reports infinite shrink on an insertion class's `\skip` and
@@ -367,9 +374,19 @@ original value. The page builder also reports and discards an occupied box 255
 before storing the selected page in that register. It also reports and discards
 box 255 if an output routine leaves it occupied after group restoration. An
 out-of-range scanned dimension reports an error and uses TeX's maximum
-dimension with the scanned sign. The live interaction value controls each
-error, so `\errorstopmode` restores
-immediate failure. Reports include live input context and help.
+dimension with the scanned sign. If a symbol or extension font family lacks the
+required dimensions, TeX reports the error and discards the current math list.
+An extra right brace at the outer level of a formula reports an error and
+is discarded. The formula stays open until the closing math shift.
+After a display, a missing second math shift reports an error and
+replays the next token after the display closes. Paragraphs report infinite
+shrinkage once and make the offending shrink order finite before finding line
+breaks. An offending left or right skip is replaced at its current assignment
+level. Specs held by other registers or packed boxes keep their values. An
+ordinary font definition with an invalid at-size reports an error and uses 10pt.
+If its TFM file is missing or malformed, the definition selects nullfont. The
+live interaction value controls each error, so `\errorstopmode` restores immediate failure.
+Reports include live input context and help.
 `\errmessage` prints the expanded message and uses `\errhelp` when set.
 The CLI includes the transcript in stderr diagnostics, including in batch mode.
 Terminal output and log-only writes retain their execution order and source

@@ -1,6 +1,7 @@
 use super::filters;
 use super::syntax::{Dictionary, SourceRef, Syntax, Value, whitespace};
-use super::{Budget, PdfResult, Version};
+use super::{Budget, PdfResult};
+use crate::PdfVersion;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry as OffsetEntry};
 use std::ops::Range;
@@ -60,12 +61,12 @@ pub(super) struct Objects {
 }
 
 impl Objects {
-    pub fn open(bytes: Rc<[u8]>, budget: &mut Budget) -> PdfResult<(Self, SourceRef, Version)> {
+    pub fn open(bytes: Rc<[u8]>, budget: &mut Budget) -> PdfResult<(Self, SourceRef, PdfVersion)> {
         let header = bytes.get(..8).ok_or("missing PDF header")?;
         if !matches!(bytes.get(8), Some(b'\r' | b'\n')) || !header.starts_with(b"%PDF-") {
             return Err("invalid PDF header at byte 0".into());
         }
-        let version = Version::parse(&header[5..])?;
+        let version = PdfVersion::parse(&header[5..])?;
         let (index, root) = read_index(&bytes, budget)?;
         Ok((
             Self {

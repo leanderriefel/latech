@@ -6,7 +6,7 @@
 //! when a ligature program propagates a change through the rest of a word.
 
 use super::TexEngine;
-use super::boxes::{BoxNode, FontGlyph};
+use super::boxes::{BoxNode, FontGlyph, GlyphComponents};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -74,16 +74,16 @@ impl TexEngine<'_> {
             || request.letters.iter().any(|letter| {
                 letter.font != request.font
                     || letter.character as u32 > 255
-                    || letter.components.is_some()
+                    || letter.ligature_components().is_some()
             })
             || request.initial.is_some_and(|glyph| {
                 glyph.font != request.font
                     || glyph.character as u32 > 255
-                    || glyph.components.as_ref().is_some_and(|parts| {
+                    || glyph.ligature_components().is_some_and(|parts| {
                         parts.iter().any(|part| {
                             part.font != request.font
                                 || part.character as u32 > 255
-                                || part.components.is_some()
+                                || part.ligature_components().is_some()
                         })
                     })
             })
@@ -96,8 +96,7 @@ impl TexEngine<'_> {
         let initial = request.initial.filter(|glyph| {
             !(glyph.left_boundary_hit
                 && glyph
-                    .components
-                    .as_ref()
+                    .ligature_components()
                     .is_some_and(|parts| parts.is_empty()))
         });
         let mut input = Vec::new();
@@ -318,12 +317,11 @@ impl Machine<'_, '_> {
         let mut right_hit = false;
         if j == 0 {
             if let Some(initial) = self.initial {
-                ligature = initial.components.is_some();
+                let original_components = initial.ligature_components();
+                ligature = original_components.is_some();
                 left_hit = ligature && initial.left_boundary_hit;
-                let originals = initial
-                    .components
-                    .as_deref()
-                    .unwrap_or_else(|| std::slice::from_ref(initial));
+                let originals =
+                    original_components.unwrap_or_else(|| std::slice::from_ref(initial));
                 components.try_reserve(originals.len()).map_err(|_| {
                     self.engine.source_map.error(
                         self.origin,
@@ -593,7 +591,7 @@ impl Machine<'_, '_> {
             let mut glyph = self
                 .engine
                 .font_glyph(self.font, char::from(code), origin)?;
-            glyph.components = Some(Rc::from(std::mem::take(components)));
+            glyph.components = GlyphComponents::Ligature(Rc::from(std::mem::take(components)));
             glyph.left_boundary_hit = *left_hit;
             glyph.right_boundary_hit = right_hit;
             reserve_node(self.engine, nodes, origin)?;

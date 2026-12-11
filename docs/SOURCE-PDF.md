@@ -76,6 +76,16 @@ first page or image registration. A saved format retains the register value,
 and each restored job acquires its own output lock. PDF mode derives unspecified
 paper dimensions from the shipped box and driver offsets.
 
+## Set the PDF version
+
+Assign `\pdfminorversion` a value from `4` through `7` to select the exact
+native PDF version. Set it before the first PDF shipout or `\pdfximage`.
+Latech checks the value at later output operations and when it finishes the
+document. A saved format retains the assignment. With no assignment, the
+register reads as `4` and the writer chooses PDF 1.7 or a newer version as
+required by the document. An explicit version that is too low for the document
+produces an error.
+
 ## Place a PNG or JPEG image
 
 Save this source as `figure.tex` beside `figure.png`. To place a JPEG, use its
@@ -137,8 +147,9 @@ cross-reference tables or streams, including incremental updates and
 Flate-compressed object streams. For hybrid files, Latech searches the
 current table, its supplemental stream, then earlier revisions.
 
-A PDF 2.0 header or catalog version requires PDF 2.0 output when the imported
-page ships. The output declares PDF 2.0 and includes a trailer file identifier.
+The newer of an input PDF's header and catalog versions determines the
+version required to embed its page. When the writer selects PDF 2.0, it also
+includes a trailer file identifier.
 Encrypted PDFs, named page selections, and paint resources that depend on
 unsupported catalog features produce diagnostics. For Workbench or the WASM
 API, supply the source PDF in `binaryFiles`.
@@ -1293,11 +1304,20 @@ the page uses those TeX dimension parameters. Both parameters start at zero.
 A zero axis uses the corresponding box extent plus twice the effective offset.
 The vertical extent includes box depth.
 
-`--paper-sp width height` overrides the page dimensions in integer scaled points.
-The dvips backend uses A4 when neither the caller nor a shipped `papersize`
-special supplies dimensions. `--offset-sp x y` sets the driver origin in
-scaled points. Each page adds its own `\hoffset` and `\voffset`,
-captured at shipout. Display-list coordinates are relative to the shipped box.
+Native PDF shipout applies `\mag` to source paper dimensions and to the
+placement and size of page content. This scales the driver origin and the
+captured `\hoffset` and `\voffset` together. Dimensions scanned with
+`true` units compensate for magnification during TeX execution. Display-list
+coordinates remain logical scaled points relative to the shipped box.
+
+`--paper-sp width height` overrides the physical paper dimensions in integer
+scaled points. The A4 fallback also has a fixed physical size.
+`--offset-sp x y` sets the fallback origin in logical scaled points. An
+assignment to `\pdfhorigin` or `\pdfvorigin` takes precedence for that axis
+in native PDF output. Rebuild a format captured before these primitives were
+available to use them in a restored job.
+The dvips backend requires `\mag=1000` and uses A4 when neither the caller
+nor a shipped `papersize` special supplies dimensions.
 
 The default backend rejects every source special before publication. With
 `--backend dvips`, granted or indexed headers execute their actual PostScript
@@ -1361,11 +1381,12 @@ replacement behavior.
 `--interaction=nonstopmode` or `--interaction=scrollmode` enables
 headless continuation after a well-formed `\errmessage`, an out-of-range value
 for `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register index
-in a shorthand definition, a missing operand for `\number` or `\romannumeral`,
-a glue order above `filll`, a standalone last-item query, a horizontal box in
-an insertion class, infinite shrink on an insertion skip, an occupied box 255
-before page output or after an output routine, or an out-of-range scanned
-dimension. The page builder discards a horizontal class box and keeps the
+in a shorthand definition, a missing operand in an integer assignment or in
+`\number` or `\romannumeral`, a glue order above `filll`, a standalone last-item
+query, a horizontal box in an insertion class, infinite shrink on an insertion
+skip, an occupied box 255 before page output or after an output routine, or an
+out-of-range scanned dimension. The page builder discards a horizontal class
+box and keeps the
 insertion material. It counts infinite
 shrink from an insertion `\skip` as finite when it first encounters the class on
 a page. The `\skip` register keeps its original value. The page builder discards

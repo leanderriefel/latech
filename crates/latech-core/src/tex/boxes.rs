@@ -55,6 +55,13 @@ impl SemanticMode {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum GlyphComponents {
+    None,
+    Ligature(Rc<[FontGlyph]>),
+    MathSource(Rc<[FontGlyph]>),
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct FontGlyph {
     pub(crate) font: u16,
     pub(crate) character: char,
@@ -64,10 +71,28 @@ pub(crate) struct FontGlyph {
     pub(crate) italic: i64,
     pub(crate) size: i64,
     pub(crate) origin: Origin,
-    pub(crate) components: Option<Rc<[FontGlyph]>>,
+    pub(crate) components: GlyphComponents,
     /// Original TFM ligature boundary involvement, retained for hyphenation.
     pub(crate) left_boundary_hit: bool,
     pub(crate) right_boundary_hit: bool,
+}
+
+impl FontGlyph {
+    pub(crate) fn ligature_components(&self) -> Option<&[FontGlyph]> {
+        match &self.components {
+            GlyphComponents::Ligature(components) => Some(components),
+            GlyphComponents::None | GlyphComponents::MathSource(_) => None,
+        }
+    }
+
+    pub(crate) fn source_components(&self) -> Option<&[FontGlyph]> {
+        match &self.components {
+            GlyphComponents::Ligature(components) | GlyphComponents::MathSource(components) => {
+                Some(components)
+            }
+            GlyphComponents::None => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -326,6 +351,7 @@ impl GlueSet {
 pub(crate) struct TexBox {
     pub(super) nesting: usize,
     adjusted_marks: bool,
+    display: bool,
     pub(crate) unresolved_alignment: bool,
     pub(super) alignment_tail: Option<usize>,
     pub(crate) kind: BoxKind,
@@ -342,6 +368,7 @@ impl TexBox {
         Self {
             nesting: 1,
             adjusted_marks: false,
+            display: false,
             unresolved_alignment: false,
             alignment_tail: None,
             kind,
@@ -352,6 +379,15 @@ impl TexBox {
             glue_set: GlueSet::default(),
             origin,
         }
+    }
+
+    pub(super) fn mark_display(&mut self) {
+        debug_assert!(self.kind == BoxKind::Horizontal && !self.unresolved_alignment);
+        self.display = true;
+    }
+
+    pub(super) fn is_display(&self) -> bool {
+        self.display
     }
 }
 
@@ -1914,7 +1950,7 @@ impl TexEngine<'_> {
         } else {
             Packing::Natural
         };
-        let opening = self.next_nonspace_expanded()?.ok_or_else(|| {
+        let opening = self.next_box_group_token()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing opening brace for box")
         })?;
@@ -2115,21 +2151,10 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "discretionary/box nesting depth exceeded"));
         }
-        let opening = loop {
-            let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, "missing discretionary fragment")
-            })?;
-            if self.raw_noexpand
-                || matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Relax | Primitive::NoexpandRelax)
-                )
-            {
-                continue;
-            }
-            break token;
-        };
+        let opening = self.next_box_group_token()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing discretionary fragment")
+        })?;
         if !matches!(
             opening.kind,
             TexTokenKind::Character(_, CatCode::BeginGroup)
@@ -2168,6 +2193,21 @@ impl TexEngine<'_> {
             .expect("discretionary fragment builder exists");
         self.discretionary_dimensions(&builder.nodes, origin)?;
         Ok(builder.nodes.into())
+    }
+
+    fn next_box_group_token(&mut self) -> Result<Option<TexToken>, CompileError> {
+        // WEB scan_left_brace skips relax by meaning after the packing spec.
+        while let Some(token) = self.next_nonspace_expanded()? {
+            if !self.raw_noexpand
+                && !matches!(
+                    self.primitive_meaning(token.kind),
+                    Some(Primitive::Relax | Primitive::NoexpandRelax)
+                )
+            {
+                return Ok(Some(token));
+            }
+        }
+        Ok(None)
     }
 
     fn execute_discretionary(
@@ -2907,6 +2947,7 @@ impl TexEngine<'_> {
         let mut value = TexBox {
             nesting,
             adjusted_marks: migrated_nodes != 0,
+            display: false,
             unresolved_alignment: false,
             alignment_tail: None,
             kind: builder.kind,
@@ -2957,6 +2998,7 @@ fn nonzero_glue(value: Glue) -> bool {
 /// quantities can bypass the literal scanners' narrower numeric ranges.
 mod format {
     use super::*;
+    use crate::tex::format::CaptureProfile;
     use crate::tex::format_io::{Decoder, Encoder, Result, SharedKind};
     use crate::tex::specials::{Special, SpecialText};
     use crate::tex::token_lists::MAX_WHATSIT_TOKENS;
@@ -3298,10 +3340,12 @@ mod format {
             if !(1..=MAX_BOX_DEPTH).contains(&value.nesting) {
                 return Err("native format contains invalid packed box nesting".into());
             }
-            encoder.u8(match value.kind {
-                BoxKind::Horizontal => 0,
-                BoxKind::Vertical => 1,
-                BoxKind::Top => 2,
+            encoder.u8(match (value.kind, value.display) {
+                (BoxKind::Horizontal, false) => 0,
+                (BoxKind::Vertical, false) => 1,
+                (BoxKind::Top, false) => 2,
+                (BoxKind::Horizontal, true) => 3,
+                _ => return Err("display box must be horizontal".into()),
             })?;
             encoder.usize(value.nesting)?;
             encoder.bool(value.adjusted_marks)?;
@@ -3413,9 +3457,14 @@ mod format {
             encoder.origin(glyph.origin)?;
             encoder.bool(glyph.left_boundary_hit)?;
             encoder.bool(glyph.right_boundary_hit)?;
-            encoder.bool(glyph.components.is_some())?;
+            let (tag, components) = match &glyph.components {
+                GlyphComponents::None => (0, None),
+                GlyphComponents::Ligature(components) => (1, Some(components)),
+                GlyphComponents::MathSource(components) => (2, Some(components)),
+            };
+            encoder.u8(tag)?;
             let mut summary = Summary::leaf();
-            if let Some(components) = &glyph.components {
+            if let Some(components) = components {
                 summary.add(self.glyphs(encoder, components, depth + 1)?)?;
                 summary.depth += 1;
             }
@@ -3634,8 +3683,8 @@ mod format {
         }
     }
 
-    #[derive(Default)]
     struct GraphDecoder {
+        capture: CaptureProfile,
         boxes: Vec<Option<(Rc<TexBox>, Summary)>>,
         nodes: Vec<Option<(Rc<[BoxNode]>, Summary)>>,
         glyphs: Vec<Option<(Rc<[FontGlyph]>, Summary)>>,
@@ -3694,10 +3743,11 @@ mod format {
                 return Ok((Rc::clone(value), summary.at_depth(depth)?));
             }
             reserve_slot(decoder, &mut self.boxes, id)?;
-            let kind = match decoder.u8()? {
-                0 => BoxKind::Horizontal,
-                1 => BoxKind::Vertical,
-                2 => BoxKind::Top,
+            let (kind, display) = match decoder.u8()? {
+                0 => (BoxKind::Horizontal, false),
+                1 => (BoxKind::Vertical, false),
+                2 => (BoxKind::Top, false),
+                3 if self.capture == CaptureProfile::Profile3 => (BoxKind::Horizontal, true),
                 _ => return decoder.fail("invalid box kind"),
             };
             let nesting = decoder.usize()?;
@@ -3726,6 +3776,7 @@ mod format {
             let value = TexBox {
                 nesting,
                 adjusted_marks,
+                display,
                 unresolved_alignment: false,
                 alignment_tail: None,
                 kind,
@@ -3846,13 +3897,24 @@ mod format {
             let left_boundary_hit = decoder.bool()?;
             let right_boundary_hit = decoder.bool()?;
             let mut summary = Summary::leaf();
-            let components = if decoder.bool()? {
-                let (components, child_summary) = self.glyphs(decoder, depth + 1)?;
-                summary.add(child_summary)?;
-                summary.depth += 1;
-                Some(components)
-            } else {
-                None
+            let components = match (self.capture, decoder.u8()?) {
+                (_, 0) => GlyphComponents::None,
+                (CaptureProfile::Profile2, 1) => {
+                    return decoder.fail(
+                        "profile 2 snapshot contains glyph components with ambiguous text and math provenance. Recapture it with make-format or use a profile 2 engine",
+                    );
+                }
+                (CaptureProfile::Profile3, tag @ (1 | 2)) => {
+                    let (components, child_summary) = self.glyphs(decoder, depth + 1)?;
+                    summary.add(child_summary)?;
+                    summary.depth += 1;
+                    if tag == 1 {
+                        GlyphComponents::Ligature(components)
+                    } else {
+                        GlyphComponents::MathSource(components)
+                    }
+                }
+                _ => return decoder.fail("invalid glyph components tag"),
             };
             let summary = summary.at_depth(depth)?;
             Ok((
@@ -4108,7 +4170,10 @@ mod format {
             self.paragraphs.encode_format(encoder)
         }
 
-        pub(in crate::tex) fn decode_format(decoder: &mut Decoder<'_>) -> Result<Self> {
+        pub(in crate::tex) fn decode_format(
+            decoder: &mut Decoder<'_>,
+            capture: CaptureProfile,
+        ) -> Result<Self> {
             let next = decoder.u16()?;
             if !(10..=MAX_REGISTER + 1).contains(&next) {
                 return decoder.fail("invalid next box register");
@@ -4119,7 +4184,12 @@ mod format {
             registers
                 .try_reserve(count)
                 .map_err(|_| "could not allocate native format box registers")?;
-            let mut graph = GraphDecoder::default();
+            let mut graph = GraphDecoder {
+                capture,
+                boxes: Vec::new(),
+                nodes: Vec::new(),
+                glyphs: Vec::new(),
+            };
             let mut roots = Summary::default();
             let mut previous = None;
             for _ in 0..count {

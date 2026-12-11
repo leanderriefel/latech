@@ -21,6 +21,7 @@ mod end_of_file;
 mod error_help;
 pub(crate) use characters::NativeMathCapture;
 pub(crate) mod dimensions;
+pub use dimensions::{DEFAULT_PDF_ORIGIN_SP, Magnification};
 mod expansion;
 mod fonts;
 pub use fonts::{TexFontSnapshot, TexFontSource};
@@ -34,6 +35,7 @@ mod hyphenation;
 pub use hyphenation::HyphenationPoint;
 mod display_math;
 mod images;
+mod input_transcript;
 mod insertions;
 mod latex;
 pub(crate) mod leaders;
@@ -1063,7 +1065,9 @@ impl<'a> TexEngine<'a> {
                 latex::NoticeKind::Warning | latex::NoticeKind::Terminal => {
                     self.source_map.warnings.push(notice.diagnostic)
                 }
-                latex::NoticeKind::LogOnly => self.source_map.push_log_message(notice.diagnostic),
+                latex::NoticeKind::LogOnly | latex::NoticeKind::Input(_) => {
+                    self.source_map.push_log_message(notice.diagnostic);
+                }
             }
         }
         self.provenance = provenance::State::default();
@@ -1224,6 +1228,8 @@ impl<'a> TexEngine<'a> {
                 if self.in_source_paragraph() {
                     return Err(self.source_map.error(self.source_map.main_origin(), "source job ended during a paragraph; terminate through the TeX end primitive"));
                 }
+                self.finish_dvi_magnification(self.source_map.main_origin())?;
+                self.finish_pdf_output(self.source_map.main_origin())?;
                 return Ok(None);
             };
             if self.raw_noexpand {
@@ -1923,7 +1929,7 @@ impl<'a> TexEngine<'a> {
         if generated {
             self.source_map.generated_sources.push(self.source_index);
         }
-        Ok(())
+        self.trace_input_open(origin)
     }
 
     fn check_input_depth(&self, origin: Origin) -> Result<(), CompileError> {
@@ -3107,16 +3113,17 @@ impl<'a> TexEngine<'a> {
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing integer"))?;
         let mut negative = false;
-        loop {
-            match token.kind {
+        let spelling = loop {
+            let spelling = self.original_token_alias(token).unwrap_or(token).kind;
+            match spelling {
                 TexTokenKind::Character('-', CatCode::Other) => negative = !negative,
                 TexTokenKind::Character('+', CatCode::Other) => {}
-                _ => break,
+                _ => break spelling,
             }
             token = self
                 .next_nonspace_expanded()?
                 .ok_or_else(|| self.source_map.error(origin, "missing integer digits"))?;
-        }
+        };
         if self.raw_noexpand {
             if let Some(recovery) = self.missing_number_recovery(missing_number) {
                 self.unread(token);
@@ -3140,34 +3147,11 @@ impl<'a> TexEngine<'a> {
                 Ok(value)
             };
         }
-        if matches!(token.kind, TexTokenKind::Character('`', CatCode::Other)) {
-            let code = self.next_raw()?.ok_or_else(|| {
-                self.source_map
-                    .error(origin, "missing character after backtick")
-            })?;
-            let ch = match code.kind {
-                TexTokenKind::Character(ch, _) | TexTokenKind::Active(ch) => ch,
-                TexTokenKind::Space => ' ',
-                TexTokenKind::Control(id) if self.name(id).chars().count() == 1 => {
-                    self.name(id).chars().next().expect("one character")
-                }
-                _ => {
-                    return Err(self.source_map.error(
-                        code.origin,
-                        "backtick requires one character or control symbol",
-                    ));
-                }
-            };
-            self.alignment_back_token(code);
-            if let Some((next, _)) = self.next_expanded_token()?
-                && next.kind != TexTokenKind::Space
-            {
-                self.unread(next);
-            }
-            let value = i64::from(ch as u32);
+        if matches!(spelling, TexTokenKind::Character('`', CatCode::Other)) {
+            let value = i64::from(self.read_alphabetic_constant(origin)? as u32);
             return Ok(if negative { -value } else { value });
         }
-        let radix = match token.kind {
+        let radix = match spelling {
             TexTokenKind::Character('\'', CatCode::Other) => 8,
             TexTokenKind::Character('"', CatCode::Other) => 16,
             _ => 10,
@@ -3181,25 +3165,28 @@ impl<'a> TexEngine<'a> {
         let mut value = 0_i64;
         let mut found = false;
         loop {
-            match token.kind {
-                TexTokenKind::Character(ch, CatCode::Other | CatCode::Letter)
-                    if (ch.is_ascii_digit() || (radix == 16 && matches!(ch, 'A'..='F')))
-                        && ch.is_digit(radix) =>
+            // Digits match by token identity. A trailing space matches by meaning.
+            let spelling = self.original_token_alias(token).unwrap_or(token).kind;
+            let digit = match spelling {
+                TexTokenKind::Character(ch @ '0'..='9', CatCode::Other) => ch.to_digit(radix),
+                TexTokenKind::Character(ch @ 'A'..='F', CatCode::Other | CatCode::Letter)
+                    if radix == 16 =>
                 {
-                    found = true;
-                    value = value
-                        .checked_mul(i64::from(radix))
-                        .and_then(|v| {
-                            v.checked_add(i64::from(ch.to_digit(radix).expect("validated digit")))
-                        })
-                        .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))?;
+                    ch.to_digit(16)
                 }
-                TexTokenKind::Space if found => break,
-                _ => {
+                _ => None,
+            };
+            let Some(digit) = digit else {
+                if !found || token.kind != TexTokenKind::Space {
                     self.unread(token);
-                    break;
                 }
-            }
+                break;
+            };
+            found = true;
+            value = value
+                .checked_mul(i64::from(radix))
+                .and_then(|value| value.checked_add(i64::from(digit)))
+                .ok_or_else(|| self.source_map.error(token.origin, "integer too large"))?;
             let Some((next, _)) = self.next_expanded_token()? else {
                 break;
             };
@@ -3213,6 +3200,31 @@ impl<'a> TexEngine<'a> {
             return Ok(0);
         }
         Ok(if negative { -value } else { value })
+    }
+
+    fn read_alphabetic_constant(&mut self, origin: Origin) -> Result<char, CompileError> {
+        let token = self.next_raw()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "missing character after backtick")
+        })?;
+        let character = match token.kind {
+            TexTokenKind::Character(ch, _) | TexTokenKind::Active(ch) => ch,
+            TexTokenKind::Space => ' ',
+            TexTokenKind::Control(id) if self.name(id).chars().count() == 1 => {
+                self.name(id).chars().next().expect("one character")
+            }
+            _ => {
+                self.recover_improper_alphabetic_constant(token)?;
+                return Ok('0');
+            }
+        };
+        self.alignment_back_token(token);
+        if let Some((next, _)) = self.next_expanded_token()?
+            && next.kind != TexTokenKind::Space
+        {
+            self.unread(next);
+        }
+        Ok(character)
     }
 
     fn internal_integer(&mut self, token: TexToken) -> Result<Option<i64>, CompileError> {
@@ -3282,17 +3294,11 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn read_internal_integer(&mut self, origin: Origin) -> Result<i64, CompileError> {
-        let token = self.next_nonspace_expanded()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing internal integer after \\the")
-        })?;
-        if self.raw_noexpand {
-            return Err(self.source_map.error(
-                token.origin,
-                "noexpanded control sequence is not an internal integer",
-            ));
-        }
+    fn read_internal_integer(
+        &mut self,
+        token: TexToken,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
         if self.count_meaning(token.kind).is_some()
             || self.math_character_meaning(token.kind).is_some()
             || matches!(self.primitive_meaning(token.kind),Some(Primitive::Runtime(command)) if self.runtime_integer(command).is_some())
@@ -3314,12 +3320,20 @@ impl<'a> TexEngine<'a> {
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Character(command)) if command.internal_integer())
             || matches!(self.primitive_meaning(token.kind), Some(Primitive::Stream(command)) if command.internal_integer())
         {
+            let original = self.original_token_alias(token).unwrap_or(token);
             self.unread(token);
-            self.read_integer(origin)
+            let value = self.read_integer(origin)?;
+            if self.diagnostic_backup == Some(original) {
+                // TeX reads the initial internal integer token directly.
+                self.diagnostic_backup = None;
+            }
+            Ok(value)
         } else {
-            Err(self
-                .source_map
-                .error(token.origin, "\\the requires a supported internal integer"))
+            self.recover_invalid_internal_quantity(
+                token,
+                "\\the requires a supported internal integer",
+            )?;
+            Ok(0)
         }
     }
 
@@ -3338,7 +3352,11 @@ impl<'a> TexEngine<'a> {
     }
 
     fn count_value(&self, index: u16) -> i64 {
-        self.counts.get(&index).copied().unwrap_or(0)
+        let default = match index {
+            parameters::PDF_MINOR_VERSION => parameters::DEFAULT_PDF_MINOR_VERSION,
+            _ => 0,
+        };
+        self.counts.get(&index).copied().unwrap_or(default)
     }
 
     fn read_count_index(
@@ -3377,7 +3395,7 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         self.consume_optional_equals()?;
-        let value = self.read_integer(origin)?;
+        let value = self.scan_integer(origin, MissingNumber::Recover)?;
         self.assign_count_value(index, value, global);
         Ok(())
     }
@@ -3389,7 +3407,10 @@ impl<'a> TexEngine<'a> {
     fn set_count_value(&mut self, index: u16, value: i64, global: bool) {
         self.save_equivalent(SavedKey::Count(index), global, |engine| {
             let previous = engine.counts.get(&index).copied();
-            let previous = if index == parameters::PDF_OUTPUT {
+            let previous = if matches!(
+                index,
+                parameters::PDF_OUTPUT | parameters::PDF_MINOR_VERSION
+            ) {
                 previous
             } else {
                 Some(previous.unwrap_or_default())
@@ -4132,7 +4153,10 @@ impl<'a> TexEngine<'a> {
 
     fn consume_optional_equals(&mut self) -> Result<(), CompileError> {
         if let Some(token) = self.next_nonspace_expanded()?
-            && !matches!(token.kind, TexTokenKind::Character('=', CatCode::Other))
+            && !matches!(
+                self.original_token_alias(token).unwrap_or(token).kind,
+                TexTokenKind::Character('=', CatCode::Other)
+            )
         {
             self.unread(token);
         }
@@ -4578,11 +4602,13 @@ impl<'a> TexEngine<'a> {
         id
     }
 
+    fn original_token_alias(&self, token: TexToken) -> Option<TexToken> {
+        let (original, converted) = self.converted_alias?;
+        (token.origin == original.origin && token.kind == converted).then_some(original)
+    }
+
     fn restore_token_alias(&mut self, token: TexToken) -> TexToken {
-        if let Some((original, converted)) = self.converted_alias
-            && token.origin == original.origin
-            && token.kind == converted
-        {
+        if let Some(original) = self.original_token_alias(token) {
             self.converted_alias = None;
             original
         } else {
@@ -4670,6 +4696,7 @@ impl<'a> TexEngine<'a> {
                         continue;
                     }
                     self.trace_pseudo_input_end()?;
+                    self.trace_input_eof()?;
                     self.check_scanner_file_end()?;
                     let Some(InputFrame::File {
                         source,

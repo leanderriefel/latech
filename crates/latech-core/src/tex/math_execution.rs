@@ -1,5 +1,6 @@
 //! Source math-mode execution. Native article Unicode math remains independent.
 use super::boxes::{BoxKind, BoxNode, TexBox};
+use super::diagnostics::MathError;
 use super::dimensions::{Glue, RegisterKind};
 use super::fonts::MathFontSize;
 use super::math_list::{
@@ -62,6 +63,11 @@ struct Frame {
     group_level: usize,
     origin: Origin,
 }
+struct FinishedMath {
+    origin: Origin,
+    list: Option<Vec<MathNode>>,
+}
+
 struct IncompleteFraction {
     numerator: Vec<MathNode>,
     thickness: Option<i64>,
@@ -687,10 +693,9 @@ impl TexEngine<'_> {
                 "unfinished field or group before closing math shift",
             ));
         }
-        self.validate_source_math_fonts(origin)?;
-        let frame = self.math.frames.pop().expect("math frame");
+        let formula = self.finish_math_frame(origin)?;
         if self.math.display {
-            return self.finish_display_math(frame, origin);
+            return self.finish_display_math(formula, origin);
         }
         let surround = self.measurement_value(RegisterKind::Dimen, 42001).width;
         let penalties = self
@@ -698,9 +703,13 @@ impl TexEngine<'_> {
             .active
             .last()
             .is_some_and(|builder| builder.paragraph);
-        let math_origin = frame.origin;
-        let list = self.complete_math_frame(frame)?;
-        let nodes = self.source_math_list(list, MathStyle::TEXT, penalties, origin)?;
+        let math_origin = formula.origin;
+        let nodes = self.source_math_list(
+            formula.list.unwrap_or_default(),
+            MathStyle::TEXT,
+            penalties,
+            origin,
+        )?;
         self.append_box_node_raw(
             BoxNode::MathBoundary {
                 width: surround,
@@ -731,8 +740,23 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn validate_source_math_fonts(&self, origin: Origin) -> Result<(), CompileError> {
-        for (family, required) in [(2, 22), (3, 13)] {
+    fn finish_math_frame(&mut self, origin: Origin) -> Result<FinishedMath, CompileError> {
+        let has_fonts = self.math_fonts_available(origin)?;
+        let frame = self.math.frames.pop().expect("math frame");
+        let origin = frame.origin;
+        let list = if has_fonts {
+            Some(self.complete_math_frame(frame)?)
+        } else {
+            None
+        };
+        Ok(FinishedMath { origin, list })
+    }
+
+    fn math_fonts_available(&mut self, origin: Origin) -> Result<bool, CompileError> {
+        for (family, required, error) in [
+            (2, 22, MathError::SymbolFonts),
+            (3, 13, MathError::ExtensionFonts),
+        ] {
             for size in [
                 MathFontSize::Text,
                 MathFontSize::Script,
@@ -740,11 +764,18 @@ impl TexEngine<'_> {
             ] {
                 let font = self.source_math_family_font(family, size);
                 if self.source_font_parameter_count(font) < required {
-                    return Err(self.source_map.error(origin, format!("math family {family} in {size:?} size requires at least {required} font dimensions")));
+                    let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                        self.source_map.error(
+                            origin,
+                            format!("math family {family} in {size:?} size requires at least {required} font dimensions"),
+                        )
+                    })?;
+                    self.report_math_error(error, recovery, origin)?;
+                    return Ok(false);
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn start_equation_number(&mut self, left: bool, origin: Origin) -> Result<(), CompileError> {
@@ -767,7 +798,7 @@ impl TexEngine<'_> {
 
     fn finish_display_math(
         &mut self,
-        mut frame: Frame,
+        mut formula: FinishedMath,
         origin: Origin,
     ) -> Result<(), CompileError> {
         let number = if let Some((outer, left)) = self.math.equation.take() {
@@ -775,42 +806,49 @@ impl TexEngine<'_> {
             // but the equation-number group's assignments remain in force.
             self.math.frames.push(outer);
             self.require_second_display_shift(origin)?;
-            let list = self.complete_math_frame(frame)?;
-            let nodes = self.source_math_list(list, MathStyle::TEXT, false, origin)?;
-            let value = self.pack_display_nodes(nodes, super::boxes::Packing::Natural, origin)?;
+            let nodes = self.source_math_list(
+                formula.list.unwrap_or_default(),
+                MathStyle::TEXT,
+                false,
+                origin,
+            )?;
+            let mut value =
+                self.pack_display_nodes(nodes, super::boxes::Packing::Natural, origin)?;
+            Rc::make_mut(&mut value).mark_display();
             self.end_group(GroupKind::MathShift, origin)?;
-            self.validate_source_math_fonts(origin)?;
-            frame = self.math.frames.pop().expect("restored display frame");
+            formula = self.finish_math_frame(origin)?;
             Some((value, left))
         } else {
             self.require_second_display_shift(origin)?;
             None
         };
         self.math.display = false;
-        let math_origin = frame.origin;
-        let list = self.complete_math_frame(frame)?;
-        let nodes = self.source_math_list(list, MathStyle::DISPLAY, false, origin)?;
-        self.append_display_formula(nodes, number, math_origin)?;
+        let nodes = formula
+            .list
+            .map(|list| self.source_math_list(list, MathStyle::DISPLAY, false, origin))
+            .transpose()?;
+        self.append_display_formula(nodes, number, formula.origin)?;
         self.end_group(GroupKind::MathShift, origin)?;
         self.resume_display_paragraph(origin)
     }
 
     fn require_second_display_shift(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let token = self
-            .next_expanded_token()?
-            .map(|(token, _)| token)
-            .ok_or_else(|| {
-                self.source_map
-                    .error(origin, "display math must end with two math shifts")
-            })?;
-        if self.raw_noexpand
-            || !matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift))
+        let (token, frozen) = self.next_expanded_token()?.ok_or_else(|| {
+            self.source_map
+                .error(origin, "display math must end with two math shifts")
+        })?;
+        if !self.raw_noexpand
+            && matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift))
         {
-            return Err(self
-                .source_map
-                .error(token.origin, "display math must end with two math shifts"));
+            return Ok(());
         }
-        Ok(())
+        if let Some(recovery) = self.runtime.active_error_recovery() {
+            self.back_replay(vec![token], frozen && !self.raw_noexpand, token.origin)?;
+            return self.report_math_error(MathError::MissingDisplayShift, recovery, token.origin);
+        }
+        Err(self
+            .source_map
+            .error(token.origin, "display math must end with two math shifts"))
     }
 
     fn blank_math_noad(&mut self, class: MathClass, origin: Origin) -> Result<usize, CompileError> {
@@ -1116,13 +1154,18 @@ impl TexEngine<'_> {
     }
     fn finish_math_field_group(&mut self, origin: Origin) -> Result<(), CompileError> {
         let frame = self.math.frames.last().expect("math frame");
-        if self.math.frames.len() == 1
-            || frame.pending.is_some()
-            || self.group_depth() != frame.group_level
-        {
-            return Err(self
-                .source_map
-                .error(origin, "mismatched or unfinished math group"));
+        let mismatch = || {
+            self.source_map
+                .error(origin, "mismatched or unfinished math group")
+        };
+        if frame.pending.is_some() || self.group_depth() != frame.group_level {
+            return Err(mismatch());
+        }
+        if self.math.frames.len() == 1 {
+            let recovery = self.runtime.active_error_recovery().ok_or_else(mismatch)?;
+            self.report_math_error(MathError::ExtraRightBrace, recovery, origin)?;
+            self.alignment_discard_extra_right_brace();
+            return Ok(());
         }
         if frame.choice.is_some() {
             return self.finish_math_choice_branch(origin);

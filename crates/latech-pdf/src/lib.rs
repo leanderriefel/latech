@@ -5,7 +5,7 @@ use std::{
     io::Write,
 };
 
-use latech_core::{Document, Font, FontOutlineFormat, Line, TextRun};
+use latech_core::{Document, Font, FontOutlineFormat, Line, PdfVersion, TextRun};
 
 const MAX_CIDS: usize = 65_534;
 const MAX_PAGE_POINTS: f32 = 14_400.0;
@@ -187,7 +187,7 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
     if page_count > (u32::MAX as usize - 8) / 2 {
         return Err("too many pages for PDF object numbering".into());
     }
-    let mut pdf = Pdf::new();
+    let mut pdf = Pdf::new(None);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut pages = Vec::new();
     put!(pages, "<< /Type /Pages /Count {} /Kids [", page_count);
@@ -595,29 +595,32 @@ fn pdf_name_bytes(name: &[u8]) -> String {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PdfVersion {
-    V1_7,
-    V2_0,
-}
-
 struct Pdf {
     version: PdfVersion,
+    exact_version: bool,
     bytes: Vec<u8>,
     offsets: Vec<usize>,
 }
 
 impl Pdf {
-    fn new() -> Self {
+    fn new(version: Option<PdfVersion>) -> Self {
         Self {
-            version: PdfVersion::V1_7,
+            version: version.unwrap_or(PdfVersion::V1_7),
+            exact_version: version.is_some(),
             bytes: b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec(),
             offsets: vec![0],
         }
     }
 
-    fn require_version(&mut self, version: PdfVersion) {
+    fn require_version(&mut self, version: PdfVersion, feature: &str) -> Result<(), String> {
+        if self.exact_version && version > self.version {
+            return Err(format!(
+                "{feature} requires PDF {version}. \\pdfminorversion selected PDF {}",
+                self.version
+            ));
+        }
         self.version = self.version.max(version);
+        Ok(())
     }
 
     fn object(&mut self, number: u32, body: &[u8]) {
@@ -683,10 +686,8 @@ impl Pdf {
         if start as u64 > 9_999_999_999_u64 {
             return Err("PDF exceeds classic xref offset range".into());
         }
-        let file_id = (self.version == PdfVersion::V2_0).then(|| {
-            self.bytes[5..8].copy_from_slice(b"2.0");
-            file_identifier(&self.bytes)
-        });
+        self.bytes[5..8].copy_from_slice(self.version.as_str().as_bytes());
+        let file_id = (self.version == PdfVersion::V2_0).then(|| file_identifier(&self.bytes));
         let count = self.offsets.len();
         put!(self.bytes, "xref\n0 {count}\n0000000000 65535 f \n");
         for offset in self.offsets.iter().skip(1) {
@@ -729,7 +730,7 @@ fn file_identifier(bytes: &[u8]) -> [u8; 16] {
 
 /// A one-page backend smoke example using a standard PDF font.
 pub fn demo_pdf() -> Vec<u8> {
-    let mut pdf = Pdf::new();
+    let mut pdf = Pdf::new(None);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     pdf.object(2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>\n");
     pdf.object(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\n");

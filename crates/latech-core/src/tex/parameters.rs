@@ -22,6 +22,8 @@ const MUGLUE_BASE: u16 = 44000;
 pub(super) const OUTPUT_ROUTINE: u16 = 45007;
 pub(super) const SPLIT_MAX_DEPTH: u16 = DIMENSION_BASE + 5;
 pub(super) const SPLIT_TOP_SKIP: u16 = GlueParameter::SplitTop.index();
+pub(super) const MAG: u16 = INTEGER_BASE + 17;
+pub(super) const DEFAULT_MAG: i64 = 1000;
 pub(super) const LANGUAGE: u16 = INTEGER_BASE + 30;
 pub(super) const TRACING_RESTORES: u16 = INTEGER_BASE + 29;
 pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
@@ -30,10 +32,14 @@ pub(super) const IGNORE_PRIMITIVE_ERROR: u16 = INTEGER_BASE + 50;
 pub(super) const PDF_IMAGE_RESOLUTION: u16 = INTEGER_BASE + 51;
 pub(super) const PDF_OUTPUT: u16 = INTEGER_BASE + 52;
 pub(super) const SAVING_HYPH_CODES: u16 = INTEGER_BASE + 53;
+pub(super) const PDF_MINOR_VERSION: u16 = INTEGER_BASE + 54;
+pub(super) const DEFAULT_PDF_MINOR_VERSION: i64 = 4;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
 pub(super) const PDF_PAGE_WIDTH: u16 = DIMENSION_BASE + 16;
 pub(super) const PDF_PAGE_HEIGHT: u16 = DIMENSION_BASE + 17;
+pub(super) const PDF_H_ORIGIN: u16 = DIMENSION_BASE + 18;
+pub(super) const PDF_V_ORIGIN: u16 = DIMENSION_BASE + 19;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -248,7 +254,7 @@ impl TexEngine<'_> {
             let index = INTEGER_BASE + offset as u16;
             let value = match name {
                 "tolerance" => 10000,
-                "mag" => 1000,
+                "mag" => DEFAULT_MAG,
                 "hangafter" => 1,
                 "maxdeadcycles" => 25,
                 _ => 0,
@@ -259,6 +265,7 @@ impl TexEngine<'_> {
         self.bind_parameter("pdfimageresolution", Command::Integer(PDF_IMAGE_RESOLUTION));
         self.bind_parameter("pdfoutput", Command::Integer(PDF_OUTPUT));
         self.bind_parameter("savinghyphcodes", Command::Integer(SAVING_HYPH_CODES));
+        self.bind_parameter("pdfminorversion", Command::Integer(PDF_MINOR_VERSION));
         for &(name, index) in DIMENSION_SPECS {
             self.clear_measurement(RegisterKind::Dimen, index);
             if index >= DIMENSION_BASE {
@@ -275,6 +282,8 @@ impl TexEngine<'_> {
         for (name, index) in [
             ("pdfpagewidth", PDF_PAGE_WIDTH),
             ("pdfpageheight", PDF_PAGE_HEIGHT),
+            ("pdfhorigin", PDF_H_ORIGIN),
+            ("pdfvorigin", PDF_V_ORIGIN),
         ] {
             self.bind_parameter(name, Command::Measurement(RegisterKind::Dimen, index));
         }

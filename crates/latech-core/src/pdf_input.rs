@@ -111,25 +111,6 @@ pub(crate) struct PageRequest {
     pub(crate) attributes: PageAttributes,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Version {
-    V1,
-    V2_0,
-}
-
-impl Version {
-    fn parse(bytes: &[u8]) -> PdfResult<Self> {
-        match bytes {
-            [b'1', b'.', b'0'..=b'7'] => Ok(Self::V1),
-            b"2.0" => Ok(Self::V2_0),
-            _ => Err(format!(
-                "unsupported PDF version {}; expected PDF 1.0 through 1.7 or 2.0",
-                String::from_utf8_lossy(bytes)
-            )),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) enum InputError {
     Read(String),
@@ -148,7 +129,7 @@ impl fmt::Display for InputError {
 
 pub(crate) struct PdfInput {
     snapshot: Rc<()>,
-    version: Version,
+    version: crate::PdfVersion,
     objects: Objects,
     pages: Vec<page::PageRecord>,
     plans: HashMap<PageRequest, Rc<PdfPageImage>>,

@@ -4,6 +4,7 @@
 //! owns the resource/option lifecycle; it never scans ahead through their code.
 
 use super::format_io::{Decoder, Encoder, MAX_COLLECTION, Result as FormatResult};
+use super::input_transcript::{Boundary, LINE_WIDTH};
 use super::*;
 
 const MAX_RESOURCES: usize = 256;
@@ -137,10 +138,12 @@ pub(super) struct State {
     notices: ExecutionNotices,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NoticeKind {
     Warning,
     Terminal,
     LogOnly,
+    Input(u8),
 }
 
 pub(super) struct QueuedNotice {
@@ -191,6 +194,52 @@ impl ExecutionNotices {
         });
         self.bytes += bytes;
         Ok(())
+    }
+
+    fn push_input(
+        &mut self,
+        source_map: &SourceMap,
+        origin: Origin,
+        boundary: Boundary<'_>,
+        interaction: u8,
+    ) -> Result<(), CompileError> {
+        let kind = NoticeKind::Input(interaction);
+        let prefix = if interaction == crate::TexInteractionMode::Batch as u8 {
+            "TeX input (log): "
+        } else {
+            "TeX input: "
+        };
+        let count = self.drained + self.pending.len();
+        if source_map
+            .recovered_errors
+            .last()
+            .is_none_or(|error| error.after_notices != count)
+            && let Some(last) = self.pending.last_mut().filter(|notice| notice.kind == kind)
+        {
+            let text = &mut last.diagnostic.message;
+            let column = text[prefix.len()..]
+                .rsplit('\n')
+                .next()
+                .expect("input trace has at least one line")
+                .chars()
+                .count();
+            let (punctuation, name) = boundary.parts(column);
+            if column + punctuation.len() + name.chars().count() <= LINE_WIDTH
+                && punctuation.len() + name.len() <= text.capacity() - text.len()
+            {
+                text.push_str(punctuation);
+                text.push_str(name);
+                return Ok(());
+            }
+        }
+
+        // Reserve room for appending the remainder of the current printed line.
+        let mut text = String::new();
+        boundary.write_line(&mut text);
+        let mut message = String::with_capacity(prefix.len() + text.len() + LINE_WIDTH * 4);
+        message.push_str(prefix);
+        message.push_str(&text);
+        self.push(kind, source_map, origin, message)
     }
 
     fn push_warning(
@@ -823,6 +872,19 @@ impl TexEngine<'_> {
         self.latex
             .notices
             .push(NoticeKind::LogOnly, &self.source_map, origin, message)
+    }
+
+    pub(super) fn queue_input_boundary(
+        &mut self,
+        origin: Origin,
+        boundary: Boundary<'_>,
+    ) -> Result<(), CompileError> {
+        self.latex.notices.push_input(
+            &self.source_map,
+            origin,
+            boundary,
+            self.runtime.format_interaction_mode(),
+        )
     }
 
     pub(super) fn queue_execution_warning(

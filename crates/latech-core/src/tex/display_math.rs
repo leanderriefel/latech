@@ -124,10 +124,12 @@ impl TexEngine<'_> {
 
     pub(super) fn append_display_formula(
         &mut self,
-        nodes: Vec<BoxNode>,
+        nodes: Option<Vec<BoxNode>>,
         number: Option<(Rc<TexBox>, bool)>,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        let inline_number = number.as_ref().filter(|_| nodes.is_some());
+        let nodes = nodes.unwrap_or_default();
         // hpack's shrink totals refer to the formula's top-level list only.
         let mut shrink = [0_i64; 4];
         for node in &nodes {
@@ -146,9 +148,9 @@ impl TexEngine<'_> {
         let line = self.measurement_value(RegisterKind::Dimen, 42010).width;
         let indent = self.measurement_value(RegisterKind::Dimen, 42011).width;
         let predisplay = self.measurement_value(RegisterKind::Dimen, 42009).width;
-        let mut number_width = number.as_ref().map_or(0, |(value, _)| value.width);
+        let mut number_width = inline_number.map_or(0, |(value, _)| value.width);
         let left = number.as_ref().is_some_and(|(_, left)| *left);
-        let reserve = if number.is_some() {
+        let reserve = if inline_number.is_some() {
             let font = self.source_math_family_font(2, MathFontSize::Text);
             number_width + self.source_font_parameter(font, 6).unwrap_or(0)
         } else {
@@ -170,6 +172,7 @@ impl TexEngine<'_> {
                 width = formula.width;
             }
         }
+        Rc::make_mut(&mut formula).mark_display();
         let half = |value: i64| {
             if value % 2 == 0 {
                 value / 2
