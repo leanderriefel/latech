@@ -12,6 +12,7 @@ use latech_core::{
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io::Write;
 
 const SP_TO_BP: f64 = 7200.0 / (7227.0 * 65_536.0);
@@ -456,6 +457,7 @@ fn render_cached(
         options.offset_x_sp,
         options.offset_y_sp,
         SP_TO_BP,
+        None,
     )?;
     if pages.is_empty() {
         return Err("source PDF requires at least one shipped page".into());
@@ -723,8 +725,23 @@ fn render_cached(
             height_bp: geometry.height,
         };
         let mut graphics = PdfGraphicsState::new();
+        let mut text_run = TextRun::default();
         special_handler.begin_page(paint_page, &mut content)?;
+        let mag = pages[page_index].magnification();
+        if geometry.digits.is_some() && mag != Magnification::NORMAL {
+            // pdfTeX rounds content coordinates before magnifying the page.
+            let scale = f64::from(mag.per_thousand()) / 1000.;
+            put!(content, "{scale} 0 0 {scale} 0 0 cm\n");
+        }
         for item in items.iter() {
+            if !matches!(
+                item,
+                ShippedItem::Glyph { .. }
+                    | ShippedItem::Language { .. }
+                    | ShippedItem::MathBoundary { .. }
+            ) {
+                text_run = TextRun::default();
+            }
             match item {
                 ShippedItem::Glyph {
                     font,
@@ -732,9 +749,9 @@ fn render_cached(
                     x_sp,
                     baseline_sp,
                     size_sp,
+                    advance_sp,
                     components,
                     origin,
-                    ..
                 } => {
                     let face = &prepared[font];
                     let key = glyph_key(face.binding, *character, components.as_deref())?;
@@ -762,18 +779,40 @@ fn render_cached(
                     // every glyph; signed zero keeps its original PDF spelling.
                     if text_font != Some((font_id, size.to_bits())) {
                         text_prefix.clear();
-                        put!(text_prefix, "BT /F{font_id} {size:.10} Tf 1 0 0 1 ");
+                        put!(
+                            text_prefix,
+                            "BT /F{font_id} {} Tf 1 0 0 1 ",
+                            geometry.size(size)
+                        );
                         text_font = Some((font_id, size.to_bits()));
                     }
                     if text_baseline != Some(y.to_bits()) {
                         text_baseline_pdf.clear();
-                        put!(text_baseline_pdf, "{y:.10}");
+                        put!(text_baseline_pdf, "{}", geometry.coordinate(y));
                         text_baseline = Some(y.to_bits());
                     }
                     native_pdf.extend_from_slice(&text_prefix);
-                    put!(native_pdf, "{x:.10} ");
+                    let (anchor, shift) = match geometry.digits {
+                        Some(digits) => text_run.position(
+                            geometry.x_offset + *x_sp,
+                            *baseline_sp,
+                            *size_sp,
+                            *advance_sp,
+                            digits,
+                        )?,
+                        None => (PdfNumber::Host(x), 0),
+                    };
+                    put!(native_pdf, "{anchor} ");
                     native_pdf.extend_from_slice(&text_baseline_pdf);
-                    put!(native_pdf, " Tm <{code:02X}> Tj ET\n");
+                    if shift == 0 {
+                        put!(native_pdf, " Tm <{code:02X}> Tj ET\n");
+                    } else {
+                        put!(
+                            native_pdf,
+                            " Tm [{} <{code:02X}>] TJ ET\n",
+                            -(shift as f64) / 10.
+                        );
+                    }
                     if key.unicode.is_empty() {
                         native_pdf.extend_from_slice(b"EMC\n");
                     }
@@ -811,10 +850,7 @@ fn render_cached(
                         return Err("invalid source rule dimensions".into());
                     }
                     native_pdf.clear();
-                    put!(
-                        native_pdf,
-                        "{x:.10} {y:.10} {width:.10} {height:.10} re f\n"
-                    );
+                    geometry.write_rule(&mut native_pdf, [x, y], [*width_sp, *height_sp]);
                     special_handler.paint_rule(
                         SourcePaintRule {
                             x_bp: x,
@@ -850,13 +886,38 @@ fn render_cached(
                     }
                     native_pdf.clear();
                     let (resource, matrix) = match image {
-                        SourceImage::Raster(image) => {
-                            (rasters.resource(image)?, [width, 0.0, 0.0, height, x, y])
-                        }
-                        SourceImage::Pdf(page) => (
-                            forms.resource(page)?,
-                            page.geometry().placement([x, y], [width, height]),
+                        SourceImage::Raster(image) => (
+                            rasters.resource(image)?,
+                            [
+                                geometry.size(width),
+                                geometry.size(height),
+                                geometry.coordinate(x),
+                                geometry.coordinate(y),
+                            ],
                         ),
+                        SourceImage::Pdf(page) => {
+                            let [a, _, _, d, tx, ty] =
+                                page.geometry().placement([x, y], [width, height]);
+                            if geometry.digits.is_some()
+                                && [tx, ty].iter().any(|offset| {
+                                    (offset / geometry.sp_to_bp).abs() > f64::from(i32::MAX)
+                                })
+                            {
+                                return Err(
+                                    "included PDF placement exceeds the scaled-point range".into(),
+                                );
+                            }
+                            let [w, h] = page.geometry().natural_sp();
+                            (
+                                forms.resource(page)?,
+                                [
+                                    geometry.form_scale(a, *width_sp, w),
+                                    geometry.form_scale(d, *height_sp, h),
+                                    geometry.coordinate(tx),
+                                    geometry.coordinate(ty),
+                                ],
+                            )
+                        }
                     };
                     page_images.paint(resource, matrix, &mut native_pdf);
                     special_handler.paint_image(
@@ -878,7 +939,11 @@ fn render_cached(
                     y_sp,
                     ..
                 } => {
-                    let point = geometry.position(*x_sp, *y_sp)?;
+                    let (x, y) = geometry.position(*x_sp, *y_sp)?;
+                    let point = (
+                        geometry.coordinate(x).value(),
+                        geometry.coordinate(y).value(),
+                    );
                     graphics.write(*operation, point, &mut content)?;
                 }
                 ShippedItem::Special {
@@ -917,9 +982,9 @@ fn render_cached(
         }
         put!(
             body,
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.10} {:.10}] /Resources << /Font <<",
-            geometry.width,
-            geometry.height
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font <<",
+            geometry.paper(geometry.width),
+            geometry.paper(geometry.height)
         );
         for id in resources {
             put!(body, " /F{id} {id} 0 R");
@@ -958,7 +1023,8 @@ fn render_cached(
     }?;
     Ok(PaintedSourcePages {
         pdf,
-        first_page_size_bp: [page_geometry[0].width, page_geometry[0].height],
+        first_page_size_bp: [page_geometry[0].width, page_geometry[0].height]
+            .map(|size| page_geometry[0].paper(size).value()),
     })
 }
 
@@ -1182,14 +1248,169 @@ fn page_dimension(parameter: i64, extent: i64, offset: i64) -> Result<i64, Strin
         .ok_or_else(|| "source PDF automatic paper size overflow".into())
 }
 
+const HUNDRED_BP: i64 = 6_578_176;
+
+// pdftex.web divide_scaled rounds ties away from zero and retains the
+// represented distance in scaled points for the next text adjustment.
+fn scaled_ratio(value: i64, divisor: i64, scale: i64) -> (i64, i64) {
+    let numerator = i128::from(value) * i128::from(scale);
+    let denominator = i128::from(divisor);
+    let rounded = (numerator + numerator.signum() * (denominator / 2)) / denominator;
+    let residual = numerator - rounded * denominator;
+    (
+        rounded as i64,
+        value - (residual / i128::from(scale)) as i64,
+    )
+}
+
+#[derive(Default)]
+struct TextRun {
+    baseline: i64,
+    size: i64,
+    anchor: f64,
+    next_sp: i64,
+    offset: i64,
+}
+
+impl TextRun {
+    // Keep each glyph independently paintable while applying the selected
+    // precision to its line origin. TJ corrections use thousandths of an em.
+    fn position(
+        &mut self,
+        x: i64,
+        baseline: i64,
+        size: i64,
+        advance: i64,
+        digits: u8,
+    ) -> Result<(PdfNumber, i64), String> {
+        let (font_size, font_sp) = scaled_ratio(size, HUNDRED_BP, 1_000_000);
+        if font_size == 0 || font_sp <= 0 {
+            return Err("PDF font size rounds to zero at four decimal places".into());
+        }
+        let (adjust, distance) = scaled_ratio(x - self.next_sp, font_sp, 1000);
+        if self.size != size || self.baseline != baseline || adjust.abs() >= 32_768 {
+            let scale = 10_i64.pow(u32::from(digits));
+            let (origin, represented) = scaled_ratio(x, HUNDRED_BP, 100 * scale);
+            self.anchor = origin as f64 / scale as f64;
+            self.next_sp = represented;
+            self.offset = 0;
+            self.size = size;
+            self.baseline = baseline;
+        } else {
+            self.next_sp += distance;
+            self.offset += adjust * 10;
+        }
+        let shift = self.offset;
+        let (width, represented) = scaled_ratio(advance, font_sp, 10_000);
+        self.next_sp += represented;
+        self.offset += width;
+        Ok((PdfNumber::Decimal(self.anchor), shift))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PdfNumber {
+    Host(f64),
+    Decimal(f64),
+}
+
+impl PdfNumber {
+    fn value(self) -> f64 {
+        match self {
+            Self::Host(value) | Self::Decimal(value) => value,
+        }
+    }
+
+    fn from_sp(sp: f64, digits: u8) -> Self {
+        // Recover integral scaled points before rounding a coordinate difference.
+        let scale = 10_i64.pow(u32::from(digits));
+        let (rounded, _) = scaled_ratio(sp.round() as i64, HUNDRED_BP, 100 * scale);
+        Self::Decimal(rounded as f64 / scale as f64)
+    }
+}
+
+impl fmt::Display for PdfNumber {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Host(value) => write!(out, "{value:.10}"),
+            Self::Decimal(value) => write!(out, "{value}"),
+        }
+    }
+}
+
 struct Geometry {
     width: f64,
     height: f64,
     x_offset: i64,
     y_offset: i64,
     sp_to_bp: f64,
+    digits: Option<u8>,
 }
 impl Geometry {
+    fn coordinate(&self, value: f64) -> PdfNumber {
+        match self.digits {
+            Some(digits) => PdfNumber::from_sp(value / self.sp_to_bp, digits),
+            None => PdfNumber::Host(value),
+        }
+    }
+
+    fn paper(&self, value: f64) -> PdfNumber {
+        match self.digits {
+            Some(digits) => {
+                // Magnification is in thousandths. Paper uses the magnified
+                // dimension rounded to a scaled point before conversion to bp.
+                let thousandths = (value * 1000. / SP_TO_BP).round();
+                PdfNumber::from_sp(thousandths / 1000., digits)
+            }
+            None => PdfNumber::Host(value),
+        }
+    }
+
+    fn size(&self, value: f64) -> PdfNumber {
+        match self.digits {
+            Some(_) => PdfNumber::from_sp(value / self.sp_to_bp, 4),
+            None => PdfNumber::Host(value),
+        }
+    }
+
+    fn form_scale(&self, value: f64, extent: i64, natural: i64) -> PdfNumber {
+        match self.digits {
+            Some(_) => PdfNumber::Decimal(
+                (extent as f64 * 1_000_000. / natural as f64).round() / 1_000_000.,
+            ),
+            None => PdfNumber::Host(value),
+        }
+    }
+
+    fn write_rule(&self, out: &mut Vec<u8>, [x, y]: [f64; 2], [w, h]: [i64; 2]) {
+        let width = self.coordinate(self.length(w));
+        let height = self.coordinate(self.length(h));
+        // A thin rule rounded to a zero-width line still paints a device hairline.
+        const ONE_BP: i64 = 65_782;
+        if self.digits.is_some() && h <= ONE_BP {
+            let center = self.coordinate(y + self.length((h + 1) / 2));
+            put!(
+                out,
+                "q\n1 0 0 1 {} {center} cm\n[] 0 d 0 J {height} w 0 0 m {width} 0 l S\nQ\n",
+                self.coordinate(x)
+            );
+        } else if self.digits.is_some() && w <= ONE_BP {
+            let center = self.coordinate(x + self.length((w + 1) / 2));
+            put!(
+                out,
+                "q\n1 0 0 1 {center} {} cm\n[] 0 d 0 J {width} w 0 0 m 0 {height} l S\nQ\n",
+                self.coordinate(y)
+            );
+        } else {
+            put!(
+                out,
+                "{} {} {width} {height} re f\n",
+                self.coordinate(x),
+                self.coordinate(y)
+            );
+        }
+    }
+
     fn for_page(
         options: SourcePdfOptions,
         page: &ShippedPage,
@@ -1226,13 +1447,19 @@ impl Geometry {
                 height = page_dimension(source_height, extent, y_offset)? as f64 * sp_to_bp;
             }
         }
-        Self::new([width, height], x_offset, y_offset, sp_to_bp)
+        let digits = if use_pdf_page_dimensions {
+            page.pdf_decimal_digits()
+        } else {
+            None
+        };
+        Self::new([width, height], x_offset, y_offset, sp_to_bp, digits)
     }
     fn new(
         [width, height]: [f64; 2],
         x_offset: i64,
         y_offset: i64,
         sp_to_bp: f64,
+        digits: Option<u8>,
     ) -> Result<Self, String> {
         if width <= 0.0
             || height <= 0.0
@@ -1247,7 +1474,16 @@ impl Geometry {
             x_offset,
             y_offset,
             sp_to_bp,
+            digits,
         };
+        if [width, height]
+            .iter()
+            .any(|&axis| value.paper(axis).value() == 0.)
+        {
+            return Err(
+                "PDF page dimension rounds to zero at the selected \\pdfdecimaldigits".into(),
+            );
+        }
         value.position(0, 0)?;
         Ok(value)
     }

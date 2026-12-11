@@ -86,6 +86,24 @@ register reads as `4`. Unless the source requests object streams, the writer
 then chooses PDF 1.7 or a newer version as required by the document. An
 explicit version that is too low for the document produces an error.
 
+## Set coordinate precision
+
+Assign `\pdfdecimaldigits` before the first shipout to control native PDF
+coordinates. The writer limits the effective precision to 0 through 4
+decimal places. The register keeps its assigned value for TeX queries.
+A later assignment leaves output precision unchanged. With no assignment,
+the register reads as 3 and the writer keeps its original precision.
+
+Font sizes use four decimal places. Text positioning starts from a rounded
+origin and preserves relative spacing between glyphs. At low precision,
+thin rules can become device hairlines. The writer rejects a page dimension
+that rounds to zero.
+
+`\pdfpkresolution` is a scoped integer. On the first shipout in explicit
+PDF mode, a zero value becomes 72. This setting does not affect vector
+fonts. Custom `texmf.cnf` resolution overrides and bitmap PK embedding
+remain unsupported.
+
 ## Compress PDF output
 
 Set both controls before the first shipout or `\pdfximage`. This example
@@ -215,9 +233,10 @@ Compile this source with the same `source-pdf` command as the PNG example.
 
 ## Use the stock LaTeX PDF graphics driver
 
-When capturing an installed LaTeX kernel for PDF output, use `pdf-init.tex`
-as the initialization source. The saved job hook selects expl3's pdfTeX
-backend before LaTeX reads the document class.
+With the [stock TeX Live format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format),
+select `pdftex` as a class option. To select the driver for every job at
+capture time, use this custom `pdf-init.tex` initialization source. The saved
+job hook selects expl3's pdfTeX backend before LaTeX reads the class.
 
 ```tex
 \pdfoutput=1

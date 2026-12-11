@@ -126,6 +126,7 @@ See the [command request and result](EDITOR.md).
 | --- | --- |
 | `fontMap` | Object mapping a TeX font name, metric path, or `@<id>` to a Type1 PFB. |
 | `encodings` | Optional object mapping the same font keys to explicit Type1 encoding files. |
+| `unicodeMap` | Optional object mapping the same font keys to [UTF-8 glyph lists](SOURCE-PDF.md#font-bindings-and-text). Each line maps a glyph name to Unicode, for example `uniondisplay;22C3`. |
 | `backend` | `native` by default, or `dvips` for supported PostScript specials. |
 | `psHeaders` | With `dvips`, an object mapping header names such as `tex.pro` to explicit local files. |
 | `eps` | With `dvips`, an object mapping exact `PSfile` names to explicit local EPS files. |

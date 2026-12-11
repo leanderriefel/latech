@@ -1,4 +1,7 @@
-use crate::{Pdf, source::allocate_id};
+use crate::{
+    Pdf,
+    source::{PdfNumber, allocate_id},
+};
 use latech_core::{EncodedBody, ImportObjectKey, PdfPageImage};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 use std::io::Write;
@@ -119,16 +122,13 @@ impl PageImages {
     pub(super) fn paint(
         &mut self,
         resource: ImageResource,
-        [a, b, c, d, x, y]: [f64; 6],
+        [a, d, x, y]: [PdfNumber; 4],
         content: &mut Vec<u8>,
     ) {
         let id = resource.id;
         self.resources.insert(id);
         self.group = self.group.or(resource.group);
-        put!(
-            content,
-            "q\n{a:.10} {b} {c} {d:.10} {x:.10} {y:.10} cm\n/Im{id} Do\nQ\n"
-        );
+        put!(content, "q\n{a} 0 0 {d} {x} {y} cm\n/Im{id} Do\nQ\n");
     }
 
     pub(super) fn write_resources(&self, body: &mut Vec<u8>) {

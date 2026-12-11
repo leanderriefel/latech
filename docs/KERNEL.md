@@ -62,7 +62,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Text streams | Numbered reads with lazy catcodes, literal `\readline`, `\ifeof`, immediate staged writes and closes, closed generated-file `\input`, `\newlinechar`, and `\inputlineno` |
 | EOF hooks and rescanning | Scoped `\everyeof` runs once at natural physical or `\scantokens` EOF. Rescanned lines use live catcodes and `\endlinechar` with a synthetic source span linked to the call site. Forced physical EOF and terminal document checks suppress hooks. |
 | Job metadata | Scoped year/month/day/time, expanded `\jobname`, frozen creation-date aliases, disabled shell-capability query, and experimental e-TeX compatibility metadata; validated host clocks can reproduce jobs |
-| Source formats | Explicit INITEX dump capture, independent in-memory restored jobs and one-time `\everyjob`; persistent disk format encoding remains unfinished |
+| Source formats | Explicit INITEX dump capture, [versioned native snapshots](NATIVE-FORMAT.md), independent restored jobs and one-time `\everyjob` |
 | String/file utilities | `\strcmp` and `\pdfstrcmp` compare expanded strings. `\filesize` and `\pdffilesize` query file byte lengths. `\mdfivesum` and `\pdfmdfivesum` hash expanded strings or raw file bytes. |
 | Fonts | `\font` with design size / `at` / `scaled`, stable font tokens, scoped selectors, `\fontname`, `\fontdimen`, `\hyphenchar`, `\skewchar`, and scoped defaults; native TFM loading and exact TeX fixed-point scaling; `\iffontchar` and `\fontcharwd` / `\fontcharht` / `\fontchardp` / `\fontcharic` inspect source TFM characters |
 | Source math | Scoped family fonts, inline/display groups and hooks, paragraph/display continuation, equation numbers, encoded atoms, styles, mu spacing, scripts, TFM math ligatures/kerns, operators/limits, all six infix fractions, radicals, math accents, scoped left/right/middle fences, variable delimiter chains/recipes, shifted boxed fields, all four executed math-choice bodies and axis-centered internal vertical lists; remaining constructs reject explicitly |
@@ -169,20 +169,22 @@ completes the actual document lifecycle and first-page backend hook at
 `\end{document}`, retaining the backend's `\special` as an immutable whatsit.
 It ships one semantic page and reads then rewrites an explicitly managed
 `article.aux`; its text-width message and auxiliary bytes match reference TeX.
-There are no residual executable document tokens in that fixture. Specials are
-preserved, not interpreted as device graphics. The source PDF backend rejects
-that PostScript header until its meaning is implemented; explicitly mapped
-box glyphs and rules can now be painted. The opt-in local contract is
-`scripts/check-kernel.py`.
+There are no residual executable document tokens in that fixture. The default
+PDF backend rejects PostScript specials. The [dvips backend](SOURCE-PDF.md)
+executes supported PostScript headers and paints explicitly mapped glyphs
+and rules. The opt-in local check is `scripts/check-kernel.py`.
 The upstream NFSS path resolves fonts and builds a strut using
 `\setbox`, `\hbox`, and `\vrule`; these operations are not bypassed.
 The unformatted initialization API runs upstream `latex.ltx` directly, loads its
 complete expl3 source and constructs its tables from real Unicode data. With the
 configured English pattern sources and upstream first-aid file it reaches
 `latex.ltx:22466` (`\dump`). This run uses the kernel's English fallback because
-the configured roots exclude Babel's `hyphen.cfg`; it does not establish a stock
-TeX Live multilingual format. In-memory capture/restoration now succeeds, and
-the real kernel's startup hook plus a metadata job execute successfully.
+the configured roots exclude Babel's `hyphen.cfg`. A separate
+[stock TeX Live 2026 capture](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+executes unmodified `pdflatex.ini` with Babel and the installed multilingual
+patterns. Replaying a PDF job from that format needs an explicit backend
+selection. The real kernel's startup hook and a metadata job also execute
+successfully in memory.
 In a separate restored job, the actual kernel loads a custom class through
 `\documentclass`, processes declared/default/requested options and runs its
 end-of-class hook. Unchanged installed `iftex.sty`, `keyval.sty`, `amsgen.sty`,
@@ -192,9 +194,10 @@ optional/default arguments match pdfLaTeX. This verifies preamble source
 execution; it does not verify all package macros or backend graphics operations.
 The unchanged standard article class also loads these exercised packages in one
 restored job, with matching class/font/dimension, key-value and xparse messages.
-Persistent format encoding/loading remains unfinished; the native PDF document
-compiler still uses the independently authored bootstrap. Standard
-upstream documents also require complete font, paragraph/math and backend machinery.
+Use [native formats](NATIVE-FORMAT.md) to capture the real kernel and
+restore it in a separate process. The `compile` command still uses the
+independently authored article bootstrap. Use `source-pdf --format` to
+execute a document with a captured kernel.
 Still missing:
 
 - Exact paragraph execution scheduling, unrestricted math modes, and
@@ -204,7 +207,7 @@ Still missing:
 - Full e-TeX primitive behavior,
   remaining math noad families and additional token/string conversions. Engine
   characters are Unicode scalars; this is not an 8-bit input-encoding emulation.
-- Full document execution of modern kernel/expl3 hooks, disk format encoding/loading, complete class
+- Full document execution of modern kernel/expl3 hooks, complete class
   families, resource extension conventions, general multipass stabilization,
   graphics, bibliographies and floats.
 
@@ -378,6 +381,12 @@ dimension with the scanned sign. If a symbol or extension font family lacks the
 required dimensions, TeX reports the error and discards the current math list.
 An extra right brace at the outer level of a formula reports an error and
 is discarded. The formula stays open until the closing math shift.
+
+When `\halign` starts inside an explicit group at the outer level of a
+display, recovery inserts `\endgroup`. The engine runs any `\aftergroup`
+tokens before looking up the alignment command again. If a formula precedes
+the alignment in the display, recovery reports the error and discards that
+formula. An unfinished math field still stops execution.
 After a display, a missing second math shift reports an error and
 replays the next token after the display closes. Paragraphs report infinite
 shrinkage once and make the offending shrink order finite before finding line

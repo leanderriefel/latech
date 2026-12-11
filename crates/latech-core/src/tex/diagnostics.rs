@@ -111,6 +111,18 @@ const EXTRA_RIGHT_BRACE_HELP: &str = concat!(
     "the way to recover is to insert both the forgotten and the\n",
     "deleted material, e.g., by typing `I$}'.",
 );
+const MISSING_END_GROUP_HELP: &str = concat!(
+    "I've inserted something that you may have forgotten.\n",
+    "(See the <inserted text> above.)\n",
+    "With luck, this will get me unwedged. But if you\n",
+    "really didn't forget anything, try typing `2' now; then\n",
+    "my insertion and my current dilemma will both disappear.",
+);
+const IMPROPER_DISPLAY_ALIGNMENT_HELP: &str = concat!(
+    "Displays can use special alignments (like \\eqalignno)\n",
+    "only if nothing but the alignment itself is between $$'s.\n",
+    "So I've deleted the formulas that preceded this alignment.",
+);
 const DISPLAY_SHIFT_HELP: &str = concat!(
     "The `$' that I just saw supposedly matches a previous `$$'.\n",
     "So I shall assume that you typed `$$' both times.",
@@ -144,6 +156,8 @@ pub(super) enum MathError {
     SymbolFonts,
     ExtensionFonts,
     ExtraRightBrace,
+    MissingEndGroup,
+    ImproperDisplayAlignment,
     MissingDisplayShift,
 }
 
@@ -516,23 +530,30 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         let (message, help) = match error {
             MathError::SymbolFonts => (
-                "Math formula deleted: Insufficient symbol fonts",
+                "Math formula deleted: Insufficient symbol fonts".into(),
                 SYMBOL_FONTS_HELP,
             ),
             MathError::ExtensionFonts => (
-                "Math formula deleted: Insufficient extension fonts",
+                "Math formula deleted: Insufficient extension fonts".into(),
                 EXTENSION_FONTS_HELP,
             ),
-            MathError::ExtraRightBrace => ("Extra }, or forgotten $", EXTRA_RIGHT_BRACE_HELP),
+            MathError::ExtraRightBrace => {
+                ("Extra }, or forgotten $".into(), EXTRA_RIGHT_BRACE_HELP)
+            }
+            MathError::MissingEndGroup => (
+                format!("Missing {}endgroup inserted", self.escape_prefix()),
+                MISSING_END_GROUP_HELP,
+            ),
+            MathError::ImproperDisplayAlignment => (
+                format!("Improper {}halign inside $$'s", self.escape_prefix()),
+                IMPROPER_DISPLAY_ALIGNMENT_HELP,
+            ),
             MathError::MissingDisplayShift => {
-                ("Display math should end with $$", DISPLAY_SHIFT_HELP)
+                ("Display math should end with $$".into(), DISPLAY_SHIFT_HELP)
             }
         };
         self.report_recovered_error(
-            RecoverableError::BuiltIn {
-                message: message.into(),
-                help,
-            },
+            RecoverableError::BuiltIn { message, help },
             recovery,
             origin,
         )

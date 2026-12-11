@@ -174,7 +174,9 @@ impl TexEngine<'_> {
     /// with insufficient math fonts and recovers a missing second math shift
     /// after a display. It discards an extra closing brace at the outer level
     /// of a formula and uses the digit `0` for an improper
-    /// alphabetic constant. It makes infinite paragraph glue shrinkage finite.
+    /// alphabetic constant. Before an outer display alignment, it can
+    /// close explicit groups and discard a preceding formula.
+    /// It makes infinite paragraph glue shrinkage finite.
     /// It uses nullfont when a TeX metric is missing or malformed and uses 10pt
     /// after an invalid font at-size.
     /// During initialization, this also recovers

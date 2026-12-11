@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**44 of 85 milestones verified (52% overall).** Each item separated by `·`
+**45 of 85 milestones verified (53% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code.
@@ -14,7 +14,7 @@ works on representative inputs using the published code.
 | Project | Progress | Verified | Open |
 | --- | ---: | --- | --- |
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion and registers · Paragraph and page building · TeX math lists and TFM metrics · Versioned saved formats | Full TRIP and e-TRIP passes · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
-| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 44% (4/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX | Unmodified `pdflatex.ini` bootstrap · Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
+| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 56% (5/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) | Automatic backend selection and standard class/package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
 | [Native compiler CLI](docs/SOURCE-PDF.md) | 57% (4/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure | One-command multi-pass builds · TeX distribution-style resource discovery · Packaged cross-platform releases |
 | [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1, and Type 1 fonts · PNG, JPEG, and imported PDF pages · Unicode text extraction · Native unhinted rasterization and PNG/PDF compression · Native magnification and physical origins | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 57% (4/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics | Full source syntax coverage · Configurable lint rules · Broader package-aware diagnostics |
@@ -24,6 +24,10 @@ works on representative inputs using the published code.
 | [Fast Math](packages/latech-fast-math/README.md) | 57% (4/7) | Synchronous MathML API with zero runtime dependencies · Common math, matrices, fixed-column arrays, and alignment · Browser playground · Local expression benchmark | Array rules, spanning cells, and matrix controls · Scoped user macros and broader command coverage · Matched-feature comparisons across browsers |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 43% (3/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes | Safe incremental TeX execution · Allocation and peak memory budgets · Equal-output native engine comparisons · Cross-engine performance targets on the shared corpus |
+
+Latech can save TeX Live 2026's unmodified `pdflatex.ini` as a reusable format.
+With that format, select the PDF backend explicitly, for example with
+`\documentclass[pdftex]{article}`. [Build and use the format](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format).
 
 The compiler now handles structured articles: titles, headings, styled paragraphs,
 lists, simple tables, forward references, mathematical boxes with matrices, accents, limits, and scalable delimiters, scoped macros,
@@ -169,7 +173,9 @@ Other input, storage and nesting guards still apply. See
 
 Use `make-format <init.tex> -o <saved.ltf>` to initialize once, then pass
 `--format <saved.ltf>` to `source-pdf` with that job's resource paths.
-Rebuild snapshots after changing the engine revision or initialization inputs.
+Use `upgrade-format saved.ltf -o upgraded.ltf` for eligible profile 2 snapshots.
+Recapture the format when initialization inputs change or a job needs a
+primitive that was unavailable at capture.
 See [source PDF usage](docs/SOURCE-PDF.md#save-initialization-for-later-processes) and
 [native format details](docs/NATIVE-FORMAT.md).
 

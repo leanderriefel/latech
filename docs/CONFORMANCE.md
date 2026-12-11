@@ -146,9 +146,10 @@ python scripts/conformance.py --suite upstream `
   --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe
 ```
 
-On `5ff8acf`, the native stock `pdflatex.ini` stopped at the `true` page
-dimension in `pdftexconfig.tex`. A native PDF-mode source replay also left
-compression commands unexecuted and selected the LuaTeX backend in four cases.
+The [native TeX Live 2026 capture](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+now reaches the stock `pdflatex.ini` dump with the installed PDF settings.
+Automatic selection still picks the LuaTeX backend in PDF mode. The seven
+pinned native comparisons above use the DVI replay path.
 `m3plain001` reached the expansion provenance limit while loading expl3.
 `m3file002` reached the end of the DVI replay but omitted the file-open
 markers at baseline line 7. These two fixtures remain unadapted.

@@ -3,8 +3,8 @@ use super::boxes::{BoxKind, BoxNode, GlueKind, TexBox};
 use super::diagnostics::BoxError;
 use super::dimensions::{Glue, MAX_DIMENSION, Magnification, RegisterKind};
 use super::parameters::{
-    GlueParameter, H_OFFSET, PDF_H_ORIGIN, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_V_ORIGIN,
-    TRACING_OUTPUT, V_OFFSET,
+    DEFAULT_PK_DPI, GlueParameter, H_OFFSET, PDF_DECIMAL_DIGITS, PDF_H_ORIGIN, PDF_PAGE_HEIGHT,
+    PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_V_ORIGIN, TRACING_OUTPUT, V_OFFSET,
 };
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::ListCoordinates;
@@ -69,6 +69,12 @@ impl ShipoutEffects {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PdfPrecision {
+    Host,
+    Digits(u8),
+}
+
 /// A shipped source-profile page, retaining its immutable semantic box tree.
 /// Painting of arbitrary TFM faces is a separate backend integration step.
 #[derive(Clone)]
@@ -86,12 +92,22 @@ pub struct ShippedPage {
     pub pdf_origins_sp: [Option<i64>; 2],
     /// The compression register can change between shipouts.
     pub pdf_stream_compression: PdfStreamCompression,
+    pdf_precision: PdfPrecision,
     pub origin: Origin,
     magnification: Magnification,
     pub(crate) value: Rc<TexBox>,
     specials: Vec<ShippedSpecial>,
 }
 impl ShippedPage {
+    /// Coordinate precision fixed at the first shipout. An unset register
+    /// preserves the host's full-precision writer.
+    pub fn pdf_decimal_digits(&self) -> Option<u8> {
+        match self.pdf_precision {
+            PdfPrecision::Host => None,
+            PdfPrecision::Digits(digits) => Some(digits),
+        }
+    }
+
     /// Output scale frozen by TeX. The box and display list retain logical scaled points.
     pub fn magnification(&self) -> Magnification {
         self.magnification
@@ -149,6 +165,7 @@ pub(super) struct State {
     output_prevdepth: i64,
     dead_cycles: i64,
     shipped: Vec<ShippedPage>,
+    pdf_precision: Option<PdfPrecision>,
     dvi_magnification: Option<Magnification>,
     shipout_work: usize,
     pub(super) special_traces: std::collections::HashSet<u32>,
@@ -170,6 +187,7 @@ impl Default for State {
             output_prevdepth: IGNORE_DEPTH,
             dead_cycles: 0,
             shipped: Vec::new(),
+            pdf_precision: None,
             dvi_magnification: None,
             shipout_work: 0,
             special_traces: std::collections::HashSet::new(),
@@ -714,6 +732,19 @@ impl TexEngine<'_> {
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
         self.fix_shipout_mode(origin)?;
         let pdf_stream_compression = self.pdf_stream_compression();
+        let pdf_mode = matches!(self.fixed_output_mode(), Some((TexOutputMode::Pdf, _)));
+        // Image registration can lock the PDF version before the first shipout.
+        let pdf_precision = *self.page.pdf_precision.get_or_insert_with(|| {
+            // pdfTeX writes the fallback directly at the current assignment level.
+            // Only bitmap embedding would clamp the effective resolution.
+            if pdf_mode && self.counts.get(&PDF_PK_RESOLUTION).copied().unwrap_or(0) == 0 {
+                self.counts.insert(PDF_PK_RESOLUTION, DEFAULT_PK_DPI);
+            }
+            match self.counts.get(&PDF_DECIMAL_DIGITS) {
+                Some(&value) => PdfPrecision::Digits(value.clamp(0, 4) as u8),
+                None => PdfPrecision::Host,
+            }
+        });
         pdf_stream_compression
             .validate()
             .map_err(|error| self.source_map.error(origin, error))?;
@@ -741,7 +772,6 @@ impl TexEngine<'_> {
         let magnification = self.shipout_magnification(origin)?;
         let width = self.measurements.assigned_dimension(PDF_PAGE_WIDTH);
         let height = self.measurements.assigned_dimension(PDF_PAGE_HEIGHT);
-        let pdf_mode = matches!(self.fixed_output_mode(), Some((TexOutputMode::Pdf, _)));
         let pdf_page_dimensions_sp = (pdf_mode || width.is_some() || height.is_some())
             .then(|| [width.unwrap_or_default(), height.unwrap_or_default()]);
         let pdf_origins_sp =
@@ -764,6 +794,7 @@ impl TexEngine<'_> {
             pdf_page_dimensions_sp,
             pdf_origins_sp,
             pdf_stream_compression,
+            pdf_precision,
             magnification,
             width_sp: value.width,
             height_sp: value.height,

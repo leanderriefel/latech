@@ -1253,6 +1253,11 @@ impl<'a> TexEngine<'a> {
             if !frozen
                 && let Some(Primitive::Alignment(command)) = self.primitive_meaning(token.kind)
             {
+                if command == alignments::Command::Halign
+                    && self.recover_display_alignment_group(token)?
+                {
+                    continue;
+                }
                 if command == alignments::Command::Halign && self.in_source_paragraph() {
                     self.back_replay(vec![token], false, token.origin)?;
                     self.execute_paragraph_command(boxes::Command::Par, token.origin, false)?;
@@ -3355,6 +3360,7 @@ impl<'a> TexEngine<'a> {
         let default = match index {
             parameters::PDF_MINOR_VERSION => parameters::DEFAULT_PDF_MINOR_VERSION,
             parameters::PDF_COMPRESS_LEVEL => parameters::DEFAULT_PDF_COMPRESS_LEVEL,
+            parameters::PDF_DECIMAL_DIGITS => parameters::DEFAULT_PDF_DECIMAL_DIGITS,
             _ => 0,
         };
         self.counts.get(&index).copied().unwrap_or(default)
@@ -3413,6 +3419,7 @@ impl<'a> TexEngine<'a> {
                 parameters::PDF_OUTPUT
                     | parameters::PDF_MINOR_VERSION
                     | parameters::PDF_COMPRESS_LEVEL
+                    | parameters::PDF_DECIMAL_DIGITS
             ) {
                 previous
             } else {

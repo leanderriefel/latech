@@ -112,6 +112,7 @@ impl Profile {
                     | "maxTokens"
                     | "fontMap"
                     | "encodings"
+                    | "unicodeMap"
                     | "backend"
                     | "psHeaders"
                     | "eps"
@@ -140,6 +141,7 @@ impl Profile {
         let paint = SourcePaintOptions {
             font_map: resource_map(value, "fontMap", &mut bytes)?,
             encodings: resource_map(value, "encodings", &mut bytes)?,
+            unicode_map: resource_map(value, "unicodeMap", &mut bytes)?,
             paper: paper_options(value)?,
             backend: match value.get("backend").map_or(Some("native"), Value::as_str) {
                 Some("native") => {

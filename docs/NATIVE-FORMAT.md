@@ -10,6 +10,53 @@ A format is a frozen snapshot. Editing an initialization dependency does not
 silently select a different format or rebuild an existing one. The caller must
 decide when its source or binary dependencies require fresh initialization.
 
+## Build the TeX Live pdflatex format
+
+Run these commands in a fresh writable directory with the release binary on
+your PATH. Copy the initialization file so that the kernel can write
+`texsys.aux` beside it. Adjust the two tree paths for your installation.
+
+```powershell
+$dist = 'D:/texlive/2026/texmf-dist'
+$var = 'D:/texlive/2026/texmf-var'
+Copy-Item -LiteralPath "$dist/tex/latex/tex-ini-files/pdflatex.ini" -Destination ./pdflatex.ini
+latech make-format pdflatex.ini --input-mode classic-bytes --max-tokens 512000000 `
+  --texmf-tree $var --texmf-tree $dist -o pdflatex.ltf
+```
+
+The TeX Live 2026 run read the installed PDF configuration, kernel,
+Babel hyphenation patterns and first-aid code through the kernel's own
+`\dump`. It consumed about 511 million initialization tokens and saved 262 source
+snapshots. The token budget covers this particular installation. Other
+language sets can change the work required.
+
+Save this as `article.tex`.
+
+```tex
+\documentclass[pdftex]{article}
+\begin{document}
+\section{An ordinary document}
+This paragraph includes a formula, $a^2+b^2=c^2$, and a second line.
+\end{document}
+```
+
+```powershell
+latech source-pdf article.tex --format pdflatex.ltf `
+  --texmf-tree $var --texmf-tree $dist --managed-output article.aux `
+  --max-tokens 32000000 -o article.pdf
+```
+
+Use the `pdftex` class option with this format. Without an explicit selection,
+the installed expl3 kernel chooses the LuaTeX backend and fails when it tries
+to load a Lua module. To leave an existing document unchanged, compile a
+wrapper such as the following in the same directory. Grant the wrapper's
+AUX filename and any other outputs the job needs.
+
+```tex
+\ExplSyntaxOn\sys_load_backend:n{pdftex}\ExplSyntaxOff
+\input{original.tex}
+```
+
 ## Capture with TeX error recovery
 
 `make-format` stops on the first error by default. Pass
@@ -106,10 +153,11 @@ error recovery. When a change affects saved state or replay, the reader must
 keep the older contract or require a new profile. Primitive registration order
 has no effect on existing wire opcodes.
 
-New captures also retain the PDF version, origin, object packing, and stream
-compression primitives and their assignments. Older snapshots keep their
-original command set after an upgrade. Capture the initialization source
-again to make new primitives available.
+New captures also retain the PDF version, origin, object packing, stream
+compression, coordinate precision, and PK resolution primitives and their
+assignments. Older snapshots keep their original command set after an
+upgrade. Capture the initialization source again to make new primitives
+available.
 
 The producer fingerprint records the original core source, workspace and
 core manifests, and embedded assets. It stays with the snapshot when

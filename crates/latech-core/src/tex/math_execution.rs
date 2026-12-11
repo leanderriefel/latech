@@ -163,24 +163,62 @@ impl TexEngine<'_> {
         self.math.display && self.math.equation.is_none() && self.math.frames.len() == 1
     }
 
+    pub(super) fn recover_display_alignment_group(
+        &mut self,
+        token: TexToken,
+    ) -> Result<bool, CompileError> {
+        if !self.in_outer_display_math()
+            || self.math.frames[0].pending.is_some()
+            || self
+                .groups
+                .last()
+                .is_none_or(|group| group.kind != GroupKind::Explicit)
+        {
+            return Ok(false);
+        }
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Ok(false);
+        };
+        // Re-read the original control sequence after unsave and aftergroup:
+        // it may no longer mean halign. The inserted endgroup is frozen.
+        self.push_backed_token(token)?;
+        let end = TexToken {
+            kind: TexTokenKind::Control(self.intern("endgroup")),
+            origin: token.origin,
+        };
+        self.push_replay(vec![end], true, token.origin)?;
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
+        self.report_math_error(MathError::MissingEndGroup, recovery, token.origin)?;
+        self.next_raw()?;
+        self.execute_primitive(Primitive::Endgroup, token.origin, false)?;
+        Ok(true)
+    }
+
     pub(super) fn suspend_alignment_display(
         &mut self,
         origin: Origin,
     ) -> Result<SuspendedMath, CompileError> {
-        let frame = self.math.frames.last();
-        if !self.in_outer_display_math()
-            || frame.is_none_or(|frame| {
-                !frame.prefix.is_empty()
-                    || !frame.nodes.is_empty()
-                    || frame.fraction.is_some()
-                    || frame.pending.is_some()
-                    || frame.group_level != self.group_depth()
-            })
-        {
-            return Err(self.source_map.error(
+        let invalid = || {
+            self.source_map.error(
                 origin,
                 "halign requires an otherwise empty outer display math list",
-            ));
+            )
+        };
+        if !self.in_outer_display_math() {
+            return Err(invalid());
+        }
+        let frame = &self.math.frames[0];
+        if frame.pending.is_some() || frame.group_level != self.group_depth() {
+            return Err(invalid());
+        }
+        if !frame.prefix.is_empty() || !frame.nodes.is_empty() || frame.fraction.is_some() {
+            let recovery = self.runtime.active_error_recovery().ok_or_else(invalid)?;
+            self.report_math_error(MathError::ImproperDisplayAlignment, recovery, origin)?;
+            let frame = &mut self.math.frames[0];
+            frame.prefix.clear();
+            frame.nodes.clear();
+            frame.fraction = None;
         }
         Ok(self.suspend_source_math().expect("outer display math"))
     }
