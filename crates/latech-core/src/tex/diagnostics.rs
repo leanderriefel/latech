@@ -2,6 +2,7 @@
 //! Diagnostic context uses live scanner state, never reconstructed source edits.
 
 use super::boxes::TexBox;
+use super::dimensions::RegisterKind;
 use super::primitives::Command;
 use super::{
     BodyItem, CatCode, InputFrame, Key, Macro, Meaning, MissingNumber, Primitive, TexEngine,
@@ -75,6 +76,20 @@ const UNUSED_OUTPUT_BOX_HELP: &str = concat!(
     "Proceed; I'll discard its present contents.",
 );
 
+const INVALID_UNIT_HELP: &str = concat!(
+    "Dimensions can be in units of em, ex, in, pt, pc,\n",
+    "cm, mm, dd, cc, bp, or sp; but yours is a new one!\n",
+    "I'll assume that you meant to say pt, for printer's points.\n",
+    "To recover gracefully from this error, it's best to\n",
+    "delete the erroneous units; e.g., type `2' to delete\n",
+    "two letters. (See Chapter 27 of The TeXbook.)",
+);
+const INVALID_MU_UNIT_HELP: &str = concat!(
+    "The unit of measurement in math glue must be mu.\n",
+    "To recover gracefully from this error, it's best to\n",
+    "delete the erroneous units; e.g., type `2' to delete\n",
+    "two letters. (See Chapter 27 of The TeXbook.)",
+);
 const DIMENSION_RANGE_HELP: &str = concat!(
     "I can't work with sizes bigger than about 19 feet.\n",
     "Continue and I'll use the largest value I can.",
@@ -131,6 +146,11 @@ const MISSING_DISPLAY_SHIFTS_HELP: &str = concat!(
     "Displays can use special alignments (like \\eqalignno)\n",
     "only if nothing but the alignment itself is between $$'s.",
 );
+const AMBIGUOUS_FRACTION_HELP: &str = concat!(
+    "I'm ignoring this fraction specification, since I don't\n",
+    "know whether a construction like `x \\over y \\over z'\n",
+    "means `{x \\over y} \\over z' or `x \\over {y \\over z}'.",
+);
 const MISSING_DELIMITER_HELP: &str = concat!(
     "I was expecting to see something like `(' or `\\{' or\n",
     "`\\}' here. If you typed, e.g., `{' instead of `\\{', you\n",
@@ -175,6 +195,7 @@ pub(super) enum MathError {
     MissingEndGroup,
     ImproperDisplayAlignment,
     ImproperSetbox,
+    AmbiguousFraction,
     MissingDelimiter,
     ExtraRight,
     ExtraMiddle,
@@ -569,6 +590,10 @@ impl TexEngine<'_> {
                 format!("Improper {}halign inside $$'s", self.escape_prefix()),
                 IMPROPER_DISPLAY_ALIGNMENT_HELP,
             ),
+            MathError::AmbiguousFraction => (
+                "Ambiguous; you need another { and }".into(),
+                AMBIGUOUS_FRACTION_HELP,
+            ),
             MathError::MissingDelimiter => (
                 "Missing delimiter (. inserted)".into(),
                 MISSING_DELIMITER_HELP,
@@ -594,6 +619,33 @@ impl TexEngine<'_> {
         };
         self.report_recovered_error(
             RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn recover_invalid_unit(
+        &mut self,
+        kind: RegisterKind,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let (unit, help, fail_fast) = match kind {
+            RegisterKind::Muskip => ("mu", INVALID_MU_UNIT_HELP, "math glue requires mu units"),
+            RegisterKind::Dimen | RegisterKind::Skip => (
+                "pt",
+                INVALID_UNIT_HELP,
+                "illegal or missing dimension unit (expected pt, pc, in, bp, cm, mm, dd, cc, sp, em, or ex)",
+            ),
+        };
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, fail_fast))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Illegal unit of measure ({unit} inserted)"),
+                help,
+            },
             recovery,
             origin,
         )

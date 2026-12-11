@@ -386,7 +386,12 @@ original value. The page builder also reports and discards an occupied box 255
 before storing the selected page in that register. It also reports and discards
 box 255 if an output routine leaves it occupied after group restoration. An
 out-of-range scanned dimension reports an error and uses TeX's maximum
-dimension with the scanned sign. If a symbol or extension font family lacks the
+dimension with the scanned sign. If a token cannot start a dimension number,
+recovery reports the error and uses zero. An unrecognized unit triggers a
+separate diagnostic. TeX assumes `pt` for dimensions and ordinary glue, or
+`mu` for math glue and math kerns. The rejected tokens remain in the input.
+
+If a symbol or extension font family lacks the
 required dimensions, TeX reports the error and discards the current math list.
 An extra right brace at the outer level of a formula reports an error and
 is discarded. The formula stays open until the closing math shift.
@@ -408,7 +413,9 @@ the separate missing-second-shift diagnostic.
 Outside math, recovery reports and ignores `\eqno` and `\leqno`. A missing
 math delimiter inserts a null delimiter and preserves the offending token.
 At the outer level of a formula, TeX scans the delimiter before reporting
-and ignoring an unmatched `\right` or `\middle`.
+and ignoring an unmatched `\right` or `\middle`. If a second infix fraction
+occurs in the same math list, TeX scans its delimiters and thickness as
+required, reports the ambiguity, and keeps building the first denominator.
 
 Paragraphs report infinite
 shrinkage once and make the offending shrink order finite before finding line

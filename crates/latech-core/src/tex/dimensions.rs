@@ -1284,8 +1284,7 @@ impl TexEngine<'_> {
                     .checked_mul(unit_width)
                     .map(|value| value / UNITY)
             } else {
-                self.unread(token);
-                self.measurement_unit(kind, coefficient, origin)?
+                self.measurement_unit(kind, coefficient, token, origin)?
             }
         };
         let amount = self.finish_dimension_scan(amount, negative, trailing_space, origin)?;
@@ -1332,7 +1331,7 @@ impl TexEngine<'_> {
         );
         self.unread(token);
         if !decimal {
-            let integer = self.read_integer(origin)?;
+            let integer = self.scan_integer(origin, MissingNumber::Recover)?;
             return Ok(DimensionCoefficient {
                 integer,
                 fraction: 0,
@@ -1416,39 +1415,25 @@ impl TexEngine<'_> {
         Ok(value)
     }
 
-    fn unit_tokens(&mut self) -> Result<[Option<TexToken>; 2], CompileError> {
-        Ok([
-            self.next_nonspace_expanded()?,
-            self.next_expanded_token()?.map(|(token, _)| token),
-        ])
-    }
-
-    fn literal_unit_letter(&mut self, token: Option<TexToken>, expected: char) -> bool {
-        token.is_some_and(|token| {
-            matches!(token.kind, TexTokenKind::Character(ch, _) if ch.eq_ignore_ascii_case(&expected))
-                && matches!(self.restore_token_alias(token).kind, TexTokenKind::Character(..))
-        })
-    }
-
     fn measurement_unit(
         &mut self,
         kind: RegisterKind,
         mut coefficient: DimensionCoefficient,
+        token: TexToken,
         origin: Origin,
     ) -> Result<Option<i64>, CompileError> {
-        // The ordinary finite path decodes its two letters once.
-        let mut first = self.next_nonspace_expanded()?;
-        let starts_absolute = kind != RegisterKind::Muskip && self.literal_unit_letter(first, 't');
-        let mut second = self.next_expanded_token()?.map(|(token, _)| token);
-        let absolute = starts_absolute && self.literal_unit_letter(second, 'r');
-        if absolute {
-            for letter in ['u', 'e'] {
-                let token = self.next_expanded_token()?.map(|(token, _)| token);
-                if !self.literal_unit_letter(token, letter) {
-                    return Err(self
-                        .source_map
-                        .error(origin, "illegal or missing dimension unit"));
-                }
+        let letter = |token: TexToken| match token.kind {
+            TexTokenKind::Character(ch, _) if ch.is_ascii() => Some(ch.to_ascii_lowercase()),
+            _ => None,
+        };
+        let mu = kind == RegisterKind::Muskip;
+        let token = self.restore_token_alias(token);
+        let absolute = !mu && letter(token) == Some('t');
+        let first = if absolute {
+            self.unread(token);
+            if !self.measurement_keyword("true", origin)? {
+                self.recover_invalid_unit(kind, origin)?;
+                return Ok(Some(coefficient.scaled()));
             }
             let factor = self.prepare_magnification(origin)?;
             if factor != Magnification::NORMAL {
@@ -1460,39 +1445,56 @@ impl TexEngine<'_> {
                 coefficient.integer = scaled / UNITY;
                 coefficient.fraction = scaled % UNITY;
             }
-            [first, second] = self.unit_tokens()?;
-        }
-        let character = |token: Option<TexToken>| match token.map(|token| token.kind) {
-            Some(TexTokenKind::Character(ch, CatCode::Letter | CatCode::Other))
-                if ch.is_ascii() =>
-            {
-                Some(ch.to_ascii_lowercase())
-            }
-            _ => None,
+            self.next_nonspace_expanded()?
+                .map(|t| self.restore_token_alias(t))
+        } else {
+            Some(token)
         };
-        let unit = (character(first), character(second));
-        if kind == RegisterKind::Muskip {
-            if unit != (Some('m'), Some('u')) {
-                return Err(self.source_map.error(origin, "math glue requires mu units"));
-            }
-            return Ok(Some(coefficient.scaled()));
-        }
+        // Expanding a token after a rejected prefix can observe the assignment's old value.
+        let prefix = first.and_then(letter);
+        let has_suffix = match prefix {
+            Some('m') => true,
+            Some('e') => !mu && !absolute,
+            Some('p' | 'i' | 'b' | 'c' | 'd' | 's') => !mu,
+            _ => false,
+        };
+        let second = if has_suffix {
+            self.next_expanded_token()?
+                .map(|(t, _)| self.restore_token_alias(t))
+        } else {
+            None
+        };
+        let unit = (prefix, second.and_then(letter));
         let (numerator, denominator) = match unit {
+            (Some('m'), Some('u')) if mu => return Ok(Some(coefficient.scaled())),
             (Some('p'), Some('t')) => (1, 1),
             (Some('p'), Some('c')) => (12, 1),
             (Some('i'), Some('n')) => (7227, 100),
             (Some('b'), Some('p')) => (7227, 7200),
             (Some('c'), Some('m')) => (7227, 254),
-            (Some('m'), Some('m')) => (7227, 2540),
+            (Some('m'), Some('m')) if !mu => (7227, 2540),
             (Some('d'), Some('d')) => (1238, 1157),
             (Some('c'), Some('c')) => (14856, 1157),
             (Some('s'), Some('p')) => return Ok(Some(coefficient.integer)),
-            (Some('e'), Some('m')) if !absolute => (self.measurements.em, UNITY),
-            (Some('e'), Some('x')) if !absolute => {
-                if !self.measurements.ex_known { return Err(self.source_map.error(origin, "active font has no known x-height for ex units")); }
+            (Some('e'), Some('m')) => (self.measurements.em, UNITY),
+            (Some('e'), Some('x')) => {
+                if !self.measurements.ex_known {
+                    return Err(self
+                        .source_map
+                        .error(origin, "active font has no known x-height for ex units"));
+                }
                 (self.measurements.ex, UNITY)
-            },
-            _ => return Err(self.source_map.error(origin, "illegal or missing dimension unit (expected pt, pc, in, bp, cm, mm, dd, cc, sp, em, or ex)")),
+            }
+            _ => {
+                if let Some(second) = second {
+                    self.back_replay(vec![second], false, origin)?;
+                }
+                if let Some(first) = first {
+                    self.unread(first);
+                }
+                self.recover_invalid_unit(kind, origin)?;
+                return Ok(Some(coefficient.scaled()));
+            }
         };
         Ok(coefficient
             .scaled()

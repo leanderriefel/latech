@@ -164,10 +164,9 @@ kbd { font: 11px var(--mono); }
   background: var(--surface);
 }
 .source-profile > .icon { color: var(--green); }
-.source-profile-copy { min-width: 0; font-size: 12px; }
+.source-profile-copy { flex: 1; min-width: 0; font-size: 12px; }
 .source-profile-copy strong { display: block; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
 .source-profile-copy div { color: var(--soft-ink); overflow-wrap: anywhere; }
-.source-profile .secondary-button { margin-inline-start: auto; }
 
 .workspace {
   display: grid;
@@ -571,6 +570,8 @@ dialog::backdrop { background: #28332d5c; }
   .build-controls .picker:not(.profile-picker) { grid-column: 1 / -1; }
   .build-controls > * { min-width: 0; }
   .compile-button kbd { display: none; }
+  .source-profile { flex-wrap: wrap; }
+  .source-profile .picker { flex-basis: 100%; order: 1; }
   .editor { --gutter: 36px; --pad: 10px; --line-height: 24px; font-size: 16px; }
   #line-numbers { padding-inline: 5px; font-size: 12px; }
   #highlight, #source { padding-inline: 8px; }

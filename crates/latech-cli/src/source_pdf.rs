@@ -450,16 +450,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                 )
                 .into());
             }
-            if !passes.stable(&job.map.generated_files) {
+            if !passes.stable(number, &job.map.generated_files)? {
                 drop(engine);
                 let initialization = include_initialization(&mut job.map, initialized.as_ref());
-                next_pass = Some(passes.advance(
-                    number,
-                    &files,
-                    &mut job.map,
-                    &config.output,
-                    initialization,
-                )?);
+                next_pass =
+                    Some(passes.advance(&files, &mut job.map, &config.output, initialization)?);
                 continue;
             }
         }

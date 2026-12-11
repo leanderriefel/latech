@@ -205,6 +205,12 @@ impl<'a> Upload<'a> {
         'a: 'v,
     {
         if let Some(text) = value.as_str() {
+            self.remaining = self.remaining.checked_sub(text.len()).ok_or_else(|| {
+                failure(
+                    "inputLimit",
+                    "Referenced source bytes exceed the 64 MiB limit",
+                )
+            })?;
             return Ok(text);
         }
         std::str::from_utf8(self.file(value, name)?)
@@ -387,7 +393,9 @@ impl FormatReference<'_> {
 }
 
 mod files;
+mod passes;
 use files::ProjectFiles;
+use passes::Passes;
 
 fn resource_map(options: &Object, name: &str) -> Result<BTreeMap<String, String>, BridgeError> {
     let Some(bindings) = object_field(options, name)? else {
@@ -457,6 +465,9 @@ pub(super) fn compile(
             "psHeaders",
             "eps",
             "managedOutputs",
+            "rerun",
+            "maxPasses",
+            "bibtex",
             "maxTokens",
             "clock",
             "paper",
@@ -545,16 +556,20 @@ pub(super) fn compile(
         }
         _ => return Err(backend_error()),
     };
+    let mut passes = Passes::new(options, &path, &mut files)?;
     let format = requested.decode()?;
     let input_mode = match format.input_mode() {
         TexInputMode::Unicode => "unicode",
         TexInputMode::ClassicBytes => "classic-bytes",
     };
-    let (mut job, data) = {
+    let mut next_pass = None;
+    let mut number = 0;
+    let (mut job, data) = loop {
+        number += 1;
+        let provider = next_pass.as_mut().unwrap_or(&mut files);
         let mut engine = format
-            .start_job_with_provider(source, &path, &mut files)
+            .start_job_with_provider(source, &path, provider)
             .map_err(|error| project_error_with_expansions(error, format.source_map(), false))?;
-        drop(format);
         engine
             .set_execution_token_budget(max_tokens)
             .map_err(|message| failure("compile", message))?;
@@ -563,14 +578,32 @@ pub(super) fn compile(
             .map_err(|error| source_error(error, &mut engine.take_source_map()))?;
         let mut job = execute_source(&mut engine)
             .map_err(|mut err| source_error(err.error, &mut err.source_map))?;
+        if let Some(state) = &mut passes {
+            if job.diagnostics != 0 {
+                return Err(failure(
+                    "compile",
+                    format!("Pass {number} reported TeX errors"),
+                ));
+            }
+            if !state.stable(number, &job.map)? {
+                drop(engine);
+                provider
+                    .validate_outputs(&job.map)
+                    .map_err(|error| source_error(error, &mut job.map))?;
+                next_pass = Some(state.advance(&files, &mut job.map)?);
+                continue;
+            }
+        }
         if job.pages.pages().is_empty() {
             return Err(failure("pdf", "Source execution produced no shipped pages"));
         }
         let data = job
             .prepare_render_data(&engine)
             .map_err(|error| source_error(error, &mut job.map))?;
-        (job, data)
+        break (job, data);
     };
+    drop(format);
+    let provider = next_pass.as_mut().unwrap_or(&mut files);
     job.map.binary_sources.push(BinarySource {
         path: format_path.to_owned(),
         byte_len: format_byte_len,
@@ -580,7 +613,7 @@ pub(super) fn compile(
         &mut job,
         &data,
         &paint,
-        &mut files,
+        provider,
         |files, map, resource, limit| match resource {
             PdfResource::Indexed(_) => Ok(None),
             _ => files
@@ -599,13 +632,13 @@ pub(super) fn compile(
             origin: None,
         } => failure("pdf", message),
     })?;
-    files
+    provider
         .validate_outputs(&job.map)
         .map_err(|error| source_error(error, &mut job.map))?;
 
     let [first_width, first_height] = painted.first_page_size_bp;
     let pages = job.pages.pages();
-    let result = record([
+    let mut result = crate::fields([
         ("pageCount", pages.len().into()),
         ("pageWidth", Value::Number(Number::from_f64(first_width)?)),
         ("pageHeight", Value::Number(Number::from_f64(first_height)?)),
@@ -639,8 +672,11 @@ pub(super) fn compile(
             Value::Object(map_json_with_expansions(&job.map, false)?),
         ),
     ])?;
+    if let Some(state) = passes {
+        state.finish(number, provider, &job.map, &mut result)?;
+    }
     Ok((
-        record([("ok", Value::Bool(true)), ("result", result)])?,
+        record([("ok", Value::Bool(true)), ("result", Value::Object(result))])?,
         painted.pdf,
     ))
 }

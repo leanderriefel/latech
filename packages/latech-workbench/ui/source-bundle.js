@@ -1,11 +1,12 @@
-import {MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, retainedFormatCharge} from "../engine/source-request.js";
+import {MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, checkSourcePasses, retainedFormatCharge} from "../engine/source-request.js";
 import {canonicalPath, fileName} from "./project.js";
 
 const manifestName = "latech-source.json";
 const maxManifestBytes = 1024 * 1024;
 const maxResources = 1024;
 const options = [
-  "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
+  "searchRoots", "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs",
+  "rerun", "maxPasses", "bibtex", "maxTokens", "clock", "paper",
 ];
 const manifestFields = new Set(["version", "name", "format", "files", "binaryFiles", ...options]);
 
@@ -105,6 +106,7 @@ async function readManifest(file) {
     throw new Error("backend must be native or dvips.");
   }
   if (value.eps !== undefined && value.backend !== "dvips") throw new Error("eps requires the dvips backend.");
+  checkSourcePasses(value);
   return value;
 }
 
@@ -240,7 +242,12 @@ function canRetain(bundle, project, path) {
     !Object.hasOwn(bundle.files, path) && !Object.hasOwn(bundle.binaryFiles, path);
 }
 
-export function sourceJob(bundle, project, journal = new Map()) {
+export function sourcePassMode({rerun, maxPasses, bibtex}) {
+  if (bibtex) return "bibtex";
+  return rerun || maxPasses !== undefined ? "auto" : "single";
+}
+
+export function sourceJob(bundle, project, journal = new Map(), mode = sourcePassMode(bundle.settings)) {
   const {root, files} = project;
   const text = new Map(Object.entries(bundle.files));
   for (const [path, source] of files) {
@@ -252,8 +259,16 @@ export function sourceJob(bundle, project, journal = new Map()) {
   for (const [path, source] of journal) {
     if (canRetain(bundle, project, path)) text.set(path, source);
   }
+  const settings = {...bundle.settings};
+  if (mode !== sourcePassMode(settings)) {
+    delete settings.bibtex;
+    delete settings.rerun;
+    if (mode === "single") delete settings.maxPasses;
+    if (mode === "auto") settings.rerun = true;
+    if (mode === "bibtex") settings.bibtex = true;
+  }
   return {
-    ...bundle.settings,
+    ...settings,
     format: bundle.format,
     path: root,
     source: files.get(root),
@@ -273,10 +288,10 @@ function fitsSourceJob(bundle, project, files) {
   return true;
 }
 
-export function nextSourceJournal(bundle, project, previous, generatedFiles = []) {
+export function nextSourceJournal(bundle, project, previous, generatedFiles = [], bbl) {
   const files = new Map(Array.from(previous).filter(([path]) => canRetain(bundle, project, path)));
   let changed = false;
-  for (const {path, text} of generatedFiles) {
+  for (const {path, text} of bbl ? [...generatedFiles, bbl] : generatedFiles) {
     if (!canRetain(bundle, project, path)) continue;
     if (files.get(path) !== text) changed = true;
     files.set(path, text);

@@ -153,8 +153,22 @@ for each painted font and an encoding file where its slots require one. Use
 `unicodeMap` to bind a font to a UTF-8 glyph list, such as
 `{ cmex10: "fonts/cmex-symbols.txt" }`. Its bytes use the same format as the
 [CLI `--unicode-map` option](../../docs/SOURCE-PDF.md#font-bindings-and-text).
-The caller reads or fetches every job input. The engine returns the output journal in `sourceMap.generatedFiles`.
-The caller decides whether to persist those files.
+The caller supplies every input and decides which outputs to persist.
+`sourceMap.generatedFiles` contains only the TeX text outputs.
+
+Both inline and retained source formats run one TeX pass by default. Set
+`rerun: true` to repeat passes until the generated files stabilize. Setting
+`maxPasses` also enables reruns. The limit defaults to 6 and accepts integers
+from 2 to 16. Automatic builds return the number of TeX passes in `passCount`.
+
+Set `bibtex: true` to run BibTeX and enable automatic passes. Supply the
+`.bib` database and `.bst` style in `files` or `binaryFiles`. Include their
+directories in `searchRoots` if needed. The result adds `bibliography` with
+`bbl` and `blg` files, each a `{path, text}` object, plus `warnings` and
+`messages` arrays of strings. Both outputs must be valid UTF-8. To replace a
+prior text artifact supplied in `files`, list its exact virtual path in
+`managedOutputs`. This includes existing `.bbl` and `.blg` files. Binary inputs
+remain protected.
 
 In the dvips backend, `eps` grants exact `PSfile` names, such as
 `{ "figure.eps": "figure.eps" }`. Put an EPS used by stock `graphicx` in

@@ -1,18 +1,12 @@
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::{LocalFiles, TexLiveTree, lookup_path, missing_input, texmf::TreeInputKind};
+use latech_core::bibtex::{DatabaseName, Kind};
 
-/// Classic AUX database names accept the implicit .bib suffix. BibLaTeX
-/// resource names already specify the filename.
-#[derive(Clone, Copy)]
-pub enum DatabaseName<'a> {
-    Classic(&'a OsStr),
-    Explicit(&'a OsStr),
-}
+use crate::{LocalFiles, TexLiveTree, lookup_path, missing_input, texmf::TreeInputKind};
 
 struct IndexedTree {
     tree: TexLiveTree,
@@ -57,11 +51,7 @@ impl BibliographyLookup {
         name: DatabaseName<'_>,
         overlays: Option<&LocalFiles>,
     ) -> io::Result<Option<PathBuf>> {
-        let (name, suffix) = match name {
-            DatabaseName::Classic(name) => (name, Kind::Database.extension()),
-            DatabaseName::Explicit(name) => (name, None),
-        };
-        let name = with_suffix(name, suffix)?;
+        let name = name.requested_name()?;
         let Some(candidate) = self.select(job_directory, &name, Kind::Database, overlays)? else {
             return Ok(None);
         };
@@ -105,7 +95,12 @@ impl BibliographyLookup {
                 return Ok(Some(selected));
             }
         }
-        if let (Some(kind), Some(requested)) = (kind.tree_kind(), requested.to_str()) {
+        let tree_kind = match kind {
+            Kind::Aux => None,
+            Kind::Database => Some(TreeInputKind::Bib),
+            Kind::Style => Some(TreeInputKind::Bst),
+        };
+        if let (Some(kind), Some(requested)) = (tree_kind, requested.to_str()) {
             for tree in &self.trees {
                 if let Some(path) = tree
                     .tree
@@ -179,66 +174,4 @@ pub(super) fn require_regular_file(path: &Path) -> io::Result<()> {
         "bibliography input is not a regular file: {}",
         path.display()
     )))
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Kind {
-    Aux,
-    Database,
-    Style,
-}
-
-impl Kind {
-    fn extension(self) -> Option<&'static str> {
-        match self {
-            Self::Aux => None,
-            Self::Database => Some("bib"),
-            Self::Style => Some("bst"),
-        }
-    }
-
-    fn tree_kind(self) -> Option<TreeInputKind> {
-        match self {
-            Self::Aux => None,
-            Self::Database => Some(TreeInputKind::Bib),
-            Self::Style => Some(TreeInputKind::Bst),
-        }
-    }
-}
-
-pub(super) fn requested_name(name: &[u8], kind: Kind) -> io::Result<OsString> {
-    with_suffix(filename(name)?, kind.extension())
-}
-
-fn with_suffix(name: &OsStr, suffix: Option<&str>) -> io::Result<OsString> {
-    if name.is_empty() || name.as_encoded_bytes().contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid bibliography filename",
-        ));
-    }
-    let mut name = name.to_os_string();
-    if let Some(suffix) = suffix
-        && !Path::new(&name)
-            .extension()
-            .is_some_and(|value| value.eq_ignore_ascii_case(suffix))
-    {
-        name.push(".");
-        name.push(suffix);
-    }
-    Ok(name)
-}
-
-fn filename(name: &[u8]) -> io::Result<&OsStr> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Ok(OsStr::from_bytes(name))
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(name)
-            .map(OsStr::new)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
-    }
 }

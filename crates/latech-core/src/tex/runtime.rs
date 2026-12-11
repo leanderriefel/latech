@@ -184,7 +184,10 @@ impl TexEngine<'_> {
     /// query, an out-of-range file stream index, or a horizontal box in an
     /// insertion class, infinite shrink on an insertion skip, or an occupied
     /// box 255 before page output or after an output routine. It reports and
-    /// saturates an out-of-range scanned dimension. It deletes a math list
+    /// saturates an out-of-range scanned dimension. It uses zero for a missing
+    /// dimension number and assumes `pt` or `mu` for an invalid unit. It scans
+    /// and ignores a second infix fraction in the same math list.
+    /// It deletes a math list
     /// with insufficient math fonts and recovers a missing second math shift
     /// after a display. It discards an extra closing brace at the outer level
     /// of a formula and uses the digit `0` for an improper

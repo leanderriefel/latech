@@ -46,8 +46,14 @@ class and package text in `files` and font, encoding, and PostScript resources
 in `binaryFiles`. A successful source-format job reports
 `profile: { mode: "source-format", formatPath, backend }` and has the native
 diagnostic count in `diagnosticCount` alongside the warning diagnostics.
-An older module returns `supportsSourcePdf: false` and rejects source-format
-requests with `sourcePdfUnavailable`.
+Use `rerun`, `maxPasses` or `bibtex` to enable
+[automatic TeX passes](../../latech-math/README.md#source-format-pdfs).
+The worker returns `passCount` for automatic builds. BibTeX jobs also return
+`bibliography` and include its warnings in `diagnostics` with code
+`bibtexWarning`.
+Use the matching Wasm build. Older modules with source-format support may
+reject the new options. Modules without it return `supportsSourcePdf: false`
+and reject source-format requests with `sourcePdfUnavailable`.
 
 The source-format job has a 64 MiB uploaded-data limit, a 1 MiB metadata
 limit, and a combined limit of 1,024 virtual text and binary files. The
@@ -55,7 +61,7 @@ worker client snapshots inputs through structured cloning, preserving the
 caller's buffers. Byte views use unshared backing buffers. The client also
 applies the 64 MiB limit to the sum of unique backing buffer sizes and source
 text code-unit counts. Each compile starts from a fresh virtual project. The
-source map reports any generated artifacts.
+source map reports TeX outputs. BibTeX outputs stay separate in `bibliography`.
 
 Use `client.loadSourceFormat({ path, bytes })` or pass `{ path, file }` with a
 local `Blob` to retain a format and compile jobs with its handle. The worker

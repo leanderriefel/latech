@@ -62,7 +62,8 @@ If TeX reports an error, bibliography processing fails, painting fails or the
 pass limit is reached, the build leaves the previous PDF and auxiliary files
 in place. A limit error names a file that changed. The single-pass command
 and standalone `latech bibtex` remain available for inspecting intermediate
-output. The multi-pass options apply to the native `source-pdf` command.
+output. For virtual projects, see the [Workbench](WEB.md) and
+[Wasm API](../packages/latech-math/README.md).
 
 ## Run the example
 

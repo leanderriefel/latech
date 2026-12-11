@@ -80,12 +80,25 @@ export function checkSourceFormat(format) {
   sourceBudget()(bytes, "format.bytes");
 }
 
+export function checkSourcePasses({rerun, maxPasses, bibtex}) {
+  if (rerun !== undefined && typeof rerun !== "boolean") {
+    throw new RequestError("request", "rerun must be a boolean.");
+  }
+  if (bibtex !== undefined && typeof bibtex !== "boolean") {
+    throw new RequestError("request", "bibtex must be a boolean.");
+  }
+  if (maxPasses !== undefined && (!Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
+    throw new RequestError("request", "maxPasses must be an integer from 2 to 16.");
+  }
+}
+
 // Bound the source data before structured cloning. The adapter checks exact
 // UTF-8 sizes and validates the virtual project manifest before staging it.
 export function checkSourcePayload(request, retainedBytes) {
   if (!isRecord(request) || (retainedBytes === undefined && !isRecord(request.format))) {
     throw new RequestError("request", "Source-format compilation requires a format with a path and bytes");
   }
+  checkSourcePasses(request);
   const { source, format, files, binaryFiles } = request;
   if (retainedBytes === undefined) {
     checkFormatPath(format);

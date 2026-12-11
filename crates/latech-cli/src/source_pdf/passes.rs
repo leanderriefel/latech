@@ -4,14 +4,12 @@ use latech_host::{
     BuildInputs, LocalFiles, ValidatedOutputs,
     bibtex::{BibliographyLookup, JobStatus, prepare_bibliography},
 };
+use latech_pdf::SourcePasses;
 use std::{
     error::Error,
     io::{self, Write},
     path::{Path, PathBuf},
 };
-
-const DEFAULT_PASSES: usize = 6;
-const MAX_PASSES: usize = 16;
 
 #[derive(Default)]
 pub(super) struct Options {
@@ -26,7 +24,7 @@ impl Options {
             value
                 .parse::<usize>()
                 .ok()
-                .filter(|n| (2..=MAX_PASSES).contains(n))
+                .filter(|n| (2..=SourcePasses::MAX).contains(n))
                 .ok_or("--max-passes requires an integer from 2 through 16")?,
         );
         Ok(())
@@ -34,8 +32,7 @@ impl Options {
 }
 
 pub(super) struct Passes {
-    limit: usize,
-    previous: Vec<GeneratedFile>,
+    state: SourcePasses,
     inputs: BuildInputs,
     bibliography: Option<Bibliography>,
 }
@@ -72,21 +69,17 @@ impl Passes {
             None
         };
         Ok(Some(Self {
-            limit: options.limit.unwrap_or(DEFAULT_PASSES),
-            previous: Vec::new(),
+            state: SourcePasses::new(options.limit)?,
             inputs,
             bibliography,
         }))
     }
 
-    pub fn stable(&self, files: &[GeneratedFile]) -> bool {
-        (self.bibliography.is_none() || !files.is_empty())
-            && files.len() == self.previous.len()
-            && files.iter().all(|file| {
-                self.previous
-                    .iter()
-                    .any(|old| same_path(&old.path, &file.path) && old.text == file.text)
-            })
+    pub fn stable(&self, number: usize, files: &[GeneratedFile]) -> Result<bool, String> {
+        if self.bibliography.is_some() && files.is_empty() {
+            return Ok(false);
+        }
+        self.state.stable(number, files, same_path)
     }
 
     pub fn validate(
@@ -107,7 +100,6 @@ impl Passes {
 
     pub fn advance(
         &mut self,
-        number: usize,
         base: &LocalFiles,
         map: &mut SourceMap,
         primary: &Path,
@@ -115,29 +107,13 @@ impl Passes {
     ) -> Result<LocalFiles, Box<dyn Error>> {
         let count = initialization.map_or(map.generated_files.len(), |(_, count)| count);
         let files = &map.generated_files[..count];
-        if number == self.limit {
-            let changed = |file: &GeneratedFile, others: &[GeneratedFile]| {
-                !others
-                    .iter()
-                    .any(|other| same_path(&file.path, &other.path) && file.text == other.text)
-            };
-            let name = files
-                .iter()
-                .find(|f| changed(f, &self.previous))
-                .or_else(|| self.previous.iter().find(|f| changed(f, files)))
-                .map_or("unknown file", |file| file.path.as_str());
-            return Err(format!(
-                "auxiliary files did not stabilize after {number} passes (changed {name})"
-            )
-            .into());
-        }
         let mut next = base.for_pass(files)?;
         if let Some(bib) = &mut self.bibliography {
             bib.prepare(files, &mut next, &mut self.inputs)?;
         }
         self.validate(map, primary, initialization)?;
-        self.previous = std::mem::take(&mut map.generated_files);
-        self.previous.truncate(count);
+        map.generated_files.truncate(count);
+        self.state.retain(std::mem::take(&mut map.generated_files));
         Ok(next)
     }
 }

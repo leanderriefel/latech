@@ -66,6 +66,15 @@
         <strong id="source-profile-name">Source format</strong>
         <div id="source-profile-status">Checking engine support…</div>
       </div>
+      <label class="picker profile-picker" id="source-passes-picker" hidden>
+        <span>Passes</span>
+        <select id="source-passes" aria-label="TeX passes">
+          <option value="single">Single pass</option>
+          <option value="auto">Automatic</option>
+          <option value="bibtex">Auto + BibTeX</option>
+        </select>
+        <span data-icon="chevron"></span>
+      </label>
       <button class="secondary-button" id="manage-source-bundle" type="button" aria-haspopup="dialog">
         <span data-icon="folder"></span><span id="manage-bundle-label">Load bundle</span>
       </button>
@@ -218,6 +227,7 @@
   "searchRoots": ["tex"],
   "fontMap": {"cmr10": "fonts/cmr10.pfb"}
 }</pre>
+      <p>Set <code>rerun</code> to true for automatic passes or <code>bibtex</code> to true to include BibTeX. Supply the .bib and .bst files. Setting <code>maxPasses</code> also enables reruns. It accepts 2 to 16 and defaults to 6.</p>
       <p>Include the dependencies your format and project use. Additional settings include <code>backend</code>, <code>psHeaders</code>, <code>eps</code>, <code>encodings</code>, <code>unicodeMap</code>, <code>managedOutputs</code>, <code>maxTokens</code>, <code>paper</code>, and <code>clock</code>.</p>
     </details>
     <div class="dialog-actions">

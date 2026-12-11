@@ -31,7 +31,7 @@ mod source_graphics;
 mod source_images;
 mod truetype;
 pub use dvips::{DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources};
-pub use execution::{SourceExecution, SourceRenderData, execute_source};
+pub use execution::{SourceExecution, SourcePasses, SourceRenderData, execute_source};
 pub use paint::{
     IndexedPdfResource, PdfResource, SourceBackend, SourcePaint, SourcePaintError,
     SourcePaintOptions, paint_source,

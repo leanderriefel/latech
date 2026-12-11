@@ -166,6 +166,12 @@ export interface SourcePdfRequest {
   eps?: Readonly<Record<string, string>>;
   /** Virtual text output paths explicitly allowed to replace a prior job artifact. */
   managedOutputs?: readonly string[];
+  /** Repeat TeX passes until the generated files stabilize. Defaults to one pass. */
+  rerun?: boolean;
+  /** Enable reruns with a pass limit of 2 through 16. The default limit is 6. */
+  maxPasses?: number;
+  /** Run BibTeX with virtual .bib and .bst inputs and enable reruns. */
+  bibtex?: boolean;
   maxTokens?: number;
   clock?: JobClock;
   paper?: SourcePdfPaper;
@@ -190,6 +196,14 @@ export interface CompiledSourcePdf extends Pick<CompiledPdf, "pdf" | "pageCount"
   /** The source input mode saved in the selected format. */
   inputMode: "unicode" | "classic-bytes";
   diagnostics: number;
+  /** Number of TeX passes for automatic builds. */
+  passCount?: number;
+  bibliography?: {
+    bbl: Pick<GeneratedFile, "path" | "text">;
+    blg: Pick<GeneratedFile, "path" | "text">;
+    warnings: string[];
+    messages: string[];
+  };
   /** Captured semantic shipouts, in PDF page order. */
   pages: SourcePdfPage[];
 }
@@ -313,7 +327,8 @@ const sourcePdfExportedFunctions = [
 ] as const;
 const sourcePdfJobFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "fontMap",
-  "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs", "maxTokens", "clock", "paper",
+  "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs",
+  "rerun", "maxPasses", "bibtex", "maxTokens", "clock", "paper",
 ] as const;
 const sourcePdfRequestFields = [...sourcePdfJobFields, "format"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
@@ -530,6 +545,10 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { 
   if (maxTokens !== undefined && (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_SOURCE_TOKENS)) {
     throw new TypeError(`maxTokens must be an integer in 1..${MAX_SOURCE_TOKENS}`);
   }
+  const maxPasses = checked.maxPasses;
+  if (maxPasses !== undefined && (typeof maxPasses !== "number" || !Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
+    throw new TypeError("maxPasses must be an integer in 2..16");
+  }
   const files = sourceFileRecord(checked.files, "files");
   const binaryFiles = sourceFileRecord(checked.binaryFiles, "binaryFiles");
   const textPaths = Object.keys(files);
@@ -553,6 +572,9 @@ function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { 
     psHeaders: stringRecord(checked.psHeaders, "psHeaders", MAX_SOURCE_FILES),
     eps: stringRecord(checked.eps, "eps", MAX_SOURCE_FILES),
     managedOutputs: sourceStringList(checked.managedOutputs, "managedOutputs", MAX_SOURCE_FILES),
+    rerun: optionalBoolean(checked, "rerun"),
+    maxPasses,
+    bibtex: optionalBoolean(checked, "bibtex"),
     maxTokens,
     clock: jobClock(checked.clock),
     paper: sourcePaper(checked.paper),

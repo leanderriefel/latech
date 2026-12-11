@@ -6,17 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use latech_core::bibtex::{
+    Diagnostic, InputFile, JobStatus, Kind, MAX_INPUT_BYTES, Reference, prepare_job,
+};
+
 use crate::{LocalFiles, publication::publish_byte_files};
 
-use super::{
-    Diagnostic, InputFile, JobLog, MAX_INPUT_BYTES, Reference, Severity, StyleOutput,
-    auxiliary::read_aux_recorded,
-    bib::read_databases_recorded,
-    input_error,
-    log::LOG_LIMIT_MESSAGE,
-    lookup::{BibliographyLookup, Kind, requested_name, require_regular_file},
-    style::run_style_recorded,
-};
+use super::lookup::{BibliographyLookup, require_regular_file};
 
 pub struct FileJob<'a> {
     pub auxiliary: &'a Path,
@@ -24,15 +20,6 @@ pub struct FileJob<'a> {
     pub include_directories: &'a [PathBuf],
     pub texmf_trees: &'a [PathBuf],
     pub min_crossrefs: usize,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum JobStatus {
-    Success = 0,
-    #[default]
-    NativeFailure = 1,
-    BibliographyError = 2,
 }
 
 #[derive(Default)]
@@ -118,77 +105,15 @@ fn prepare(
         inputs: lookup.index_paths().map(Path::to_path_buf).collect(),
     };
     let main = files.open(path, name, Kind::Aux, MAX_INPUT_BYTES)?;
-    let location = main.location(0, 0);
-    let mut log = JobLog::new(main.name());
-    let aux = read_aux_recorded(
-        main,
-        |reference, limit| files.resolve(reference, Kind::Aux, limit),
-        Some(&mut log),
-    );
-    let mut diagnostics = aux.diagnostics;
-    let style = aux.data.and_then(|plan| {
-        let style = match files.resolve(plan.style(), Kind::Style, MAX_INPUT_BYTES) {
-            Ok(style) => style,
-            Err(error) => {
-                let reference = plan.style();
-                let message = format!("cannot read bibliography style: {error}");
-                if input_error(&error) {
-                    let name = requested_name(&reference.name, Kind::Style).ok();
-                    let name = name
-                        .as_deref()
-                        .map_or(reference.name.as_slice(), OsStr::as_encoded_bytes);
-                    log.style(b"I couldn't open style file ", name);
-                } else {
-                    log.stop();
-                    log.style(b"Latech: ", message.as_bytes());
-                }
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Error,
-                    location: reference.location.clone(),
-                    message,
-                });
-                return None;
-            }
-        };
-        log.style(b"The style file: ", style.name());
-        let style = run_style_recorded(style, min_crossrefs, Some(&mut log), |schema, log| {
-            read_databases_recorded(
-                &plan,
-                schema,
-                |reference, limit| files.resolve(reference, Kind::Database, limit),
-                log,
-            )
-        });
-        diagnostics.extend(style.diagnostics);
-        style.data
+    let job = prepare_job(main, min_crossrefs, |reference, kind, limit| {
+        files.resolve(reference, kind, limit)
     });
-    let (bbl, messages) = match style {
-        Some(StyleOutput { bbl, messages }) => (Some(bbl), messages),
-        None => (None, Vec::new()),
-    };
-    if log.truncated() {
-        diagnostics.push(Diagnostic {
-            severity: Severity::Error,
-            location,
-            message: LOG_LIMIT_MESSAGE.into(),
-        });
-    }
-    let errors = diagnostics
-        .iter()
-        .filter(|item| item.severity == Severity::Error)
-        .count();
-    let warnings = diagnostics.len() - errors;
-    let (status, bbl) = match (bbl, errors, log.stopped() || log.truncated()) {
-        (Some(bytes), 0, false) => (JobStatus::Success, Some(bytes)),
-        (_, 1.., false) => (JobStatus::BibliographyError, None),
-        _ => (JobStatus::NativeFailure, None),
-    };
     Ok(PreparedBibliography {
-        bbl,
-        log: log.finish(errors, warnings),
-        diagnostics,
-        messages,
-        status,
+        bbl: job.bbl,
+        log: job.log,
+        diagnostics: job.diagnostics,
+        messages: job.messages,
+        status: job.status,
         inputs: files.inputs,
     })
 }
@@ -207,7 +132,7 @@ impl Files<'_> {
         kind: Kind,
         limit: usize,
     ) -> io::Result<InputFile> {
-        let name = requested_name(&reference.name, kind)?;
+        let name = kind.requested_name(&reference.name)?;
         let Some(candidate) = self.lookup.select(self.root, &name, kind, self.overlays)? else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -224,7 +149,7 @@ impl Files<'_> {
         kind: Kind,
         limit: usize,
     ) -> io::Result<InputFile> {
-        let mut input = if let Some((path, text)) =
+        let input = if let Some((path, text)) =
             self.overlays.and_then(|files| files.overlay_source(path))
         {
             if !matches!(kind, Kind::Aux) {
@@ -243,7 +168,6 @@ impl Files<'_> {
                 .read_to_end(&mut bytes)?;
             InputFile::new(path, bytes)
         };
-        input.logical_name = Some(name.as_encoded_bytes().to_vec());
-        Ok(input)
+        Ok(input.with_name(name.as_encoded_bytes()))
     }
 }

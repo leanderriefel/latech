@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**49 of 85 milestones verified (58% overall).** Each item separated by `·`
+**50 of 85 milestones verified (59% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code.
@@ -20,7 +20,7 @@ works on representative inputs using the published code.
 | [Source parser and linter](docs/EDITOR.md) | 71% (5/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules | Full source syntax coverage · Broader package-aware diagnostics |
 | [Language server](docs/EDITOR.md) | 63% (5/8) | Incremental UTF-16 edits · Background diagnostics and PDF commands · Definitions, references, and rename · Completion, fixes, and semantic token deltas · Scoped citation navigation | Full workspace symbol index · Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
 | [Full browser and Node library](packages/latech-math/README.md) | 44% (4/9) | PDF builds from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps | In-browser kernel initialization · Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
-| [Browser Workbench](docs/WEB.md) | 67% (4/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Persistent source-format bundles | Automatic reference and bibliography reruns · Cross-browser project checks |
+| [Browser Workbench](docs/WEB.md) | 83% (5/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Persistent source-format bundles · Automatic reference and bibliography reruns | Cross-browser project checks |
 | [Fast Math](packages/latech-fast-math/README.md) | 71% (5/7) | Synchronous MathML API with zero runtime dependencies · Common math, matrices, fixed-column arrays, and alignment · Browser playground · Local expression benchmark · Scoped user macros and broader command coverage | Array rules, spanning cells, and matrix controls · Matched-feature comparisons across browsers |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 43% (3/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes | Safe incremental TeX execution · Allocation and peak memory budgets · Equal-output native engine comparisons · Cross-engine performance targets on the shared corpus |
@@ -149,6 +149,11 @@ additional file the document reads and rewrites, such as `--managed-output artic
 The [native build](docs/SOURCE-PDF.md#resolve-references-and-bibliographies)
 keeps intermediate files in memory and publishes the stable result. Without
 these options or `--max-passes`, `source-pdf` still runs once.
+
+The [browser Workbench](docs/WEB.md) offers the same workflow under **Passes**.
+Choose **Automatic** for references or **Auto + BibTeX** for bibliographies.
+Include the database and style in the virtual project. The [TypeScript API](packages/latech-math/README.md)
+accepts `rerun: true`, `bibtex: true` and an optional `maxPasses`.
 
 To run just the bibliography step on an existing AUX file, use the standalone command.
 

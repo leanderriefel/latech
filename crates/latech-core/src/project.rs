@@ -167,7 +167,7 @@ pub trait InputProvider {
 }
 
 /// A portable, deterministic file provider for browser and in-memory projects.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MemoryFiles {
     clock: Option<JobClock>,
     files: HashMap<String, SourceText>,

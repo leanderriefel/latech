@@ -11,9 +11,12 @@ use latech_core::{
 use super::{MAX_SEARCH_ROOTS, Upload, object_field, path_field, virtual_path};
 use crate::{BridgeError, MAX_FILES, Object, failure, job_clock};
 
+#[derive(Clone)]
 pub(super) struct ProjectFiles {
     files: MemoryFiles,
     roots: Vec<String>,
+    input_bytes: usize,
+    input_count: usize,
     // True for text files eligible for an explicit managed-output grant.
     supplied: BTreeMap<String, bool>,
 }
@@ -37,6 +40,8 @@ impl ProjectFiles {
         let mut project = Self {
             files: MemoryFiles::new(),
             roots: Vec::new(),
+            input_bytes: 0,
+            input_count: 0,
             supplied: BTreeMap::new(),
         };
         if let Some(clock) = job_clock(options)? {
@@ -108,6 +113,8 @@ impl ProjectFiles {
                     .map_err(|error| failure("files", error))?;
             }
         }
+        project.input_bytes = super::MAX_SOURCE_INPUT - input.remaining;
+        project.input_count = text.map_or(0, Object::len) + binary.map_or(0, Object::len);
         Ok(project)
     }
 
@@ -146,6 +153,81 @@ impl ProjectFiles {
             }
         }
         Ok(None)
+    }
+
+    /// Keep the original file and byte limits across passes. Replacing an
+    /// existing managed file charges only the change in its size.
+    pub(super) fn stage<'a>(
+        &mut self,
+        entries: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    ) -> Result<(), BridgeError> {
+        let mut bytes = self.input_bytes;
+        let mut count = self.input_count;
+        for (path, text) in entries.clone() {
+            if let Some(info) = self
+                .files
+                .file_size("", path)
+                .map_err(|e| failure("files", e))?
+            {
+                bytes = bytes
+                    .checked_sub(info.byte_len)
+                    .ok_or_else(|| failure("files", "Duplicate staged file"))?;
+            } else {
+                count += 1;
+            }
+            bytes += text.len();
+        }
+        if count > MAX_FILES || bytes > super::MAX_SOURCE_INPUT {
+            return Err(failure(
+                "inputLimit",
+                "Staged files exceed the 1024 file or 64 MiB job limit",
+            ));
+        }
+        self.input_bytes = bytes;
+        self.input_count = count;
+        for (path, text) in entries {
+            self.files
+                .insert(path, text)
+                .map_err(|e| failure("files", e))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_feedback(&mut self, path: &str) -> Result<(), BridgeError> {
+        if self.supplied.contains_key(path)
+            && !self
+                .files
+                .managed_output(path)
+                .map_err(|e| failure("files", e))?
+        {
+            return Err(failure(
+                "files",
+                format!("Bibliography output {path:?} refers to an unmanaged input"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_bibliography_path(
+        &mut self,
+        path: &str,
+        map: &SourceMap,
+    ) -> Result<(), BridgeError> {
+        let aliases = |name: &str| MemoryFiles::normalize_path(name).is_ok_and(|p| p == path);
+        if map.generated_files.iter().any(|file| file.path == path)
+            || map.sources[..=map.main_source]
+                .iter()
+                .any(|file| aliases(&file.path))
+            || map.binary_sources.iter().enumerate().any(|(i, file)| {
+                (i < map.binary_main || !map.is_binary_query(i)) && aliases(&file.path)
+            })
+        {
+            return Err(failure(
+                "files",
+                format!("Bibliography output {path:?} collides with an input or a TeX output"),
+            ));
+        }
+        Ok(())
     }
 
     /// Font programs and PostScript resources use explicit virtual paths.

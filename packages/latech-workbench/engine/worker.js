@@ -175,10 +175,16 @@ async function runJob(loaded, { type, source, path, files, displayMode, request,
     const compiler = useRetained ? retained.snapshot : engine;
     const formatPath = useRetained ? retained.snapshot.path : request.format.path;
     const { diagnostics: diagnosticCount, ...result } = compiler.compileSourcePdf(request);
+    const diagnostics = warnings(result.sourceMap, path);
+    if (result.bibliography) {
+      for (const message of result.bibliography.warnings) {
+        diagnostics.push({ message, path: result.bibliography.blg.path, code: "bibtexWarning", severity: "warning" });
+      }
+    }
     return {
       ...result,
       path,
-      diagnostics: warnings(result.sourceMap, path),
+      diagnostics,
       diagnosticCount,
       backend: ready,
       profile: { mode: "source-format", formatPath, backend: request.backend ?? "native" },

@@ -84,6 +84,7 @@ export function updateBuild(build, project, openFile) {
     ["Format", build.format],
     ["PDF driver", build.driver],
     ["TeX input mode", build.inputMode],
+    ["TeX passes", build.passCount],
     ["Managed outputs", journal],
     ["Engine", build.backend?.label],
     ["Duration", build.elapsed != null ? Math.round(build.elapsed) + " ms" : ""],
@@ -95,7 +96,8 @@ export function updateBuild(build, project, openFile) {
     info.append(field);
   }
   const entries = build.sourceMap?.sources ?? [];
-  const generatedFiles = build.sourceMap?.generatedFiles ?? [];
+  const generatedFiles = [...(build.sourceMap?.generatedFiles ?? [])];
+  if (build.bibliography) generatedFiles.push(build.bibliography.bbl, build.bibliography.blg);
   const generatedPaths = new Set(generatedFiles.map(file => file.path));
   const mainSource = build.sourceMap?.mainSource ?? 0;
   const paths = new Set(entries.slice(mainSource).map(source => source.path).filter(path => !generatedPaths.has(path)));
@@ -118,6 +120,11 @@ export function updateBuild(build, project, openFile) {
     sources.append(item);
   }
   panel.replaceChildren(info, sources);
+  if (build.bibliography) {
+    const log = node("details", "build-disclosure");
+    log.append(node("summary", "", "BibTeX log"), node("pre", "", build.bibliography.blg.text));
+    panel.append(log);
+  }
   if (mainSource > 0) {
     const inherited = node("details", "build-disclosure");
     inherited.append(node("summary", "", "Saved format inputs (" + mainSource + ")"));

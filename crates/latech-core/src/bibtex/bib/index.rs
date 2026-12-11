@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use latech_core::Span;
+use crate::Span;
 
 use super::super::{Diagnostic, Diagnostics, Failure, MAX_CITATIONS, MAX_INPUT_BYTES, ScanResult};
 use super::syntax::{Atom, Record, Scanner};

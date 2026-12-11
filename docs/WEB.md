@@ -61,12 +61,28 @@ TeX job with the current project files and output grants. Replacing the bundle
 releases the previous handle. A format that fails to load produces a diagnostic
 and leaves the PDF panel empty for the new bundle.
 
-Declare exact virtual paths in `managedOutputs` to carry generated files into
-the next compile. For a root named `job.tex` using Hyperref, list `job.aux` and
-`job.out`. When a successful build changes retained files, the PDF preview
-shows **Compile again**. Choose **Compile PDF** to apply those files. Check
-**Problems** for TeX warnings about unresolved references and **Build details**
-for the number of files the build retained.
+After loading a bundle, choose **Passes** in the source-format toolbar.
+**Single pass** is the default. **Automatic** repeats TeX passes until the
+generated files stabilize. **Auto + BibTeX** also runs BibTeX. Supply the
+`.bib` database and `.bst` style as project files or bundle resources in
+`files` or `binaryFiles`. Include their directories in `searchRoots` if needed.
+The generated `.bbl` and `.blg` must be valid UTF-8.
+
+To select a default in `latech-source.json`, use `"rerun": true` for automatic
+passes or `"bibtex": true` for automatic passes with BibTeX. Setting
+`"maxPasses": 4`, for example, enables reruns and caps the job at four TeX
+passes. The limit defaults to six and accepts integers from 2 to 16. The
+toolbar overrides the manifest until you reload the bundle.
+
+Declare exact virtual paths in `managedOutputs` to carry TeX outputs and a
+generated `.bbl` into the next compile. For a root named `job.tex` using
+Hyperref and BibTeX, list `job.aux`, `job.out`, and `job.bbl`. Replacing a
+supplied text artifact, including `job.bbl` or `job.blg`, requires an explicit
+grant. Only single-pass builds show **Compile again** when retained files
+change. Choose **Compile PDF** to apply them.
+
+Check **Problems** for TeX and BibTeX warnings. **Build details** shows the
+automatic pass count, the number of retained files and the **BibTeX log**.
 
 Open **TeX log** in **Build details** to inspect log-only writes with their
 source locations. The TypeScript compiler result exposes these entries as
@@ -74,8 +90,8 @@ source locations. The TypeScript compiler result exposes these entries as
 source role. The editor keeps its Problems list for warnings and errors.
 
 The Workbench keeps retained files in page memory for the selected project,
-root, profile, and bundle. Editing source files preserves them. Changing the
-selection or reloading the page clears them. Project files and uploaded bundle
+root, profile, pass mode, and bundle. Editing source files preserves them.
+Changing the selection or reloading the page clears them. Project files and uploaded bundle
 resources take precedence over retained files at the same path. A failed
 build or a build that finishes after the source has changed leaves the
 previous retained files available. Retained files count toward the source job's

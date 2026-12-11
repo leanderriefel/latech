@@ -1451,6 +1451,9 @@ impl TexEngine<'_> {
         // A second fraction still scans its operands before the ambiguity
         // error. It does not clear or replace the current denominator list.
         if ambiguous {
+            if let Some(recovery) = self.runtime.active_error_recovery() {
+                return self.report_math_error(MathError::AmbiguousFraction, recovery, origin);
+            }
             return Err(self.source_map.error(
                 origin,
                 "ambiguous math fraction; use another pair of braces",

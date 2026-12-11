@@ -3,12 +3,13 @@ import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {activeExample, canonicalPath, checkPathAvailable, examples, fileName, fileTree, openProject, saveProject} from "./ui/project.js";
 import {
-  forgetBundle, nextSourceJournal, readSourceBundle, reopenBundle, saveBundle, savedBundles, sourceJob,
+  forgetBundle, nextSourceJournal, readSourceBundle, reopenBundle, saveBundle, savedBundles, sourceJob, sourcePassMode,
 } from "./ui/source-bundle.js";
 
 const byId = id => document.getElementById(id);
 const rootSelect = byId("root-file");
 const profileSelect = byId("build-profile");
+const passSelect = byId("source-passes");
 const compileButton = byId("compile");
 const fileMenu = byId("file-menu");
 const examplesDialog = byId("examples-dialog");
@@ -111,6 +112,8 @@ function replaceSourceBundle(bundle) {
     });
   }
   sourceBundle = bundle;
+  passSelect.value = sourcePassMode(bundle.settings);
+  byId("source-passes-picker").hidden = false;
 }
 
 function sourceProfileIssue() {
@@ -386,7 +389,7 @@ function renderBuild() {
   if (blocked) state = "blocked";
   else if (waiting) state = "working";
   else if (build?.status === "failed" && build.revision === revision) state = "failed";
-  else if (pdf?.revision === revision) state = build?.journalChanged ? "rerun" : "ready";
+  else if (pdf?.revision === revision) state = build?.needsRerun ? "rerun" : "ready";
   else if (pdf || build?.status === "obsolete") state = "stale";
   updatePreview(pdf, state, blocked);
   if (build !== renderedBuild) {
@@ -466,7 +469,7 @@ async function compile() {
   renderProblems();
   status("Compiling " + path + "…");
   try {
-    const result = sourceFormat ? await compileSourceBundle(sourceJob(sourceBundle, project, sourceJournal), id) :
+    const result = sourceFormat ? await compileSourceBundle(sourceJob(sourceBundle, project, sourceJournal, passSelect.value), id) :
       await request("compile", {
         source: project.files.get(path), path,
         files: Object.fromEntries(Array.from(project.files).filter(([filename]) => filename !== path)),
@@ -475,20 +478,23 @@ async function compile() {
     setEngineState(result.backend);
     if (submitted === revision) {
       const journal = sourceFormat ?
-        nextSourceJournal(sourceBundle, project, sourceJournal, result.sourceMap?.generatedFiles) : null;
+        nextSourceJournal(sourceBundle, project, sourceJournal, result.sourceMap?.generatedFiles, result.bibliography?.bbl) : null;
       const texOutput = reportCompilation(result.diagnostics ?? []);
       replacePdf(result, path);
       if (journal) sourceJournal = journal.files;
       build = {
         ...build, status: "compiled", elapsed: performance.now() - start, backend,
         sourceMap: result.sourceMap, inputMode: result.inputMode, texOutput,
-        journalChanged: journal?.changed,
+        passCount: result.passCount,
+        bibliography: result.bibliography,
+        needsRerun: journal?.changed && result.passCount === undefined,
         journalLimited: journal?.limited,
         retainedCount: journal?.files.size,
       };
       const followUp = journal?.limited ? " Managed output exceeds the job limit. Reduce the inputs to retain it." :
-        journal?.changed ? " Managed files changed. Compile PDF again to use them." : "";
-      status("Compiled " + path + "." + followUp);
+        build.needsRerun ? " Managed files changed. Compile PDF again to use them." : "";
+      const passes = result.passCount ? " in " + result.passCount + (result.passCount === 1 ? " pass" : " passes") : "";
+      status("Compiled " + path + passes + "." + followUp);
     } else {
       build = {...build, status: "obsolete", elapsed: performance.now() - start, backend};
       status("Source changed during compilation. Compile again to update the PDF.");
@@ -768,6 +774,11 @@ if (/Mac|iPhone|iPad/.test(navigator.platform)) byId("compile-shortcut").textCon
 byId("open-examples").addEventListener("click", showExamples);
 compileButton.addEventListener("click", compile);
 profileSelect.addEventListener("change", changeProfile);
+passSelect.addEventListener("change", () => {
+  sourceJournal.clear();
+  sourceChanged();
+  status("Pass settings changed. Compile to update the PDF.");
+});
 byId("manage-source-bundle").addEventListener("click", manageBundle);
 byId("save-bundle").addEventListener("click", () => {
   updateSavedBundles(() => saveBundle(sourceBundle), "Saved a copy of " + sourceBundle.name + " in this browser.");

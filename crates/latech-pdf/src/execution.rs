@@ -3,10 +3,69 @@
 use crate::SourcePdfPages;
 use crate::pdfmark::structure::AttachmentInputs;
 use latech_core::{
-    CatCode, CompileError, Origin, ParagraphStatistics, ProjectError, ShippedItem, SourceMap,
-    TexEngine, TexFontSnapshot, TexOutputMode, TexTokenKind,
+    CatCode, CompileError, GeneratedFile, Origin, ParagraphStatistics, ProjectError, ShippedItem,
+    SourceMap, TexEngine, TexFontSnapshot, TexOutputMode, TexTokenKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Compare consecutive TeX journals without keeping past engines, page
+/// lists or source maps alive. Hosts decide how their file names compare.
+pub struct SourcePasses {
+    previous: Vec<GeneratedFile>,
+    limit: usize,
+}
+
+impl SourcePasses {
+    pub const MAX: usize = 16;
+
+    pub fn new(limit: Option<usize>) -> Result<Self, &'static str> {
+        let limit = limit.unwrap_or(6);
+        if !(2..=Self::MAX).contains(&limit) {
+            return Err("pass count must be an integer from 2 through 16");
+        }
+        Ok(Self {
+            previous: Vec::new(),
+            limit,
+        })
+    }
+
+    /// Origins and file creation order can change as references resolve.
+    /// Only the set of file paths and their exact contents affect reruns.
+    pub fn stable(
+        &self,
+        number: usize,
+        files: &[GeneratedFile],
+        same_path: impl Fn(&str, &str) -> bool,
+    ) -> Result<bool, String> {
+        let changed = |file: &GeneratedFile, others: &[GeneratedFile]| {
+            !others
+                .iter()
+                .any(|other| same_path(&file.path, &other.path) && file.text == other.text)
+        };
+        let difference = files
+            .iter()
+            .find(|f| changed(f, &self.previous))
+            .or_else(|| {
+                (self.previous.len() != files.len())
+                    .then(|| self.previous.iter().find(|f| changed(f, files)))
+                    .flatten()
+            });
+        let Some(file) = difference else {
+            return Ok(true);
+        };
+        if number >= self.limit {
+            return Err(format!(
+                "auxiliary files did not stabilize after {number} passes (changed {})",
+                file.path
+            ));
+        }
+        Ok(false)
+    }
+
+    pub fn retain(&mut self, files: Vec<GeneratedFile>) {
+        self.previous = files;
+    }
+}
 
 /// A completed TeX source job with immutable semantic pages and exact provenance.
 /// No font programs are loaded and no generated files or PDF are published.

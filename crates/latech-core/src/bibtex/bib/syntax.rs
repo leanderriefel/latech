@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use latech_core::Span;
+use crate::Span;
 
 use super::super::{Failure, InputFile, Location, ScanResult, horizontal_space};
 
