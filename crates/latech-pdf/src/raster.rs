@@ -4,7 +4,8 @@ use crate::{
     source_images::{ImageGroup, ImageResource},
 };
 use latech_core::{
-    JpegColor, JpegImage, PdfVersion, PngColor, PngImage, PngTransparency, RasterImage,
+    JpegColor, JpegImage, PdfStreamCompression, PdfVersion, PngColor, PngImage, PngTransparency,
+    RasterImage,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -53,6 +54,7 @@ enum RasterObject {
     Profile {
         id: u32,
         model: ColorModel,
+        compression: PdfStreamCompression,
     },
     Png {
         id: u32,
@@ -60,6 +62,7 @@ enum RasterObject {
         mask_id: Option<u32>,
         model: ColorModel,
         color: Option<CalibratedColor>,
+        compression: PdfStreamCompression,
     },
     Jpeg {
         id: u32,
@@ -80,6 +83,7 @@ impl RasterImages {
         &mut self,
         image: &RasterImage,
         next_id: &mut u32,
+        compression: PdfStreamCompression,
     ) -> Result<(), String> {
         let identity = image_identity(image);
         if self.by_image.contains_key(&identity) {
@@ -90,7 +94,7 @@ impl RasterImages {
         }
 
         let (resource, bytes) = match image {
-            RasterImage::Png(image) => self.register_png(image, next_id)?,
+            RasterImage::Png(image) => self.register_png(image, next_id, compression)?,
             RasterImage::Jpeg(image) => {
                 let bytes = image.bytes().len();
                 self.check_budget(bytes)?;
@@ -111,6 +115,7 @@ impl RasterImages {
         &mut self,
         image: &Rc<PngImage>,
         next_id: &mut u32,
+        compression: PdfStreamCompression,
     ) -> Result<(ImageResource, usize), String> {
         let model = match image.color {
             PngColor::Gray => ColorModel::Gray,
@@ -129,7 +134,11 @@ impl RasterImages {
                     Some(id) => id,
                     None => {
                         let id = allocate_id(next_id)?;
-                        self.objects.push(RasterObject::Profile { id, model });
+                        self.objects.push(RasterObject::Profile {
+                            id,
+                            model,
+                            compression,
+                        });
                         *slot = Some(id);
                         id
                     }
@@ -157,6 +166,7 @@ impl RasterImages {
             mask_id,
             model,
             color,
+            compression,
         });
         Ok((resource, bytes))
     }
@@ -178,13 +188,23 @@ impl RasterImages {
     pub(super) fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
         for object in &self.objects {
             match object {
-                RasterObject::Profile { id, model } => {
+                RasterObject::Profile {
+                    id,
+                    model,
+                    compression,
+                } => {
                     let entries = format!(
                         " /N {} /Alternate {}",
                         model.components(),
                         model.device_space()
                     );
-                    pdf.stream_with_entries(*id, &srgb::profile(*model), None, entries.as_bytes());
+                    pdf.generated_stream(
+                        *id,
+                        &srgb::profile(*model),
+                        None,
+                        entries.as_bytes(),
+                        *compression,
+                    )?;
                 }
                 RasterObject::Png {
                     id,
@@ -192,11 +212,12 @@ impl RasterImages {
                     mask_id,
                     model,
                     color,
+                    compression,
                 } => {
                     if image.bits_per_component == 16 {
                         pdf.require_version(PdfVersion::V1_5, "embedding 16-bit PNG samples")?;
                     }
-                    write_png(pdf, *id, image, *mask_id, *model, *color)?;
+                    write_png(pdf, *id, image, *mask_id, *model, *color, *compression)?;
                 }
                 RasterObject::Jpeg { id, image } => write_jpeg(pdf, *id, image),
             }
@@ -231,6 +252,7 @@ fn write_png(
     mask_id: Option<u32>,
     model: ColorModel,
     color: Option<CalibratedColor>,
+    compression: PdfStreamCompression,
 ) -> Result<(), String> {
     let mut entries = image_entries([image.width, image.height], image.bits_per_component);
     entries.extend_from_slice(b" /ColorSpace ");
@@ -265,7 +287,7 @@ fn write_png(
             let samples = stencil_mask(image, key)?;
             let mut mask_entries = image_entries([image.width, image.height], 1);
             mask_entries.extend_from_slice(b" /ImageMask true");
-            pdf.stream_with_entries(mask_id, &samples, None, &mask_entries);
+            pdf.generated_stream(mask_id, &samples, None, &mask_entries, compression)?;
             put!(entries, " /Mask {mask_id} 0 R");
         }
         (
@@ -277,13 +299,12 @@ fn write_png(
         ) => {
             let mut mask_entries = image_entries([image.width, image.height], *bits_per_component);
             mask_entries.extend_from_slice(b" /ColorSpace /DeviceGray");
-            pdf.stream_with_entries(mask_id, samples, None, &mask_entries);
+            pdf.generated_stream(mask_id, samples, None, &mask_entries, compression)?;
             put!(entries, " /SMask {mask_id} 0 R");
         }
         _ => unreachable!("mask IDs follow the registered raster transparency"),
     }
-    pdf.stream_with_entries(id, &image.samples, None, &entries);
-    Ok(())
+    pdf.generated_stream(id, &image.samples, None, &entries, compression)
 }
 
 fn stencil_mask(image: &PngImage, key: &[u16]) -> Result<Vec<u8>, String> {

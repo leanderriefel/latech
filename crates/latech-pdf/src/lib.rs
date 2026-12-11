@@ -5,7 +5,10 @@ use std::{
     io::Write,
 };
 
-use latech_core::{Document, Font, FontOutlineFormat, Line, PdfVersion, TextRun};
+use latech_core::{
+    Document, Font, FontOutlineFormat, Line, PdfObjectCompression, PdfStreamCompression,
+    PdfVersion, TextRun,
+};
 
 const MAX_CIDS: usize = 65_534;
 const MAX_PAGE_POINTS: f32 = 14_400.0;
@@ -187,7 +190,7 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
     if page_count > (u32::MAX as usize - 8) / 2 {
         return Err("too many pages for PDF object numbering".into());
     }
-    let mut pdf = Pdf::new(None);
+    let mut pdf = Pdf::new(PdfSettings::default());
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut pages = Vec::new();
     put!(pages, "<< /Type /Pages /Count {} /Kids [", page_count);
@@ -595,20 +598,47 @@ fn pdf_name_bytes(name: &[u8]) -> String {
     }
 }
 
+const OBJECTS_PER_STREAM: usize = 100;
+
+#[derive(Clone, Copy, Default)]
+struct PdfSettings {
+    version: Option<PdfVersion>,
+    object_compression: PdfObjectCompression,
+    final_compression: PdfStreamCompression,
+}
+
+struct PackedObject {
+    number: u32,
+    body: Vec<u8>,
+    compression: PdfStreamCompression,
+}
+
+enum Location {
+    Free,
+    File(usize),
+    Packed(usize),
+}
+
 struct Pdf {
     version: PdfVersion,
     exact_version: bool,
     bytes: Vec<u8>,
-    offsets: Vec<usize>,
+    object_compression: PdfObjectCompression,
+    final_compression: PdfStreamCompression,
+    locations: Vec<Location>,
+    packed: Vec<PackedObject>,
 }
 
 impl Pdf {
-    fn new(version: Option<PdfVersion>) -> Self {
+    fn new(settings: PdfSettings) -> Self {
         Self {
-            version: version.unwrap_or(PdfVersion::V1_7),
-            exact_version: version.is_some(),
+            version: settings.version.unwrap_or(PdfVersion::V1_7),
+            exact_version: settings.version.is_some(),
             bytes: b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec(),
-            offsets: vec![0],
+            object_compression: settings.object_compression,
+            final_compression: settings.final_compression,
+            locations: vec![Location::Free],
+            packed: Vec::new(),
         }
     }
 
@@ -623,13 +653,40 @@ impl Pdf {
         Ok(())
     }
 
-    fn object(&mut self, number: u32, body: &[u8]) {
+    fn register(&mut self, number: u32, location: Location) {
         assert_eq!(
-            self.offsets.len(),
+            self.locations.len(),
             number as usize,
             "PDF objects must be sequential"
         );
-        self.offsets.push(self.bytes.len());
+        self.locations.push(location);
+    }
+
+    fn object(&mut self, number: u32, body: &[u8]) {
+        self.object_at_level(number, body, PdfObjectCompression::Native);
+    }
+
+    fn object_at_level(&mut self, number: u32, body: &[u8], level: PdfObjectCompression) {
+        self.write_object(number, body, level, self.final_compression);
+    }
+
+    fn write_object(
+        &mut self,
+        number: u32,
+        body: &[u8],
+        level: PdfObjectCompression,
+        compression: PdfStreamCompression,
+    ) {
+        if self.object_compression >= level {
+            self.register(number, Location::Packed(self.packed.len()));
+            self.packed.push(PackedObject {
+                number,
+                body: body.to_vec(),
+                compression,
+            });
+            return;
+        }
+        self.register(number, Location::File(self.bytes.len()));
         put!(self.bytes, "{number} 0 obj\n");
         self.bytes.extend_from_slice(body);
         self.bytes.extend_from_slice(b"endobj\n");
@@ -639,6 +696,25 @@ impl Pdf {
         self.stream_with_entries(number, bytes, length1, b"");
     }
 
+    // Imported streams and JPEGs retain their original payloads and filters.
+    fn generated_stream(
+        &mut self,
+        number: u32,
+        bytes: &[u8],
+        length1: Option<usize>,
+        entries: &[u8],
+        compression: PdfStreamCompression,
+    ) -> Result<(), String> {
+        if let Some(encoded) = compression.encode(bytes)? {
+            let mut filtered = entries.to_vec();
+            filtered.extend_from_slice(b" /Filter /FlateDecode");
+            self.stream_with_entries(number, &encoded, length1, &filtered);
+        } else {
+            self.stream_with_entries(number, bytes, length1, entries);
+        }
+        Ok(())
+    }
+
     fn stream_with_entries(
         &mut self,
         number: u32,
@@ -646,12 +722,7 @@ impl Pdf {
         length1: Option<usize>,
         entries: &[u8],
     ) {
-        assert_eq!(
-            self.offsets.len(),
-            number as usize,
-            "PDF objects must be sequential"
-        );
-        self.offsets.push(self.bytes.len());
+        self.register(number, Location::File(self.bytes.len()));
         put!(self.bytes, "{number} 0 obj\n<< /Length {}", bytes.len());
         if let Some(length1) = length1 {
             put!(self.bytes, " /Length1 {length1}");
@@ -667,52 +738,131 @@ impl Pdf {
     }
 
     fn extend_catalog(&mut self, entries: &[u8]) {
-        if !entries.is_empty() {
-            // Catalog marks can arrive during page execution. Insert their
-            // entries once, retaining the object order used by ordinary PDFs.
-            let suffix = b" >>\nendobj\n";
-            let position = self.offsets[2] - suffix.len();
-            assert_eq!(&self.bytes[position..self.offsets[2]], suffix);
-            self.bytes
-                .splice(position..position, entries.iter().copied());
-            for offset in &mut self.offsets[2..] {
+        if entries.is_empty() {
+            return;
+        }
+        // Catalog marks can arrive during page execution, after object 1.
+        if let Location::Packed(index) = self.locations[1] {
+            let catalog = &mut self.packed[index].body;
+            let suffix = b" >>\n";
+            let position = catalog.len() - suffix.len();
+            assert!(catalog.ends_with(suffix));
+            catalog.splice(position..position, entries.iter().copied());
+            return;
+        }
+        let Location::File(end) = self.locations[2] else {
+            unreachable!("classic page tree must follow the catalog")
+        };
+        let suffix = b" >>\nendobj\n";
+        let position = end - suffix.len();
+        assert_eq!(&self.bytes[position..end], suffix);
+        self.bytes
+            .splice(position..position, entries.iter().copied());
+        for location in &mut self.locations[2..] {
+            if let Location::File(offset) = location {
                 *offset += entries.len();
             }
         }
     }
 
     fn finish_with_info(mut self, info: Option<u32>) -> Result<Vec<u8>, String> {
+        self.bytes[5..8].copy_from_slice(self.version.as_str().as_bytes());
+        if !self.packed.is_empty() {
+            return self.finish_object_streams(info);
+        }
         let start = self.bytes.len();
         if start as u64 > 9_999_999_999_u64 {
             return Err("PDF exceeds classic xref offset range".into());
         }
-        self.bytes[5..8].copy_from_slice(self.version.as_str().as_bytes());
         let file_id = (self.version == PdfVersion::V2_0).then(|| file_identifier(&self.bytes));
-        let count = self.offsets.len();
+        let count = self.locations.len();
         put!(self.bytes, "xref\n0 {count}\n0000000000 65535 f \n");
-        for offset in self.offsets.iter().skip(1) {
+        for location in self.locations.iter().skip(1) {
+            let Location::File(offset) = location else {
+                unreachable!("classic xref contains only direct objects")
+            };
             if *offset as u64 > 9_999_999_999_u64 {
                 return Err("PDF exceeds classic xref offset range".into());
             }
             put!(self.bytes, "{offset:010} 00000 n \n");
         }
-        put!(self.bytes, "trailer\n<< /Size {count} /Root 1 0 R");
-        if let Some(info) = info {
-            put!(self.bytes, " /Info {info} 0 R");
-        }
-        if let Some(file_id) = file_id {
-            let mut hex = Vec::with_capacity(32);
-            for &pair in file_id.as_chunks::<2>().0 {
-                hex_u16(&mut hex, u16::from_be_bytes(pair));
-            }
-            self.bytes.extend_from_slice(b" /ID [<");
-            self.bytes.extend_from_slice(&hex);
-            self.bytes.extend_from_slice(b"><");
-            self.bytes.extend_from_slice(&hex);
-            self.bytes.extend_from_slice(b">]");
-        }
+        self.bytes.extend_from_slice(b"trailer\n<<");
+        write_trailer(&mut self.bytes, count, info, file_id);
         put!(self.bytes, " >>\nstartxref\n{start}\n%%EOF\n");
         Ok(self.bytes)
+    }
+
+    fn finish_object_streams(mut self, info: Option<u32>) -> Result<Vec<u8>, String> {
+        // Reserve storage IDs only after the logical IDs, including late marks,
+        // so page references and imported Form relocations never change.
+        let first_stream = self.locations.len();
+        let packed = std::mem::take(&mut self.packed);
+        let mut data = Vec::new();
+        for batch in packed.chunks(OBJECTS_PER_STREAM) {
+            data.clear();
+            let mut relative = 0;
+            for object in batch {
+                put!(data, "{} {relative} ", object.number);
+                relative += object.body.len();
+            }
+            let first = data.len();
+            for object in batch {
+                data.extend_from_slice(&object.body);
+            }
+            let number = u32::try_from(self.locations.len()).map_err(|_| "too many PDF objects")?;
+            let entries = format!(" /Type /ObjStm /N {} /First {first}", batch.len());
+            // A full batch closes with its final member. A partial batch and the
+            // xref are written with the register in effect at end of job.
+            let compression = if batch.len() == OBJECTS_PER_STREAM {
+                batch[OBJECTS_PER_STREAM - 1].compression
+            } else {
+                self.final_compression
+            };
+            self.generated_stream(number, &data, None, entries.as_bytes(), compression)?;
+        }
+        drop(packed);
+        let start = self.bytes.len();
+        let xref = u32::try_from(self.locations.len()).map_err(|_| "too many PDF objects")?;
+        let count = self.locations.len() + 1;
+        let mut entries = b" /Type /XRef /W [1 8 2]".to_vec();
+        let file_id = (self.version == PdfVersion::V2_0).then(|| file_identifier(&self.bytes));
+        write_trailer(&mut entries, count, info, file_id);
+        data.clear();
+        for location in self.locations.iter().chain([&Location::File(start)]) {
+            let (kind, field, index) = match *location {
+                Location::Free => (0, 0, u16::MAX),
+                Location::File(offset) => (1, offset, 0),
+                Location::Packed(ordinal) => (
+                    2,
+                    first_stream + ordinal / OBJECTS_PER_STREAM,
+                    (ordinal % OBJECTS_PER_STREAM) as u16,
+                ),
+            };
+            data.push(kind);
+            data.extend_from_slice(&(field as u64).to_be_bytes());
+            data.extend_from_slice(&index.to_be_bytes());
+        }
+        self.generated_stream(xref, &data, None, &entries, self.final_compression)?;
+        put!(self.bytes, "startxref\n{start}\n%%EOF\n");
+        Ok(self.bytes)
+    }
+}
+
+fn write_trailer(bytes: &mut Vec<u8>, count: usize, info: Option<u32>, file_id: Option<[u8; 16]>) {
+    put!(bytes, " /Size {count} /Root 1 0 R");
+    if let Some(info) = info {
+        put!(bytes, " /Info {info} 0 R");
+    }
+    if let Some(file_id) = file_id {
+        let mut hex = Vec::with_capacity(32);
+        for &pair in file_id.as_chunks::<2>().0 {
+            hex_u16(&mut hex, u16::from_be_bytes(pair));
+        }
+        bytes.extend_from_slice(b" /ID [<");
+        bytes.extend_from_slice(&hex);
+        bytes.extend_from_slice(b"><");
+        bytes.extend_from_slice(&hex);
+        bytes.extend_from_slice(b">]");
     }
 }
 
@@ -730,7 +880,7 @@ fn file_identifier(bytes: &[u8]) -> [u8; 16] {
 
 /// A one-page backend smoke example using a standard PDF font.
 pub fn demo_pdf() -> Vec<u8> {
-    let mut pdf = Pdf::new(None);
+    let mut pdf = Pdf::new(PdfSettings::default());
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     pdf.object(2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>\n");
     pdf.object(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\n");

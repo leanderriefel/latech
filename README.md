@@ -16,7 +16,7 @@ works on representative inputs using the published code.
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion and registers · Paragraph and page building · TeX math lists and TFM metrics · Versioned saved formats | Full TRIP and e-TRIP passes · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
 | [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 44% (4/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX | Unmodified `pdflatex.ini` bootstrap · Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
 | [Native compiler CLI](docs/SOURCE-PDF.md) | 57% (4/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure | One-command multi-pass builds · TeX distribution-style resource discovery · Packaged cross-platform releases |
-| [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1, and Type 1 fonts · PNG, JPEG, and imported PDF pages · Unicode text extraction · Native unhinted rasterization and PNG compression · Native magnification and physical origins | Full pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
+| [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1, and Type 1 fonts · PNG, JPEG, and imported PDF pages · Unicode text extraction · Native unhinted rasterization and PNG/PDF compression · Native magnification and physical origins | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 57% (4/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics | Full source syntax coverage · Configurable lint rules · Broader package-aware diagnostics |
 | [Language server](docs/EDITOR.md) | 63% (5/8) | Incremental UTF-16 edits · Background diagnostics and PDF commands · Definitions, references, and rename · Completion, fixes, and semantic token deltas · Scoped citation navigation | Full workspace symbol index · Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
 | [Full browser and Node library](packages/latech-math/README.md) | 44% (4/9) | PDF builds from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps | In-browser kernel initialization · Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
@@ -266,8 +266,10 @@ graphics, bibliographies, and
 auxiliary-file stabilization. The native article profile's bold and
 italic are synthetic styles of its embedded regular font; source PDF bindings
 can select actual distinct Type1 programs. The article PDF writer subsets
-supported TrueType fonts. Stream compression, general Unicode shaping, and
-incremental execution/layout remain future work. The native outline renderer is
+supported TrueType fonts. The [source PDF writer](docs/SOURCE-PDF.md#compress-pdf-output)
+supports object streams and native DEFLATE compression. The article writer
+still emits uncompressed streams. General Unicode shaping and incremental
+execution and layout remain future work. The native outline renderer is
 unhinted; TrueType instruction execution remains future work too.
 
 Performance is a measured objective. The scanner-only `bench-lex` command does

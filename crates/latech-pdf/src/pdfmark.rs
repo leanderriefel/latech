@@ -392,7 +392,7 @@ impl MarkWriter {
                 string(&mut body, &value);
             }
             body.extend_from_slice(b" >>\n");
-            pdf.object(id, &body);
+            pdf.object_at_level(id, &body, latech_core::PdfObjectCompression::DocumentInfo);
             Some(id)
         };
         pdf.extend_catalog(&catalog);

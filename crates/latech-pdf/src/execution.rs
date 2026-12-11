@@ -96,7 +96,11 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
     match result {
         Ok(()) => {
             let mut pages = SourcePdfPages::new(engine.take_shipped_pages());
-            pages.version = engine.fixed_pdf_version();
+            pages.settings = crate::PdfSettings {
+                version: engine.fixed_pdf_version(),
+                object_compression: engine.fixed_pdf_object_compression(),
+                final_compression: engine.pdf_stream_compression(),
+            };
             Ok(SourceExecution {
                 pages,
                 output_mode: engine.fixed_output_mode(),

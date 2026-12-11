@@ -56,7 +56,7 @@ pub use paragraph::ParagraphStatistics;
 pub use specials::ShippedSpecial;
 mod parameters;
 mod pdf_output;
-pub use pdf_output::TexOutputMode;
+pub use pdf_output::{PdfObjectCompression, PdfStreamCompression, TexOutputMode};
 mod primitives;
 mod provenance;
 mod pseudo_input;
@@ -3354,6 +3354,7 @@ impl<'a> TexEngine<'a> {
     fn count_value(&self, index: u16) -> i64 {
         let default = match index {
             parameters::PDF_MINOR_VERSION => parameters::DEFAULT_PDF_MINOR_VERSION,
+            parameters::PDF_COMPRESS_LEVEL => parameters::DEFAULT_PDF_COMPRESS_LEVEL,
             _ => 0,
         };
         self.counts.get(&index).copied().unwrap_or(default)
@@ -3409,7 +3410,9 @@ impl<'a> TexEngine<'a> {
             let previous = engine.counts.get(&index).copied();
             let previous = if matches!(
                 index,
-                parameters::PDF_OUTPUT | parameters::PDF_MINOR_VERSION
+                parameters::PDF_OUTPUT
+                    | parameters::PDF_MINOR_VERSION
+                    | parameters::PDF_COMPRESS_LEVEL
             ) {
                 previous
             } else {

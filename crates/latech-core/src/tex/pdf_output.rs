@@ -1,5 +1,7 @@
 use super::TexEngine;
-use super::parameters::{PDF_MINOR_VERSION, PDF_OUTPUT};
+use super::parameters::{
+    PDF_COMPRESS_LEVEL, PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_OUTPUT,
+};
 use crate::{CompileError, Origin, PdfVersion};
 
 /// Output explicitly selected by the source or its format.
@@ -7,6 +9,38 @@ use crate::{CompileError, Origin, PdfVersion};
 pub enum TexOutputMode {
     Dvi,
     Pdf,
+}
+
+/// Cumulative eligibility of non-stream objects for PDF object streams.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PdfObjectCompression {
+    #[default]
+    Disabled,
+    Native,
+    Imported,
+    DocumentInfo,
+}
+
+/// Compression requested at a particular PDF stream write.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PdfStreamCompression(i64);
+
+impl PdfStreamCompression {
+    pub(super) fn validate(self) -> Result<(), String> {
+        if self.0 > 9 {
+            return Err(format!(
+                "invalid \\pdfcompresslevel {}. PDF stream compression supports levels 1 through 9",
+                self.0
+            ));
+        }
+        Ok(())
+    }
+
+    /// Encode a generated payload, returning None when the writer should keep it raw.
+    pub fn encode(self, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        self.validate()?;
+        Ok((self.0 > 0).then(|| crate::deflate::encode_zlib_level(bytes, self.0 as u8)))
+    }
 }
 
 pub(super) struct OutputLock {
@@ -18,11 +52,24 @@ pub(super) struct OutputLock {
 
 #[derive(Clone, Copy)]
 struct PdfHeader {
-    // An unassigned register leaves the legacy writer's version selection in force.
     version: Option<PdfVersion>,
+    object_compression: PdfObjectCompression,
 }
 
 impl TexEngine<'_> {
+    /// An unset register reads as 9 in TeX but preserves the host's raw output.
+    pub fn pdf_stream_compression(&self) -> PdfStreamCompression {
+        if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+            return PdfStreamCompression::default();
+        }
+        PdfStreamCompression(
+            self.counts
+                .get(&PDF_COMPRESS_LEVEL)
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+
     /// Return the explicit output mode and the operation that fixed it.
     /// With no selection, the caller's configured renderer can handle legacy source.
     pub fn fixed_output_mode(&self) -> Option<(TexOutputMode, Origin)> {
@@ -38,6 +85,15 @@ impl TexEngine<'_> {
     /// Return the exact version selected when the job started writing PDF output.
     pub fn fixed_pdf_version(&self) -> Option<PdfVersion> {
         self.output_lock.as_ref()?.pdf_header?.version
+    }
+
+    /// Effective policy at first PDF output, independent of later register assignments.
+    pub fn fixed_pdf_object_compression(&self) -> PdfObjectCompression {
+        self.output_lock
+            .as_ref()
+            .and_then(|lock| lock.pdf_header)
+            .map(|header| header.object_compression)
+            .unwrap_or_default()
     }
 
     pub(super) fn check_pdf_output(
@@ -97,7 +153,11 @@ impl TexEngine<'_> {
             self.check_pdf_version(header, origin)?;
             Some(header)
         } else {
-            let version = if let Some(&minor) = self.counts.get(&PDF_MINOR_VERSION) {
+            let level = self.count_value(PDF_OBJ_COMPRESS_LEVEL);
+            // An explicit request for object streams uses the TeX minor-version
+            // default. Otherwise leave the host's automatic version choice intact.
+            let version = if self.counts.contains_key(&PDF_MINOR_VERSION) || level > 0 {
+                let minor = self.count_value(PDF_MINOR_VERSION);
                 let version = PdfVersion::from_pdf1_minor(minor)
                     .filter(|version| *version >= PdfVersion::V1_4)
                     .ok_or_else(|| self.source_map.error(
@@ -108,7 +168,23 @@ impl TexEngine<'_> {
             } else {
                 None
             };
-            Some(PdfHeader { version })
+            let object_compression = match level {
+                ..=0 => PdfObjectCompression::Disabled,
+                _ if version < Some(PdfVersion::V1_5) => {
+                    self.queue_execution_warning(
+                        origin,
+                        "\\pdfobjcompresslevel > 0 requires PDF-1.5 or greater. Object streams disabled now.".into(),
+                    )?;
+                    PdfObjectCompression::Disabled
+                }
+                1 => PdfObjectCompression::Native,
+                2 => PdfObjectCompression::Imported,
+                _ => PdfObjectCompression::DocumentInfo,
+            };
+            Some(PdfHeader {
+                version,
+                object_compression,
+            })
         };
         self.output_lock
             .get_or_insert(OutputLock {

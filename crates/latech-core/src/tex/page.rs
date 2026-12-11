@@ -84,6 +84,8 @@ pub struct ShippedPage {
     pub pdf_page_dimensions_sp: Option<[i64; 2]>,
     /// Assigned pdfTeX origins. The renderer supplies the fallback for an absent axis.
     pub pdf_origins_sp: [Option<i64>; 2],
+    /// The compression register can change between shipouts.
+    pub pdf_stream_compression: PdfStreamCompression,
     pub origin: Origin,
     magnification: Magnification,
     pub(crate) value: Rc<TexBox>,
@@ -711,6 +713,10 @@ impl TexEngine<'_> {
 
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
         self.fix_shipout_mode(origin)?;
+        let pdf_stream_compression = self.pdf_stream_compression();
+        pdf_stream_compression
+            .validate()
+            .map_err(|error| self.source_map.error(origin, error))?;
         let value = self.snapshot_alignment_box(value, origin)?;
         if self.page.shipped.len() >= MAX_SHIPOUTS {
             return Err(self.source_map.error(origin, "shipout page limit exceeded"));
@@ -757,6 +763,7 @@ impl TexEngine<'_> {
             voffset_sp,
             pdf_page_dimensions_sp,
             pdf_origins_sp,
+            pdf_stream_compression,
             magnification,
             width_sp: value.width,
             height_sp: value.height,

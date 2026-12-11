@@ -1,14 +1,14 @@
 //! PDF painting of executed TeX shipouts. Font selection and Unicode semantics
 //! are explicit caller inputs; source character slots are never Unicode guesses.
 
-use super::{MAX_PAGE_POINTS, Pdf, hex_u16, pdf_name};
+use super::{MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
 use crate::source_images::{FormImports, PageImages};
 use latech_core::{
-    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfVersion, ShippedGlyphComponent, ShippedItem,
-    ShippedLayoutError, ShippedPage, SourceImage, Type1Font, Type1Program,
+    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ShippedGlyphComponent,
+    ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font, Type1Program,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +34,7 @@ const MAX_RETAINED_CONTENT_BYTES: usize = 1024 * 1024;
 pub struct SourcePdfPages {
     pages: Vec<ShippedPage>,
     cache: DisplayLists,
-    pub(crate) version: Option<PdfVersion>,
+    pub(super) settings: PdfSettings,
     pub(crate) attachment_inputs: AttachmentInputs,
 }
 
@@ -43,7 +43,7 @@ impl SourcePdfPages {
         Self {
             pages,
             cache: DisplayLists::default(),
-            version: None,
+            settings: PdfSettings::default(),
             attachment_inputs: AttachmentInputs::default(),
         }
     }
@@ -90,7 +90,7 @@ impl SourcePdfPages {
         render_cached(
             &self.pages,
             &mut self.cache,
-            self.version,
+            self.settings,
             fonts,
             options,
             special_handler,
@@ -430,7 +430,7 @@ pub fn render_source_with_specials(
     render_cached(
         pages,
         &mut DisplayLists::default(),
-        None,
+        PdfSettings::default(),
         fonts,
         options,
         special_handler,
@@ -446,7 +446,7 @@ pub(crate) struct PaintedSourcePages {
 fn render_cached(
     pages: &[ShippedPage],
     cache: &mut DisplayLists,
-    version: Option<PdfVersion>,
+    settings: PdfSettings,
     fonts: &[SourceType1Font<'_>],
     options: SourcePdfOptions,
     special_handler: &mut dyn SourceSpecialHandler,
@@ -547,7 +547,11 @@ fn render_cached(
                 }
             } else if let ShippedItem::Image { image, .. } = item {
                 match image {
-                    SourceImage::Raster(image) => rasters.register(image, &mut next_id)?,
+                    SourceImage::Raster(image) => rasters.register(
+                        image,
+                        &mut next_id,
+                        pages[page_index].pdf_stream_compression,
+                    )?,
                     SourceImage::Pdf(page) => forms.register(page),
                 }
             }
@@ -682,7 +686,7 @@ fn render_cached(
     for _ in pages {
         page_objects.push((allocate_id(&mut next_id)?, allocate_id(&mut next_id)?));
     }
-    let mut pdf = Pdf::new(version);
+    let mut pdf = Pdf::new(settings);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut tree = Vec::new();
     put!(tree, "<< /Type /Pages /Count {} /Kids [", pages.len());
@@ -933,8 +937,9 @@ fn render_cached(
             )?;
         }
         body.extend_from_slice(b" >>\n");
-        pdf.object(page_id, &body);
-        pdf.stream(content_id, &content, None);
+        let compression = pages[page_index].pdf_stream_compression;
+        pdf.write_object(page_id, &body, PdfObjectCompression::Native, compression);
+        pdf.generated_stream(content_id, &content, None, b"", compression)?;
         // Avoid retaining an unusually large page while painting later pages.
         if content.capacity() > MAX_RETAINED_CONTENT_BYTES {
             content = Vec::new();
@@ -1069,19 +1074,20 @@ fn embed_font(pdf: &mut Pdf, font: &PreparedFont<'_>) -> Result<(), String> {
     let face = font.binding.font;
     let name = pdf_name(face.postscript_name());
     if font.write_program {
-        let bytes = face.program_bytes();
-        let mut stream = Vec::new();
+        let mut entries = Vec::new();
         put!(
-            stream,
-            "<< /Length {} /Length1 {} /Length2 {} /Length3 {} >>\nstream\n",
-            bytes.len(),
-            face.clear_len(),
+            entries,
+            " /Length2 {} /Length3 {}",
             face.encrypted_len(),
             face.trailer_len()
         );
-        stream.extend_from_slice(bytes);
-        stream.extend_from_slice(b"\nendstream\n");
-        pdf.object(font.file_id, &stream);
+        pdf.generated_stream(
+            font.file_id,
+            face.program_bytes(),
+            Some(face.clear_len()),
+            &entries,
+            pdf.final_compression,
+        )?;
         let italic = face.italic_angle().unwrap_or(0.0);
         if !italic.is_finite() {
             return Err("Type 1 font has nonfinite ItalicAngle".into());
@@ -1129,7 +1135,13 @@ fn embed_font(pdf: &mut Pdf, font: &PreparedFont<'_>) -> Result<(), String> {
         }
         put!(body, " ] >> /ToUnicode {unicode_id} 0 R >>\n");
         pdf.object(*font_id, &body);
-        pdf.stream(*unicode_id, &unicode_cmap(keys), None);
+        pdf.generated_stream(
+            *unicode_id,
+            &unicode_cmap(keys),
+            None,
+            b"",
+            pdf.final_compression,
+        )?;
     }
     Ok(())
 }

@@ -9,11 +9,28 @@ const MIN_MATCH: usize = 4;
 const HEADER: [u8; 2] = [0x78, 0x01];
 
 pub(crate) fn encode_zlib(input: &[u8]) -> Vec<u8> {
+    encode(input, 1, 256)
+}
+
+pub(crate) fn encode_zlib_level(input: &[u8], level: u8) -> Vec<u8> {
+    // Higher levels search more candidates in the same 32 KiB history window.
+    let depth = [1, 2, 4, 8, 12, 16, 24, 32, 64][usize::from(level - 1)];
+    let mut output = encode(input, depth, 0);
+    output[1] = match level {
+        1 => 0x01,
+        2..=5 => 0x5e,
+        6 => 0x9c,
+        _ => 0xda,
+    };
+    output
+}
+
+fn encode(input: &[u8], depth: usize, minimum: usize) -> Vec<u8> {
     let stored_size = input.len() + input.len().max(1).div_ceil(STORED_BLOCK) * 5 + 6;
-    let compressed = if (256..=u32::MAX as usize).contains(&input.len())
+    let compressed = if (minimum..=u32::MAX as usize).contains(&input.len())
         && (input.len() <= 16 * 1024 || has_short_repeats(input))
     {
-        fixed_block(input, stored_size)
+        fixed_block(input, stored_size, depth)
     } else {
         None
     };
@@ -36,7 +53,7 @@ fn stored_blocks(input: &[u8], capacity: usize) -> Vec<u8> {
     output
 }
 
-fn fixed_block(input: &[u8], stored_size: usize) -> Option<Vec<u8>> {
+fn fixed_block(input: &[u8], stored_size: usize, depth: usize) -> Option<Vec<u8>> {
     let mut writer = BitWriter {
         output: Vec::with_capacity(input.len().min(16 * 1024)),
         pending: 0,
@@ -45,28 +62,19 @@ fn fixed_block(input: &[u8], stored_size: usize) -> Option<Vec<u8>> {
     writer.output.extend_from_slice(&HEADER);
     writer.write(0b011, 3);
 
-    let buckets = (input.len() / 4).clamp(256, WINDOW).next_power_of_two();
-    let hash_shift = u32::BITS - buckets.trailing_zeros();
-    let mut positions = vec![0_u32; buckets];
+    let mut matches = Matches::new(input.len(), depth);
     let mut current = 0;
     while let Some(bytes) = input[current..].first_chunk::<MIN_MATCH>() {
         if writer.output.len() + 5 >= stored_size {
             return None;
         }
-        let bucket = hash(*bytes, hash_shift);
-        let previous = std::mem::replace(&mut positions[bucket], current as u32 + 1);
-        if previous != 0 {
-            let previous = previous as usize - 1;
-            let distance = current - previous;
-            if distance <= WINDOW && input[previous..previous + MIN_MATCH] == *bytes {
-                let length = match_length(input, previous, current);
-                writer.write_match(length, distance);
-                current += length;
-                if let Some(tail) = input[current - 1..].first_chunk::<MIN_MATCH>() {
-                    positions[hash(*tail, hash_shift)] = current as u32;
-                }
-                continue;
+        if let Some((length, distance)) = matches.longest(input, current, *bytes) {
+            writer.write_match(length, distance);
+            current += length;
+            if let Some(tail) = input[current - 1..].first_chunk::<MIN_MATCH>() {
+                matches.remember(current - 1, *tail);
             }
+            continue;
         }
         writer.symbol(usize::from(bytes[0]));
         current += 1;
@@ -79,6 +87,70 @@ fn fixed_block(input: &[u8], stored_size: usize) -> Option<Vec<u8>> {
         writer.output.push(writer.pending as u8);
     }
     (writer.output.len() + 4 < stored_size).then_some(writer.output)
+}
+
+struct Matches {
+    heads: Vec<u32>,
+    older: Vec<u32>,
+    shift: u32,
+    depth: usize,
+}
+
+impl Matches {
+    fn new(size: usize, depth: usize) -> Self {
+        let buckets = (size / 4).clamp(256, WINDOW).next_power_of_two();
+        Self {
+            heads: vec![0; buckets],
+            older: vec![0; if depth == 1 { 0 } else { size.min(WINDOW) }],
+            shift: u32::BITS - buckets.trailing_zeros(),
+            depth,
+        }
+    }
+
+    fn remember(&mut self, current: usize, bytes: [u8; MIN_MATCH]) -> u32 {
+        let head = &mut self.heads[hash(bytes, self.shift)];
+        let previous = std::mem::replace(head, current as u32 + 1);
+        if !self.older.is_empty() {
+            self.older[current % WINDOW] = previous;
+        }
+        previous
+    }
+
+    fn longest(
+        &mut self,
+        input: &[u8],
+        current: usize,
+        bytes: [u8; MIN_MATCH],
+    ) -> Option<(usize, usize)> {
+        let mut candidate = self.remember(current, bytes);
+        let mut best = 0;
+        let mut distance = 0;
+        for _ in 0..self.depth {
+            if candidate == 0 {
+                break;
+            }
+            let previous = candidate as usize - 1;
+            let offset = current - previous;
+            if offset > WINDOW {
+                break;
+            }
+            if input[previous..previous + MIN_MATCH] == bytes {
+                let length = match_length(input, previous, current);
+                if length > best {
+                    best = length;
+                    distance = offset;
+                    if best == MAX_MATCH || current + best == input.len() {
+                        break;
+                    }
+                }
+            }
+            if self.older.is_empty() || offset == WINDOW {
+                break;
+            }
+            candidate = self.older[previous % WINDOW];
+        }
+        (best > 0).then_some((best, distance))
+    }
 }
 
 // Sampling bounds the failed search cost on high-entropy rasters.

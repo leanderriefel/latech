@@ -19,8 +19,8 @@ use super::super::{
     math_list::{MathClass, MathFenceSide, MathLimits, MathStyle},
     page::Command as PageCommand,
     parameters::{
-        Command as ParameterCommand, PDF_H_ORIGIN, PDF_MINOR_VERSION, PDF_V_ORIGIN,
-        SAVING_HYPH_CODES,
+        Command as ParameterCommand, PDF_COMPRESS_LEVEL, PDF_H_ORIGIN, PDF_MINOR_VERSION,
+        PDF_OBJ_COMPRESS_LEVEL, PDF_V_ORIGIN, SAVING_HYPH_CODES,
     },
     pdf_graphics::Command as PdfGraphicsCommand,
     primitives::Command as ExtraCommand,
@@ -700,5 +700,13 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
             RegisterKind::Dimen,
             PDF_V_ORIGIN,
         )),
+    ),
+    (
+        461,
+        Primitive::Parameter(ParameterCommand::Integer(PDF_OBJ_COMPRESS_LEVEL)),
+    ),
+    (
+        462,
+        Primitive::Parameter(ParameterCommand::Integer(PDF_COMPRESS_LEVEL)),
     ),
 ];

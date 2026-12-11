@@ -1,5 +1,5 @@
 mod encoder;
-pub(crate) use encoder::encode_zlib;
+pub(crate) use encoder::{encode_zlib, encode_zlib_level};
 
 const PREFIX_BITS: u8 = 9;
 const PREFIX_SIZE: usize = 1 << PREFIX_BITS;

@@ -33,6 +33,9 @@ pub(super) const PDF_IMAGE_RESOLUTION: u16 = INTEGER_BASE + 51;
 pub(super) const PDF_OUTPUT: u16 = INTEGER_BASE + 52;
 pub(super) const SAVING_HYPH_CODES: u16 = INTEGER_BASE + 53;
 pub(super) const PDF_MINOR_VERSION: u16 = INTEGER_BASE + 54;
+pub(super) const PDF_OBJ_COMPRESS_LEVEL: u16 = INTEGER_BASE + 55;
+pub(super) const PDF_COMPRESS_LEVEL: u16 = INTEGER_BASE + 56;
+pub(super) const DEFAULT_PDF_COMPRESS_LEVEL: i64 = 9;
 pub(super) const DEFAULT_PDF_MINOR_VERSION: i64 = 4;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
@@ -266,6 +269,11 @@ impl TexEngine<'_> {
         self.bind_parameter("pdfoutput", Command::Integer(PDF_OUTPUT));
         self.bind_parameter("savinghyphcodes", Command::Integer(SAVING_HYPH_CODES));
         self.bind_parameter("pdfminorversion", Command::Integer(PDF_MINOR_VERSION));
+        self.bind_parameter(
+            "pdfobjcompresslevel",
+            Command::Integer(PDF_OBJ_COMPRESS_LEVEL),
+        );
+        self.bind_parameter("pdfcompresslevel", Command::Integer(PDF_COMPRESS_LEVEL));
         for &(name, index) in DIMENSION_SPECS {
             self.clear_measurement(RegisterKind::Dimen, index);
             if index >= DIMENSION_BASE {

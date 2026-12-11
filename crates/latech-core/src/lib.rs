@@ -79,9 +79,10 @@ pub use tex::{
     CatCode, DEFAULT_PDF_ORIGIN_SP, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET,
     MAX_EXPANSION_DEPTH, MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES,
     MAX_TOKEN_BUDGET, MAX_UNPRODUCTIVE_EXPANSIONS, Magnification, ParagraphStatistics,
-    PdfGraphicsOperation, PdfTransform, ShippedGlyphComponent, ShippedItem, ShippedLayoutError,
-    ShippedPage, ShippedSpecial, TexEngine, TexFontSnapshot, TexFontSource, TexFormat,
-    TexInputMode, TexInteractionMode, TexOutputMode, TexToken, TexTokenKind, builtin_input,
+    PdfGraphicsOperation, PdfObjectCompression, PdfStreamCompression, PdfTransform,
+    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, ShippedSpecial, TexEngine,
+    TexFontSnapshot, TexFontSource, TexFormat, TexInputMode, TexInteractionMode, TexOutputMode,
+    TexToken, TexTokenKind, builtin_input,
 };
 pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,

@@ -82,9 +82,47 @@ Assign `\pdfminorversion` a value from `4` through `7` to select the exact
 native PDF version. Set it before the first PDF shipout or `\pdfximage`.
 Latech checks the value at later output operations and when it finishes the
 document. A saved format retains the assignment. With no assignment, the
-register reads as `4` and the writer chooses PDF 1.7 or a newer version as
-required by the document. An explicit version that is too low for the document
-produces an error.
+register reads as `4`. Unless the source requests object streams, the writer
+then chooses PDF 1.7 or a newer version as required by the document. An
+explicit version that is too low for the document produces an error.
+
+## Compress PDF output
+
+Set both controls before the first shipout or `\pdfximage`. This example
+writes a PDF 1.7 page with compressed page data, an object stream, and a
+cross-reference stream.
+
+```tex
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfminorversion=7
+\pdfobjcompresslevel=2
+\pdfcompresslevel=9
+\shipout\hbox{\vrule width20bp height10bp depth0pt}
+\end
+```
+
+`\pdfobjcompresslevel` controls which objects the writer packs. The first
+PDF output operation fixes the policy for the document. A nonpositive
+level keeps the classic cross-reference table. Level 1 packs native
+objects, level 2 also packs imported objects, and level 3 or higher also
+packs the document information dictionary. Stream objects remain separate.
+Packing requires PDF 1.5 or later. A positive level with an unset minor
+version uses the TeX default of 1.4. At 1.4 the engine warns and disables
+object streams.
+
+`\pdfcompresslevel` controls the bytes inside generated streams. Levels
+1 through 9 enable Flate compression with increasing search effort. Zero
+and negative values disable it. Values above 9 fail when used. An unset
+register reads as 9 but leaves the writer's existing output uncompressed.
+Assign the level explicitly to enable compression. Imported streams and
+JPEG images retain their original encoding.
+
+Page data uses the level in effect at shipout. Full object streams close
+after 100 members and use the level of their last member. Final partial
+batches and the cross-reference stream use the end-of-job level. The
+number of objects emitted per page can differ from pdfTeX, so a change
+mid-document can affect a different batch.
 
 ## Place a PNG or JPEG image
 
@@ -1333,7 +1371,8 @@ Only metric-backed Type1 source fonts are currently supported. Resident
 TrueType source bindings, stroked Type1 fonts, zero vertical FontMatrix scale,
 general PostScript and arbitrary package graphics remain unsupported. The
 native outline API has its own limits in [TYPE1.md](TYPE1.md). Fonts are embedded
-whole, without compression or subsetting; output size is not yet optimized.
+whole. Set `\pdfcompresslevel` to compress the Type 1 program. Source font
+subsetting remains open.
 
 Missing required glyphs, Unicode, font bindings and unsupported document output fail.
 Finite limits cover source and resource bytes, tokens, pages, display items,

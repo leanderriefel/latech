@@ -106,6 +106,11 @@ error recovery. When a change affects saved state or replay, the reader must
 keep the older contract or require a new profile. Primitive registration order
 has no effect on existing wire opcodes.
 
+New captures also retain the PDF version, origin, object packing, and stream
+compression primitives and their assignments. Older snapshots keep their
+original command set after an upgrade. Capture the initialization source
+again to make new primitives available.
+
 The producer fingerprint records the original core source, workspace and
 core manifests, and embedded assets. It stays with the snapshot when
 rewritten. The current reader uses the capture and replay profiles to check

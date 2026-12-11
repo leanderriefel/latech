@@ -437,7 +437,9 @@ limits, unsupported material and resource exhaustion fail explicitly. End-of-job
 page flushing replays the original stop token, preserving its meaning and origin.
 `\pagegoal`, totals/stretch/shrink/depth, `\outputpenalty`, `\deadcycles`,
 `\insertpenalties`, last-node queries and supported removal operations expose
-the executed state; storing insertion penalties does not implement insertions.
+the executed state. Math lists also accept assignments to the page dimensions,
+`\deadcycles`, and `\insertpenalties`. These assignments update the page builder
+without adding a math atom.
 The read-only `\lastnodetype` reports `-1` for an empty list or mode-zero write
 rescanning, `0` for a glyph, `1` for an hbox, `2` for a vbox/vtop, `3` for a rule,
 `5` for a mark, `7` for a ligature, `9` for deferred output, `11` for glue, `12`

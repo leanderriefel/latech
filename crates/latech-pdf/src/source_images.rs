@@ -86,7 +86,9 @@ impl PdfForms {
                 }
                 body.clear();
                 match object.encode(&form.destinations, &mut body)? {
-                    EncodedBody::Plain => pdf.object(id, &body),
+                    EncodedBody::Plain => {
+                        pdf.object_at_level(id, &body, latech_core::PdfObjectCompression::Imported)
+                    }
                     EncodedBody::Stream(bytes) => pdf.stream_with_entries(id, bytes, None, &body),
                 }
             }

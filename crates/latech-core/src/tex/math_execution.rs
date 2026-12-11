@@ -564,6 +564,7 @@ impl TexEngine<'_> {
                 token.origin,
                 "this box operation in a TeX math list is not yet implemented",
             )),
+            Some(Primitive::Page(command)) if command.assignment() => Ok(false),
             Some(Primitive::Page(super::page::Command::Unskip)) => {
                 let frame = self.math.frames.last_mut().expect("math frame");
                 let tail = if frame.nodes.is_empty() && frame.fraction.is_none() {
