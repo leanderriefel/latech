@@ -6,6 +6,7 @@ use super::fonts::MathFontSize;
 use super::math_list::{
     MathClass, MathDelimiter, MathFenceSide, MathField, MathLimits, MathNode, MathStyle,
 };
+use super::page::Command as PageCommand;
 use super::{CatCode, GroupKind, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -559,6 +560,17 @@ impl TexEngine<'_> {
                 self.execute_math_command(command, token.origin)?;
                 Ok(true)
             }
+            Some(Primitive::Box(super::boxes::Command::ItalicCorrection)) => {
+                self.append_source_math_passthrough(
+                    BoxNode::Kern {
+                        width: 0,
+                        explicit: false,
+                        origin: token.origin,
+                    },
+                    token.origin,
+                )?;
+                Ok(true)
+            }
             Some(Primitive::Box(super::boxes::Command::Kern)) => {
                 let width = self.read_dimension(token.origin)?;
                 self.push_math_node(
@@ -602,6 +614,7 @@ impl TexEngine<'_> {
                 | super::boxes::Command::Copy
                 | super::boxes::Command::Raise
                 | super::boxes::Command::Lower
+                | super::boxes::Command::Penalty
                 | super::boxes::Command::Unhbox
                 | super::boxes::Command::Unhcopy
                 | super::boxes::Command::Leaders
@@ -613,18 +626,18 @@ impl TexEngine<'_> {
                 "this box operation in a TeX math list is not yet implemented",
             )),
             Some(Primitive::Page(command)) if command.assignment() => Ok(false),
-            Some(Primitive::Page(super::page::Command::Unskip)) => {
-                let frame = self.math.frames.last_mut().expect("math frame");
-                let tail = if frame.nodes.is_empty() && frame.fraction.is_none() {
-                    &mut frame.prefix
-                } else {
-                    &mut frame.nodes
+            Some(Primitive::Page(
+                command @ (PageCommand::Unskip | PageCommand::Unkern | PageCommand::Unpenalty),
+            )) => {
+                let nodes = &mut self.math.frames.last_mut().expect("math frame").nodes;
+                let remove = match nodes.last() {
+                    Some(MathNode::Glue { .. }) => command == PageCommand::Unskip,
+                    Some(MathNode::Kern { .. }) => command == PageCommand::Unkern,
+                    Some(MathNode::Passthrough(node, _)) => command.removes(node),
+                    _ => false,
                 };
-                if matches!(
-                    tail.last(),
-                    Some(MathNode::Glue { .. } | MathNode::Passthrough(BoxNode::Glue { .. }, _))
-                ) {
-                    tail.pop();
+                if remove {
+                    nodes.pop();
                 }
                 Ok(true)
             }
@@ -1748,6 +1761,9 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn source_math_tail(&self) -> Option<&MathNode> {
+        if self.in_output_expansion() {
+            return None;
+        }
         let frame = self.math.frames.last()?;
         frame.nodes.last().or_else(|| {
             if frame.fraction.is_none() {

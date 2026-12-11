@@ -732,16 +732,12 @@ impl TexEngine<'_> {
                     "cannot remove a node already passed to the outer TeX page builder",
                 ));
             }
-            let remove = matches!(
-                (command, self.page.builder.pending_tail()),
-                (super::page::Command::Unskip, Some(BoxNode::Glue { .. }))
-                    | (super::page::Command::Unkern, Some(BoxNode::Kern { .. }))
-                    | (
-                        super::page::Command::Unpenalty,
-                        Some(BoxNode::Penalty { .. })
-                    )
-            );
-            if remove {
+            if self
+                .page
+                .builder
+                .pending_tail()
+                .is_some_and(|node| command.removes(node))
+            {
                 self.page.builder.pop_pending_tail();
             }
             return Ok(());
@@ -756,16 +752,7 @@ impl TexEngine<'_> {
                 "cannot remove a node already passed to the outer TeX page builder",
             ));
         };
-        let remove = matches!(
-            (command, nodes.last()),
-            (super::page::Command::Unskip, Some(BoxNode::Glue { .. }))
-                | (super::page::Command::Unkern, Some(BoxNode::Kern { .. }))
-                | (
-                    super::page::Command::Unpenalty,
-                    Some(BoxNode::Penalty { .. })
-                )
-        );
-        if remove {
+        if nodes.last().is_some_and(|node| command.removes(node)) {
             nodes.pop();
         }
         Ok(())
@@ -1472,8 +1459,12 @@ impl TexEngine<'_> {
                         "penalty requires an active restricted TeX list; page building is not implemented",
                     ));
                 }
-                let value = self.read_integer(origin)?;
-                self.append_box_node(BoxNode::Penalty { value, origin }, origin)?;
+                let value = self.scan_integer(origin, MissingNumber::Recover)?;
+                let penalty = BoxNode::Penalty { value, origin };
+                if self.in_source_math() {
+                    return self.append_source_math_passthrough(penalty, origin);
+                }
+                self.append_box_node(penalty, origin)?;
                 self.request_page_build();
                 Ok(())
             }

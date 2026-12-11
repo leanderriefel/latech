@@ -18,7 +18,7 @@ use std::{
 mod replay;
 pub(super) use replay::replay;
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,
@@ -98,18 +98,7 @@ pub(super) fn capture(
     if let Some(budget) = budget {
         engine.set_execution_token_budget(budget)?;
     }
-    loop {
-        let error = match engine.next() {
-            Ok(Some(token)) if super::initialization_output_allowed(&engine, token.kind) => {
-                continue;
-            }
-            Ok(Some(token)) => engine.source_map().error(
-                token.origin,
-                "format initialization produced document output",
-            ),
-            Ok(None) => break,
-            Err(error) => error,
-        };
+    if let Err(error) = engine.run_format_initialization() {
         super::report_project_diagnostics(engine.source_map(), Some(&error));
         return Err("source format initialization failed".into());
     }
@@ -270,7 +259,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     let mut output = input.with_extension("ltf");
     let mut output_seen = false;
     let mut roots = Vec::new();
-    let mut trees = Vec::<Rc<TexLiveTree>>::new();
+    let mut tree_paths = crate::texmf::TreePaths::default();
     let mut budget = None;
     let mut mode = None;
     let mut interaction = None;
@@ -288,15 +277,8 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                 }
                 roots.push(path);
             }
-            Some("--texmf-tree") if trees.len() < 16 => {
-                let directory = fs::canonicalize(
-                    args.next()
-                        .ok_or("--texmf-tree requires a directory containing ls-R")?,
-                )?;
-                if !trees.iter().any(|tree| tree.root() == directory) {
-                    trees.push(Rc::new(TexLiveTree::from_directory(&directory)?));
-                }
-            }
+            Some("--texmf-tree") => tree_paths.add_tree(args.next())?,
+            Some("--texlive-root") => tree_paths.add_installation(args.next())?,
             Some("--max-tokens") if budget.is_none() => {
                 let value = args.next().ok_or("--max-tokens requires a count")?;
                 budget = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
@@ -323,6 +305,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         }
     }
     let input = fs::canonicalize(input)?;
+    let trees = tree_paths.load()?;
     let mode = initialization_mode(mode, pdftex_compat)?;
     let captured = capture(
         &input,

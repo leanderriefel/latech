@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use latech_core::{
-    BinaryFileInfo, BinaryInputSource, BinarySource, CompileError, InputProvider, InputSource,
-    JobClock, MemoryFiles, SourceMap,
+    BinaryFileInfo, BinaryInputSource, BinarySource, CompileError, InputProvider, InputSnapshot,
+    InputSource, JobClock, MemoryFiles, SourceMap, TexInputMode,
 };
 
 use super::{MAX_SEARCH_ROOTS, Upload, object_field, path_field, virtual_path};
@@ -26,9 +26,9 @@ impl ProjectFiles {
         options: &Object,
         input: &mut Upload<'_>,
         main: &str,
-        source: &str,
         format: &str,
-    ) -> Result<Self, BridgeError> {
+        mode: TexInputMode,
+    ) -> Result<(Self, InputSnapshot), BridgeError> {
         let text = object_field(options, "files")?;
         let binary = object_field(options, "binaryFiles")?;
         if text.map_or(0, Object::len) + binary.map_or(0, Object::len) > MAX_FILES {
@@ -52,16 +52,29 @@ impl ProjectFiles {
         // The format's bytes are not a dependency that TeX can open or read.
         project.register(format, false)?;
         project.register(main, false)?;
-        project
+        let source = options.get("source").ok_or_else(|| {
+            failure(
+                "request",
+                "source must be text or describe an uploaded byte range",
+            )
+        })?;
+        let mut insert = |files: &mut MemoryFiles, path: &str, value: &crate::Value| {
+            if mode == TexInputMode::ClassicBytes && value.as_str().is_none() {
+                files.insert_bytes(path, input.file(value, path)?)
+            } else {
+                files.insert(path, input.text(value, path)?)
+            }
+            .map_err(|error| failure("files", error))
+        };
+        insert(&mut project.files, main, source)?;
+        let snapshot = project
             .files
-            .insert(main, source)
-            .map_err(|error| failure("files", error))?;
+            .try_load_source("", main)
+            .map_err(|error| failure("files", error))?
+            .ok_or_else(|| failure("files", "Missing main source"))?;
         for (name, value) in text.into_iter().flat_map(Object::iter) {
             let path = project.register(name, true)?;
-            project
-                .files
-                .insert(&path, input.text(value, &path)?)
-                .map_err(|error| failure("files", error))?;
+            insert(&mut project.files, &path, value)?;
         }
         for (name, value) in binary.into_iter().flat_map(Object::iter) {
             let path = project.register(name, false)?;
@@ -115,7 +128,7 @@ impl ProjectFiles {
         }
         project.input_bytes = super::MAX_SOURCE_INPUT - input.remaining;
         project.input_count = text.map_or(0, Object::len) + binary.map_or(0, Object::len);
-        Ok(project)
+        Ok((project, snapshot))
     }
 
     fn register(&mut self, name: &str, can_manage: bool) -> Result<String, BridgeError> {
@@ -339,6 +352,14 @@ impl InputProvider for ProjectFiles {
 
     fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
         self.find(parent, requested, MemoryFiles::try_load)
+    }
+
+    fn try_load_source(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<InputSnapshot>, String> {
+        self.find(parent, requested, MemoryFiles::try_load_source)
     }
 
     fn load_binary(&mut self, parent: &str, requested: &str) -> Result<BinaryInputSource, String> {

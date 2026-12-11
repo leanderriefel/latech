@@ -211,7 +211,7 @@ impl TexEngine<'_> {
             let number = Rc::clone(&number.as_ref().expect("number width").0);
             let kern = BoxNode::Kern {
                 width: line - width - number_width - displacement,
-                explicit: true,
+                explicit: false,
                 origin,
             };
             let (first, last) = if left {

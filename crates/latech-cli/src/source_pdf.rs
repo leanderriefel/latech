@@ -19,9 +19,10 @@ use std::{
 mod passes;
 use passes::Passes;
 
-const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
+const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
 --rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex (native BibTeX on the job AUX) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n\
 --format restores a compatible native snapshot and inherits its input mode. Use either --format or --init. Input defaults to Unicode scalars. --pdftex-compat selects classic-byte input and pdfTeX compatibility metadata for fresh source jobs and --init. classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. Supply search roots and output grants for each job.\n\
+--texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R. Use at most 16 distinct trees across both options.\n\
 --texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. Equal-tier collisions require disambiguation.\n\
 Font bindings use --font-map first, then matching --dvips-map records, then the indexed pdftex.map (native) or psfonts.map (dvips). Supply both the tree with the generated map (usually texmf-var) and the tree with the fonts and encodings (usually texmf-dist). Supported map records specify PFB programs and literal ReEncodeFont vectors.\n\
 The optional dvips backend loads exact --ps-header grants before looking up .pro files under the indexed dvips subtree. --eps grants a named ASCII vector EPS file to a dvips PSfile special. A bare PSfile can include the final staged contents of a file granted with --managed-output. Unimplemented operations fail before PDF or AUX publication. See docs/SOURCE-PDF.md.\n";
@@ -77,6 +78,7 @@ impl Config {
             interaction: None,
             passes: passes::Options::default(),
         };
+        let mut tree_paths = crate::texmf::TreePaths::default();
         let mut ps_headers = BTreeMap::new();
         let mut eps = BTreeMap::new();
         let mut dvips = false;
@@ -119,17 +121,8 @@ impl Config {
                     }
                     value.roots.push(path);
                 }
-                Some("--texmf-tree") if value.trees.len() < 16 => {
-                    let directory = fs::canonicalize(PathBuf::from(
-                        args.next()
-                            .ok_or("--texmf-tree requires a directory containing ls-R")?,
-                    ))?;
-                    if !value.trees.iter().any(|tree| tree.root() == directory) {
-                        value
-                            .trees
-                            .push(Rc::new(TexLiveTree::from_directory(&directory)?));
-                    }
-                }
+                Some("--texmf-tree") => tree_paths.add_tree(args.next())?,
+                Some("--texlive-root") => tree_paths.add_installation(args.next())?,
                 Some("--font-map") => assignment(
                     args.next().ok_or("--font-map requires a mapping")?,
                     &mut value.paint.font_map,
@@ -243,6 +236,7 @@ impl Config {
         } else if !eps.is_empty() {
             return Err("--eps requires --backend dvips".into());
         }
+        value.trees = tree_paths.load()?;
         Ok(value)
     }
 }

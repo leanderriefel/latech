@@ -43,14 +43,16 @@ pub(crate) enum SharedKind {
 }
 
 pub(crate) struct Encoder {
+    byte_limit: usize,
     bytes: Vec<u8>,
     objects: HashMap<(SharedKind, usize), u32>,
     object_counts: HashMap<SharedKind, u32>,
 }
 
 impl Encoder {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn with_byte_limit(limit: usize) -> Self {
         Self {
+            byte_limit: limit.min(MAX_NATIVE_FORMAT_BYTES),
             bytes: Vec::new(),
             objects: HashMap::new(),
             object_counts: HashMap::new(),
@@ -62,8 +64,12 @@ impl Encoder {
     }
 
     pub(crate) fn raw(&mut self, value: &[u8]) -> Result<()> {
-        if value.len() > MAX_NATIVE_FORMAT_BYTES.saturating_sub(self.bytes.len()) {
-            return Err("native format exceeds 256 MiB".into());
+        if value.len() > self.byte_limit.saturating_sub(self.bytes.len()) {
+            return Err(if self.byte_limit == MAX_NATIVE_FORMAT_BYTES {
+                "native format exceeds 256 MiB".into()
+            } else {
+                format!("native format exceeds {} bytes", self.byte_limit)
+            });
         }
         self.bytes
             .try_reserve(value.len())

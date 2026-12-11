@@ -161,10 +161,18 @@ fn fixed_error(state: &mut State, bytes: &[u8]) -> bool {
 }
 
 fn save_output(state: &mut State, value: JsonResult<Value>) -> bool {
+    save_output_with_binary_limit(state, value, MAX_OUTPUT)
+}
+
+fn save_output_with_binary_limit(
+    state: &mut State,
+    value: JsonResult<Value>,
+    binary_limit: usize,
+) -> bool {
     let Ok(value) = value else {
         return fixed_error(state, SERIALIZATION_ERROR);
     };
-    if state.binary.len() > MAX_OUTPUT {
+    if state.binary.len() > binary_limit {
         return fixed_error(state, OUTPUT_LIMIT_ERROR);
     }
     let ok = value.get("ok").and_then(Value::as_bool) == Some(true);
@@ -280,7 +288,9 @@ pub extern "C" fn latech_input_begin(length: u32) -> u32 {
         state.source_input = None;
         state.input.clear();
         state.output.clear();
-        state.binary.clear();
+        // The next result always moves in its own vector. Let format reloads
+        // reuse the old allocation before uploading and decoding the snapshot.
+        state.binary = Vec::new();
         state.font_input = Vec::new();
         state.font_ready = false;
         if length as usize > MAX_INPUT {
@@ -394,7 +404,16 @@ pub extern "C" fn latech_execute() -> u32 {
             }
             Err(error) => error.into_value(),
         };
-        u32::from(save_output(&mut state, response))
+        let binary_limit = if operation == "makeSourceFormat" {
+            source_pdf::MAX_FORMAT_INPUT
+        } else {
+            MAX_OUTPUT
+        };
+        u32::from(save_output_with_binary_limit(
+            &mut state,
+            response,
+            binary_limit,
+        ))
     })
 }
 
@@ -662,6 +681,21 @@ fn dispatch(
     state: &State,
     source_input: Option<&[u8]>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
+    if operation == "makeSourceFormat" {
+        if state.source_format.is_some() {
+            return Err(failure(
+                "formatLimit",
+                "Release the retained format before capturing another",
+            ));
+        }
+        let bytes = source_input.ok_or_else(|| {
+            failure(
+                "protocol",
+                "Call latech_source_input_begin before capturing a format",
+            )
+        })?;
+        return source_pdf::capture(object, bytes);
+    }
     if operation == "compileSourcePdf" {
         let bytes = source_input.ok_or_else(|| {
             failure(
@@ -674,7 +708,7 @@ fn dispatch(
     if source_input.is_some() {
         return Err(failure(
             "protocol",
-            "Source input requires a compileSourcePdf request",
+            "Source input requires a source PDF or format request",
         ));
     }
     let source = object

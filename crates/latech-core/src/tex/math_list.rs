@@ -1213,7 +1213,7 @@ impl TexEngine<'_> {
                     MathNode::Noad {
                         class: MathClass::Rel,
                         ..
-                    }
+                    } | MathNode::Passthrough(BoxNode::Penalty { .. }, _)
                 )
             });
             let mut fence = None;

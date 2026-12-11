@@ -363,7 +363,9 @@ pub(super) fn same_path(input: &Path, output: &Path) -> bool {
 }
 
 pub(super) fn output_uri(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
     #[cfg(windows)]
     let text = if let Some(unc) = text.strip_prefix("//?/UNC/") {
         format!("//{unc}")

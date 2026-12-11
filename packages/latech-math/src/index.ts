@@ -141,9 +141,9 @@ export interface SourcePdfPaper {
   offsetYSp?: number;
 }
 export interface SourcePdfRequest {
-  /** Main TeX source as Unicode text or the original UTF-8 bytes. */
+  /** Main TeX source as Unicode text or the original input bytes. */
   source: string | Uint8Array;
-  /** Virtual job path. Defaults to main.tex. */
+  /** Virtual input path. Defaults to main.tex for PDFs and init.tex for format capture. */
   path?: string;
   /** Saved Latech snapshot for this core revision, with its virtual file identity. */
   format: { path: string; bytes: Uint8Array };
@@ -177,6 +177,18 @@ export interface SourcePdfRequest {
   paper?: SourcePdfPaper;
 }
 export type SourcePdfJob = Omit<SourcePdfRequest, "format">;
+export type SourceFormatRequest = Pick<SourcePdfRequest, typeof sourceProjectFields[number]> & {
+  /** Virtual snapshot path. Defaults to the input path with a .ltf extension. */
+  outputPath?: string;
+} & (
+  | { inputMode?: "unicode"; pdftexCompat?: false }
+  | { inputMode?: "classic-bytes"; pdftexCompat?: boolean }
+);
+export type CompiledSourceFormat = SourcePdfRequest["format"] & {
+  inputMode: CompiledSourcePdf["inputMode"];
+  tokenCount: number;
+  sourceMap: SourceMap;
+};
 export interface LoadedSourceFormat {
   readonly path: string;
   readonly byteLength: number;
@@ -308,9 +320,11 @@ type Envelope<T> = { ok: true; result: T } | { ok: false; error: EngineError };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const MAX_OUTPUT = 33_554_432;
+const MAX_FORMAT_OUTPUT = 96 * 1024 * 1024;
 const MAX_SOURCE_FILES = 1024;
 const MAX_SOURCE_ROOTS = 64;
 const MAX_SOURCE_TOKENS = 32_000_000;
+const MAX_FORMAT_TOKENS = 512_000_000;
 const DEFAULT_WASM = new URL("../latech_wasm.wasm", import.meta.url);
 const exportedFunctions = [
   "latech_abi_version", "latech_max_input_len", "latech_input_begin", "latech_input_ptr",
@@ -325,10 +339,13 @@ const sourcePdfExportedFunctions = [
   "latech_source_abi_version", "latech_max_source_input_len",
   "latech_source_input_begin", "latech_source_input_ptr",
 ] as const;
+const sourceProjectFields = [
+  "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "clock",
+] as const;
+const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath"] as const;
 const sourcePdfJobFields = [
-  "source", "path", "files", "binaryFiles", "searchRoots", "fontMap",
-  "encodings", "unicodeMap", "backend", "psHeaders", "eps", "managedOutputs",
-  "rerun", "maxPasses", "bibtex", "maxTokens", "clock", "paper",
+  ...sourceProjectFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps",
+  "rerun", "maxPasses", "bibtex", "paper",
 ] as const;
 const sourcePdfRequestFields = [...sourcePdfJobFields, "format"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
@@ -506,7 +523,7 @@ function sourceUpload(plan: SourceUploadPlan) {
     }
     if (byteLength > remaining) {
       const kind = plan.kind === "job" ? "job" : "retained format";
-      throw new ParseError({ code: "inputLimit", message: `Source PDF inputs exceed the ${maxBytes} byte ${kind} limit at ${label}`, notes: [] });
+      throw new ParseError({ code: "inputLimit", message: `Source inputs exceed the ${maxBytes} byte ${kind} limit at ${label}`, notes: [] });
     }
     const offset = input.byteLength;
     input.byteLength += byteLength;
@@ -528,55 +545,80 @@ function sourceUpload(plan: SourceUploadPlan) {
 }
 
 function sourceFormatOptions(value: unknown) {
-  const format = objectOptions(value, ["path", "bytes"]);
+  const compiled = typeof value === "object" && value !== null
+    && "inputMode" in value && "tokenCount" in value && "sourceMap" in value;
+  const format = objectOptions(value, compiled ? ["path", "bytes", "inputMode", "tokenCount", "sourceMap"] : ["path", "bytes"]);
   const path = format.path;
   if (typeof path !== "string") throw new TypeError("format.path must be a string");
   return { path, bytes: format.bytes };
 }
 
-function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { id: number; jobBytes: number }) {
-  const checked = objectOptions(request, retained ? sourcePdfJobFields : sourcePdfRequestFields);
+function sourceProject(checked: Record<string, unknown>, add: ReturnType<typeof sourceUpload>["add"], tokenLimit: number) {
   const path = checked.path;
   if (path !== undefined && typeof path !== "string") throw new TypeError("path must be a string");
-  const format = retained?.id ?? sourceFormatOptions(checked.format);
-  const backend = checked.backend;
-  if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
   const maxTokens = checked.maxTokens;
-  if (maxTokens !== undefined && (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_SOURCE_TOKENS)) {
-    throw new TypeError(`maxTokens must be an integer in 1..${MAX_SOURCE_TOKENS}`);
-  }
-  const maxPasses = checked.maxPasses;
-  if (maxPasses !== undefined && (typeof maxPasses !== "number" || !Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
-    throw new TypeError("maxPasses must be an integer in 2..16");
+  if (maxTokens !== undefined && (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > tokenLimit)) {
+    throw new TypeError(`maxTokens must be an integer in 1..${tokenLimit}`);
   }
   const files = sourceFileRecord(checked.files, "files");
   const binaryFiles = sourceFileRecord(checked.binaryFiles, "binaryFiles");
   const textPaths = Object.keys(files);
   const binaryPaths = Object.keys(binaryFiles);
   if (textPaths.length + binaryPaths.length > MAX_SOURCE_FILES) {
-    throw new ParseError({ code: "inputLimit", message: `Source PDF projects are limited to ${MAX_SOURCE_FILES} virtual input files`, notes: [] });
+    throw new ParseError({ code: "inputLimit", message: `Source projects are limited to ${MAX_SOURCE_FILES} virtual input files`, notes: [] });
   }
-  const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
-  return finish({
-    operation: "compileSourcePdf",
+  return {
     path,
-    format: typeof format === "number" ? format : { path: format.path, ...add(format.bytes, "format.bytes") },
     source: add(checked.source, "source", true),
     files: Object.fromEntries(textPaths.map(name => [name, add(files[name], name, true)])),
     binaryFiles: Object.fromEntries(binaryPaths.map(name => [name, add(binaryFiles[name], name)])),
     searchRoots: sourceStringList(checked.searchRoots, "searchRoots", MAX_SOURCE_ROOTS),
+    managedOutputs: sourceStringList(checked.managedOutputs, "managedOutputs", MAX_SOURCE_FILES),
+    maxTokens,
+    clock: jobClock(checked.clock),
+  };
+}
+
+function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
+  const checked = objectOptions(request, sourceFormatRequestFields);
+  const { inputMode, outputPath } = checked;
+  if (inputMode !== undefined && inputMode !== "unicode" && inputMode !== "classic-bytes") {
+    throw new TypeError('inputMode must be "unicode" or "classic-bytes"');
+  }
+  const pdftexCompat = optionalBoolean(checked, "pdftexCompat");
+  if (pdftexCompat && inputMode === "unicode") throw new TypeError('pdftexCompat requires "classic-bytes" input');
+  if (outputPath !== undefined && typeof outputPath !== "string") throw new TypeError("outputPath must be a string");
+  const { add, finish } = sourceUpload({ kind: "job", native });
+  return finish({
+    operation: "makeSourceFormat",
+    ...sourceProject(checked, add, MAX_FORMAT_TOKENS),
+    inputMode, pdftexCompat, outputPath,
+  });
+}
+
+function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { id: number; jobBytes: number }) {
+  const checked = objectOptions(request, retained ? sourcePdfJobFields : sourcePdfRequestFields);
+  const format = retained?.id ?? sourceFormatOptions(checked.format);
+  const backend = checked.backend;
+  if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
+  const maxPasses = checked.maxPasses;
+  if (maxPasses !== undefined && (typeof maxPasses !== "number" || !Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
+    throw new TypeError("maxPasses must be an integer in 2..16");
+  }
+  const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
+  return finish({
+    operation: "compileSourcePdf",
+    format: typeof format === "number" ? format : { path: format.path, ...add(format.bytes, "format.bytes") },
+    ...sourceProject(checked, add, MAX_SOURCE_TOKENS),
     fontMap: stringRecord(checked.fontMap, "fontMap", MAX_SOURCE_FILES),
     encodings: stringRecord(checked.encodings, "encodings", MAX_SOURCE_FILES),
     unicodeMap: stringRecord(checked.unicodeMap, "unicodeMap", MAX_SOURCE_FILES),
     backend,
     psHeaders: stringRecord(checked.psHeaders, "psHeaders", MAX_SOURCE_FILES),
     eps: stringRecord(checked.eps, "eps", MAX_SOURCE_FILES),
-    managedOutputs: sourceStringList(checked.managedOutputs, "managedOutputs", MAX_SOURCE_FILES),
     rerun: optionalBoolean(checked, "rerun"),
     maxPasses,
     bibtex: optionalBoolean(checked, "bibtex"),
-    maxTokens,
-    clock: jobClock(checked.clock),
     paper: sourcePaper(checked.paper),
   });
 }
@@ -609,6 +651,7 @@ function escapeHtml(value: string): string {
 export class LatechMath {
   private readonly native: NativeExports;
   private readonly sourceNative: SourcePdfExports | undefined;
+  private readonly sourceCaptureNative: SourcePdfExports | undefined;
   private readonly sourceFormatNative: SourceFormatExports | undefined;
   private readonly sourceFormatUpload: SourceFormatUploadExports | undefined;
   private busy = false;
@@ -625,6 +668,9 @@ export class LatechMath {
     const sourceNative = this.native as SourcePdfExports;
     if (sourcePdfExportedFunctions.every(name => typeof sourceNative[name] === "function") && sourceNative.latech_source_abi_version() === 1) {
       this.sourceNative = sourceNative;
+      if (typeof exports.latech_source_capture_abi_version === "function" && exports.latech_source_capture_abi_version() === 1) {
+        this.sourceCaptureNative = sourceNative;
+      }
       if (supportsSourceFormat(sourceNative)) {
         this.sourceFormatNative = sourceNative;
         if (supportsSourceFormatUpload(sourceNative)) this.sourceFormatUpload = sourceNative;
@@ -634,6 +680,7 @@ export class LatechMath {
 
   /** Whether this WASM module supports the optional source-format PDF ABI. */
   get supportsSourcePdf(): boolean { return this.sourceNative !== undefined; }
+  get supportsSourceFormatCapture(): boolean { return this.sourceCaptureNative !== undefined; }
   get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {
@@ -663,12 +710,12 @@ export class LatechMath {
     }
   }
 
-  private response<T>(): { result: T; binary: Uint8Array } {
+  private response<T>(binaryLimit = MAX_OUTPUT): { result: T; binary: Uint8Array } {
     const output = this.bytes(this.native.latech_output_ptr(), this.native.latech_output_len(), MAX_OUTPUT);
     const envelope = JSON.parse(decoder.decode(output)) as Envelope<T>;
     if (envelope.ok === false) throw new ParseError(envelope.error);
     if (envelope.ok !== true || !("result" in envelope)) throw new Error("Invalid Latech WASM response");
-    const binary = this.bytes(this.native.latech_binary_ptr(), this.native.latech_binary_len(), MAX_OUTPUT).slice();
+    const binary = this.bytes(this.native.latech_binary_ptr(), this.native.latech_binary_len(), binaryLimit).slice();
     return { result: envelope.result, binary };
   }
 
@@ -693,7 +740,7 @@ export class LatechMath {
     }
     this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
     this.native.latech_execute();
-    return this.response<T>();
+    return this.response<T>(request.operation === "makeSourceFormat" ? MAX_FORMAT_OUTPUT : MAX_OUTPUT);
   }
 
   private request<T>(request: Record<string, unknown>): { result: T; binary: Uint8Array } {
@@ -805,6 +852,19 @@ export class LatechMath {
       font,
     });
     return { ...result, pdf: binary };
+  }
+
+  /** Run initialization through \dump and copy the resulting .ltf snapshot. */
+  makeSourceFormat(request: SourceFormatRequest): CompiledSourceFormat {
+    return this.run(() => {
+      const native = this.sourceCaptureNative;
+      if (!native) {
+        throw new ParseError({ code: "sourceFormatCaptureUnavailable", message: "This Latech WASM module cannot capture source formats", notes: [] });
+      }
+      const { manifest, input } = sourceFormatPlan(request, native);
+      const { result, binary } = this.executeRequest<Omit<CompiledSourceFormat, "bytes">>(manifest, input);
+      return { ...result, bytes: binary };
+    });
   }
 
   /** Execute a saved source format with the virtual inputs for this job. */
@@ -934,6 +994,7 @@ export function renderMath(source: string, options?: MathOptions): RenderedMath 
 export function renderToString(source: string, options?: RenderOptions): string { return initialized().renderToString(source, options); }
 export function render(source: string, element: Element, options?: RenderOptions): void { initialized().render(source, element, options); }
 export function compilePdf(source: string, options?: CompileOptions): CompiledPdf { return initialized().compilePdf(source, options); }
+export function makeSourceFormat(request: SourceFormatRequest): CompiledSourceFormat { return initialized().makeSourceFormat(request); }
 export function compileSourcePdf(request: SourcePdfRequest): CompiledSourcePdf { return initialized().compileSourcePdf(request); }
 export function analyze(source: string, options?: AnalyzeOptions): Analysis { return initialized().analyze(source, options); }
 export function rasterizeGlyph(character: string, options?: RasterGlyphOptions): RasterizedGlyph { return initialized().rasterizeGlyph(character, options); }

@@ -368,7 +368,7 @@ well-formed `\errmessage` or an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`. The engine reports the bad value and
 substitutes zero for a math character or 1000 for a font scale. It also reports a
 missing index and uses register zero in `\countdef`, `\dimendef`, `\skipdef`,
-`\muskipdef`, and `\toksdef`. An integer assignment, `\number`, or
+`\muskipdef`, and `\toksdef`. An integer assignment, `\penalty`, `\number`, or
 `\romannumeral` with a missing operand reports an error and uses zero. The
 scanner puts the offending token back into the input. An improper alphabetic constant uses the
 character code of `0` (48) and replays the offending token.
@@ -478,6 +478,15 @@ page flushing replays the original stop token, preserving its meaning and origin
 the executed state. Math lists also accept assignments to the page dimensions,
 `\deadcycles`, and `\insertpenalties`. These assignments update the page builder
 without adding a math atom.
+
+A math list retains each `\penalty` at its source position. `\lastpenalty`
+reads the value at the tail. `\unpenalty`, `\unkern`, and `\unskip` each
+remove only a matching tail node. In math, `\/` adds a zero-width kern.
+When TeX converts inline math for a paragraph, `\binoppenalty` and
+`\relpenalty` can add breaks after binary operators and relations. TeX skips
+the automatic penalty at the end of the list or immediately before a penalty
+or relation. A line that breaks at a penalty keeps that node before `\rightskip`.
+
 The read-only `\lastnodetype` reports `-1` for an empty list or mode-zero write
 rescanning, `0` for a glyph, `1` for an hbox, `2` for a vbox/vtop, `3` for a rule,
 `5` for a mark, `7` for a ligature, `9` for deferred output, `11` for glue, `12`

@@ -66,7 +66,7 @@ followed by another valid frame, while invalid framing ends the connection.
 | Hover and completion | Built-in and shared math command descriptions, document macro references, and local/imported definitions; command, environment, and label name completion. Custom macro/environment suggestions require a prior visible definition; imported macros use conservative execution order. Completion is suppressed inside comments and verbatim regions. |
 | Definition, references, prepare rename, rename | Best-effort macros, labels, and environments across literal connected dependencies, plus input/package filename navigation. Rename returns versioned edits for open files and unversioned edits for unopened files; ambiguous or uncertain bindings are refused. |
 | Document links | Filename ranges link directly to resolved local inputs, classes, and packages. |
-| Document and workspace symbols | Sections, macro/environment definitions, and labels. Workspace search covers open documents only, case-insensitive, with at most 256 results. |
+| Document and workspace symbols | Sections, macro and environment definitions, and labels. [Workspace search](#workspace-symbols) also finds citation keys in open buffers and local workspace files. |
 | Selection and folding ranges | Raw syntax nesting and multiline regions; section folds end before the next heading of the same or higher level. Selection chains are capped at 64 nested ranges plus the document root. |
 | Semantic tokens | Full and delta UTF-16 results for raw-source commands, comments, operators, and parameters. |
 | Citation keys | Completion, definition, and references for literal citations, bibliography resources, and inline bibliography items. |
@@ -77,6 +77,52 @@ Semantic token deltas edit the previous result's encoded integer array. The
 server sends full tokens when the previous result ID is unavailable. The cache
 holds up to 64 results and up to 8 MiB of token data across documents. Full
 replies near the JSON node limit omit the result ID.
+
+## Workspace symbols
+
+`workspace/symbol` searches open buffers and the local folders supplied in
+`initialize.workspaceFolders`. If that field is absent or null, the server uses
+`rootUri`. An empty array selects no folders. The server accepts
+`workspace/didChangeWorkspaceFolders` additions and removals. With no folders,
+search still covers open documents, including unsaved ones.
+
+Search includes UTF-8 `.tex`, `.ltx`, `.sty`, `.cls`, and `.bib` files.
+It finds literal `\bibitem` and database entry keys. A match does not establish
+that a document loads the file or can resolve the symbol. Citation navigation
+and rename still use their own project scopes.
+
+Queries match substrings after Unicode lowercasing. An empty query matches all
+names. Results include the file URI and UTF-16 range and sort by lowercased
+name, URI, then source position. The server returns at most 256 matches.
+It sends a `window/logMessage` warning before a truncated or incomplete result.
+For example, an unreadable file can leave a search incomplete even when the
+query returns no matches.
+
+Each search captures the current folders and open buffers. A worker checks
+disk contents before answering, including on the first request. It reuses
+symbols and ranges for unchanged text. Newly created, edited, and deleted
+files appear on the next search even without watched-file notifications.
+An open buffer replaces its disk copy and keeps the editor's URI. Closing it
+restores the disk version if the file still belongs to the workspace.
+
+Discovery skips symbolic links, Windows reparse points, and the `.git`, `.hg`,
+`.svn`, `node_modules`, and `target` subdirectories. The server remembers up to
+256 folders and searches the first 32 local paths in sorted order. It processes
+every folder removal. If the client exceeds the storage limit, searches keep
+the incomplete warning until the session ends. These limits apply per search.
+
+| Resource | Limit |
+| --- | --- |
+| Workspace folders and traversal | 32 roots, 32 directory levels below each root, 16,384 directory entries in total |
+| Closed files | 1,024 files, 1 MiB per file, 16 MiB in total |
+| Raw TeX parsing on disk | 262,144 lexer tokens per file, 16 MiB of grouped text counting each enclosing brace group |
+| Symbols | 8,192 declarations per file, 65,536 symbols and 16 MiB of names in total |
+| Strings | 4,096 UTF-8 bytes per query or name, 8,192 bytes per URI |
+
+The worker accepts three outstanding searches. A full queue returns
+`RequestFailed` (`-32803`). Send `$/cancelRequest` with the original ID to stop
+a search. Cancellation takes effect between files and directory entries.
+The worker can finish its current parse or filesystem call first.
 
 ## Configure raw-source warnings
 
@@ -254,9 +300,10 @@ arguments remain `InvalidParams`; one `{uri, output}` argument is required.
 Numeric and string request IDs remain distinct. An ID already assigned to an
 active command is rejected. Clients must wait for its response before reusing it.
 
-Shutdown stops command acceptance, cancels jobs which have not begun publication
-and suppresses pending diagnostic results. Requests after the shutdown response
-receive `InvalidRequest`; `exit` then joins both workers and ends the process.
+Shutdown stops command acceptance, cancels workspace searches and jobs which
+have not begun publication, and suppresses pending diagnostic results. Requests
+after the shutdown response receive `InvalidRequest`. On `exit`, the server waits
+up to 250 ms for the search worker and joins the compiler and command workers.
 An exit without shutdown reports failure after the same cleanup. A current
 compiler/render phase can delay final process exit until its bounded work returns.
 Both `shutdown` and `exit` accept absent or null parameters. A malformed shutdown
@@ -310,7 +357,7 @@ Navigation remains conservative and rename is unavailable when the connected
 analysis is incomplete or multiple bindings could apply. Local source scopes still
 resolve through the recoverable syntax tree. Imported completion currently covers
 macros; label/environment completion is document-local. Workspace symbol search
-continues to cover open documents only. This source graph is not an execution
+uses a separate directory index. This source graph is not an execution
 checkpoint cache or a complete TeX semantic database. The compiler's supported subset and PDF
 limits are described in [the article profile](ARTICLE.md).
 

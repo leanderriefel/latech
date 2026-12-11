@@ -2,6 +2,7 @@
 use super::boxes::{BoxKind, BoxNode, GlueKind, TexBox};
 use super::diagnostics::BoxError;
 use super::dimensions::{Glue, MAX_DIMENSION, Magnification, RegisterKind};
+use super::math_list::MathNode;
 use super::parameters::{
     DEFAULT_PK_DPI, GlueParameter, H_OFFSET, PDF_DECIMAL_DIGITS, PDF_H_ORIGIN, PDF_PAGE_HEIGHT,
     PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_V_ORIGIN, TRACING_OUTPUT, V_OFFSET,
@@ -143,6 +144,14 @@ impl Command {
             Self::Deadcycles | Self::Insertpenalties | Self::Dimension(_)
         )
     }
+    pub(super) fn removes(self, node: &BoxNode) -> bool {
+        matches!(
+            (self, node),
+            (Self::Unskip, BoxNode::Glue { .. })
+                | (Self::Unkern, BoxNode::Kern { .. })
+                | (Self::Unpenalty, BoxNode::Penalty { .. })
+        )
+    }
     pub(super) fn integer(self) -> bool {
         matches!(
             self,
@@ -249,16 +258,19 @@ impl TexEngine<'_> {
             match command {
                 Command::Lastnodetype => {
                     return match self.source_math_tail() {
-                        Some(super::math_list::MathNode::Kern { .. }) => 12,
-                        Some(super::math_list::MathNode::Glue { .. }) => 11,
-                        Some(super::math_list::MathNode::Passthrough(node, _)) => {
-                            super::page_break::node_type(node)
-                        }
+                        Some(MathNode::Kern { .. }) => 12,
+                        Some(MathNode::Glue { .. }) => 11,
+                        Some(MathNode::Passthrough(node, _)) => super::page_break::node_type(node),
                         Some(_) => 15,
                         None => -1,
                     };
                 }
-                Command::Lastpenalty => return 0,
+                Command::Lastpenalty => {
+                    return match self.source_math_tail() {
+                        Some(MathNode::Passthrough(BoxNode::Penalty { value, .. }, _)) => *value,
+                        _ => 0,
+                    };
+                }
                 _ => {}
             }
         }
@@ -293,7 +305,10 @@ impl TexEngine<'_> {
                     return Some((
                         RegisterKind::Dimen,
                         Glue::scalar(match self.source_math_tail() {
-                            Some(super::math_list::MathNode::Kern { width, .. }) => *width,
+                            Some(
+                                MathNode::Kern { width, .. }
+                                | MathNode::Passthrough(BoxNode::Kern { width, .. }, _),
+                            ) => *width,
                             _ => 0,
                         }),
                     ));

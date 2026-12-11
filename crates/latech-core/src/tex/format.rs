@@ -200,6 +200,29 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    /// INITEX may produce grouping and paragraph boundaries but no typeset material.
+    pub fn initialization_output_allowed(&self, kind: TexTokenKind) -> bool {
+        matches!(
+            kind,
+            TexTokenKind::Space
+                | TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup)
+        ) || self.is_paragraph_end_primitive(kind)
+    }
+
+    /// Drive a configured initialization job through its enabled dump boundary.
+    /// Keep the engine available for diagnostics and staged writes on return.
+    pub fn run_format_initialization(&mut self) -> Result<(), CompileError> {
+        while let Some(token) = self.next()? {
+            if !self.initialization_output_allowed(token.kind) {
+                return Err(self.source_map.error(
+                    token.origin,
+                    "format initialization produced document output",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Capture only after the actual primitive `dump` completed successfully.
     /// Staged outputs/messages are job results and never replay in later jobs.
     pub fn capture_format(&self) -> Result<TexFormat, CompileError> {

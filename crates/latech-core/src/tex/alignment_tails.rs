@@ -155,16 +155,7 @@ impl TexEngine<'_> {
             return false;
         };
         let nodes = &mut self.alignment_tails.tails[id].nodes;
-        let remove = matches!(
-            (command, nodes.last()),
-            (super::page::Command::Unskip, Some(BoxNode::Glue { .. }))
-                | (super::page::Command::Unkern, Some(BoxNode::Kern { .. }))
-                | (
-                    super::page::Command::Unpenalty,
-                    Some(BoxNode::Penalty { .. })
-                )
-        );
-        if remove {
+        if nodes.last().is_some_and(|node| command.removes(node)) {
             nodes.pop();
         }
         true

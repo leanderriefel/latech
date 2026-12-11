@@ -61,7 +61,7 @@ PDF bytes are returned as an independent `Uint8Array` copy. With `includeLayout`
 
 All spans use half-open UTF-8 byte offsets. Editor ranges use zero-based UTF-16 positions. Project source maps include file paths, global byte ranges, and `includedFrom` origins; origins also provide a file-local span. Math macro definitions are prepended to the expression using native `\def`; SVG `data-source-*` attributes and expansion traces refer to that effective source. `sourceMap.inputOffset` is the preamble's UTF-8 byte length, and `macroDefinitions` describes its ranges. Subtract `inputOffset` for spans within the supplied expression. `ParseError.inputSpan` performs that conversion for a math error. Macro definitions are local to each request and do not mutate the options object.
 
-The native ABI accepts at most 1 MiB of request JSON and emits at most 32 MiB of JSON or binary bytes. The core applies its own parsing/expansion limits. A trapped native instance is retired and must be recreated. `dispose()` releases retained request/result buffers and supplied fonts, and makes further calls fail explicitly. One validated immutable bundled font is shared by requests for the lifetime of each WASM instance.
+The native ABI accepts up to 1 MiB of request JSON and returns up to 32 MiB of JSON. Binary results have a separate 32 MiB limit, except for `makeSourceFormat`, which can return up to 96 MiB of format bytes. The core applies its own parsing/expansion limits. A trapped native instance is retired and must be recreated. `dispose()` releases retained request/result buffers and supplied fonts, and makes further calls fail explicitly. One validated immutable bundled font is shared by requests for the lifetime of each WASM instance.
 
 `compilePdf` executes the same independent source bootstrap, native article class,
 and supplied `.cls`/`.sty` files as the CLI. Custom class inheritance, package options,
@@ -106,10 +106,66 @@ For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), cop
 
 The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
+## Create and save a TeX format
+
+`engine.makeSourceFormat(request)` runs TeX initialization through `\dump` in
+WASM. It returns a [Latech snapshot](../../docs/NATIVE-FORMAT.md) in memory.
+Pass the result directly to `engine.loadSourceFormat` or save its `bytes` for a
+later session. The engine never writes to the host filesystem.
+
+This Node example saves `init.ltf` and uses its macro to draw a rule on one page.
+The [browser example](../../docs/WEB.md#create-a-format-in-the-browser) downloads a snapshot.
+
+```typescript
+import { writeFile } from "node:fs/promises";
+import { createLatechMath } from "@latech/math";
+
+const engine = await createLatechMath();
+try {
+	if (!engine.supportsSourceFormatCapture) throw new Error("Rebuild the WASM module");
+	const snapshot = engine.makeSourceFormat({
+		source: String.raw`\catcode123=1 \catcode125=2
+\def\bar{\hrule width 20pt height 2pt depth 0pt}
+\dump`,
+	});
+	await writeFile(snapshot.path, snapshot.bytes);
+	const format = engine.loadSourceFormat(snapshot);
+	try {
+		const page = format.compileSourcePdf({ source: String.raw`\shipout\vbox{\bar}\end` });
+		await writeFile("rule.pdf", page.pdf);
+	} finally {
+		format.dispose();
+	}
+} finally {
+	engine.dispose();
+}
+```
+
+`SourceFormatRequest` requires `source`. The virtual input `path` defaults to
+`init.tex`. The optional `outputPath` defaults to the input path with a `.ltf`
+extension. Supply dependencies through `files`, `binaryFiles`, and `searchRoots`.
+Initialization shares the source PDF job's `clock` and `managedOutputs` options.
+The upload allows 64 MiB total, up to 1,024 virtual files in addition to
+the main input, and up to 64 search roots. Set `maxTokens` to an integer
+between 1 and 512,000,000.
+
+The default `inputMode` is `"unicode"`. For `"classic-bytes"`, supply the original
+`Uint8Array` values for `source` and text files to preserve non-UTF-8 bytes.
+JavaScript strings always encode as UTF-8. Setting `pdftexCompat: true` selects
+`"classic-bytes"` and conflicts with an explicit `"unicode"` mode.
+
+`CompiledSourceFormat` contains the virtual output `path`, an independent
+`Uint8Array` of `bytes`, the effective `inputMode`, the initialization
+`tokenCount`, and the initialization `sourceMap`. Release any retained format
+with `format.dispose()` before capturing another one. The module-level
+`makeSourceFormat` uses the engine returned by `await init()`. On older WASM
+modules, `supportsSourceFormatCapture` is false and capture throws a
+`ParseError` with code `sourceFormatCaptureUnavailable`.
+
 ## Source-format PDFs
 
 `compileSourcePdf(request)` runs a TeX job from a saved Latech format and paints
-its actual shipouts. Create the `.ltf` with `latech make-format` at the matching
+its actual shipouts. Create the `.ltf` with `makeSourceFormat` or `latech make-format` at the matching
 core revision. The format supplies its saved input mode and initialization state.
 The caller supplies the job's source, packages, font resources, and optional
 dvips headers and vector EPS figures through a virtual project. The format
@@ -144,7 +200,9 @@ try {
 }
 ```
 
-`source` and `files` values accept JavaScript strings or original UTF-8 bytes.
+`source` and `files` accept JavaScript strings or `Uint8Array` views.
+Unicode formats require UTF-8. Classic-byte formats read each input byte
+directly, including non-UTF-8 bytes in the main file and included sources.
 `format.bytes` and `binaryFiles` values are `Uint8Array` views. TeX searches
 relative to the requesting file and then through up to 64 ordered `searchRoots`.
 The targets in `fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`
@@ -176,7 +234,7 @@ In the dvips backend, `eps` grants exact `PSfile` names, such as
 paints the same original bytes. Supply `special.pro` in `psHeaders`. Direct
 `PSfile` specials can also use an EPS in `binaryFiles`.
 
-Source-format jobs share the 1 MiB JSON control and 32 MiB result limits with
+Source PDF jobs share the 1 MiB JSON control and 32 MiB result limits with
 the other APIs. Inline jobs and retained formats up to 64 MiB share a 64 MiB
 budget for the format, source and resources. The project can supply up to
 1,024 virtual files in addition to the main input and format.
@@ -216,6 +274,12 @@ After both allocations, write JSON at `latech_input_ptr()` and job bytes at
 `{offset, byteLength}` within the job bytes. The main and virtual text inputs
 take those ranges or JSON strings. Call `latech_execute()` once, then read the
 ordinary JSON envelope and binary result. The upload belongs to that request.
+
+For capture, check `latech_source_capture_abi_version() === 1` in addition
+to the source ABI. Use the same job upload with operation `makeSourceFormat`
+and omit `format`. The JSON result contains `path`, `inputMode`, `tokenCount`,
+and `sourceMap`. Copy the snapshot from `latech_binary_ptr()` using
+`latech_binary_len()` before the next request.
 
 For large retained formats, detect
 `latech_source_format_upload_abi_version() === 1` and get the format byte limit

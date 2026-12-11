@@ -4,10 +4,9 @@ use std::{
 };
 
 use latech_core::{
-    BUNDLED_FONT, CatCode, CompileError, Font, Lexer, LineIndex, LintPolicy, MathOptions,
-    RasterMathOptions, Severity, SourceMap, TexEngine, TexInteractionMode, TexTokenKind,
-    compile_with_provider, encode_png_rgba, lint, parse, render_math_raster_with_font,
-    render_math_with_font,
+    BUNDLED_FONT, CompileError, Font, Lexer, LineIndex, LintPolicy, MathOptions, RasterMathOptions,
+    Severity, SourceMap, TexEngine, TexInteractionMode, TexTokenKind, compile_with_provider,
+    encode_png_rgba, lint, parse, render_math_raster_with_font, render_math_with_font,
 };
 use latech_host as files;
 mod bibtex;
@@ -15,11 +14,12 @@ mod font_glyph;
 mod font_input;
 mod native_format;
 mod source_pdf;
+mod texmf;
 mod type1_glyph;
 
 const TYPE1_HELP: &str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n";
-const SOURCE_PDF_HELP: &str = "\nExecuted source pages:\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [-I directory] [--texmf-tree directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts from explicit bindings or indexed TeX Live resources.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
-const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition or \\setbox, a missing value in an integer assignment or operand to \\number or \\romannumeral, an improper alphabetic constant, an invalid operand for \\the or \\showthe, a glue order above filll, a standalone last-item query, an out-of-range file stream index, a horizontal box assigned to an insertion class, infinite shrink on an insertion skip, an occupied box 255 before page output or after an output routine, an out-of-range scanned dimension, a missing dimension number, an invalid dimension or glue unit, an ambiguous math fraction, insufficient math fonts, an extra closing brace at the outer level of a formula, an improper outer display alignment, an improper \\setbox or missing $$ after a display alignment, a missing second math shift after a display, \\eqno or \\leqno outside math, a missing math delimiter, an unmatched outer \\right or \\middle, infinite paragraph glue shrinkage, an invalid TeX font at-size, or a missing or malformed TeX font metric. During initex it can also continue after a bad token, nonletter, duplicate, or late load for \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format jobs, and source-pdf jobs.\n";
+const SOURCE_PDF_HELP: &str = "\nExecuted source pages:\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts from explicit bindings or indexed TeX Live resources.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
+const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition or \\setbox, a missing integer in an assignment or after \\penalty, \\number, or \\romannumeral, an improper alphabetic constant, an invalid operand for \\the or \\showthe, a glue order above filll, a standalone last-item query, an out-of-range file stream index, a horizontal box assigned to an insertion class, infinite shrink on an insertion skip, an occupied box 255 before page output or after an output routine, an out-of-range scanned dimension, a missing dimension number, an invalid dimension or glue unit, an ambiguous math fraction, insufficient math fonts, an extra closing brace at the outer level of a formula, an improper outer display alignment, an improper \\setbox or missing $$ after a display alignment, a missing second math shift after a display, \\eqno or \\leqno outside math, a missing math delimiter, an unmatched outer \\right or \\middle, infinite paragraph glue shrinkage, an invalid TeX font at-size, or a missing or malformed TeX font metric. During initex it can also continue after a bad token, nonletter, duplicate, or late load for \\patterns. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format jobs, and source-pdf jobs.\n";
 
 fn parse_interaction_option(
     option: &str,
@@ -127,13 +127,6 @@ fn report_project_messages<'a>(
     }
 }
 
-fn initialization_output_allowed(engine: &TexEngine<'_>, kind: TexTokenKind) -> bool {
-    matches!(
-        kind,
-        TexTokenKind::Space | TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup)
-    ) || engine.is_paragraph_end_primitive(kind)
-}
-
 fn print_expanded_token(engine: &TexEngine<'_>, token: latech_core::TexToken) {
     let kind = match token.kind {
         TexTokenKind::Control(id) => format!("Control({:?})", engine.name(id)),
@@ -194,7 +187,7 @@ fn run_source_format(
     }
     loop {
         let error = match engine.next() {
-            Ok(Some(token)) if initialization_output_allowed(&engine, token.kind) => continue,
+            Ok(Some(token)) if engine.initialization_output_allowed(token.kind) => continue,
             Ok(Some(token)) => {
                 let kind = match token.kind {
                     TexTokenKind::Control(id) => {
@@ -731,7 +724,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             match engine.next() {
                 Ok(Some(token)) => {
                     if initialization {
-                        if initialization_output_allowed(&engine, token.kind) {
+                        if engine.initialization_output_allowed(token.kind) {
                             continue;
                         }
                         let kind = match token.kind {

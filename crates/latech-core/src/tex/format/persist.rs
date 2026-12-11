@@ -11,7 +11,12 @@ impl TexFormat {
     /// Encode the snapshot with its original capture provenance and its
     /// selected replay profile, using the current native wire version.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
-        let mut writer = Encoder::new();
+        self.to_bytes_with_limit(super::super::format_io::MAX_NATIVE_FORMAT_BYTES)
+    }
+
+    /// Enforce a host's smaller transport budget during encoding.
+    pub fn to_bytes_with_limit(&self, limit: usize) -> Result<Vec<u8>, String> {
+        let mut writer = Encoder::with_byte_limit(limit);
         writer.raw(&[0; envelope::HEADER_BYTES])?;
         self.encode_payload(&mut writer)?;
         let mut bytes = writer.finish();

@@ -10,9 +10,10 @@ use latech_host::bibtex::{FileJob, write_bibliography};
 
 pub(super) const HELP: &str = "
 Bibliography:
-  latech bibtex <job.aux> [-I directory] [--texmf-tree directory] [-o output.bbl] [--min-crossrefs count]
+  latech bibtex <job.aux> [-I directory] [--texlive-root directory] [--texmf-tree directory] [-o output.bbl] [--min-crossrefs count]
   Read AUX, BIB, and BST files. Write the BBL and a BLG job log.
   Search the job directory, then the supplied -I directories and TeX Live filename databases.
+  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.
   The BBL defaults to job.bbl. The BLG always follows the AUX file name.
   The default cross-reference threshold is 2.
 ";
@@ -33,15 +34,14 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     }
     let mut output = None;
     let mut include_directories = Vec::new();
-    let mut texmf_trees = Vec::new();
+    let mut tree_paths = crate::texmf::TreePaths::default();
     let mut min_crossrefs = 2;
     while let Some(option) = args.next() {
         match option.to_str() {
             Some("-I") => include_directories
                 .push(PathBuf::from(args.next().ok_or("-I requires a directory")?)),
-            Some("--texmf-tree") => texmf_trees.push(PathBuf::from(
-                args.next().ok_or("--texmf-tree requires a directory")?,
-            )),
+            Some("--texmf-tree") => tree_paths.add_tree(args.next())?,
+            Some("--texlive-root") => tree_paths.add_installation(args.next())?,
             Some("-o") => {
                 if output.is_some() {
                     return Err("-o may be given once".into());
@@ -66,7 +66,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         auxiliary: &auxiliary,
         output: &output,
         include_directories: &include_directories,
-        texmf_trees: &texmf_trees,
+        texmf_trees: tree_paths.paths(),
         min_crossrefs,
     })?;
     for diagnostic in report.diagnostics {

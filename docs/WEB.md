@@ -28,6 +28,74 @@ The preview serves the app files and their generated runtime modules on
 to choose a different port, or use `0` to let the OS choose one. The server
 prints both URLs and its process ID. Press Ctrl+C when finished.
 
+## Create a format in the browser
+
+The [TypeScript API](../packages/latech-math/README.md#create-and-save-a-tex-format)
+can run TeX initialization and return a `.ltf` file in the browser. The
+Workbench interface loads existing snapshots. To create one with the local
+preview, run this code in a JavaScript module on the preview origin.
+
+```javascript
+import { createLatechMath } from "/latech-math/dist/index.js";
+
+const engine = await createLatechMath();
+try {
+	if (!engine.supportsSourceFormatCapture) throw new Error("Rebuild the WASM module");
+	const snapshot = engine.makeSourceFormat({
+		source: String.raw`\catcode123=1 \catcode125=2 \catcode35=6 \dump`,
+		outputPath: "kernel.ltf",
+	});
+	const link = document.createElement("a");
+	link.download = snapshot.path;
+	link.href = URL.createObjectURL(new Blob([snapshot.bytes]));
+	link.click();
+	setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+} finally {
+	engine.dispose();
+}
+```
+
+This minimal format sets the category codes for braces and macro parameters.
+To reuse the snapshot in memory, call `engine.loadSourceFormat(snapshot)`
+before disposing the engine. Supply any initialization files as virtual inputs.
+For long jobs, run the synchronous capture in a dedicated worker.
+
+### Build a stock LaTeX format
+
+The same call can initialize an unmodified TeX Live `pdflatex.ini`. Supply the
+installation's [initialization inputs](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+as virtual files. Preserve the original bytes of patterns and encodings. Some
+hyphenation files contain non-UTF-8 text. Put font metrics in `binaryFiles`.
+The browser reads only the inputs you provide.
+
+```javascript
+// files and binaryFiles are records of virtual paths to Uint8Array views.
+const { "pdflatex.ini": source, ...dependencies } = files;
+const snapshot = engine.makeSourceFormat({
+	path: "pdflatex.ini",
+	source,
+	files: dependencies,
+	binaryFiles,
+	pdftexCompat: true,
+	maxTokens: 512_000_000,
+});
+const format = engine.loadSourceFormat(snapshot);
+try {
+	// Supply the document's class, packages, font programs and fontMap here.
+	const result = format.compileSourcePdf(documentJob);
+	console.log(result.pageCount);
+} finally {
+	format.dispose();
+}
+```
+
+Initialization has a default budget of 64 million tokens. The full TeX Live
+2026 example needed about 511 million. Its roughly 81 MB snapshot exceeds the
+inline job limit. Use `loadSourceFormat` to retain it separately or save the
+bytes and load them in another session. Capture accepts up to 64 MiB of
+inputs and returns up to 96 MiB of snapshot data. Ordinary PDF and JSON
+responses retain their separate 32 MiB limits.
+
 ## Source-format Workbench projects
 
 The Workbench's **Source format** profile takes a saved [native `.ltf`](NATIVE-FORMAT.md)

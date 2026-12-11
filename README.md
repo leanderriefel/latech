@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**50 of 85 milestones verified (59% overall).** Each item separated by `·`
+**53 of 85 milestones verified (62% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code.
@@ -15,20 +15,22 @@ works on representative inputs using the published code.
 | --- | ---: | --- | --- |
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion and registers · Paragraph and page building · TeX math lists and TFM metrics · Versioned saved formats | Full TRIP and e-TRIP passes · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
 | [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 56% (5/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) | Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
-| [Native compiler CLI](docs/SOURCE-PDF.md) | 71% (5/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · One-command multi-pass builds | TeX distribution-style resource discovery · Packaged cross-platform releases |
+| [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · One-command multi-pass builds · Resource discovery from a TeX Live installation | Packaged cross-platform releases |
 | [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1, and Type 1 fonts · PNG, JPEG, and imported PDF pages · Unicode text extraction · Native unhinted rasterization and PNG/PDF compression · Native magnification and physical origins | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 71% (5/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules | Full source syntax coverage · Broader package-aware diagnostics |
-| [Language server](docs/EDITOR.md) | 63% (5/8) | Incremental UTF-16 edits · Background diagnostics and PDF commands · Definitions, references, and rename · Completion, fixes, and semantic token deltas · Scoped citation navigation | Full workspace symbol index · Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
-| [Full browser and Node library](packages/latech-math/README.md) | 44% (4/9) | PDF builds from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps | In-browser kernel initialization · Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
+| [Language server](docs/EDITOR.md) | 75% (6/8) | Incremental UTF-16 edits · Background diagnostics and PDF commands · Definitions, references, and rename · Completion, fixes, and semantic token deltas · Scoped citation navigation · Workspace symbols in open and closed files | Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
+| [Full browser and Node library](packages/latech-math/README.md) | 56% (5/9) | PDF builds from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps · In-browser kernel initialization | Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
 | [Browser Workbench](docs/WEB.md) | 83% (5/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Persistent source-format bundles · Automatic reference and bibliography reruns | Cross-browser project checks |
 | [Fast Math](packages/latech-fast-math/README.md) | 71% (5/7) | Synchronous MathML API with zero runtime dependencies · Common math, matrices, fixed-column arrays, and alignment · Browser playground · Local expression benchmark · Scoped user macros and broader command coverage | Array rules, spanning cells, and matrix controls · Matched-feature comparisons across browsers |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 43% (3/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes | Safe incremental TeX execution · Allocation and peak memory budgets · Equal-output native engine comparisons · Cross-engine performance targets on the shared corpus |
 
 Latech can save TeX Live 2026's unmodified `pdflatex.ini` as a reusable format.
-Use `make-format pdflatex.ini --pdftex-compat` with the
+Use `make-format pdflatex.ini --pdftex-compat --texlive-root <directory>` with the
 [TeX Live paths and token budget](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
 to let LaTeX select the PDF driver for ordinary documents.
+The [browser and Node library](docs/WEB.md#create-a-format-in-the-browser)
+can also initialize the kernel directly from virtual source files and font metrics.
 
 The compiler now handles structured articles: titles, headings, styled paragraphs,
 lists, simple tables, forward references, mathematical boxes with matrices, accents, limits, and scalable delimiters, scoped macros,
@@ -241,7 +243,8 @@ vim.lsp.enable('latech')
 The server applies incremental UTF-16 edits, caches source analysis, and publishes
 immediate structural diagnostics plus compiler errors from a debounced worker.
 Navigation and rename follow literal project dependencies with conservative scope
-resolution; workspace symbol search covers open buffers.
+resolution. Workspace search indexes open buffers and closed TeX and bibliography
+files in local workspace folders. See the [index limits](docs/EDITOR.md#workspace-symbols).
 `latech.compile` renders a snapshot of the open buffers to an explicit absolute
 output path. It can use the configured root's saved kernel and paint resources.
 The [editor documentation](docs/EDITOR.md) includes the command's JSON arguments

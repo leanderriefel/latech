@@ -29,6 +29,7 @@ mod semantic_tokens;
 mod server_transport;
 mod source_profile;
 mod uri;
+mod workspace;
 use compiler::CompileQueue;
 use json::ToJson;
 use protocol::{
@@ -1296,6 +1297,7 @@ struct Document {
     semantic_token_identity: Rc<()>,
     bibliography_overlay: Option<Rc<str>>,
     citation_syntax: OnceCell<CitationSyntax>,
+    workspace_declarations: OnceCell<Arc<workspace::Declarations>>,
 }
 
 impl Document {
@@ -1320,6 +1322,7 @@ impl Document {
             semantic_token_identity: Rc::new(()),
             bibliography_overlay,
             citation_syntax: OnceCell::new(),
+            workspace_declarations: OnceCell::new(),
         }
     }
 
@@ -1490,6 +1493,7 @@ fn apply_changes(
         }
     }
     document.text = candidate.into();
+    document.workspace_declarations.take();
     document.line_starts = line_starts(&document.text);
     if let Some(overlay) = &mut document.bibliography_overlay {
         *overlay = Rc::from(document.text.as_ref());
@@ -1916,16 +1920,19 @@ fn command_docs(name: &str) -> Option<&'static str> {
 }
 
 fn definition_category(document: &Document, span: Span) -> &'static str {
-    let before = document
-        .syntax
+    binding_category(&document.text, &document.syntax, span)
+}
+
+fn binding_category(text: &str, syntax: &SyntaxTree, span: Span) -> &'static str {
+    let before = syntax
         .tokens
         .partition_point(|token| token.span.start < span.start);
-    let command = document.syntax.tokens[..before]
+    let command = syntax.tokens[..before]
         .iter()
         .rfind(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment));
     match command
         .filter(|token| token.kind == TokenKind::Command)
-        .map(|token| &document.text[token.span.start..token.span.end])
+        .map(|token| &text[token.span.start..token.span.end])
     {
         Some("\\font") => "Font control sequence",
         Some("\\newbox") => "Box register",
@@ -2154,71 +2161,14 @@ fn workspace_edit(uri: &str, edits: Value) -> Value {
 }
 
 fn document_symbols(document: &Document) -> Value {
-    let symbols: Vec<_> = document
-        .syntax
-        .symbols
-        .iter()
-        .filter_map(|s| {
-            let kind = match s.kind {
-                SymbolKind::MacroDefinition => {
-                    if definition_category(document, s.span) == "Control sequence" {
-                        12
-                    } else {
-                        13
-                    }
-                }
-                SymbolKind::LabelDefinition => 20,
-                SymbolKind::EnvironmentDefinition => 5,
-                SymbolKind::Section => 2,
-                _ => return None,
-            };
-            let range = document.range(s.span)?;
-            Some(json!({"name": s.name, "kind": kind, "range": range, "selectionRange": range}))
+    let symbols: Vec<_> = workspace::tex_declarations(&document.text, &document.syntax)
+        .filter_map(|(kind, span)| {
+            let range = document.range(span)?;
+            let name = &document.text[span.start..span.end];
+            Some(json!({"name": name, "kind": kind, "range": range, "selectionRange": range}))
         })
         .collect();
     json!(symbols)
-}
-
-fn workspace_symbols(documents: &HashMap<String, Document>, query: &str) -> Value {
-    let query = query.to_lowercase();
-    let mut found = Vec::new();
-    for (uri, document) in documents {
-        for symbol in &document.syntax.symbols {
-            let kind = match symbol.kind {
-                SymbolKind::MacroDefinition => {
-                    if definition_category(document, symbol.span) == "Control sequence" {
-                        12
-                    } else {
-                        13
-                    }
-                }
-                SymbolKind::EnvironmentDefinition => 5,
-                SymbolKind::LabelDefinition => 20,
-                SymbolKind::Section => 2,
-                _ => continue,
-            };
-            if !symbol.name.to_lowercase().contains(&query) {
-                continue;
-            }
-            if let Some(range) = document.range(symbol.span) {
-                found.push((
-                    symbol.name.to_lowercase(),
-                    uri.clone(),
-                    range.start.line,
-                    json!({"name": symbol.name, "kind": kind,
-                        "location": {"uri": uri, "range": range}}),
-                ));
-            }
-        }
-    }
-    found.sort_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
-    json!(
-        found
-            .into_iter()
-            .take(256)
-            .map(|(_, _, _, value)| value)
-            .collect::<Vec<_>>()
-    )
 }
 
 fn selection_ranges(document: &Document, positions: &[Position]) -> Option<Value> {
@@ -2456,16 +2406,6 @@ fn handle_request(
     semantic_tokens: &mut semantic_tokens::Cache,
     request: Request,
 ) -> Response {
-    if request.method == "workspace/symbol" {
-        return match request.params.get("query").and_then(Value::as_str) {
-            Some(query) => Response::new_ok(request.id, workspace_symbols(documents, query)),
-            None => Response::new_err(
-                request.id,
-                ErrorCode::InvalidParams as i32,
-                "missing query".into(),
-            ),
-        };
-    }
     let Some(uri) = uri_param(&request.params) else {
         return Response::new_err(
             request.id,
@@ -2581,6 +2521,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "documentLinkProvider": {"resolveProvider": false},
         "documentSymbolProvider": true,
         "workspaceSymbolProvider": true,
+        "workspace": {"workspaceFolders": {"supported": true, "changeNotifications": true}},
         "selectionRangeProvider": true,
         "foldingRangeProvider": true,
         "executeCommandProvider": {"commands": ["latech.compile"]},
@@ -2590,6 +2531,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let mut documents = HashMap::new();
     let mut project = Project::default();
+    let mut workspace = workspace::Worker::new(output.clone());
     let mut semantic_tokens = semantic_tokens::Cache::new(options.output.max_nodes);
     let versions: VersionMap = Arc::new(Mutex::new(VersionState::default()));
     let compiler_queue = CompileQueue::default();
@@ -2634,6 +2576,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let Message::Request(request) = message else {
                         unreachable!()
                     };
+                    workspace.initialize(&request.params);
                     output.respond(Response::new_ok(
                         request.id,
                         json!({"capabilities": capabilities}),
@@ -2646,6 +2589,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         unreachable!()
                     };
                     commands.cancel_all();
+                    workspace.cancel_all();
                     versions.lock().expect("version state lock").latest.clear();
                     compiler_queue.close();
                     output.respond(Lifecycle::shutdown_result(request.id))?;
@@ -2661,6 +2605,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Message::Request(request) => {
                         if request.method == "workspace/executeCommand" {
                             if let Err(response) = commands.submit(&documents, request) {
+                                output.respond(response)?;
+                            }
+                        } else if request.method == "workspace/symbol" {
+                            if let Err(response) = workspace.submit(&documents, request) {
                                 output.respond(response)?;
                             }
                         } else {
@@ -2683,6 +2631,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Message::Notification(message) => {
                         if message.method == "$/cancelRequest" {
                             commands.cancel(&message.params);
+                            workspace.cancel(&message.params);
+                        } else if message.method == "workspace/didChangeWorkspaceFolders" {
+                            workspace.change_folders(&message.params);
                         } else {
                             let may_reload_source = matches!(
                                 message.method.as_str(),
@@ -2716,6 +2667,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // threads are detached on error because blocking peer IO is uncancellable.
         output.abort();
     }
+    workspace.stop();
     let command_result = commands.stop();
     let compiler_result = compiler_thread
         .join()

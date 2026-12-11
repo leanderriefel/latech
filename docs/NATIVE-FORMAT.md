@@ -14,15 +14,19 @@ decide when its source or binary dependencies require fresh initialization.
 
 Run these commands in a fresh writable directory with the release binary on
 your PATH. Copy the initialization file so that the kernel can write
-`texsys.aux` beside it. Adjust the two tree paths for your installation.
+`texsys.aux` beside it. Set `$texlive` to your installation directory.
 
 ```powershell
-$dist = 'D:/texlive/2026/texmf-dist'
-$var = 'D:/texlive/2026/texmf-var'
-Copy-Item -LiteralPath "$dist/tex/latex/tex-ini-files/pdflatex.ini" -Destination ./pdflatex.ini
+$texlive = 'D:/texlive/2026'
+Copy-Item -LiteralPath "$texlive/texmf-dist/tex/latex/tex-ini-files/pdflatex.ini" -Destination ./pdflatex.ini
 latech make-format pdflatex.ini --pdftex-compat --max-tokens 512000000 `
-  --texmf-tree $var --texmf-tree $dist -o pdflatex.ltf
+  --texlive-root $texlive -o pdflatex.ltf
 ```
+
+For separate trees, replace `--texlive-root $texlive` with
+`--texmf-tree $var --texmf-tree $dist`. Set `$var` and `$dist` to the directories
+with the generated and distribution indexes. See
+[TeX Live search order](SOURCE-PDF.md#choose-a-tex-live-installation).
 
 The TeX Live 2026 run read the installed PDF configuration, kernel,
 Babel hyphenation patterns and first-aid code through the kernel's own
@@ -42,7 +46,7 @@ This paragraph includes a formula, $a^2+b^2=c^2$, and a second line.
 
 ```powershell
 latech source-pdf article.tex --format pdflatex.ltf `
-  --texmf-tree $var --texmf-tree $dist --managed-output article.aux `
+  --texlive-root $texlive --managed-output article.aux `
   --max-tokens 32000000 -o article.pdf
 ```
 

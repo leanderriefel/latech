@@ -1,6 +1,6 @@
 use super::{HELP, load, read_source_snapshot, validate_tree_outputs};
 use latech_core::BinarySource;
-use latech_host::{LocalFiles, TexLiveTree};
+use latech_host::LocalFiles;
 use std::{error::Error, ffi::OsString, fs, path::PathBuf, process::ExitCode, rc::Rc};
 
 pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
@@ -13,7 +13,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
     let directory = input.parent().ok_or("format job input has no parent")?;
     let mut files = LocalFiles::new(directory);
     let mut roots = 0;
-    let mut trees = Vec::<Rc<TexLiveTree>>::new();
+    let mut tree_paths = crate::texmf::TreePaths::default();
     let mut budget = None;
     let mut interaction = None;
     let mut typeset = false;
@@ -27,17 +27,8 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
                 files.add_root(path);
                 roots += 1;
             }
-            Some("--texmf-tree") if trees.len() < 16 => {
-                let path = fs::canonicalize(
-                    args.next()
-                        .ok_or("--texmf-tree requires a directory containing ls-R")?,
-                )?;
-                if !trees.iter().any(|tree| tree.root() == path) {
-                    let tree = Rc::new(TexLiveTree::from_directory(&path)?);
-                    files.add_texmf_tree(Rc::clone(&tree));
-                    trees.push(tree);
-                }
-            }
+            Some("--texmf-tree") => tree_paths.add_tree(args.next())?,
+            Some("--texlive-root") => tree_paths.add_installation(args.next())?,
             Some("--managed-output") => {
                 let path = PathBuf::from(args.next().ok_or("--managed-output requires a path")?);
                 files.manage_output(&directory.join(path))?;
@@ -59,6 +50,10 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
         }
     }
 
+    let trees = tree_paths.load()?;
+    for tree in &trees {
+        files.add_texmf_tree(Rc::clone(tree));
+    }
     let snapshot = fs::canonicalize(snapshot)?;
     let (format, byte_len) = load(&snapshot)?;
     let source = read_source_snapshot(&input, format.input_mode())?;

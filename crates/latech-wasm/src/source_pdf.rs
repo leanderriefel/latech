@@ -24,7 +24,7 @@ use crate::{
 };
 
 const MAX_SOURCE_INPUT: usize = 64 * 1024 * 1024;
-const MAX_FORMAT_INPUT: usize = 96 * 1024 * 1024;
+pub(super) const MAX_FORMAT_INPUT: usize = 96 * 1024 * 1024;
 const MAX_FORMAT_DECODE_ALLOCATION: usize = 128 * 1024 * 1024;
 const MAX_SOURCE_TOKENS: usize = 32_000_000;
 const MAX_SEARCH_ROOTS: usize = 64;
@@ -392,6 +392,8 @@ impl FormatReference<'_> {
     }
 }
 
+mod capture;
+pub(super) use capture::capture;
 mod files;
 mod passes;
 use files::ProjectFiles;
@@ -416,6 +418,24 @@ fn resource_map(options: &Object, name: &str) -> Result<BTreeMap<String, String>
 fn source_error(error: CompileError, map: &mut SourceMap) -> BridgeError {
     map.generated_files.clear();
     project_error_with_expansions(error, map, false)
+}
+
+fn token_budget(options: &Object, maximum: usize) -> Result<Option<usize>, BridgeError> {
+    options
+        .get("maxTokens")
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|count| usize::try_from(count).ok())
+                .filter(|count| (1..=maximum).contains(count))
+                .ok_or_else(|| {
+                    failure(
+                        "options",
+                        format!("maxTokens must be an integer in 1..{maximum}"),
+                    )
+                })
+        })
+        .transpose()
 }
 
 fn paper_options(options: &Object) -> Result<SourcePdfOptions, BridgeError> {
@@ -509,22 +529,7 @@ pub(super) fn compile(
         FormatReference::Uploaded(path, data)
     };
     let (format_path, format_byte_len) = requested.identity();
-    let source = options.get("source").ok_or_else(|| {
-        failure(
-            "request",
-            "source must be text or describe an uploaded byte range",
-        )
-    })?;
-    let source = input.text(source, &path)?;
-    let mut files = ProjectFiles::new(options, &mut input, &path, source, format_path)?;
-    let max_tokens = match options.get("maxTokens") {
-        Some(value) => value
-            .as_u64()
-            .and_then(|count| usize::try_from(count).ok())
-            .filter(|count| (1..=MAX_SOURCE_TOKENS).contains(count))
-            .ok_or_else(|| failure("options", "maxTokens must be an integer in 1..32000000"))?,
-        None => MAX_TOKEN_BUDGET,
-    };
+    let max_tokens = token_budget(options, MAX_SOURCE_TOKENS)?.unwrap_or(MAX_TOKEN_BUDGET);
     let mut paint = SourcePaintOptions {
         paper: paper_options(options)?,
         font_map: resource_map(options, "fontMap")?,
@@ -556,8 +561,10 @@ pub(super) fn compile(
         }
         _ => return Err(backend_error()),
     };
-    let mut passes = Passes::new(options, &path, &mut files)?;
     let format = requested.decode()?;
+    let (mut files, source) =
+        ProjectFiles::new(options, &mut input, &path, format_path, format.input_mode())?;
+    let mut passes = Passes::new(options, &path, &mut files)?;
     let input_mode = match format.input_mode() {
         TexInputMode::Unicode => "unicode",
         TexInputMode::ClassicBytes => "classic-bytes",
@@ -568,7 +575,7 @@ pub(super) fn compile(
         number += 1;
         let provider = next_pass.as_mut().unwrap_or(&mut files);
         let mut engine = format
-            .start_job_with_provider(source, &path, provider)
+            .start_job_with_source(source.clone(), provider)
             .map_err(|error| project_error_with_expansions(error, format.source_map(), false))?;
         engine
             .set_execution_token_budget(max_tokens)

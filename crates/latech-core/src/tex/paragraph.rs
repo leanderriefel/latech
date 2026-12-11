@@ -1054,6 +1054,7 @@ impl TexEngine<'_> {
             };
             let pre = match nodes.get(breakpoint.at) {
                 Some(BoxNode::Discretionary { pre, .. }) => pre.as_ref(),
+                Some(node @ BoxNode::Penalty { .. }) => std::slice::from_ref(node),
                 _ => &[],
             };
             // Consecutive forced breaks can occur inside the leading

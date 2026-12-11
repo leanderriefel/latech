@@ -27,12 +27,12 @@ Saved native formats retain the patterns and their shared box identities.
 
 Use `--rerun` for documents with labels, references or tables of contents.
 For example, after [saving a stock PDF format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format),
-run this command from the document directory. Adjust both TeX Live paths for
+run this command from the document directory. Adjust the TeX Live path for
 your installation.
 
 ```powershell
 latech source-pdf book.tex --format pdflatex.ltf --max-tokens 32000000 `
-  --texmf-tree D:/texlive/2026/texmf-var --texmf-tree D:/texlive/2026/texmf-dist `
+  --texlive-root D:/texlive/2026 `
   --managed-output book.aux --managed-output book.toc --rerun -o book.pdf
 ```
 
@@ -86,15 +86,26 @@ TeX Live is one source of font data, not a runtime requirement. Other directorie
 or absolute file paths work. The engine does not guess that a similarly named
 PFB implements a TFM's character slots. It does not automatically download data.
 
-For an installed LaTeX tree, `--texmf-tree D:/texlive/2026/texmf-dist` reads
-its `ls-R` filename database once and shares the index between initialization
-and the document job. The document directory and explicit `-I` roots take
-precedence. Ordered trees search `tex/latex` before `tex/generic` for text and
+### Choose a TeX Live installation
+
+Pass `--texlive-root D:/texlive/2026` to `source-pdf`, `make-format`,
+`run-format --format` or `bibtex`. Latech searches `texmf-var` first for generated
+files such as the aggregate font map, then `texmf-dist` for packages, fonts,
+encodings and other installed resources. Both directories must resolve inside
+the installation and contain a valid `ls-R` filename database. Latech reads
+the indexes directly. It does not launch TeX or search the system for an installation.
+
+For a split installation, pass `--texmf-tree` for each indexed directory.
+You can mix both options in search order. For example, put
+`--texmf-tree D:/my-texmf` before `--texlive-root D:/texlive/2026` to search
+a custom tree first. Latech keeps the first occurrence of each canonical
+directory and accepts up to 16 distinct trees after expansion.
+
+The document directory and explicit `-I` roots take precedence for TeX source
+and metrics. Each tree searches `tex/latex` before `tex/generic` for text and
 `fonts/tfm` for metrics. An equal-priority match to distinct files requires a
-more specific path or `-I` root. To discover the installed font map, also pass
-`--texmf-tree D:/texlive/2026/texmf-var`. The generated aggregate map typically
-lives in `texmf-var`, while the programs, encodings, and dvips headers live in
-`texmf-dist`.
+more specific path or `-I` root. Initialization and the document job share
+the same indexes.
 
 An installed configuration can select additional hyphenation languages. The
 exercised default TeX Live tree reaches its ancient Greek patterns, which
