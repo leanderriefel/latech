@@ -230,6 +230,8 @@ impl TexEngine<'_> {
             self.extra_replay_shared(tokens, frozen, origin)
         } else if self.expand_font_value(first)? {
             Ok(())
+        } else if self.recover_improper_auxiliary(first)? {
+            self.push_decimal(0, origin)
         } else if let Some((kind, value)) = self.internal_measurement(first, origin)? {
             self.push_measurement(kind, value, origin)
         } else {

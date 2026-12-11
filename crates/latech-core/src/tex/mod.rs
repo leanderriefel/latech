@@ -1261,6 +1261,15 @@ impl<'a> TexEngine<'a> {
             if self.prepare_alignment_display_token(token, frozen)? {
                 continue;
             }
+            if matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
+                && self.groups.last().map(|group| group.kind) == Some(GroupKind::Explicit)
+                && let Some(recovery) = self.runtime.active_error_recovery()
+            {
+                self.box_execution_boundary(token.origin)?;
+                self.report_extra_explicit_group_brace(recovery, token.origin)?;
+                self.alignment_increment_brace_depth();
+                continue;
+            }
             if !frozen
                 && let Some(recovery) = self.runtime.active_error_recovery()
                 && self

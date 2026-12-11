@@ -1281,13 +1281,16 @@ fn scaled_ratio(value: i64, divisor: i64, scale: i64) -> (i64, i64) {
 #[derive(Default)]
 struct TextRun {
     baseline: i64,
-    size: i64,
-    anchor: f64,
+    font_size: i64,
+    anchor: i64,
     next_sp: i64,
     offset: i64,
 }
 
 impl TextRun {
+    // Both the PDF font size (bp) and glyph advance (em) have four decimals.
+    const ANCHOR_SCALE: i64 = 10_000 * 10_000;
+
     // Keep each glyph independently paintable while applying the selected
     // precision to its line origin. TJ corrections use thousandths of an em.
     fn position(
@@ -1303,23 +1306,30 @@ impl TextRun {
             return Err("PDF font size rounds to zero at four decimal places".into());
         }
         let (adjust, distance) = scaled_ratio(x - self.next_sp, font_sp, 1000);
-        if self.size != size || self.baseline != baseline || adjust.abs() >= 32_768 {
+        if self.font_size == 0 || self.baseline != baseline || adjust.abs() >= 32_768 {
             let scale = 10_i64.pow(u32::from(digits));
             let (origin, represented) = scaled_ratio(x, HUNDRED_BP, 100 * scale);
-            self.anchor = origin as f64 / scale as f64;
+            self.anchor = origin * (Self::ANCHOR_SCALE / scale);
             self.next_sp = represented;
             self.offset = 0;
-            self.size = size;
             self.baseline = baseline;
         } else {
+            // Tf preserves the text position. Close the old em offset in bp
+            // before applying the next TJ adjustment in the new font size.
+            if self.font_size != font_size {
+                self.anchor += self.offset * self.font_size;
+                self.offset = 0;
+            }
             self.next_sp += distance;
             self.offset += adjust * 10;
         }
+        self.font_size = font_size;
         let shift = self.offset;
         let (width, represented) = scaled_ratio(advance, font_sp, 10_000);
         self.next_sp += represented;
         self.offset += width;
-        Ok((PdfNumber::Decimal(self.anchor), shift))
+        let anchor = self.anchor as f64 / Self::ANCHOR_SCALE as f64;
+        Ok((PdfNumber::Decimal(anchor), shift))
     }
 }
 

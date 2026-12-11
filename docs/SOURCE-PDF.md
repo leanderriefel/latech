@@ -148,9 +148,11 @@ A later assignment leaves output precision unchanged. With no assignment,
 the register reads as 3 and the writer keeps its original precision.
 
 Font sizes use four decimal places. Text positioning starts from a rounded
-origin and preserves relative spacing between glyphs. At low precision,
-thin rules can become device hairlines. The writer rejects a page dimension
-that rounds to zero.
+origin and preserves relative spacing between glyphs. Changing font size
+on the same baseline keeps the current text position. The writer accounts
+for the previous glyph advances at the old size before applying spacing
+at the new size. At low precision, thin rules can become device hairlines.
+The writer rejects a page dimension that rounds to zero.
 
 `\pdfpkresolution` is a scoped integer. On the first shipout in explicit
 PDF mode, a zero value becomes 72. This setting does not affect vector

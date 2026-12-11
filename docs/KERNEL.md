@@ -252,6 +252,11 @@ expansion. This also applies to the second token of `\expandafter`. Names
 with no binding history still reach frontend dispatch or an unsupported
 command error. The restoration history is local to the job.
 
+When `\begingroup` is the innermost open group, recovery reports and
+discards a stray closing brace. Local assignments stay in effect. The
+matching `\endgroup` restores the saved state and releases pending
+`\aftergroup` tokens in order. Strict execution stops at the stray brace.
+
 An assignment to `\spacefactor` accepts 1 through 32767 in horizontal mode.
 In recovery mode, an out-of-range value reports `Bad space factor` and
 retains the previous value. The assignment still consumes any pending
@@ -554,11 +559,17 @@ consume `take_shipped_pages`. Shipout walks nested lists in order and executes
 deferred open/write/close nodes. Filenames/stream indices and raw write tokens
 are captured when the node is built; write tokens expand with current meanings
 when shipped. Reused/copied boxes retain their nodes, and unshipped nodes do not
-perform I/O. Write expansion uses TeX's temporary mode-zero context: mode/inner
-queries and last-penalty/kern/skip values follow that temporary context, and
-inapplicable previous-depth/spacefactor queries fail. Output
-bytes remain staged and subject to host collision validation and successful-job
-publication. Native article compilation still rejects deferred output.
+perform I/O. Write expansion uses TeX's temporary mode zero. Queries for
+the current mode, the inner flag and the last penalty, kern or skip reflect
+that context. Output bytes remain staged until the host checks for collisions
+and the job succeeds. Native article compilation still rejects deferred output.
+
+Reading `\spacefactor` requires horizontal mode. Reading `\prevdepth`
+requires vertical mode. Both reads are invalid in math mode and during
+deferred write expansion. Strict execution stops on an invalid read.
+Recovery reports the error and substitutes the integer `0` for `\the`
+or `\showthe`. A numeric scan gets a zero dimension, so a dimension
+assignment needs no further unit.
 
 Source-profile `\special` appends a zero-size whatsit before expanding its
 operand, so last-node queries observe the actual special node. Its expanded

@@ -300,13 +300,14 @@ impl TexEngine<'_> {
     }
 
     pub(super) fn normal_source_paragraph(&mut self) {
-        for (index, value) in [(41019, 0), (41036, 1)] {
-            if self.count_value(index) != value {
-                self.set_count_value(index, value, false);
-            }
+        if self.count_value(41019) != 0 {
+            self.set_count_value(41019, 0, false);
         }
         if self.measurement_value(RegisterKind::Dimen, 42012).width != 0 {
             self.set_dimension_value(42012, 0, false);
+        }
+        if self.count_value(41036) != 1 {
+            self.set_count_value(41036, 1, false);
         }
         if !self.boxes.paragraphs.shape.is_empty() {
             self.set_paragraph_shape(Rc::from([]), false);

@@ -439,6 +439,52 @@ impl TexEngine<'_> {
         )
     }
 
+    /// TeX substitutes an integer zero for \the and \showthe, but a
+    /// dimension of zero for numeric scans, so no extra unit is read.
+    pub(super) fn recover_improper_auxiliary(
+        &mut self,
+        token: TexToken,
+    ) -> Result<bool, CompileError> {
+        use super::boxes::{Command as BoxCommand, SemanticMode};
+
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Ok(false);
+        };
+        let name = match self.primitive_meaning(token.kind) {
+            Some(Primitive::Box(BoxCommand::Spacefactor))
+                if !matches!(
+                    self.semantic_mode(),
+                    SemanticMode::Horizontal | SemanticMode::RestrictedHorizontal
+                ) =>
+            {
+                "spacefactor"
+            }
+            Some(Primitive::Box(BoxCommand::Prevdepth))
+                if !matches!(
+                    self.semantic_mode(),
+                    SemanticMode::Vertical | SemanticMode::InternalVertical
+                ) =>
+            {
+                "prevdepth"
+            }
+            _ => return Ok(false),
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Improper {}{name}", self.escape_prefix()),
+                help: concat!(
+                    "You can refer to \\spacefactor only in horizontal mode;\n",
+                    "you can refer to \\prevdepth only in vertical mode; and\n",
+                    "neither of these is meaningful inside \\write. So\n",
+                    "I'm forgetting what you said and using zero instead.",
+                ),
+            },
+            recovery,
+            token.origin,
+        )?;
+        Ok(true)
+    }
+
     pub(super) fn recover_invalid_internal_quantity(
         &mut self,
         token: TexToken,
@@ -755,6 +801,21 @@ impl TexEngine<'_> {
             },
             recovery,
             paragraph_end,
+        )
+    }
+
+    pub(super) fn report_extra_explicit_group_brace(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Extra }}, or forgotten {}endgroup", self.escape_prefix()),
+                help: EXTRA_RIGHT_BRACE_HELP,
+            },
+            recovery,
+            origin,
         )
     }
 
@@ -1295,6 +1356,8 @@ impl TexEngine<'_> {
             self.unread(first);
             let id = self.read_font_identity(origin)?;
             self.append_diagnostic_token(text, TexTokenKind::Font(id), origin)?;
+        } else if self.recover_improper_auxiliary(first)? {
+            text.push('0');
         } else if let Some((kind, value)) = self.internal_measurement(first, origin)? {
             text.push_str(&super::dimensions::measurement_text(kind, value));
         } else {

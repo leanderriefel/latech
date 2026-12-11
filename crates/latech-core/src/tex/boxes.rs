@@ -1238,6 +1238,11 @@ impl TexEngine<'_> {
         let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind) else {
             return Ok(None);
         };
+        if matches!(command, Command::Spacefactor | Command::Prevdepth)
+            && self.recover_improper_auxiliary(token)?
+        {
+            return Ok(Some(0));
+        }
         if command == Command::Prevdepth {
             if self.in_source_math() {
                 return Err(self
