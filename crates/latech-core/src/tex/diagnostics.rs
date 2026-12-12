@@ -15,6 +15,11 @@ pub(super) const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
 const MAX_JOB_DIAGNOSTIC_BYTES: usize = 16 * 1024 * 1024;
 const HALF_ERROR_LINE: usize = 50;
 const ERROR_LINE: usize = 79;
+
+/// WEB rewrites ^^ notation in the line buffer while scanning a control
+/// name. Keep only the visible suffix for each live input. The original
+/// source and byte positions are also used by the editor and remain intact.
+pub(super) type ControlContext = std::collections::VecDeque<(crate::Span, char)>;
 const RUNAWAY_WIDTH: usize = ERROR_LINE - 10;
 pub(super) const RUNAWAY_PREVIEW_TOKENS: usize = RUNAWAY_WIDTH + 1;
 const ERROR_LIMIT: u8 = 100;
@@ -219,6 +224,7 @@ pub(super) enum AlignmentError {
 }
 
 pub(super) enum BoxError {
+    HugePage,
     InsertionClass,
     OccupiedOutput,
     UnusedOutput,
@@ -423,6 +429,87 @@ impl TexEngine<'_> {
             .expect("outer recovery");
         let origin = token.origin;
         self.insert_before_outer(token, inserted, self.scanning_preamble())?;
+        self.report_outer_error(context, recovery, origin)
+    }
+
+    fn trace_runaway_read(
+        &mut self,
+        tokens: &[TexToken],
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        use super::expansion::DisplayToken;
+        let preview = self.runaway_display_preview(
+            std::iter::once(DisplayToken::Arrow)
+                .chain(tokens.iter().map(|token| DisplayToken::Token(token.kind))),
+            origin,
+        )?;
+        self.queue_execution_diagnostic_trace(format!("Runaway definition?\n{preview}"), origin)
+    }
+
+    pub(super) fn report_forbidden_read(
+        &mut self,
+        owner: Key,
+        tokens: &[TexToken],
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.trace_runaway_read(tokens, origin)?;
+        let name = self.converted_token(owner.token(), false, false);
+        self.streams
+            .read_context
+            .as_mut()
+            .expect("active read")
+            .inserted_close = true;
+        let result = self.report_outer_error(&format!("definition of {name}"), recovery, origin);
+        self.streams
+            .read_context
+            .as_mut()
+            .expect("active read")
+            .inserted_close = false;
+        result
+    }
+
+    pub(super) fn report_read_eof(
+        &mut self,
+        tokens: &[TexToken],
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.trace_runaway_read(tokens, origin)?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("File ended within {}read", self.escape_prefix()),
+                help: "This \\read has unbalanced braces.",
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_unbalanced_write(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Unbalanced write command".into(),
+                help: concat!(
+                    "On this page there's a \\write with fewer real {'s than }'s.\n",
+                    "I can't handle that very well; good luck.",
+                ),
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    fn report_outer_error(
+        &mut self,
+        context: &str,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         self.report_recovered_error(
             RecoverableError::BuiltIn {
                 message: format!("Forbidden control sequence found while scanning {context}"),
@@ -769,6 +856,49 @@ impl TexEngine<'_> {
         )
     }
 
+    #[cold]
+    pub(super) fn recover_extra_argument_brace(
+        &mut self,
+        token: TexToken,
+        fail_fast: &str,
+    ) -> Result<(), CompileError> {
+        let origin = token.origin;
+        let Some((recovery, key)) = self
+            .runtime
+            .active_error_recovery()
+            .and_then(|recovery| self.force_nonlong_macro_call().map(|key| (recovery, key)))
+        else {
+            return Err(self.source_map.error(origin, fail_fast));
+        };
+        // WEB macro_call inserts \par even for a long macro. It can still
+        // match a parameter delimiter before the runaway check.
+        self.unread(token);
+        self.alignment_increment_brace_depth();
+        let par = TexToken {
+            kind: TexTokenKind::Control(self.intern("par")),
+            origin,
+        };
+        self.push_replay(vec![par], false, origin)?;
+        self.diagnostic_backup = None;
+        self.diagnostic_frame = None;
+        let name = self.converted_token(key.token(), false, false);
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Argument of {name} has an extra }}"),
+                help: concat!(
+                    "I've run across a `}' that doesn't seem to match anything.\n",
+                    "For example, `\\def\\a#1{...}' and `\\a}' would produce\n",
+                    "this error. If you simply proceed now, the `\\par' that\n",
+                    "I've just inserted will cause me to report a runaway\n",
+                    "argument that might be the root of the problem. But if\n",
+                    "your `}' was spurious, just type `2' and it will go away.",
+                ),
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn report_macro_prefix_mismatch(
         &mut self,
         key: Key,
@@ -895,7 +1025,12 @@ impl TexEngine<'_> {
         let (message, help) = match error {
             AlignmentError::Misplaced(kind) => {
                 use super::alignments::Command;
-                let help = match self.primitive_meaning(kind) {
+                let (name, command) = if self.is_recovery_control(kind, "cr") {
+                    (format!("{}cr", self.escape_prefix()), None)
+                } else {
+                    (self.token_meaning(kind)?, self.primitive_meaning(kind))
+                };
+                let help = match command {
                     Some(Primitive::Alignment(Command::Noalign)) => concat!(
                         "I expect to see \\noalign only after the \\cr of\n",
                         "an alignment. Proceed, and I'll ignore this case.",
@@ -920,7 +1055,7 @@ impl TexEngine<'_> {
                         "might try typing `S' now just to see what is salvageable.",
                     ),
                 };
-                (format!("Misplaced {}", self.token_meaning(kind)?), help)
+                (format!("Misplaced {name}"), help)
             }
             AlignmentError::MissingGroupClose => ("Missing } inserted".into(), INSERTED_CLOSE_HELP),
             AlignmentError::MissingCr => (
@@ -1206,6 +1341,14 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let (message, fail_fast, help) = match error {
+            BoxError::HugePage => (
+                "Huge page cannot be shipped out".into(),
+                "shipped page dimensions exceed TeX's maximum",
+                concat!(
+                    "The page just created is more than 18 feet tall or\n",
+                    "more than 18 feet wide, so I suspect something went wrong.",
+                ),
+            ),
             BoxError::InsertionClass => (
                 "Insertions can only be added to a vbox".into(),
                 "insertion class box must be vertical",
@@ -1234,8 +1377,31 @@ impl TexEngine<'_> {
             recovery,
             origin,
         )?;
+        if matches!(error, BoxError::HugePage)
+            && self.count_value(super::parameters::TRACING_OUTPUT) > 0
+        {
+            return Ok(());
+        }
         let text = self.deleted_box_diagnostic(value, origin)?;
         self.report_traced_diagnostic(text, false, origin)
+    }
+
+    pub(super) fn recover_read_missing_to(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map
+                .error(origin, "expected `to` after read stream number")
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Missing `to' inserted".into(),
+                help: concat!(
+                    "You should have said `\\read<number> to \\cs'.\n",
+                    "I'm going to look for the \\cs now.",
+                ),
+            },
+            recovery,
+            origin,
+        )
     }
 
     pub(super) fn recover_vsplit_error(
@@ -2321,6 +2487,28 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let mut contexts = Vec::new();
+        let mut source = &self.source;
+        let mut cursor = self.cursor;
+        let mut input_line = self.input_line;
+        let mut pseudo_input = self.pseudo_input.as_deref();
+        if let Some(read) = &self.streams.read_context {
+            if read.inserted_close {
+                contexts.push(("<inserted text> ".to_owned(), String::new(), "}".to_owned()));
+            }
+            let end = input_line.map_or(cursor, |line| line.end);
+            contexts.push(self.input_diagnostic_context(
+                source,
+                format!("<read {}> ", read.index),
+                input_line,
+                read.start,
+                cursor.min(end),
+                end,
+            ));
+            source = &read.source;
+            cursor = read.cursor;
+            input_line = read.input_line;
+            pseudo_input = read.pseudo_input.as_deref();
+        }
         if let Some(token) = self.lookahead {
             contexts.push((
                 "<to be read again> ".to_owned(),
@@ -2334,15 +2522,12 @@ impl TexEngine<'_> {
                 String::new(),
             ));
         }
-        let mut source = &self.source;
-        let mut cursor = self.cursor;
-        let mut input_line = self.input_line;
-        let mut pseudo_input = self.pseudo_input.as_deref();
         let completed = self.diagnostic_frame.iter().map(|frame| (frame, true));
         let pending = self.frames.iter().rev().map(|frame| (frame, false));
         for (frame, completed) in completed.chain(pending) {
             let (label, before, after) = match frame {
                 InputFrame::Replay { tokens, index, .. }
+                | InputFrame::Write { tokens, index }
                 | InputFrame::BackedList { tokens, index } => {
                     let mut before = String::new();
                     let mut after = String::new();
@@ -2354,11 +2539,22 @@ impl TexEngine<'_> {
                         )?;
                     }
                     let label = match frame {
+                        InputFrame::Write { .. } => "<write> ",
                         InputFrame::BackedList { .. } if completed => "<recently read> ",
                         InputFrame::BackedList { .. } => "<to be read again> ",
                         _ => "<inserted text> ",
                     };
                     (label.to_owned(), before, after)
+                }
+                InputFrame::EndWrite { closing } => {
+                    let mut after = format!("{}endwrite ", self.escape_prefix());
+                    let mut before = String::new();
+                    if closing.is_some() {
+                        after.insert(0, '}');
+                    } else {
+                        before.push('}');
+                    }
+                    ("<inserted text> ".to_owned(), before, after)
                 }
                 InputFrame::Argument { tokens, index, .. } => {
                     let mut before = String::new();
@@ -2440,7 +2636,8 @@ impl TexEngine<'_> {
                     let end = input_line.map_or(cursor, |line| line.end);
                     contexts.push(self.input_diagnostic_context(
                         source,
-                        input.line,
+                        format!("l.{} ", input.line),
+                        input_line,
                         input.line_start,
                         cursor.min(end),
                         end,
@@ -2491,7 +2688,14 @@ impl TexEngine<'_> {
             }
             cr = byte == b'\r';
         }
-        contexts.push(self.input_diagnostic_context(source, line, start, cursor, end));
+        contexts.push(self.input_diagnostic_context(
+            source,
+            format!("l.{line} "),
+            input_line,
+            start,
+            cursor,
+            end,
+        ));
         let limit =
             usize::try_from(self.count_value(super::parameters::ERROR_CONTEXT_LINES)).unwrap_or(0);
         let last = contexts.len() - 1;
@@ -2517,10 +2721,42 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    pub(super) fn record_control_decoding(&mut self, span: crate::Span, ch: char) {
+        let Some(line) = &mut self.input_line else {
+            return;
+        };
+        let index = *line.control_edits.get_or_insert_with(|| {
+            let depth = self
+                .frames
+                .iter()
+                .filter(|frame| matches!(frame, InputFrame::File { .. }))
+                .count()
+                + usize::from(self.streams.read_context.is_some());
+            if depth >= self.control_contexts.len() {
+                self.control_contexts
+                    .resize_with(depth + 1, ControlContext::new);
+            }
+            self.control_contexts[depth].clear();
+            depth as u8
+        });
+        let edits = &mut self.control_contexts[index as usize];
+        if edits.len() == ERROR_LINE {
+            edits.pop_front();
+        }
+        edits.push_back((
+            crate::Span {
+                start: span.start - self.source_base,
+                end: span.end - self.source_base,
+            },
+            ch,
+        ));
+    }
+
     fn input_diagnostic_context(
         &self,
         source: &SourceText,
-        line: usize,
+        label: String,
+        line: Option<super::InputLine>,
         start: usize,
         cursor: usize,
         end: usize,
@@ -2532,11 +2768,25 @@ impl TexEngine<'_> {
                 .to_owned(),
             super::TexInputMode::ClassicBytes => bytes.iter().copied().map(char::from).collect(),
         };
-        (
-            format!("l.{line} "),
-            context_text(&bytes[start..cursor]),
-            context_text(&bytes[cursor..end]),
-        )
+        let render = |start: usize, end: usize| {
+            let Some(index) = line.and_then(|line| line.control_edits) else {
+                return context_text(&bytes[start..end]);
+            };
+            let mut out = String::new();
+            let mut offset = start;
+            for &(span, ch) in &self.control_contexts[index as usize] {
+                if span.start < offset || span.end > end {
+                    continue;
+                }
+                out.push_str(&context_text(&bytes[offset..span.start]));
+                let (printed, len) = diagnostic_character(ch, self.diagnostic_byte_print());
+                out.extend(&printed[..len]);
+                offset = span.end;
+            }
+            out.push_str(&context_text(&bytes[offset..end]));
+            out
+        };
+        (label, render(start, cursor), render(cursor, end))
     }
 
     fn macro_diagnostic_context(

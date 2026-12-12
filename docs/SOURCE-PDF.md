@@ -1605,6 +1605,12 @@ or rule lacks the required skip, the engine discards the leader and puts
 the unexpected token back. An omitted `to` in `\vsplit` allows the dimension
 scan to continue. Splitting a horizontal box leaves its register intact.
 
+A packed box can exceed `\maxdimen` even though each scanned dimension
+fits. Shipout checks the page extents before running deferred operations.
+In recovery mode the engine reports and discards an oversized page, resets
+`\deadcycles` and continues to the next page. Overflow of the signed
+packing arithmetic remains fatal.
+
 The page builder makes infinite shrink finite on the glue it accepts.
 Discarded glue at the top of a page and the original skip register stay
 untouched. TeX stops at 100 errors since the last completed paragraph.

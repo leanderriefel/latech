@@ -24,6 +24,8 @@ const IGNORE_DEPTH: i64 = -65_536_000;
 pub(super) const PREAMBLE_MARKER_NAME: &str = "<alignment preamble marker>";
 pub(super) const END_TEMPLATE_NAME: &str = "<alignment template end>";
 pub(super) const END_TEMPLATE: Primitive = Primitive::Alignment(Command::EndTemplate);
+pub(super) const ENDV_NAME: &str = "endtemplate";
+pub(super) const ENDV: Primitive = Primitive::Alignment(Command::EndV);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -35,6 +37,7 @@ pub(super) enum Command {
     Omit,
     Noalign,
     EndTemplate,
+    EndV,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,6 +173,7 @@ struct Display {
 pub(super) struct FrozenControls {
     pub(super) preamble_marker: Option<u32>,
     pub(super) end_template: Option<u32>,
+    pub(super) endv: Option<u32>,
 }
 
 #[derive(Default)]
@@ -279,7 +283,7 @@ impl TexEngine<'_> {
         target: TexToken,
     ) -> Result<(), CompileError> {
         let origin = target.origin;
-        if matches!(command, Command::Valign | Command::EndTemplate)
+        if matches!(command, Command::Valign | Command::EndV)
             && self.in_source_math()
             && let Some(recovery) = self.runtime.active_error_recovery()
         {
@@ -288,7 +292,7 @@ impl TexEngine<'_> {
         match command {
             Command::Halign => self.start_source_alignment(Orientation::Halign, target),
             Command::Valign => self.start_source_alignment(Orientation::Valign, target),
-            Command::EndTemplate => self.finish_alignment_column(target),
+            Command::EndTemplate | Command::EndV => self.finish_alignment_column(target),
             Command::Cr | Command::Crcr | Command::Span => self.recover_alignment_delimiter(target),
             Command::Noalign | Command::Omit => {
                 self.box_execution_boundary(origin)?;
@@ -521,7 +525,10 @@ impl TexEngine<'_> {
                     })?;
                 }
             }
-            if self.primitive_meaning(token.kind) == Some(END_TEMPLATE) {
+            if matches!(
+                self.primitive_meaning(token.kind),
+                Some(END_TEMPLATE | ENDV)
+            ) {
                 return Err(self
                     .source_map
                     .error(token.origin, "interwoven TeX alignment preambles"));
@@ -724,6 +731,11 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "misplaced alignment template end")
         })?;
+        // WEB do_endv permits exhausted token lists above the closing
+        // template, but never a token list with more input to execute.
+        while self.frame_is_finished() {
+            self.frames.pop();
+        }
         let valid_input = matches!(self.frames.last(), Some(InputFrame::AlignmentTemplate {
             alignment, tokens, index, prefix: false, emitted_end: true, ..
         }) if *alignment == frame.id && *index == tokens.len());
@@ -944,16 +956,7 @@ impl TexEngine<'_> {
         }
         let kind = self.groups.last().map(|group| group.kind);
         if kind == Some(GroupKind::Alignment) {
-            let original = self.original_token_alias(token).unwrap_or(token);
-            let backed_depth = self.alignments.raw_state - brace_change(original.kind);
-            if self.runtime.active_error_recovery().is_some()
-                && (-2..=0).contains(&backed_depth)
-                && self
-                    .alignments
-                    .frames
-                    .last()
-                    .is_some_and(|frame| frame.phase == Phase::Cell)
-            {
+            if self.runtime.active_error_recovery().is_some() {
                 let cr = TexTokenKind::Control(self.intern("cr"));
                 self.insert_alignment_recovery(token, cr, AlignmentError::MissingCr)?;
                 return Ok(true);
@@ -1206,16 +1209,16 @@ impl TexEngine<'_> {
         if self.alignment_display_waiting() {
             return self.prepare_alignment_display_token(token, frozen);
         }
-        if self.alignments.raw_state >= 0 || !self.alignment_active() {
+        if !self.alignment_active() {
             return Ok(false);
         }
-        // An inserted frozen \cr still needs align_error when a scanner has
-        // consumed a closing brace across the column boundary.
+        // A frozen \cr that did not start a template still needs align_error.
         if self.is_recovery_control(token.kind, "cr") {
             self.recover_alignment_delimiter(token)?;
             return Ok(true);
         }
-        if !frozen
+        if self.alignments.raw_state < 0
+            && !frozen
             && self.primitive_meaning(token.kind) == Some(Primitive::Box(BoxCommand::Par))
             && matches!(
                 self.semantic_mode(),
@@ -1471,6 +1474,27 @@ impl TexEngine<'_> {
             .insert(Key::Control(id), Meaning::Primitive(END_TEMPLATE));
         self.alignments.frozen.end_template = Some(id);
         id
+    }
+
+    // WEB gives both controls the same spelling. Only the raw template
+    // terminator is outer. Its expansion can safely enter a macro argument.
+    pub(super) fn expanded_alignment_end(
+        &mut self,
+        origin: Origin,
+    ) -> Result<TexToken, CompileError> {
+        let id = if let Some(id) = self.alignments.frozen.endv {
+            id
+        } else {
+            let id = self.private_control_id(ENDV_NAME, origin)?;
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(ENDV));
+            self.alignments.frozen.endv = Some(id);
+            id
+        };
+        Ok(TexToken {
+            kind: TexTokenKind::Control(id),
+            origin,
+        })
     }
 
     fn push_alignment_template(

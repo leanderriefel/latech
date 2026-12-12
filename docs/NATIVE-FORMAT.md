@@ -172,6 +172,12 @@ error recovery. When a change affects saved state or replay, the reader must
 keep the older contract or require a new profile. Primitive registration order
 has no effect on existing wire opcodes.
 
+An alignment template ends with a private expandable token. Its expansion
+has a different identity and can pass through a macro argument. A format
+that saves this second identity uses opcode 469. Existing formats keep
+their original opcode assignments, and loading a format does not create
+the new identity. A user definition named `\endtemplate` stays separate.
+
 New captures also retain the PDF version, origin, object packing, stream
 compression, coordinate precision, and PK resolution primitives and their
 assignments. Older snapshots keep their original command set after an

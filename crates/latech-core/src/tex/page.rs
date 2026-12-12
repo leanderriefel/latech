@@ -747,6 +747,27 @@ impl TexEngine<'_> {
     }
 
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
+        let value = self.snapshot_alignment_box(value, origin)?;
+        if self.page.shipped.len() >= MAX_SHIPOUTS {
+            return Err(self.source_map.error(origin, "shipout page limit exceeded"));
+        }
+        if self.count_value(TRACING_OUTPUT) > 0 {
+            self.report_shipout_trace(&value, origin)?;
+        }
+        let hoffset_sp = self.measurement_value(RegisterKind::Dimen, H_OFFSET).width;
+        let voffset_sp = self.measurement_value(RegisterKind::Dimen, V_OFFSET).width;
+        let vertical_extent =
+            i128::from(value.height) + i128::from(value.depth) + i128::from(voffset_sp);
+        let horizontal_extent = i128::from(value.width) + i128::from(hoffset_sp);
+        if value.height > MAX_DIMENSION
+            || value.depth > MAX_DIMENSION
+            || vertical_extent > i128::from(MAX_DIMENSION)
+            || horizontal_extent > i128::from(MAX_DIMENSION)
+        {
+            self.recover_box_error(BoxError::HugePage, &value, origin)?;
+            self.page.dead_cycles = 0;
+            return Ok(());
+        }
         self.fix_shipout_mode(origin)?;
         let pdf_stream_compression = self.pdf_stream_compression();
         let pdf_mode = matches!(self.fixed_output_mode(), Some((TexOutputMode::Pdf, _)));
@@ -765,27 +786,6 @@ impl TexEngine<'_> {
         pdf_stream_compression
             .validate()
             .map_err(|error| self.source_map.error(origin, error))?;
-        let value = self.snapshot_alignment_box(value, origin)?;
-        if self.page.shipped.len() >= MAX_SHIPOUTS {
-            return Err(self.source_map.error(origin, "shipout page limit exceeded"));
-        }
-        if self.count_value(TRACING_OUTPUT) > 0 {
-            self.report_shipout_trace(&value, origin)?;
-        }
-        let hoffset_sp = self.measurement_value(RegisterKind::Dimen, H_OFFSET).width;
-        let voffset_sp = self.measurement_value(RegisterKind::Dimen, V_OFFSET).width;
-        let vertical_extent =
-            i128::from(value.height) + i128::from(value.depth) + i128::from(voffset_sp);
-        let horizontal_extent = i128::from(value.width) + i128::from(hoffset_sp);
-        if value.height > MAX_DIMENSION
-            || value.depth > MAX_DIMENSION
-            || vertical_extent > i128::from(MAX_DIMENSION)
-            || horizontal_extent > i128::from(MAX_DIMENSION)
-        {
-            return Err(self
-                .source_map
-                .error(origin, "shipped page dimensions exceed TeX's maximum"));
-        }
         let magnification = self.shipout_magnification(origin)?;
         let width = self.measurements.assigned_dimension(PDF_PAGE_WIDTH);
         let height = self.measurements.assigned_dimension(PDF_PAGE_HEIGHT);

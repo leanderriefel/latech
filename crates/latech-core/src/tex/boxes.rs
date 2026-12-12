@@ -2804,7 +2804,7 @@ impl TexEngine<'_> {
             let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
             match node {
                 BoxNode::Glyph(glyph) => {
-                    width = self.box_sum(width, glyph.width, origin)?;
+                    width = self.packed_sum(width, glyph.width, origin)?;
                     height = height.max(glyph.height);
                     depth = depth.max(glyph.depth);
                 }
@@ -2816,24 +2816,24 @@ impl TexEngine<'_> {
                             .error(origin, "packed box tree nesting depth exceeded"));
                     }
                     if horizontal {
-                        width = self.box_sum(width, value.width, origin)?;
-                        height = height.max(self.box_sum(value.height, -*shift, origin)?);
-                        depth = depth.max(self.box_sum(value.depth, *shift, origin)?);
+                        width = self.packed_sum(width, value.width, origin)?;
+                        height = height.max(self.packed_sum(value.height, -*shift, origin)?);
+                        depth = depth.max(self.packed_sum(value.depth, *shift, origin)?);
                     } else {
-                        height = self.box_sum(height, depth, origin)?;
-                        height = self.box_sum(height, value.height, origin)?;
+                        height = self.packed_sum(height, depth, origin)?;
+                        height = self.packed_sum(height, value.height, origin)?;
                         depth = value.depth;
-                        width = width.max(self.box_sum(value.width, *shift, origin)?);
+                        width = width.max(self.packed_sum(value.width, *shift, origin)?);
                     }
                 }
                 BoxNode::Image { image, origin } => {
                     if horizontal {
-                        width = self.box_sum(width, image.width, *origin)?;
+                        width = self.packed_sum(width, image.width, *origin)?;
                         height = height.max(image.height);
                         depth = depth.max(image.depth);
                     } else {
-                        height = self.box_sum(height, depth, *origin)?;
-                        height = self.box_sum(height, image.height, *origin)?;
+                        height = self.packed_sum(height, depth, *origin)?;
+                        height = self.packed_sum(height, image.height, *origin)?;
                         depth = image.depth;
                         width = width.max(image.width);
                     }
@@ -2845,12 +2845,12 @@ impl TexEngine<'_> {
                     ..
                 } => {
                     if horizontal {
-                        width = self.box_sum(width, w.unwrap_or(0), origin)?;
+                        width = self.packed_sum(width, w.unwrap_or(0), origin)?;
                         height = height.max(h.unwrap_or(0));
                         depth = depth.max(d.unwrap_or(0));
                     } else {
-                        height = self.box_sum(height, depth, origin)?;
-                        height = self.box_sum(height, h.unwrap_or(0), origin)?;
+                        height = self.packed_sum(height, depth, origin)?;
+                        height = self.packed_sum(height, h.unwrap_or(0), origin)?;
                         depth = d.unwrap_or(0);
                         width = width.max(w.unwrap_or(0));
                     }
@@ -2884,19 +2884,19 @@ impl TexEngine<'_> {
                         origin,
                     )?;
                     if horizontal {
-                        width = self.box_sum(width, spec.width, origin)?;
+                        width = self.packed_sum(width, spec.width, origin)?;
                     } else {
-                        height = self.box_sum(height, depth, origin)?;
-                        height = self.box_sum(height, spec.width, origin)?;
+                        height = self.packed_sum(height, depth, origin)?;
+                        height = self.packed_sum(height, spec.width, origin)?;
                         depth = 0;
                     }
                 }
                 BoxNode::Kern { width: advance, .. } => {
                     if horizontal {
-                        width = self.box_sum(width, *advance, origin)?;
+                        width = self.packed_sum(width, *advance, origin)?;
                     } else {
-                        height = self.box_sum(height, depth, origin)?;
-                        height = self.box_sum(height, *advance, origin)?;
+                        height = self.packed_sum(height, depth, origin)?;
+                        height = self.packed_sum(height, *advance, origin)?;
                         depth = 0;
                     }
                 }
@@ -2910,7 +2910,7 @@ impl TexEngine<'_> {
                             .source_map
                             .error(*origin, "math boundary in vertical TeX list"));
                     }
-                    width = self.box_sum(width, *advance, *origin)?;
+                    width = self.packed_sum(width, *advance, *origin)?;
                 }
                 BoxNode::Penalty { .. }
                 | BoxNode::DeferredOutput(_)
@@ -2933,16 +2933,16 @@ impl TexEngine<'_> {
             }
         }
         if !horizontal && depth > boxmaxdepth {
-            height = self.box_sum(height, depth - boxmaxdepth, origin)?;
+            height = self.packed_sum(height, depth - boxmaxdepth, origin)?;
             depth = boxmaxdepth;
         }
         let natural = if horizontal { width } else { height };
         let target = match packing {
             Packing::Natural => natural,
             Packing::To(value) => value,
-            Packing::Spread(value) => self.box_sum(natural, value, origin)?,
+            Packing::Spread(value) => self.packed_sum(natural, value, origin)?,
         };
-        let delta = self.box_sum(target, -natural, origin)?;
+        let delta = self.packed_sum(target, -natural, origin)?;
         let mut glue_set = GlueSet::default();
         let mut badness = 0;
         if delta != 0 {
@@ -2987,8 +2987,11 @@ impl TexEngine<'_> {
                     Some(BoxNode::Rule { height, .. }) => height.unwrap_or(0),
                     _ => 0,
                 };
-                depth =
-                    self.box_sum(self.box_sum(height, depth, origin)?, -first_height, origin)?;
+                depth = self.packed_sum(
+                    self.packed_sum(height, depth, origin)?,
+                    -first_height,
+                    origin,
+                )?;
                 height = first_height;
             }
         }
@@ -3041,6 +3044,14 @@ impl TexEngine<'_> {
             origin,
         });
         Ok(())
+    }
+
+    // WEB hpack and vpackage add scaled integers. A packed extent can
+    // exceed max_dimen before ship_out checks the page and its offsets.
+    fn packed_sum(&self, left: i64, right: i64, origin: Origin) -> Result<i64, CompileError> {
+        left.checked_add(right)
+            .filter(|value| (-super::MAX_TEX_INTEGER..=super::MAX_TEX_INTEGER).contains(value))
+            .ok_or_else(|| self.source_map.error(origin, "box dimension overflow"))
     }
 
     fn box_sum(&self, left: i64, right: i64, origin: Origin) -> Result<i64, CompileError> {

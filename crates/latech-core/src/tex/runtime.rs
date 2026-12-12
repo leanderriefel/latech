@@ -220,6 +220,10 @@ impl TexEngine<'_> {
     /// braces for boxes and messages keep the unexpected token as input.
     /// Invalid font parameter reads yield zero and writes consume the value.
     /// It makes infinite paragraph and page glue shrinkage finite.
+    /// It recovers missing file stream indices and read delimiters. Outer
+    /// commands and incomplete groups at EOF stay inside the numbered read.
+    /// It inserts a paragraph token before an extra argument-closing brace.
+    /// It rejects oversized pages before any of their deferred writes run.
     /// The 100-error limit resets on paragraph completion. Diagnostic counts
     /// and the output byte budget span the whole job.
     /// It uses nullfont when a TeX metric is missing or malformed and uses 10pt

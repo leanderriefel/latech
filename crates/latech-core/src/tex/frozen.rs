@@ -26,7 +26,8 @@ impl TexEngine<'_> {
         match self.bindings.get(&key) {
             None | Some(Meaning::Undefined | Meaning::Macro(_)) => true,
             Some(Meaning::Primitive(primitive)) => match primitive {
-                Primitive::Noexpand
+                &super::alignments::END_TEMPLATE
+                | Primitive::Noexpand
                 | Primitive::Expandafter
                 | Primitive::Csname
                 | Primitive::Unless

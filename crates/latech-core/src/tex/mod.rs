@@ -459,6 +459,13 @@ enum InputFrame {
         index: usize,
         frozen: bool,
     },
+    Write {
+        tokens: Rc<[TexToken]>,
+        index: usize,
+    },
+    EndWrite {
+        closing: Option<Origin>,
+    },
     BackedList {
         tokens: Rc<[TexToken]>,
         index: usize,
@@ -522,6 +529,7 @@ enum LineState {
 
 #[derive(Clone, Copy)]
 struct InputLine {
+    control_edits: Option<u8>,
     end: usize,
     raw_end: usize,
     next: usize,
@@ -629,6 +637,7 @@ pub struct TexEngine<'a> {
     /// diagnostic context. It is not pending execution or saved format state.
     diagnostic_frame: Option<InputFrame>,
     diagnostic_backup: Option<TexToken>,
+    control_contexts: Vec<diagnostics::ControlContext>,
     diagnostic_reports: usize,
     diagnostic_bytes: usize,
     expand_after_depth: usize,
@@ -723,6 +732,7 @@ impl<'a> TexEngine<'a> {
             converted_alias: None,
             diagnostic_frame: None,
             diagnostic_backup: None,
+            control_contexts: Vec::new(),
             diagnostic_reports: 0,
             diagnostic_bytes: 0,
             expand_after_depth: 0,
@@ -1381,11 +1391,15 @@ impl<'a> TexEngine<'a> {
                 self.alignment_increment_brace_depth();
                 continue;
             }
-            if !frozen
-                && let Some(recovery) = self.runtime.active_error_recovery()
-                && self
-                    .primitive_meaning(token.kind)
-                    .is_some_and(Primitive::is_last_item_query)
+            if let Some(recovery) = self.runtime.active_error_recovery()
+                && ((!frozen
+                    && self
+                        .primitive_meaning(token.kind)
+                        .is_some_and(Primitive::is_last_item_query))
+                    || (matches!(token.kind, TexTokenKind::Character(_, CatCode::Parameter))
+                        && (self.typesets_paragraphs_here()
+                            || self.in_box_builder()
+                            || self.in_source_math())))
             {
                 self.box_execution_boundary(token.origin)?;
                 self.report_illegal_mode(token, recovery)?;
@@ -1979,16 +1993,28 @@ impl<'a> TexEngine<'a> {
         })
     }
 
-    fn execute_input(&mut self, origin: Origin, include: bool) -> Result<(), CompileError> {
+    fn scan_filename(
+        &mut self,
+        scan: impl FnOnce(&mut Self) -> Result<String, CompileError>,
+    ) -> Result<String, CompileError> {
+        let saved = std::mem::replace(&mut self.scanning_input_name, true);
+        let result = scan(self);
+        self.scanning_input_name = saved;
+        result
+    }
+
+    fn expand_input(&mut self, token: TexToken) -> Result<(), CompileError> {
         if self.scanning_input_name {
-            return Err(self
-                .source_map
-                .error(origin, "nested input while scanning an input filename"));
+            // WEB name_in_progress leaves the next input command behind a
+            // frozen relax. The file just scanned may redefine that command.
+            let relax = self.delay_with_relax(token)?;
+            return self.push_replay(vec![relax], false, token.origin);
         }
-        self.scanning_input_name = true;
-        let name = self.scan_input_name(origin);
-        self.scanning_input_name = false;
-        let name = name?;
+        self.execute_input(token.origin, false)
+    }
+
+    fn execute_input(&mut self, origin: Origin, include: bool) -> Result<(), CompileError> {
+        let name = self.scan_filename(|engine| engine.scan_input_name(origin))?;
         self.open_input(&name, origin, include)
     }
 
@@ -2417,6 +2443,9 @@ impl<'a> TexEngine<'a> {
                 Some(Meaning::Primitive(Primitive::Mark(command))) if command.expandable() => {
                     self.expand_mark(command, token.origin)?
                 }
+                Some(Meaning::Primitive(alignments::END_TEMPLATE)) => {
+                    return Ok(Some((self.expanded_alignment_end(token.origin)?, false)));
+                }
                 Some(Meaning::Primitive(Primitive::The)) => {
                     self.expand_the(token.origin)?;
                 }
@@ -2435,9 +2464,7 @@ impl<'a> TexEngine<'a> {
                 Some(Meaning::Primitive(Primitive::Number)) => {
                     self.expand_number(token.origin)?;
                 }
-                Some(Meaning::Primitive(Primitive::Input)) => {
-                    self.execute_input(token.origin, false)?
-                }
+                Some(Meaning::Primitive(Primitive::Input)) => self.expand_input(token)?,
                 Some(Meaning::Primitive(Primitive::Endinput)) => self.end_input(),
                 Some(Meaning::Primitive(Primitive::Scantokens)) => {
                     self.expand_scantokens(token.origin)?
@@ -2472,7 +2499,7 @@ impl<'a> TexEngine<'a> {
                         .last()
                         .is_some_and(|conditional| conditional.pending) =>
                 {
-                    let relax = self.delay_conditional_delimiter(token)?;
+                    let relax = self.delay_with_relax(token)?;
                     return Ok(Some((relax, false)));
                 }
                 Some(Meaning::Primitive(Primitive::Ifcase)) => self.start_case(token.origin)?,
@@ -2554,6 +2581,11 @@ impl<'a> TexEngine<'a> {
     }
 
     fn back_input(&mut self, token: TexToken) -> Result<(), CompileError> {
+        // WEB back_input discards exhausted lists, including an empty
+        // replacement left by expandafter. The alignment template stays live.
+        while self.frame_is_finished() {
+            self.frames.pop();
+        }
         self.prepare_replay(token.origin)?;
         let token = self.alignment_back_token(token);
         self.push_backed_token(token)
@@ -2603,6 +2635,10 @@ impl<'a> TexEngine<'a> {
             Some((_, Meaning::Primitive(Primitive::Unless))) => {
                 self.start_unless_conditional(second.origin)?
             }
+            Some((_, Meaning::Primitive(alignments::END_TEMPLATE))) => {
+                let expanded = self.expanded_alignment_end(second.origin)?;
+                self.push_backed_token(expanded)?;
+            }
             Some((_, Meaning::Primitive(Primitive::The))) => {
                 self.expand_the(second.origin)?;
             }
@@ -2635,9 +2671,7 @@ impl<'a> TexEngine<'a> {
             Some((_, Meaning::Primitive(Primitive::Expandafter))) => {
                 self.expand_after(second.origin)?
             }
-            Some((_, Meaning::Primitive(Primitive::Input))) => {
-                self.execute_input(second.origin, false)?
-            }
+            Some((_, Meaning::Primitive(Primitive::Input))) => self.expand_input(second)?,
             Some((_, Meaning::Primitive(Primitive::Endinput))) => self.end_input(),
             Some((_, Meaning::Primitive(Primitive::Scantokens))) => {
                 self.expand_scantokens(second.origin)?
@@ -2649,7 +2683,7 @@ impl<'a> TexEngine<'a> {
                     .last()
                     .is_some_and(|conditional| conditional.pending) =>
             {
-                let relax = self.delay_conditional_delimiter(second)?;
+                let relax = self.delay_with_relax(second)?;
                 self.push_replay(vec![relax], false, second.origin)?;
             }
             Some((
@@ -2971,7 +3005,7 @@ impl<'a> TexEngine<'a> {
         Ok(())
     }
 
-    fn delay_conditional_delimiter(&mut self, token: TexToken) -> Result<TexToken, CompileError> {
+    fn delay_with_relax(&mut self, token: TexToken) -> Result<TexToken, CompileError> {
         let id = if let Some(id) = self.conditional_relax {
             id
         } else {
@@ -2981,7 +3015,7 @@ impl<'a> TexEngine<'a> {
             self.conditional_relax = Some(id);
             id
         };
-        self.push_backed_token(token)?;
+        self.back_input(token)?;
         Ok(TexToken {
             kind: TexTokenKind::Control(id),
             origin: token.origin,
@@ -4488,7 +4522,7 @@ impl<'a> TexEngine<'a> {
                     Ok(None)
                 }
                 (Err(ArgumentError::Paragraph { token, preview }), Some(recovery)) => {
-                    if engine.argument_interrupted() {
+                    if engine.argument_state() == outer::ArgumentState::Interrupted {
                         return Ok(None);
                     }
                     engine.unread(token);
@@ -4578,18 +4612,18 @@ impl<'a> TexEngine<'a> {
         call: Origin,
         long: bool,
     ) -> Result<Option<Rc<[TexToken]>>, ArgumentError> {
-        let first = self.next_argument_token(true, None, &[])?.ok_or_else(|| {
-            self.source_map
-                .error(call, "missing undelimited macro argument")
-        })?;
+        let first = loop {
+            let token = self.next_argument_token(true, None, &[])?.ok_or_else(|| {
+                self.source_map
+                    .error(call, "missing undelimited macro argument")
+            })?;
+            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
+                break token;
+            }
+            self.recover_extra_argument_brace(token, "unexpected closing group in macro argument")?;
+        };
         self.check_argument_token(first, long, None, &[])?;
         if !matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-            if matches!(first.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
-                return Err(self
-                    .source_map
-                    .error(first.origin, "unexpected closing group in macro argument")
-                    .into());
-            }
             return Ok(CAPTURE.then(|| Rc::from([first])));
         }
         if CAPTURE {
@@ -4713,16 +4747,14 @@ impl<'a> TexEngine<'a> {
                     continue;
                 }
             }
-            self.check_argument_token(token, long, None, tokens)?;
             if depth == 0 && matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
-                return Err(self
-                    .source_map
-                    .error(
-                        token.origin,
-                        "unexpected closing group in delimited macro argument",
-                    )
-                    .into());
+                self.recover_extra_argument_brace(
+                    token,
+                    "unexpected closing group in delimited macro argument",
+                )?;
+                continue;
             }
+            self.check_argument_token(token, long, None, tokens)?;
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
                 TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
@@ -4771,7 +4803,7 @@ impl<'a> TexEngine<'a> {
         // TeX's runaway check compares par_token itself, not its meaning.
         // An alias to \par is legal here; a redefined \par still is not.
         let is_par = matches!(token.kind, TexTokenKind::Control(id) if self.name(id) == "par");
-        if is_par && (!long || self.argument_interrupted()) {
+        if is_par && (!long || self.argument_state() != outer::ArgumentState::Scanning) {
             if self.alignment_active() {
                 if let Some((opening, depth)) = group {
                     for _ in 0..depth {
@@ -4833,7 +4865,8 @@ impl<'a> TexEngine<'a> {
                 .error(token.origin, "cannot redefine TeX's frozen relax token")),
             TexTokenKind::Control(id)
                 if Some(id) == self.alignments.frozen.preamble_marker
-                    || Some(id) == self.alignments.frozen.end_template =>
+                    || Some(id) == self.alignments.frozen.end_template
+                    || Some(id) == self.alignments.frozen.endv =>
             {
                 Err(self
                     .source_map
@@ -5160,8 +5193,21 @@ impl<'a> TexEngine<'a> {
                         index,
                         frozen,
                     }) => FrameStep::list_token(tokens, index, *frozen),
-                    Some(InputFrame::BackedList { tokens, index }) => {
-                        FrameStep::list_token(tokens, index, false)
+                    Some(
+                        InputFrame::Write { tokens, index }
+                        | InputFrame::BackedList { tokens, index },
+                    ) => FrameStep::list_token(tokens, index, false),
+                    Some(InputFrame::EndWrite { closing }) => {
+                        let Some(origin) = closing.take() else {
+                            return Ok(None);
+                        };
+                        FrameStep::Token(
+                            TexToken {
+                                kind: TexTokenKind::Character('}', CatCode::EndGroup),
+                                origin,
+                            },
+                            false,
+                        )
                     }
                     Some(InputFrame::AlignmentTemplate {
                         alignment,
@@ -5191,6 +5237,9 @@ impl<'a> TexEngine<'a> {
                                 false,
                             )
                         }
+                        // WEB end_token_list leaves align_state unchanged after
+                        // a discarded v_template. Only do_endv can finish the cell.
+                        None if self.runtime.active_error_recovery().is_some() => FrameStep::Pop,
                         None => {
                             return Err(self.source_map.error(
                                 *origin,
@@ -5277,10 +5326,12 @@ impl<'a> TexEngine<'a> {
             }) => *index == definition.body.len(),
             Some(InputFrame::Argument { tokens, index, .. }) => *index == tokens.len(),
             Some(
-                InputFrame::Replay { tokens, index, .. } | InputFrame::BackedList { tokens, index },
+                InputFrame::Replay { tokens, index, .. }
+                | InputFrame::Write { tokens, index }
+                | InputFrame::BackedList { tokens, index },
             ) => *index == tokens.len(),
             Some(InputFrame::AlignmentTemplate { .. }) => false,
-            Some(InputFrame::Boundary) => false,
+            Some(InputFrame::Boundary | InputFrame::EndWrite { .. }) => false,
             Some(InputFrame::File { .. }) => false,
             Some(InputFrame::CloseFrontendGroup { .. }) => false,
             Some(InputFrame::OutputEnd { .. }) => false,
@@ -5395,6 +5446,9 @@ impl<'a> TexEngine<'a> {
                 origin: escape,
             });
         };
+        if !crossed_line && first_span.end - first_span.start > first.len_utf8() {
+            self.record_control_decoding(first_span, first);
+        }
         let first_cat = self.catcode(first);
         // After an escape, every nonletter names a control symbol, including
         // ignored, comment and invalid characters. Only an unescaped invalid
@@ -5407,17 +5461,19 @@ impl<'a> TexEngine<'a> {
         let mut end = first_span.end;
         if first_cat == CatCode::Letter {
             while !crossed_line {
-                let Some((ch, _)) = self.peek_char() else {
+                let Some((ch, span, synthetic)) = self.decoded_char() else {
                     break;
                 };
+                if !synthetic && span.end - span.start > ch.len_utf8() {
+                    self.record_control_decoding(span, ch);
+                }
                 if self.catcode(ch) != CatCode::Letter {
                     break;
                 }
-                let (_, span, physical_endline) =
-                    self.take_char().expect("peeked character exists");
+                self.advance_char(span, synthetic);
                 name.push(ch);
                 end = span.end;
-                crossed_line = physical_endline;
+                crossed_line = synthetic;
             }
             self.line_state = if crossed_line {
                 LineState::NewLine
@@ -5544,8 +5600,9 @@ impl<'a> TexEngine<'a> {
         Some((ch, span, synthetic))
     }
 
-    fn peek_char(&self) -> Option<(char, Span)> {
-        self.decoded_char().map(|(ch, span, _)| (ch, span))
+    fn advance_char(&mut self, span: Span, synthetic: bool) {
+        self.synthetic_endline_consumed |= synthetic;
+        self.cursor = span.end - self.source_base;
     }
 
     fn take_input_char(&mut self) -> Option<(char, Span, bool)> {
@@ -5613,6 +5670,7 @@ impl<'a> TexEngine<'a> {
             .ok()
             .map(char::from);
         self.input_line = Some(InputLine {
+            control_edits: None,
             end,
             raw_end,
             next,
@@ -5624,8 +5682,7 @@ impl<'a> TexEngine<'a> {
 
     fn take_char(&mut self) -> Option<(char, Span, bool)> {
         let (ch, span, synthetic) = self.decoded_char()?;
-        self.synthetic_endline_consumed |= synthetic;
-        self.cursor = span.end - self.source_base;
+        self.advance_char(span, synthetic);
         Some((ch, span, synthetic))
     }
 

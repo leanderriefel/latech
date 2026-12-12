@@ -74,13 +74,13 @@ input is not a TRIP pass. The primary protocols are documented by
 [Web2c](https://www.tug.org/texinfohtml/web2c.html#Triptrap) and the
 [LaTeX regression framework](https://github.com/latex3/l3build).
 
-In local recovery runs, all 61 error blocks on TRIP lines 351–414 match
-TeX's messages, token contexts and help in both nonstop and scroll modes.
-This includes the missing comparison on line 390, the bad font parameters
-on line 404 and the incomplete alignment on lines 407–409. Execution stops
-at line 415 when `\read` encounters an outer command on line 2 of
-`tripos.tex`. The current e-TRIP run stops at its version check. Neither
-protocol counts as a conformance pass.
+In local recovery runs, all 78 error blocks from TRIP lines 351–432
+matched TeX's messages, token contexts and help in both nonstop and
+scroll modes. This includes the error inside the generated input file
+`tripos.tex`, the lost alignment terminator, and the oversized page.
+Execution stops on line 434 at `\advance\prevdepth`. The current e-TRIP
+run stops at its version check. Neither protocol counts as a conformance
+pass.
 
 Fetch the pinned, unchanged source data once with Git:
 

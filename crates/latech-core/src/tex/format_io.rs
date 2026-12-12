@@ -671,7 +671,10 @@ impl<'a> Decoder<'a> {
     pub(super) fn primitive_label(&mut self) -> Result<(Primitive, u32)> {
         let index = self.primitive_index()?;
         let primitive = opcodes::CATALOGUE[index].1;
-        if primitive == super::alignments::END_TEMPLATE {
+        if matches!(
+            primitive,
+            super::alignments::END_TEMPLATE | super::alignments::ENDV
+        ) {
             return self.fail("frozen alignment template has a public primitive label");
         }
         let name = self.name_id()?;
@@ -698,7 +701,9 @@ impl<'a> Decoder<'a> {
                 && usage != PrimitiveUse::Labelled
                 && !matches!(
                     primitive,
-                    Primitive::NoexpandRelax | super::alignments::END_TEMPLATE
+                    Primitive::NoexpandRelax
+                        | super::alignments::END_TEMPLATE
+                        | super::alignments::ENDV
                 )
             {
                 return self.fail("primitive has no registered diagnostic label");

@@ -417,6 +417,7 @@ impl TexEngine<'_> {
             Some(Meaning::Primitive(super::alignments::END_TEMPLATE)) => {
                 format!("{escape}outer endtemplate:")
             }
+            Some(Meaning::Primitive(super::alignments::ENDV)) => "end of alignment template".into(),
             Some(Meaning::Primitive(primitive)) => {
                 let id = self
                     .primitive_labels

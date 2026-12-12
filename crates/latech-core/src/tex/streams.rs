@@ -5,7 +5,7 @@ use super::diagnostics::IntegerRangeError;
 use super::token_lists::MAX_WHATSIT_TOKENS;
 use super::{
     BodyItem, CatCode, InputFrame, InputLine, Key, LineState, MAX_INPUT_BYTES, Macro, Meaning,
-    Primitive, TexEngine, TexToken, TexTokenKind,
+    MissingNumber, Primitive, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, GeneratedFile, InputSnapshot, InputSource, Origin, SourceText, Span};
 use std::collections::{HashMap, HashSet};
@@ -14,6 +14,11 @@ use std::rc::Rc;
 const MAX_READ_TOKENS: usize = 262_144;
 const MAX_OUTPUT_FILES: usize = 256;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) enum OutputExpansion<'a> {
+    Write(&'a Rc<[TexToken]>),
+    Special(&'a [TexToken]),
+}
 
 /// A contentless whatsit. Operands are scanned when the node is built; saved
 /// write tokens are expanded only when that particular copy is shipped out.
@@ -88,6 +93,16 @@ struct ReadStream {
     staged_file: Option<usize>,
 }
 
+pub(super) struct ReadContext {
+    pub(super) index: usize,
+    pub(super) start: usize,
+    pub(super) inserted_close: bool,
+    pub(super) source: SourceText,
+    pub(super) cursor: usize,
+    pub(super) input_line: Option<InputLine>,
+    pub(super) pseudo_input: Option<Box<super::pseudo_input::Input>>,
+}
+
 struct OutputFile {
     path: String,
     text: String,
@@ -97,6 +112,7 @@ struct OutputFile {
 #[derive(Default)]
 pub(super) struct State {
     inputs: [Option<ReadStream>; 16],
+    pub(super) read_context: Option<ReadContext>,
     outputs: [Option<usize>; 16],
     files: Vec<OutputFile>,
     file_ids: HashMap<String, usize>,
@@ -249,7 +265,7 @@ impl TexEngine<'_> {
 
     pub(super) fn stream_condition(&mut self, origin: Origin) -> Result<bool, CompileError> {
         let index = if self.runtime.native_bootstrap {
-            usize::try_from(self.read_integer(origin)?)
+            usize::try_from(self.scan_integer(origin, MissingNumber::Recover)?)
                 .ok()
                 .filter(|&n| n < 16)
         } else {
@@ -270,7 +286,7 @@ impl TexEngine<'_> {
             Command::Openin => {
                 let index = self.stream_register(origin)?;
                 self.consume_optional_equals()?;
-                let name = self.stream_filename(origin, false)?;
+                let name = self.scan_filename(|engine| engine.stream_filename(origin, false))?;
                 self.stream_open_input(index, &name, origin)
             }
             Command::Closein => {
@@ -281,7 +297,7 @@ impl TexEngine<'_> {
             Command::Read | Command::Readline => self.stream_read(command, origin, global),
             Command::Newlinechar => {
                 self.consume_optional_equals()?;
-                let value = self.read_integer(origin)?;
+                let value = self.scan_integer(origin, MissingNumber::Recover)?;
                 self.set_integer_parameter(5, value, self.effective_global(global));
                 Ok(())
             }
@@ -322,7 +338,7 @@ impl TexEngine<'_> {
     }
 
     fn stream_register(&mut self, origin: Origin) -> Result<usize, CompileError> {
-        let index = self.read_integer(origin)?;
+        let index = self.scan_integer(origin, MissingNumber::Recover)?;
         if (0..16).contains(&index) {
             return Ok(index as usize);
         }
@@ -503,11 +519,9 @@ impl TexEngine<'_> {
         origin: Origin,
         global: bool,
     ) -> Result<(), CompileError> {
-        let index = self.read_integer(origin)?;
+        let index = self.scan_integer(origin, MissingNumber::Recover)?;
         if !self.measurement_keyword("to", origin)? {
-            return Err(self
-                .source_map
-                .error(origin, "expected `to` after read stream number"));
+            self.recover_read_missing_to(origin)?;
         }
         let target = self.next_nonspace_raw()?.ok_or_else(|| {
             self.source_map
@@ -549,7 +563,13 @@ impl TexEngine<'_> {
         }
         let result =
             self.scan_restricted(super::outer::ScannerStatus::Defining, origin, |engine| {
-                engine.stream_read_tokens(&mut stream, command == Command::Readline, origin)
+                engine.stream_read_tokens(
+                    &mut stream,
+                    index,
+                    key,
+                    command == Command::Readline,
+                    origin,
+                )
             });
         self.streams.inputs[index] = Some(stream);
         let tokens = result?;
@@ -580,6 +600,8 @@ impl TexEngine<'_> {
     fn stream_read_tokens(
         &mut self,
         stream: &mut ReadStream,
+        index: usize,
+        owner: Key,
         raw: bool,
         origin: Origin,
     ) -> Result<Vec<TexToken>, CompileError> {
@@ -591,6 +613,7 @@ impl TexEngine<'_> {
         let base = file.span.start;
         let mut tokens = Vec::new();
         let mut depth = 0_usize;
+        let mut discarded = 0;
         loop {
             let at_eof = stream.cursor >= text.len();
             let start = stream.cursor.min(text.len());
@@ -680,18 +703,22 @@ impl TexEngine<'_> {
                     });
                 }
             } else {
+                self.streams.read_context = Some(ReadContext {
+                    index,
+                    start,
+                    inserted_close: false,
+                    source: std::mem::replace(&mut self.source, text.clone()),
+                    cursor: self.cursor,
+                    input_line: self.input_line,
+                    pseudo_input: self.pseudo_input.take(),
+                });
                 let saved = (
-                    self.source.clone(),
                     self.source_base,
                     self.source_limit,
                     self.source_index,
-                    self.cursor,
                     self.line_state,
                     self.synthetic_endline_consumed,
-                    self.input_line,
-                    self.pseudo_input.take(),
                 );
-                self.source = text.clone();
                 self.source_base = base;
                 self.source_limit = next;
                 self.source_index = stream.source;
@@ -699,16 +726,57 @@ impl TexEngine<'_> {
                 self.line_state = LineState::NewLine;
                 self.synthetic_endline_consumed = false;
                 self.input_line = Some(InputLine {
+                    control_edits: None,
                     end,
                     raw_end,
                     next,
                     endline,
                 });
                 let scanned = (|| {
-                    while let Some(token) = self.scan_source()? {
-                        self.check_outer_validity(token)?;
+                    if at_eof
+                        && depth > 0
+                        && let Some(recovery) = self.runtime.active_error_recovery()
+                    {
+                        self.report_read_eof(&tokens, recovery, origin)?;
+                        depth = 0;
+                    }
+                    while let Some(mut token) = self.scan_source()? {
+                        if tokens.len() + discarded >= MAX_READ_TOKENS {
+                            return Err(self
+                                .source_map
+                                .error(origin, "read token budget exceeded"));
+                        }
+                        if let Some(recovery) = self.runtime.active_error_recovery() {
+                            if self.is_outer_command(token) {
+                                self.report_forbidden_read(owner, &tokens, recovery, token.origin)?;
+                                // TeX replaces the outer call with a space. The inserted
+                                // brace belongs to the read, never to the calling input.
+                                if discarded == 0 {
+                                    tokens.push(TexToken {
+                                        kind: TexTokenKind::Space,
+                                        ..token
+                                    });
+                                } else {
+                                    discarded += 1;
+                                }
+                                token.kind = TexTokenKind::Character('}', CatCode::EndGroup);
+                            }
+                        } else {
+                            self.check_outer_validity(token)?;
+                        }
+                        if discarded != 0 {
+                            discarded += 1;
+                            continue;
+                        }
                         match token.kind {
                             TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                            TexTokenKind::Character(_, CatCode::EndGroup)
+                                if depth == 0 && self.runtime.active_error_recovery().is_some() =>
+                            {
+                                // Keep scanning the tail for invalid characters and outer calls.
+                                discarded = 1;
+                                continue;
+                            }
                             TexTokenKind::Character(_, CatCode::EndGroup) => {
                                 depth = depth.checked_sub(1).ok_or_else(|| {
                                     self.source_map
@@ -718,31 +786,28 @@ impl TexEngine<'_> {
                             _ => {}
                         }
                         tokens.push(token);
-                        if tokens.len() > MAX_READ_TOKENS {
-                            return Err(self
-                                .source_map
-                                .error(origin, "read token budget exceeded"));
-                        }
                     }
                     Ok(())
                 })();
+                let parent = self.streams.read_context.take().expect("active read");
+                self.source = parent.source;
+                self.cursor = parent.cursor;
+                self.input_line = parent.input_line;
+                self.pseudo_input = parent.pseudo_input;
                 (
-                    self.source,
                     self.source_base,
                     self.source_limit,
                     self.source_index,
-                    self.cursor,
                     self.line_state,
                     self.synthetic_endline_consumed,
-                    self.input_line,
-                    self.pseudo_input,
                 ) = saved;
                 scanned?;
             }
             stream.cursor = next;
             stream.eof = at_eof;
-            if tokens.len() > MAX_READ_TOKENS
-                || tokens.len()
+            let consumed = tokens.len() + discarded;
+            if consumed > MAX_READ_TOKENS
+                || consumed
                     > self
                         .execution_token_budget()
                         .saturating_sub(self.raw_tokens)
@@ -750,7 +815,7 @@ impl TexEngine<'_> {
                 return Err(self.source_map.error(origin, "read token budget exceeded"));
             }
             if raw || depth == 0 {
-                self.raw_tokens += tokens.len();
+                self.raw_tokens += consumed;
                 return Ok(tokens);
             }
             if at_eof {
@@ -788,7 +853,7 @@ impl TexEngine<'_> {
             Command::Openout => {
                 let index = self.stream_register(origin)?;
                 self.consume_optional_equals()?;
-                let name = self.stream_filename(origin, true)?;
+                let name = self.scan_filename(|engine| engine.stream_filename(origin, true))?;
                 Ok(DeferredOutput::Open {
                     index: index as u8,
                     name,
@@ -799,12 +864,12 @@ impl TexEngine<'_> {
                 let index = if self.runtime.native_bootstrap {
                     self.stream_register(origin)? as u8
                 } else {
-                    source_output_stream(self.read_integer(origin)?) as u8
+                    source_output_stream(self.scan_integer(origin, MissingNumber::Recover)?) as u8
                 };
                 Ok(DeferredOutput::Close { index, origin })
             }
             Command::Write => {
-                let index = self.read_integer(origin)?;
+                let index = self.scan_integer(origin, MissingNumber::Recover)?;
                 if immediate && index == 18 {
                     return Err(self
                         .source_map
@@ -829,13 +894,9 @@ impl TexEngine<'_> {
 
     fn scan_write_tokens_inner(&mut self, origin: Origin) -> Result<Rc<[TexToken]>, CompileError> {
         let open = self
-            .next_nonspace_expanded()?
+            .next_nonspace_nonrelax()?
             .ok_or_else(|| self.source_map.error(origin, "missing braced write text"))?;
-        if !matches!(open.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-            return Err(self
-                .source_map
-                .error(open.origin, "write text must begin with a group"));
-        }
+        self.require_left_brace(open, "write text must begin with a group")?;
         self.collect_raw_whatsit_tokens(origin, "write text")
     }
 
@@ -1007,42 +1068,69 @@ impl TexEngine<'_> {
 
     pub(super) fn expand_output_tokens(
         &mut self,
-        tokens: &[TexToken],
+        expansion: OutputExpansion<'_>,
         origin: Origin,
-        context: &str,
     ) -> Result<Vec<TexToken>, CompileError> {
-        // Isolate saved tokens from document input, especially when an
-        // expansion emits an unmatched brace or needs another argument.
-        let mut raw = Vec::new();
-        raw.try_reserve_exact(tokens.len() + 1).map_err(|_| {
-            self.source_map
-                .error(origin, format!("could not allocate {context}"))
-        })?;
-        raw.extend_from_slice(tokens);
-        raw.push(TexToken {
-            kind: TexTokenKind::Character('}', CatCode::EndGroup),
-            origin,
-        });
         let frame_depth = self.frames.len();
         let pending = self.lookahead.take();
         let pending_frozen = self.lookahead_frozen;
         self.streams.output_expansion_depth += 1;
         let alignment_state = self.alignment_begin_rescan();
-        self.frames.push(InputFrame::Boundary);
         let result =
             self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
-                engine.push_replay(raw, false, origin)?;
+                let context = match expansion {
+                    OutputExpansion::Write(tokens) => {
+                        // Keep the synthetic closing brace and frozen endwrite
+                        // separate from the saved text, as in TeX's write_out.
+                        engine.frames.push(InputFrame::EndWrite {
+                            closing: Some(origin),
+                        });
+                        engine.prepare_replay(origin)?;
+                        engine.frames.push(InputFrame::Write {
+                            tokens: Rc::clone(tokens),
+                            index: 0,
+                        });
+                        "write expansion"
+                    }
+                    OutputExpansion::Special(tokens) => {
+                        let mut raw = Vec::new();
+                        raw.try_reserve_exact(tokens.len() + 1).map_err(|_| {
+                            engine
+                                .source_map
+                                .error(origin, "could not allocate special shipout expansion")
+                        })?;
+                        raw.extend_from_slice(tokens);
+                        raw.push(TexToken {
+                            kind: TexTokenKind::Character('}', CatCode::EndGroup),
+                            origin,
+                        });
+                        engine.frames.push(InputFrame::Boundary);
+                        engine.push_replay(raw, false, origin)?;
+                        "special shipout expansion"
+                    }
+                };
                 let output = engine.collect_live_expanded_list_limited(
                     origin,
                     true,
                     context,
                     MAX_WHATSIT_TOKENS,
                 )?;
-                if engine.next_raw()?.is_some() {
-                    return Err(engine
-                        .source_map
-                        .error(origin, format!("unbalanced group in {context}")));
-                }
+                engine.scan_normal(|engine| {
+                    if engine.next_raw()?.is_some() {
+                        let recovery = engine
+                            .runtime
+                            .active_error_recovery()
+                            .filter(|_| matches!(expansion, OutputExpansion::Write(_)))
+                            .ok_or_else(|| {
+                                engine
+                                    .source_map
+                                    .error(origin, format!("unbalanced group in {context}"))
+                            })?;
+                        engine.report_unbalanced_write(recovery, origin)?;
+                        while engine.next_raw()?.is_some() {}
+                    }
+                    Ok(())
+                })?;
                 Ok(output)
             });
         self.frames.truncate(frame_depth);
@@ -1056,7 +1144,7 @@ impl TexEngine<'_> {
     fn stream_write_output(
         &mut self,
         index: i64,
-        tokens: &[TexToken],
+        tokens: &Rc<[TexToken]>,
         origin: Origin,
     ) -> Result<(), CompileError> {
         if index == 18 {
@@ -1069,7 +1157,7 @@ impl TexEngine<'_> {
         } else {
             source_output_stream(index)
         };
-        let expanded = self.expand_output_tokens(tokens, origin, "write expansion")?;
+        let expanded = self.expand_output_tokens(OutputExpansion::Write(tokens), origin)?;
         let mut text = String::new();
         for token in expanded {
             let converted = self.converted_write_token(token.kind, true, true);

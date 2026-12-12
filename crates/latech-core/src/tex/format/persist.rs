@@ -244,7 +244,28 @@ impl TexFormat {
         {
             return reader.fail("invalid frozen conditional relax identity");
         }
+        // The extra frozen identities are optional and absent from the
+        // public interner. No new fields are needed in older snapshots.
+        let private_id = |name: &str| {
+            let public = name_ids.get(name).copied();
+            reader
+                .source_map
+                .names
+                .iter()
+                .enumerate()
+                .find_map(|(i, entry)| {
+                    let id = i as u32;
+                    (entry == name && Some(id) != public).then_some(id)
+                })
+        };
+        let mut frozen_count = frozen_ids.iter().flatten().count();
+        let endv = if name_ids.len() + frozen_count < reader.source_map.names.len() {
+            private_id(alignments::ENDV_NAME)
+        } else {
+            None
+        };
         for (id, name, primitive) in [
+            (endv, alignments::ENDV_NAME, alignments::ENDV),
             (
                 preamble_marker,
                 alignments::PREAMBLE_MARKER_NAME,
@@ -268,22 +289,11 @@ impl TexFormat {
                 return reader.fail("invalid frozen alignment control identity");
             }
         }
-        let frozen_count = frozen_ids.iter().flatten().count();
-        // A recovered definition may add one private name. Its absence from
-        // the public interner distinguishes it without changing the wire layout.
+        frozen_count += usize::from(endv.is_some());
         let frozen_protection =
             if name_ids.len() + frozen_count + 1 == reader.source_map.names.len() {
-                let public = name_ids.get(FROZEN_PROTECTION_NAME).copied();
-                let id = reader
-                    .source_map
-                    .names
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, name)| {
-                        let id = i as u32;
-                        (name == FROZEN_PROTECTION_NAME && Some(id) != public).then_some(id)
-                    })
-                    .ok_or("invalid frozen definition target")?;
+                let id =
+                    private_id(FROZEN_PROTECTION_NAME).ok_or("invalid frozen definition target")?;
                 if primitive_labels.iter().any(|&(_, label)| label == id) {
                     return reader.fail("primitive label uses frozen definition target");
                 }
@@ -345,6 +355,7 @@ impl TexFormat {
             alignment_controls: alignments::FrozenControls {
                 preamble_marker,
                 end_template,
+                endv,
             },
             runtime,
             dump_origin,

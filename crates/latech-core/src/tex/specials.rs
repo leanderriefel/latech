@@ -170,8 +170,10 @@ impl TexEngine<'_> {
         let tokens = match &special.text {
             SpecialText::Expanded(tokens) => tokens.as_ref(),
             SpecialText::Shipout(tokens) => {
-                expanded =
-                    self.expand_output_tokens(tokens, special.origin, "special shipout expansion")?;
+                expanded = self.expand_output_tokens(
+                    super::streams::OutputExpansion::Special(tokens),
+                    special.origin,
+                )?;
                 expanded.as_slice()
             }
         };

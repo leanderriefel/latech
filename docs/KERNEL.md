@@ -290,6 +290,13 @@ discards a stray closing brace. Local assignments stay in effect. The
 matching `\endgroup` restores the saved state and releases pending
 `\aftergroup` tokens in order. Strict execution stops at the stray brace.
 
+If a macro argument encounters an extra closing brace, TeX puts the brace
+back and inserts `\par`. A parameter delimited by `\par` can therefore
+complete. In a typeset job, a stray parameter character such as `#`
+produces a mode-specific diagnostic. The scanner preserves byte offsets
+for source navigation even when an error excerpt shows a decoded `^^`
+sequence inside a control name.
+
 A negative `\prevgraf` assignment leaves the previous count intact.
 An invalid `\fontdimen` read returns `0.0pt` after the diagnostic. An
 invalid write still scans its dimension so the following command can run.
@@ -690,6 +697,12 @@ A returned filesystem error triggers recovery of earlier outputs. Background
 editor compilation and trace are read-only. See
 [publication and recovery](SOURCE-PDF.md#geometry-publication-and-limits).
 
+If a second `\input` terminates an unbraced filename, the first file runs
+before TeX looks up the second command again. For example, a definition in
+`first.tex` can change the meaning of the second `\input` in
+`\input first\input second`. The same rule applies while scanning filenames
+for numbered streams.
+
 Input filename scanning discards quote characters, preserves spaces inside
 quoted/braced names, balances interior category-1/2 characters and accepts other
 character categories without executing them as document tokens. A control
@@ -700,6 +713,14 @@ uses ordinary Windows path normalization for ordinary requests, even when the
 parent/root is stored as a canonical verbatim identity. Explicitly verbatim
 requests preserve their literal suffixes. Rust's standard path API normalizes
 absent output destinations too, keeping collision checks consistent with lookup.
+
+In recovery mode, a missing stream number becomes zero. A missing `to` in
+`\read` leaves the target available to the assignment. When a numbered
+read meets an outer command, recovery inserts a space and a closing brace
+within the read. It checks the rest of the line for invalid characters.
+The caller never executes the forbidden command. Literal `\readline` keeps
+the input characters. An unbalanced write that closes early discards its
+unexpanded tail.
 
 Native article streams use UTF-8 text. INITEX byte-range printing uses TeX's
 `^^` notation for nonprintable characters. Raw classic 8-bit input encoding is

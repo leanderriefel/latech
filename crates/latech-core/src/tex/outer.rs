@@ -19,9 +19,10 @@ pub(super) enum ScannerStatus {
     Aligning,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum ArgumentState {
     Scanning,
+    ForcedNonLong,
     Forbidden,
     Interrupted,
 }
@@ -116,13 +117,20 @@ impl TexEngine<'_> {
         Some(*key)
     }
 
-    pub(super) fn argument_interrupted(&self) -> bool {
-        self.scanner_context.is_some_and(|context| {
-            matches!(
-                context.status,
-                ScannerStatus::MacroArgument(_, ArgumentState::Interrupted)
-            )
-        })
+    pub(super) fn argument_state(&self) -> ArgumentState {
+        match self.scanner_context.map(|context| context.status) {
+            Some(ScannerStatus::MacroArgument(_, state)) => state,
+            _ => ArgumentState::Scanning,
+        }
+    }
+
+    pub(super) fn force_nonlong_macro_call(&mut self) -> Option<Key> {
+        let ScannerStatus::MacroArgument(key, state) = &mut self.scanner_context.as_mut()?.status
+        else {
+            return None;
+        };
+        *state = ArgumentState::ForcedNonLong;
+        Some(*key)
     }
 
     pub(super) fn scanning_preamble(&self) -> bool {
@@ -151,6 +159,19 @@ impl TexEngine<'_> {
         }
     }
 
+    pub(super) fn is_outer_command(&self, token: TexToken) -> bool {
+        let key = match token.kind {
+            TexTokenKind::Control(id) => Key::Control(id),
+            TexTokenKind::Active(character) => Key::Active(character),
+            _ => return false,
+        };
+        match self.bindings.get(&key) {
+            Some(Meaning::Primitive(super::alignments::END_TEMPLATE)) => true,
+            Some(Meaning::Macro(definition)) => definition.outer,
+            _ => false,
+        }
+    }
+
     pub(super) fn check_outer_validity(
         &mut self,
         token: TexToken,
@@ -161,27 +182,7 @@ impl TexEngine<'_> {
         // The dont_expand marker changes an outer call into temporary relax.
         // Its saved token identity still denotes the original outer macro.
         // Frozen copied lists likewise enter scan_toks without get_next.
-        if self.raw_noexpand || self.raw_frozen {
-            return Ok(token);
-        }
-        let key = match token.kind {
-            TexTokenKind::Control(id) => Key::Control(id),
-            TexTokenKind::Active(character) => Key::Active(character),
-            _ => return Ok(token),
-        };
-        if matches!(
-            self.bindings.get(&key),
-            Some(Meaning::Primitive(super::Primitive::Alignment(
-                super::alignments::Command::EndTemplate
-            )))
-        ) {
-            return Err(self.source_map.error(
-                token.origin,
-                "alignment template end was absorbed by another scanner",
-            ));
-        }
-        if !matches!(self.bindings.get(&key), Some(Meaning::Macro(definition)) if definition.outer)
-        {
+        if self.raw_noexpand || self.raw_frozen || !self.is_outer_command(token) {
             return Ok(token);
         }
         if self.runtime.active_error_recovery().is_some() {
