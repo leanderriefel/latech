@@ -271,8 +271,9 @@ the register reads as 3 and the writer keeps its original precision.
 
 With explicit coordinate precision, native text starts from a rounded
 origin. The writer groups compatible glyphs in PDF `TJ` arrays and uses
-relative adjustments for kerning and spacing. Font sizes use four decimal
-places. The first painted size of a TeX font determines its PDF widths,
+relative adjustments for kerning and spacing. A line move uses `Td` relative
+to the previous rounded line origin. Glyph advances and spacing adjustments
+leave that origin unchanged. Font sizes use four decimal places. The first painted size of a TeX font determines its PDF widths,
 rounded to a tenth of a thousandth of an em. Each size uses its own advances
 to calculate spacing. Two TeX fonts can share a Type 1 program while using
 different metrics or encodings.

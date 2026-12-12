@@ -241,6 +241,18 @@ fn validate_output_batches(
     mut build: Option<&mut BuildInputs>,
     additional: &[InputSnapshot],
 ) -> Result<ValidatedOutputs, String> {
+    if build.is_none()
+        && primary.is_none()
+        && map.generated_files.is_empty()
+        && additional.is_empty()
+    {
+        return Ok(ValidatedOutputs {
+            entries: Entries::Empty,
+            generated: 0,
+            has_primary: false,
+            additional: Vec::new(),
+        });
+    }
     let replaces_input = |path: &str| {
         build
             .as_ref()

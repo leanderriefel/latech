@@ -932,27 +932,30 @@ fn render_cached(
                         ));
                     }
                     let (x, y) = geometry.position(*x_sp, *baseline_sp)?;
-                    let (anchor, shift, adjustment) = match geometry.digits {
-                        Some(digits) => text_run.position(
+                    if let Some(digits) = geometry.digits.filter(|_| grouped) {
+                        let movement = text_run.native_position(
                             geometry.x_offset + *x_sp,
-                            *baseline_sp,
+                            (y / geometry.sp_to_bp).round() as i64,
                             TextMetrics::new(*size_sp, *advance_sp)?,
                             digits,
-                        ),
-                        None => (PdfNumber::Host(x), 0, None),
-                    };
-                    if grouped {
+                        );
                         text_run.show(
                             &mut content,
                             font_id,
                             key.unicode.is_empty(),
-                            match adjustment {
-                                Some(delta) => TextMove::Adjust(delta),
-                                None => TextMove::Start(anchor, geometry.coordinate(y)),
-                            },
+                            movement,
                             code,
                         );
                     } else {
+                        let (anchor, shift) = match geometry.digits {
+                            Some(digits) => text_run.standalone_position(
+                                geometry.x_offset + *x_sp,
+                                *baseline_sp,
+                                TextMetrics::new(*size_sp, *advance_sp)?,
+                                digits,
+                            ),
+                            None => (PdfNumber::Host(x), 0),
+                        };
                         // A retained ligature insertion can paint without owning
                         // source text. ActualText prevents glyph-name fallback from
                         // inventing another logical character during extraction.
@@ -1568,12 +1571,14 @@ struct TextString {
 }
 
 enum TextMove {
-    Start(PdfNumber, PdfNumber),
+    Line(f64, f64),
     Adjust(i64),
 }
 
 #[derive(Default)]
 struct TextRun {
+    line_x_sp: i64,
+    line_y_sp: i64,
     baseline: i64,
     font_size: i64,
     anchor: i64,
@@ -1608,9 +1613,13 @@ impl TextRun {
         code: usize,
     ) {
         let adjust = match movement {
-            TextMove::Start(x, y) => {
-                self.finish(out);
-                put!(out, "BT 1 0 0 1 {x} {y} Tm\n");
+            TextMove::Line(x, y) => {
+                if self.string.is_some() {
+                    self.end_string(out);
+                } else {
+                    out.extend_from_slice(b"BT ");
+                }
+                put!(out, "{x} {y} Td\n");
                 0
             }
             TextMove::Adjust(delta) => delta,
@@ -1638,18 +1647,45 @@ impl TextRun {
         put!(out, "{code:02X}");
     }
 
+    // Td is relative to the previous *represented* line origin. Glyphs and
+    // TJ corrections advance the text matrix, leaving that origin unchanged.
+    fn native_position(&mut self, x: i64, y: i64, metrics: TextMetrics, digits: u8) -> TextMove {
+        self.font_size = metrics.font_size;
+        let (adjust, distance) = scaled_ratio(x - self.next_sp, metrics.font_sp, 1000);
+        let dy = y - self.line_y_sp;
+        let scale = 10_i64.pow(u32::from(digits));
+        let min_step = (HUNDRED_BP + 50 * scale) / (100 * scale);
+        let movement = if self.string.is_none() || dy.abs() >= min_step || adjust.abs() >= 32_768 {
+            let (dx, horizontal) = scaled_ratio(x - self.line_x_sp, HUNDRED_BP, 100 * scale);
+            let (dy, vertical) = if dy.abs() >= min_step {
+                scaled_ratio(dy, HUNDRED_BP, 100 * scale)
+            } else {
+                (0, 0)
+            };
+            self.line_x_sp += horizontal;
+            self.line_y_sp += vertical;
+            self.next_sp = self.line_x_sp;
+            TextMove::Line(dx as f64 / scale as f64, dy as f64 / scale as f64)
+        } else {
+            self.next_sp += distance;
+            TextMove::Adjust(adjust)
+        };
+        self.next_sp += metrics.advance_sp;
+        movement
+    }
+
     // Both the PDF font size (bp) and glyph advance (em) have four decimals.
     const ANCHOR_SCALE: i64 = 10_000 * 10_000;
 
     // The standalone glyph callback needs a cumulative shift from the anchor.
     // Native strings use only the relative TJ correction in thousandths of an em.
-    fn position(
+    fn standalone_position(
         &mut self,
         x: i64,
         baseline: i64,
         metrics: TextMetrics,
         digits: u8,
-    ) -> (PdfNumber, i64, Option<i64>) {
+    ) -> (PdfNumber, i64) {
         let TextMetrics {
             font_size,
             font_sp,
@@ -1680,11 +1716,7 @@ impl TextRun {
         self.next_sp += advance_sp;
         self.offset += width;
         let anchor = self.anchor as f64 / Self::ANCHOR_SCALE as f64;
-        (
-            PdfNumber::Decimal(anchor),
-            shift,
-            (!reset).then_some(adjust),
-        )
+        (PdfNumber::Decimal(anchor), shift)
     }
 }
 

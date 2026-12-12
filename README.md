@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**57 of 85 milestones verified (67% overall).** Each item separated by `·`
+**58 of 85 milestones verified (68% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code. A completed row
@@ -25,7 +25,13 @@ remain open.
 | [Browser Workbench](docs/WEB.md) | 100% (6/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Format creation and persistent bundles · Automatic reference and bibliography reruns · Cross-browser project checks | — |
 | [Fast Math](packages/latech-fast-math/README.md) | 100% (7/7) | Synchronous MathML API with zero runtime dependencies · Common math, infix, generalized and continued fractions, matrices, fixed-column arrays and alignment · Browser playground · Local expression benchmark · Scoped macros, AMS operator declarations, 22 labeled arrow commands and 22 additional accents and brackets · Array rules, spanning cells, and matrix controls · [Matched-feature browser comparisons](docs/PERFORMANCE.md#fast-math-in-browsers) | — |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
-| [Performance](docs/PERFORMANCE.md) | 43% (3/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes | Safe incremental TeX execution · Allocation and peak memory budgets · Equal-output native engine comparisons · Cross-engine performance targets on the shared corpus |
+| [Performance](docs/PERFORMANCE.md) | 57% (4/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) | Safe incremental TeX execution · Allocation and peak memory budgets · Cross-engine performance targets on the shared corpus |
+
+**Native builds.** [Six projects](docs/PERFORMANCE.md#native-builds-against-pdflatex)
+with 23 pages matched pdfLaTeX on text, geometry, font embedding, links,
+bookmarks and pixels at two resolutions. On one Windows desktop, Latech
+finished the five two-pass projects sooner. Timings overlapped for the
+research paper with BibTeX. Full-corpus speed targets remain open.
 
 **TeX compatibility.** TRIP reaches final cleanup in both recovery modes.
 The [classic DVI writer](docs/SOURCE-PDF.md#classic-dvi-output) matches the
@@ -40,7 +46,10 @@ for both protocols.](docs/CONFORMANCE.md)
 text and rendered pixels at 72 and 144 dpi. Its five link targets and
 rectangles and both bookmarks matched. An IEEEtran conference example
 retained both columns, a full-width table, a footnote and references.
-Small rendering differences remain in the IEEEtran and AMS examples.
+The IEEEtran, AMS and Latin Modern math examples now match at 72 and 144 dpi.
+Across a separate set of 19 documents, 24 of 25 pages matched at 144 dpi.
+One rotated, clipped figure differed by five pixels. Four documents still
+had differences in extracted text.
 
 The [bundled paper](examples/research-paper/main.tex) also compiled in
 Chrome and Node with a supplied [source format](docs/WEB.md#source-format-workbench-projects)

@@ -24,8 +24,14 @@ use texmf::TreeInputKind;
 pub use texmf::{TexLiveTree, TexLiveTreeStatistics};
 
 fn output_identity(path: &Path) -> Result<PathBuf, String> {
-    let path = identity(path)?;
-    resolve_output_parent(&path)
+    let (path, canonical) = resolve_identity(path)?;
+    // An existing file's canonical path already resolves every parent.
+    // New outputs still need to account for symlinked directories.
+    if canonical && path.file_name().is_some() {
+        Ok(path)
+    } else {
+        resolve_output_parent(&path)
+    }
 }
 
 fn resolve_output_parent(path: &Path) -> Result<PathBuf, String> {
@@ -729,25 +735,29 @@ fn lookup_path(base: &Path, requested: &Path) -> PathBuf {
 }
 
 fn identity(path: &Path) -> Result<PathBuf, String> {
+    resolve_identity(path).map(|(path, _)| path)
+}
+
+fn resolve_identity(path: &Path) -> Result<(PathBuf, bool), String> {
     // GetFullPathNameW via std normalizes even absent ordinary destinations.
     // Explicit verbatim paths retain their exact suffixes and components.
     #[cfg(windows)]
-    {
-        let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
-        Ok(fs::canonicalize(&absolute).unwrap_or(absolute))
+    let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
+    #[cfg(not(windows))]
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(path)
+    };
+    if let Ok(canonical) = fs::canonicalize(&absolute) {
+        return Ok((canonical, true));
     }
+    #[cfg(windows)]
+    return Ok((absolute, false));
     #[cfg(not(windows))]
     {
-        let absolute = if path.is_absolute() {
-            path.to_owned()
-        } else {
-            std::env::current_dir()
-                .map_err(|e| e.to_string())?
-                .join(path)
-        };
-        if let Ok(path) = fs::canonicalize(&absolute) {
-            return Ok(path);
-        }
         let mut clean = PathBuf::new();
         for part in absolute.components() {
             match part {
@@ -758,6 +768,6 @@ fn identity(path: &Path) -> Result<PathBuf, String> {
                 part => clean.push(part.as_os_str()),
             }
         }
-        Ok(clean)
+        Ok((clean, false))
     }
 }

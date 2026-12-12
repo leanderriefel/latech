@@ -6,6 +6,67 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native builds against pdfLaTeX
+
+On 2026-12-12, Latech finished the five two-pass projects sooner than
+pdfLaTeX on this Windows desktop. The three-pass bibliography job was
+inconclusive. Its timing ranges overlapped. These results cover the two
+command-line workflows on the six examples below. Cross-platform speed
+and the rest of the corpus remain open.
+
+| Example | Pages | Latech median ms (range) | pdfLaTeX median ms (range) |
+| --- | ---: | ---: | ---: |
+| [Article](../examples/source-latex/main.tex) | 1 | 825 (785–870) | 1816 (1699–1930) |
+| [Footnotes](../examples/source-latex/footnotes.tex) | 1 | 845 (791–952) | 1773 (1722–1902) |
+| [Alignments](../examples/source-latex/alignments.tex) | 2 | 906 (873–966) | 1840 (1756–1984) |
+| [Book](../examples/source-latex/book.tex) | 13 | 1114 (1025–1321) | 1892 (1834–1953) |
+| [Long table](../examples/source-latex/longtable.tex) | 4 | 956 (909–1004) | 1789 (1758–1956) |
+| [Paper with BibTeX](../examples/research-paper/main.tex) | 2 | 5717 (4962–5904) | 5298 (4708–5679) |
+
+### Reproduce the comparison
+
+Use an optimized CLI, a full TeX Live installation and the local inspection
+tools Python 3.10+, PyMuPDF and `pdftotext`. These tools run separately
+from the compiler. Choose a new output directory for each run.
+
+```sh
+cargo build --release --locked -p latech-cli
+python scripts/compare-engines.py --cli target/release/latech --output target/engine-comparison
+```
+
+On Windows use `target/release/latech.exe`. The [runner](../scripts/compare-engines.py)
+uses fresh project directories and warm formats. It alternates order for
+six measured pairs after one warmup pair per project. It records process
+startup, input, typesetting and output through exit. Latech runs the passes
+in one process and keeps intermediates in memory. pdfLaTeX launches per pass
+and writes sidecars. The paper runs BibTeX between each pair of successive
+TeX passes on both sides. All other examples run two TeX passes.
+
+The [output check](../scripts/compare_oracle.py) runs outside the timer.
+Every measured PDF must match the initial reference on exact `pdftotext
+-layout` output, page boxes, rotation, normalized font names and embedding
+status, link rectangles and destinations, outlines and RGB pixels at 72
+and 144 dpi. The runner omits a case's summary on a mismatch and exits
+with an error. It retains the PDFs, logs and measurements for inspection.
+The benchmark compares visible output and selected structure. PDF bytes,
+font binaries and diagnostic wording can differ.
+
+All 72 measured builds passed on a Ryzen 9 3900X running Windows with
+24 logical processors, TeX Live 2026, pdfTeX 1.40.29, PyMuPDF 1.28.0 and
+`pdftotext` 25.02.0. The release executable's SHA-256 was
+`6d672d7628d1c6357c0339a6ed1d9aecec379776de24301f79353512691cb526`.
+The initial recorder check found two locally generated font metrics.
+The measured run excluded private TeX trees. Warmup records include hashes
+of the reference resources and sources. The computer also ran unrelated
+desktop processes. No other Latech build or benchmark ran concurrently.
+
+A separate warm one-page profile at `3178055` found 69 of 801 main-thread
+samples resolving parents during output validation. The host now reuses a
+successful canonicalization and still resolves parents for missing files.
+In eight alternating release pairs the one-page medians were 1013 and
+923 ms, with overlapping ranges of 866–1062 and 802–976 ms. All output
+bytes and messages matched. The elapsed-time result is inconclusive.
+
 ## Project builds and math rendering on 2026-12-12
 
 These measurements isolated individual changes on a Windows desktop with
