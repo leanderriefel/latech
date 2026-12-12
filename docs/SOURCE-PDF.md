@@ -74,7 +74,10 @@ the new pass. These include unsuccessful lookups, file contents or sizes
 as requested, and output permissions. If a file appears or changes, Latech
 starts that pass from the format and can take a new snapshot. It also
 runs the full pass if the interpreter cannot stop safely or the input
-record exceeds 16,384 requests or 32 MiB. The token budget includes work
+record exceeds 16,384 requests or 32 MiB. Imported PDF pages can share
+their decoded data across passes. Selecting a previously unseen page
+updates only the current pass. Deferred form references share one result
+per pass, including when a box is copied. The token budget includes work
 done before the snapshot. `source-pdf --rerun` runs each pass in full.
 
 Set `LATECH_TIMINGS=1` to see setup, pass, rendering and publication
@@ -398,6 +401,40 @@ for the document produce errors.
 
 Unassigned registers read as `1` and `4`. With no assignments or explicit
 object streams the writer chooses PDF 1.7 or newer as required.
+
+## Tag a PDF
+
+Place `\DocumentMetadata{lang=en-US,testphase=phase-III}` before
+`\documentclass` to request the installed kernel’s tagging support.
+For the [article and list example](CONFORMANCE.md#base-classes-and-required-packages),
+the package supplies the structure tree, parent tree, namespaces, role
+mappings and marked content. Latech resolves deferred PDF objects and
+checks the catalog’s `/MarkInfo` and `/StructTreeRoot` entries before
+publication. A successful build alone cannot certify PDF/UA compliance.
+
+Save this example as `tide.tex` and run `latech build tide.tex`.
+Use `pdfinfo -struct-text tide.pdf` to inspect the heading, paragraph,
+list labels and item bodies in reading order.
+
+```tex
+\DocumentMetadata{lang=en-US,testphase=phase-III}
+\documentclass{article}
+
+\begin{document}
+\section{Reading}The tide rose slightly.\begin{itemize}\item Low tide at noon.\item High tide at six.\end{itemize}
+\end{document}
+```
+
+### Spaces in extracted text
+
+Use `\pdfinterwordspaceon` to emit a space character for qualifying
+horizontal gaps in PDF text. The decision uses the font’s interword
+space and shrink at shipout. `\pdfinterwordspaceoff` disables automatic
+insertion. `\pdffakespace` emits a space at the current position without
+adding TeX glue or moving the next glyph. The writer uses the font’s
+encoded blank when available and a separate blank glyph when needed.
+The commands affect output in shipping order, including deferred forms.
+Classic DVI rejects all three commands.
 
 ## Set coordinate precision
 

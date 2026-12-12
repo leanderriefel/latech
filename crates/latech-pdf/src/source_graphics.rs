@@ -122,6 +122,9 @@ impl<'a> PdfGraphicsState<'a> {
             }
         }
         match operation {
+            PdfGraphicsOperation::InterwordSpace(_) | PdfGraphicsOperation::FakeSpace => {
+                return Err("PDF text operation reached the graphics writer".into());
+            }
             PdfGraphicsOperation::Literal(literal) => {
                 if literal.mode() == PdfLiteralMode::Positioned {
                     self.position = [x, y];

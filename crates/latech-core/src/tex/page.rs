@@ -25,6 +25,8 @@ const MAX_PDF_GRAPHICS_SAVES: usize = 64;
 #[derive(Default)]
 pub(super) struct ShipoutEffects {
     pub(super) specials: Vec<ShippedSpecial>,
+    pub(super) interword_spaces: PdfInterwordSpaces,
+    interword_enabled: bool,
     links: pdf_links::Page,
     pdf_saves: Vec<GraphicsSave>,
     marked_content: Vec<Origin>,
@@ -76,6 +78,17 @@ struct GraphicsSave {
 }
 
 impl ShipoutEffects {
+    fn new(interword_enabled: bool) -> Self {
+        Self {
+            interword_enabled,
+            interword_spaces: PdfInterwordSpaces {
+                initially_enabled: interword_enabled,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     fn set_link_transform(&mut self, transform: LinkTransform) {
         self.link_transform = transform;
         self.links.transformed = !matches!(transform, LinkTransform::Identity);
@@ -145,6 +158,8 @@ impl ShipoutEffects {
                     Ok(())
                 })?;
             }
+            PdfGraphicsOperation::InterwordSpace(enabled) => self.interword_enabled = enabled,
+            PdfGraphicsOperation::FakeSpace => {}
             PdfGraphicsOperation::Save => self.save_graphics(origin, [x, y], false)?,
             PdfGraphicsOperation::Restore => {
                 let saved = self
@@ -201,6 +216,7 @@ pub struct ShippedPage {
     pub pdf_stream_compression: PdfStreamCompression,
     pub pdf_attributes: Option<PdfEntries>,
     pub pdf_resources: Option<PdfEntries>,
+    pub interword_spaces: PdfInterwordSpaces,
     pdf_precision: PdfPrecision,
     pub origin: Origin,
     magnification: Magnification,
@@ -294,6 +310,7 @@ pub(super) struct State {
     page_refs: std::collections::BTreeMap<usize, (u32, Origin)>,
     pub(super) pdf_links: pdf_links::State,
     pdf_precision: Option<PdfPrecision>,
+    interword_enabled: bool,
     pdf_pk_resolution: u16,
     dvi_magnification: Option<Magnification>,
     shipout_work: usize,
@@ -321,6 +338,7 @@ impl Default for State {
             page_refs: Default::default(),
             pdf_links: Default::default(),
             pdf_precision: None,
+            interword_enabled: false,
             pdf_pk_resolution: DEFAULT_PK_DPI as u16,
             dvi_magnification: None,
             shipout_work: 0,
@@ -1099,7 +1117,7 @@ impl TexEngine<'_> {
         self.page.pdf_links.begin_page();
         let mut effects = ShipoutEffects {
             links: pdf_links::Page::new(margin),
-            ..Default::default()
+            ..ShipoutEffects::new(self.page.interword_enabled)
         };
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
         if let Some(&origin) = effects.marked_content.last() {
@@ -1117,6 +1135,7 @@ impl TexEngine<'_> {
                 },
             ));
         }
+        self.page.interword_enabled = effects.interword_enabled;
         // Pages outlive the engine. Retain only the forms this page references.
         let mut forms = ShippedForms::new();
         for index in effects.forms {
@@ -1156,6 +1175,7 @@ impl TexEngine<'_> {
             origin,
             value,
             specials: effects.specials,
+            interword_spaces: effects.interword_spaces,
             initial_color,
             colors: effects.colors,
             deferred_literals: effects.deferred_literals,
@@ -1191,7 +1211,7 @@ impl TexEngine<'_> {
             .map_err(|error| self.source_map.error(value.origin, error))?;
         let mut effects = ShipoutEffects {
             is_form: true,
-            ..Default::default()
+            ..ShipoutEffects::new(self.page.interword_enabled)
         };
         self.page
             .colors
@@ -1213,12 +1233,13 @@ impl TexEngine<'_> {
                 },
             ));
         }
+        self.page.interword_enabled = effects.interword_enabled;
         for &form in &effects.forms {
             self.ship_pdf_form(form, depth + 1)?;
         }
         let form = ShippedForm::from_box(
             &form,
-            &effects,
+            effects,
             &self.images.shipped_forms,
             compression,
             pdf_attributes,
@@ -1368,6 +1389,15 @@ impl TexEngine<'_> {
                             )?)
                         }
                     };
+                    if matches!(
+                        operation,
+                        PdfGraphicsOperation::InterwordSpace(_) | PdfGraphicsOperation::FakeSpace
+                    ) && matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _)))
+                    {
+                        return Err(self
+                            .source_map
+                            .error(*origin, "PDF space command reached DVI shipout"));
+                    }
                     if let PdfGraphicsOperation::Literal(literal) = &operation {
                         if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
                             return Err(self
@@ -1465,7 +1495,19 @@ impl TexEngine<'_> {
                     }
                     advance
                 }
-                BoxNode::Glyph(glyph) => glyph.width,
+                BoxNode::Glyph(glyph) => {
+                    if effects.interword_enabled
+                        && let std::collections::btree_map::Entry::Vacant(slot) =
+                            effects.interword_spaces.minimum_sp.entry(glyph.font)
+                    {
+                        let space = self.source_font_parameter(glyph.font, 2).unwrap_or(0);
+                        let shrink = self.source_font_parameter(glyph.font, 4).unwrap_or(0);
+                        if let Some(minimum) = PdfInterwordSpaces::minimum(space, shrink) {
+                            slot.insert(minimum);
+                        }
+                    }
+                    glyph.width
+                }
                 BoxNode::Image { image, origin } => {
                     if image.is_form()
                         && matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _)))

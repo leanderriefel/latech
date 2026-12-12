@@ -4,6 +4,8 @@ use super::{Budget, PdfResult, form, xref};
 use crate::{Origin, PdfStreamCompression};
 use std::rc::Rc;
 
+mod catalog;
+
 /// A complete object body, without the indirect object header or endobj.
 #[derive(Clone, Debug)]
 pub struct PdfObject {

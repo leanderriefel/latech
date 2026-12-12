@@ -97,7 +97,7 @@ impl TexEngine<'_> {
             pdf_glyphs: self.pdf_glyphs.clone(),
             pdf_no_builtin_to_unicode: self.pdf_no_builtin_to_unicode.clone(),
             pdf_input_budget: self.pdf_input_budget.clone(),
-            images: self.images.clone_for_preamble()?,
+            images: self.images.clone(),
             hyphenation: self.hyphenation.clone(),
             integer_parameters: self.integer_parameters,
             primitive_labels: self.primitive_labels.clone(),

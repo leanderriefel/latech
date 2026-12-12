@@ -84,7 +84,9 @@ pub use runtime::{TexCodeLimits, TexInteractionMode};
 mod scoping;
 use scoping::{SavedKey, SavedValue};
 mod shipout;
-pub use shipout::{ShippedForm, ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
+pub use shipout::{
+    PdfInterwordSpaces, ShippedForm, ShippedGlyphComponent, ShippedItem, ShippedLayoutError,
+};
 mod specials;
 mod stack_diagnostics;
 use stack_diagnostics::{GroupEntry, GroupTrace};

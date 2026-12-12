@@ -49,9 +49,10 @@ impl ImageInteger {
     }
 }
 
+#[derive(Clone)]
 enum LoadedImage {
     Raster(RasterImage),
-    Pdf(Box<PdfInput>),
+    Pdf(Rc<PdfInput>),
 }
 
 #[derive(Clone)]
@@ -60,7 +61,7 @@ pub(super) enum Registration {
     Object(Object),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct State {
     // Source object numbers are shared by graphics, objects, links and page references.
     last_id: u32,
@@ -82,32 +83,6 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn clone_for_preamble(&self) -> Option<Self> {
-        let mut loaded = HashMap::with_capacity(self.loaded.len());
-        for (path, image) in &self.loaded {
-            let LoadedImage::Raster(image) = image else {
-                return None;
-            };
-            loaded.insert(path.clone(), LoadedImage::Raster(image.clone()));
-        }
-        Some(Self {
-            last_id: self.last_id,
-            registered: self.registered.clone(),
-            last_link: self.last_link,
-            shipped_objects: self.shipped_objects.clone(),
-            font_attributes: self.font_attributes.clone(),
-            object_tokens: self.object_tokens,
-            last_object: self.last_object,
-            pending_forms: self.pending_forms.clone(),
-            shipped_forms: self.shipped_forms.clone(),
-            loaded,
-            decoded_bytes: self.decoded_bytes,
-            last_pages: self.last_pages,
-            last_image: self.last_image,
-            last_form: self.last_form,
-        })
-    }
-
     pub(super) fn integer(&self, integer: ImageInteger) -> i64 {
         match integer {
             ImageInteger::Last => self.last_image as i64,
@@ -558,7 +533,7 @@ impl TexEngine<'_> {
                     self.source_map
                         .error(origin, format!("PDF image {requested:?}: {detail}"))
                 })?;
-            LoadedImage::Pdf(Box::new(doc))
+            LoadedImage::Pdf(Rc::new(doc))
         } else {
             let raster = RasterImage::read(requested, loaded.data)
                 .map_err(|message| self.source_map.error(origin, message))?;

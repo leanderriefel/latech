@@ -151,16 +151,7 @@ impl TexFormat {
         engine.input_bytes = self.input_bytes + source_len;
         engine.name_ids = self.name_ids.clone();
         engine.bindings = self.bindings.clone();
-        let accent = Primitive::Character(characters::Command::Accent);
-        if !engine.primitive_labels.iter().any(|&(p, _)| p == accent) {
-            let id = engine.intern("accent");
-            engine.primitive_labels.push((accent, id));
-            if engine.bindings.get(&Key::Control(id)).is_none() {
-                engine
-                    .bindings
-                    .insert(Key::Control(id), Meaning::Primitive(accent));
-            }
-        }
+        engine.restore_missing_primitives();
         engine.counts = self.counts.clone();
         engine.counts.extend(clock);
         engine.command_trace = TraceLevel::from(engine.count_value(parameters::TRACING_COMMANDS));
@@ -206,6 +197,39 @@ impl TexFormat {
 }
 
 impl TexEngine<'_> {
+    fn restore_missing_primitives(&mut self) {
+        use pdf_graphics::Command::{FakeSpace, InterwordSpace};
+
+        self.restore_primitive("accent", Primitive::Character(characters::Command::Accent));
+        self.restore_primitive(
+            "pdfmajorversion",
+            Primitive::Parameter(parameters::Command::Integer(parameters::PDF_MAJOR_VERSION)),
+        );
+        for command in [InterwordSpace(true), InterwordSpace(false), FakeSpace] {
+            self.restore_primitive(command.name(), Primitive::PdfGraphics(command));
+        }
+        if self.pdftex_compatibility_enabled() {
+            self.restore_primitive(
+                "pdfpageref",
+                Primitive::Utility(utilities::Command::PageRef),
+            );
+        }
+    }
+
+    fn restore_primitive(&mut self, name: &str, primitive: Primitive) {
+        // Labels survive even when initialization deliberately undefines a
+        // primitive. Only a format predating its label needs a new binding.
+        if self.primitive_labels.iter().any(|&(p, _)| p == primitive) {
+            return;
+        }
+        let id = self.intern(name);
+        if self.bindings.get(&Key::Control(id)).is_none() {
+            self.primitive_labels.push((primitive, id));
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+        }
+    }
+
     /// Opt in to terminating INITEX at `dump` and capturing an in-memory format.
     /// Ordinary INITEX still rejects unsupported persistent format output.
     pub fn enable_format_capture(&mut self) -> Result<(), &'static str> {

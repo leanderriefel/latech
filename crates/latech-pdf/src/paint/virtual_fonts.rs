@@ -7,8 +7,8 @@ use super::{
 };
 use crate::source::FontBinding;
 use latech_core::{
-    BinaryInputSource, Origin, ScaledTfm, ShippedGlyphComponent, ShippedItem, TexFontSnapshot,
-    TexFontSource, Tfm,
+    BinaryInputSource, Origin, PdfInterwordSpaces, ScaledTfm, ShippedGlyphComponent, ShippedItem,
+    TexFontSnapshot, TexFontSource, Tfm,
 };
 use std::{collections::BTreeMap, rc::Rc, slice};
 
@@ -48,7 +48,10 @@ type Program = Rc<[Mark]>;
 
 /// Only root virtual instances reach the display-list cursor.
 #[derive(Default)]
-pub(crate) struct Packets(BTreeMap<u16, BTreeMap<(char, i16), Packet>>);
+pub(crate) struct Packets {
+    programs: BTreeMap<u16, BTreeMap<(char, i16), Packet>>,
+    pub(crate) local_spaces: BTreeMap<u16, i64>,
+}
 
 struct Packet {
     marks: Program,
@@ -164,7 +167,14 @@ pub(super) fn prepare(
                 .collect();
             table.insert((ch, expansion), Packet { marks, glyphs });
         }
-        packets.0.insert(id, table);
+        packets.programs.insert(id, table);
+    }
+    for local in resolver.locals.values() {
+        let space = local.metrics.fontdimen(2).unwrap_or(0);
+        let shrink = local.metrics.fontdimen(4).unwrap_or(0);
+        if let Some(minimum) = PdfInterwordSpaces::minimum(space, shrink) {
+            packets.local_spaces.insert(local.snapshot.id, minimum);
+        }
     }
     Ok((packets, Some(resolver.physical)))
 }
@@ -521,7 +531,7 @@ impl Cursor<'_> {
         let mut text = String::new();
         let mut remaining = 256usize;
         for part in parts {
-            let packet = self.packets.0[&font]
+            let packet = self.packets.programs[&font]
                 .get(&(part.character, 0))
                 .ok_or("missing virtual ligature component")?;
             if packet.glyphs.is_empty() {
@@ -609,7 +619,7 @@ impl Cursor<'_> {
             let Some(item) = self.items.next() else {
                 return Ok(None);
             };
-            if !self.packets.0.is_empty()
+            if !self.packets.programs.is_empty()
                 && let ShippedItem::Glyph {
                     font,
                     character,
@@ -620,7 +630,7 @@ impl Cursor<'_> {
                     origin,
                     ..
                 } = item
-                && let Some(table) = self.packets.0.get(font)
+                && let Some(table) = self.packets.programs.get(font)
             {
                 let program = table
                     .get(&(*character, *expansion))

@@ -830,6 +830,16 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                         self.write_str(mode.suffix())?;
                         self.tokens(tokens)
                     }
+                    PdfGraphicsOperand::Direct(Ok(
+                        super::PdfGraphicsOperation::InterwordSpace(enabled),
+                    )) => self.escaped(if *enabled {
+                        "pdfinterwordspaceon"
+                    } else {
+                        "pdfinterwordspaceoff"
+                    }),
+                    PdfGraphicsOperand::Direct(Ok(super::PdfGraphicsOperation::FakeSpace)) => {
+                        self.escaped("pdffakespace")
+                    }
                     PdfGraphicsOperand::Direct(operation) => {
                         self.escaped("pdfgraphics ")?;
                         write!(self, "{operation:?}")

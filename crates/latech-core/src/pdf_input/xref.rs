@@ -51,6 +51,7 @@ impl Object {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Objects {
     bytes: Rc<[u8]>,
     index: HashMap<u32, Entry>,

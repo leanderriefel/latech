@@ -24,6 +24,23 @@ pub(super) struct PendingForm {
 
 pub(super) type ShippedForms = std::collections::HashMap<usize, Rc<ShippedForm>>;
 
+/// Space settings at the time the page or form shipped, before deferred
+/// forms and later pages can change the switch or the font dimensions.
+#[derive(Clone, Debug, Default)]
+pub struct PdfInterwordSpaces {
+    pub initially_enabled: bool,
+    pub minimum_sp: std::collections::BTreeMap<u16, i64>,
+}
+
+impl PdfInterwordSpaces {
+    pub fn minimum(space_sp: i64, shrink_sp: i64) -> Option<i64> {
+        const ONE_BP: i64 = 65_782;
+        space_sp
+            .checked_sub(shrink_sp)
+            .filter(|_| space_sp > ONE_BP)
+    }
+}
+
 /// One reusable PDF form, with coordinates relative to the captured box's top left.
 pub struct ShippedForm {
     pub origin: Origin,
@@ -32,6 +49,7 @@ pub struct ShippedForm {
     pub pdf_stream_compression: PdfStreamCompression,
     pub pdf_attributes: Option<PdfEntries>,
     pub pdf_resources: Option<PdfEntries>,
+    pub interword_spaces: PdfInterwordSpaces,
     items: Box<[ShippedItem]>,
     nesting: usize,
 }
@@ -53,7 +71,7 @@ impl ShippedForm {
 
     pub(super) fn from_box(
         form: &PendingForm,
-        effects: &ShipoutEffects,
+        effects: ShipoutEffects,
         forms: &ShippedForms,
         pdf_stream_compression: PdfStreamCompression,
         pdf_attributes: Option<PdfEntries>,
@@ -89,6 +107,7 @@ impl ShippedForm {
             pdf_stream_compression,
             pdf_attributes,
             pdf_resources,
+            interword_spaces: effects.interword_spaces,
             items: items.into_boxed_slice(),
             nesting,
         })

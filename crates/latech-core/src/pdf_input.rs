@@ -185,6 +185,7 @@ impl fmt::Display for InputError {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct PdfInput {
     snapshot: Rc<()>,
     version: crate::PdfVersion,
@@ -213,11 +214,15 @@ impl PdfInput {
     }
 
     pub(crate) fn page(
-        &mut self,
+        self: &mut Rc<Self>,
         request: PageRequest,
         budget: &mut Budget,
     ) -> Result<Rc<PdfPageImage>, InputError> {
-        self.select(request, budget)
+        if let Some(page) = self.plans.get(&request) {
+            return Ok(Rc::clone(page));
+        }
+        Rc::make_mut(self)
+            .select(request, budget)
             .map_err(|reason| InputError::Page {
                 number: request.number,
                 reason,
@@ -225,9 +230,6 @@ impl PdfInput {
     }
 
     fn select(&mut self, request: PageRequest, budget: &mut Budget) -> PdfResult<Rc<PdfPageImage>> {
-        if let Some(page) = self.plans.get(&request) {
-            return Ok(Rc::clone(page));
-        }
         let record = self
             .pages
             .get(request.number.get() as usize - 1)

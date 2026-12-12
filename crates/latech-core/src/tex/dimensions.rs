@@ -1362,7 +1362,7 @@ impl TexEngine<'_> {
     ) -> Result<i64, CompileError> {
         let amount = self.measurement_range(amount, origin);
         if trailing_space && (amount.is_ok() || self.runtime.active_error_recovery().is_some()) {
-            self.consume_measurement_space()?;
+            self.consume_optional_space()?;
         }
         let amount = match amount {
             Ok(amount) => amount,
@@ -1601,7 +1601,7 @@ impl TexEngine<'_> {
         Ok(true)
     }
 
-    fn consume_measurement_space(&mut self) -> Result<(), CompileError> {
+    pub(super) fn consume_optional_space(&mut self) -> Result<(), CompileError> {
         if let Some((token, _)) = self.next_expanded_token()?
             && token.kind != TexTokenKind::Space
         {

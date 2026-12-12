@@ -153,6 +153,7 @@ fn numbers<const N: usize>(values: [f64; N]) -> Value {
     )
 }
 
+#[derive(Clone)]
 pub(super) struct PageRecord {
     pub reference: SourceRef,
     dictionary: Dictionary<SourceRef>,

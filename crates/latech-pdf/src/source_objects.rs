@@ -4,6 +4,7 @@ use crate::pdfmark::{PdfMark, SourcePdfMarks, structure::StructureMark};
 use crate::source::allocate_id;
 use crate::source_images::PageImages;
 use crate::{Pdf, pdf_name_bytes};
+use latech_core::pdf_catalog::{CatalogKey, PdfCatalog};
 use latech_core::pdf_objects::{LiteralResource, PdfEntries, PdfObject};
 use latech_core::{
     CompileError, Origin, PdfObjectCompression, ShippedForm, ShippedItem, ShippedPage,
@@ -261,6 +262,17 @@ impl NumberedObjects<'_> {
                 self.mask_groups.get(&id).copied()
             },
         )
+    }
+
+    pub(super) fn catalog_links(
+        &self,
+        catalog: &PdfCatalog,
+    ) -> Result<Vec<(CatalogKey, u32)>, String> {
+        catalog
+            .checked_links(|id| self.by_id.get(&id).copied())?
+            .iter()
+            .map(|&(key, source)| Ok((key, self.resolve(source)?)))
+            .collect()
     }
 
     pub(super) fn resolve(&self, id: u32) -> Result<u32, String> {

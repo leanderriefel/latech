@@ -102,6 +102,8 @@ impl TexEngine<'_> {
                     r"\pdfobj reserveobjnum cannot be used with \immediate",
                 ));
             }
+            // Expand one optional space while \pdflastobj still names the previous object.
+            self.consume_optional_space()?;
             self.images.last_object = self.reserve_pdf_object(origin)?;
             return Ok(());
         }

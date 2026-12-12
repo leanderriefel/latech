@@ -210,6 +210,11 @@ current session keeps its loaded bundle.
 Keep the originals. Browsers can evict site data or limit storage in private
 windows. If storage fills up, forget an older copy or keep using local files.
 
+The [tagged article](SOURCE-PDF.md#tag-a-pdf) produced the same structure
+and page pixels in Node, Chromium and the native CLI. The generated
+private namespace identifier can vary between runs. This changes PDF
+bytes even when the structure and rendered page agree.
+
 The current WASM reader accepts version 5 and 6 snapshots with replay
 profile 3. To use the faster checksum,
 [migrate the snapshot](NATIVE-FORMAT.md#migrate-a-version-5-snapshot)

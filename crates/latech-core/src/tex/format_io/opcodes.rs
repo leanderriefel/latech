@@ -863,4 +863,13 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
         Primitive::Parameter(ParameterCommand::Integer(PDF_MAJOR_VERSION)),
     ),
     (529, Primitive::Utility(UtilityCommand::PageRef)),
+    (
+        530,
+        Primitive::PdfGraphics(PdfGraphicsCommand::InterwordSpace(true)),
+    ),
+    (
+        531,
+        Primitive::PdfGraphics(PdfGraphicsCommand::InterwordSpace(false)),
+    ),
+    (532, Primitive::PdfGraphics(PdfGraphicsCommand::FakeSpace)),
 ];

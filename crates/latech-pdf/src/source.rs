@@ -12,7 +12,8 @@ use crate::source_images::{FormImports, PageImages};
 use crate::source_objects::{Dictionaries, NumberedObjects};
 use latech_core::pdf_objects::PdfEntries;
 use latech_core::{
-    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ScaledTfm, ShippedForm,
+    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfGraphicsOperation, PdfInterwordSpaces,
+    PdfLiteralMode, PdfLiteralOp, PdfObjectCompression, ScaledTfm, ShippedForm,
     ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font,
     Type1Program,
 };
@@ -447,6 +448,16 @@ struct GlyphKey<'a> {
     tex_slot: Option<u8>,
 }
 
+impl GlyphKey<'static> {
+    fn space() -> Self {
+        Self {
+            name: "space",
+            unicode: Cow::Borrowed(" "),
+            tex_slot: Some(32),
+        }
+    }
+}
+
 struct FontGroup<'a> {
     first: u16,
     size_sp: i64,
@@ -456,10 +467,17 @@ struct FontGroup<'a> {
 struct PreparedFont<'a> {
     attributes: Option<&'a PdfEntries>,
     source_codes: bool,
+    space: Option<EncodedSpace>,
     keys: Vec<GlyphKey<'a>>,
     lookup: BTreeMap<GlyphKey<'a>, usize>,
     banks: Vec<(u32, Option<u32>)>,
     program: FontProgram<PreparedType1<'a>, bitmap::PreparedBitmap<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct EncodedSpace {
+    index: usize,
+    width: i64,
 }
 
 struct PreparedType1<'a> {
@@ -564,6 +582,13 @@ impl Surface {
                 .items(pages, *index)
                 .map_err(|error| error.to_string()),
             Self::Form { form, .. } => Ok(Cow::Borrowed(form.items())),
+        }
+    }
+
+    fn interword_spaces<'a>(&'a self, pages: &'a [ShippedPage]) -> &'a PdfInterwordSpaces {
+        match self {
+            Self::Page(index) => &pages[*index].interword_spaces,
+            Self::Form { form, .. } => &form.interword_spaces,
         }
     }
 
@@ -697,9 +722,11 @@ fn render_cached(
     // A byte slot without ligature components or virtual text has a fixed
     // mapping for this font. Remember only the most recent font per slot.
     let mut collected_slots = [None; 256];
+    let mut needs_space_font = false;
     let mut next_surface = 0;
     while let Some(surface) = surfaces.get(next_surface).cloned() {
         next_surface += 1;
+        needs_space_font |= surface.interword_spaces(pages).initially_enabled;
         let page_index = surface.page_index();
         let geometry = surface.geometry(&page_geometry);
         let items = surface.contents(cache, pages)?;
@@ -712,8 +739,15 @@ fn render_cached(
             if item_count > MAX_ITEMS {
                 return Err("source PDF exceeds the 2000000-item limit".into());
             }
-            if let ShippedItem::PdfGraphics { origin, .. } = item {
+            if let ShippedItem::PdfGraphics {
+                operation, origin, ..
+            } = item
+            {
                 special_handler.preflight_pdf_graphics(*origin)?;
+                needs_space_font |= matches!(
+                    operation,
+                    PdfGraphicsOperation::FakeSpace | PdfGraphicsOperation::InterwordSpace(true)
+                );
             }
             if let ShippedItem::Special {
                 payload,
@@ -827,12 +861,32 @@ fn render_cached(
     let mut prepared = BTreeMap::new();
     let mut font_bytes = 0usize;
     let mut programs = BTreeMap::new();
-    for (id, keys) in used {
+    for (id, mut keys) in used {
         let binding = bindings[&id];
         let group = &groups[&group_id(id)];
         let attributes = group.attributes;
         let external_cmap = attributes.is_some_and(|fields| fields.contains(b"ToUnicode"));
         let source_codes = external_cmap || matches!(binding.program, FontProgram::Bitmap(_));
+        let space_width = if needs_space_font
+            && !source_codes
+            && binding
+                .glyphs
+                .get(&' ')
+                .is_some_and(|glyph| glyph.glyph_name == "space" && glyph.unicode == " ")
+            && let Some(glyph) = native.and_then(|fonts| fonts[&id].metrics.glyph(32))
+        {
+            let key = GlyphKey::space();
+            let bytes = key.name.len() + key.unicode.len();
+            if keys.insert(key) {
+                mapping_bytes = mapping_bytes.saturating_add(bytes);
+                if mapping_bytes > MAX_MAPPING_BYTES {
+                    return Err("source PDF font mappings exceed 16 MiB".into());
+                }
+            }
+            Some(scaled_ratio(i64::from(glyph.width_fix), 1 << 20, 1000).0)
+        } else {
+            None
+        };
         let mut keys = keys.into_iter().collect::<Vec<_>>();
         let lookup = if source_codes {
             if keys.iter().any(|key| key.tex_slot.is_none()) {
@@ -901,6 +955,10 @@ fn render_cached(
             PreparedFont {
                 attributes,
                 source_codes,
+                space: space_width.map(|width| EncodedSpace {
+                    index: lookup[&GlyphKey::space()],
+                    width,
+                }),
                 keys,
                 lookup,
                 program,
@@ -908,6 +966,15 @@ fn render_cached(
             },
         );
     }
+    let space_font = if needs_space_font {
+        Some([
+            allocate_id(&mut next_id)?,
+            allocate_id(&mut next_id)?,
+            allocate_id(&mut next_id)?,
+        ])
+    } else {
+        None
+    };
     let mut page_objects = Vec::with_capacity(pages.len());
     for _ in pages {
         page_objects.push((allocate_id(&mut next_id)?, allocate_id(&mut next_id)?));
@@ -962,6 +1029,10 @@ fn render_cached(
         };
         embed_font(&mut pdf, font, metrics.as_ref(), &objects)?;
     }
+    if let Some(ids) = space_font {
+        embed_space_font(&mut pdf, ids)?;
+    }
+    let space_font_id = || space_font.map(|ids| ids[0]).ok_or("missing PDF space font");
     let mut content_bytes = 0usize;
     let mut content = Vec::new();
     let mut native_pdf = Vec::new();
@@ -997,6 +1068,8 @@ fn render_cached(
         };
         let mut graphics = PdfGraphicsState::new(&objects, &entries);
         let mut text_run = TextRun::default();
+        let spaces = surface.interword_spaces(pages);
+        let mut interword_enabled = spaces.initially_enabled;
         let grouped = native.is_some() && geometry.digits.is_some();
         let is_page = matches!(surface, Surface::Page(_));
         if is_page {
@@ -1020,15 +1093,46 @@ fn render_cached(
                 ShippedItem::Glyph { .. }
                 | ShippedItem::Language { .. }
                 | ShippedItem::MathBoundary { .. } => {}
-                // Device colors may interrupt TJ without changing either text matrix.
                 ShippedItem::PdfGraphics {
-                    operation: latech_core::PdfGraphicsOperation::Color(_),
+                    operation: PdfGraphicsOperation::InterwordSpace(enabled),
                     ..
-                } if grouped => text_run.end_string(&mut content),
+                } => {
+                    interword_enabled = *enabled;
+                    continue;
+                }
+                ShippedItem::PdfGraphics {
+                    operation: PdfGraphicsOperation::FakeSpace,
+                    ..
+                } => {}
+                // These operators interrupt TJ without changing either text matrix.
+                ShippedItem::PdfGraphics {
+                    operation: PdfGraphicsOperation::Color(_),
+                    ..
+                } if grouped || interword_enabled => text_run.end_string(&mut content),
+                ShippedItem::PdfGraphics {
+                    operation: PdfGraphicsOperation::Literal(literal),
+                    ..
+                } if space_font.is_some()
+                    && literal.mode() == PdfLiteralMode::Direct
+                    && literal
+                        .visit(|op| match op {
+                            PdfLiteralOp::BeginMarkedContent(_)
+                            | PdfLiteralOp::EndMarkedContent
+                            | PdfLiteralOp::State => Ok(()),
+                            _ => Err("literal interrupts the text object"),
+                        })
+                        .is_ok() =>
+                {
+                    text_run.end_string(&mut content)
+                }
                 _ => text_run.finish(&mut content),
             }
             match item {
-                ShippedItem::Glyph { .. } => graphics.native_paint(true, &mut content)?,
+                ShippedItem::Glyph { .. }
+                | ShippedItem::PdfGraphics {
+                    operation: PdfGraphicsOperation::FakeSpace,
+                    ..
+                } => graphics.native_paint(true, &mut content)?,
                 ShippedItem::Image { .. } => graphics.check_path_end()?,
                 ShippedItem::Rule { .. } | ShippedItem::Special { .. } => {
                     graphics.native_paint(false, &mut content)?
@@ -1083,20 +1187,58 @@ fn render_cached(
                         ));
                     }
                     let (x, y) = geometry.position(*x_sp, *baseline_sp)?;
+                    let minimum_space = if interword_enabled {
+                        spaces
+                            .minimum_sp
+                            .get(font)
+                            .or_else(|| packets.local_spaces.get(font))
+                            .copied()
+                    } else {
+                        None
+                    };
                     if let Some(digits) = geometry.digits.filter(|_| grouped) {
                         let mut metrics = TextMetrics::new(*size_sp, *advance_sp, *expansion)?;
                         if let FontProgram::Bitmap(bitmap) = &face.program {
                             metrics.advance_sp =
                                 expanded_distance(bitmap.advance_sp(index), *expansion);
                         }
-                        let movement = text_run.native_position(
+                        let (movement, insert_space) = text_run.native_position(
                             geometry.x_offset + *x_sp,
                             (y / geometry.sp_to_bp).round() as i64,
                             metrics,
                             digits,
+                            minimum_space,
+                            face.space,
                         );
+                        if insert_space {
+                            if let Some(space) = face.space {
+                                let id = face.banks[space.index / 256].0;
+                                resources.insert(id);
+                                text_run.show(
+                                    &mut content,
+                                    id,
+                                    false,
+                                    TextMove::Adjust(0),
+                                    face.code(space.index),
+                                );
+                            } else {
+                                let id = space_font_id()?;
+                                resources.insert(id);
+                                text_run.end_string(&mut content);
+                                put!(content, "/F{id} 9.9626 Tf ( ) Tj\n");
+                            }
+                        }
                         text_run.show(&mut content, font_id, suppress_text, movement, code);
                     } else {
+                        if let Some([end, baseline]) = text_run.previous_end
+                            && *baseline_sp == baseline
+                            && is_word_gap(*x_sp - end, minimum_space)
+                        {
+                            let id = space_font_id()?;
+                            resources.insert(id);
+                            geometry.standalone_space(&mut content, id, end, baseline)?;
+                        }
+                        text_run.previous_end = Some([*x_sp + *advance_sp, *baseline_sp]);
                         let (anchor, shift) = match geometry.digits {
                             Some(digits) => text_run.standalone_position(
                                 geometry.x_offset + *x_sp,
@@ -1280,6 +1422,31 @@ fn render_cached(
                     )?;
                 }
                 ShippedItem::Language { .. } | ShippedItem::MathBoundary { .. } => {}
+                ShippedItem::PdfGraphics {
+                    operation: PdfGraphicsOperation::FakeSpace,
+                    x_sp,
+                    y_sp,
+                    ..
+                } => {
+                    let id = space_font_id()?;
+                    resources.insert(id);
+                    if let Some(digits) = geometry.digits.filter(|_| grouped) {
+                        let (_, y) = geometry.position(*x_sp, *y_sp)?;
+                        let (movement, _) = text_run.native_position(
+                            geometry.x_offset + *x_sp,
+                            (y / geometry.sp_to_bp).round() as i64,
+                            TextMetrics::new(SPACE_SIZE_SP, SPACE_ADVANCE_SP, 0)?,
+                            digits,
+                            None,
+                            None,
+                        );
+                        text_run.show(&mut content, id, false, movement, 32);
+                        text_run.end_string(&mut content);
+                    } else {
+                        geometry.standalone_space(&mut content, id, *x_sp, *y_sp)?;
+                        text_run.previous_end = Some([*x_sp + SPACE_ADVANCE_SP, *y_sp]);
+                    }
+                }
                 ShippedItem::PdfGraphics {
                     operation,
                     x_sp,
@@ -1759,6 +1926,35 @@ fn embed_font(
     Ok(())
 }
 
+// pdfTeX's space face is fixed at 10 pt, independent of the surrounding font.
+// A single unpainted Type 3 glyph needs no external font file or map entry.
+const SPACE_SIZE_SP: i64 = 10 * 65_536;
+const SPACE_ADVANCE_SP: i64 = SPACE_SIZE_SP * 333 / 1000;
+
+fn embed_space_font(pdf: &mut Pdf, [id, glyph, cmap]: [u32; 3]) -> Result<(), String> {
+    let font = format!(
+        "<< /Type /Font /Subtype /Type3 /Name /LatechSpace /FontBBox [0 0 333 1000] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 32 /LastChar 32 /Widths [333] \
+         /Encoding << /Type /Encoding /Differences [32 /space] >> /Resources << >> \
+         /CharProcs << /space {glyph} 0 R >> /ToUnicode {cmap} 0 R >>\n"
+    );
+    pdf.object(id, font.as_bytes());
+    pdf.generated_stream(
+        glyph,
+        b"333 0 0 0 333 1000 d1\n",
+        None,
+        b"",
+        pdf.final_compression,
+    )?;
+    pdf.generated_stream(
+        cmap,
+        &unicode_cmap(&[GlyphKey::space()], true),
+        None,
+        b"",
+        pdf.final_compression,
+    )
+}
+
 fn embed_type1(
     pdf: &mut Pdf,
     font: &PreparedType1<'_>,
@@ -1968,8 +2164,14 @@ enum TextMove {
     Adjust(i64),
 }
 
+fn is_word_gap(distance_sp: i64, minimum_sp: Option<i64>) -> bool {
+    // pdfTeX tolerates a tenth of a big point below the fully shrunk space.
+    minimum_sp.is_some_and(|minimum| distance_sp >= minimum - HUNDRED_BP / 1000)
+}
+
 #[derive(Default)]
 struct TextRun {
+    previous_end: Option<[i64; 2]>,
     line_x_sp: i64,
     line_y_sp: i64,
     baseline: i64,
@@ -2051,14 +2253,25 @@ impl TextRun {
 
     // Td is relative to the previous *represented* line origin. Glyphs and
     // TJ corrections advance the text matrix, leaving that origin unchanged.
-    fn native_position(&mut self, x: i64, y: i64, metrics: TextMetrics, digits: u8) -> TextMove {
+    fn native_position(
+        &mut self,
+        x: i64,
+        y: i64,
+        metrics: TextMetrics,
+        digits: u8,
+        minimum_space: Option<i64>,
+        encoded_space: Option<EncodedSpace>,
+    ) -> (TextMove, bool) {
         self.font_size = metrics.font_size;
         let (adjust, distance) =
             text_distance(x - self.next_sp, metrics.font_sp, 1000, metrics.expansion);
         let dy = y - self.line_y_sp;
         let scale = 10_i64.pow(u32::from(digits));
         let min_step = (HUNDRED_BP + 50 * scale) / (100 * scale);
+        let insert_space =
+            self.object_open && dy.abs() < min_step && is_word_gap(distance, minimum_space);
         let movement = if !self.object_open
+            || (insert_space && encoded_space.is_none())
             || dy.abs() >= min_step
             || adjust.abs() >= 32_768
             || self.expansion != metrics.expansion
@@ -2087,10 +2300,13 @@ impl TextRun {
             }
         } else {
             self.next_sp += distance;
-            TextMove::Adjust(adjust)
+            let advance = encoded_space
+                .filter(|_| insert_space)
+                .map_or(0, |space| space.width);
+            TextMove::Adjust(adjust - advance)
         };
         self.next_sp += metrics.advance_sp;
-        movement
+        (movement, insert_space)
     }
 
     // Both the PDF font size (bp) and glyph advance (em) have four decimals.
@@ -2192,6 +2408,18 @@ struct Geometry {
     digits: Option<u8>,
 }
 impl Geometry {
+    fn standalone_space(&self, out: &mut Vec<u8>, id: u32, x: i64, y: i64) -> Result<(), String> {
+        let (x, y) = self.position(x, y)?;
+        put!(
+            out,
+            "BT /F{id} {} Tf {} {} Td ( ) Tj ET\n",
+            self.size(self.length(SPACE_SIZE_SP)),
+            self.coordinate(x),
+            self.coordinate(y)
+        );
+        Ok(())
+    }
+
     fn coordinate(&self, value: f64) -> PdfNumber {
         match self.digits {
             Some(digits) => PdfNumber::from_sp(value / self.sp_to_bp, digits),

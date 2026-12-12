@@ -322,6 +322,12 @@ impl MarkWriter {
             pdf.require_version(native.minimum_version(), r"\pdfcatalog")?;
             self.apply_catalog(native)?;
             native.encode_direct_entries(&mut catalog)?;
+            for (key, id) in objects.catalog_links(native)? {
+                if self.structure.has_catalog_key(key) {
+                    return Err(format!("duplicate catalog /{}", key.name()));
+                }
+                put!(catalog, " /{} {id} 0 R", key.name());
+            }
             if let Some(reference) = native.metadata {
                 if explicit_metadata {
                     return Err("duplicate catalog /Metadata".into());

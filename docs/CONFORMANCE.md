@@ -53,7 +53,8 @@ column counts documents with identical extracted text.
 | --- | ---: | ---: | ---: |
 | All installed `latex/base` classes | 11 of 11 | 25 | 11 of 11 |
 | Required package families | 36 of 36 | 44 | 30 of 36 |
-| First aid and metadata examples | 2 of 3 | 2 | 2 of 3 |
+| First aid and metadata examples | 3 of 3 | 3 | 3 of 3 |
+| Total | 50 of 50 | 72 | 44 of 50 |
 
 The class examples cover `article`, `book`, `report`, `letter`, `proc`,
 `slides`, `ltnews`, `ltxdoc`, `ltxguide`, `minimal` and `source2edoc`.
@@ -77,9 +78,17 @@ establish Cyrillic Unicode extraction.
 The default `\DocumentMetadata{lang=en-US}` example produced PDF 2.0.
 With the same job clock, the CLI, Node and Chromium produced identical
 PDF bytes. With the reference clock, both WebAssembly runs matched all
-12,085 bytes of pdfLaTeX's XMP packet. The remaining failure is the
-phase-III tagged document. It stops at `\pdfinterwordspaceon` in the
-first-page shipout hook.
+12,085 bytes of pdfLaTeX's XMP packet.
+
+The [phase-III article](SOURCE-PDF.md#tag-a-pdf) contains a numbered
+heading, a paragraph and a two-item list. The comparison followed all
+17 reachable structure elements and the seven marked content IDs. It
+also checked the parent and ID trees, role and class maps, namespaces
+and two associated files. The private namespace uses a generated
+identifier, so the comparison normalized that identifier and indirect
+object numbers. Poppler reported the same `ListNumbering` attribute
+warning on both files. This example leaves general tagging and
+accessibility conformance open.
 
 Four additional diagnostic variants and the obsolete `amstex` package,
 which both engines rejected, are outside the 50. These checks cover

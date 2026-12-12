@@ -6,11 +6,31 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Beamer preamble reuse on 2026-12-12
+
+The [five-page slide deck](../examples/charging-slides/main.tex) now
+reuses its preamble, including PDF icons loaded by the default theme.
+The second pass checks all prior input requests. Pages already selected
+from an imported file can share decoded data. The host also avoids
+resolving a canonical path twice during one lookup.
+
+Compared with [2c6b920](https://github.com/leanderriefel/latech/commit/2c6b9209df9a057cb51bae3ad8e8eb4f4e7cb205),
+median wall time for `latech build main.tex` fell from 6,997 ms
+(6,822–7,549) to 5,693 ms (5,373–5,815). The new build finished first
+in all five pairs. The median paired reductions were 19.6% for elapsed
+time and 20.2% for process cycles. The PDF, stdout and stderr were
+byte-identical across all runs. The PDF had 176,648 bytes.
+
+This run used the Windows desktop and method below, including fresh
+directories, warm formats, one discarded pair, alternating order and
+logical CPU 14. Other work ran concurrently. Compare the two binaries
+within this run. The same baseline took longer in the earlier run.
+
 ## Build and editor latency on 2026-12-12
 
 The target is millisecond latency and ultimately 10–100× lower latency
 than other engines for equivalent work. Full PDF builds still take seconds.
-The paired results here compare Latech with [its previous release](https://github.com/leanderriefel/latech/commit/30b06f374a83864cd9e6c6a7888fdcf27ec264e7).
+The paired results here compare [2c6b920](https://github.com/leanderriefel/latech/commit/2c6b9209df9a057cb51bae3ad8e8eb4f4e7cb205) with [30b06f3](https://github.com/leanderriefel/latech/commit/30b06f374a83864cd9e6c6a7888fdcf27ec264e7).
 See the [gallery](showcase/README.md#build-times) for a separate, earlier
 comparison with three other engines.
 

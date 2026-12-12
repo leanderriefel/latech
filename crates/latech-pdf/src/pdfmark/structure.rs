@@ -282,6 +282,15 @@ impl StructureTree {
         )
     }
 
+    pub(super) fn has_catalog_key(&self, key: latech_core::pdf_catalog::CatalogKey) -> bool {
+        use latech_core::pdf_catalog::CatalogKey;
+        match key {
+            CatalogKey::AssociatedFiles => self.associated_files.is_some(),
+            CatalogKey::MarkInfo => self.mark_info.is_some(),
+            CatalogKey::StructTreeRoot => self.root.is_some(),
+        }
+    }
+
     pub(super) fn has_explicit_metadata(&self) -> bool {
         self.metadata.is_some()
     }

@@ -637,6 +637,12 @@ fn paint_fonts(
                 },
             );
         }
+        if encoding.glyph_name(32) == Some("space") && metrics.glyph(32).is_some() {
+            glyphs.entry(' ').or_insert_with(|| SourceGlyphMapping {
+                glyph_name: "space".into(),
+                unicode: " ".into(),
+            });
+        }
         // A PFB may serve unrelated TFMs and reencodings. Only instances
         // resolving the same TeX name and map can share pdfTeX widths.
         let identity = (

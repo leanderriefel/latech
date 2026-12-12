@@ -33,7 +33,9 @@ remain open.
 reduced median build time for Rain Gauge from 2.56 to 1.59 seconds and
 the PGFPlots paper from 6.01 to 4.12 seconds. On a 91 kB file, folding
 fell from 46.1 to 1.46 ms and 160 selections from 29.4 to 1.75 ms.
-These compare two Latech releases. The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
+A [follow-up Beamer run](docs/PERFORMANCE.md#beamer-preamble-reuse-on-2026-12-12)
+cut the median from 7.00 to 5.69 seconds. Each comparison uses two
+Latech releases. The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
 can resume a checked preamble within a multi-pass job. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
@@ -49,12 +51,11 @@ If the same token selects different definitions, the editor declines to
 guess. In a [119 kB cross-file editing session](docs/PERFORMANCE.md#cross-file-label-diagnostics)
 the median diagnostic latency fell from 82.9 to 12.8 ms.
 
-**Class and package coverage.** Examples for all 11 installed LaTeX base
-classes and [36 required-package cases](docs/CONFORMANCE.md#base-classes-and-required-packages)
-matched pdfLaTeX visually across 69 pages at 72 and 144 dpi. Six package
-cases still differ in extracted text. A separate [PDF 2.0 metadata
-example](docs/SOURCE-PDF.md#set-the-pdf-version) now builds in the CLI,
-Node and Chromium. The phase-III tagging example remains blocked.
+**Class and package coverage.** All [50 example documents](docs/CONFORMANCE.md#base-classes-and-required-packages)
+compiled and matched pdfLaTeX visually across 72 pages at 72 and 144 dpi.
+Six package examples still differ in extracted text. The [tagged PDF 2.0
+article](docs/SOURCE-PDF.md#tag-a-pdf) now builds in the CLI, Node and
+Chromium with the same heading, paragraph and list structure as pdfLaTeX.
 
 **ACM papers.** Run `latech build examples/lost-sample` for a
 [two-column conference paper](examples/lost-sample/main.tex) with equations,

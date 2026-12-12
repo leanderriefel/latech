@@ -266,8 +266,15 @@ Opcode 525 adds `\pdflastlink`. Link numbers share the PDF object namespace
 and reset on the next job. Opcodes 526 and 527 add `\pdfrunninglinkoff`
 and `\pdfrunninglinkon`. Opcode 528 adds the scoped `\pdfmajorversion`
 register. Opcode 529 adds expandable `\pdfpageref`. The object numbers it
-reserves apply to the current job. Rebuild earlier snapshots to use these
-commands, including aliases made during kernel initialization.
+reserves apply to the current job. Opcodes 530–532 encode
+`\pdfinterwordspaceon`, `\pdfinterwordspaceoff` and `\pdffakespace`.
+The space switch starts off for each new job.
+
+When an older snapshot lacks both a primitive label and a saved binding,
+the reader adds the raw space commands and `\pdfmajorversion`. It also
+adds `\pdfpageref` under the same conditions in pdfTeX compatibility
+mode. Existing definitions and deliberate removals survive replay.
+Recapture the format to rebuild aliases made during kernel initialization.
 
 `\pdfmatch` matches byte patterns with grouping, character classes,
 alternatives, anchors, repetitions, `icase` and `subcount`. Slot 0

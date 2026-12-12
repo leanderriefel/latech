@@ -42,6 +42,8 @@ pub enum PdfGraphicsOperation {
     Restore,
     Color(PdfColor),
     Literal(PdfLiteral),
+    InterwordSpace(bool),
+    FakeSpace,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,16 +53,21 @@ pub(super) enum Command {
     Restore,
     ColorStack,
     Literal,
+    InterwordSpace(bool),
+    FakeSpace,
 }
 
 impl Command {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Save => "pdfsave",
             Self::SetMatrix => "pdfsetmatrix",
             Self::Restore => "pdfrestore",
             Self::ColorStack => "pdfcolorstack",
             Self::Literal => "pdfliteral",
+            Self::InterwordSpace(true) => "pdfinterwordspaceon",
+            Self::InterwordSpace(false) => "pdfinterwordspaceoff",
+            Self::FakeSpace => "pdffakespace",
         }
     }
 }
@@ -101,6 +108,9 @@ impl TexEngine<'_> {
             Command::Restore,
             Command::ColorStack,
             Command::Literal,
+            Command::InterwordSpace(true),
+            Command::InterwordSpace(false),
+            Command::FakeSpace,
         ] {
             let id = self.intern(command.name());
             let primitive = Primitive::PdfGraphics(command);
@@ -125,6 +135,10 @@ impl TexEngine<'_> {
             Command::Save => PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Save)),
             Command::SetMatrix => PdfGraphicsOperand::Scanning,
             Command::Restore => PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Restore)),
+            Command::InterwordSpace(enabled) => {
+                PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::InterwordSpace(enabled)))
+            }
+            Command::FakeSpace => PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::FakeSpace)),
             Command::Literal => return self.execute_literal(origin),
             Command::ColorStack => return self.execute_color_stack(origin),
         };
@@ -234,6 +248,9 @@ pub(crate) fn encode(writer: &mut Encoder, operation: &PdfGraphicsOperand) -> Re
         }
         Ok(PdfGraphicsOperation::Restore) => writer.u8(2),
         Ok(PdfGraphicsOperation::Literal(literal)) => literal.encode(writer),
+        Ok(PdfGraphicsOperation::InterwordSpace(true)) => writer.u8(8),
+        Ok(PdfGraphicsOperation::InterwordSpace(false)) => writer.u8(9),
+        Ok(PdfGraphicsOperation::FakeSpace) => writer.u8(10),
         Ok(PdfGraphicsOperation::Color(_)) => Err("unexpected resolved color in saved box".into()),
         Err(MatrixError::Syntax) => writer.u8(3),
         Err(MatrixError::Range) => writer.u8(4),
@@ -266,6 +283,9 @@ pub(crate) fn decode(reader: &mut Decoder<'_>) -> Result<PdfGraphicsOperand, Str
             }
             return Ok(PdfGraphicsOperand::ShipoutLiteral { mode, tokens });
         }
+        8 => Ok(PdfGraphicsOperation::InterwordSpace(true)),
+        9 => Ok(PdfGraphicsOperation::InterwordSpace(false)),
+        10 => Ok(PdfGraphicsOperation::FakeSpace),
         _ => return reader.fail("invalid PDF graphics operation"),
     }))
 }

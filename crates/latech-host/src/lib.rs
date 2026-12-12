@@ -26,7 +26,7 @@ use texmf::TreeInputKind;
 pub use texmf::{TexLiveTree, TexLiveTreeStatistics};
 
 fn output_identity(path: &Path) -> Result<PathBuf, String> {
-    let (path, canonical) = resolve_identity(path)?;
+    let InputPath { path, canonical } = resolve_identity(path)?;
     // An existing file's canonical path already resolves every parent.
     // New outputs still need to account for symlinked directories.
     if canonical && path.file_name().is_some() {
@@ -383,7 +383,9 @@ impl LocalFiles {
             let Some(path) = self.texmf_trees[index].resolve(name, resource.into())? else {
                 continue;
             };
-            if let Some(source) = self.binary_at_path(path, BinaryLookup::Resource, limit)? {
+            if let Some(source) =
+                self.binary_at_path(InputPath::canonical(path), BinaryLookup::Resource, limit)?
+            {
                 return Ok(Some(source));
             }
         }
@@ -396,22 +398,50 @@ impl LocalFiles {
     }
 
     fn overlay_source(&self, path: &Path) -> Option<(&PathBuf, &SourceText)> {
+        self.input_overlay(path, false)
+    }
+
+    fn input_overlay(&self, path: &Path, canonical: bool) -> Option<(&PathBuf, &SourceText)> {
         if let Some(source) = self.overlays.get_key_value(path) {
             return Some(source);
         }
         if self.overlays.is_empty() {
             return None;
         }
-        // A staged file need not exist on disk. Resolve its parent exactly as
-        // output_path does, including directory aliases and Windows case.
-        let path = output_identity(path).ok()?;
+        let resolved;
+        let path = if canonical {
+            path
+        } else {
+            resolved = self.overlay_identity(path)?;
+            &resolved
+        };
         self.overlays
             .iter()
-            .find(|(candidate, _)| same_identity(candidate, &path))
+            .find(|(candidate, _)| same_identity(candidate, path))
     }
+
+    fn overlay_identity(&self, path: &Path) -> Option<PathBuf> {
+        let InputPath { path, canonical } = resolve_identity(path).ok()?;
+        let name = path.file_name()?;
+        if canonical {
+            return Some(path);
+        }
+        // A staged file can live below an aliased parent. Resolving the parent
+        // cannot change an ordinary final component.
+        if Path::new(name).file_name() == Some(name)
+            && !self.overlays.keys().any(|key| {
+                key.file_name()
+                    .is_some_and(|other| same_identity(Path::new(other), Path::new(name)))
+            })
+        {
+            return None;
+        }
+        resolve_output_parent(&path).ok()
+    }
+
     fn binary_at_path(
         &mut self,
-        path: PathBuf,
+        InputPath { path, canonical }: InputPath,
         lookup: BinaryLookup,
         limit: Option<usize>,
     ) -> Result<Option<BinaryInputSource>, String> {
@@ -419,7 +449,7 @@ impl LocalFiles {
             Some(limit) => format!("resource {} exceeds {limit} bytes", path.display()),
             None => "binary input exceeds 16 MiB".into(),
         };
-        if let Some((path, text)) = self.overlay_source(&path) {
+        if let Some((path, text)) = self.input_overlay(&path, canonical) {
             if limit.is_some_and(|limit| text.len() > limit) {
                 return Err(exceeds_limit());
             }
@@ -473,8 +503,11 @@ impl LocalFiles {
             data,
         }))
     }
-    fn size_at_path(&self, path: PathBuf) -> Result<Option<BinaryFileInfo>, String> {
-        if let Some((path, text)) = self.overlay_source(&path) {
+    fn size_at_path(
+        &self,
+        InputPath { path, canonical }: InputPath,
+    ) -> Result<Option<BinaryFileInfo>, String> {
+        if let Some((path, text)) = self.input_overlay(&path, canonical) {
             return Ok(Some(BinaryFileInfo {
                 path: path.to_string_lossy().into_owned(),
                 byte_len: text.len(),
@@ -505,21 +538,21 @@ impl LocalFiles {
     ) -> Result<Option<InputSnapshot>, String> {
         let path = if self.lint_scope.is_some() {
             match fs::canonicalize(candidate) {
-                Ok(path) => path,
+                Ok(path) => InputPath::canonical(path),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => {
                     return Err(format!("cannot resolve {}: {error}", candidate.display()));
                 }
             }
         } else {
-            identity(candidate)?
+            resolve_identity(candidate)?
         };
         self.text_at_path(path, allow_raw)
     }
 
     fn text_at_path(
         &mut self,
-        path: PathBuf,
+        InputPath { path, canonical }: InputPath,
         allow_raw: bool,
     ) -> Result<Option<InputSnapshot>, String> {
         if let Some((root, _)) = &self.lint_scope
@@ -527,7 +560,7 @@ impl LocalFiles {
         {
             return Err("lint input outside project root".into());
         }
-        if let Some((path, text)) = self.overlay_source(&path) {
+        if let Some((path, text)) = self.input_overlay(&path, canonical) {
             if !allow_raw && !text.is_utf8() {
                 return Err(format!(
                     "cannot read {}: stream did not contain valid UTF-8",
@@ -639,7 +672,7 @@ impl LocalFiles {
         }
         for index in 0..self.texmf_trees.len() {
             if let Some(path) = self.texmf_trees[index].resolve(requested_name, kind)?
-                && let Some(source) = self.text_at_path(path, allow_raw)?
+                && let Some(source) = self.text_at_path(InputPath::canonical(path), allow_raw)?
             {
                 return Ok(Some(source));
             }
@@ -662,7 +695,9 @@ impl LocalFiles {
         let requested_name = requested;
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
-            if let Some(source) = self.binary_at_path(identity(&candidate)?, lookup, None)? {
+            if let Some(source) =
+                self.binary_at_path(resolve_identity(&candidate)?, lookup, None)?
+            {
                 return Ok(Some(source));
             }
         }
@@ -675,7 +710,8 @@ impl LocalFiles {
         if let Some(kind) = kind {
             for index in 0..self.texmf_trees.len() {
                 if let Some(path) = self.texmf_trees[index].resolve(requested_name, kind)?
-                    && let Some(source) = self.binary_at_path(path, lookup, None)?
+                    && let Some(source) =
+                        self.binary_at_path(InputPath::canonical(path), lookup, None)?
                 {
                     return Ok(Some(source));
                 }
@@ -763,14 +799,14 @@ impl InputProvider for LocalFiles {
         let requested_name = requested;
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
-            if let Some(info) = self.size_at_path(identity(&candidate)?)? {
+            if let Some(info) = self.size_at_path(resolve_identity(&candidate)?)? {
                 return Ok(Some(info));
             }
         }
         if let Some(kind) = texmf::metadata_kind(requested_name) {
             for tree in &self.texmf_trees {
                 if let Some(path) = tree.resolve(requested_name, kind)?
-                    && let Some(info) = self.size_at_path(path)?
+                    && let Some(info) = self.size_at_path(InputPath::canonical(path))?
                 {
                     return Ok(Some(info));
                 }
@@ -842,11 +878,25 @@ fn lookup_path(base: &Path, requested: &Path) -> PathBuf {
     base.join(requested)
 }
 
-fn identity(path: &Path) -> Result<PathBuf, String> {
-    resolve_identity(path).map(|(path, _)| path)
+struct InputPath {
+    path: PathBuf,
+    canonical: bool,
 }
 
-fn resolve_identity(path: &Path) -> Result<(PathBuf, bool), String> {
+impl InputPath {
+    fn canonical(path: PathBuf) -> Self {
+        Self {
+            path,
+            canonical: true,
+        }
+    }
+}
+
+fn identity(path: &Path) -> Result<PathBuf, String> {
+    resolve_identity(path).map(|input| input.path)
+}
+
+fn resolve_identity(path: &Path) -> Result<InputPath, String> {
     // GetFullPathNameW via std normalizes even absent ordinary destinations.
     // Explicit verbatim paths retain their exact suffixes and components.
     #[cfg(windows)]
@@ -860,10 +910,13 @@ fn resolve_identity(path: &Path) -> Result<(PathBuf, bool), String> {
             .join(path)
     };
     if let Ok(canonical) = fs::canonicalize(&absolute) {
-        return Ok((canonical, true));
+        return Ok(InputPath::canonical(canonical));
     }
     #[cfg(windows)]
-    return Ok((absolute, false));
+    return Ok(InputPath {
+        path: absolute,
+        canonical: false,
+    });
     #[cfg(not(windows))]
     {
         let mut clean = PathBuf::new();
@@ -876,6 +929,9 @@ fn resolve_identity(path: &Path) -> Result<(PathBuf, bool), String> {
                 part => clean.push(part.as_os_str()),
             }
         }
-        Ok((clean, false))
+        Ok(InputPath {
+            path: clean,
+            canonical: false,
+        })
     }
 }

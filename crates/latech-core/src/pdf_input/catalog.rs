@@ -50,7 +50,25 @@ pub struct PdfCatalog {
     pub page_labels: Option<Vec<PageLabel>>,
     pub open_action: Option<OpenAction>,
     direct: Vec<Dictionary<SourceRef>>,
+    pub(super) linked: Vec<(CatalogKey, u32)>,
     minimum_version: Option<PdfVersion>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CatalogKey {
+    AssociatedFiles,
+    MarkInfo,
+    StructTreeRoot,
+}
+
+impl CatalogKey {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AssociatedFiles => "AF",
+            Self::MarkInfo => "MarkInfo",
+            Self::StructTreeRoot => "StructTreeRoot",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -184,6 +202,24 @@ impl PdfCatalog {
                         object: reference.number,
                         origin,
                     });
+                    continue;
+                }
+                (b"AF" | b"MarkInfo" | b"StructTreeRoot", Value::Ref(reference)) => {
+                    let field = match key.as_ref() {
+                        b"AF" => CatalogKey::AssociatedFiles,
+                        b"MarkInfo" => CatalogKey::MarkInfo,
+                        _ => CatalogKey::StructTreeRoot,
+                    };
+                    if reference.generation != 0 {
+                        return Err(format!("PDF catalog /{name} requires generation zero"));
+                    }
+                    if self.linked.iter().any(|&(existing, _)| existing == field) {
+                        return Err(duplicate());
+                    }
+                    if field == CatalogKey::AssociatedFiles {
+                        self.require(PdfVersion::V2_0);
+                    }
+                    self.linked.push((field, reference.number));
                     continue;
                 }
                 (b"PageLabels", Value::Dict(labels)) => {

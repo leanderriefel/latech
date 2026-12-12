@@ -87,12 +87,12 @@ pub use tex::{
     CatCode, DEFAULT_PDF_ORIGIN_SP, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET,
     MAX_EXPANSION_DEPTH, MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES,
     MAX_TOKEN_BUDGET, MAX_UNPRODUCTIVE_EXPANSIONS, Magnification, ParagraphStatistics, PdfColor,
-    PdfDestinationView, PdfDeviceColor, PdfGraphicsOperation, PdfLiteral, PdfLiteralMode,
-    PdfLiteralOp, PdfObjectCompression, PdfStreamCompression, PdfTransform, PreamblePoint,
-    ShippedForm, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage,
-    ShippedPdfMark, ShippedPdfObject, ShippedSpecial, TexCodeLimits, TexEngine, TexFontSnapshot,
-    TexFontSource, TexFormat, TexInputMode, TexInteractionMode, TexOutputMode, TexPreamble,
-    TexToken, TexTokenKind, builtin_input,
+    PdfDestinationView, PdfDeviceColor, PdfGraphicsOperation, PdfInterwordSpaces, PdfLiteral,
+    PdfLiteralMode, PdfLiteralOp, PdfObjectCompression, PdfStreamCompression, PdfTransform,
+    PreamblePoint, ShippedForm, ShippedGlyphComponent, ShippedItem, ShippedLayoutError,
+    ShippedPage, ShippedPdfMark, ShippedPdfObject, ShippedSpecial, TexCodeLimits, TexEngine,
+    TexFontSnapshot, TexFontSource, TexFormat, TexInputMode, TexInteractionMode, TexOutputMode,
+    TexPreamble, TexToken, TexTokenKind, builtin_input,
 };
 pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,
