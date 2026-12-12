@@ -37,6 +37,7 @@ pub(super) const PDF_OBJ_COMPRESS_LEVEL: u16 = INTEGER_BASE + 55;
 pub(super) const PDF_COMPRESS_LEVEL: u16 = INTEGER_BASE + 56;
 pub(super) const PDF_DECIMAL_DIGITS: u16 = INTEGER_BASE + 57;
 pub(super) const PDF_PK_RESOLUTION: u16 = INTEGER_BASE + 58;
+pub(super) const SAVING_VDISCARDS: u16 = INTEGER_BASE + 59;
 pub(super) const DEFAULT_PK_DPI: i64 = 72;
 pub(super) const DEFAULT_PDF_DECIMAL_DIGITS: i64 = 3;
 pub(super) const DEFAULT_PDF_COMPRESS_LEVEL: i64 = 9;
@@ -273,6 +274,7 @@ impl TexEngine<'_> {
         self.bind_parameter("pdfimageresolution", Command::Integer(PDF_IMAGE_RESOLUTION));
         self.bind_parameter("pdfoutput", Command::Integer(PDF_OUTPUT));
         self.bind_parameter("savinghyphcodes", Command::Integer(SAVING_HYPH_CODES));
+        self.bind_parameter("savingvdiscards", Command::Integer(SAVING_VDISCARDS));
         self.bind_parameter("pdfminorversion", Command::Integer(PDF_MINOR_VERSION));
         self.bind_parameter(
             "pdfobjcompresslevel",

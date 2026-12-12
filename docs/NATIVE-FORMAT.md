@@ -178,6 +178,11 @@ that saves this second identity uses opcode 469. Existing formats keep
 their original opcode assignments, and loading a format does not create
 the new identity. A user definition named `\endtemplate` stays separate.
 
+Opcodes 470–472 encode `\savingvdiscards`, `\pagediscards` and `\splitdiscards`.
+They are optional in older snapshots. Recapture a format to use these primitives
+if it predates them. The scoped integer survives a dump. The discarded nodes
+belong to the current job and do not enter the snapshot.
+
 New captures also retain the PDF version, origin, object packing, stream
 compression, coordinate precision, and PK resolution primitives and their
 assignments. Older snapshots keep their original command set after an

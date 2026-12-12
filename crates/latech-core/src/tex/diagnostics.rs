@@ -282,6 +282,11 @@ pub(super) enum PatternError {
     TooLate,
 }
 
+pub(super) enum HyphenationExceptionError {
+    BadToken,
+    Nonletter,
+}
+
 pub(super) enum PrefixError {
     NonAssignment,
     DefinitionOnly,
@@ -1726,18 +1731,26 @@ impl TexEngine<'_> {
         self.report_traced_diagnostic(text, false, origin)
     }
 
-    pub(super) fn report_missing_math_character(
+    pub(super) fn report_missing_character(
         &mut self,
         font: u16,
-        character: u8,
+        ch: char,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let tracing = self.count_value(super::parameters::TRACING_LOST_CHARS);
+        let name = self.source_font_name(font);
+        let character = u32::from(ch);
+        let Some(&tracing) = self.counts.get(&super::parameters::TRACING_LOST_CHARS) else {
+            // The native article profile has no tracinglostchars parameter.
+            return self.queue_execution_warning(
+                origin,
+                format!(
+                    "Missing character: font {name:?} has no character U+{character:04X}; no glyph node was added"
+                ),
+            );
+        };
         if tracing <= 0 {
             return Ok(());
         }
-        let name = self.source_font_name(font);
-        let ch = char::from(character);
         let newline = self.integer_parameters[5];
         if tracing > 2 {
             let message = diagnostic_literal_lf(
@@ -2194,6 +2207,37 @@ impl TexEngine<'_> {
                 message: "Illegal unit of measure (replaced by filll)".into(),
                 help: "I dddon't go any higher than filll.",
             },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn recover_hyphenation_exception(
+        &mut self,
+        error: HyphenationExceptionError,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let (message, help, fail_fast) = match error {
+            HyphenationExceptionError::BadToken => (
+                format!(
+                    "Improper {}hyphenation will be flushed",
+                    self.escape_prefix()
+                ),
+                "Hyphenation exceptions must contain only letters\nand hyphens. But continue; I'll forgive and forget.",
+                "improper hyphenation exception token",
+            ),
+            HyphenationExceptionError::Nonletter => (
+                "Not a letter".into(),
+                "Letters in \\hyphenation words must have \\lccode>0.\nProceed; I'll ignore the character I just read.",
+                "hyphenation character has zero lccode",
+            ),
+        };
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, fail_fast))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
             recovery,
             origin,
         )

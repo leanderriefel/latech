@@ -6,10 +6,10 @@
 //! Paragraph eligibility and font-aware reconstitution have separate owners.
 
 use super::characters::LowercaseSnapshot;
-use super::diagnostics::PatternError;
+use super::diagnostics::{HyphenationExceptionError, PatternError};
 use super::format_io::{Decoder, Encoder, MAX_NATIVE_FORMAT_BYTES};
 use super::parameters::{LANGUAGE, SAVING_HYPH_CODES};
-use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
+use super::{CatCode, Key, Meaning, MissingNumber, Primitive, TexEngine, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::collections::{BTreeMap, HashMap};
 use std::mem::size_of;
@@ -547,38 +547,36 @@ impl TexEngine<'_> {
             }
             let character = match token.kind {
                 TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => character,
-                _ if command == Command::Exceptions && !self.raw_noexpand => {
-                    if let Some(code) = self.character_code(token.kind) {
-                        char::from_u32(code).expect("validated character shorthand")
-                    } else if self.primitive_meaning(token.kind)
-                        == Some(Primitive::Extra(super::primitives::Command::Char))
-                    {
-                        let code = self.read_integer(token.origin)?;
-                        self.extra_character(code, token.origin)?
-                    } else {
-                        return Err(self
-                            .source_map
-                            .error(token.origin, "improper hyphenation exception token"));
-                    }
-                }
                 _ if command == Command::Patterns => {
                     self.recover_pattern_error(PatternError::BadToken, token.origin)?;
                     continue;
                 }
                 _ => {
-                    return Err(self
-                        .source_map
-                        .error(token.origin, "bad hyphenation pattern token"));
+                    if let Some(code) = self.character_code(token.kind) {
+                        char::from_u32(code).expect("validated character shorthand")
+                    } else if self.primitive_meaning(token.kind)
+                        == Some(Primitive::Extra(super::primitives::Command::Char))
+                    {
+                        let code = self.scan_integer(token.origin, MissingNumber::Recover)?;
+                        self.extra_character(code, token.origin)?
+                    } else {
+                        self.recover_hyphenation_exception(
+                            HyphenationExceptionError::BadToken,
+                            token.origin,
+                        )?;
+                        continue;
+                    }
                 }
             };
-            first.get_or_insert(token.origin);
             if command == Command::Exceptions && character == '-' {
+                first.get_or_insert(token.origin);
                 if letters.len() < MAX_WORD {
                     positions |= 1_u64 << letters.len();
                 }
                 continue;
             }
             if command == Command::Patterns && !digit_sensed && character.is_ascii_digit() {
+                first.get_or_insert(token.origin);
                 if letters.len() < MAX_WORD {
                     values[letters.len()] = character as u8 - b'0';
                     digit_sensed = true;
@@ -601,11 +599,14 @@ impl TexEngine<'_> {
                     '\0'
                 }
                 None => {
-                    return Err(self
-                        .source_map
-                        .error(token.origin, "hyphenation character has zero lccode"));
+                    self.recover_hyphenation_exception(
+                        HyphenationExceptionError::Nonletter,
+                        token.origin,
+                    )?;
+                    continue;
                 }
             };
+            first.get_or_insert(token.origin);
             // TeX consumes but truncates symbols after its 63-symbol bound.
             if letters.len() < MAX_WORD {
                 letters.push(lowercase);
@@ -625,11 +626,7 @@ impl TexEngine<'_> {
             {
                 continue;
             }
-            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
-                return Err(self
-                    .source_map
-                    .error(token.origin, "hyphenation data requires a group"));
-            }
+            self.require_left_brace(token, "hyphenation data requires a group")?;
             return Ok(token.origin);
         }
     }

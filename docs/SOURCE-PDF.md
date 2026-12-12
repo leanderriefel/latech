@@ -1281,10 +1281,11 @@ group such as `{x}` collapses to that character field; `{x_i}` stays a subformul
 A lone accent group used as an ordinary nucleus is spliced into its parent, so
 later scripts still attach to the accent. A missing accent glyph in an assigned
 TFM font leaves the nucleus intact. Other missing math characters leave
-empty fields. With `\tracinglostchars=1`, the warning follows the usual
-online tracing setting. Level 2 also reports it on the terminal outside
+empty fields. Text, hyphens and math share the source job's
+`\tracinglostchars` setting. Level 1 follows the usual online tracing
+setting. Level 2 also reports it on the terminal outside
 batch mode. Nonpositive levels suppress it. Level 3 or higher raises an
-error that stops a strict job. Recovery modes continue with the empty field.
+error that stops a strict job. Recovery modes continue without the missing glyph.
 Undefined families and non-TFM fonts have separate diagnostics.
 
 The runnable `examples/source-math/accents.tex` defines the accent macros from

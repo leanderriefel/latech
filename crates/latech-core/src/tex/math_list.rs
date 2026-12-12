@@ -1078,13 +1078,13 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "source TeX math requires genuine TFM font metrics"));
         }
-        if !self.source_font_has_character(font, char::from(character)) {
-            self.report_missing_math_character(font, character, origin)?;
+        let character = char::from(character);
+        if !self.source_font_has_character(font, character) {
+            self.report_missing_character(font, character, origin)?;
             *field = MathField::Empty;
             return Ok(None);
         }
-        self.font_glyph(font, char::from(character), origin)
-            .map(Some)
+        self.font_glyph(font, character, origin).map(Some)
     }
 
     fn math_pack(

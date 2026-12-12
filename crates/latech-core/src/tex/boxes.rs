@@ -433,6 +433,7 @@ pub(super) struct State {
     pub(super) last_badness: i64,
     pub(super) active: Vec<Builder>,
     pub(super) paragraphs: super::paragraph::State,
+    split_discards: Vec<BoxNode>,
     output: VecDeque<Rc<TexBox>>,
     node_work: usize,
     scanner_depth: usize,
@@ -448,6 +449,7 @@ impl Default for State {
             last_badness: 0,
             active: Vec::new(),
             paragraphs: super::paragraph::State::default(),
+            split_discards: Vec::new(),
             output: VecDeque::new(),
             node_work: 0,
             scanner_depth: 0,
@@ -468,6 +470,7 @@ impl State {
             last_badness: 0,
             active: Vec::new(),
             paragraphs: self.paragraphs.clone_for_format(),
+            split_discards: Vec::new(),
             output: VecDeque::new(),
             node_work: 0,
             scanner_depth: 0,
@@ -522,6 +525,8 @@ pub(super) enum Command {
     Unhcopy,
     Unvbox,
     Unvcopy,
+    Pagediscards,
+    Splitdiscards,
     Lastbox,
     Prevdepth,
     Spacefactor,
@@ -870,6 +875,8 @@ impl TexEngine<'_> {
             ("ifvmode", Command::Ifvmode),
             ("ifmmode", Command::Ifmmode),
             ("ifinner", Command::Ifinner),
+            ("pagediscards", Command::Pagediscards),
+            ("splitdiscards", Command::Splitdiscards),
         ] {
             let id = self.intern(name);
             let primitive = Primitive::Box(command);
@@ -1465,9 +1472,12 @@ impl TexEngine<'_> {
                 }
                 Ok(())
             }
-            Command::Unhbox | Command::Unhcopy | Command::Unvbox | Command::Unvcopy => {
-                self.unpackage_box(command, origin)
-            }
+            Command::Unhbox
+            | Command::Unhcopy
+            | Command::Unvbox
+            | Command::Unvcopy
+            | Command::Pagediscards
+            | Command::Splitdiscards => self.unpackage_box(command, origin),
             Command::Discretionary | Command::DiscretionaryHyphen => {
                 self.execute_discretionary(command, origin)
             }
@@ -1737,6 +1747,7 @@ impl TexEngine<'_> {
         }
         let target = self.read_dimension(origin)?;
         self.reset_split_marks();
+        self.boxes.split_discards.clear();
         let Some(source) = self.boxes.registers.get(&index).cloned() else {
             return Ok(None);
         };
@@ -1777,6 +1788,7 @@ impl TexEngine<'_> {
         }
         let mut first = split;
         let mut leading_marks = 0;
+        let save_discards = self.count_value(super::parameters::SAVING_VDISCARDS) > 0;
         while let Some(node) = source.nodes.get(first) {
             match node {
                 BoxNode::Mark { .. }
@@ -1786,7 +1798,17 @@ impl TexEngine<'_> {
                 | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::Image { .. } => leading_marks += 1,
-                BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {}
+                BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {
+                    if save_discards {
+                        self.boxes.split_discards.try_reserve(1).map_err(|_| {
+                            self.source_map
+                                .error(origin, "could not allocate split discards")
+                        })?;
+                        let mut saved = node.clone();
+                        selection.make_shrink_finite(first, std::slice::from_mut(&mut saved));
+                        self.boxes.split_discards.push(saved);
+                    }
+                }
                 _ => break,
             }
             first += 1;
@@ -2696,6 +2718,17 @@ impl TexEngine<'_> {
         let horizontal = matches!(command, Command::Unhbox | Command::Unhcopy);
         if !(horizontal && self.in_source_math()) {
             self.require_builder_axis(horizontal, origin)?;
+        }
+        let discards = match command {
+            Command::Pagediscards => Some(&mut self.page.builder.discards),
+            Command::Splitdiscards => Some(&mut self.boxes.split_discards),
+            _ => None,
+        };
+        if let Some(discards) = discards {
+            for node in std::mem::take(discards) {
+                self.append_box_node_raw(node, origin)?;
+            }
+            return Ok(());
         }
         // TeX accepts a void register even in math mode. An allocated
         // empty box still has a list type and must pass the mode check.
@@ -4323,6 +4356,7 @@ mod format {
                 last_badness: 0,
                 active: Vec::new(),
                 paragraphs: super::super::paragraph::State::decode_format(decoder)?,
+                split_discards: Vec::new(),
                 output: VecDeque::new(),
                 node_work: 0,
                 scanner_depth: 0,

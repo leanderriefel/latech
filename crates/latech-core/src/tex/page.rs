@@ -518,6 +518,7 @@ impl TexEngine<'_> {
                 goal: self.measurement_value(RegisterKind::Dimen, 42003).width,
                 max_depth: self.measurement_value(RegisterKind::Dimen, 42004).width,
                 top_skip: self.measurement_value(RegisterKind::Skip, GlueParameter::Top.index()),
+                save_discards: self.count_value(super::parameters::SAVING_VDISCARDS) > 0,
                 origin,
             };
             // The planner freezes class box/skip information only when first
@@ -561,6 +562,7 @@ impl TexEngine<'_> {
                 .prepend_remainder(held)
                 .map_err(|error| self.source_map.error(error.origin, error.message))?;
             let value = self.page_output_box().expect("page box stored");
+            self.page.builder.discards.clear();
             let shipped = self.ship_source_box(value, origin);
             self.store_page_output_box(None);
             shipped?;
@@ -690,6 +692,7 @@ impl TexEngine<'_> {
         self.page.output_active = false;
         self.page.builder.set_insert_penalties(0);
         self.ensure_void_output_box(BoxError::UnusedOutput, origin)?;
+        self.page.builder.discards.clear();
         let nodes = std::mem::take(&mut self.page.output_nodes);
         self.page
             .builder

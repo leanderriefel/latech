@@ -21,7 +21,7 @@ use super::super::{
     parameters::{
         Command as ParameterCommand, PDF_COMPRESS_LEVEL, PDF_DECIMAL_DIGITS, PDF_H_ORIGIN,
         PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_PK_RESOLUTION, PDF_V_ORIGIN,
-        SAVING_HYPH_CODES,
+        SAVING_HYPH_CODES, SAVING_VDISCARDS,
     },
     pdf_graphics::Command as PdfGraphicsCommand,
     primitives::Command as ExtraCommand,
@@ -725,4 +725,10 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
     (467, Primitive::Runtime(RuntimeCommand::Pdftexbanner)),
     (468, Primitive::Character(CharacterCommand::Accent)),
     (469, alignments::ENDV),
+    (
+        470,
+        Primitive::Parameter(ParameterCommand::Integer(SAVING_VDISCARDS)),
+    ),
+    (471, Primitive::Box(BoxCommand::Pagediscards)),
+    (472, Primitive::Box(BoxCommand::Splitdiscards)),
 ];

@@ -366,18 +366,6 @@ impl TexEngine<'_> {
                 Ok(())
             }
             Command::Newif => self.extra_newif(origin),
-            Command::Char => {
-                let value = self.read_integer(origin)?;
-                let ch = self.extra_character(value, origin)?;
-                self.push_replay(
-                    vec![TexToken {
-                        kind: TexTokenKind::Character(ch, CatCode::Other),
-                        origin,
-                    }],
-                    true,
-                    origin,
-                )
-            }
             Command::Chardef => {
                 let target = self.extra_target("\\chardef", origin)?;
                 self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);

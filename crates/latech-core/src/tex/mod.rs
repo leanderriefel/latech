@@ -331,6 +331,8 @@ impl Primitive {
                         | Command::Hrule
                         | Command::Unvbox
                         | Command::Unvcopy
+                        | Command::Pagediscards
+                        | Command::Splitdiscards
                 )
         )
     }
@@ -1608,22 +1610,24 @@ impl<'a> TexEngine<'a> {
                     self.execute_latex(command, token.origin)?;
                     continue;
                 }
-                if let Some(Primitive::Extra(command)) = self.primitive_meaning(token.kind)
-                    && command.executable()
-                {
-                    if command != primitives::Command::Char {
-                        self.box_execution_boundary(token.origin)?;
+                let character = match self.primitive_meaning(token.kind) {
+                    Some(Primitive::Extra(primitives::Command::Char)) => {
+                        let value = self.read_integer(token.origin)?;
+                        Some(self.extra_character(value, token.origin)?)
                     }
-                    self.execute_extra(command, token, false)?;
-                    self.complete_primitive_assignment(Primitive::Extra(command))?;
-                    continue;
-                }
-                if let Some(value) = self.character_code(token.kind) {
+                    Some(Primitive::Extra(command)) if command.executable() => {
+                        self.box_execution_boundary(token.origin)?;
+                        self.execute_extra(command, token, false)?;
+                        self.complete_primitive_assignment(Primitive::Extra(command))?;
+                        continue;
+                    }
+                    _ => self
+                        .character_code(token.kind)
+                        .map(|code| char::from_u32(code).expect("validated character code")),
+                };
+                if let Some(character) = character {
                     if let Some(token) = self.emit_token(TexToken {
-                        kind: TexTokenKind::Character(
-                            char::from_u32(value).expect("validated character code"),
-                            CatCode::Other,
-                        ),
+                        kind: TexTokenKind::Character(character, CatCode::Other),
                         origin: token.origin,
                     })? {
                         return Ok(Some(token));

@@ -69,7 +69,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Boxes | Scoped `\setbox`, `\newbox`, destructive `\box`, independent-header `\copy`, `\wd`/`\ht`/`\dp` and box conditions; restricted `\hbox`/`\vbox`/`\vtop`, natural / `to` / `spread` packing |
 | Lists | Rules with running dimensions, kerns, finite/infinite glue, shifts, unpacking, `\lastbox`, vertical baseline glue / `\prevdepth`; horizontal spacefactor / sfcode, italic correction, TFM ligatures/kerns and `\noboundary` |
 | Box hooks | Scoped `\everyhbox` / `\everyvbox` token registers execute inside the new box's group and retain source/catcode identity |
-| Vertical splitting | `\vsplit` selects glue/kern/penalty breaks, packs to the requested height, prunes the remainder and inserts `\splittopskip`; `\splitmaxdepth` limits the returned depth |
+| Vertical splitting | `\vsplit` selects glue/kern/penalty breaks, packs to the requested height, prunes the remainder and inserts `\splittopskip`; `\splitmaxdepth` limits the returned depth. `\savingvdiscards` retains discarded material for `\pagediscards` and `\splitdiscards` |
 | Delayed tokens | `\afterassignment` replays one raw token at genuine primitive assignment boundaries; scoped `\aftergroup` replays raw tokens after restoration |
 | Marks | Classic/classed immutable expanded marks, real split and source-page retrieval, and retained source identities; native article page marks remain unsupported |
 | Source pages | Source profiles build vertical pages, pack box 255, execute output groups and retain immutable shipouts; source PDF paints explicit Type1 bindings, while native article layout keeps its separate page model |
@@ -625,6 +625,13 @@ During buffered word scanning the logical tail is a character (`0`), so
 last-penalty/kern/skip queries return zero. Completed ligatures become type `7`
 after their word boundary; inspection does not prematurely terminate the word.
 
+A positive `\savingvdiscards` preserves glue, kerns and penalties the
+page builder would drop at the top of a page. An output routine can
+reinsert them with `\pagediscards`. After `\vsplit`, `\splitdiscards`
+reinserts the material removed from the top of the remainder. Each command
+consumes its own list in order. A new split clears previous split discards.
+Restoring a format preserves the parameter and starts with empty lists.
+
 `\shipout` records an immutable `ShippedPage` with scaled-point dimensions,
 the ten count registers, source origin and semantic box tree. Rust callers inspect `shipped_pages` or
 consume `take_shipped_pages`. Shipout walks nested lists in order and executes
@@ -930,6 +937,12 @@ ones. A bad pattern token, zero lccode, or duplicate pattern stops execution by
 default. With noninteractive recovery enabled, `\patterns` skips the bad token,
 keeps a zero lccode as a boundary marker, or replaces the old pattern weights.
 Each recovery reports an error.
+
+When `\hyphenation` encounters a character with zero lowercase code,
+recovery reports `Not a letter` and skips it. An improper token also
+produces a diagnostic. In both cases the scanner keeps the rest of the
+word, including explicit breaks. Strict execution stops at the error.
+
 Effective table languages clamp values outside 1–255 to zero; the stored
 `\language` integer stays unchanged.
 

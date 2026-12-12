@@ -28,6 +28,7 @@ pub(super) struct Settings {
     pub(super) goal: i64,
     pub(super) max_depth: i64,
     pub(super) top_skip: Glue,
+    pub(super) save_discards: bool,
     /// Physical/expanded origin for the derived top-skip glue.
     pub(super) origin: Origin,
 }
@@ -120,6 +121,7 @@ impl From<CompileError> for PumpError {
 pub(super) struct State {
     page: Vec<BoxNode>,
     pending: VecDeque<BoxNode>,
+    pub(super) discards: Vec<BoxNode>,
     contents: Contents,
     insertions: BTreeMap<u8, InsertionClass>,
     insert_penalties: i64,
@@ -141,6 +143,7 @@ impl Default for State {
         Self {
             page: Vec::new(),
             pending: VecDeque::new(),
+            discards: Vec::new(),
             contents: Contents::Empty,
             insertions: BTreeMap::new(),
             insert_penalties: 0,
@@ -291,6 +294,12 @@ impl State {
                 BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. }
                     if self.contents != Contents::BoxThere =>
                 {
+                    if settings.save_discards {
+                        self.discards
+                            .try_reserve(1)
+                            .map_err(|_| failure(origin, "could not allocate page discards"))?;
+                        self.discards.push(node);
+                    }
                     continue;
                 }
                 BoxNode::Box { value, .. } if self.contents != Contents::BoxThere => {
@@ -734,6 +743,7 @@ impl State {
             .page
             .len()
             .saturating_add(self.pending.len())
+            .saturating_add(self.discards.len())
             .saturating_add(added)
             > MAX_PAGE_NODES
         {

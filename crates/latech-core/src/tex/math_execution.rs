@@ -487,10 +487,13 @@ impl TexEngine<'_> {
             ));
         }
         let primitive = self.primitive_meaning(token.kind);
-        if let Some(recovery) = self.runtime.active_error_recovery()
-            && (primitive == Some(Primitive::Box(BoxCommand::Par))
-                || primitive.is_some_and(Primitive::requires_vertical_mode))
+        if primitive == Some(Primitive::Box(BoxCommand::Par))
+            || primitive.is_some_and(Primitive::requires_vertical_mode)
         {
+            let recovery = self
+                .runtime
+                .active_error_recovery()
+                .ok_or_else(|| self.source_map.error(token.origin, "Missing $ inserted"))?;
             return self.insert_math_shift(token, recovery);
         }
         match primitive {
