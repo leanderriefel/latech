@@ -1,10 +1,11 @@
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, fmt, sync::Arc};
 
 use super::{SIGNATURE, chunk_crc, paeth};
 use crate::deflate::{InflateError, OutputSize, inflate_zlib};
 
 /// Maximum encoded size accepted by the native PNG decoder.
 pub const MAX_PNG_INPUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 16_384;
 const MAX_PIXELS: usize = 8_388_608;
 
@@ -20,7 +21,91 @@ pub struct PngImage {
     pub transparency: PngTransparency,
     /// The sRGB rendering intent as stored in the PNG, if explicitly declared.
     pub srgb_intent: Option<u8>,
+    /// Original decompressed color profile, mutually exclusive with sRGB.
+    pub icc_profile: Option<PngIccProfile>,
     pub pixel_dimensions: Option<PngPixelDimensions>,
+}
+
+/// ICC input profile with a checked header, color space and tag directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PngIccProfile(Arc<[u8]>);
+
+impl PngIccProfile {
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn is_gray(&self) -> bool {
+        &self.0[16..20] == b"GRAY"
+    }
+
+    pub fn rendering_intent(&self) -> u8 {
+        self.0[67]
+    }
+
+    fn decode(data: &[u8], format: PixelFormat) -> Result<Self, PngError> {
+        let end = data
+            .iter()
+            .take(80)
+            .position(|&b| b == 0)
+            .ok_or(PngError::Invalid("iCCP profile name"))?;
+        let name = &data[..end];
+        if name.is_empty()
+            || name.starts_with(b" ")
+            || name.ends_with(b" ")
+            || name.windows(2).any(|pair| pair == b"  ")
+            || !name.iter().all(|&b| matches!(b, 32..=126 | 161..=255))
+        {
+            return Err(PngError::Invalid("iCCP profile name"));
+        }
+        let compressed = data[end + 1..]
+            .strip_prefix(&[0])
+            .ok_or(PngError::Invalid("iCCP compression method"))?;
+        let bytes = inflate_zlib(compressed, OutputSize::bounded(MAX_ICC_BYTES), false).map_err(
+            |error| match error {
+                InflateError::Overrun => PngError::Limit("ICC profile exceeds 16 MiB"),
+                InflateError::Allocation => PngError::Limit("cannot allocate ICC profile"),
+                _ => PngError::Invalid("iCCP zlib stream"),
+            },
+        )?;
+        if bytes.len() < 132
+            || big_endian_u32(&bytes[..4]) as usize != bytes.len()
+            || &bytes[36..40] != b"acsp"
+            || big_endian_u32(&bytes[64..68]) > 3
+        {
+            return Err(PngError::Invalid("ICC profile header"));
+        }
+        if !matches!(bytes[8], 2 | 4)
+            || !matches!(&bytes[12..16], b"scnr" | b"mntr" | b"prtr" | b"spac")
+            || !matches!(&bytes[20..24], b"XYZ " | b"Lab ")
+        {
+            return Err(PngError::Unsupported(
+                "ICC version, class or connection space",
+            ));
+        }
+        let gray = matches!(format, PixelFormat::Gray | PixelFormat::GrayAlpha);
+        let space = if gray { b"GRAY" } else { b"RGB " };
+        if &bytes[16..20] != space {
+            return Err(PngError::Invalid("ICC color space does not match PNG"));
+        }
+        let count = big_endian_u32(&bytes[128..132]) as usize;
+        if count == 0 || count > (bytes.len() - 132) / 12 {
+            return Err(PngError::Invalid("ICC tag count"));
+        }
+        let start = 132 + count * 12;
+        for tag in bytes[132..start].chunks_exact(12) {
+            let offset = big_endian_u32(&tag[4..8]) as usize;
+            let size = big_endian_u32(&tag[8..]) as usize;
+            if offset < start
+                || !offset.is_multiple_of(4)
+                || size < 8
+                || size > bytes.len().saturating_sub(offset)
+            {
+                return Err(PngError::Invalid("ICC tag offset or length"));
+            }
+        }
+        Ok(Self(bytes.into()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +190,7 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
     let mut palette = None;
     let mut transparency = None;
     let mut srgb_intent = None;
+    let mut icc_profile = None;
     let mut pixel_dimensions = None;
     let mut gamma = false;
     let mut chromaticity = false;
@@ -161,12 +247,20 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
                     meters: data[8] == 1,
                 });
             }
-            b"sRGB" | b"gAMA" | b"cHRM" | b"sBIT" => {
+            b"sRGB" | b"iCCP" | b"gAMA" | b"cHRM" | b"sBIT" => {
                 if phase != ImageData::Before || palette.is_some() {
                     return Err(PngError::Invalid("color metadata follows PLTE or IDAT"));
                 }
                 match &kind {
-                    b"sRGB" if srgb_intent.is_none() && data.len() == 1 && data[0] <= 3 => {
+                    b"iCCP" if srgb_intent.is_none() && icc_profile.is_none() => {
+                        icc_profile = Some(PngIccProfile::decode(data, header.format)?);
+                    }
+                    b"sRGB"
+                        if srgb_intent.is_none()
+                            && icc_profile.is_none()
+                            && data.len() == 1
+                            && data[0] <= 3 =>
+                    {
                         srgb_intent = Some(data[0]);
                     }
                     b"gAMA" if !gamma && data.len() == 4 && big_endian_u32(data) != 0 => {
@@ -180,13 +274,15 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
                 }
             }
             b"acTL" | b"fcTL" | b"fdAT" => return Err(PngError::Unsupported("APNG animation")),
-            b"iCCP" | b"cICP" | b"mDCV" | b"cLLI" => return Err(PngError::UnsupportedChunk(kind)),
+            b"cICP" | b"mDCV" | b"cLLI" => return Err(PngError::UnsupportedChunk(kind)),
             _ if kind[0].is_ascii_uppercase() => return Err(PngError::UnsupportedChunk(kind)),
             _ => {}
         }
     }
-    if srgb_intent.is_none() && (gamma || chromaticity) {
-        return Err(PngError::Unsupported("gAMA/cHRM color space without sRGB"));
+    if srgb_intent.is_none() && icc_profile.is_none() && (gamma || chromaticity) {
+        return Err(PngError::Unsupported(
+            "gAMA/cHRM color space without sRGB or iCCP",
+        ));
     }
 
     // PNG permits unused bytes following the zlib stream in its final IDAT.
@@ -214,6 +310,7 @@ pub fn decode_png(input: &[u8]) -> Result<PngImage, PngError> {
         samples,
         transparency,
         srgb_intent,
+        icc_profile,
         pixel_dimensions,
     })
 }

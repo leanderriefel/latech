@@ -4,8 +4,8 @@ use crate::{
     source_images::{ImageGroup, ImageResource},
 };
 use latech_core::{
-    JpegColor, JpegImage, PdfStreamCompression, PdfVersion, PngColor, PngImage, PngTransparency,
-    RasterImage,
+    JpegColor, JpegImage, PdfStreamCompression, PdfVersion, PngColor, PngIccProfile, PngImage,
+    PngTransparency, RasterImage,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -70,6 +70,7 @@ enum RasterObject {
     Profile {
         id: u32,
         model: ColorModel,
+        embedded: Option<PngIccProfile>,
         compression: PdfStreamCompression,
     },
     Png {
@@ -90,7 +91,7 @@ enum RasterObject {
 pub(super) struct RasterImages {
     by_image: BTreeMap<(*const (), Option<bool>), ImageResource>,
     objects: Vec<RasterObject>,
-    profiles: [Option<u32>; 2],
+    srgb_profiles: [Option<u32>; 2],
     embedded_bytes: usize,
 }
 
@@ -144,12 +145,29 @@ impl RasterImages {
         let bytes = validate_samples(image, model)?;
         self.check_budget(bytes)?;
 
-        let color = match image.srgb_intent {
-            Some(intent) => {
+        let color = match (&image.icc_profile, image.srgb_intent) {
+            (Some(_), Some(_)) => return Err("conflicting PNG color profiles".into()),
+            (Some(profile), None) => {
+                if profile.is_gray() != matches!(model, ColorModel::Gray) {
+                    return Err("PNG ICC profile does not match image color space".into());
+                }
+                let profile_id = allocate_id(next_id)?;
+                self.objects.push(RasterObject::Profile {
+                    id: profile_id,
+                    model,
+                    embedded: Some(profile.clone()),
+                    compression,
+                });
+                Some(CalibratedColor {
+                    profile_id,
+                    intent: RENDERING_INTENTS[usize::from(profile.rendering_intent())],
+                })
+            }
+            (None, Some(intent)) => {
                 let intent = *RENDERING_INTENTS
                     .get(usize::from(intent))
                     .ok_or("invalid PNG sRGB rendering intent")?;
-                let slot = &mut self.profiles[model as usize];
+                let slot = &mut self.srgb_profiles[model as usize];
                 let profile_id = match *slot {
                     Some(id) => id,
                     None => {
@@ -157,6 +175,7 @@ impl RasterImages {
                         self.objects.push(RasterObject::Profile {
                             id,
                             model,
+                            embedded: None,
                             compression,
                         });
                         *slot = Some(id);
@@ -165,7 +184,7 @@ impl RasterImages {
                 };
                 Some(CalibratedColor { profile_id, intent })
             }
-            None => None,
+            (None, None) => None,
         };
         let has_soft_mask = matches!(image.transparency, PngTransparency::Alpha { .. });
         let mask_id = if has_soft_mask
@@ -218,20 +237,24 @@ impl RasterImages {
                 RasterObject::Profile {
                     id,
                     model,
+                    embedded,
                     compression,
                 } => {
+                    pdf.require_version(PdfVersion::V1_3, "embedding ICC color profiles")?;
                     let entries = format!(
                         " /N {} /Alternate {}",
                         model.components(),
                         model.device_space()
                     );
-                    pdf.generated_stream(
-                        *id,
-                        &srgb::profile(*model),
-                        None,
-                        entries.as_bytes(),
-                        *compression,
-                    )?;
+                    let generated;
+                    let bytes = match embedded {
+                        Some(profile) => profile.bytes(),
+                        None => {
+                            generated = srgb::profile(*model);
+                            &generated
+                        }
+                    };
+                    pdf.generated_stream(*id, bytes, None, entries.as_bytes(), *compression)?;
                 }
                 RasterObject::Png {
                     object,
@@ -420,6 +443,9 @@ fn validate_samples(image: &PngImage, model: ColorModel) -> Result<usize, String
         .len()
         .checked_add(palette_bytes)
         .and_then(|bytes| bytes.checked_add(mask_bytes))
+        .and_then(|bytes| {
+            bytes.checked_add(image.icc_profile.as_ref().map_or(0, |p| p.bytes().len()))
+        })
         .ok_or_else(|| "source PDF raster sample size overflow".into())
 }
 

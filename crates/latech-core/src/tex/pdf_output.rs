@@ -125,6 +125,25 @@ impl TexEngine<'_> {
 
     pub(super) fn finish_pdf_output(&mut self, origin: Origin) -> Result<(), CompileError> {
         self.finish_pdf_links()?;
+        if let Some(reference) = self
+            .pdf_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.metadata)
+        {
+            let id = reference.object;
+            self.images
+                .shipped_objects
+                .iter()
+                .find(|object| object.id == id)
+                .ok_or("has no emitted source object")
+                .and_then(|object| object.body.check_metadata())
+                .map_err(|detail| {
+                    self.source_map.error(
+                        reference.origin,
+                        format!(r"\pdfcatalog: /Metadata {id} 0 R {detail}"),
+                    )
+                })?;
+        }
         if !self.shipped_pages().is_empty()
             && let Some(header) = self.output_lock.as_ref().and_then(|lock| lock.pdf_header)
         {

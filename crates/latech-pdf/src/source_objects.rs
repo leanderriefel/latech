@@ -15,19 +15,24 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct SourceObjects {
     bodies: Vec<ShippedPdfObject>,
     pub graphics: BTreeMap<u32, SourceImage>,
+    pub font_attributes: BTreeMap<u16, PdfEntries>,
 }
 
 impl SourceObjects {
     pub fn is_empty(&self) -> bool {
-        self.bodies.is_empty() && self.graphics.is_empty()
+        self.bodies.is_empty() && self.graphics.is_empty() && self.font_attributes.is_empty()
     }
 
     pub fn first_object_origin(&self) -> Option<Origin> {
-        self.bodies.first().map(|object| object.origin)
+        self.bodies
+            .first()
+            .map(|object| object.origin)
+            .or_else(|| self.font_attributes.values().find_map(PdfEntries::origin))
     }
 
     pub fn take(engine: &mut TexEngine<'_>) -> Result<Self, CompileError> {
         let bodies = engine.take_pdf_objects();
+        let font_attributes = engine.take_pdf_font_attributes();
         let map = engine.source_map();
         let mut defined = BTreeSet::new();
         for object in &bodies {
@@ -57,6 +62,46 @@ impl SourceObjects {
                 reference(id, object.origin)?;
             }
         }
+        let mut streams = None;
+        for entries in font_attributes.values() {
+            let origin = entries.origin().unwrap_or_else(|| map.main_origin());
+            for key in entries.keys() {
+                if matches!(
+                    key,
+                    b"Type"
+                        | b"Subtype"
+                        | b"BaseFont"
+                        | b"FirstChar"
+                        | b"LastChar"
+                        | b"Widths"
+                        | b"FontDescriptor"
+                        | b"Encoding"
+                ) {
+                    return Err(map.error(origin, conflict(key)));
+                }
+            }
+            for id in entries.references() {
+                reference(id, origin)?;
+            }
+            if entries.contains(b"ToUnicode") {
+                let streams = streams.get_or_insert_with(|| {
+                    bodies
+                        .iter()
+                        .filter(|object| object.body.is_stream())
+                        .map(|object| object.id)
+                        .collect::<BTreeSet<_>>()
+                });
+                if !entries
+                    .indirect_reference(b"ToUnicode")
+                    .is_some_and(|id| streams.contains(&id))
+                {
+                    return Err(map.error(
+                        origin,
+                        r"\pdffontattr /ToUnicode must reference a PDF stream object",
+                    ));
+                }
+            }
+        }
         let mut collect = |entries: Dictionaries<'_>| -> Result<(), CompileError> {
             entries
                 .check_attributes()
@@ -79,7 +124,11 @@ impl SourceObjects {
                 collect(Dictionaries::form(&form))?;
             }
         }
-        Ok(Self { bodies, graphics })
+        Ok(Self {
+            bodies,
+            graphics,
+            font_attributes,
+        })
     }
 
     pub fn allocate(
@@ -169,7 +218,7 @@ impl NumberedObjects<'_> {
         )
     }
 
-    fn resolve(&self, id: u32) -> Result<u32, String> {
+    pub(super) fn resolve(&self, id: u32) -> Result<u32, String> {
         self.ids
             .get(&id)
             .copied()

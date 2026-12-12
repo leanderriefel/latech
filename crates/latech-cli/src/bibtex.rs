@@ -66,7 +66,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         auxiliary: &auxiliary,
         output: &output,
         include_directories: &include_directories,
-        texmf_trees: tree_paths.paths(),
+        texmf_trees: &tree_paths.into_paths(),
         min_crossrefs,
     })?;
     for diagnostic in report.diagnostics {

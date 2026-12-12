@@ -40,7 +40,12 @@ downloading packages. It looks
 for the installation in `--texlive-root`, then `LATECH_TEXLIVE_ROOT`, then
 a TeX Live `bin/<platform>` directory on `PATH`. The root must contain
 `texmf-var` and `texmf-dist` with their `ls-R` indexes. Use `-I directory`
-for project resources. Only the installed trees participate in the stock
+for project resources. In an installation, text and image searches prefer
+LaTeX over generic TeX and follow `ls-R` order within each namespace. For
+example, `ot1.cmap` resolves to the same file as in the local pdfLaTeX run.
+Standalone `--texmf-tree` roots still report ambiguous matches. Font
+resources retain the stricter lookup rules in both modes.
+Only the installed trees participate in the stock
 kernel capture. To choose a saved format, pass `--format saved.ltf`.
 
 The first build executes `pdflatex.ini` in the native engine. It can take
@@ -91,6 +96,7 @@ the repository root.
 ```sh
 latech build examples/thermal-ring
 latech build examples/pulse-logger
+latech build examples/lost-sample
 ```
 
 The [thermal ring article](../examples/thermal-ring/main.tex) uses
@@ -108,8 +114,16 @@ at 72 and 144 dpi, bookmarks and link rectangles and destinations. The
 preprint also matched on extracted text. The REVTeX outputs differ on
 scalable delimiters, accent extraction and text inferred from the diagram.
 
+The [sampling paper](../examples/lost-sample/main.tex) uses `acmart` in
+`sigconf` mode. Its equations, table, seven links, bookmarks, text and XMP
+metadata fields matched pdfLaTeX. The page matched at 72, 96, 144 and 288 dpi.
+A separate `sigconf` project produced byte-identical PDFs in the CLI, Node
+and Chromium with the same fonts, format and UTC timestamp. The web runs
+used a local bundle of the installed class and its dependencies.
+
 | Other local comparisons | Result |
 | --- | --- |
+| ACM `sample-sigconf` and `sample-manuscript` | The two original TeX Live samples ran in three passes each, including BibTeX, the Franklin PNG and the teaser PDF. All six conference pages and 11 manuscript pages matched at 120 dpi. Layout text, 176 link rectangles and targets, 183 named destinations and 60 bookmarks also matched. |
 | IEEEtran and elsarticle | Ten projects, including the unmodified `bare_conf` and `bare_jrnl` files and all three Elsevier templates, matched on 22 pages at both resolutions, 20 links and bookmarks. Two examples extracted parentheses as ASCII where the reference returned control characters. |
 | Springer `llncs` with `splncs04` | Both pages, 12 links, bookmark, text and pixels matched at both resolutions. |
 | `amsart` | Two pages and eight links matched at 144 dpi. Extracted math symbols differed. |
@@ -117,8 +131,9 @@ scalable delimiters, accent extraction and text inferred from the diagram.
 
 These checks cover representative documents. They do not establish parity
 for all class options, fonts, journal submission workflows or package
-combinations. The stock ACM `sigconf` and `manuscript` builds still stop
-during `microtype` setup.
+combinations. In the web comparison, `hyperref` omitted two form helper
+definitions from the generated `.aux` file. The paper does not use interactive
+form fields.
 
 ## Use microtype
 
@@ -143,8 +158,19 @@ origins and RGB pixels at 144 and 600 dpi.
 
 Expansion requires a TFM font with `\pdffontexpand` and `autoexpand`.
 Separate expanded font files and classic DVI output with expanded glyphs
-are unsupported. Some package paths, including certain numbered displays,
-still need `\partokencontext`.
+are unsupported. The engine executes `\partokencontext` and
+`\partokenname`, including the paragraph handling used by `microtype`
+with numbered displays.
+
+## Map PDF glyphs to text
+
+Use `\pdfglyphtounicode{A}{0041}` for one Unicode scalar or
+`\pdfglyphtounicode{ffi}{0066 0066 0069}` for a sequence. Definitions are
+global. `\pdfgentounicode` controls automatic mapping at the end of the job.
+A font can opt out with `\pdfnobuiltintounicode`. When a package supplies
+its own `/ToUnicode` stream through `\pdffontattr`, the writer preserves
+that font's source character codes and relocates its PDF references. This
+allows `cmap` to map text without a second, conflicting dictionary entry.
 
 ## PDF links and color
 
@@ -540,7 +566,12 @@ after the start marker. Use `\pdfimageresolution` to set the fallback.
 definitions in a saved format and register their images when running the
 document.
 
-The PDF backend preserves PNG grayscale, RGB, indexed color, and transparency.
+The PDF backend preserves PNG grayscale, RGB, indexed color and transparency.
+For a supported PNG `iCCP` chunk it embeds the profile and rendering intent
+in the PDF. It checks the header, color model, tag boundaries and a 16 MiB
+limit on the decompressed profile. PDF readers apply the color transform.
+A PNG with only `gAMA` or `cHRM` color information still requires an sRGB
+or ICC declaration.
 It embeds the original bytes of 8-bit baseline, extended sequential, and
 progressive JPEGs with grayscale, RGB, or CMYK color. For Workbench or the WASM
 API, include the image in `binaryFiles`. The compiler reports a diagnostic for

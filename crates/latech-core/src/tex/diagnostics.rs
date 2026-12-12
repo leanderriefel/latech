@@ -726,7 +726,9 @@ impl TexEngine<'_> {
                 true,
                 origin,
             )?;
-            self.report_traced_diagnostic(self.group_stack(origin)?, true, origin)?;
+            if self.code_limits() != super::TexCodeLimits::Tex82 {
+                self.report_traced_diagnostic(self.group_stack(origin)?, true, origin)?;
+            }
         }
         for index in (0..self.conditionals.len()).rev() {
             let test = &self.conditionals[index];
@@ -1110,15 +1112,8 @@ impl TexEngine<'_> {
         let preview = argument_preview(opening, partial);
         self.trace_runaway_argument(&preview, origin)?;
         let name = self.converted_token(key.token(), false, false);
-        let par = self.intern("par");
-        self.report_forbidden_outer(
-            outer,
-            &format!("use of {name}"),
-            vec![TexToken {
-                kind: TexTokenKind::Control(par),
-                origin,
-            }],
-        )
+        let par = self.paragraph_token(origin);
+        self.report_forbidden_outer(outer, &format!("use of {name}"), vec![par])
     }
 
     #[cold]
@@ -1139,10 +1134,7 @@ impl TexEngine<'_> {
         // match a parameter delimiter before the runaway check.
         self.unread(token);
         self.alignment_increment_brace_depth();
-        let par = TexToken {
-            kind: TexTokenKind::Control(self.intern("par")),
-            origin,
-        };
+        let par = self.paragraph_token(origin);
         self.push_replay(vec![par], false, origin)?;
         self.diagnostic_backup = None;
         self.diagnostic_frame = None;

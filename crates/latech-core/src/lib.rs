@@ -70,8 +70,8 @@ pub use project::{
 pub use raster::RasterImage;
 pub use raster_jpeg::{JpegColor, JpegImage};
 pub use raster_png::{
-    MAX_PNG_INPUT_BYTES, PngColor, PngError, PngImage, PngPixelDimensions, PngTransparency,
-    decode_png, encode_png_rgba,
+    MAX_PNG_INPUT_BYTES, PngColor, PngError, PngIccProfile, PngImage, PngPixelDimensions,
+    PngTransparency, decode_png, encode_png_rgba,
 };
 pub use source::{
     BinarySource, ChecksumSource, CompileError, ExpansionTrace, ExpansionTraces, GeneratedFile,

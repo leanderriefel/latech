@@ -1,0 +1,90 @@
+% Fictional authors and institutions for this example.
+\PassOptionsToClass{balance=false}{acmart}
+\documentclass[sigconf]{acmart}
+\setcopyright{none}
+\acmConference[Measure '26]{Workshop on Reproducible Measurements}{December 12, 2026}{Bremen, Germany}
+\acmYear{2026}
+\copyrightyear{2026}
+\acmDOI{}
+\acmISBN{}
+\settopmatter{printacmref=false}
+\begin{document}
+\title{What a Lost Sample Costs}
+\author{Sonia Weber}
+\email{sonia@example.org}
+\affiliation{\institution{Institute of Measurement}\city{Bremen}\country{Germany}}
+\author{Tomas Vidal}
+\email{tomas@example.net}
+\affiliation{\institution{School of Engineering}\city{Porto}\country{Portugal}}
+\renewcommand{\shortauthors}{Weber and Vidal}
+
+\begin{abstract}
+A failed sensor leaves a gap in a sequence of observations. We compute
+the error from interpolating across a gap in a quadratic signal. A single
+extra measurement can cut the worst error by a factor of four.
+\end{abstract}
+\keywords{sampling, interpolation, error bounds}
+\maketitle
+
+\section{Reconstruction}\label{sec:reconstruction}
+Classical sampling theory~\cite{shannon} describes the recovery of
+bandlimited signals. For a finite record, consider the simpler task of
+filling a single missing sample. If $f(t)=t^2$ and the nearest observations
+lie at distances $h$ on either side, the error is
+\begin{equation}\label{eq:error}
+  \frac{f(t-h)+f(t+h)}{2}-f(t)=h^2.
+\end{equation}
+Equation~\eqref{eq:error} in Section~\ref{sec:reconstruction} predicts
+that doubling the spacing quadruples the error. The
+\href{https://example.org/sampling}{sample archive} lists the observation
+times.
+
+\section{Unequal gaps}
+When the observations lie at distances $a$ before and $b$ after the
+missing sample, linear interpolation gives the nearer observation more
+weight. The error becomes
+\begin{align}
+  E(a,b)&=\frac{b f(t-a)+a f(t+b)}{a+b}-f(t)\\
+        &=\frac{ba^2+ab^2}{a+b}=ab.\label{eq:unequal}
+\end{align}
+\newpage
+This calculation recovers~\eqref{eq:error} when $a=b$. For a fixed gap
+of length $L=a+b$, the error is largest at the midpoint. The product
+$a(L-a)$ there is $L^2/4$.
+
+\section{A check against recorded values}
+For a six-second gap, let the last observation before the gap have time
+zero and the first one after the gap have time six. A straight line between
+those observations predicts $6t$ at time $t$. Subtracting $t^2$ gives the
+last column of Table~\ref{tab:spacing}.
+
+\begin{table}[htbp]
+\caption{Interpolation errors at one-second intervals.}\label{tab:spacing}
+\centering
+\begin{tabular}{rrrr}
+\toprule
+Time & Actual value & Estimate & Error \\
+\midrule
+1 & 1 & 6 & 5 \\
+2 & 4 & 12 & 8 \\
+3 & 9 & 18 & 9 \\
+4 & 16 & 24 & 8 \\
+5 & 25 & 30 & 5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Where to make another measurement}
+A sensor that can record one more reading during a known gap should
+take it at the midpoint. This placement makes the two remaining gaps
+equal and minimizes the length of the longer one. Applying
+Eq.~\eqref{eq:unequal} to each half gives a worst error of $L^2/16$.
+The bound assumes a quadratic signal and exact measurements. It gives
+an experimenter a way to check a reconstruction routine against data
+with a known answer.
+
+\begin{thebibliography}{1}
+\bibitem{shannon} C. E. Shannon. 1949. Communication in the Presence
+of Noise. \emph{Proceedings of the IRE} 37, 1, 10--21.
+\end{thebibliography}
+\end{document}

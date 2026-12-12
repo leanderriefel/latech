@@ -310,12 +310,22 @@ impl MarkWriter {
         pages: &[(u32, u32)],
         next: &mut u32,
         settings: &crate::PdfSettings,
+        objects: &crate::source_objects::NumberedObjects<'_>,
     ) -> Result<Vec<u8>, String> {
         let mut catalog = Vec::new();
+        let mut explicit_metadata = self.structure.has_explicit_metadata();
         if let Some(native) = &settings.catalog {
             pdf.require_version(native.minimum_version(), r"\pdfcatalog")?;
             self.apply_catalog(native)?;
             native.encode_direct_entries(&mut catalog)?;
+            if let Some(reference) = native.metadata {
+                if explicit_metadata {
+                    return Err("duplicate catalog /Metadata".into());
+                }
+                let id = objects.resolve(reference.object)?;
+                put!(catalog, " /Metadata {id} 0 R");
+                explicit_metadata = true;
+            }
         }
         let mut body = Vec::new();
         for (id, link) in self.links {
@@ -344,7 +354,6 @@ impl MarkWriter {
             pdf.object(id, &body);
         }
 
-        let explicit_metadata = self.structure.has_explicit_metadata();
         let structure_id = self.structure.finish(
             &mut pdf,
             pages,

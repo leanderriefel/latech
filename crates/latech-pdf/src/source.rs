@@ -8,7 +8,8 @@ use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
 use crate::source_images::{FormImports, PageImages};
-use crate::source_objects::Dictionaries;
+use crate::source_objects::{Dictionaries, NumberedObjects};
+use latech_core::pdf_objects::PdfEntries;
 use latech_core::{
     DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ScaledTfm, ShippedForm,
     ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font,
@@ -422,7 +423,15 @@ struct GlyphKey<'a> {
     tex_slot: Option<u8>,
 }
 
+struct FontGroup<'a> {
+    first: u16,
+    size_sp: i64,
+    attributes: Option<&'a PdfEntries>,
+}
+
 struct PreparedFont<'a> {
+    attributes: Option<&'a PdfEntries>,
+    source_codes: bool,
     binding: &'a SourceType1Font<'a>,
     keys: Vec<GlyphKey<'a>>,
     lookup: BTreeMap<GlyphKey<'a>, usize>,
@@ -433,7 +442,17 @@ struct PreparedFont<'a> {
     file_id: u32,
     descriptor_id: u32,
     write_program: bool,
-    banks: Vec<(u32, u32)>,
+    banks: Vec<(u32, Option<u32>)>,
+}
+
+impl PreparedFont<'_> {
+    fn code(&self, index: usize) -> usize {
+        if self.source_codes {
+            usize::from(self.keys[index].tex_slot.expect("checked source CMap slot"))
+        } else {
+            index % 256
+        }
+    }
 }
 
 struct CachedProgram {
@@ -585,7 +604,22 @@ fn render_cached(
         }
     }
     let mut used: BTreeMap<u16, BTreeSet<GlyphKey<'_>>> = BTreeMap::new();
-    let mut width_sizes = BTreeMap::new();
+    let mut groups = BTreeMap::new();
+    let group_id = |id: u16| native.map_or(id, |fonts| fonts[&id].width_group);
+    let mut cmap_groups = BTreeSet::new();
+    for (&id, attrs) in &settings.objects.font_attributes {
+        if attrs.contains(b"ToUnicode") && native.is_none_or(|fonts| fonts.contains_key(&id)) {
+            cmap_groups.insert(group_id(id));
+        }
+    }
+    let tex_slot = |id, character: char, grouped| {
+        if grouped || !cmap_groups.is_empty() && cmap_groups.contains(&group_id(id)) {
+            u8::try_from(character).ok()
+        } else {
+            None
+        }
+    };
+    let mut conflicts = Vec::new();
     let mut rasters = RasterImages::default();
     let mut forms = FormImports::default();
     let mut next_id = 3u32;
@@ -668,14 +702,23 @@ fn render_cached(
                     )
                 })?;
                 let keys = used.entry(*font).or_default();
-                if keys.is_empty()
-                    && let Some(fonts) = native
-                {
-                    // pdfTeX chooses the width table at first physical use,
-                    // even for slots first painted at a different size.
-                    width_sizes
-                        .entry(fonts[font].width_group)
-                        .or_insert(*size_sp);
+                if keys.is_empty() {
+                    // Sizes of the same physical font share the first width table
+                    // and the first nonempty set of font dictionary attributes.
+                    let group = groups.entry(group_id(*font)).or_insert(FontGroup {
+                        first: *font,
+                        size_sp: *size_sp,
+                        attributes: None,
+                    });
+                    if let Some(attrs) = settings.objects.font_attributes.get(font)
+                        && !group.attributes.get_or_insert(attrs).same_fields(attrs)
+                        && let Some(origin) = attrs.origin()
+                    {
+                        let message = format!(
+                            r"\pdffontattr: conflicting attributes for font {font}, keeping the first set"
+                        );
+                        conflicts.push((origin, Rc::<str>::from(message)));
+                    }
                 }
                 let key = glyph_key(
                     binding,
@@ -683,7 +726,11 @@ fn render_cached(
                     components.as_deref(),
                     logical,
                     native,
-                    (native.is_some() && geometry.digits.is_some()).then_some(*character as u8),
+                    tex_slot(
+                        *font,
+                        *character,
+                        native.is_some() && geometry.digits.is_some(),
+                    ),
                 )?;
                 if !keys.contains(&key) {
                     mapping_bytes = mapping_bytes
@@ -720,6 +767,7 @@ fn render_cached(
         }
     }
 
+    warnings.notices.extend(conflicts);
     special_handler.end_preflight()?;
     let forms = forms.allocate(&mut next_id)?;
     // Assign all objects before writing them; each 256-code bank gets its own
@@ -787,7 +835,31 @@ fn render_cached(
             );
         }
         let cached = programs.get_mut(&identity).expect("inserted font identity");
-        let keys = keys.into_iter().collect::<Vec<_>>();
+        let group = &groups[&group_id(id)];
+        let attributes = group.attributes;
+        let source_codes = attributes.is_some_and(|fields| fields.contains(b"ToUnicode"));
+        let mut keys = keys.into_iter().collect::<Vec<_>>();
+        let lookup = if source_codes {
+            if keys.iter().any(|key| key.tex_slot.is_none()) {
+                return Err(
+                    "a source /ToUnicode CMap requires byte-sized TeX character slots".into(),
+                );
+            }
+            // Different ligature histories may refer to a single physical code.
+            keys.sort_unstable_by_key(|key| key.tex_slot);
+            let mut lookup = BTreeMap::new();
+            for (index, group) in keys.chunk_by(|a, b| a.tex_slot == b.tex_slot).enumerate() {
+                lookup.extend(group.iter().cloned().map(|key| (key, index)));
+            }
+            keys.dedup_by_key(|key| key.tex_slot);
+            lookup
+        } else {
+            keys.iter()
+                .cloned()
+                .enumerate()
+                .map(|(index, key)| (key, index))
+                .collect()
+        };
         let mut widths = Vec::with_capacity(keys.len());
         let mut vertical_advances = Vec::with_capacity(keys.len());
         for key in &keys {
@@ -818,18 +890,28 @@ fn render_cached(
             vertical_advances.push(width[1]);
         }
         let mut banks = Vec::new();
+        let emit_to_unicode = !source_codes
+            && native.is_none_or(|fonts| {
+                fonts[&id].emit_to_unicode(fonts[&group.first].no_builtin_to_unicode)
+            });
         for _ in keys.chunks(256) {
-            banks.push((allocate_id(&mut next_id)?, allocate_id(&mut next_id)?));
+            if let Some(fields) = attributes {
+                mapping_bytes = mapping_bytes.saturating_add(fields.encoded_size_bound());
+                if mapping_bytes > MAX_MAPPING_BYTES {
+                    return Err("source PDF font mappings and attributes exceed 16 MiB".into());
+                }
+            }
+            let font_id = allocate_id(&mut next_id)?;
+            let unicode_id = emit_to_unicode
+                .then(|| allocate_id(&mut next_id))
+                .transpose()?;
+            banks.push((font_id, unicode_id));
         }
-        let lookup = keys
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, key)| (key, index))
-            .collect();
         prepared.insert(
             id,
             PreparedFont {
+                attributes,
+                source_codes,
                 binding,
                 keys,
                 lookup,
@@ -888,12 +970,12 @@ fn render_cached(
             Some(
                 instance
                     .metrics
-                    .scaled(width_sizes[&instance.width_group])?,
+                    .scaled(groups[&instance.width_group].size_sp)?,
             )
         } else {
             None
         };
-        embed_font(&mut pdf, font, metrics.as_ref())?;
+        embed_font(&mut pdf, font, metrics.as_ref(), &objects)?;
     }
     let mut content_bytes = 0usize;
     let mut content = Vec::new();
@@ -986,10 +1068,10 @@ fn render_cached(
                         components.as_deref(),
                         logical,
                         native,
-                        grouped.then_some(*character as u8),
+                        tex_slot(*font, *character, grouped),
                     )?;
                     let index = face.lookup[&key];
-                    let (bank, code) = (index / 256, index % 256);
+                    let (bank, code) = (index / 256, face.code(index));
                     let font_id = face.banks[bank].0;
                     resources.insert(font_id);
                     let size = geometry.length(*size_sp);
@@ -1341,7 +1423,7 @@ fn render_cached(
     let pdf = if marks.is_some() || settings.catalog.is_some() || settings.info.is_some() {
         marks
             .unwrap_or_default()
-            .finish(pdf, &page_objects, &mut next_id, settings)
+            .finish(pdf, &page_objects, &mut next_id, settings, &objects)
     } else {
         pdf.finish()
     }?;
@@ -1390,9 +1472,9 @@ fn glyph_key<'a>(
     let ligature = |text: String| {
         // A virtual packet has already divided its text among physical glyphs.
         // Match only the components this glyph owns, never an empty insertion.
-        if native
-            .is_some_and(|fonts| fonts[&font.id].use_ligature_mapping(&mapping.glyph_name, &text))
-        {
+        if native.is_some_and(|fonts| {
+            fonts[&font.id].use_ligature_mapping(character, &mapping.glyph_name, &text)
+        }) {
             Cow::Borrowed(mapping.unicode.as_str())
         } else {
             Cow::Owned(text)
@@ -1492,6 +1574,7 @@ fn embed_font(
     pdf: &mut Pdf,
     font: &PreparedFont<'_>,
     metrics: Option<&ScaledTfm>,
+    objects: &NumberedObjects<'_>,
 ) -> Result<(), String> {
     let face = font.binding.font;
     let name = pdf_name(face.postscript_name());
@@ -1561,12 +1644,20 @@ fn embed_font(
         font.banks.iter().zip(font.keys.chunks(256)).enumerate()
     {
         let mut body = Vec::new();
+        let start = bank * 256;
+        let first = font.code(start);
+        let last = font.code(start + keys.len() - 1);
         put!(
             body,
-            "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar 0 /LastChar {} /Widths [",
-            keys.len() - 1
+            "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar {first} /LastChar {last} /Widths ["
         );
+        let mut next = first;
         for (index, key) in keys.iter().enumerate() {
+            let code = font.code(start + index);
+            for _ in next..code {
+                body.extend_from_slice(b" 0");
+            }
+            next = code + 1;
             if let (Some(metrics), Some(slot)) = (metrics, key.tex_slot) {
                 let glyph = metrics.glyph(slot).ok_or("missing source font width")?;
                 let width = TextMetrics::new(metrics.size_sp(), glyph.width_sp, 0)?.width;
@@ -1577,21 +1668,34 @@ fn embed_font(
         }
         put!(
             body,
-            " ] /FontDescriptor {} 0 R /Encoding << /Type /Encoding /Differences [0",
+            " ] /FontDescriptor {} 0 R /Encoding << /Type /Encoding /Differences [{first}",
             font.descriptor_id
         );
-        for key in keys {
+        next = first;
+        for (index, key) in keys.iter().enumerate() {
+            let code = font.code(start + index);
+            if code != next {
+                put!(body, " {code}");
+            }
             put!(body, " /{}", pdf_name(key.name));
+            next = code + 1;
         }
-        put!(body, " ] >> /ToUnicode {unicode_id} 0 R >>\n");
+        body.extend_from_slice(b" ] >>");
+        objects.append(&mut body, font.attributes)?;
+        if let Some(unicode_id) = unicode_id {
+            put!(body, " /ToUnicode {unicode_id} 0 R");
+        }
+        body.extend_from_slice(b" >>\n");
         pdf.object(*font_id, &body);
-        pdf.generated_stream(
-            *unicode_id,
-            &unicode_cmap(keys),
-            None,
-            b"",
-            pdf.final_compression,
-        )?;
+        if let Some(unicode_id) = unicode_id {
+            pdf.generated_stream(
+                *unicode_id,
+                &unicode_cmap(keys),
+                None,
+                b"",
+                pdf.final_compression,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1637,6 +1741,17 @@ const HUNDRED_BP: i64 = 6_578_176;
 // pdftex.web divide_scaled rounds ties away from zero and retains the
 // represented distance in scaled points for the next text adjustment.
 fn scaled_ratio(value: i64, divisor: i64, scale: i64) -> (i64, i64) {
+    // TeX dimensions fit in a signed word. Two such factors leave room
+    // for the rounding bias in i64. Keep wide arithmetic for larger offsets.
+    if [value, divisor, scale]
+        .iter()
+        .all(|&n| i32::try_from(n).is_ok())
+    {
+        let numerator = value * scale;
+        let rounded = (numerator + numerator.signum() * (divisor / 2)) / divisor;
+        let residual = numerator - rounded * divisor;
+        return (rounded, value - residual / scale);
+    }
     let numerator = i128::from(value) * i128::from(scale);
     let denominator = i128::from(divisor);
     let rounded = (numerator + numerator.signum() * (denominator / 2)) / denominator;
@@ -1794,7 +1909,8 @@ impl TextRun {
         } else if adjust != 0 {
             put!(out, ">{}<", -adjust);
         }
-        put!(out, "{code:02X}");
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        out.extend_from_slice(&[HEX[code >> 4], HEX[code & 15]]);
     }
 
     // Td is relative to the previous *represented* line origin. Glyphs and

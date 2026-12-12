@@ -190,6 +190,12 @@ impl SourceExecution {
             })?;
             fonts.insert(id, font);
         }
+        // Virtual font packets can reuse any ID outside the set of shipped fonts.
+        self.pages
+            .settings
+            .objects
+            .font_attributes
+            .retain(|id, _| fonts.contains_key(id));
         self.pages.attachment_inputs = AttachmentInputs::new(engine.checksummed_file_inputs());
         Ok(SourceRenderData { fonts, needed })
     }
@@ -227,6 +233,14 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
                 info: engine.take_pdf_info(),
                 outlines: engine.take_pdf_outlines(),
                 objects,
+                no_builtin_to_unicode: engine.take_pdf_no_builtin_to_unicode(),
+                to_unicode: match (engine.pdf_gen_to_unicode(), engine.pdf_glyph_to_unicode()) {
+                    (None, map) if map.is_empty() => crate::paint::ToUnicode::Automatic,
+                    (Some(n), map) if n > 0 && !map.is_empty() => {
+                        crate::paint::ToUnicode::Mappings(map)
+                    }
+                    _ => crate::paint::ToUnicode::Disabled,
+                },
                 version: engine.fixed_pdf_version(),
                 object_compression: engine.fixed_pdf_object_compression(),
                 final_compression: engine.pdf_stream_compression(),

@@ -65,7 +65,7 @@ impl TexEngine<'_> {
         }
         let catalog = self.pdf_catalog.get_or_insert_with(Default::default);
         catalog
-            .append(&text, &mut self.pdf_input_budget)
+            .append(&text, origin, &mut self.pdf_input_budget)
             .map_err(|detail| {
                 self.source_map
                     .error(origin, format!(r"\pdfcatalog: {detail}"))
@@ -73,10 +73,17 @@ impl TexEngine<'_> {
         if let Some(action) = action {
             catalog.open_action = Some(action);
         }
+        if let Some(metadata) = catalog.metadata {
+            self.retain_special_trace(metadata.origin, origin)?;
+        }
         Ok(())
     }
 
-    fn pdf_text(&mut self, origin: Origin, argument: &str) -> Result<Vec<u8>, CompileError> {
+    pub(super) fn pdf_text(
+        &mut self,
+        origin: Origin,
+        argument: &str,
+    ) -> Result<Vec<u8>, CompileError> {
         let tokens = self.scan_braced_whatsit_tokens(origin, argument, MAX_WHATSIT_TOKENS)?;
         self.whatsit_bytes(&tokens, origin)
     }

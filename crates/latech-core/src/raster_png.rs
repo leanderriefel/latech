@@ -4,8 +4,8 @@ mod decoder;
 use crate::deflate::encode_zlib;
 
 pub use decoder::{
-    MAX_PNG_INPUT_BYTES, PngColor, PngError, PngImage, PngPixelDimensions, PngTransparency,
-    decode_png,
+    MAX_PNG_INPUT_BYTES, PngColor, PngError, PngIccProfile, PngImage, PngPixelDimensions,
+    PngTransparency, decode_png,
 };
 
 const MAX_PIXELS: usize = 4_194_304;

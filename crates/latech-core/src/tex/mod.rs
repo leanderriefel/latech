@@ -4,7 +4,7 @@
 //! arguments retain their already-tokenized category codes. Unsupported
 //! execution syntax is reported explicitly rather than silently discarded.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::{CompileError, InputProvider, InputSnapshot, Origin, SourceMap, SourceText, Span};
@@ -53,6 +53,7 @@ mod outer;
 mod page;
 mod page_break;
 mod pdf_catalog;
+mod pdf_glyphs;
 mod pdf_graphics;
 mod pdf_links;
 pub use pdf_graphics::{
@@ -639,6 +640,8 @@ pub struct TexEngine<'a> {
     output_lock: Option<pdf_output::OutputLock>,
     pdf_catalog: Option<Box<crate::pdf_catalog::PdfCatalog>>,
     pdf_info: Option<Box<crate::PdfInfo>>,
+    pdf_glyphs: pdf_glyphs::Mappings,
+    pdf_no_builtin_to_unicode: BTreeSet<u16>,
     pdf_input_budget: crate::pdf_input::Budget,
     images: images::State,
     hyphenation: hyphenation::State,
@@ -743,6 +746,8 @@ impl<'a> TexEngine<'a> {
             output_lock: None,
             pdf_catalog: None,
             pdf_info: None,
+            pdf_glyphs: pdf_glyphs::Mappings::default(),
+            pdf_no_builtin_to_unicode: BTreeSet::new(),
             pdf_input_budget: crate::pdf_input::Budget::default(),
             images: images::State::default(),
             hyphenation: hyphenation::State::default(),
@@ -1796,13 +1801,12 @@ impl<'a> TexEngine<'a> {
         while let Some(token) = self.next_raw()? {
             match token.kind {
                 TexTokenKind::Space => {}
-                TexTokenKind::Control(id)
-                    if self.name(id) == "par"
-                        && token.origin.expansion.is_none()
-                        && (token.origin.span.start == token.origin.span.end
-                            || self.source_map.source_slice(token.origin.span).is_some_and(
-                                |tail| tail.starts_with('\n') || tail.starts_with('\r'),
-                            )) => {}
+                kind if self.is_paragraph_token(kind)
+                    && token.origin.expansion.is_none()
+                    && (token.origin.span.start == token.origin.span.end
+                        || self.source_map.source_slice(token.origin.span).is_some_and(
+                            |tail| tail.starts_with('\n') || tail.starts_with('\r'),
+                        )) => {}
                 _ => {
                     return Err(self
                         .source_map
@@ -1829,7 +1833,9 @@ impl<'a> TexEngine<'a> {
         if self.consume_alignment_group_close(token)? {
             return Ok(None);
         }
-        self.finish_paragraph_before_group_close(token)?;
+        if self.finish_paragraph_before_group_close(token)? {
+            return Ok(None);
+        }
         if matches!(token.kind, TexTokenKind::Control(id) if self.name(id)=="par") {
             self.request_page_build();
         }
@@ -3585,6 +3591,7 @@ impl<'a> TexEngine<'a> {
                         | parameters::PDF_MINOR_VERSION
                         | parameters::PDF_COMPRESS_LEVEL
                         | parameters::PDF_DECIMAL_DIGITS
+                        | parameters::PDF_GEN_TO_UNICODE
                 ) {
                     previous
                 } else {
@@ -4844,10 +4851,10 @@ impl<'a> TexEngine<'a> {
         group: Option<(TexToken, usize)>,
         tokens: &[TexToken],
     ) -> Result<(), ArgumentError> {
-        // TeX's runaway check compares par_token itself, not its meaning.
-        // An alias to \par is legal here; a redefined \par still is not.
-        let is_par = matches!(token.kind, TexTokenKind::Control(id) if self.name(id) == "par");
-        if is_par && (!long || self.argument_state() != outer::ArgumentState::Scanning) {
+        // The runaway check compares the current paragraph token by identity.
+        if self.is_paragraph_token(token.kind)
+            && (!long || self.argument_state() != outer::ArgumentState::Scanning)
+        {
             if self.alignment_active() {
                 if let Some((opening, depth)) = group {
                     for _ in 0..depth {
@@ -5481,11 +5488,7 @@ impl<'a> TexEngine<'a> {
                     self.line_state = LineState::NewLine;
                     match previous {
                         LineState::NewLine => {
-                            let id = self.intern("par");
-                            return Ok(Some(TexToken {
-                                kind: TexTokenKind::Control(id),
-                                origin,
-                            }));
+                            return Ok(Some(self.paragraph_token(origin)));
                         }
                         LineState::MidLine => {
                             return Ok(Some(TexToken {

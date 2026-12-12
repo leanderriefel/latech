@@ -10,6 +10,7 @@ pub struct JobClock {
     month: i64,
     day: i64,
     time: i64,
+    detail: Option<(u8, i16)>,
 }
 impl JobClock {
     pub fn new(year: i64, month: i64, day: i64, time: i64) -> Result<Self, String> {
@@ -36,8 +37,52 @@ impl JobClock {
             month,
             day,
             time,
+            detail: None,
         })
     }
+
+    /// Attach the sub-minute time and local UTC offset to the same clock reading.
+    /// Positive offsets are east of UTC, as in a PDF date.
+    pub fn with_seconds_and_offset(
+        mut self,
+        second: i64,
+        utc_offset_minutes: i64,
+    ) -> Result<Self, String> {
+        if !(0..60).contains(&second) || !(-1439..=1439).contains(&utc_offset_minutes) {
+            return Err("clock requires second 0..59 and UTC offset in -1439..1439 minutes".into());
+        }
+        self.detail = Some((second as u8, utc_offset_minutes as i16));
+        Ok(self)
+    }
+
+    pub(crate) fn pdf_date(self) -> String {
+        use std::fmt::Write;
+        let mut date = format!(
+            "D:{:04}{:02}{:02}{:02}{:02}",
+            self.year,
+            self.month,
+            self.day,
+            self.time / 60,
+            self.time % 60
+        );
+        if let Some((second, offset)) = self.detail {
+            if offset == 0 {
+                write!(date, "{second:02}Z").unwrap();
+            } else {
+                let sign = if offset < 0 { '-' } else { '+' };
+                let minutes = offset.unsigned_abs();
+                write!(
+                    date,
+                    "{second:02}{sign}{:02}'{:02}'",
+                    minutes / 60,
+                    minutes % 60
+                )
+                .unwrap();
+            }
+        }
+        date
+    }
+
     pub fn year(self) -> i64 {
         self.year
     }

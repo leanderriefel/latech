@@ -367,9 +367,10 @@ for math shifts, box and page operations, and the paragraph error limit.
 `\creationdate` and `\pdfcreationdate` are aliases of one expandable primitive.
 They return a frozen per-job PDF date string with Other-category characters.
 Native defaults use the actual UTC instant, including seconds and `Z`; WASM's
-clock-free fallback is `D:19700101000000Z`. A provider `JobClock`, or explicit
-`set_job_clock`, supplies civil minute precision as `D:YYYYMMDDHHmm`, omitting
-unavailable seconds/timezone. Ordinary TeX assignments to year/month/day/time
+clock-free fallback is `D:19700101000000Z`. A `JobClock` with just a date and minutes
+returns `D:YYYYMMDDHHmm`. Call `with_seconds_and_offset` to add seconds and a
+signed offset in minutes east of UTC. Zero uses `Z`. The JavaScript wrapper
+includes both fields when reading the local clock. Ordinary TeX assignments to year/month/day/time
 registers do not alter this frozen timestamp. `\shellescape` and
 `\pdfshellescape` are aliases of a read-only internal integer returning zero:
 this engine does not execute shell commands. These capability primitives do not

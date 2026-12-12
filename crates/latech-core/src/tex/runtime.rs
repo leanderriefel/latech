@@ -3,8 +3,8 @@ use super::{
     CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
     diagnostics::ErrorRecovery,
     parameters::{
-        Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES,
-        PDF_PROTRUDE_CHARS,
+        Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_GEN_TO_UNICODE, PDF_PAGE_ATTR,
+        PDF_PAGE_RESOURCES, PDF_PROTRUDE_CHARS,
     },
 };
 use crate::{CompileError, Origin};
@@ -70,6 +70,7 @@ pub(super) enum Command {
     Shellescape,
     Randomseed,
     Setrandomseed,
+    ParTokenName,
     Uniformdeviate,
     Etexversion,
     Etexrevision,
@@ -78,6 +79,9 @@ pub(super) enum Command {
     Pdftexbanner,
     PdfCatalog,
     PdfInfo,
+    PdfGlyphToUnicode,
+    PdfFontAttr,
+    PdfNoBuiltinToUnicode,
     Currentgrouplevel,
     Currentgrouptype,
     Currentiflevel,
@@ -174,13 +178,41 @@ const PDFTEX_MICROTYPE_PARAMETERS: [(&str, Primitive); 2] = [
     ),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 6] = [
+const PDFTEX_UNICODE: [(&str, Primitive); 2] = [
+    (
+        "pdfglyphtounicode",
+        Primitive::Runtime(Command::PdfGlyphToUnicode),
+    ),
+    (
+        "pdfgentounicode",
+        Primitive::Parameter(ParameterCommand::Integer(PDF_GEN_TO_UNICODE)),
+    ),
+];
+
+const PDFTEX_PARAGRAPH_COMMANDS: [(&str, Primitive); 2] = [
+    (
+        "partokencontext",
+        Primitive::Parameter(ParameterCommand::Integer(
+            super::parameters::PAR_TOKEN_CONTEXT,
+        )),
+    ),
+    ("partokenname", Primitive::Runtime(Command::ParTokenName)),
+];
+
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 10] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
     &PDFTEX_UTILITIES,
     &super::fonts::PDFTEX_FONT_COMMANDS,
     &PDFTEX_MICROTYPE_PARAMETERS,
+    &PDFTEX_UNICODE,
+    &PDFTEX_PARAGRAPH_COMMANDS,
+    &[("pdffontattr", Primitive::Runtime(Command::PdfFontAttr))],
+    &[(
+        "pdfnobuiltintounicode",
+        Primitive::Runtime(Command::PdfNoBuiltinToUnicode),
+    )],
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {
@@ -239,7 +271,7 @@ pub(super) struct State {
     pub(super) code_limits: TexCodeLimits,
     pub(super) error_recovery: Option<ErrorRecovery>,
     // This timestamp is job metadata, independent from mutable TeX registers.
-    // A provider supplies civil minute precision without a known time zone.
+    // The creation date retains the precision and zone supplied by the host.
     creation_date: String,
     clock_values: [i64; 4],
     random: random::JobRandom,
@@ -392,14 +424,7 @@ impl TexEngine<'_> {
 
     pub fn set_job_clock(&mut self, clock: crate::JobClock) {
         self.runtime.clock_values = [clock.year(), clock.month(), clock.day(), clock.time()];
-        self.runtime.creation_date = format!(
-            "D:{:04}{:02}{:02}{:02}{:02}",
-            clock.year(),
-            clock.month(),
-            clock.day(),
-            clock.time() / 60,
-            clock.time() % 60,
-        );
+        self.runtime.creation_date = clock.pdf_date();
         self.counts.extend(self.runtime.job_clock_values());
     }
     pub(super) fn register_runtime_primitives(&mut self) {
@@ -608,6 +633,27 @@ impl TexEngine<'_> {
             return Ok(());
         }
         match command {
+            Command::ParTokenName => {
+                if global {
+                    return Err(self
+                        .source_map
+                        .error(origin, "global prefix cannot precede \\partokenname"));
+                }
+                // pdfTeX consumes exactly one unexpanded token, even a space.
+                // Only a control sequence (including an active character) changes the name.
+                let token = self.next_raw()?.ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "missing token after \\partokenname")
+                })?;
+                if matches!(
+                    token.kind,
+                    TexTokenKind::Control(_) | TexTokenKind::Active(_)
+                ) {
+                    self.boxes.paragraphs.token_name =
+                        Some(self.target_key(token, "\\partokenname")?);
+                }
+                Ok(())
+            }
             Command::Setrandomseed => {
                 let seed = self.read_integer(origin)?;
                 self.runtime.random.reseed(seed);
@@ -628,6 +674,9 @@ impl TexEngine<'_> {
             }
             Command::PdfCatalog => self.execute_pdf_catalog(origin),
             Command::PdfInfo => self.execute_pdf_info(origin),
+            Command::PdfGlyphToUnicode => self.execute_pdf_glyph_to_unicode(origin),
+            Command::PdfFontAttr => self.execute_pdf_font_attr(origin),
+            Command::PdfNoBuiltinToUnicode => self.execute_pdf_no_builtin_to_unicode(origin),
             Command::End => {
                 let unfinished = !self.groups.is_empty() || !self.conditionals.is_empty();
                 if self.in_box_builder()

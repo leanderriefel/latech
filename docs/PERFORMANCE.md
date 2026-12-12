@@ -181,6 +181,20 @@ in 10 of 11 pairs. The corresponding `render` calls with forced layout took
 374 µs (294–462) and 370 µs (323–453). The revised layout was faster in
 five pairs. The string improvement did not establish a layout improvement.
 
+## Fast Math macro tokenization
+
+The macro scanner consumes control words, spaces and Unicode scalars directly.
+On an AMD Ryzen 9 3900X with Node 24.19.0 and TypeScript 5.1.6, 30 alternating
+pairs each rendered 15,000 distinct formulas built from five macro patterns.
+The run used one logical CPU and timed warm `renderToString` calls plus reading
+the result length and one character. Against `f3527a7` the median time per call
+fell from 13.25 to 12.00 µs. The median reduction across paired batches was
+14.7%, with 27 of 30 pairs faster. The two measurements use different medians.
+
+The MathML hashes matched. A separate comparison agreed on 4,282 results and
+19,004 errors, including offsets. The emitted module grew by 729 bytes.
+The runs showed no clear change in startup time or formulas without macros.
+
 ## Fast Math in browsers
 
 The [offline comparison](../packages/latech-fast-math/README.md#compare-mathml-in-local-browsers)

@@ -107,7 +107,17 @@ export interface CompileOptions {
   /** Face loaded by this engine for layout and PDF embedding. Defaults to bundled Libertinus. */
   font?: LoadedFont;
 }
-export interface JobClock { year: number; month: number; day: number; time: number }
+export interface JobClock {
+  year: number;
+  month: number;
+  day: number;
+  /** Minutes since local midnight. */
+  time: number;
+  /** Supply together with utcOffsetMinutes for a full PDF creation date. */
+  second?: number;
+  /** Minutes east of UTC, negative for locations to the west. */
+  utcOffsetMinutes?: number;
+}
 export interface SourceRun { output: Span; origin: Origin; linear: boolean }
 export type RgbColor = readonly [red: number, green: number, blue: number];
 export interface Rule { x: number; y: number; width: number; height: number; color?: RgbColor }
@@ -407,9 +417,10 @@ function binaryRecord(value: unknown): Record<string, number[]> | undefined {
 function jobClock(value: unknown): JobClock {
   if (value === undefined) {
     const now = new Date();
-    return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(), time: now.getHours() * 60 + now.getMinutes() };
+    return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(), time: now.getHours() * 60 + now.getMinutes(),
+      second: now.getSeconds(), utcOffsetMinutes: -now.getTimezoneOffset() };
   }
-  const clock = objectOptions(value, ["year", "month", "day", "time"]);
+  const clock = objectOptions(value, ["year", "month", "day", "time", "second", "utcOffsetMinutes"]);
   for (const key of ["year", "month", "day", "time"]) {
     if (typeof clock[key] !== "number" || !Number.isSafeInteger(clock[key])) throw new TypeError(`clock.${key} must be an integer`);
   }
@@ -418,6 +429,14 @@ function jobClock(value: unknown): JobClock {
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days[month - 1]! || time < 0 || time > 1439) {
     throw new TypeError("clock must contain a valid Gregorian date and time in 0..1439");
+  }
+  if ("second" in clock || "utcOffsetMinutes" in clock) {
+    const { second, utcOffsetMinutes } = clock;
+    if (typeof second !== "number" || !Number.isInteger(second) || second < 0 || second > 59 ||
+        typeof utcOffsetMinutes !== "number" || !Number.isInteger(utcOffsetMinutes) || Math.abs(utcOffsetMinutes) > 1439) {
+      throw new TypeError("clock requires second in 0..59 and utcOffsetMinutes in -1439..1439 together");
+    }
+    return { year, month, day, time, second, utcOffsetMinutes };
   }
   return { year, month, day, time };
 }

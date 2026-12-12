@@ -105,8 +105,8 @@ impl Candidates {
 /// encoding and dvips header requests. Database names are matched exactly,
 /// independent of host filesystem case folding.
 ///
-/// Text and image searches prefer LaTeX over generic TeX. Distinct matches in the
-/// same namespace are errors; aliases of one canonical file are one match.
+/// Text and image searches prefer LaTeX over generic TeX. Standalone trees
+/// reject distinct matches in the same namespace. Aliases count as one file.
 /// Repeated trees are ordered by the host. Missing database entries are skipped,
 /// and unlisted files are never discovered. No environment, configuration file,
 /// process, network connection, or recursive directory walk is consulted.
@@ -115,6 +115,7 @@ pub struct TexLiveTree {
     directories: Box<[Directory]>,
     files: HashMap<Box<str>, Candidates>,
     statistics: TexLiveTreeStatistics,
+    ordered_tex_inputs: bool,
 }
 
 /// Database parsing work, rather than compiler or filesystem cache statistics.
@@ -134,6 +135,15 @@ impl TexLiveTree {
     /// entries, 4096-byte paths, and 64 candidates for an indexed basename.
     pub fn from_directory(directory: &Path) -> Result<Self, String> {
         Self::from_namespaces(directory, namespace)
+    }
+
+    /// Load a texmf-var or texmf-dist tree from a selected TeX Live installation.
+    /// For text and images within each namespace, follow the database order
+    /// used by Kpathsea for indexed TEXINPUTS. Font resources remain strict.
+    pub fn from_installation_tree(directory: &Path) -> Result<Self, String> {
+        let mut tree = Self::from_directory(directory)?;
+        tree.ordered_tex_inputs = true;
+        Ok(tree)
     }
 
     pub(crate) fn from_bibliography_directory(directory: &Path) -> Result<Self, String> {
@@ -259,6 +269,7 @@ impl TexLiveTree {
             directories: directories.into_boxed_slice(),
             files,
             statistics,
+            ordered_tex_inputs: false,
         })
     }
 
@@ -361,6 +372,11 @@ impl TexLiveTree {
                             "indexed TeX input is not a regular file: {}",
                             canonical.display()
                         ));
+                    }
+                    if self.ordered_tex_inputs
+                        && matches!(kind, TreeInputKind::Text | TreeInputKind::Image)
+                    {
+                        return Ok(Some(canonical));
                     }
                     if !matches.iter().any(|old| same_identity(old, &canonical)) {
                         matches.push(canonical);

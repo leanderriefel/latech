@@ -67,7 +67,7 @@ pub(super) fn project(path: PathBuf) -> Result<PathBuf, Box<dyn Error>> {
 }
 
 fn discover(paths: &mut TreePaths) -> Result<(), String> {
-    if !paths.paths().is_empty() {
+    if !paths.is_empty() {
         return Ok(());
     }
     if let Some(dir) = env::var_os("LATECH_TEXLIVE_ROOT").filter(|p| !p.is_empty()) {
@@ -128,7 +128,6 @@ pub(super) fn configure(
     config.input_mode = Some(native_format::initialization_mode(config.input_mode, true)?);
     let driver = paths
         .paths()
-        .iter()
         .map(|tree| tree.join(DRIVER))
         .find(|p| p.is_file())
         .ok_or(concat!(
@@ -136,12 +135,12 @@ pub(super) fn configure(
             "--texlive-root with the directory containing texmf-var and texmf-dist"
         ))?;
     let driver = fs::canonicalize(driver)?;
-    if !paths.paths().iter().any(|tree| driver.starts_with(tree)) {
+    if !paths.paths().any(|tree| driver.starts_with(tree)) {
         return Err("pdflatex.ini resolves outside the selected TeX trees".into());
     }
     let cache = cache_root().filter(|p| p.is_absolute()).map(|root| {
         let mut key = DefaultHasher::new();
-        paths.paths().hash(&mut key);
+        paths.hash(&mut key);
         root.join(format!("pdflatex-{:016x}.cache", key.finish()))
     });
     Ok(Some(Stock {
@@ -180,13 +179,13 @@ impl Stock {
         let mut hash = DefaultHasher::new();
         "pdflatex-cache-v1".hash(&mut hash);
         TexFormat::producer_id().hash(&mut hash);
-        paths.paths().hash(&mut hash);
+        paths.hash(&mut hash);
         let mut seen = HashSet::new();
         let mut buf = Vec::new();
         let mut left = 128 * 1024 * 1024;
         let mut check =
             |path: &Path, original: Option<&[u8]>, len: Option<usize>| -> io::Result<()> {
-                if !path.is_absolute() || !paths.paths().iter().any(|tree| path.starts_with(tree)) {
+                if !path.is_absolute() || !paths.paths().any(|tree| path.starts_with(tree)) {
                     return Err(io::Error::other(format!(
                         "format input outside installation: {}",
                         path.display()

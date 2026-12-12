@@ -8,7 +8,10 @@ use latech_core::{
     TexOutputMode, Tfm, Type1Encoding, Type1Font, glyph_name_to_unicode_strict,
     glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
 };
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 mod ams;
 mod computer_modern;
@@ -132,7 +135,7 @@ pub fn paint_source<Files: InputProvider>(
             });
         }
     }
-    let (fonts, packets) = paint_fonts(data, options, |resource| {
+    let (fonts, packets) = paint_fonts(data, options, &job.pages.settings, |resource| {
         load(files, &mut job.map, resource, None)
     })
     .map_err(SourcePaintError::Font)?;
@@ -252,10 +255,70 @@ where
     }
 }
 
+#[derive(Default)]
+pub(super) enum ToUnicode {
+    #[default]
+    Automatic,
+    Disabled,
+    Mappings(Rc<BTreeMap<String, String>>),
+}
+
+impl ToUnicode {
+    fn lookup(
+        &self,
+        tfm: &str,
+        name: &str,
+        fallback: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<String>, String> {
+        let Self::Mappings(map) = self else {
+            return Ok(None);
+        };
+        // pdfTeX drops variant suffixes and splits compound names before
+        // consulting either table. A TFM-specific entry wins per component.
+        let base = name.split_once('.').map_or(name, |(base, _)| base);
+        let mut text = String::new();
+        let mut mapped = false;
+        for part in base.split('_') {
+            let fallback_text;
+            let value = if let Some(value) = map
+                .get(&format!("tfm:{tfm}/{part}"))
+                .or_else(|| map.get(part))
+            {
+                mapped = true;
+                value
+            } else if part == base {
+                return Ok(None);
+            } else {
+                fallback_text = fallback(part).ok_or_else(|| {
+                    format!(
+                        "font {tfm:?}, glyph {name:?}: Unicode mapping is unavailable for {part:?}"
+                    )
+                })?;
+                &fallback_text
+            };
+            // A single table entry can be much larger than a PDF destination.
+            if value.len() > 1024 - text.len() {
+                return Err("Unicode map sequence exceeds 1024 UTF-8 bytes".into());
+            }
+            text.push_str(value);
+        }
+        Ok(mapped.then_some(text))
+    }
+}
+
+enum UnicodeMapSource {
+    None,
+    Builtin,
+    Explicit,
+}
+
 pub(crate) struct PaintFont {
     pub(crate) width_group: u16,
     pub(crate) metrics: Tfm,
     pdftex_unicode: bool,
+    unicode_map: UnicodeMapSource,
+    pub(crate) no_builtin_to_unicode: bool,
+    mapped_slots: BTreeSet<char>,
     program: Rc<Type1Font>,
     glyphs: BTreeMap<char, SourceGlyphMapping>,
 }
@@ -292,7 +355,26 @@ fn pdftex_text(name: &str) -> Option<&str> {
 }
 
 impl PaintFont {
-    pub(crate) fn use_ligature_mapping(&self, name: &str, components: &str) -> bool {
+    pub(crate) fn emit_to_unicode(&self, no_builtin: bool) -> bool {
+        match self.unicode_map {
+            UnicodeMapSource::None => false,
+            UnicodeMapSource::Builtin => !no_builtin,
+            UnicodeMapSource::Explicit => true,
+        }
+    }
+
+    pub(crate) fn use_ligature_mapping(
+        &self,
+        character: char,
+        name: &str,
+        components: &str,
+    ) -> bool {
+        if components.is_empty() {
+            return false;
+        }
+        if self.mapped_slots.contains(&character) {
+            return true;
+        }
         if !self.pdftex_unicode {
             return false;
         }
@@ -348,8 +430,13 @@ fn require_resource(
 fn paint_fonts(
     data: &SourceRenderData,
     options: &SourcePaintOptions,
+    settings: &crate::PdfSettings,
     mut load: impl FnMut(PdfResource<'_>) -> Result<Option<BinaryInputSource>, String>,
 ) -> Result<(BTreeMap<u16, PaintFont>, virtual_fonts::Packets), String> {
+    let unicode = match options.backend {
+        SourceBackend::Native => &settings.to_unicode,
+        SourceBackend::Dvips { .. } => &ToUnicode::Automatic,
+    };
     let mut maps = font_map::FontMaps::default();
     for path in &options.dvips_maps {
         let resource = PdfResource::Explicit(path);
@@ -369,6 +456,7 @@ fn paint_fonts(
         font_map::FontMaps::default()
     };
     let (packets, physical) = virtual_fonts::prepare(data, options, &maps, &indexed, &mut load)?;
+    let roots = &data.fonts;
     let data = physical.as_ref().unwrap_or(data);
     let mut programs = BTreeMap::<String, Rc<Type1Font>>::new();
     let mut fonts = BTreeMap::new();
@@ -462,7 +550,21 @@ fn paint_fonts(
                 font.postscript_name(),
                 "LCIRCLE10" | "LCIRCLEW10" | "LINE10" | "LINEW10"
             );
+        let fallback = |name: &str| {
+            if picture {
+                Some(String::new())
+            } else if pdftex_unicode && let Some(text) = pdftex_text(name) {
+                Some(text.to_owned())
+            } else if font.postscript_name() == "ZapfDingbats" {
+                glyph_name_to_unicode_zapf_strict(name)
+            } else {
+                ams::lookup(font.postscript_name(), name)
+                    .or_else(|| glyph_name_to_unicode_strict(name))
+                    .or_else(|| computer_modern::lookup(font.postscript_name(), name))
+            }
+        };
         let mut glyphs = BTreeMap::new();
+        let mut mapped_slots = BTreeSet::new();
         for &(character, _) in needed {
             if glyphs.contains_key(&character) {
                 continue;
@@ -475,28 +577,21 @@ fn paint_fonts(
                 .ok_or_else(|| {
                     format!("font {:?} has no glyph for TeX slot {code}", snapshot.name)
                 })?;
-            let unicode = overrides
-                .get(name)
-                .cloned()
-                .or_else(|| {
-                    if picture {
-                        Some(String::new())
-                    } else if pdftex_unicode && let Some(text) = pdftex_text(name) {
-                        Some(text.to_owned())
-                    } else if font.postscript_name() == "ZapfDingbats" {
-                        glyph_name_to_unicode_zapf_strict(name)
-                    } else {
-                        ams::lookup(font.postscript_name(), name)
-                            .or_else(|| glyph_name_to_unicode_strict(name))
-                            .or_else(|| computer_modern::lookup(font.postscript_name(), name))
-                    }
-                })
-                .ok_or_else(|| {
+            let mapped = match overrides.get(name) {
+                Some(text) => Some(text.clone()),
+                None => unicode.lookup(&snapshot.name, name, fallback)?,
+            };
+            let unicode = if let Some(text) = mapped {
+                mapped_slots.insert(character);
+                text
+            } else {
+                fallback(name).ok_or_else(|| {
                     format!(
                         "font {:?}, glyph {name:?}: Unicode mapping is unavailable",
                         snapshot.name
                     )
-                })?;
+                })?
+            };
             glyphs.insert(
                 character,
                 SourceGlyphMapping {
@@ -520,6 +615,17 @@ fn paint_fonts(
             PaintFont {
                 width_group,
                 pdftex_unicode,
+                unicode_map: if !overrides.is_empty() {
+                    UnicodeMapSource::Explicit
+                } else if matches!(unicode, ToUnicode::Disabled) {
+                    UnicodeMapSource::None
+                } else {
+                    UnicodeMapSource::Builtin
+                },
+                no_builtin_to_unicode: matches!(options.backend, SourceBackend::Native)
+                    && settings.no_builtin_to_unicode.contains(&id)
+                    && roots.contains_key(&id),
+                mapped_slots,
                 metrics: metrics.clone(),
                 program: font,
                 glyphs,

@@ -21,7 +21,7 @@ use super::super::{
     paragraph::{PenaltyKind, ShapeQuery},
     parameters::{
         Command as ParameterCommand, LAST_LINE_FIT, PDF_ADJUST_SPACING, PDF_COMPRESS_LEVEL,
-        PDF_DECIMAL_DIGITS, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_MINOR_VERSION,
+        PDF_DECIMAL_DIGITS, PDF_GEN_TO_UNICODE, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_MINOR_VERSION,
         PDF_OBJ_COMPRESS_LEVEL, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES, PDF_PK_RESOLUTION,
         PDF_PROTRUDE_CHARS, PDF_V_ORIGIN, PRE_DISPLAY_DIRECTION, SAVING_HYPH_CODES,
         SAVING_VDISCARDS, TEXXET_STATE,
@@ -835,4 +835,21 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
     ),
     (517, Primitive::Utility(UtilityCommand::LeftMarginKern)),
     (518, Primitive::Utility(UtilityCommand::RightMarginKern)),
+    (519, Primitive::Runtime(RuntimeCommand::PdfGlyphToUnicode)),
+    (
+        520,
+        Primitive::Parameter(ParameterCommand::Integer(PDF_GEN_TO_UNICODE)),
+    ),
+    (
+        521,
+        Primitive::Parameter(ParameterCommand::Integer(
+            super::super::parameters::PAR_TOKEN_CONTEXT,
+        )),
+    ),
+    (522, Primitive::Runtime(RuntimeCommand::ParTokenName)),
+    (523, Primitive::Runtime(RuntimeCommand::PdfFontAttr)),
+    (
+        524,
+        Primitive::Runtime(RuntimeCommand::PdfNoBuiltinToUnicode),
+    ),
 ];

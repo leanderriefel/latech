@@ -2557,8 +2557,12 @@ impl TexEngine<'_> {
         let hyphen = command == Command::DiscretionaryHyphen;
         let node = BoxNode::Discretionary {
             pre: if hyphen {
-                self.source_font_hyphen_glyph(self.fonts.current, origin)?
-                    .map_or_else(|| Rc::from([]), |glyph| Rc::from([BoxNode::Glyph(glyph)]))
+                self.source_font_hyphen_glyph(
+                    self.fonts.current,
+                    origin,
+                    Self::report_missing_character,
+                )?
+                .map_or_else(|| Rc::from([]), |glyph| Rc::from([BoxNode::Glyph(glyph)]))
             } else {
                 Rc::from([])
             },

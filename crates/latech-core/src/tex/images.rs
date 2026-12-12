@@ -7,7 +7,7 @@ use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
 use crate::pdf_input::{ImageAttributes, PageBox, PageRequest, PdfInput};
 use crate::{BinaryInputSource, BinarySource, CompileError, Origin, RasterImage, SourceImage};
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -63,6 +63,7 @@ pub(super) enum Registration {
 pub(super) struct State {
     pub(super) registered: Vec<Registration>,
     pub(super) shipped_objects: Vec<ShippedPdfObject>,
+    pub(super) font_attributes: BTreeMap<u16, crate::pdf_objects::PdfEntries>,
     pub(super) object_tokens: usize,
     pub(super) last_object: u32,
     // Keep unshipped boxes outside reference nodes so a long chain of unused

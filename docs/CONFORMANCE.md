@@ -88,7 +88,8 @@ an empty error message and a heading split by `\newlinechar` on lines 328
 and 345. The earlier comparison missed both.
 All 1,724 command and condition trace lines and 257 restoration events
 matched in order in each replay. The comparison treats each group as
-a separate sequence. One missing-character warning still appears early.
+a separate sequence. All 15 missing-character warnings now appear in
+order. The TeX82 profile also omits the e-TeX group stack at shutdown.
 All 267 selected replay events matched in order in both modes. They
 include 89 macro calls, 45 arguments, 22 token hooks, nine activity
 displays and 102 page-building traces. The displays include five

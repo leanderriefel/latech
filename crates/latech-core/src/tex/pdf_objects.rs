@@ -2,8 +2,9 @@ use super::boxes::BoxNode;
 use super::images::{MAX_REGISTRATIONS, Registration};
 use super::token_lists::MAX_WHATSIT_TOKENS;
 use super::{MAX_TOKEN_BUDGET, PdfStreamCompression, TexEngine, TexToken};
-use crate::pdf_objects::PdfObject;
+use crate::pdf_objects::{PdfEntries, PdfObject};
 use crate::{CompileError, Origin};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub(super) enum Object {
@@ -32,6 +33,28 @@ pub struct ShippedPdfObject {
 impl TexEngine<'_> {
     pub fn take_pdf_objects(&mut self) -> Vec<ShippedPdfObject> {
         std::mem::take(&mut self.images.shipped_objects)
+    }
+
+    pub fn take_pdf_font_attributes(&mut self) -> BTreeMap<u16, PdfEntries> {
+        std::mem::take(&mut self.images.font_attributes)
+    }
+
+    pub(super) fn execute_pdf_font_attr(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let font = self.read_pdf_font_identity("pdffontattr", origin)?;
+        let bytes = self.pdf_text(origin, r"\pdffontattr")?;
+        let entries =
+            PdfEntries::parse_with_budget(&bytes, &mut self.pdf_input_budget, Some(origin))
+                .map_err(|detail| {
+                    self.source_map
+                        .error(origin, format!(r"\pdffontattr: {detail}"))
+                })?;
+        if entries.keys().next().is_none() {
+            self.images.font_attributes.remove(&font);
+        } else {
+            self.retain_special_trace(origin, origin)?;
+            self.images.font_attributes.insert(font, entries);
+        }
+        Ok(())
     }
 
     fn pdf_object(&self, id: u32) -> Option<&Object> {

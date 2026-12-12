@@ -12,6 +12,12 @@ use crate::{
 const TEX82_LIMITS_TAG: u8 = 2;
 const ETEX_LIMITS_TAG: u8 = 3;
 
+fn has_par_token_name(labels: &[(Primitive, u32)]) -> bool {
+    labels
+        .iter()
+        .any(|&(primitive, _)| primitive == Primitive::Runtime(runtime::Command::ParTokenName))
+}
+
 impl TexFormat {
     /// Identifies the current kernel producer for host-managed format caches.
     /// Explicit snapshots can still be read from older compatible producers.
@@ -122,6 +128,12 @@ impl TexFormat {
             writer.string(name)?;
             writer.u32(id)?;
         }
+        if has_par_token_name(&self.primitive_labels) {
+            writer.bool(self.boxes.paragraphs.token_name.is_some())?;
+            if let Some(key) = self.boxes.paragraphs.token_name {
+                writer.key(key)?;
+            }
+        }
         self.bindings.encode_format(writer)?;
         let mut counts: Vec<_> = self
             .counts
@@ -162,7 +174,9 @@ impl TexFormat {
             &self.primitive_labels,
             &self.source_map.names,
             self.metadata.capture_profile(),
-        )
+        )?;
+        self.pdf_glyphs
+            .encode_format(writer, &self.primitive_labels)
     }
 
     fn decode_payload(
@@ -228,6 +242,15 @@ impl TexFormat {
                 return reader.fail("inconsistent control-sequence interner");
             }
             previous = Some(id);
+        }
+        if has_par_token_name(&primitive_labels) && reader.bool()? {
+            let key = reader.key()?;
+            if let Key::Control(id) = key
+                && name_ids.get(&reader.source_map.names[id as usize]) != Some(&id)
+            {
+                return reader.fail("invalid paragraph control sequence");
+            }
+            boxes.paragraphs.token_name = Some(key);
         }
         let bindings = bindings::Bindings::decode_format(reader)?;
         reader.validate_primitive_labels(input_mode)?;
@@ -385,11 +408,13 @@ impl TexFormat {
         boxes
             .paragraphs
             .decode_penalties(reader, &primitive_labels, capture)?;
+        let pdf_glyphs = pdf_glyphs::Mappings::decode_format(reader, &primitive_labels)?;
         Ok(Self {
             metadata,
             input_mode,
             characters,
             fonts,
+            pdf_glyphs,
             boxes,
             hyphenation,
             integer_parameters,

@@ -808,6 +808,21 @@ impl TexEngine<'_> {
         self.resolve_font_reference(reference)
     }
 
+    pub(super) fn read_pdf_font_identity(
+        &mut self,
+        command: &str,
+        origin: Origin,
+    ) -> Result<u16, CompileError> {
+        self.check_pdf_output(command, origin)?;
+        let id = self.read_font_identity(origin)?;
+        if id == 0 {
+            return Err(self
+                .source_map
+                .error(origin, format!(r"\{command}: invalid font identifier")));
+        }
+        Ok(id)
+    }
+
     pub(super) fn read_font_reference(
         &mut self,
         origin: Origin,
@@ -1687,13 +1702,14 @@ impl TexEngine<'_> {
         &mut self,
         id: u16,
         origin: Origin,
+        missing: impl FnOnce(&mut Self, u16, char, Origin) -> Result<(), CompileError>,
     ) -> Result<Option<FontGlyph>, CompileError> {
         let Ok(code) = u8::try_from(self.source_font_hyphen_char(id)) else {
             return Ok(None);
         };
         let character = char::from(code);
         if !self.source_font_has_character(id, character) {
-            self.report_missing_character(id, character, origin)?;
+            missing(self, id, character, origin)?;
             return Ok(None);
         }
         self.font_glyph(id, character, origin).map(Some)

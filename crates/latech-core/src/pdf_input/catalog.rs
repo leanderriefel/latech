@@ -2,7 +2,7 @@
 //! through to the writer without validation and re-encoding.
 use super::syntax::{Dictionary, SourceRef, Syntax, Value};
 use super::{Budget, PdfResult, form};
-use crate::PdfVersion;
+use crate::{Origin, PdfVersion};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -46,10 +46,17 @@ impl PageMode {
 pub struct PdfCatalog {
     pub page_mode: Option<PageMode>,
     pub language: Option<Rc<[u8]>>,
+    pub metadata: Option<MetadataRef>,
     pub page_labels: Option<Vec<PageLabel>>,
     pub open_action: Option<OpenAction>,
     direct: Vec<Dictionary<SourceRef>>,
     minimum_version: Option<PdfVersion>,
+}
+
+#[derive(Clone, Copy)]
+pub struct MetadataRef {
+    pub object: u32,
+    pub(crate) origin: Origin,
 }
 
 pub struct PageLabel {
@@ -132,7 +139,12 @@ impl PdfCatalog {
         Ok(())
     }
 
-    pub(crate) fn append(&mut self, text: &[u8], budget: &mut Budget) -> PdfResult<()> {
+    pub(crate) fn append(
+        &mut self,
+        text: &[u8],
+        origin: Origin,
+        budget: &mut Budget,
+    ) -> PdfResult<()> {
         let entries = Syntax::new(text, 0).attribute_entries(budget)?;
         let mut direct = Vec::new();
         for (key, value) in entries.entries() {
@@ -157,6 +169,19 @@ impl PdfCatalog {
                     if self.language.replace(Rc::clone(language)).is_some() {
                         return Err(duplicate());
                     }
+                    continue;
+                }
+                (b"Metadata", Value::Ref(reference)) => {
+                    if reference.generation != 0 {
+                        return Err("PDF catalog /Metadata requires generation zero".into());
+                    }
+                    if self.metadata.is_some() {
+                        return Err(duplicate());
+                    }
+                    self.metadata = Some(MetadataRef {
+                        object: reference.number,
+                        origin,
+                    });
                     continue;
                 }
                 (b"PageLabels", Value::Dict(labels)) => {

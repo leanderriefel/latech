@@ -448,7 +448,17 @@ impl Parser<'_> {
         let mut best: Option<(usize, usize, Rc<Vec<Group>>)> = None;
         let mut steps = 16_000_000usize;
         let mut copied_slots = 2_000_000usize;
+        let first = self.code.iter().find(|op| !matches!(op, Op::Open(_)));
         for pos in 0..=subject.len() {
+            if current.is_empty() {
+                match first {
+                    Some(Op::Assert(b'^' | b'\x60')) if pos > 0 => break,
+                    Some(Op::Byte(set)) if !subject.get(pos).is_some_and(|&c| set.contains(c)) => {
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if best.is_none() {
                 current.push(Thread {
                     pc: 0,

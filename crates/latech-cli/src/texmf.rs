@@ -7,13 +7,19 @@ use std::{
 };
 
 /// TeX and BibTeX use different namespaces within the same ordered roots.
-#[derive(Default)]
-pub(super) struct TreePaths(Vec<PathBuf>);
+#[derive(Default, Hash)]
+pub(super) struct TreePaths(Vec<(PathBuf, TreeSource)>);
+
+#[derive(Hash)]
+enum TreeSource {
+    Standalone,
+    Installation,
+}
 
 impl TreePaths {
     pub fn add_tree(&mut self, value: Option<OsString>) -> Result<(), String> {
         let path = value.ok_or("--texmf-tree requires a directory containing ls-R")?;
-        self.insert(directory(Path::new(&path))?)
+        self.insert(directory(Path::new(&path))?, TreeSource::Standalone)
     }
 
     pub fn add_installation(&mut self, value: Option<OsString>) -> Result<(), String> {
@@ -28,32 +34,43 @@ impl TreePaths {
                     tree.display()
                 ));
             }
-            self.insert(tree)?;
+            self.insert(tree, TreeSource::Installation)?;
         }
         Ok(())
     }
 
-    fn insert(&mut self, path: PathBuf) -> Result<(), String> {
-        if !self.0.contains(&path) {
+    fn insert(&mut self, path: PathBuf, source: TreeSource) -> Result<(), String> {
+        if !self.paths().any(|existing| existing == path) {
             if self.0.len() == 16 {
                 return Err(
                     "at most 16 distinct TeX trees are allowed after expanding --texlive-root"
                         .into(),
                 );
             }
-            self.0.push(path);
+            self.0.push((path, source));
         }
         Ok(())
     }
 
-    pub fn paths(&self) -> &[PathBuf] {
-        &self.0
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.0.iter().map(|(path, _)| path.as_path())
+    }
+
+    pub fn into_paths(self) -> Vec<PathBuf> {
+        self.0.into_iter().map(|(path, _)| path).collect()
     }
 
     fn read(&self) -> Result<Vec<TexLiveTree>, String> {
         self.0
             .iter()
-            .map(|path| TexLiveTree::from_directory(path))
+            .map(|(path, source)| match source {
+                TreeSource::Standalone => TexLiveTree::from_directory(path),
+                TreeSource::Installation => TexLiveTree::from_installation_tree(path),
+            })
             .collect()
     }
 

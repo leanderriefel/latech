@@ -5,6 +5,7 @@ use super::boxes::{
 };
 use super::diagnostics::IntegerRangeError;
 use super::dimensions::{Glue, RegisterKind};
+use super::list_diagnostics::paragraph::{ParagraphTrace, Pass};
 use super::parameters::GlueParameter;
 use super::*;
 
@@ -70,6 +71,7 @@ struct ActiveParagraph {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) enabled: bool,
+    pub(super) token_name: Option<Key>,
     pub(super) shape: Rc<[(i64, i64)]>,
     pub(super) penalties: [Option<Rc<[i64]>>; PenaltyKind::ALL.len()],
     pub(super) suspended: Option<Builder>,
@@ -103,6 +105,7 @@ impl State {
     pub(super) fn clone_for_format(&self) -> Self {
         Self {
             enabled: false,
+            token_name: self.token_name,
             shape: Rc::clone(&self.shape),
             penalties: self.penalties.clone(),
             suspended: None,
@@ -162,6 +165,7 @@ impl State {
         shapes[id] = Some(Rc::clone(&shape));
         Ok(Self {
             enabled: false,
+            token_name: None,
             shape,
             penalties: Default::default(),
             suspended: None,
@@ -534,6 +538,28 @@ impl TexEngine<'_> {
         self.replay_token_hook(EVERY_PAR, origin)
     }
 
+    pub(super) fn paragraph_token(&mut self, origin: Origin) -> TexToken {
+        let kind = match self.boxes.paragraphs.token_name {
+            Some(key) => key.token(),
+            None => TexTokenKind::Control(self.intern("par")),
+        };
+        TexToken { kind, origin }
+    }
+
+    pub(super) fn is_paragraph_token(&self, kind: TexTokenKind) -> bool {
+        match self.boxes.paragraphs.token_name {
+            Some(key) => kind == key.token(),
+            None => matches!(kind, TexTokenKind::Control(id) if self.name(id) == "par"),
+        }
+    }
+
+    fn insert_paragraph_token_before(&mut self, token: TexToken) -> Result<(), CompileError> {
+        // The paragraph macro may take the backed-up command as an argument.
+        self.back_input(token)?;
+        let par = self.paragraph_token(token.origin);
+        self.push_replay(vec![par], false, token.origin)
+    }
+
     pub(super) fn head_for_vertical_mode(
         &mut self,
         token: TexToken,
@@ -541,13 +567,7 @@ impl TexEngine<'_> {
     ) -> Result<bool, CompileError> {
         let mode = self.semantic_mode();
         if mode == boxes::SemanticMode::Horizontal {
-            // A redefined \par may even take the backed-up command as an argument.
-            self.back_input(token)?;
-            let par = TexToken {
-                kind: TexTokenKind::Control(self.intern("par")),
-                origin: token.origin,
-            };
-            self.push_replay(vec![par], false, token.origin)?;
+            self.insert_paragraph_token_before(token)?;
             return Ok(true);
         }
         if mode == boxes::SemanticMode::RestrictedHorizontal
@@ -624,14 +644,33 @@ impl TexEngine<'_> {
         Ok(false)
     }
 
+    pub(super) fn finish_implicit_paragraph(
+        &mut self,
+        token: TexToken,
+    ) -> Result<bool, CompileError> {
+        if !self.in_source_paragraph() {
+            return Ok(false);
+        }
+        let threshold = match self.groups.last().map(|group| group.entry) {
+            Some(GroupEntry::Box { .. } | GroupEntry::Vcenter(_)) => 1,
+            _ => 2,
+        };
+        if self.count_value(parameters::PAR_TOKEN_CONTEXT) >= threshold {
+            self.insert_paragraph_token_before(token)?;
+            return Ok(true);
+        }
+        self.finish_source_paragraph(token.origin)?;
+        Ok(false)
+    }
+
     pub(super) fn finish_paragraph_before_group_close(
         &mut self,
         token: TexToken,
-    ) -> Result<(), CompileError> {
+    ) -> Result<bool, CompileError> {
         if !self.in_source_paragraph()
             || !matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
         {
-            return Ok(());
+            return Ok(false);
         }
         let closes_vertical_box = self
             .boxes
@@ -648,9 +687,9 @@ impl TexEngine<'_> {
                 .last()
                 .is_some_and(|group| group.kind == GroupKind::Output);
         if closes_vertical_box || closes_output {
-            self.finish_source_paragraph(token.origin)?;
+            return self.finish_implicit_paragraph(token);
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) fn consume_source_paragraph_token(
@@ -1026,7 +1065,6 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Option<(Rc<super::boxes::TexBox>, i64)>, CompileError> {
         use super::line_break::{LineBreakError, LineGeometry, LineShape, Parameters};
-        use super::list_diagnostics::paragraph::{ParagraphTrace, Pass};
         let mut nodes = builder.nodes;
         let language = paragraph.language.expect("active paragraph language");
         let protected_end = BoxNode::Penalty {
@@ -1118,7 +1156,7 @@ impl TexEngine<'_> {
                 if self.runtime.initialization {
                     self.hyphenation.freeze_patterns();
                 }
-                if self.hyphenate_source_paragraph(&mut nodes, language, origin)? {
+                if self.hyphenate_source_paragraph(&mut nodes, language, origin, &mut trace)? {
                     (widths, breaks) = self.source_paragraph_candidates(
                         &mut nodes,
                         &mut pending_shrink_diagnostic,
@@ -1337,6 +1375,7 @@ impl TexEngine<'_> {
         nodes: &mut Vec<BoxNode>,
         language: Language,
         origin: Origin,
+        trace: &mut ParagraphTrace,
     ) -> Result<bool, CompileError> {
         let (patterns, _, exceptions) = self.hyphenation_statistics();
         if patterns == 0 && exceptions == 0 {
@@ -1372,16 +1411,22 @@ impl TexEngine<'_> {
                 breaks[index] = true;
             }
             let reconstructed = self
-                .source_reconstitute_word(super::reconstitution::Request {
-                    font: word.font,
-                    letters: &word.letters,
-                    breaks: &breaks[..=word.letters.len()],
-                    initial: word.initial.as_ref(),
-                    left_boundary: word.left_boundary,
-                    right_boundary: word.right_boundary,
-                    origin: word.origin,
-                    work_limit: remaining_work,
-                })
+                .source_reconstitute_word(
+                    super::reconstitution::Request {
+                        font: word.font,
+                        letters: &word.letters,
+                        breaks: &breaks[..=word.letters.len()],
+                        initial: word.initial.as_ref(),
+                        left_boundary: word.left_boundary,
+                        right_boundary: word.right_boundary,
+                        origin: word.origin,
+                        work_limit: remaining_work,
+                    },
+                    |engine, font, ch, origin| {
+                        let start = final_length - (nodes.len() - word.start);
+                        trace.missing_hyphen(engine, start, font, ch, origin)
+                    },
+                )
                 .map_err(|mut error| {
                     error.notes.push(crate::TraceNote {
                         span: word.points[0].origin.span,

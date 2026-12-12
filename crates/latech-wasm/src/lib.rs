@@ -1398,21 +1398,31 @@ fn job_clock(options: &Object) -> Result<Option<JobClock>, BridgeError> {
     let clock = clock
         .as_object()
         .ok_or_else(|| failure("options", "clock must be an object"))?;
-    known_fields(clock, &["year", "month", "day", "time"])?;
+    known_fields(
+        clock,
+        &["year", "month", "day", "time", "second", "utcOffsetMinutes"],
+    )?;
     let field = |name: &str| {
         clock
             .get(name)
             .and_then(integer)
             .ok_or_else(|| failure("options", format!("clock.{name} must be an integer")))
     };
-    JobClock::new(
+    let civil = JobClock::new(
         field("year")?,
         field("month")?,
         field("day")?,
         field("time")?,
     )
-    .map(Some)
-    .map_err(|message| failure("options", message))
+    .map_err(|message| failure("options", message))?;
+    let clock = if clock.contains_key("second") || clock.contains_key("utcOffsetMinutes") {
+        civil
+            .with_seconds_and_offset(field("second")?, field("utcOffsetMinutes")?)
+            .map_err(|message| failure("options", message))?
+    } else {
+        civil
+    };
+    Ok(Some(clock))
 }
 
 fn compile_request(

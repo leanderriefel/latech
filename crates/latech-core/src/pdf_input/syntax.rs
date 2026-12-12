@@ -14,7 +14,7 @@ pub(super) struct SourceRef {
 type Bytes = Rc<[u8]>;
 pub(super) type Entry<R> = (Bytes, Value<R>);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Dictionary<R>(Rc<[Entry<R>]>);
 
 impl<R> Dictionary<R> {
@@ -38,7 +38,7 @@ impl<R> Dictionary<R> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Value<R = SourceRef> {
     Null,
     Bool(bool),

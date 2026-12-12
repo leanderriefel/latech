@@ -770,8 +770,8 @@ impl TexEngine<'_> {
         let orientation = frame.orientation;
         // do_endv executes end_graf before packaging a valign entry. The
         // paragraph is its own semantic nest inside the vertical span.
-        if self.in_source_paragraph() {
-            self.execute_paragraph_command(super::boxes::Command::Par, origin, false)?;
+        if self.finish_implicit_paragraph(token)? {
+            return Ok(());
         }
         let frame = self.alignments.frames.last().expect("alignment frame");
         let delimiter = frame.delimiter.expect("alignment suffix delimiter");
@@ -979,8 +979,8 @@ impl TexEngine<'_> {
         if kind != Some(GroupKind::NoAlign) {
             return Ok(false);
         }
-        if self.in_source_paragraph() {
-            self.execute_paragraph_command(super::boxes::Command::Par, token.origin, false)?;
+        if self.finish_implicit_paragraph(token)? {
+            return Ok(true);
         }
         self.end_group(GroupKind::NoAlign, token.origin)?;
         self.peek_alignment(token.origin)?;

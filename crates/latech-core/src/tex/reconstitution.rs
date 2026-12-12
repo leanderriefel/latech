@@ -64,6 +64,7 @@ impl TexEngine<'_> {
     pub(super) fn source_reconstitute_word(
         &mut self,
         request: Request<'_>,
+        mut missing: impl FnMut(&mut Self, u16, char, Origin) -> Result<(), CompileError>,
     ) -> Result<Output, CompileError> {
         let n = request.letters.len();
         if n == 0
@@ -159,7 +160,8 @@ impl TexEngine<'_> {
                 let break_origin = input[i].origin;
                 // TeX requests the hyphen glyph independently for each actual
                 // discretionary, including a missing-character warning.
-                let visible_hyphen = self.source_font_hyphen_glyph(request.font, break_origin)?;
+                let visible_hyphen =
+                    self.source_font_hyphen_glyph(request.font, break_origin, &mut missing)?;
                 let saved = if let Some(glyph) = visible_hyphen {
                     i += 1;
                     Some(std::mem::replace(

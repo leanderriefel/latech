@@ -26,6 +26,7 @@ pub struct TexFormat {
     input_mode: TexInputMode,
     characters: characters::State,
     fonts: fonts::State,
+    pdf_glyphs: pdf_glyphs::Mappings,
     boxes: boxes::State,
     hyphenation: hyphenation::State,
     integer_parameters: [i64; 6],
@@ -127,6 +128,7 @@ impl TexFormat {
         let clock = engine.runtime.job_clock_values();
         engine.characters = self.characters.clone();
         engine.fonts = self.fonts.clone_for_format();
+        engine.pdf_glyphs = self.pdf_glyphs.clone();
         engine.boxes = self.boxes.clone_for_format();
         engine.hyphenation = self.hyphenation.clone();
         engine.integer_parameters = self.integer_parameters;
@@ -269,6 +271,7 @@ impl TexEngine<'_> {
             input_mode: self.input_mode,
             characters: self.characters.clone(),
             fonts: self.fonts.clone_for_format(),
+            pdf_glyphs: self.pdf_glyphs.clone(),
             boxes: self.snapshot_alignment_registers()?,
             hyphenation: self.hyphenation.clone(),
             integer_parameters: self.integer_parameters,
@@ -297,6 +300,16 @@ impl TexEngine<'_> {
     pub(super) fn check_format_boundary(&self, origin: Origin) -> Result<(), CompileError> {
         if let Some(message) = self.page.format_boundary_error() {
             return Err(self.source_map.error(origin, message));
+        }
+        if self
+            .pdf_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.metadata.is_some())
+        {
+            return Err(self.source_map.error(
+                origin,
+                "cannot capture a format containing a PDF catalog /Metadata reference",
+            ));
         }
         if self.images.has_registrations() {
             return Err(self.source_map.error(

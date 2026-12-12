@@ -17,6 +17,7 @@ enum Body {
     Stream {
         dictionary: Dictionary<SourceRef>,
         bytes: Rc<[u8]>,
+        empty: bool,
     },
 }
 
@@ -82,7 +83,7 @@ impl PdfObject {
         if !syntax.at_end() {
             return Err(syntax.error("unexpected data after PDF stream"));
         }
-        Self::from_stream(dictionary, data, budget)
+        Self::from_stream(dictionary, data, data.is_empty(), budget)
     }
 
     /// Keep the payload verbatim and derive /Length from its bytes.
@@ -130,12 +131,18 @@ impl PdfObject {
             Value::Integer(bytes.len() as i64),
         ));
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        Self::from_stream(Dictionary::from_ordered(entries), bytes, budget)
+        Self::from_stream(
+            Dictionary::from_ordered(entries),
+            bytes,
+            data.is_empty(),
+            budget,
+        )
     }
 
     fn from_stream(
         dictionary: Dictionary<SourceRef>,
         bytes: &[u8],
+        empty: bool,
         budget: &mut Budget,
     ) -> PdfResult<Self> {
         budget.retain(bytes.len())?;
@@ -146,9 +153,26 @@ impl PdfObject {
             body: Body::Stream {
                 dictionary,
                 bytes: Rc::from(bytes),
+                empty,
             },
             encoding,
         })
+    }
+
+    pub(crate) fn check_metadata(&self) -> Result<(), &'static str> {
+        let Body::Stream {
+            dictionary, empty, ..
+        } = &self.body
+        else {
+            return Err("must reference a stream");
+        };
+        if !dictionary.is_name(b"Type", b"Metadata") || !dictionary.is_name(b"Subtype", b"XML") {
+            return Err("requires /Type /Metadata and /Subtype /XML");
+        }
+        if *empty {
+            return Err("has no data");
+        }
+        Ok(())
     }
 
     pub fn is_stream(&self) -> bool {
@@ -165,7 +189,9 @@ impl PdfObject {
         let relocate = |reference: &SourceRef| destination(reference, &resolve);
         match &self.body {
             Body::Plain(value) => form::encode_value(value, relocate, &mut out)?,
-            Body::Stream { dictionary, bytes } => {
+            Body::Stream {
+                dictionary, bytes, ..
+            } => {
                 out.extend_from_slice(b"<<");
                 form::encode_entries(dictionary, relocate, &mut out)?;
                 out.extend_from_slice(b" >>\nstream\n");
@@ -210,6 +236,21 @@ impl PdfEntries {
             .entries()
             .iter()
             .map(|(key, _)| key.as_ref())
+    }
+
+    pub fn encoded_size_bound(&self) -> usize {
+        self.encoding.size_bound
+    }
+
+    pub fn same_fields(&self, other: &Self) -> bool {
+        self.dictionary == other.dictionary
+    }
+
+    pub fn indirect_reference(&self, key: &[u8]) -> Option<u32> {
+        match self.dictionary.get(key)? {
+            Value::Ref(reference) => Some(reference.number),
+            _ => None,
+        }
     }
 
     pub fn contains(&self, key: &[u8]) -> bool {

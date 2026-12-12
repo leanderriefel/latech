@@ -23,8 +23,8 @@ const PDF_HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--in
 --rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex (native BibTeX on the job AUX) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n\
 --format restores a compatible native snapshot and inherits its input mode. Use either --format or --init. Input defaults to Unicode scalars. --pdftex-compat selects classic-byte input and pdfTeX compatibility metadata for fresh source jobs and --init. classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. Supply search roots and output grants for each job.\n\
 --code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n\
---texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R. Use at most 16 distinct trees across both options.\n\
---texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. Equal-tier collisions require disambiguation.\n\
+--texlive-root adds texmf-var then texmf-dist in option order. Both need ls-R. For text and images, the first file in ls-R wins within tex/latex or tex/generic. Use at most 16 distinct trees across both options.\n\
+--texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. For --texmf-tree, equal-tier collisions require disambiguation.\n\
 Font bindings use --font-map first, then matching --dvips-map records, then the indexed pdftex.map (native) or psfonts.map (dvips). Supply both the tree with the generated map (usually texmf-var) and the tree with the fonts and encodings (usually texmf-dist). Supported map records specify PFB programs and literal ReEncodeFont vectors. Unmapped metric fonts can use .vf files from local roots or indexed fonts/vf directories. Bind their physical fonts by name.\n\
 The optional dvips backend loads exact --ps-header grants before looking up .pro files under the indexed dvips subtree. --eps grants a named ASCII vector EPS file to a dvips PSfile special. A bare PSfile can include the final staged contents of a file granted with --managed-output. Unimplemented operations fail before PDF or AUX publication. See docs/SOURCE-PDF.md.\n";
 
@@ -32,7 +32,7 @@ const DVI_HELP: &str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--in
 Write classic DVI beside the input by default. DVI retains TeX font references and raw specials. Supply the font metrics through local directories or indexed trees. Positive \\pdfoutput requires source-pdf.\n\
 --format inherits the saved input mode. Fresh jobs and --init default to Unicode. --pdftex-compat selects classic bytes and pdfTeX compatibility metadata.\n\
 --code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n\
---texlive-root adds texmf-var then texmf-dist. Each --texmf-tree needs an ls-R index. Local and -I directories take precedence.\n\
+--texlive-root adds texmf-var then texmf-dist. For installed text and images, the first file in ls-R wins within tex/latex or tex/generic. Each --texmf-tree needs an ls-R index and rejects ambiguous matches. Local and -I directories take precedence.\n\
 --managed-output grants permission to replace a job auxiliary input. --rerun repeats TeX until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex imply --rerun. Reruns publish only after an error-free, stable pass.\n";
 
 pub(super) enum Target {
@@ -573,7 +573,7 @@ fn run_job(
         mut files,
         source,
         mut initialized,
-    } = if (config.format.is_some() || stock.is_some()) && !paths.paths().is_empty() {
+    } = if (config.format.is_some() || stock.is_some()) && !paths.is_empty() {
         let (trees, prepared) = paths.load_alongside(|| {
             let mut ready = prepare(&mut config)?;
             if let Some(stock) = &stock {

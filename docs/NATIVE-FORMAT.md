@@ -250,6 +250,13 @@ Create a new format to add these primitives to an older snapshot. Aliases
 and redefinitions survive a dump. The last match and per-font code tables
 reset between jobs.
 
+Opcodes 519–524 encode `\pdfglyphtounicode`, `\pdfgentounicode`,
+`\partokencontext`, `\partokenname`, `\pdffontattr` and
+`\pdfnobuiltintounicode` in order. A format retains glyph definitions and
+the paragraph token settings. Font dictionary attributes and per-font
+exclusions from automatic Unicode mapping apply to the current job only.
+Rebuild earlier snapshots to use the new commands.
+
 `\pdfmatch` matches byte patterns with grouping, character classes,
 alternatives, anchors, repetitions, `icase` and `subcount`. Slot 0
 holds the whole match. `\pdflastmatch` returns the byte offset and

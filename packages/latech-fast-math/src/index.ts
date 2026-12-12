@@ -572,17 +572,37 @@ const MAX_EXPANSIONS = 4096;
 function macroTokens(source: string): MacroToken[] {
   const tokens: MacroToken[] = [];
   let skipSpace = false;
-  const pattern = /\\(?:[a-zA-Z]+|\r\n|.)|%[^\r\n]*(?:\r\n?|\n)?[ \t]*|[ \t\r\n]+|./gsu;
-  for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
-    let text = match[0];
-    if (text === "\\") throw new ParseError("Expected a control sequence", match.index);
-    if (text[0] === "%") continue;
-    if (isSpace(text.charCodeAt(0))) {
-      if (skipSpace) continue;
-      text = " ";
+  const comment = /%[^\r\n]*(?:\r\n?|\n)?[ \t]*/y;
+  let end = 0;
+  while (end < source.length) {
+    const position = end;
+    const code = source.charCodeAt(position);
+    if (code === Code.Percent) {
+      comment.lastIndex = position;
+      comment.test(source);
+      end = comment.lastIndex;
+      continue;
     }
-    skipSpace = text[0] === "\\" && isLetter(text.charCodeAt(1));
-    tokens.push({ text, position: match.index });
+    if (isSpace(code)) {
+      while (isSpace(source.charCodeAt(end))) end++;
+      if (!skipSpace) tokens.push({ text: " ", position });
+      continue;
+    }
+    const control = code === Code.Backslash;
+    if (control) {
+      end++;
+      if (end === source.length) throw new ParseError("Expected a control sequence", position);
+    }
+    skipSpace = control && isLetter(source.charCodeAt(end));
+    if (skipSpace) {
+      while (isLetter(source.charCodeAt(end))) end++;
+    } else if (control && source.charCodeAt(end) === Code.CarriageReturn &&
+      source.charCodeAt(end + 1) === Code.LineFeed) {
+      end += 2;
+    } else {
+      end += source.codePointAt(end)! > 0xffff ? 2 : 1;
+    }
+    tokens.push({ text: source.slice(position, end), position });
   }
   return tokens.reverse();
 }

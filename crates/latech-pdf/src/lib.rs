@@ -607,6 +607,8 @@ struct PdfSettings {
     info: Option<Box<latech_core::PdfInfo>>,
     outlines: Vec<latech_core::PdfOutline>,
     objects: source_objects::SourceObjects,
+    to_unicode: paint::ToUnicode,
+    no_builtin_to_unicode: BTreeSet<u16>,
     version: Option<PdfVersion>,
     object_compression: PdfObjectCompression,
     final_compression: PdfStreamCompression,

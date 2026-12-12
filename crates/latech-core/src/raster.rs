@@ -36,7 +36,11 @@ impl RasterImage {
             PngTransparency::Alpha { samples, .. } => samples.capacity(),
             PngTransparency::ColorKey(keys) => keys.capacity() * size_of::<u16>(),
         };
-        image.samples.capacity() + palette + transparency
+        let profile = image
+            .icc_profile
+            .as_ref()
+            .map_or(0, |icc| icc.bytes().len());
+        image.samples.capacity() + palette + transparency + profile
     }
 
     pub(crate) fn density_dpi(&self) -> Option<[i64; 2]> {

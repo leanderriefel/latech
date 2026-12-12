@@ -658,8 +658,12 @@ impl TexEngine<'_> {
             )),
             Some(Primitive::Runtime(
                 super::runtime::Command::Setrandomseed
+                | super::runtime::Command::ParTokenName
                 | super::runtime::Command::PdfCatalog
-                | super::runtime::Command::PdfInfo,
+                | super::runtime::Command::PdfInfo
+                | super::runtime::Command::PdfGlyphToUnicode
+                | super::runtime::Command::PdfFontAttr
+                | super::runtime::Command::PdfNoBuiltinToUnicode,
             )) => Ok(false),
             Some(Primitive::Latex(_) | Primitive::Runtime(_)) => Err(self.source_map.error(
                 token.origin,

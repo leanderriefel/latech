@@ -92,8 +92,12 @@ background editor diagnostics remain read-only. Destinations are checked for
 input and primary PDF collisions before replacement. Each file replacement is
 atomic, but a later filesystem error can leave earlier replacements in place.
 `compilePdf` captures one local JavaScript `Date` for TeX's `year`, `month`, `day`,
-and `time` parameters. Supply `clock: {year, month, day, time}` to reproduce a
-job; `time` is minutes after midnight. Invalid dates and times fail explicitly.
+and `time` parameters and for the seconds and UTC offset in `\pdfcreationdate`.
+For a reproducible timestamp, pass
+`clock: {year: 2026, month: 12, day: 12, time: 1046, second: 36, utcOffsetMinutes: 0}`.
+`time` counts minutes after midnight. The offset counts minutes east of UTC.
+Omit both `second` and `utcOffsetMinutes` for minute precision with no zone.
+Invalid dates, times and incomplete offset pairs fail explicitly.
 The native CLI/LSP clock starts in UTC. Direct WASM ABI requests without `clock`
 use 1970-01-01 at minute zero because the module has no clock imports. TeX source
 can still assign these scoped integer parameters during execution.

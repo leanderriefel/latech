@@ -5,7 +5,7 @@ use crate::tex::diagnostics::{ERROR_LINE, diagnostic_literal_lf};
 use crate::tex::line_break::{
     self, BreakTrace, Breakpoint, LineBreakError, ParagraphBreaks, Parameters, Widths,
 };
-use crate::tex::parameters::TRACING_PARAGRAPHS;
+use crate::tex::parameters::{TRACING_LOST_CHARS, TRACING_PARAGRAPHS};
 use crate::{CompileError, Origin};
 use std::fmt::{self, Write};
 
@@ -15,15 +15,55 @@ pub(in crate::tex) enum Pass {
     Emergency,
 }
 
-pub(in crate::tex) struct ParagraphTrace {
-    text: Option<String>,
+pub(in crate::tex) struct ParagraphTrace(Option<Trace>);
+
+#[derive(Default)]
+struct Trace {
+    text: String,
+    missing: Vec<MissingHyphen>,
+}
+
+struct MissingHyphen {
+    word_start: usize,
+    trace_end: usize,
+    font: u16,
+    ch: char,
+    origin: Origin,
 }
 
 impl ParagraphTrace {
     pub(in crate::tex) fn new(engine: &TexEngine<'_>) -> Self {
-        Self {
-            text: (engine.count_value(TRACING_PARAGRAPHS) > 0).then(String::new),
-        }
+        Self((engine.count_value(TRACING_PARAGRAPHS) > 0).then(Trace::default))
+    }
+
+    pub(in crate::tex) fn missing_hyphen(
+        &mut self,
+        engine: &mut TexEngine<'_>,
+        word_start: usize,
+        font: u16,
+        ch: char,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let Some(trace) = self
+            .0
+            .as_mut()
+            .filter(|_| matches!(engine.count_value(TRACING_LOST_CHARS), 1 | 2))
+        else {
+            return engine.report_missing_character(font, ch, origin);
+        };
+        trace.missing.try_reserve(1).map_err(|_| {
+            engine
+                .source_map
+                .error(origin, "unable to allocate paragraph hyphen warning")
+        })?;
+        trace.missing.push(MissingHyphen {
+            word_start,
+            trace_end: 0,
+            font,
+            ch,
+            origin,
+        });
+        Ok(())
     }
 
     pub(in crate::tex) fn solve(
@@ -35,7 +75,7 @@ impl ParagraphTrace {
         breaks: &[Breakpoint],
         parameters: &Parameters,
     ) -> Result<ParagraphBreaks, LineBreakError> {
-        if self.text.is_none()
+        if self.0.is_none()
             && engine.count_value(crate::tex::parameters::PDF_PROTRUDE_CHARS) <= 1
             && engine.count_value(crate::tex::parameters::PDF_ADJUST_SPACING) <= 1
         {
@@ -47,7 +87,7 @@ impl ParagraphTrace {
             let shortfall = protrusion.adjust_shortfall(previous, index, shortfall)?;
             expansion.adjust_shortfall(previous, index, shortfall)
         };
-        let Some(text) = &mut self.text else {
+        let Some(Trace { text, missing }) = &mut self.0 else {
             return line_break::solve_with_trace(
                 widths,
                 breaks,
@@ -70,6 +110,13 @@ impl ParagraphTrace {
             Pass::Emergency => display.trace_line("@emergencypass"),
         }
         .map_err(limit)?;
+        // TeX hyphenates after scanning the preceding glue. Our paragraph
+        // is rebuilt up front, so mark where each warning interrupts the trace.
+        let warnings = match pass {
+            Pass::Second => missing.as_mut_slice(),
+            _ => &mut [],
+        };
+        let mut pending = warnings.iter_mut().peekable();
         let mut printed = 0;
         let mut font = (0, 0);
         let result = line_break::solve_with_trace(
@@ -79,11 +126,19 @@ impl ParagraphTrace {
             engine.cancellation,
             adjust,
             |event| {
+                if let BreakTrace::Feasible { breakpoint, .. } = &event {
+                    while let Some(warning) = pending.next_if(|w| w.word_start <= breakpoint.at) {
+                        warning.trace_end = display.text.len();
+                    }
+                }
                 display
                     .trace_break(event, nodes, &mut printed, &mut font)
                     .map_err(limit)
             },
         );
+        for warning in pending {
+            warning.trace_end = display.text.len();
+        }
         *text = display.text;
         result
     }
@@ -93,8 +148,30 @@ impl ParagraphTrace {
         engine: &mut TexEngine<'_>,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        if let Some(text) = self.text {
-            engine.report_traced_diagnostic(text, false, origin)?;
+        let Some(Trace { text, missing }) = self.0 else {
+            return Ok(());
+        };
+        if missing.is_empty() {
+            return engine.report_traced_diagnostic(text, false, origin);
+        }
+        let mut from = 0;
+        for warning in missing {
+            if from < warning.trace_end {
+                engine.report_traced_diagnostic(
+                    text[from..warning.trace_end].to_owned(),
+                    false,
+                    origin,
+                )?;
+            }
+            engine.report_missing_character(warning.font, warning.ch, warning.origin)?;
+            from = warning.trace_end;
+            // Each diagnostic already starts on a new line.
+            if text[from..].starts_with('\n') {
+                from += 1;
+            }
+        }
+        if from < text.len() {
+            engine.report_traced_diagnostic(text[from..].to_owned(), false, origin)?;
         }
         Ok(())
     }
