@@ -74,23 +74,37 @@ input is not a TRIP pass. The primary protocols are documented by
 [Web2c](https://www.tug.org/texinfohtml/web2c.html#Triptrap) and the
 [LaTeX regression framework](https://github.com/latex3/l3build).
 
-In both nonstop and scroll modes, TRIP now reaches the final `\end`,
-ships 16 semantic pages and produces `tripos.tex` and `8terminal.tex`
-byte for byte. All 96 diagnostic blocks checked from lines 351–442
-matched TeX Live, including token contexts and help. For the `\showlists`
-on line 441 the comparison uses TeX's terminal response, which includes
-the prompt to see the transcript. The other 95 use the log. All four
-final warnings about open groups and conditionals matched. The job
-returns a failure status because TRIP deliberately provokes errors.
+In nonstop and scroll modes, TRIP reaches the final `\end` and writes
+`tripos.tex` and `8terminal.tex` byte for byte. The job reports failure
+because TRIP deliberately provokes errors. Of 180 extracted diagnostic
+blocks per mode, 179 matched the log exactly. The `\showlists` response
+on line 441 matched TeX's terminal output, which refers to the transcript.
+This comparison checks selected blocks and leaves the full transcript open.
 
-A separate comparison decoded the reference DVI and compared its ordered
-operations with Latech’s semantic pages. All 173 glyphs, 22 rules and two
-specials matched, including positions in scaled points, font sizes, glyph
-advances, rule dimensions and special bytes. Both runs left pages 5, 6
-and 16 empty. This checks the page contents before serialization. A full
-TRIP pass still requires the complete transcript and serialized DVI checks.
+The serialized DVI matched TeX Live on the ten counters for each of 16 pages,
+four font definitions, magnification and maximum page extents. All 173 glyphs,
+22 rules and two special payloads matched in order and at the same scaled-point
+positions. Pages 5, 6 and 16 were empty in both files. Movement instructions
+and stack usage differ. A two-page stock LaTeX article with cross-references
+and display math also matched on all 194 glyphs, one rule and one special.
 The current e-TRIP run stops at its version check. Neither protocol counts
 as a conformance pass.
+
+## Compare classic DVI files
+
+`scripts/inspect_dvi.py` uses the Python standard library. Point it at a
+directory containing the TFM files used by both runs. It checks the page
+chain, font records, stack balance, units and trailer, then compares the
+page metadata and ordered operations. It ignores comments, font numbers
+and equivalent opcode choices. It compares raw specials without executing
+them. Exit status 0 means the decoded contents match, 1 signals a difference
+and 2 signals an unreadable or unsupported input.
+
+```powershell
+python scripts/inspect_dvi.py actual.dvi reference.dvi --tfm-root ./metrics
+```
+
+## Fetch the upstream corpus
 
 Fetch the pinned, unchanged source data once with Git:
 

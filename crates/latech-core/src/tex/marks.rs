@@ -14,8 +14,6 @@ use crate::{CompileError, Origin};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-const MAX_MARK_CLASS: i64 = 32_767;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
     Mark,
@@ -137,11 +135,11 @@ impl TexEngine<'_> {
         if !command.plural() {
             return Ok(0);
         }
-        let class = self.read_integer(origin)?;
-        if !(0..=MAX_MARK_CLASS).contains(&class) {
-            return Err(self.source_map.error(origin, "mark class must be 0..32767"));
-        }
-        Ok(class as u16)
+        self.scan_register_index(
+            origin,
+            super::MissingNumber::Recover,
+            "mark class must be 0..32767",
+        )
     }
 
     pub(super) fn execute_mark(

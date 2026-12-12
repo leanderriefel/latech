@@ -457,14 +457,15 @@ impl TexEngine<'_> {
             Command::Interactionmode => {
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
-                self.runtime.interaction_mode = TexInteractionMode::from_tex_value(value)
-                    .ok_or_else(|| {
-                        self.source_map.error(
-                            origin,
-                            "interaction mode must be 0=batch, 1=nonstop, 2=scroll, or 3=errorstop",
-                        )
-                    })?;
-                Ok(())
+                if let Some(mode) = TexInteractionMode::from_tex_value(value) {
+                    self.runtime.interaction_mode = mode;
+                    Ok(())
+                } else {
+                    self.recover_integer_range_error(
+                        super::diagnostics::IntegerRangeError::InteractionMode(value),
+                        origin,
+                    )
+                }
             }
             Command::End => {
                 let unfinished = !self.groups.is_empty() || !self.conditionals.is_empty();

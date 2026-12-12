@@ -101,8 +101,9 @@ native implementation and does not certify upstream-kernel compatibility.
 
 `\the` replays token contents normally but preserves them unexpanded when read
 directly by an `\edef`/`\xdef` replacement collector, including literal parameter
-markers. Nested name/integer scanners and `\expandafter` retain their own expansion
-semantics. Token register copying snapshots the immutable current contents.
+markers. Direct `\expandafter` chains queue the deferred tokens iteratively.
+Chains deeper than 128 report a source error. Nested name and integer scanners
+keep their own expansion rules. Token register copying snapshots the immutable current contents.
 
 ## File lookup and source analysis
 
@@ -341,8 +342,10 @@ semantics, including callbacks and ignoring group restoration/globaldefs.
 Headless execution stops on explicit errors by default. Rust hosts can call
 `TexEngine::enable_error_recovery` before execution. The corresponding
 `--interaction=nonstopmode` and `--interaction=scrollmode` options apply to
-`expand`, `initex`, `run-format` jobs and `source-pdf` jobs. Format construction
-uses the default error policy. See [source job recovery](SOURCE-PDF.md#geometry-publication-and-limits)
+`expand`, `initex`, `make-format`, `run-format`, `source-pdf` and `source-dvi`.
+During recovery an invalid register number selects register zero for
+counts, dimensions, glue, math glue, tokens, boxes and e-TeX mark classes.
+An invalid `\interactionmode` leaves the previous mode in effect. See [source job recovery](SOURCE-PDF.md#geometry-publication-and-limits)
 for math shifts, box and page operations, and the paragraph error limit.
 
 `\creationdate` and `\pdfcreationdate` are aliases of one expandable primitive.
@@ -623,7 +626,7 @@ last-penalty/kern/skip queries return zero. Completed ligatures become type `7`
 after their word boundary; inspection does not prematurely terminate the word.
 
 `\shipout` records an immutable `ShippedPage` with scaled-point dimensions,
-source origin and semantic box tree. Rust callers inspect `shipped_pages` or
+the ten count registers, source origin and semantic box tree. Rust callers inspect `shipped_pages` or
 consume `take_shipped_pages`. Shipout walks nested lists in order and executes
 deferred open/write/close nodes. Filenames/stream indices and raw write tokens
 are captured when the node is built; write tokens expand with current meanings

@@ -303,7 +303,7 @@ impl TexEngine<'_> {
             Command::Openin => {
                 let index = self.stream_register(origin)?;
                 self.consume_optional_equals()?;
-                let name = self.scan_filename(|engine| engine.stream_filename(origin, false))?;
+                let name = self.scan_filename(|engine| engine.stream_filename(origin))?;
                 self.stream_open_input(index, &name, origin)
             }
             Command::Closein => {
@@ -368,11 +368,7 @@ impl TexEngine<'_> {
         Ok(0)
     }
 
-    fn stream_filename(
-        &mut self,
-        origin: Origin,
-        default_extension: bool,
-    ) -> Result<String, CompileError> {
+    fn stream_filename(&mut self, origin: Origin) -> Result<String, CompileError> {
         let first = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing stream filename"))?;
@@ -420,14 +416,6 @@ impl TexEngine<'_> {
         }
         if text.is_empty() {
             return Err(self.source_map.error(origin, "empty stream filename"));
-        }
-        if default_extension
-            && !text
-                .rsplit(['/', '\\'])
-                .next()
-                .is_some_and(|part| part.contains('.'))
-        {
-            text.push_str(".tex");
         }
         self.host_filename(text, origin)
     }
@@ -870,7 +858,7 @@ impl TexEngine<'_> {
             Command::Openout => {
                 let index = self.stream_register(origin)?;
                 self.consume_optional_equals()?;
-                let name = self.scan_filename(|engine| engine.stream_filename(origin, true))?;
+                let name = self.scan_filename(|engine| engine.stream_filename(origin))?;
                 Ok(DeferredOutput::Open {
                     index: index as u8,
                     name,
@@ -984,6 +972,12 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "file stream number must be 0..15"));
         }
+        let default_name = name
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|part| !part.contains('.'))
+            .map(|_| format!("{name}.tex"));
+        let name = default_name.as_deref().unwrap_or(name);
         let path = self.stream_output_path(name, origin)?;
         let inputs: Vec<_> = self
             .source_map
@@ -1095,7 +1089,7 @@ impl TexEngine<'_> {
             self.restore_exhausted_frame();
         }
         let frame_depth = self.frames.len();
-        let pending = self.lookahead.take();
+        let pending = self.lookahead;
         let pending_frozen = self.lookahead_frozen;
         self.streams.output_expansion_depth += 1;
         let alignment_state = self.alignment_begin_rescan();
@@ -1103,6 +1097,7 @@ impl TexEngine<'_> {
             self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
                 let context = match expansion {
                     OutputExpansion::Write(tokens) => {
+                        engine.back_up_lookahead();
                         // Keep the synthetic closing brace and frozen endwrite
                         // separate from the saved text, as in TeX's write_out.
                         engine
@@ -1116,6 +1111,7 @@ impl TexEngine<'_> {
                         "write expansion"
                     }
                     OutputExpansion::Special(tokens) => {
+                        engine.lookahead = None;
                         let mut raw = Vec::new();
                         raw.try_reserve_exact(tokens.len() + 1).map_err(|_| {
                             engine

@@ -1,4 +1,4 @@
-//! Host policy and publication for real source-profile shipout PDFs.
+//! Host policy and publication for executed source pages.
 use latech_core::{
     BinarySource, ProjectError, SourceMap, TexEngine, TexInputMode, TexInteractionMode,
 };
@@ -19,13 +19,40 @@ use std::{
 mod passes;
 use passes::Passes;
 
-const HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
+const PDF_HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
 --rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex (native BibTeX on the job AUX) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n\
 --format restores a compatible native snapshot and inherits its input mode. Use either --format or --init. Input defaults to Unicode scalars. --pdftex-compat selects classic-byte input and pdfTeX compatibility metadata for fresh source jobs and --init. classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. Supply search roots and output grants for each job.\n\
 --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R. Use at most 16 distinct trees across both options.\n\
 --texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. Equal-tier collisions require disambiguation.\n\
 Font bindings use --font-map first, then matching --dvips-map records, then the indexed pdftex.map (native) or psfonts.map (dvips). Supply both the tree with the generated map (usually texmf-var) and the tree with the fonts and encodings (usually texmf-dist). Supported map records specify PFB programs and literal ReEncodeFont vectors. Unmapped metric fonts can use .vf files from local roots or indexed fonts/vf directories. Bind their physical fonts by name.\n\
 The optional dvips backend loads exact --ps-header grants before looking up .pro files under the indexed dvips subtree. --eps grants a named ASCII vector EPS file to a dvips PSfile special. A bare PSfile can include the final staged contents of a file granted with --managed-output. Unimplemented operations fail before PDF or AUX publication. See docs/SOURCE-PDF.md.\n";
+
+const DVI_HELP: &str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count]\n\
+Write classic DVI beside the input by default. DVI retains TeX font references and raw specials. Supply the font metrics through local directories or indexed trees. Positive \\pdfoutput requires source-pdf.\n\
+--format inherits the saved input mode. Fresh jobs and --init default to Unicode. --pdftex-compat selects classic bytes and pdfTeX compatibility metadata.\n\
+--texlive-root adds texmf-var then texmf-dist. Each --texmf-tree needs an ls-R index. Local and -I directories take precedence.\n\
+--managed-output grants permission to replace a job auxiliary input. --rerun repeats TeX until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex imply --rerun. Reruns publish only after an error-free, stable pass.\n";
+
+pub(super) enum Target {
+    Pdf(SourcePaintOptions),
+    Dvi,
+}
+
+impl Target {
+    fn extension(&self) -> &'static str {
+        match self {
+            Self::Pdf(_) => "pdf",
+            Self::Dvi => "dvi",
+        }
+    }
+
+    fn help(&self) -> &'static str {
+        match self {
+            Self::Pdf(_) => PDF_HELP,
+            Self::Dvi => DVI_HELP,
+        }
+    }
+}
 
 struct Config {
     input: PathBuf,
@@ -36,7 +63,7 @@ struct Config {
     pdftex_compat: bool,
     roots: Vec<PathBuf>,
     trees: Vec<Rc<TexLiveTree>>,
-    paint: SourcePaintOptions,
+    target: Target,
     managed: Vec<PathBuf>,
     budget: Option<usize>,
     interaction: Option<TexInteractionMode>,
@@ -59,12 +86,13 @@ fn assignment(value: OsString, map: &mut BTreeMap<String, String>) -> Result<(),
 
 impl Config {
     fn parse(
+        target: Target,
         input: OsString,
         mut args: impl Iterator<Item = OsString>,
     ) -> Result<Self, Box<dyn Error>> {
         let input = PathBuf::from(input);
         let mut value = Self {
-            output: input.with_extension("pdf"),
+            output: input.with_extension(target.extension()),
             input,
             init: None,
             format: None,
@@ -72,7 +100,7 @@ impl Config {
             pdftex_compat: false,
             roots: Vec::new(),
             trees: Vec::new(),
-            paint: SourcePaintOptions::default(),
+            target,
             managed: Vec::new(),
             budget: None,
             interaction: None,
@@ -86,24 +114,24 @@ impl Config {
         let mut paper_seen = false;
         let mut offset_seen = false;
         while let Some(option) = args.next() {
-            match option.to_str() {
-                Some("-o") if !output_seen => {
+            match (option.to_str(), &mut value.target) {
+                (Some("-o"), _) if !output_seen => {
                     value.output = PathBuf::from(args.next().ok_or("-o requires an output path")?);
                     output_seen = true;
                 }
-                Some("--init") if value.init.is_none() => {
+                (Some("--init"), _) if value.init.is_none() => {
                     value.init = Some(PathBuf::from(
                         args.next().ok_or("--init requires a source path")?,
                     ));
                 }
-                Some("--format") if value.format.is_none() => {
+                (Some("--format"), _) if value.format.is_none() => {
                     value.format = Some(PathBuf::from(
                         args.next()
                             .ok_or("--format requires a native snapshot path")?,
                     ));
                 }
-                Some("--pdftex-compat") if !value.pdftex_compat => value.pdftex_compat = true,
-                Some("--input-mode") if value.input_mode.is_none() => {
+                (Some("--pdftex-compat"), _) if !value.pdftex_compat => value.pdftex_compat = true,
+                (Some("--input-mode"), _) if value.input_mode.is_none() => {
                     value.input_mode = Some(
                         match args.next().as_deref().and_then(|mode| mode.to_str()) {
                             Some("unicode") => TexInputMode::Unicode,
@@ -114,24 +142,24 @@ impl Config {
                         },
                     );
                 }
-                Some("-I" | "--include-directory") if value.roots.len() < 64 => {
+                (Some("-I" | "--include-directory"), _) if value.roots.len() < 64 => {
                     let path = fs::canonicalize(args.next().ok_or("-I requires a directory")?)?;
                     if !path.is_dir() {
                         return Err("-I requires a directory".into());
                     }
                     value.roots.push(path);
                 }
-                Some("--texmf-tree") => tree_paths.add_tree(args.next())?,
-                Some("--texlive-root") => tree_paths.add_installation(args.next())?,
-                Some("--font-map") => assignment(
+                (Some("--texmf-tree"), _) => tree_paths.add_tree(args.next())?,
+                (Some("--texlive-root"), _) => tree_paths.add_installation(args.next())?,
+                (Some("--font-map"), Target::Pdf(paint)) => assignment(
                     args.next().ok_or("--font-map requires a mapping")?,
-                    &mut value.paint.font_map,
+                    &mut paint.font_map,
                 )?,
-                Some("--dvips-map") => {
-                    if value.paint.dvips_maps.len() == 16 {
+                (Some("--dvips-map"), Target::Pdf(paint)) => {
+                    if paint.dvips_maps.len() == 16 {
                         return Err("at most 16 dvips map files may be supplied".into());
                     }
-                    value.paint.dvips_maps.push(
+                    paint.dvips_maps.push(
                         args.next()
                             .ok_or("--dvips-map requires a map filename")?
                             .to_str()
@@ -139,15 +167,15 @@ impl Config {
                             .to_owned(),
                     );
                 }
-                Some("--encoding") => assignment(
+                (Some("--encoding"), Target::Pdf(paint)) => assignment(
                     args.next().ok_or("--encoding requires a mapping")?,
-                    &mut value.paint.encodings,
+                    &mut paint.encodings,
                 )?,
-                Some("--unicode-map") => assignment(
+                (Some("--unicode-map"), Target::Pdf(paint)) => assignment(
                     args.next().ok_or("--unicode-map requires a mapping")?,
-                    &mut value.paint.unicode_map,
+                    &mut paint.unicode_map,
                 )?,
-                Some("--backend") if !dvips => {
+                (Some("--backend"), Target::Pdf(_)) if !dvips => {
                     if args.next().as_deref() != Some(std::ffi::OsStr::new("dvips")) {
                         return Err(
                             "--backend supports only the explicit bounded dvips backend".into()
@@ -155,41 +183,41 @@ impl Config {
                     }
                     dvips = true;
                 }
-                Some("--ps-header") => assignment(
+                (Some("--ps-header"), Target::Pdf(_)) => assignment(
                     args.next().ok_or("--ps-header requires name=path")?,
                     &mut ps_headers,
                 )?,
-                Some("--eps") => {
+                (Some("--eps"), Target::Pdf(_)) => {
                     assignment(args.next().ok_or("--eps requires name=path")?, &mut eps)?
                 }
-                Some("--managed-output") if value.managed.len() < 256 => {
+                (Some("--managed-output"), _) if value.managed.len() < 256 => {
                     value.managed.push(PathBuf::from(
                         args.next().ok_or("--managed-output requires a path")?,
                     ));
                 }
-                Some("--rerun") if !value.passes.rerun => value.passes.rerun = true,
-                Some("--bibtex") if !value.passes.bibtex => value.passes.bibtex = true,
-                Some("--max-passes") if value.passes.limit.is_none() => {
+                (Some("--rerun"), _) if !value.passes.rerun => value.passes.rerun = true,
+                (Some("--bibtex"), _) if !value.passes.bibtex => value.passes.bibtex = true,
+                (Some("--max-passes"), _) if value.passes.limit.is_none() => {
                     let count = args.next().ok_or("--max-passes requires a count")?;
                     value
                         .passes
                         .set_limit(count.to_str().ok_or("pass count must be UTF-8")?)?;
                 }
-                Some("--max-tokens") if value.budget.is_none() => {
+                (Some("--max-tokens"), _) if value.budget.is_none() => {
                     let text = args.next().ok_or("--max-tokens requires a count")?;
                     value.budget = Some(text.to_str().ok_or("token count must be UTF-8")?.parse()?);
                 }
-                Some(option)
+                (Some(option), _)
                     if option == "--interaction" || option.starts_with("--interaction=") =>
                 {
                     super::parse_interaction_option(option, &mut args, &mut value.interaction)?;
                 }
-                Some("--paper-sp") if !paper_seen => {
+                (Some("--paper-sp"), Target::Pdf(paint)) if !paper_seen => {
                     let width = args.next().ok_or("--paper-sp requires width and height")?;
                     let height = args.next().ok_or("--paper-sp requires width and height")?;
-                    value.paint.paper.page_width_sp =
+                    paint.paper.page_width_sp =
                         Some(width.to_str().ok_or("paper width must be UTF-8")?.parse()?);
-                    value.paint.paper.page_height_sp = Some(
+                    paint.paper.page_height_sp = Some(
                         height
                             .to_str()
                             .ok_or("paper height must be UTF-8")?
@@ -197,18 +225,18 @@ impl Config {
                     );
                     paper_seen = true;
                 }
-                Some("--offset-sp") if !offset_seen => {
+                (Some("--offset-sp"), Target::Pdf(paint)) if !offset_seen => {
                     let x = args.next().ok_or("--offset-sp requires x and y")?;
                     let y = args.next().ok_or("--offset-sp requires x and y")?;
-                    value.paint.paper.offset_x_sp =
-                        x.to_str().ok_or("offset must be UTF-8")?.parse()?;
-                    value.paint.paper.offset_y_sp =
-                        y.to_str().ok_or("offset must be UTF-8")?.parse()?;
+                    paint.paper.offset_x_sp = x.to_str().ok_or("offset must be UTF-8")?.parse()?;
+                    paint.paper.offset_y_sp = y.to_str().ok_or("offset must be UTF-8")?.parse()?;
                     offset_seen = true;
                 }
                 _ => {
                     return Err(format!(
-                        "unknown, repeated, or excessive source-pdf option: {option:?}\n{HELP}"
+                        "unknown, repeated, or excessive source-{} option: {option:?}\n{}",
+                        value.target.extension(),
+                        value.target.help()
                     )
                     .into());
                 }
@@ -226,15 +254,17 @@ impl Config {
                 true,
             )?);
         }
-        if dvips {
-            value.paint.backend = SourceBackend::Dvips {
-                headers: ps_headers,
-                eps,
-            };
-        } else if !ps_headers.is_empty() {
-            return Err("--ps-header requires --backend dvips".into());
-        } else if !eps.is_empty() {
-            return Err("--eps requires --backend dvips".into());
+        if let Target::Pdf(paint) = &mut value.target {
+            if dvips {
+                paint.backend = SourceBackend::Dvips {
+                    headers: ps_headers,
+                    eps,
+                };
+            } else if !ps_headers.is_empty() {
+                return Err("--ps-header requires --backend dvips".into());
+            } else if !eps.is_empty() {
+                return Err("--eps requires --backend dvips".into());
+            }
         }
         value.trees = tree_paths.load()?;
         Ok(value)
@@ -347,13 +377,17 @@ fn include_initialization<'a>(
         .map(|init| (&init.map, first_initialization_output))
 }
 
-pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
-    let input = args.next().ok_or(HELP)?;
+pub(super) fn run(
+    target: Target,
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<ExitCode, Box<dyn Error>> {
+    let help = target.help();
+    let input = args.next().ok_or(help)?;
     if input == "--help" || input == "-h" {
-        print!("{HELP}{}", super::INTERACTION_HELP);
+        print!("{help}{}", super::INTERACTION_HELP);
         return Ok(ExitCode::SUCCESS);
     }
-    let mut config = Config::parse(input, args)?;
+    let mut config = Config::parse(target, input, args)?;
     config.input = fs::canonicalize(&config.input)?;
     if let Some(path) = &mut config.init {
         *path = fs::canonicalize(&path)?;
@@ -452,33 +486,55 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
                 continue;
             }
         }
-        let render_data = match job.prepare_render_data(&engine) {
-            Ok(data) => data,
-            Err(error) => {
-                super::report_project_diagnostics(&job.map, Some(&error));
-                return Ok(ExitCode::FAILURE);
+        let (bytes, font_summary) = match &config.target {
+            Target::Dvi => {
+                let dvi = match job.render_dvi(&engine) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        super::report_project_diagnostics(&job.map, Some(&error));
+                        return Ok(ExitCode::FAILURE);
+                    }
+                };
+                drop(engine);
+                super::report_project_diagnostics(&job.map, None);
+                (dvi, String::new())
             }
-        };
-        drop(engine);
-        let painted = paint_source(
-            &mut job,
-            &render_data,
-            &config.paint,
-            provider,
-            LocalFiles::read_pdf_resource,
-        );
-        super::report_project_diagnostics(&job.map, None);
-        let painted = match painted {
-            Ok(painted) => painted,
-            Err(SourcePaintError::Pdf {
-                message,
-                origin: Some(origin),
-            }) => {
-                super::report_project_error(&job.map, &job.map.error(origin, message));
-                return Ok(ExitCode::FAILURE);
-            }
-            Err(SourcePaintError::Font(message) | SourcePaintError::Pdf { message, .. }) => {
-                return Err(message.into());
+            Target::Pdf(paint) => {
+                let render_data = match job.prepare_render_data(&engine) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        super::report_project_diagnostics(&job.map, Some(&error));
+                        return Ok(ExitCode::FAILURE);
+                    }
+                };
+                drop(engine);
+                let painted = paint_source(
+                    &mut job,
+                    &render_data,
+                    paint,
+                    provider,
+                    LocalFiles::read_pdf_resource,
+                );
+                super::report_project_diagnostics(&job.map, None);
+                let painted = match painted {
+                    Ok(painted) => painted,
+                    Err(SourcePaintError::Pdf {
+                        message,
+                        origin: Some(origin),
+                    }) => {
+                        super::report_project_error(&job.map, &job.map.error(origin, message));
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    Err(
+                        SourcePaintError::Font(message) | SourcePaintError::Pdf { message, .. },
+                    ) => {
+                        return Err(message.into());
+                    }
+                };
+                (
+                    painted.pdf,
+                    format!("{} mapped Type1 font instance(s), ", painted.mapped_fonts),
+                )
             }
         };
         let initialization = include_initialization(&mut job.map, initialized.as_ref());
@@ -495,18 +551,17 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         super::publish_outputs(
             outputs,
             &job.map,
-            Some(latech_host::PrimaryOutput::Last(&painted.pdf)),
+            Some(latech_host::PrimaryOutput::Last(&bytes)),
         )?;
         if passes.is_some() {
             let unit = if number == 1 { "pass" } else { "passes" };
             println!("Auxiliary files stable after {number} {unit}.");
         }
         println!(
-            "Compiled {} executed source page(s) to {} ({} bytes; {} mapped Type1 font instance(s), {} paragraph(s), {} line(s), {} generated file(s))",
+            "Compiled {} executed source page(s) to {} ({} bytes; {font_summary}{} paragraph(s), {} line(s), {} generated file(s))",
             job.pages.pages().len(),
             config.output.display(),
-            painted.pdf.len(),
-            painted.mapped_fonts,
+            bytes.len(),
             job.paragraphs.paragraphs,
             job.paragraphs.lines,
             job.map.generated_files.len()

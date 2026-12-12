@@ -1,4 +1,4 @@
-# Executed source pages to PDF
+# Executed source pages to PDF and DVI
 
 `source-pdf` executes actual TeX source, retains its shipped boxes and paints
 their positioned glyphs, rules, raster images, and imported PDF pages into a
@@ -22,6 +22,51 @@ glue extent. Leader glue keeps its normal break, `\lastskip` and `\unskip`
 behavior. Repeated boxes suppress deferred stream operations and retain each
 executed special, which still requires an explicit supported PDF backend.
 Saved native formats retain the patterns and their shared box identities.
+
+## Classic DVI output
+
+Use `latech source-dvi` for a driver that accepts TeX version 2 DVI. It
+runs the same source job and writes the final shipouts to a `.dvi` file
+beside the input. This minimal job needs only a Computer Modern metric file.
+
+```tex
+\catcode123=1 \catcode125=2
+\font\roman=cmr10 \roman
+\count0=1
+\shipout\hbox{Hello DVI!}
+\end
+```
+
+Save the source as `hello.tex`. Put `cmr10.tfm` in the same directory or
+supply its directory with `-I`. If TeX Live is installed, an indexed tree
+also works.
+
+```powershell
+latech source-dvi hello.tex -o hello.dvi --texlive-root D:/texlive/2026
+```
+
+For LaTeX, use a saved format and set `\pdfoutput=0` before `\documentclass`
+when the format defaults to PDF. A positive value at shipout is an error.
+
+```powershell
+latech source-dvi article.tex --format pdflatex.ltf --max-tokens 32000000 `
+  --texlive-root D:/texlive/2026 --managed-output article.aux --rerun
+```
+
+DVI records the ten count registers at each shipout, the magnification,
+positions, eight-bit TFM glyphs and rules. It preserves `\special` payloads
+byte for byte. The downstream driver resolves fonts by their TeX names and
+interprets specials. Supply that driver with the matching metrics and font
+programs. The file contains no host font paths. Native image nodes, PDF
+graphics operations, changing magnification and empty jobs fail explicitly.
+The PDF-only map, paper, offset and backend options do not apply.
+
+The default mode preserves earlier outputs on a fatal error. A single
+`--interaction=nonstopmode` or `--interaction=scrollmode` run can write
+recovered pages and return a nonzero status. Reruns require a stable pass
+without errors. The [browser API](../packages/latech-math/README.md#source-format-dvi)
+returns the same bytes from virtual inputs. See the [DVI comparison
+tool](CONFORMANCE.md#compare-classic-dvi-files) to inspect a file locally.
 
 ## Resolve references and bibliographies
 

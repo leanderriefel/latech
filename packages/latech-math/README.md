@@ -162,6 +162,31 @@ with `format.dispose()` before capturing another one. The module-level
 modules, `supportsSourceFormatCapture` is false and capture throws a
 `ParseError` with code `sourceFormatCaptureUnavailable`.
 
+## Source-format DVI
+
+`compileSourceDvi(request)` writes classic DVI from the final TeX shipouts.
+Use a saved format with the same virtual inputs, pass controls, and upload
+limits as [source-format PDFs](#source-format-pdfs). Set `\pdfoutput` to zero
+or leave it unset. A positive value at shipout or a job with no pages fails.
+
+```typescript
+const format = engine.makeSourceFormat({ source: String.raw`\catcode123=1 \catcode125=2 \dump` });
+const source = String.raw`\shipout\vbox{\hrule width 20pt height 2pt}\end`;
+const { dvi, pageCount } = engine.compileSourceDvi({ format, source });
+```
+
+For repeated jobs, call `handle.compileSourceDvi({ source })` on the handle
+from `engine.loadSourceFormat(format)`. Release it with `handle.dispose()`.
+The module-level `compileSourceDvi` uses the engine from `await init()`.
+Older WASM modules report `supportsSourceDvi === false` and throw a
+`ParseError` with code `sourceDviUnavailable` for this operation.
+
+The result includes an independent `dvi` byte array, `pageCount`, `pages`,
+`inputMode`, `diagnostics`, and `sourceMap`. Automatic builds also return
+`passCount` and, with BibTeX enabled, `bibliography`. Supply TeX font metrics
+in `binaryFiles` as needed. DVI preserves special bytes for the driver.
+The API rejects PDF options such as `paper`, `backend`, and `fontMap`.
+
 ## Source-format PDFs
 
 `compileSourcePdf(request)` runs a TeX job from a saved Latech format and paints
@@ -239,7 +264,7 @@ In the dvips backend, `eps` grants exact `PSfile` names, such as
 paints the same original bytes. Supply `special.pro` in `psHeaders`. Direct
 `PSfile` specials can also use an EPS in `binaryFiles`.
 
-Source PDF jobs share the 1 MiB JSON control and 32 MiB result limits with
+Source PDF and DVI jobs share the 1 MiB JSON control and 32 MiB result limits with
 the other APIs. Inline jobs and retained formats up to 64 MiB share a 64 MiB
 budget for the format, source and resources. The project can supply up to
 1,024 virtual files in addition to the main input and format.
@@ -269,13 +294,16 @@ notes. Older WASM modules report `supportsSourcePdf === false`. Calling the
 method on them throws a `ParseError` with code `sourcePdfUnavailable`. The
 module-level `compileSourcePdf` uses the engine loaded with `await init()`.
 
+## Direct WASM source requests
+
 Direct WASM callers can detect `latech_source_abi_version() === 1` and read the
 byte limit from `latech_max_source_input_len()`. Start the existing JSON request
 with `latech_input_begin(jsonLength)`, then call
 `latech_source_input_begin(jobByteLength)`. Both calls return 1 on success.
 After both allocations, write JSON at `latech_input_ptr()` and job bytes at
-`latech_source_input_ptr()`. Use operation `compileSourcePdf`, represent
-`format` as `{path, offset, byteLength}`, and represent each binary file as
+`latech_source_input_ptr()`. Use operation `compileSourcePdf` or, when
+`latech_source_dvi_abi_version() === 1`, `compileSourceDvi`. Represent
+`format` as `{path, offset, byteLength}` and each binary file as
 `{offset, byteLength}` within the job bytes. The main and virtual text inputs
 take those ranges or JSON strings. Call `latech_execute()` once, then read the
 ordinary JSON envelope and binary result. The upload belongs to that request.
@@ -292,7 +320,7 @@ from `latech_max_source_format_input_len()`. After `latech_input_begin`, stage
 only the format with `latech_source_format_input_begin(length)`. Write the
 format at `latech_source_input_ptr()` and execute `loadSourceFormat` with a
 descriptor covering the whole upload. The response supplies an ID. Send that
-ID as `format` in subsequent `compileSourcePdf` jobs and release it with
+ID as `format` in subsequent `compileSourcePdf` or `compileSourceDvi` jobs and release it with
 `latech_source_format_release(id)`.
 
 ## Native pixels

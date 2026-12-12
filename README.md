@@ -17,19 +17,20 @@ remain open.
 | --- | ---: | --- | --- |
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion, registers and error recovery in macros, conditionals, math, streams, output routines, font parameters, alignments and boxes · Paragraph and page building with glue recovery and overfull box markers · TeX math lists, missing glyph diagnostics, text accents and TFM metrics · Versioned saved formats | [Full TRIP and e-TRIP passes](docs/CONFORMANCE.md) · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
 | [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 56% (5/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) | Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
-| [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article and saved-format PDF jobs · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · One-command multi-pass builds · Indexed resource discovery in TeX Live | Packaged cross-platform releases |
+| [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article PDFs and saved-format [PDF and DVI jobs](docs/SOURCE-PDF.md#classic-dvi-output) · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · One-command multi-pass builds · Indexed resource discovery in TeX Live | Packaged cross-platform releases |
 | [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1 and Type 1 fonts with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, and imported PDF pages · Unicode extraction for text, ligatures, punctuation and Computer Modern math · Native unhinted rasterization and PNG/PDF compression · Native magnification, physical origins and grouped text across font sizes | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 86% (6/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules · Package placement, option clashes and documented conflicts | Full source syntax coverage |
 | [Language server](docs/EDITOR.md) | 75% (6/8) | Incremental UTF-16 edits · Cancelable diagnostics and PDF commands with shared source indexes · Definitions, references, and rename for literal declarations including `\NewDocumentCommand` and `\DeclareMathOperator` · Completion, syntax and package placement fixes, and semantic token deltas · Scoped citation navigation · Cancelable workspace symbol searches across open and closed files | Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
-| [Full browser and Node library](packages/latech-math/README.md) | 56% (5/9) | PDF builds from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps · In-browser kernel initialization | Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
+| [Full browser and Node library](packages/latech-math/README.md) | 56% (5/9) | PDF and [DVI builds](packages/latech-math/README.md#source-format-dvi) from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output · Typed errors and source maps · In-browser kernel initialization | Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
 | [Browser Workbench](docs/WEB.md) | 100% (6/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Format creation and persistent bundles · Automatic reference and bibliography reruns · Cross-browser project checks | — |
 | [Fast Math](packages/latech-fast-math/README.md) | 100% (7/7) | Synchronous MathML API with zero runtime dependencies · Common math, infix, generalized and continued fractions, matrices, fixed-column arrays and alignment · Browser playground · Local expression benchmark · Scoped macros, AMS operator declarations and 22 labeled arrow commands · Array rules, spanning cells, and matrix controls · [Matched-feature browser comparisons](docs/PERFORMANCE.md#fast-math-in-browsers) | — |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 43% (3/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes | Safe incremental TeX execution · Allocation and peak memory budgets · Equal-output native engine comparisons · Cross-engine performance targets on the shared corpus |
 
 **TeX compatibility.** TRIP reaches final cleanup in both recovery modes.
-All 197 drawing operations across 16 pages match the reference DVI.
-[The complete transcript and DVI checks remain open.](docs/CONFORMANCE.md)
+The [classic DVI writer](docs/SOURCE-PDF.md#classic-dvi-output) matches the
+reference on 16 pages, all 160 page counters and 197 drawing operations.
+[Full transcript comparison and e-TRIP remain open.](docs/CONFORMANCE.md)
 
 **Browser coverage.** Workbench project checks covered Chrome, Firefox and
 Windows Playwright WebKit. WebKit produced the expected downloads but left
@@ -147,7 +148,7 @@ Input dependencies cannot be outputs. `check` performs recoverable raw source
 linting. Successful linting does not establish that the document compiles.
 `syntax` prints the lossless editor tree and resolved symbols. `expand` inspects
 executed tokens, while `trace` prints macro and layout origins.
-`compile`, `source-pdf`, `trace`, `expand`, `initex`, `make-format` and `run-format` accept repeated `-I <directory>` arguments for
+`compile`, `source-pdf`, `source-dvi`, `trace`, `expand`, `initex`, `make-format` and `run-format` accept repeated `-I <directory>` arguments for
 local input/class/package lookup. `expand --latex` initializes the source bootstrap.
 Compiler messages retain file-local locations and expansion notes, including
 warnings before a later fatal error.

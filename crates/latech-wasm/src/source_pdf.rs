@@ -1,4 +1,4 @@
-//! Source PDF requests use the native format codec, TeX executor, and PDF
+//! Source jobs use the native format codec, TeX executor, and PDF or DVI
 //! writer with a per-request virtual project. The JSON request describes
 //! ranges in an owned upload as objects with `offset` and `byteLength` fields.
 //! Format and binary resources use ranges. Source text can also be inline.
@@ -13,8 +13,8 @@ use latech_core::{
     TexInputMode,
 };
 use latech_pdf::{
-    IndexedPdfResource, PdfResource, SourceBackend, SourcePaintError, SourcePaintOptions,
-    SourcePdfOptions, execute_source, paint_source,
+    IndexedPdfResource, PdfResource, SourceBackend, SourceExecution, SourcePaint, SourcePaintError,
+    SourcePaintOptions, SourcePdfOptions, SourceRenderData, execute_source, paint_source,
 };
 
 use crate::{
@@ -32,6 +32,12 @@ const MAX_SEARCH_ROOTS: usize = 64;
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_source_abi_version() -> u32 {
+    1
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_source_dvi_abi_version() -> u32 {
     1
 }
 
@@ -463,36 +469,44 @@ fn paper_options(options: &Object) -> Result<SourcePdfOptions, BridgeError> {
     Ok(paper)
 }
 
+pub(super) enum Target {
+    Pdf,
+    Dvi,
+}
+
 pub(super) fn compile(
     options: &Object,
     bytes: &[u8],
     stored: Option<&StoredFormat>,
+    target: Target,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
-    known_fields(
-        options,
-        &[
-            "operation",
-            "source",
-            "path",
-            "format",
-            "files",
-            "binaryFiles",
-            "searchRoots",
+    let mut fields = vec![
+        "operation",
+        "source",
+        "path",
+        "format",
+        "files",
+        "binaryFiles",
+        "searchRoots",
+        "managedOutputs",
+        "rerun",
+        "maxPasses",
+        "bibtex",
+        "maxTokens",
+        "clock",
+    ];
+    if matches!(target, Target::Pdf) {
+        fields.extend([
             "fontMap",
             "encodings",
             "unicodeMap",
             "backend",
             "psHeaders",
             "eps",
-            "managedOutputs",
-            "rerun",
-            "maxPasses",
-            "bibtex",
-            "maxTokens",
-            "clock",
             "paper",
-        ],
-    )?;
+        ]);
+    }
+    known_fields(options, &fields)?;
     let path = virtual_path(match options.get("path") {
         Some(value) => path_field(value, "path")?,
         None => "main.tex",
@@ -530,6 +544,132 @@ pub(super) fn compile(
     };
     let (format_path, format_byte_len) = requested.identity();
     let max_tokens = token_budget(options, MAX_SOURCE_TOKENS)?.unwrap_or(MAX_TOKEN_BUDGET);
+    let paint = match target {
+        Target::Pdf => Some(paint_options(options)?),
+        Target::Dvi => None,
+    };
+    let format = requested.decode()?;
+    let (mut files, source) =
+        ProjectFiles::new(options, &mut input, &path, format_path, format.input_mode())?;
+    let mut passes = Passes::new(options, &path, &mut files)?;
+    let input_mode = match format.input_mode() {
+        TexInputMode::Unicode => "unicode",
+        TexInputMode::ClassicBytes => "classic-bytes",
+    };
+    let mut next_pass = None;
+    let mut number = 0;
+    let (mut job, binary, page_size) = loop {
+        number += 1;
+        let provider = next_pass.as_mut().unwrap_or(&mut files);
+        let mut engine = format
+            .start_job_with_source(source.clone(), provider)
+            .map_err(|error| project_error_with_expansions(error, format.source_map(), false))?;
+        engine
+            .set_execution_token_budget(max_tokens)
+            .map_err(|message| failure("compile", message))?;
+        engine
+            .enable_source_typesetting()
+            .map_err(|error| source_error(error, &mut engine.take_source_map()))?;
+        let mut job = execute_source(&mut engine)
+            .map_err(|mut err| source_error(err.error, &mut err.source_map))?;
+        if let Some(state) = &mut passes {
+            if job.diagnostics != 0 {
+                return Err(failure(
+                    "compile",
+                    format!("Pass {number} reported TeX errors"),
+                ));
+            }
+            if !state.stable(number, &job.map)? {
+                drop(engine);
+                provider
+                    .validate_outputs(&job.map)
+                    .map_err(|error| source_error(error, &mut job.map))?;
+                next_pass = Some(state.advance(&files, &mut job.map)?);
+                continue;
+            }
+        }
+        if job.pages.pages().is_empty() {
+            let code = match target {
+                Target::Pdf => "pdf",
+                Target::Dvi => "dvi",
+            };
+            return Err(failure(code, "Source execution produced no shipped pages"));
+        }
+        job.map.binary_sources.push(BinarySource {
+            path: format_path.to_owned(),
+            byte_len: format_byte_len,
+            loaded_from: job.map.main_origin(),
+        });
+        if let Some(paint) = paint {
+            let data = job
+                .prepare_render_data(&engine)
+                .map_err(|error| source_error(error, &mut job.map))?;
+            drop(engine);
+            drop(format);
+            let painted = paint_pdf(&mut job, &data, &paint, provider)?;
+            break (job, painted.pdf, Some(painted.first_page_size_bp));
+        }
+        let dvi = job
+            .render_dvi(&engine)
+            .map_err(|error| source_error(error, &mut job.map))?;
+        drop(format);
+        break (job, dvi, None);
+    };
+    let provider = next_pass.as_mut().unwrap_or(&mut files);
+    provider
+        .validate_outputs(&job.map)
+        .map_err(|error| source_error(error, &mut job.map))?;
+
+    let pages = job.pages.pages();
+    let mut result = crate::fields([
+        ("pageCount", pages.len().into()),
+        ("inputMode", string(input_mode)?),
+        ("diagnostics", job.diagnostics.into()),
+        (
+            "pages",
+            array(pages.iter().map(|page| {
+                record([
+                    ("widthSp", page.width_sp.into()),
+                    ("heightSp", page.height_sp.into()),
+                    ("depthSp", page.depth_sp.into()),
+                    ("hOffsetSp", page.hoffset_sp.into()),
+                    ("vOffsetSp", page.voffset_sp.into()),
+                    ("nodeCount", page.node_count().into()),
+                    (
+                        "origin",
+                        origin_json(
+                            &job.map,
+                            Origin {
+                                expansion: None,
+                                ..page.origin
+                            },
+                        )?,
+                    ),
+                ])
+            }))?,
+        ),
+        (
+            "sourceMap",
+            Value::Object(map_json_with_expansions(&job.map, false)?),
+        ),
+    ])?;
+    if let Some([width, height]) = page_size {
+        result.insert("pageWidth".into(), Value::Number(Number::from_f64(width)?))?;
+        result.insert(
+            "pageHeight".into(),
+            Value::Number(Number::from_f64(height)?),
+        )?;
+    }
+    if let Some(state) = passes {
+        state.finish(number, provider, &job.map, &mut result)?;
+    }
+    Ok((
+        record([("ok", Value::Bool(true)), ("result", Value::Object(result))])?,
+        binary,
+    ))
+}
+
+fn paint_options(options: &Object) -> Result<SourcePaintOptions, BridgeError> {
     let mut paint = SourcePaintOptions {
         paper: paper_options(options)?,
         font_map: resource_map(options, "fontMap")?,
@@ -561,65 +701,19 @@ pub(super) fn compile(
         }
         _ => return Err(backend_error()),
     };
-    let format = requested.decode()?;
-    let (mut files, source) =
-        ProjectFiles::new(options, &mut input, &path, format_path, format.input_mode())?;
-    let mut passes = Passes::new(options, &path, &mut files)?;
-    let input_mode = match format.input_mode() {
-        TexInputMode::Unicode => "unicode",
-        TexInputMode::ClassicBytes => "classic-bytes",
-    };
-    let mut next_pass = None;
-    let mut number = 0;
-    let (mut job, data) = loop {
-        number += 1;
-        let provider = next_pass.as_mut().unwrap_or(&mut files);
-        let mut engine = format
-            .start_job_with_source(source.clone(), provider)
-            .map_err(|error| project_error_with_expansions(error, format.source_map(), false))?;
-        engine
-            .set_execution_token_budget(max_tokens)
-            .map_err(|message| failure("compile", message))?;
-        engine
-            .enable_source_typesetting()
-            .map_err(|error| source_error(error, &mut engine.take_source_map()))?;
-        let mut job = execute_source(&mut engine)
-            .map_err(|mut err| source_error(err.error, &mut err.source_map))?;
-        if let Some(state) = &mut passes {
-            if job.diagnostics != 0 {
-                return Err(failure(
-                    "compile",
-                    format!("Pass {number} reported TeX errors"),
-                ));
-            }
-            if !state.stable(number, &job.map)? {
-                drop(engine);
-                provider
-                    .validate_outputs(&job.map)
-                    .map_err(|error| source_error(error, &mut job.map))?;
-                next_pass = Some(state.advance(&files, &mut job.map)?);
-                continue;
-            }
-        }
-        if job.pages.pages().is_empty() {
-            return Err(failure("pdf", "Source execution produced no shipped pages"));
-        }
-        let data = job
-            .prepare_render_data(&engine)
-            .map_err(|error| source_error(error, &mut job.map))?;
-        break (job, data);
-    };
-    drop(format);
-    let provider = next_pass.as_mut().unwrap_or(&mut files);
-    job.map.binary_sources.push(BinarySource {
-        path: format_path.to_owned(),
-        byte_len: format_byte_len,
-        loaded_from: job.map.main_origin(),
-    });
-    let painted = paint_source(
-        &mut job,
-        &data,
-        &paint,
+    Ok(paint)
+}
+
+fn paint_pdf(
+    job: &mut SourceExecution,
+    data: &SourceRenderData,
+    paint: &SourcePaintOptions,
+    provider: &mut ProjectFiles,
+) -> Result<SourcePaint, BridgeError> {
+    paint_source(
+        job,
+        data,
+        paint,
         provider,
         |files, map, resource, limit| match resource {
             PdfResource::Indexed(_) => Ok(None),
@@ -641,52 +735,5 @@ pub(super) fn compile(
             message,
             origin: None,
         } => failure("pdf", message),
-    })?;
-    provider
-        .validate_outputs(&job.map)
-        .map_err(|error| source_error(error, &mut job.map))?;
-
-    let [first_width, first_height] = painted.first_page_size_bp;
-    let pages = job.pages.pages();
-    let mut result = crate::fields([
-        ("pageCount", pages.len().into()),
-        ("pageWidth", Value::Number(Number::from_f64(first_width)?)),
-        ("pageHeight", Value::Number(Number::from_f64(first_height)?)),
-        ("inputMode", string(input_mode)?),
-        ("diagnostics", job.diagnostics.into()),
-        (
-            "pages",
-            array(pages.iter().map(|page| {
-                record([
-                    ("widthSp", page.width_sp.into()),
-                    ("heightSp", page.height_sp.into()),
-                    ("depthSp", page.depth_sp.into()),
-                    ("hOffsetSp", page.hoffset_sp.into()),
-                    ("vOffsetSp", page.voffset_sp.into()),
-                    ("nodeCount", page.node_count().into()),
-                    (
-                        "origin",
-                        origin_json(
-                            &job.map,
-                            Origin {
-                                expansion: None,
-                                ..page.origin
-                            },
-                        )?,
-                    ),
-                ])
-            }))?,
-        ),
-        (
-            "sourceMap",
-            Value::Object(map_json_with_expansions(&job.map, false)?),
-        ),
-    ])?;
-    if let Some(state) = passes {
-        state.finish(number, provider, &job.map, &mut result)?;
-    }
-    Ok((
-        record([("ok", Value::Bool(true)), ("result", Value::Object(result))])?,
-        painted.pdf,
-    ))
+    })
 }

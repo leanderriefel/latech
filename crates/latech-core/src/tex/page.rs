@@ -80,6 +80,8 @@ enum PdfPrecision {
 /// Painting of arbitrary TFM faces is a separate backend integration step.
 #[derive(Clone)]
 pub struct ShippedPage {
+    /// TeX's ten page identifiers at shipout, before expanding deferred writes.
+    pub counts: [i64; 10],
     pub width_sp: i64,
     pub height_sp: i64,
     pub depth_sp: i64,
@@ -831,6 +833,7 @@ impl TexEngine<'_> {
             .then(|| [width.unwrap_or_default(), height.unwrap_or_default()]);
         let pdf_origins_sp =
             [PDF_H_ORIGIN, PDF_V_ORIGIN].map(|index| self.measurements.assigned_dimension(index));
+        let counts = std::array::from_fn(|index| self.count_value(index as u16));
         let mut effects = ShipoutEffects::default();
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
         if let Some(saved) = effects.pdf_saves.last() {
@@ -844,6 +847,7 @@ impl TexEngine<'_> {
                 .error(origin, "could not allocate shipped page")
         })?;
         self.page.shipped.push(ShippedPage {
+            counts,
             hoffset_sp,
             voffset_sp,
             pdf_page_dimensions_sp,

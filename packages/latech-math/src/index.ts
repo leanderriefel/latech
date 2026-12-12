@@ -143,7 +143,7 @@ export interface SourcePdfPaper {
 export interface SourcePdfRequest {
   /** Main TeX source as Unicode text or the original input bytes. */
   source: string | Uint8Array;
-  /** Virtual input path. Defaults to main.tex for PDFs and init.tex for format capture. */
+  /** Virtual input path. Defaults to main.tex for jobs and init.tex for format capture. */
   path?: string;
   /** Saved Latech snapshot for this core revision, with its virtual file identity. */
   format: { path: string; bytes: Uint8Array };
@@ -177,6 +177,8 @@ export interface SourcePdfRequest {
   paper?: SourcePdfPaper;
 }
 export type SourcePdfJob = Omit<SourcePdfRequest, "format">;
+export type SourceDviRequest = Pick<SourcePdfRequest, typeof sourceJobFields[number] | "format">;
+export type SourceDviJob = Omit<SourceDviRequest, "format">;
 export type SourceFormatRequest = Pick<SourcePdfRequest, typeof sourceProjectFields[number]> & {
   /** Virtual snapshot path. Defaults to the input path with a .ltf extension. */
   outputPath?: string;
@@ -195,16 +197,18 @@ export interface LoadedSourceFormat {
   readonly disposed: boolean;
   /** Execute a fresh source-format job against this snapshot. */
   compileSourcePdf(request: SourcePdfJob): CompiledSourcePdf;
+  compileSourceDvi(request: SourceDviJob): CompiledSourceDvi;
   /** Release the native format. Repeated disposal is harmless. */
   dispose(): void;
 }
-export interface SourcePdfPage {
+export interface SourcePage {
   /** Shipped TeX box dimensions and captured TeX offsets, in scaled points. */
   widthSp: number; heightSp: number; depthSp: number; hOffsetSp: number; vOffsetSp: number;
   nodeCount: number;
   origin: Origin;
 }
-export interface CompiledSourcePdf extends Pick<CompiledPdf, "pdf" | "pageCount" | "pageWidth" | "pageHeight" | "sourceMap"> {
+export type SourcePdfPage = SourcePage;
+interface CompiledSource extends Pick<CompiledPdf, "pageCount" | "sourceMap"> {
   /** The source input mode saved in the selected format. */
   inputMode: "unicode" | "classic-bytes";
   diagnostics: number;
@@ -216,8 +220,13 @@ export interface CompiledSourcePdf extends Pick<CompiledPdf, "pdf" | "pageCount"
     warnings: string[];
     messages: string[];
   };
-  /** Captured semantic shipouts, in PDF page order. */
-  pages: SourcePdfPage[];
+  /** Captured semantic shipouts, in output order. */
+  pages: SourcePage[];
+}
+export interface CompiledSourcePdf extends CompiledSource, Pick<CompiledPdf, "pdf" | "pageWidth" | "pageHeight"> {}
+export interface CompiledSourceDvi extends CompiledSource {
+  /** An independent copy of the classic DVI file. */
+  dvi: Uint8Array;
 }
 export interface Diagnostic { span: Span; range: Range | null; severity: "error" | "warning"; code: string; message: string }
 export interface SyntaxNode {
@@ -346,11 +355,8 @@ const sourceProjectFields = [
   "source", "path", "files", "binaryFiles", "searchRoots", "managedOutputs", "maxTokens", "clock",
 ] as const;
 const sourceFormatRequestFields = [...sourceProjectFields, "inputMode", "pdftexCompat", "outputPath"] as const;
-const sourcePdfJobFields = [
-  ...sourceProjectFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps",
-  "rerun", "maxPasses", "bibtex", "paper",
-] as const;
-const sourcePdfRequestFields = [...sourcePdfJobFields, "format"] as const;
+const sourceJobFields = [...sourceProjectFields, "rerun", "maxPasses", "bibtex"] as const;
+const sourcePdfJobFields = [...sourceJobFields, "fontMap", "encodings", "unicodeMap", "backend", "psHeaders", "eps", "paper"] as const;
 const sourcePaperFields = ["widthSp", "heightSp", "offsetXSp", "offsetYSp"] as const;
 
 function objectOptions(value: unknown, fields: readonly string[]): Record<string, unknown> {
@@ -599,30 +605,38 @@ function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
   });
 }
 
-function sourcePdfPlan(request: unknown, native: SourcePdfExports, retained?: { id: number; jobBytes: number }) {
-  const checked = objectOptions(request, retained ? sourcePdfJobFields : sourcePdfRequestFields);
-  const format = retained?.id ?? sourceFormatOptions(checked.format);
+function sourcePaintOptions(checked: Record<string, unknown>) {
   const backend = checked.backend;
   if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
-  const maxPasses = checked.maxPasses;
-  if (maxPasses !== undefined && (typeof maxPasses !== "number" || !Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
-    throw new TypeError("maxPasses must be an integer in 2..16");
-  }
-  const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
-  return finish({
-    operation: "compileSourcePdf",
-    format: typeof format === "number" ? format : { path: format.path, ...add(format.bytes, "format.bytes") },
-    ...sourceProject(checked, add, MAX_SOURCE_TOKENS),
+  return {
     fontMap: stringRecord(checked.fontMap, "fontMap", MAX_SOURCE_FILES),
     encodings: stringRecord(checked.encodings, "encodings", MAX_SOURCE_FILES),
     unicodeMap: stringRecord(checked.unicodeMap, "unicodeMap", MAX_SOURCE_FILES),
     backend,
     psHeaders: stringRecord(checked.psHeaders, "psHeaders", MAX_SOURCE_FILES),
     eps: stringRecord(checked.eps, "eps", MAX_SOURCE_FILES),
+    paper: sourcePaper(checked.paper),
+  };
+}
+type SourceOperation = "compileSourcePdf" | "compileSourceDvi";
+interface RetainedFormat { id: number; jobBytes: number }
+function sourceJobPlan(operation: SourceOperation, request: unknown, native: SourcePdfExports, retained?: RetainedFormat) {
+  const fields = operation === "compileSourceDvi" ? sourceJobFields : sourcePdfJobFields;
+  const checked = objectOptions(request, retained ? fields : [...fields, "format"]);
+  const format = retained?.id ?? sourceFormatOptions(checked.format);
+  const maxPasses = checked.maxPasses;
+  if (maxPasses !== undefined && (typeof maxPasses !== "number" || !Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
+    throw new TypeError("maxPasses must be an integer in 2..16");
+  }
+  const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
+  return finish({
+    operation,
+    format: typeof format === "number" ? format : { path: format.path, ...add(format.bytes, "format.bytes") },
+    ...sourceProject(checked, add, MAX_SOURCE_TOKENS),
+    ...(operation === "compileSourcePdf" ? sourcePaintOptions(checked) : {}),
     rerun: optionalBoolean(checked, "rerun"),
     maxPasses,
     bibtex: optionalBoolean(checked, "bibtex"),
-    paper: sourcePaper(checked.paper),
   });
 }
 function mathOptions(options: Record<string, unknown>): MathOptions {
@@ -654,6 +668,7 @@ function escapeHtml(value: string): string {
 export class LatechMath {
   private readonly native: NativeExports;
   private readonly sourceNative: SourcePdfExports | undefined;
+  private readonly sourceDviNative: SourcePdfExports | undefined;
   private readonly sourceCaptureNative: SourcePdfExports | undefined;
   private readonly sourceFormatNative: SourceFormatExports | undefined;
   private readonly sourceFormatUpload: SourceFormatUploadExports | undefined;
@@ -671,6 +686,9 @@ export class LatechMath {
     const sourceNative = this.native as SourcePdfExports;
     if (sourcePdfExportedFunctions.every(name => typeof sourceNative[name] === "function") && sourceNative.latech_source_abi_version() === 1) {
       this.sourceNative = sourceNative;
+      if (typeof exports.latech_source_dvi_abi_version === "function" && exports.latech_source_dvi_abi_version() === 1) {
+        this.sourceDviNative = sourceNative;
+      }
       if (typeof exports.latech_source_capture_abi_version === "function" && exports.latech_source_capture_abi_version() === 1) {
         this.sourceCaptureNative = sourceNative;
       }
@@ -683,6 +701,7 @@ export class LatechMath {
 
   /** Whether this WASM module supports the optional source-format PDF ABI. */
   get supportsSourcePdf(): boolean { return this.sourceNative !== undefined; }
+  get supportsSourceDvi(): boolean { return this.sourceDviNative !== undefined; }
   get supportsSourceFormatCapture(): boolean { return this.sourceCaptureNative !== undefined; }
   get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
 
@@ -872,16 +891,32 @@ export class LatechMath {
 
   /** Execute a saved source format with the virtual inputs for this job. */
   compileSourcePdf(request: SourcePdfRequest): CompiledSourcePdf {
-    return this.compileSourceJob(request);
+    return this.compileSourcePdfJob(request);
   }
 
-  private compileSourceJob(request: SourcePdfRequest | SourcePdfJob, retained?: { id: number; jobBytes: number }): CompiledSourcePdf {
+  compileSourceDvi(request: SourceDviRequest): CompiledSourceDvi {
+    return this.compileSourceDviJob(request);
+  }
+
+  private compileSourceDviJob(request: SourceDviJob, retained?: RetainedFormat): CompiledSourceDvi {
+    return this.run(() => {
+      const native = this.sourceDviNative;
+      if (!native) {
+        throw new ParseError({ code: "sourceDviUnavailable", message: "This Latech WASM module does not support source-format DVI compilation", notes: [] });
+      }
+      const { manifest, input } = sourceJobPlan("compileSourceDvi", request, native, retained);
+      const { result, binary } = this.executeRequest<CompiledSource>(manifest, input);
+      return { ...result, dvi: binary };
+    });
+  }
+
+  private compileSourcePdfJob(request: SourcePdfJob, retained?: RetainedFormat): CompiledSourcePdf {
     return this.run(() => {
       const native = this.sourceNative;
       if (!native) {
         throw new ParseError({ code: "sourcePdfUnavailable", message: "This Latech WASM module does not support source-format PDF compilation", notes: [] });
       }
-      const { manifest, input } = sourcePdfPlan(request, native, retained);
+      const { manifest, input } = sourceJobPlan("compileSourcePdf", request, native, retained);
       const { result, binary } = this.executeRequest<Omit<CompiledSourcePdf, "pdf">>(manifest, input);
       return { ...result, pdf: binary };
     });
@@ -905,12 +940,18 @@ export class LatechMath {
     });
     let released = false;
     const engine = this;
+    function retained() {
+      if (released) throw new ParseError({ code: "formatHandle", message: "This source format has been released", notes: [] });
+      return { id, jobBytes };
+    }
     return Object.freeze({
       path, byteLength,
       get disposed() { return released || engine.disposed; },
       compileSourcePdf(request: SourcePdfJob) {
-        if (released) throw new ParseError({ code: "formatHandle", message: "This source format has been released", notes: [] });
-        return engine.compileSourceJob(request, { id, jobBytes });
+        return engine.compileSourcePdfJob(request, retained());
+      },
+      compileSourceDvi(request: SourceDviJob) {
+        return engine.compileSourceDviJob(request, retained());
       },
       dispose() {
         if (released) return;
@@ -999,6 +1040,7 @@ export function render(source: string, element: Element, options?: RenderOptions
 export function compilePdf(source: string, options?: CompileOptions): CompiledPdf { return initialized().compilePdf(source, options); }
 export function makeSourceFormat(request: SourceFormatRequest): CompiledSourceFormat { return initialized().makeSourceFormat(request); }
 export function compileSourcePdf(request: SourcePdfRequest): CompiledSourcePdf { return initialized().compileSourcePdf(request); }
+export function compileSourceDvi(request: SourceDviRequest): CompiledSourceDvi { return initialized().compileSourceDvi(request); }
 export function analyze(source: string, options?: AnalyzeOptions): Analysis { return initialized().analyze(source, options); }
 export function rasterizeGlyph(character: string, options?: RasterGlyphOptions): RasterizedGlyph { return initialized().rasterizeGlyph(character, options); }
 export function rasterizeMath(source: string, options?: RasterMathOptions): RasterizedMath { return initialized().rasterizeMath(source, options); }

@@ -528,7 +528,11 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             BoxNode::DeferredOutput(output) => match output {
                 DeferredOutput::Open { index, name, .. } => {
                     self.escaped("openout")?;
-                    write!(self, "{index}={name}")
+                    write!(self, "{index}=")?;
+                    for ch in self.engine.input_mode.characters(name) {
+                        self.write_char(ch)?;
+                    }
+                    Ok(())
                 }
                 DeferredOutput::Write { index, tokens, .. } => {
                     self.escaped("write")?;

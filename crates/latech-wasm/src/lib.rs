@@ -6,7 +6,7 @@
 //! before starting another request. Do not mutate memory while executing Rust.
 //! The optional font upload has a separate initialized buffer. Font mutations
 //! also invalidate output; stop writing upload bytes before `font_commit`.
-//! The source PDF extension takes a separate, one-request byte bundle after
+//! The source format extension takes a separate, one-request byte bundle after
 //! `input_begin`. Reacquire memory views after both allocations and before copying.
 //!
 //! The only unsafe-code lint exceptions are the individual export-name attributes.
@@ -696,19 +696,24 @@ fn dispatch(
         })?;
         return source_pdf::capture(object, bytes);
     }
-    if operation == "compileSourcePdf" {
+    let target = match operation {
+        "compileSourcePdf" => Some(source_pdf::Target::Pdf),
+        "compileSourceDvi" => Some(source_pdf::Target::Dvi),
+        _ => None,
+    };
+    if let Some(target) = target {
         let bytes = source_input.ok_or_else(|| {
             failure(
                 "protocol",
-                "Call latech_source_input_begin before compiling source PDF",
+                "Call latech_source_input_begin before compiling a source job",
             )
         })?;
-        return source_pdf::compile(object, bytes, state.source_format.as_ref());
+        return source_pdf::compile(object, bytes, state.source_format.as_ref(), target);
     }
     if source_input.is_some() {
         return Err(failure(
             "protocol",
-            "Source input requires a source PDF or format request",
+            "Source input requires a source job or format request",
         ));
     }
     let source = object

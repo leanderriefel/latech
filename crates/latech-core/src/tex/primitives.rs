@@ -104,14 +104,11 @@ impl TexEngine<'_> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        let value = self.scan_integer(origin, missing_number)?;
-        u16::try_from(value)
-            .ok()
-            .filter(|index| *index <= 32767)
-            .ok_or_else(|| {
-                self.source_map
-                    .error(origin, "\\toks register index must be 0..32767")
-            })
+        self.scan_register_index(
+            origin,
+            missing_number,
+            "\\toks register index must be 0..32767",
+        )
     }
 
     pub(super) fn assign_toks(

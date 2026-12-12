@@ -85,6 +85,26 @@ pub struct SourceRenderData {
 }
 
 impl SourceExecution {
+    /// Serialize a completed source job using the same engine that shipped its pages.
+    /// Classic DVI references TFM fonts by name and requires no font programs.
+    pub fn render_dvi(&self, engine: &TexEngine<'_>) -> Result<Vec<u8>, CompileError> {
+        if let Some((TexOutputMode::Pdf, origin)) = self.output_mode {
+            return Err(self.map.error(
+                origin,
+                "positive \\pdfoutput requires the native PDF backend",
+            ));
+        }
+        let pages = self.pages.pages();
+        if pages.is_empty() {
+            return Err(self.map.error(
+                self.map.main_origin(),
+                "source execution produced no shipped pages",
+            ));
+        }
+        latech_core::serialize_dvi(pages, |id| engine.font_snapshot(id))
+            .map_err(|error| self.map.error(error.origin, error.message))
+    }
+
     /// Validate semantic display lists and retain the engine's exact used font
     /// instances. The engine's source map has already moved into this result.
     pub fn prepare_render_data(
@@ -146,7 +166,7 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
                 };
                 return Err(engine.source_map().error(
                     token.origin,
-                    format!("source PDF execution left unsupported document output: {description}"),
+                    format!("source execution left unsupported document output: {description}"),
                 ));
             }
         }

@@ -198,6 +198,8 @@ const ILLEGAL_MODE_HELP: &str = concat!(
 );
 
 pub(super) enum IntegerRangeError {
+    Register(i64, &'static str),
+    InteractionMode(i64),
     SpaceFactor(i64),
     PrevGraf(i64),
     Character(i64),
@@ -787,6 +789,18 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let (value, message, fail_fast, help): (_, &str, _, _) = match error {
+            IntegerRangeError::Register(value, fail_fast) => (
+                value,
+                "Bad register code",
+                fail_fast,
+                "A register number must be between 0 and 32767.\nI changed this one to zero.",
+            ),
+            IntegerRangeError::InteractionMode(value) => (
+                value,
+                "Bad interaction mode",
+                "interaction mode must be 0=batch, 1=nonstop, 2=scroll, or 3=errorstop",
+                "Modes are 0=batch, 1=nonstop, 2=scroll, and\n3=errorstop. Proceed, and I'll ignore this case.",
+            ),
             IntegerRangeError::Character(value) => (
                 value,
                 "Bad character code",
@@ -2875,6 +2889,7 @@ impl TexEngine<'_> {
                 &pseudo_text(&before, byte_print),
                 &pseudo_text(&after, byte_print),
                 self.integer_parameters[5],
+                index == last,
             );
         }
         Ok(())
@@ -3003,6 +3018,7 @@ fn append_context_lines(
     before: &str,
     after: &str,
     newlinechar: i64,
+    last: bool,
 ) {
     let before: Vec<char> = before.chars().collect();
     let after: Vec<char> = after.chars().collect();
@@ -3023,6 +3039,7 @@ fn append_context_lines(
         out.extend(&before);
     }
     out.push('\n');
+    let continuation = out.len();
     out.extend(std::iter::repeat_n(' ', indent));
     if indent + after.len() > ERROR_LINE {
         out.extend(after.iter().take(ERROR_LINE.saturating_sub(indent + 3)));
@@ -3030,7 +3047,16 @@ fn append_context_lines(
     } else {
         out.extend(&after);
     }
-    out.push('\n');
+    // The next context starts with print_nl. A full line already wrapped.
+    if last
+        || out[continuation..]
+            .chars()
+            .filter(|&ch| i64::from(ch as u32) != newlinechar)
+            .count()
+            < ERROR_LINE
+    {
+        out.push('\n');
+    }
 }
 
 fn print_diagnostic(text: &str, newlinechar: i64, byte_print: bool) -> String {

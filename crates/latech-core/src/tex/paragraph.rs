@@ -1058,6 +1058,7 @@ impl TexEngine<'_> {
         let mut start = 0;
         let mut previous_break = None;
         let mut last_line = None;
+        let mut empty_fragment: Option<Rc<[BoxNode]>> = None;
         for (index, line) in result.lines.iter().enumerate() {
             let statistics = &mut self.boxes.paragraphs.statistics;
             statistics.artificial_lines += usize::from(line.artificial);
@@ -1072,10 +1073,27 @@ impl TexEngine<'_> {
                 Some(BoxNode::Discretionary { post, .. }) => post.as_ref(),
                 _ => &[],
             };
-            let pre = match nodes.get(breakpoint.at) {
-                Some(BoxNode::Discretionary { pre, .. }) => pre.as_ref(),
-                Some(node @ BoxNode::Penalty { .. }) => std::slice::from_ref(node),
-                _ => &[],
+            let (break_node, pre): (Option<BoxNode>, &[BoxNode]) = match nodes.get(breakpoint.at) {
+                Some(BoxNode::Discretionary { pre, origin, .. }) => {
+                    let empty = empty_fragment.get_or_insert_default();
+                    let marker = BoxNode::Discretionary {
+                        pre: Rc::clone(empty),
+                        post: Rc::clone(empty),
+                        replace: Rc::clone(empty),
+                        origin: *origin,
+                    };
+                    (Some(marker), pre)
+                }
+                Some(node @ BoxNode::Penalty { .. }) => (Some(node.clone()), &[]),
+                Some(BoxNode::MathBoundary { after, origin, .. }) => (
+                    Some(BoxNode::MathBoundary {
+                        width: 0,
+                        after: *after,
+                        origin: *origin,
+                    }),
+                    &[],
+                ),
+                _ => (None, &[]),
             };
             // Consecutive forced breaks can occur inside the leading
             // discardables skipped by an earlier breakpoint. Such a selected
@@ -1083,7 +1101,9 @@ impl TexEngine<'_> {
             // source range. Its discretionary pre/post text still applies.
             let body = &nodes[start..breakpoint.at.max(start)];
             content
-                .try_reserve(body.len() + 2 + pre.len() + post.len())
+                .try_reserve(
+                    body.len() + 2 + pre.len() + post.len() + usize::from(break_node.is_some()),
+                )
                 .map_err(|_| {
                     self.source_map
                         .error(origin, "unable to allocate paragraph line")
@@ -1093,13 +1113,7 @@ impl TexEngine<'_> {
             }
             content.extend(post.iter().cloned());
             content.extend(body.iter().cloned());
-            if let Some(BoxNode::MathBoundary { after, origin, .. }) = nodes.get(breakpoint.at) {
-                content.push(BoxNode::MathBoundary {
-                    width: 0,
-                    after: *after,
-                    origin: *origin,
-                });
-            }
+            content.extend(break_node);
             content.extend(pre.iter().cloned());
             content.push(BoxNode::parameter_glue(GlueParameter::Right, right, origin));
             let value = self.pack_box(

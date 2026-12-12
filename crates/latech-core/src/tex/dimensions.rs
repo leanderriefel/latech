@@ -856,13 +856,11 @@ impl TexEngine<'_> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        u16::try_from(self.scan_integer(origin, missing_number)?)
-            .ok()
-            .filter(|index| *index <= MAX_REGISTER)
-            .ok_or_else(|| {
-                self.source_map
-                    .error(origin, "measurement register index must be 0..32767")
-            })
+        self.scan_register_index(
+            origin,
+            missing_number,
+            "measurement register index must be 0..32767",
+        )
     }
 
     pub(super) fn measurement_reference(

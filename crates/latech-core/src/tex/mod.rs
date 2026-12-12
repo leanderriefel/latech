@@ -2002,10 +2002,10 @@ impl<'a> TexEngine<'a> {
         })
     }
 
-    fn scan_filename(
+    fn scan_filename<T>(
         &mut self,
-        scan: impl FnOnce(&mut Self) -> Result<String, CompileError>,
-    ) -> Result<String, CompileError> {
+        scan: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
         let saved = std::mem::replace(&mut self.scanning_input_name, true);
         let result = scan(self);
         self.scanning_input_name = saved;
@@ -2560,14 +2560,9 @@ impl<'a> TexEngine<'a> {
     }
 
     fn expand_after(&mut self, origin: Origin) -> Result<(), CompileError> {
-        if self.expand_after_depth >= MAX_EXPANSION_DEPTH {
-            return Err(self
-                .source_map
-                .error(origin, "\\expandafter nesting depth exceeded"));
-        }
-        self.expand_after_depth += 1;
+        let saved_depth = self.expand_after_depth;
         let result = self.expand_after_inner(origin);
-        self.expand_after_depth -= 1;
+        self.expand_after_depth = saved_depth;
         result
     }
 
@@ -2600,36 +2595,36 @@ impl<'a> TexEngine<'a> {
         self.push_backed_token(token)
     }
 
-    fn expand_after_inner(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let first = self.next_raw()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing first token after \\expandafter")
-        })?;
-        let second = self.next_raw()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing second token after \\expandafter")
-        })?;
-        if self.raw_noexpand {
-            // TeX's back_input stores cur_tok, not the consumed dont_expand
-            // marker. The backed-up control is looked up afresh next time.
-            self.back_input(second)?;
-            return self.back_input(first);
-        }
-        let key = match second.kind {
-            TexTokenKind::Control(id) => Some(Key::Control(id)),
-            TexTokenKind::Active(ch) => Some(Key::Active(ch)),
-            _ => None,
+    fn expand_after_inner(&mut self, mut origin: Origin) -> Result<(), CompileError> {
+        let mut deferred = Vec::new();
+        let (first, second, binding) = loop {
+            if self.expand_after_depth >= MAX_EXPANSION_DEPTH {
+                return Err(self
+                    .source_map
+                    .error(origin, "\\expandafter nesting depth exceeded"));
+            }
+            self.expand_after_depth += 1;
+            let first = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing first token after \\expandafter")
+            })?;
+            let second = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing second token after \\expandafter")
+            })?;
+            let key = match second.kind {
+                TexTokenKind::Control(id) => Some(Key::Control(id)),
+                TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+                _ => None,
+            };
+            let binding = key.map(|key| (key, self.current_raw_meaning(second.kind)));
+            let Some((_, Meaning::Primitive(Primitive::Expandafter))) = binding else {
+                break (first, second, binding);
+            };
+            deferred.push(first);
+            origin = second.origin;
         };
-        // An unbound control expands as undefined. An ordinary character
-        // has no key and must stay in the input after the first token.
-        match key.map(|key| {
-            let meaning = self
-                .bindings
-                .get(&key)
-                .cloned()
-                .unwrap_or(Meaning::Undefined);
-            (key, meaning)
-        }) {
+        match binding {
             Some((_, Meaning::Undefined)) if self.recover_undefined_control(second.origin)? => {}
             Some((key, Meaning::Macro(definition))) => {
                 self.expand(key, second.origin, definition)?
@@ -2676,9 +2671,6 @@ impl<'a> TexEngine<'a> {
             }
             Some((_, Meaning::Primitive(Primitive::Number))) => {
                 self.expand_number(second.origin)?;
-            }
-            Some((_, Meaning::Primitive(Primitive::Expandafter))) => {
-                self.expand_after(second.origin)?
             }
             Some((_, Meaning::Primitive(Primitive::Input))) => self.expand_input(second)?,
             Some((_, Meaning::Primitive(Primitive::Endinput))) => self.end_input(),
@@ -2728,7 +2720,11 @@ impl<'a> TexEngine<'a> {
             )) => self.start_conditional(primitive, second.origin)?,
             _ => self.back_input(second)?,
         }
-        self.back_input(first)
+        self.back_input(first)?;
+        for token in deferred.into_iter().rev() {
+            self.back_input(token)?;
+        }
+        Ok(())
     }
 
     fn scan_csname(&mut self, origin: Origin) -> Result<TexToken, CompileError> {
@@ -3525,14 +3521,28 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        let number = self.scan_integer(origin, missing_number)?;
-        u16::try_from(number)
-            .ok()
-            .filter(|index| *index <= 32767)
-            .ok_or_else(|| {
-                self.source_map
-                    .error(origin, "\\count register index must be 0..32767")
-            })
+        self.scan_register_index(
+            origin,
+            missing_number,
+            "\\count register index must be 0..32767",
+        )
+    }
+
+    fn scan_register_index(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+        fail_fast: &'static str,
+    ) -> Result<u16, CompileError> {
+        let value = self.scan_integer(origin, missing_number)?;
+        if (0..=32_767).contains(&value) {
+            return Ok(value as u16);
+        }
+        self.recover_integer_range_error(
+            diagnostics::IntegerRangeError::Register(value, fail_fast),
+            origin,
+        )?;
+        Ok(0)
     }
 
     fn assign_count(
@@ -5023,6 +5033,11 @@ impl<'a> TexEngine<'a> {
     fn unread(&mut self, token: TexToken) {
         debug_assert!(self.lookahead.is_none());
         let token = self.alignment_back_token(token);
+        if self.scanning_input_name {
+            // WEB back_input drops an exhausted list before backing up its
+            // last token, including the frozen relax inserted before input.
+            self.diagnostic_frame = None;
+        }
         self.lookahead = Some(token);
         self.lookahead_frozen = self.raw_frozen;
         // This is TeX back_input: the original token is saved, while its

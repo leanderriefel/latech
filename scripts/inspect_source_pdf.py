@@ -15,6 +15,11 @@ from pathlib import Path
 import re
 import struct
 
+if __package__:
+    from .inspect_dvi import decode_dvi
+else:
+    from inspect_dvi import decode_dvi
+
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ContentStream, DecodedStreamObject, NameObject
 
@@ -26,45 +31,8 @@ TFM = Path("D:/texlive/2026/texmf-dist/fonts/tfm/public/cm")
 PFB = Path("D:/texlive/2026/texmf-dist/fonts/type1/public/amsfonts/cm")
 
 
-def font_metrics(name, size):
-    """Resolve actual TFM advances using TeX's integer scaling, and PFB encoding."""
-    return _font_metrics(name, size, str(TFM), str(PFB))
-
-
-@lru_cache(maxsize=1024)
-def _font_metrics(name, size, tfm_root, pfb_root):
-    if Path(name).name != name or "\\" in name or size <= 0 or size >= 1 << 27:
-        raise ValueError(f"unsupported DVI font name/size: {name!r}, {size}")
-    data = (Path(tfm_root) / f"{name}.tfm").read_bytes()
-    if len(data) < 24:
-        raise ValueError(f"truncated TFM: {name}")
-    lf, lh, bc, ec, nw, nh, nd, ni, nl, nk, ne, np = struct.unpack(">12H", data[:24])
-    count = max(0, ec - bc + 1)
-    if lf * 4 != len(data) or lf != 6 + lh + count + nw + nh + nd + ni + nl + nk + ne + np:
-        raise ValueError(f"inconsistent TFM lengths: {name}")
-    info = data[(6 + lh) * 4:(6 + lh + count) * 4]
-    reduced, alpha = size, 16
-    while reduced >= 1 << 23:
-        reduced //= 2
-        alpha *= 2
-    beta = 256 // alpha
-
-    def scale(word):
-        a, b, c, d = word
-        if a not in (0, 255):
-            raise ValueError(f"invalid TFM width: {name}")
-        return (((d * reduced // 256 + c * reduced) // 256 + b * reduced) // beta
-                - (reduced * alpha if a == 255 else 0))
-
-    start = (6 + lh + count) * 4
-    widths = [scale(data[i:i + 4]) for i in range(start, start + nw * 4, 4)]
-    advances = {}
-    for code in range(bc, ec + 1):
-        index = info[(code - bc) * 4]
-        if index >= len(widths):
-            raise ValueError(f"invalid TFM character width index: {name}, {code}")
-        if index:
-            advances[code] = widths[index]
+@lru_cache(maxsize=256)
+def _encoding(name, pfb_root):
     pfb = (Path(pfb_root) / f"{name}.pfb").read_bytes()
     if pfb[:2] != b"\x80\x01" or len(pfb) < 6:
         raise ValueError(f"unsupported reference PFB: {name}")
@@ -75,176 +43,27 @@ def _font_metrics(name, size, tfm_root, pfb_root):
         rb"dup\s+(\d+)\s+/(\S+)\s+put", pfb[6:6 + length])}
     if not glyphs:
         raise ValueError(f"reference PFB lacks an explicit literal encoding: {name}")
-    return {"name": name.upper(), "size": size, "widths": advances, "glyphs": glyphs}
-
-
-class _Dvi:
-    def __init__(self, data):
-        self.data, self.pos = data, 0
-
-    def bytes(self, count):
-        if count < 0 or count > len(self.data) - self.pos:
-            raise ValueError(f"truncated DVI at byte {self.pos}, requested {count}")
-        value = self.data[self.pos:self.pos + count]
-        self.pos += count
-        return value
-
-    def number(self, count, signed=False):
-        return int.from_bytes(self.bytes(count), "big", signed=signed)
-
-    def font(self, op):
-        ident = self.number(op - 242)
-        checksum, scale, design = self.number(4), self.number(4), self.number(4)
-        area, length = self.number(1), self.number(1)
-        name = self.bytes(area + length)
-        if area:
-            raise ValueError("DVI font directory names require an explicit resolver")
-        return ident, (checksum, scale, design, name.decode("ascii"))
+    return glyphs
 
 
 def read_dvi(path):
-    """Return ordered glyph/rule pages. Refuse nonstandard units or specials."""
-    d = _Dvi(Path(path).read_bytes())
-    if d.number(1) != 247 or d.number(1) != 2:
-        raise ValueError("expected a classic DVI version-2 preamble")
-    units = tuple(d.number(4) for _ in range(3))
-    if units != (25400000, 473628672, 1000):
-        raise ValueError(f"unsupported DVI units/magnification: {units}")
-    d.bytes(d.number(1))
-    body_start = d.pos
-    trailer = len(d.data)
-    while trailer and d.data[trailer - 1] == 223:
-        trailer -= 1
-    if len(d.data) - trailer < 4 or trailer < 6 or d.data[trailer - 1] != 2:
-        raise ValueError("invalid DVI trailer")
-    if d.data[trailer - 6] != 249:
-        raise ValueError("missing DVI post_post")
-    post = int.from_bytes(d.data[trailer - 5:trailer - 1], "big")
-    if not body_start <= post < trailer - 6:
-        raise ValueError("invalid DVI postamble pointer")
-    d.pos = post
-    if d.number(1) != 248:
-        raise ValueError("missing DVI postamble")
-    final_bop = d.number(4, True)
-    if tuple(d.number(4) for _ in range(3)) != units:
-        raise ValueError("DVI preamble/postamble units differ")
-    d.bytes(8)  # maximum page height/depth and width
-    max_stack, page_count = d.number(2), d.number(2)
-    definitions = {}
-    while d.pos < trailer - 6:
-        op = d.number(1)
-        if op == 138:
-            continue
-        if not 243 <= op <= 246:
-            raise ValueError(f"unsupported DVI postamble opcode: {op}")
-        ident, value = d.font(op)
-        if ident in definitions and definitions[ident] != value:
-            raise ValueError(f"conflicting DVI font definition: {ident}")
-        definitions[ident] = value
-    if d.pos != trailer - 6:
-        raise ValueError("DVI postamble overlaps trailer")
-    fonts = {ident: font_metrics(value[3], value[1]) for ident, value in definitions.items()}
-    d.pos = body_start
-    pages, stack, opened, font = [], [], False, None
-    h = v = w = x = y = z = 0
-    previous_bop = -1
-
-    def glyph(code, move):
-        nonlocal h
-        if font not in fonts:
-            raise ValueError(f"undefined DVI font: {font}")
-        face = fonts[font]
-        if code not in face["widths"] or code not in face["glyphs"]:
-            raise ValueError(f"unresolved reference character: {font}, {code}")
-        pages[-1].append({"kind": "glyph", "font": face["name"],
-                          "glyph": face["glyphs"][code], "x_sp": h, "y_sp": v,
-                          "size_sp": face["size"], "code": code})
-        if move:
-            h += face["widths"][code]
-
-    while d.pos < post:
-        offset, op = d.pos, d.number(1)
-        if op == 138:
-            continue
-        if 243 <= op <= 246:
-            ident, value = d.font(op)
-            if definitions.get(ident) != value:
-                raise ValueError(f"DVI body/postamble font mismatch: {ident}")
-            continue
-        if op == 139:
-            if opened:
-                raise ValueError("nested DVI bop")
-            d.bytes(40)
-            if d.number(4, True) != previous_bop:
-                raise ValueError("invalid DVI page back-pointer")
-            previous_bop = offset
-            h = v = w = x = y = z = 0
-            stack, font, opened = [], None, True
-            pages.append([])
-            continue
-        if not opened:
-            raise ValueError(f"DVI page operation outside bop/eop: {op}")
-        if op < 128:
-            glyph(op, True)
-        elif 128 <= op <= 131:
-            glyph(d.number(op - 127), True)
-        elif 133 <= op <= 136:
-            glyph(d.number(op - 132), False)
-        elif op == 140:
-            if stack:
-                raise ValueError("nonempty DVI stack at eop")
-            opened = False
-        elif op == 141:
-            stack.append((h, v, w, x, y, z))
-            if len(stack) > max_stack:
-                raise ValueError("DVI exceeds declared stack depth")
-        elif op == 142:
-            if not stack:
-                raise ValueError("DVI stack underflow")
-            h, v, w, x, y, z = stack.pop()
-        elif op in (132, 137):
-            height, width = d.number(4, True), d.number(4, True)
-            if height > 0 and width > 0:
-                pages[-1].append({"kind": "rule", "x_sp": h, "y_sp": v,
-                                  "width_sp": width, "height_sp": height})
-            if op == 132:
-                h += width
-        elif 143 <= op <= 146:
-            h += d.number(op - 142, True)
-        elif op == 147:
-            h += w
-        elif 148 <= op <= 151:
-            w = d.number(op - 147, True)
-            h += w
-        elif op == 152:
-            h += x
-        elif 153 <= op <= 156:
-            x = d.number(op - 152, True)
-            h += x
-        elif 157 <= op <= 160:
-            v += d.number(op - 156, True)
-        elif op == 161:
-            v += y
-        elif 162 <= op <= 165:
-            y = d.number(op - 161, True)
-            v += y
-        elif op == 166:
-            v += z
-        elif 167 <= op <= 170:
-            z = d.number(op - 166, True)
-            v += z
-        elif 171 <= op <= 234:
-            font = op - 171
-        elif 235 <= op <= 238:
-            font = d.number(op - 234)
-        elif 239 <= op <= 242:
-            payload = d.bytes(d.number(op - 238))
-            raise ValueError(f"DVI special requires a separate semantic oracle at byte {offset}: {payload[:80]!r}")
-        else:
-            raise ValueError(f"unsupported DVI opcode {op} at byte {offset}")
-    if opened or d.pos != post or previous_bop != final_bop or len(pages) != page_count:
-        raise ValueError("DVI page/postamble mismatch")
-    return pages
+    """Resolve the reference PFB encodings after validating classic DVI geometry."""
+    document = decode_dvi(path, TFM)
+    if document.magnification != 1000:
+        raise ValueError(f"unsupported PDF comparison magnification: {document.magnification}")
+    for page in document.pages:
+        for item in page:
+            if item["kind"] == "special":
+                raise ValueError(f"DVI special requires a separate semantic oracle: {item['payload'][:160]}")
+            if item["kind"] == "glyph":
+                name, code = item["font"], item["code"]
+                glyphs = _encoding(name, PFB)
+                if code not in glyphs:
+                    raise ValueError(f"unresolved reference character: {name}, {code}")
+                item["font"] = name.upper()
+                item["glyph"] = glyphs[code]
+                del item["advance_sp"]
+    return document.pages
 
 
 def _font_name(value):

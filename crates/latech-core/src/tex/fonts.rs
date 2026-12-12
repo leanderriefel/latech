@@ -988,7 +988,7 @@ impl TexEngine<'_> {
             return Err(self.source_map.error(origin, FONT_SIZE_ERROR));
         }
         let scale = if self.measurement_keyword("scaled", origin)? {
-            self.read_integer(origin)?
+            self.scan_integer(origin, super::MissingNumber::Recover)?
         } else {
             1000
         };
@@ -1145,10 +1145,10 @@ impl TexEngine<'_> {
                     Key::Active(c) => format!("FONT{c}"),
                 };
                 self.consume_optional_equals()?;
-                let name = self.scan_font_filename(origin)?;
+                let name = self.scan_filename(|engine| engine.scan_font_filename(origin))?;
                 let parent = self.physical_source_index();
                 let resident = name.to_ascii_lowercase().ends_with(".ttf");
-                let size = self.scan_font_size(resident, origin)?;
+                let size = self.scan_filename(|engine| engine.scan_font_size(resident, origin))?;
                 let id = match self.load_font_face(&name, resident, size, parent, origin)? {
                     FontFaceLoad::Loaded(face) => {
                         let design = match &self.fonts.faces[face] {
