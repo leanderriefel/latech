@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Local measurements on 2026-12-12
+
+These paired comparisons isolate three changes on a Windows machine with
+a Ryzen 9 3900X and concurrent workloads. They measure different interfaces.
+
+| Workload | Median before | Median after | Comparison |
+| --- | ---: | ---: | --- |
+| Native CLI, saved format and TeX Live index, 13-page book through two passes | 1,914 ms | 1,724 ms | 28 of 32 pairs faster, median paired reduction 8.9% |
+| Full WASM `renderMath`, 102 shared expressions | 1,529 µs | 1,179 µs | 11 of 11 pairs faster, 22.9% lower median |
+| Fast Math `renderToString`, 24 formulas with text labels | 2.51 µs | 2.15 µs | 42 of 50 pairs faster, median paired reduction 16.8% |
+
+The CLI restores the snapshot while a scoped worker reads the ordered file
+indexes. Each comparison checked PDF, AUX and TOC bytes. Fresh initialization
+remains sequential. The two renderer measurements used a single warm Node
+24.19 caller. Neither includes browser layout or paint.
+
+Formatting whole and half-unit SVG coordinates directly preserved 775
+WASM responses byte for byte, including four expected errors. The broader
+144-input run improved in 13 of 13 pairs, from 1,718 to 1,242 µs per call.
+Fast Math copies runs of ASCII letters inside text and operator names.
+Its separate 144-input workload showed no consistent change.
+
 ## Workloads
 
 Measure these operations separately and retain their exact sources, resources,

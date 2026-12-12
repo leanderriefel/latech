@@ -20,8 +20,15 @@
   every change that affects a listed milestone. Move a milestone to Verified
   after checking the actual result. Recalculate the project and overall
   percentages when the verified count or scope changes.
-- Treat maximum performance as a measured objective. Never claim an engine speedup
-  from scanner benchmarks or from a reduced compatibility subset alone.
+- Aim for full compatibility. Keep each missing feature open until it works on
+  real inputs. Exercise ordinary research projects from opening the source to
+  the final PDF, including bibliography, figures, references and editor feedback.
+- During active development, keep multiple agents on independent profiling and
+  optimization work alongside compatibility and UX. Do not schedule background
+  runs. Scale parallel work to available CPU, memory and disk headroom. Avoid
+  competing heavy jobs, preserve foreground responsiveness and keep portable
+  fallbacks. Compare release builds with identical outputs and record limits.
+  Never infer engine speedups from scanner timing or a smaller feature set.
 - Do not silently ignore unsupported compiler features. Clearly distinguish raw
   editor scanning from TeX's category-aware execution tokenizer.
 - Maintain the local conformance suite requested by the user. Add meaningful

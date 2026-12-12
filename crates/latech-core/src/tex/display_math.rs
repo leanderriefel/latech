@@ -169,22 +169,23 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let direction = self.source_predisplay_direction();
-        if self.count_value(PRE_DISPLAY_DIRECTION) != direction {
-            self.set_count_value(PRE_DISPLAY_DIRECTION, direction, false);
-        }
         let predisplay = match &previous {
             Some((line, shift)) => self.predisplay_size(line, *shift, direction < 0)?,
             None => -MAX_DIMEN,
         };
-        self.math.display_line = previous;
         let (width, indent) = self.source_display_geometry();
-        for (index, value) in [(42009, predisplay), (42010, width), (42011, indent)] {
-            if !(-MAX_DIMEN..=MAX_DIMEN).contains(&value) {
-                return Err(self.source_map.error(origin, "display dimension overflow"));
-            }
-            self.set_dimension_value(index, value, false);
+        if [predisplay, width, indent]
+            .into_iter()
+            .any(|value| !(-MAX_DIMEN..=MAX_DIMEN).contains(&value))
+        {
+            return Err(self.source_map.error(origin, "display dimension overflow"));
         }
-        Ok(())
+        // Both assignment traces and group restoration expose this order.
+        self.set_dimension_value(42009, predisplay, false, origin)?;
+        self.math.display_line = previous;
+        self.set_count_value(PRE_DISPLAY_DIRECTION, direction, false, origin)?;
+        self.set_dimension_value(42010, width, false, origin)?;
+        self.set_dimension_value(42011, indent, false, origin)
     }
 
     pub(super) fn append_display_formula(

@@ -1,5 +1,7 @@
 //! Native mathematical layout and semantic MathML from executed TeX tokens.
 //! SVG, raster and article PDF share the same positioned mathematics.
+mod accent;
+mod arrow;
 mod color;
 mod stretch;
 
@@ -139,6 +141,7 @@ enum Limits {
     Never,
     Display,
     Always,
+    Bracket(accent::Side),
 }
 struct Atom {
     value: MathBox,
@@ -671,30 +674,8 @@ const COMMANDS: &[&str] = &[
     "limits",
     "nolimits",
     "displaylimits",
-    "hat",
-    "widehat",
-    "tilde",
-    "widetilde",
-    "bar",
-    "vec",
-    "dot",
-    "ddot",
-    "dddot",
-    "ddddot",
-    "breve",
-    "check",
-    "acute",
-    "grave",
-    "overline",
-    "underline",
-    "overrightarrow",
-    "overleftarrow",
-    "overleftrightarrow",
-    "underrightarrow",
-    "underleftarrow",
-    "underleftrightarrow",
-    "overbrace",
-    "underbrace",
+];
+const LAYOUT_COMMANDS: &[&str] = &[
     "overset",
     "underset",
     "stackrel",
@@ -742,6 +723,10 @@ pub(crate) fn command_names() -> impl Iterator<Item = &'static str> {
         .map(|entry| entry.0)
         .chain(OPERATORS.iter().map(|entry| entry.0))
         .chain(COMMANDS.iter().copied())
+        .chain(accent::COMMANDS.iter().map(|entry| entry.0))
+        .chain(LAYOUT_COMMANDS.iter().copied())
+        .chain(arrow::COMMANDS.iter().map(|entry| entry.0))
+        .chain(accent::EXTENSIONS.iter().map(|entry| entry.0))
 }
 
 pub(crate) fn escape_xml(text: &str) -> String {
@@ -802,7 +787,7 @@ enum Stop {
     Eof,
     Group(Origin),
     Paired(Origin),
-    Bracket(Origin),
+    Bracket(Origin, &'static str),
     Cell(Origin),
     Substack(Origin),
 }
@@ -1645,6 +1630,11 @@ impl Parser<'_, '_> {
                 if let Some(&(_, text, limits)) = OPERATORS.iter().find(|entry| entry.0 == name) {
                     return self.operator(text, token.origin, limits);
                 }
+                if name.starts_with('x')
+                    && let Some(&(_, symbol)) = arrow::COMMANDS.iter().find(|entry| entry.0 == name)
+                {
+                    return self.labeled_arrow(symbol, token.origin);
+                }
                 match name.as_str() {
                     "frac" | "dfrac" | "tfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => {
                         self.fraction(&name, token.origin)
@@ -1721,30 +1711,6 @@ impl Parser<'_, '_> {
                         }
                         Ok(Atom::new(body, Class::Ord))
                     }
-                    "hat"
-                    | "widehat"
-                    | "tilde"
-                    | "widetilde"
-                    | "bar"
-                    | "vec"
-                    | "dot"
-                    | "ddot"
-                    | "dddot"
-                    | "ddddot"
-                    | "breve"
-                    | "check"
-                    | "acute"
-                    | "grave"
-                    | "overline"
-                    | "underline"
-                    | "overrightarrow"
-                    | "overleftarrow"
-                    | "overleftrightarrow"
-                    | "underrightarrow"
-                    | "underleftarrow"
-                    | "underleftrightarrow"
-                    | "overbrace"
-                    | "underbrace" => self.accent(&name, token.origin),
                     "overset" | "underset" | "stackrel" => {
                         let script = self.argument_style(self.style.script())?;
                         let base = self.atom()?;
@@ -1856,10 +1822,19 @@ impl Parser<'_, '_> {
                     "limits" | "nolimits" | "displaylimits" => {
                         Err(self.error(token.origin, "math limits modifier requires an operator"))
                     }
-                    _ => Err(self.error(
-                        token.origin,
-                        format!("unsupported mathematical command \\{name}"),
-                    )),
+                    _ => {
+                        if let Some(&(_, side, mark)) = accent::COMMANDS
+                            .iter()
+                            .chain(accent::EXTENSIONS)
+                            .find(|entry| entry.0 == name)
+                        {
+                            return self.accent(side, mark, token.origin);
+                        }
+                        Err(self.error(
+                            token.origin,
+                            format!("unsupported mathematical command \\{name}"),
+                        ))
+                    }
                 }
             }
             _ => Err(self.error(token.origin, "expected a mathematical atom")),
@@ -2003,20 +1978,31 @@ impl Parser<'_, '_> {
         }
         Ok(Atom::new(value, Class::Inner))
     }
-    fn radical(&mut self, origin: Origin) -> Result<Atom, CompileError> {
+    fn optional_argument(
+        &mut self,
+        style: MathStyle,
+        origin: Origin,
+        unclosed: &'static str,
+    ) -> Result<Option<MathBox>, CompileError> {
         self.skip_spaces();
-        let index = if self.peek_char('[') {
-            self.cursor += 1;
-            let previous = self.style;
-            self.style = MathStyle::ScriptScript;
-            let result = self.sequence(Stop::Bracket(origin));
-            self.style = previous;
-            let index = result?;
-            self.cursor += 1;
-            Some(index)
-        } else {
-            None
-        };
+        if !self.peek_char('[') {
+            return Ok(None);
+        }
+        self.cursor += 1;
+        let previous = self.style;
+        self.style = style;
+        let result = self.sequence(Stop::Bracket(origin, unclosed));
+        self.style = previous;
+        let body = result?;
+        self.cursor += 1;
+        Ok(Some(body))
+    }
+    fn radical(&mut self, origin: Origin) -> Result<Atom, CompileError> {
+        let index = self.optional_argument(
+            MathStyle::ScriptScript,
+            origin,
+            "unclosed mathematical root index",
+        )?;
         let body = self.argument()?;
         let em = self.style.em();
         let mut root = self.glyph('√', origin, Class::Ord)?;
@@ -2394,202 +2380,6 @@ impl Parser<'_, '_> {
                 Class::Ord
             },
         ))
-    }
-    fn accent(&mut self, name: &str, origin: Origin) -> Result<Atom, CompileError> {
-        let brace = matches!(name, "overbrace" | "underbrace");
-        let body_style = if brace {
-            MathStyle::Display
-        } else {
-            self.style
-        };
-        let mut body = self.argument_style(body_style)?;
-        if body_style != self.style {
-            body.mathml = body_style.mathml(&body.mathml);
-        }
-        let em = body_style.em();
-        let under = name.starts_with("under");
-        let line = matches!(name, "overline" | "underline" | "bar");
-        let wide = name.starts_with("wide") || name.contains("arrow");
-        let c = match name {
-            "hat" | "widehat" => 'ˆ',
-            "tilde" | "widetilde" => '˜',
-            "vec" | "overrightarrow" | "underrightarrow" => '→',
-            "overleftarrow" | "underleftarrow" => '←',
-            "overleftrightarrow" | "underleftrightarrow" => '↔',
-            "dot" | "ddot" | "dddot" | "ddddot" => '˙',
-            "breve" => '˘',
-            "check" => 'ˇ',
-            "acute" => '´',
-            "grave" => '`',
-            "overbrace" => '⏞',
-            "underbrace" => '⏟',
-            _ => '¯',
-        };
-        let preferred = match name {
-            "widehat" => '\u{0302}',
-            "widetilde" => '\u{0303}',
-            "overleftarrow" => '\u{20d6}',
-            "overrightarrow" => '\u{20d7}',
-            "overleftrightarrow" => '\u{20e1}',
-            "underleftarrow" => '\u{20ee}',
-            "underrightarrow" => '\u{20ef}',
-            "underleftrightarrow" => '\u{034d}',
-            _ => c,
-        };
-        let authored = if wide || brace {
-            self.font_stretch(StretchRequest {
-                semantic: c,
-                preferred,
-                origin,
-                direction: MathDirection::Horizontal,
-                target: body.width.max(if brace { em * 0.4 } else { 0.0 }),
-                em,
-            })?
-        } else {
-            None
-        };
-        let mut accent = MathBox::default();
-        if let Some(value) = authored {
-            accent = value;
-        } else if brace {
-            accent = Self::brace(body.width.max(em * 0.4), em, under, origin, self.color);
-        } else if !line && let Some(font) = self.font {
-            let count = match name {
-                "ddot" => 2,
-                "dddot" => 3,
-                "ddddot" => 4,
-                _ => 1,
-            };
-            for _ in 0..count {
-                accent.append(self.glyph(c, origin, Class::Ord)?);
-            }
-            for piece in &mut accent.pieces {
-                piece.italic = false;
-            }
-            let id = font.glyph(c).expect("accent glyph validated").id;
-            let bottom = self.glyph_bounds(font, id, origin)?[1] * em;
-            // Accent glyphs sit high on their own baseline. Normalize their
-            // ink bottom before stacking them, otherwise dots/hats float far
-            // above the expression despite its correct box dimensions.
-            for piece in &mut accent.pieces {
-                piece.y -= bottom;
-            }
-            accent.height = (accent.height - bottom).max(0.0);
-            accent.depth = 0.0;
-            if wide && accent.width > 0.0 {
-                let horizontal = (body.width / accent.width).max(1.0);
-                accent = accent.stretch(horizontal, 1.0);
-            }
-        }
-        let width = body.width.max(accent.width);
-        let body_x = (width - body.width) / 2.0;
-        let accent_x = (width - accent.width) / 2.0;
-        let accent_y = if under {
-            -body.depth - em * 0.09 - accent.height
-        } else {
-            body.height + em * 0.08 + accent.depth
-        };
-        let mark = if line {
-            "¯".into()
-        } else {
-            std::iter::repeat_n(
-                c,
-                match name {
-                    "ddot" => 2,
-                    "dddot" => 3,
-                    "ddddot" => 4,
-                    _ => 1,
-                },
-            )
-            .collect::<String>()
-        };
-        let tag = if under { "munder" } else { "mover" };
-        let mathml = format!(
-            "<{tag} {}=\"true\">{}<mo stretchy=\"{}\">{}</mo></{tag}>",
-            if under { "accentunder" } else { "accent" },
-            body.mathml,
-            line || wide || brace,
-            escape_xml(&mark)
-        );
-        let mut value = MathBox {
-            width,
-            mathml,
-            ..MathBox::default()
-        };
-        value.place(body, body_x, 0.0);
-        if line {
-            let y = if under {
-                -value.depth - em * 0.09
-            } else {
-                value.height + em * 0.08
-            };
-            value.rules.push(MathRule {
-                x: 0.0,
-                y,
-                width,
-                height: em * 0.035,
-                color: self.color,
-            });
-            if under {
-                value.depth = value.depth.max(-y);
-            } else {
-                value.height = value.height.max(y + em * 0.035);
-            }
-        } else {
-            value.place(accent, accent_x, accent_y);
-        }
-        Ok(Atom {
-            value,
-            class: Class::Ord,
-            limits: if brace { Limits::Always } else { Limits::Never },
-            style: self.style,
-        })
-    }
-    fn brace(width: f32, em: f32, under: bool, origin: Origin, color: Option<RgbColor>) -> MathBox {
-        // A native thin brace contour, sampled into the same rectangular
-        // geometry used by PDF and SVG. This is independent of the regular
-        // text font, which lacks the Unicode horizontal-brace glyphs.
-        let extent = em * 0.22;
-        let thickness = em * 0.028;
-        let marker = if under { '}' } else { '{' };
-        let text = marker.to_string();
-        let mut value = MathBox {
-            width,
-            height: extent + thickness,
-            sources: vec![SourceRun {
-                output: Span { start: 0, end: 1 },
-                origin,
-                linear: false,
-            }],
-            text,
-            ..MathBox::default()
-        };
-        let steps = 96;
-        let step = width / steps as f32;
-        let curve = |x: f32| {
-            let u = x.min(1.0 - x) * 2.0;
-            let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
-            let y = if u < 0.2 {
-                0.45 * smooth(u / 0.2)
-            } else if u > 0.8 {
-                0.45 + 0.55 * smooth((u - 0.8) / 0.2)
-            } else {
-                0.45
-            };
-            if under { 1.0 - y } else { y }
-        };
-        for i in 0..steps {
-            let y0 = curve(i as f32 / steps as f32) * extent;
-            let y1 = curve((i + 1) as f32 / steps as f32) * extent;
-            value.rules.push(MathRule {
-                x: i as f32 * step,
-                y: y0.min(y1),
-                width: step + thickness * 0.15,
-                height: (y1 - y0).abs() + thickness,
-                color,
-            });
-        }
-        value
     }
     fn scripts(
         &self,
@@ -3417,7 +3207,7 @@ impl Parser<'_, '_> {
                 Stop::Eof => false,
                 Stop::Group(_) => closing_group,
                 Stop::Paired(_) => matches!(name, Some("right" | "middle")),
-                Stop::Bracket(_) => self.peek_char(']'),
+                Stop::Bracket(..) => self.peek_char(']'),
                 Stop::Cell(_) => cell_separator,
                 Stop::Substack(_) => cell_separator || closing_group,
             };
@@ -3525,8 +3315,13 @@ impl Parser<'_, '_> {
                 *slot = Some(self.argument_style(self.style.script())?);
                 self.skip_spaces();
             }
-            let limits = base.limits == Limits::Always
-                || (base.limits == Limits::Display && self.style == MathStyle::Display);
+            let limits = match base.limits {
+                Limits::Never => false,
+                Limits::Always => true,
+                Limits::Display => self.style == MathStyle::Display,
+                Limits::Bracket(accent::Side::Over) => lower.is_none(),
+                Limits::Bracket(accent::Side::Under) => upper.is_none(),
+            };
             if limits {
                 base.value.mathml = base
                     .value
@@ -3553,7 +3348,7 @@ impl Parser<'_, '_> {
             Stop::Eof => Ok(()),
             Stop::Group(origin) => Err(self.error(origin, "unclosed mathematical group")),
             Stop::Paired(origin) => Err(self.error(origin, "left delimiter has no matching right")),
-            Stop::Bracket(origin) => Err(self.error(origin, "unclosed mathematical root index")),
+            Stop::Bracket(origin, message) => Err(self.error(origin, message)),
             Stop::Cell(origin) | Stop::Substack(origin) => {
                 Err(self.error(origin, "unclosed mathematical environment"))
             }

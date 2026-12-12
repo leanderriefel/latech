@@ -3,6 +3,7 @@
 //! Dimension and glue scanners share the category-aware lazy expansion stream;
 //! units, expression intermediates, and register undo never pass through floats.
 
+use super::expressions::Expression;
 use super::parameters::{
     DEFAULT_MAG, MAG, PDF_H_ORIGIN, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_V_ORIGIN,
 };
@@ -99,7 +100,7 @@ impl Glue {
         for value in &mut values {
             value.amount = decode_format_dimension(d)?;
             value.order = d.u8()?;
-            if value.order > 3 || (value.amount == 0 && value.order != 0) {
+            if value.order > 3 {
                 return d.fail("invalid glue order");
             }
         }
@@ -119,6 +120,16 @@ impl Glue {
 
     fn is_zero(self) -> bool {
         self.width == 0 && self.stretch.amount == 0 && self.shrink.amount == 0
+    }
+
+    // e-TeX can inspect the order of zero flex until arithmetic normalizes it.
+    pub(super) fn with_normalized_orders(mut self) -> Self {
+        for flex in [&mut self.stretch, &mut self.shrink] {
+            if flex.amount == 0 {
+                flex.order = 0;
+            }
+        }
+        self
     }
 
     fn negated(self) -> Self {
@@ -155,10 +166,56 @@ impl PartialEq for RegisterGlue {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct ScannedMeasurement {
     glue: Glue,
     id: Option<GlueId>,
+}
+
+impl super::expressions::Operand for ScannedMeasurement {
+    type Kind = RegisterKind;
+
+    fn factor(
+        engine: &mut TexEngine<'_>,
+        expression: &mut Expression,
+        kind: RegisterKind,
+        origin: Origin,
+        depth: usize,
+    ) -> Result<Self, CompileError> {
+        engine.measurement_factor(kind, origin, depth, expression)
+    }
+
+    fn start_term(self) -> Self {
+        Self::fresh(self.glue.with_normalized_orders())
+    }
+
+    fn add(
+        self,
+        engine: &TexEngine<'_>,
+        rhs: Self,
+        subtract: bool,
+        origin: Origin,
+    ) -> Result<Self, CompileError> {
+        let add = |a: i64, b: i64| {
+            engine.measurement_range(Some(if subtract { a - b } else { a + b }), origin)
+        };
+        // A higher-order right component replaces the left one even in
+        // subtraction. Apply the sign only when combining like orders.
+        let sum = TexEngine::combine_measurements(self.glue, rhs.glue, add)?;
+        Ok(Self::fresh(sum.with_normalized_orders()))
+    }
+
+    fn scale(
+        self,
+        engine: &TexEngine<'_>,
+        numerator: i64,
+        denominator: i64,
+        origin: Origin,
+    ) -> Result<Self, CompileError> {
+        engine
+            .scale_measurement(self.glue, numerator, denominator, true, origin)
+            .map(Self::fresh)
+    }
 }
 
 impl ScannedMeasurement {
@@ -581,12 +638,15 @@ impl Command {
     }
 
     pub(super) fn executable(self) -> bool {
-        !matches!(
+        self != Self::Ifdim && !self.is_last_item_query()
+    }
+
+    pub(super) fn is_last_item_query(self) -> bool {
+        matches!(
             self,
             Self::Dimexpr
                 | Self::Glueexpr
                 | Self::Muexpr
-                | Self::Ifdim
                 | Self::Gluestretch
                 | Self::Glueshrink
                 | Self::Gluestretchorder
@@ -762,8 +822,14 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    pub(super) fn set_dimension_value(&mut self, index: u16, value: i64, global: bool) {
-        self.set_measurement_value(index, RegisterValue::Dimen(Some(value)), global);
+    pub(super) fn set_dimension_value(
+        &mut self,
+        index: u16,
+        value: i64,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.set_measurement_value(index, RegisterValue::Dimen(Some(value)), global, origin)
     }
 
     fn assign_measurement_value(
@@ -781,8 +847,7 @@ impl TexEngine<'_> {
                 RegisterValue::Muskip(self.register_glue(scanned, true, origin)?)
             }
         };
-        self.set_measurement_value(index, value, self.effective_global(global));
-        Ok(())
+        self.set_measurement_value(index, value, self.effective_global(global), origin)
     }
 
     fn register_glue(
@@ -815,16 +880,28 @@ impl TexEngine<'_> {
         }))
     }
 
-    fn set_measurement_value(&mut self, index: u16, value: RegisterValue, global: bool) {
+    fn set_measurement_value(
+        &mut self,
+        index: u16,
+        value: RegisterValue,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let kind = value.kind();
-        self.save_equivalent(SavedKey::Measurement(kind, index), global, |engine| {
-            let previous = engine.measurements.saved_register(kind, index);
-            (previous != value).then_some(SavedValue::Measurement(SavedMeasurement {
-                index,
-                value: previous,
-            }))
-        });
-        self.measurements.store_register(index, value);
+        self.assign_equivalent(
+            SavedKey::Measurement(kind, index),
+            global,
+            origin,
+            value,
+            |engine, &value| {
+                let previous = engine.measurements.saved_register(kind, index);
+                (previous != value).then_some(SavedValue::Measurement(SavedMeasurement {
+                    index,
+                    value: previous,
+                }))
+            },
+            |engine, value| engine.measurements.store_register(index, value),
+        )
     }
 
     pub(super) fn assign_measurement(
@@ -847,8 +924,8 @@ impl TexEngine<'_> {
             super::parameters::TAB_SKIP,
             value,
             self.effective_global(false),
-        );
-        Ok(())
+            origin,
+        )
     }
 
     fn read_measurement_index(
@@ -859,7 +936,7 @@ impl TexEngine<'_> {
         self.scan_register_index(
             origin,
             missing_number,
-            "measurement register index must be 0..32767",
+            super::indexed::MEASUREMENT_INDEX_ERROR,
         )
     }
 
@@ -871,11 +948,11 @@ impl TexEngine<'_> {
         if let Some(reference) = self.measurement_meaning(token.kind) {
             return Ok(Some(reference));
         }
-        let kind = match self.primitive_meaning(token.kind) {
-            Some(Primitive::Dimension(Command::Dimen)) => RegisterKind::Dimen,
-            Some(Primitive::Dimension(Command::Skip)) => RegisterKind::Skip,
-            Some(Primitive::Dimension(Command::Muskip)) => RegisterKind::Muskip,
-            _ => return Ok(None),
+        let Some(kind) = self
+            .primitive_meaning(token.kind)
+            .and_then(Primitive::measurement_register)
+        else {
+            return Ok(None);
         };
         Ok(Some((
             kind,
@@ -901,13 +978,13 @@ impl TexEngine<'_> {
         if let Some((kind, value)) = self.page_measurement(token) {
             return Ok(Some((kind, ScannedMeasurement::fresh(value))));
         }
-        if let Some(value) = self.font_internal_dimension(token)? {
+        if let Some(value) = self.indexed_dimension(token)? {
             return Ok(Some((
                 RegisterKind::Dimen,
                 ScannedMeasurement::fresh(Glue::scalar(value)),
             )));
         }
-        if let Some(value) = self.box_internal_dimension(token)? {
+        if let Some(value) = self.auxiliary_dimension(token)? {
             return Ok(Some((
                 RegisterKind::Dimen,
                 ScannedMeasurement::fresh(Glue::scalar(value)),
@@ -960,15 +1037,9 @@ impl TexEngine<'_> {
                 .error(origin, "measurement expression nesting depth exceeded"));
         }
         self.measurements.scanner_depth += 1;
-        let result = self.measurement_expression(kind, origin, 0);
+        let result = Expression::scan(self, kind, origin);
         self.measurements.scanner_depth -= 1;
-        let value = result?;
-        if let Some(token) = self.next_nonspace_expanded()?
-            && self.primitive_meaning(token.kind) != Some(Primitive::Relax)
-        {
-            self.unread(token);
-        }
-        Ok(Some((kind, value)))
+        Ok(Some((kind, result?)))
     }
 
     pub(super) fn dimension_integer_value(
@@ -1025,11 +1096,15 @@ impl TexEngine<'_> {
                         .error(origin, "missing measurement alias target")
                 })?;
                 let target = self.definition_key(token, "measurement register definition")?;
-                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
+                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
                 let index = self.read_measurement_index(origin, MissingNumber::Recover)?;
-                self.assign_meaning(target, Meaning::MeasurementRegister(kind, index), global);
-                Ok(())
+                self.assign_meaning(
+                    target,
+                    Meaning::MeasurementRegister(kind, index),
+                    global,
+                    origin,
+                )
             }
             _ => {
                 let target = if command == Command::Newlength {
@@ -1065,7 +1140,12 @@ impl TexEngine<'_> {
                         .error(origin, "measurement register allocation exhausted"));
                 }
                 self.measurements.next[slot] += 1;
-                self.assign_meaning(target, Meaning::MeasurementRegister(kind, index), true);
+                self.assign_meaning(
+                    target,
+                    Meaning::MeasurementRegister(kind, index),
+                    true,
+                    origin,
+                )?;
                 self.assign_measurement_value(
                     kind,
                     index,
@@ -1107,11 +1187,10 @@ impl TexEngine<'_> {
         debug_assert!(matches!(self.frames.last(), Some(InputFrame::Boundary)));
         self.frames.pop();
         if command == Command::Addtolength {
-            let sum = self.add_measurements(
+            let sum = Self::combine_measurements(
+                value.glue.with_normalized_orders(),
                 self.measurement_value(kind, index),
-                value.glue,
-                false,
-                origin,
+                |a, b| self.measurement_range(a.checked_add(b), origin),
             )?;
             value = ScannedMeasurement::fresh(sum);
         }
@@ -1248,15 +1327,14 @@ impl TexEngine<'_> {
             let token = self
                 .next_nonspace_expanded()?
                 .ok_or_else(|| self.source_map.error(origin, "missing measurement unit"))?;
-            let unit_width = match self.internal_measurement(token, origin)? {
-                Some((source_kind, value)) => {
-                    self.check_measurement_units(kind, source_kind, token.origin)?;
-                    Some(value.width)
-                }
-                None if kind != RegisterKind::Muskip => self.internal_integer(token)?,
-                None => None,
+            let unit = match self.internal_measurement(token, origin)? {
+                Some((source, value)) => Some((source, value.width)),
+                None => self
+                    .internal_integer(token)?
+                    .map(|sp| (RegisterKind::Dimen, sp)),
             };
-            if let Some(unit_width) = unit_width {
+            if let Some((source, unit_width)) = unit {
+                self.check_measurement_units(kind, source, token.origin)?;
                 // TeX's internal-unit path jumps directly to attach_sign. An
                 // optional-space probe here would expand the next command
                 // before the destination assignment has taken effect.
@@ -1270,9 +1348,6 @@ impl TexEngine<'_> {
             }
         };
         let amount = self.finish_dimension_scan(amount, negative, trailing_space, origin)?;
-        if amount == 0 {
-            order = 0;
-        }
         Ok(Flex { amount, order })
     }
 
@@ -1384,7 +1459,7 @@ impl TexEngine<'_> {
         };
         let count = i64::from(value.per_thousand());
         if count != assigned {
-            self.set_count_value(MAG, count, true);
+            self.set_count_value(MAG, count, true, origin)?;
         }
         self.measurements.frozen_magnification = Some(value);
         Ok(value)
@@ -1529,6 +1604,18 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    // Integer scans lower glue to its width in scaled points. Check for
+    // math units before discarding the source kind.
+    pub(super) fn measurement_as_integer(
+        &mut self,
+        kind: RegisterKind,
+        value: Glue,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        self.check_measurement_units(RegisterKind::Dimen, kind, origin)?;
+        Ok(value.width)
+    }
+
     fn check_measurement_units(
         &mut self,
         requested: RegisterKind,
@@ -1565,7 +1652,7 @@ impl TexEngine<'_> {
         let current = self.measurement_value(kind, index);
         let value = if primitive == Primitive::Advance {
             let operand = self.read_measurement(kind, origin)?;
-            Self::combine_measurements(current, operand, |a, b| {
+            Self::combine_measurements(operand.with_normalized_orders(), current, |a, b| {
                 super::register_sum(a, b)
                     .ok_or_else(|| self.source_map.error(origin, "dimension register overflow"))
             })?
@@ -1602,41 +1689,21 @@ impl TexEngine<'_> {
         )
     }
 
-    fn add_measurements(
-        &self,
-        lhs: Glue,
-        rhs: Glue,
-        subtract: bool,
-        origin: Origin,
-    ) -> Result<Glue, CompileError> {
-        let rhs = if subtract { rhs.negated() } else { rhs };
-        Self::combine_measurements(lhs, rhs, |a, b| {
-            self.measurement_range(a.checked_add(b), origin)
-        })
-    }
-
     fn combine_measurements(
         lhs: Glue,
         rhs: Glue,
         add: impl Fn(i64, i64) -> Result<i64, CompileError>,
     ) -> Result<Glue, CompileError> {
         let combine = |lhs: Flex, rhs: Flex| -> Result<Flex, CompileError> {
-            if lhs.amount == 0 {
-                return Ok(rhs);
-            }
-            if rhs.amount == 0 {
-                return Ok(lhs);
-            }
             if lhs.order == rhs.order {
-                let amount = add(lhs.amount, rhs.amount)?;
                 Ok(Flex {
-                    amount,
-                    order: if amount == 0 { 0 } else { lhs.order },
+                    amount: add(lhs.amount, rhs.amount)?,
+                    order: lhs.order,
                 })
-            } else if lhs.order > rhs.order {
-                Ok(lhs)
-            } else {
+            } else if lhs.order < rhs.order && rhs.amount != 0 {
                 Ok(rhs)
+            } else {
+                Ok(lhs)
             }
         };
         Ok(Glue {
@@ -1674,99 +1741,17 @@ impl TexEngine<'_> {
             }
             self.measurement_range(Some(result), origin)
         };
-        let stretch = scale(value.stretch.amount)?;
-        let shrink = scale(value.shrink.amount)?;
         Ok(Glue {
             width: scale(value.width)?,
             stretch: Flex {
-                amount: stretch,
-                order: if stretch == 0 { 0 } else { value.stretch.order },
+                amount: scale(value.stretch.amount)?,
+                order: value.stretch.order,
             },
             shrink: Flex {
-                amount: shrink,
-                order: if shrink == 0 { 0 } else { value.shrink.order },
+                amount: scale(value.shrink.amount)?,
+                order: value.shrink.order,
             },
         })
-    }
-
-    fn measurement_expression(
-        &mut self,
-        kind: RegisterKind,
-        origin: Origin,
-        depth: usize,
-    ) -> Result<ScannedMeasurement, CompileError> {
-        let mut result = self.measurement_term(kind, origin, depth)?;
-        loop {
-            let Some(token) = self.next_nonspace_expanded()? else {
-                return Ok(result);
-            };
-            let subtract = match token.kind {
-                TexTokenKind::Character('+', CatCode::Other) => false,
-                TexTokenKind::Character('-', CatCode::Other) => true,
-                _ => {
-                    self.unread(token);
-                    return Ok(result);
-                }
-            };
-            let rhs = self.measurement_term(kind, origin, depth)?;
-            result = ScannedMeasurement::fresh(self.add_measurements(
-                result.glue,
-                rhs.glue,
-                subtract,
-                token.origin,
-            )?);
-        }
-    }
-
-    fn measurement_term(
-        &mut self,
-        kind: RegisterKind,
-        origin: Origin,
-        depth: usize,
-    ) -> Result<ScannedMeasurement, CompileError> {
-        let mut value = self.measurement_factor(kind, origin, depth)?;
-        loop {
-            let Some(token) = self.next_nonspace_expanded()? else {
-                return Ok(value);
-            };
-            match token.kind {
-                TexTokenKind::Character('*', CatCode::Other) => {
-                    let numerator = self.measurement_integer_factor(origin, depth)?;
-                    let next = self.next_nonspace_expanded()?;
-                    let denominator = if next.is_some_and(|token| {
-                        token.kind == TexTokenKind::Character('/', CatCode::Other)
-                    }) {
-                        self.measurement_integer_factor(origin, depth)?
-                    } else {
-                        if let Some(next) = next {
-                            self.unread(next);
-                        }
-                        1
-                    };
-                    value = ScannedMeasurement::fresh(self.scale_measurement(
-                        value.glue,
-                        numerator,
-                        denominator,
-                        true,
-                        token.origin,
-                    )?);
-                }
-                TexTokenKind::Character('/', CatCode::Other) => {
-                    let denominator = self.measurement_integer_factor(origin, depth)?;
-                    value = ScannedMeasurement::fresh(self.scale_measurement(
-                        value.glue,
-                        1,
-                        denominator,
-                        true,
-                        token.origin,
-                    )?);
-                }
-                _ => {
-                    self.unread(token);
-                    return Ok(value);
-                }
-            }
-        }
     }
 
     fn measurement_factor(
@@ -1774,6 +1759,7 @@ impl TexEngine<'_> {
         kind: RegisterKind,
         origin: Origin,
         depth: usize,
+        expression: &mut Expression,
     ) -> Result<ScannedMeasurement, CompileError> {
         if depth >= MAX_SCANNER_DEPTH || self.measurements.scanner_depth >= MAX_SCANNER_DEPTH {
             return Err(self
@@ -1783,33 +1769,38 @@ impl TexEngine<'_> {
         let (token, negative) = self.measurement_signs(origin)?;
         let value = if token.kind == TexTokenKind::Character('(', CatCode::Other) {
             self.measurements.scanner_depth += 1;
-            let result = self.measurement_expression(kind, origin, depth + 1);
+            let result = expression.evaluate::<ScannedMeasurement>(self, kind, origin, depth + 1);
             self.measurements.scanner_depth -= 1;
-            let value = result?;
-            let close = self.next_nonspace_expanded()?.ok_or_else(|| {
+            let (value, close) = result?;
+            let close = close.ok_or_else(|| {
                 self.source_map
                     .error(token.origin, "unclosed measurement expression parenthesis")
             })?;
             if close.kind != TexTokenKind::Character(')', CatCode::Other) {
-                return Err(self.source_map.error(
-                    close.origin,
+                self.recover_missing_expression_paren(
+                    close,
                     "expected closing measurement expression parenthesis",
-                ));
+                )?;
             }
             value
         } else {
             self.unread(token);
             self.scan_measurement(kind, origin)?
         };
+        let glue = value.glue;
+        if [glue.width, glue.stretch.amount, glue.shrink.amount]
+            .into_iter()
+            .any(|amount| !(-MAX_DIMENSION..=MAX_DIMENSION).contains(&amount))
+        {
+            return expression.checked(
+                self,
+                Err(self.source_map.error(
+                    token.origin,
+                    "dimension overflow (allowed magnitude is 1073741823sp)",
+                )),
+            );
+        }
         Ok(if negative { value.negated() } else { value })
-    }
-
-    fn measurement_integer_factor(
-        &mut self,
-        origin: Origin,
-        depth: usize,
-    ) -> Result<i64, CompileError> {
-        self.extra_factor(origin, depth)
     }
 
     pub(super) fn push_measurement(

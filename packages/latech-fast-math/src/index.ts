@@ -126,7 +126,7 @@ const rulePointsPerUnit = new Map([
 type LimitPlacement = "side" | "movable" | "fixed";
 
 type Operator = { markup: string } & (
-  | { defaultLimits: "fixed" }
+  | { defaultLimits: "fixed"; mark: "brace" | "overbracket" | "underbracket" }
   | { defaultLimits: "side" | "movable"; fixedLimitsMarkup: string }
 );
 
@@ -409,14 +409,17 @@ for (const [command, character] of Object.entries(delimiters)) {
   }
 }
 
-function brace(body: string, above: boolean): Operator {
+const horizontalMarks = { overbrace: "⏞", underbrace: "⏟", overbracket: "⎴", underbracket: "⎵" };
+
+function horizontalMark(body: string, name: keyof typeof horizontalMarks): Operator {
   const displayBody = '<mstyle scriptlevel="0" displaystyle="true">' + body + "</mstyle>";
-  const symbol = '<mo stretchy="true">' +
-    (above ? "⏞" : "⏟") + "</mo>";
+  const above = name === "overbrace" || name === "overbracket";
+  const mark = name === "overbrace" || name === "underbrace" ? "brace" : name;
+  const symbol = '<mo stretchy="true">' + horizontalMarks[name] + "</mo>";
   const markup = above
     ? '<mover accent="true">' + displayBody + symbol + "</mover>"
     : '<munder accentunder="true">' + displayBody + symbol + "</munder>";
-  return { markup, defaultLimits: "fixed" };
+  return { markup, defaultLimits: "fixed", mark };
 }
 
 function operator(text: string, movableLimits: boolean, large = false): Operator {
@@ -494,6 +497,18 @@ const accents: Record<string, string | undefined> = Object.assign(Object.create(
   ddot: '<mo stretchy="false">¨</mo>',
 });
 
+type FieldAccent = readonly [glyph: string, placement: "fixed" | "over" | "under"];
+const fieldAccents: Record<string, FieldAccent | undefined> = Object.assign(Object.create(null), {
+  dddot: ["\u20db", "fixed"], ddddot: ["\u20dc", "fixed"],
+  breve: ["˘", "fixed"], check: ["ˇ", "fixed"], acute: ["ˊ", "fixed"],
+  grave: ["ˋ", "fixed"], mathring: ["˚", "fixed"],
+  widecheck: ["ˇ", "over"], utilde: ["~", "under"],
+  overrightarrow: ["→", "over"], overleftarrow: ["←", "over"], overleftrightarrow: ["↔", "over"],
+  underrightarrow: ["→", "under"], underleftarrow: ["←", "under"], underleftrightarrow: ["↔", "under"],
+  Overrightarrow: ["⇒", "over"], overleftharpoon: ["↼", "over"], overrightharpoon: ["⇀", "over"],
+  overgroup: ["⏠", "over"], undergroup: ["⏡", "under"],
+} satisfies Record<string, FieldAccent>);
+
 const textControls: Record<string, string | undefined> = Object.assign(Object.create(null), {
   "{": "{", "}": "}", "%": "%", "#": "#", "&": "&amp;", "$": "$", _: "_",
   " ": "&#160;", textbackslash: "\\", textasciicircum: "^", textasciitilde: "~",
@@ -526,7 +541,8 @@ const fractionArguments = new Map<string, 2 | 6>([
 ]);
 const oneArgument = new Set([
   "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
-  "operatorname", "operatornamewithlimits", "overbrace", "underbrace", "underline", ...Object.keys(extensibleArrows),
+  "operatorname", "operatornamewithlimits", "underline",
+  ...Object.keys(horizontalMarks), ...Object.keys(extensibleArrows), ...Object.keys(fieldAccents),
 ]);
 const syntaxNames = new Set([
   ...fractionArguments.keys(), ...oneArgument,
@@ -1137,25 +1153,33 @@ class Parser {
         } else {
           sup = count === 1 ? PRIME : row(primes);
         }
-      } else if (op && code === Code.Backslash && this.atControl("limits")) {
-        placement = "fixed";
-        this.position += 7;
-      } else if (op && code === Code.Backslash && this.atControl("nolimits")) {
-        placement = "side";
-        this.position += 9;
-      } else if (op && code === Code.Backslash && this.atControl("displaylimits")) {
-        placement = "movable";
-        this.position += 14;
+      } else if (op && code === Code.Backslash) {
+        if (op.defaultLimits === "fixed" && op.mark !== "brace") break;
+        if (this.atControl("limits")) {
+          placement = "fixed";
+          this.position += 7;
+        } else if (this.atControl("nolimits")) {
+          placement = "side";
+          this.position += 9;
+        } else if (this.atControl("displaylimits")) {
+          placement = "movable";
+          this.position += 14;
+        } else {
+          break;
+        }
       } else {
         break;
       }
       code = this.skipSpace();
     }
 
-    const braceOperator = op?.defaultLimits === "fixed";
+    const fixedMark = op?.defaultLimits === "fixed";
     let base = markup(atom);
-    if (braceOperator) {
-      if (placement === "movable") {
+    if (fixedMark) {
+      if ((op.mark === "overbracket" && sub !== undefined) ||
+        (op.mark === "underbracket" && sup !== undefined)) {
+        placement = "side";
+      } else if (placement === "movable") {
         this.lastStyleChoice = this.position;
         placement = style === MathStyle.Display ? "fixed" : "side";
       }
@@ -1173,12 +1197,12 @@ class Parser {
       return "<msubsup>" + base + sub + sup + "</msubsup>";
     }
     if (sub === undefined) {
-      return (braceOperator ? '<mover accent="false">' : "<mover>") + base + sup + "</mover>";
+      return (fixedMark ? '<mover accent="false">' : "<mover>") + base + sup + "</mover>";
     }
     if (sup === undefined) {
-      return (braceOperator ? '<munder accentunder="false">' : "<munder>") + base + sub + "</munder>";
+      return (fixedMark ? '<munder accentunder="false">' : "<munder>") + base + sub + "</munder>";
     }
-    const opening = braceOperator ? '<munderover accent="false" accentunder="false">' : "<munderover>";
+    const opening = fixedMark ? '<munderover accent="false" accentunder="false">' : "<munderover>";
     return opening + base + sub + sup + "</munderover>";
   }
 
@@ -1291,12 +1315,17 @@ class Parser {
         return operator(label, movable);
       }
       case "overbrace":
-      case "underbrace": {
+      case "underbrace":
+      case "overbracket":
+      case "underbracket": {
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\" + name, start);
         }
+        if ((name === "overbracket" || name === "underbracket") && this.skipSpace() === Code.OpenBracket) {
+          throw new ParseError("Unsupported bracket dimension option", this.position);
+        }
         const body = this.readArgument(depth + 1, roman, MathStyle.Display, AtomContext.SimpleArgument);
-        return brace(body, name === "overbrace");
+        return horizontalMark(body, name);
       }
       case "underline":
         return '<munder accentunder="true">' + this.readArgument(depth + 1, roman, style) +
@@ -1324,6 +1353,18 @@ class Parser {
     const accent = accents[name];
     if (accent !== undefined) {
       return '<mover accent="true">' + this.readArgument(depth + 1, roman, style) + accent + "</mover>";
+    }
+    const field = fieldAccents[name];
+    if (field !== undefined) {
+      if (context !== AtomContext.List) {
+        throw new ParseError("Expected a grouped argument for \\" + name, start);
+      }
+      const body = this.readArgument(depth + 1, roman, style, AtomContext.SimpleArgument);
+      const [glyph, placement] = field;
+      const symbol = '<mo stretchy="' + (placement !== "fixed") + '">' + glyph + "</mo>";
+      return placement === "under"
+        ? '<munder accentunder="true">' + body + symbol + "</munder>"
+        : '<mover accent="true">' + body + symbol + "</mover>";
     }
     if (definitionNames.has(name) || name === "begingroup") throw NEEDS_EXPANSION;
     throw new ParseError("Unsupported command \\" + shortName(name), start);
@@ -1794,7 +1835,10 @@ class Parser {
     while (this.position < source.length) {
       const start = this.position++;
       const code = source.charCodeAt(start);
-      if (code === Code.CloseBrace) {
+      if (isLetter(code)) {
+        while (isLetter(source.charCodeAt(this.position))) this.position++;
+        body += source.slice(start, this.position);
+      } else if (code === Code.CloseBrace) {
         if (groupDepth === depth) return body;
         groupDepth--;
       } else if (code === Code.OpenBrace) {

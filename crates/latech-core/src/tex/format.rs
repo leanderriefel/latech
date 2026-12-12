@@ -160,6 +160,7 @@ impl TexFormat {
         }
         engine.counts = self.counts.clone();
         engine.counts.extend(clock);
+        engine.command_trace = TraceLevel::from(engine.count_value(parameters::TRACING_COMMANDS));
         engine.next_count = self.next_count;
         engine.toks = self.toks.clone();
         engine.next_toks = self.next_toks;

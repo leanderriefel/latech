@@ -1,7 +1,9 @@
 use super::super::boxes::SemanticMode;
 use super::super::dimensions::print_scaled;
 use super::super::math_execution::Activity;
-use super::super::math_list::{MathClass, MathFenceSide, MathField, MathLimits, MathNode};
+use super::super::math_list::{
+    MathClass, MathDelimiter, MathFenceSide, MathField, MathLimits, MathNode,
+};
 use super::ListDisplay;
 use std::fmt::{self, Write};
 
@@ -13,26 +15,30 @@ impl ListDisplay<'_, '_> {
             SemanticMode::Math
         };
         self.mode(mode, list.mode_entry, None)?;
-        self.math_nodes(list.prefix.iter().chain(list.nodes))?;
-        if let Some((numerator, thickness)) = list.numerator {
-            self.write_str("\nthis will begin denominator of:")?;
-            self.list(std::iter::once(numerator), |display, numerator| {
-                display.fraction_header(thickness)?;
-                display.nested('\\', |display| display.math_sublist(numerator))
-            })?;
-        }
-        Ok(())
+        let Some(fraction) = list.fraction else {
+            return self.math_nodes(list.prefix.iter().chain(list.nodes));
+        };
+        // Until the fence closes, TeX shows earlier segments in the numerator.
+        self.math_nodes(list.nodes.iter())?;
+        self.write_str("\nthis will begin denominator of:")?;
+        self.list(std::iter::once(fraction), |display, fraction| {
+            display.fraction_header(fraction.thickness, fraction.left, fraction.right)?;
+            display.nested('\\', |display| {
+                display.math_sublist(list.prefix.iter().chain(&fraction.numerator))
+            })
+        })
     }
 
     fn math_nodes<'a>(&mut self, nodes: impl Iterator<Item = &'a MathNode>) -> fmt::Result {
         self.list(nodes, Self::math_node)
     }
 
-    fn math_sublist(&mut self, nodes: &[MathNode]) -> fmt::Result {
-        if nodes.is_empty() {
+    fn math_sublist<'a>(&mut self, nodes: impl IntoIterator<Item = &'a MathNode>) -> fmt::Result {
+        let mut nodes = nodes.into_iter().peekable();
+        if nodes.peek().is_none() {
             self.list(std::iter::once(()), |display, ()| display.write_str("{}"))
         } else {
-            self.math_nodes(nodes.iter())
+            self.math_nodes(nodes)
         }
     }
 
@@ -116,13 +122,7 @@ impl ListDisplay<'_, '_> {
                 right,
                 ..
             } => {
-                self.fraction_header(*thickness)?;
-                if left.code != 0 {
-                    write!(self, ", left-delimiter \"{:X}", left.code)?;
-                }
-                if right.code != 0 {
-                    write!(self, ", right-delimiter \"{:X}", right.code)?;
-                }
+                self.fraction_header(*thickness, *left, *right)?;
                 self.nested('\\', |display| display.math_sublist(numerator))?;
                 self.nested('/', |display| display.math_sublist(denominator))
             }
@@ -187,13 +187,25 @@ impl ListDisplay<'_, '_> {
         }
     }
 
-    fn fraction_header(&mut self, thickness: Option<i64>) -> fmt::Result {
+    fn fraction_header(
+        &mut self,
+        thickness: Option<i64>,
+        left: MathDelimiter,
+        right: MathDelimiter,
+    ) -> fmt::Result {
         self.escaped("fraction, thickness ")?;
         if let Some(thickness) = thickness {
-            self.write_str(&print_scaled(thickness))
+            self.write_str(&print_scaled(thickness))?;
         } else {
-            self.write_str("= default")
+            self.write_str("= default")?;
         }
+        if left.code != 0 {
+            write!(self, ", left-delimiter \"{:X}", left.code)?;
+        }
+        if right.code != 0 {
+            write!(self, ", right-delimiter \"{:X}", right.code)?;
+        }
+        Ok(())
     }
 
     fn math_fields(

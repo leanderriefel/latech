@@ -98,6 +98,11 @@ pub(super) enum MathFontSize {
     ScriptScript,
 }
 
+pub(super) enum FontReference {
+    Id(u16),
+    Family(MathFontSize, Origin),
+}
+
 impl MathFontSize {
     pub(super) fn primitive_name(self) -> &'static str {
         match self {
@@ -768,11 +773,19 @@ impl TexEngine<'_> {
         }
     }
     pub(super) fn read_font_identity(&mut self, origin: Origin) -> Result<u16, CompileError> {
+        let reference = self.read_font_reference(origin)?;
+        self.resolve_font_reference(reference)
+    }
+
+    pub(super) fn read_font_reference(
+        &mut self,
+        origin: Origin,
+    ) -> Result<FontReference, CompileError> {
         let token = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "Missing font identifier"))?;
-        if let Some(id) = self.font_identity_value(token)? {
-            return Ok(id);
+        if let Some(reference) = self.font_reference(token) {
+            return Ok(reference);
         }
         let Some(recovery) = self.runtime.active_error_recovery() else {
             return Err(self
@@ -782,7 +795,7 @@ impl TexEngine<'_> {
         self.unread(token);
         self.diagnostic_frame = None;
         self.report_missing_font_identifier(recovery, token.origin)?;
-        Ok(0)
+        Ok(FontReference::Id(0))
     }
 
     /// The scan_font_ident cases are also internal font values for \the and
@@ -791,21 +804,44 @@ impl TexEngine<'_> {
         &mut self,
         token: TexToken,
     ) -> Result<Option<u16>, CompileError> {
+        self.font_reference(token)
+            .map(|reference| self.resolve_font_reference(reference))
+            .transpose()
+    }
+
+    fn font_reference(&self, token: TexToken) -> Option<FontReference> {
         if let Some(id) = self.font_meaning(token.kind) {
-            return Ok(Some(id));
+            return Some(FontReference::Id(id));
         }
         match self.primitive_meaning(token.kind) {
-            Some(Primitive::Font(Command::Font)) => Ok(Some(self.fonts.current)),
+            Some(Primitive::Font(Command::Font)) => Some(FontReference::Id(self.fonts.current)),
             Some(Primitive::Font(Command::MathFamily(size))) => {
-                let family = self.read_math_font_family(token.origin)?;
-                Ok(Some(self.source_math_family_font(family, size)))
+                Some(FontReference::Family(size, token.origin))
             }
-            _ => Ok(None),
+            _ => None,
+        }
+    }
+
+    fn resolve_font_reference(&mut self, reference: FontReference) -> Result<u16, CompileError> {
+        match reference {
+            FontReference::Id(id) => Ok(id),
+            FontReference::Family(size, origin) => {
+                let family = self.read_math_font_family(origin)?;
+                Ok(self.source_math_family_font(family, size))
+            }
         }
     }
 
     fn read_math_font_family(&mut self, origin: Origin) -> Result<u8, CompileError> {
         let value = self.scan_integer(origin, super::MissingNumber::Recover)?;
+        self.checked_math_font_family(value, origin)
+    }
+
+    pub(super) fn checked_math_font_family(
+        &mut self,
+        value: i64,
+        origin: Origin,
+    ) -> Result<u8, CompileError> {
         if (0..16).contains(&value) {
             return Ok(value as u8);
         }
@@ -822,13 +858,26 @@ impl TexEngine<'_> {
         self.fonts.math_families[size as usize][usize::from(family)] = id;
     }
 
-    fn assign_math_family_font(&mut self, family: u8, size: MathFontSize, id: u16, global: bool) {
+    fn assign_math_family_font(
+        &mut self,
+        family: u8,
+        size: MathFontSize,
+        id: u16,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        self.save_equivalent(SavedKey::MathFamilyFont(family, size), global, |engine| {
-            let previous = engine.source_math_family_font(family, size);
-            (previous != id).then_some(SavedValue::MathFamilyFont(family, size, previous))
-        });
-        self.restore_math_family_font(family, size, id);
+        self.assign_equivalent(
+            SavedKey::MathFamilyFont(family, size),
+            global,
+            origin,
+            id,
+            |engine, &id| {
+                let previous = engine.source_math_family_font(family, size);
+                (previous != id).then_some(SavedValue::MathFamilyFont(family, size, previous))
+            },
+            |engine, id| engine.restore_math_family_font(family, size, id),
+        )
     }
     pub(super) fn select_font(
         &mut self,
@@ -837,7 +886,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        self.set_current_font(id, global);
+        self.set_current_font(id, global, origin)?;
         self.fonts.initialized = true;
         self.sync_font_measurements();
         if self.runtime.native_bootstrap && !self.in_box_builder() {
@@ -874,15 +923,25 @@ impl TexEngine<'_> {
             true,
             origin,
         )?;
-        self.set_current_font(id, self.effective_global(false));
-        Ok(())
+        self.set_current_font(id, self.effective_global(false), origin)
     }
-    fn set_current_font(&mut self, id: u16, global: bool) {
-        self.save_equivalent(SavedKey::Font, global, |engine| {
-            let previous = engine.fonts.current;
-            (previous != id).then_some(SavedValue::Font(previous))
-        });
-        self.fonts.current = id;
+    fn set_current_font(
+        &mut self,
+        id: u16,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.assign_equivalent(
+            SavedKey::Font,
+            global,
+            origin,
+            id,
+            |engine, &id| {
+                let previous = engine.fonts.current;
+                (previous != id).then_some(SavedValue::Font(previous))
+            },
+            |engine, id| engine.fonts.current = id,
+        )
     }
     pub(crate) fn selected_font_size(&self) -> i64 {
         self.fonts.fonts[usize::from(self.fonts.current)].size
@@ -1127,8 +1186,7 @@ impl TexEngine<'_> {
                 let family = self.read_math_font_family(origin)?;
                 self.consume_optional_equals()?;
                 let id = self.read_font_identity(origin)?;
-                self.assign_math_family_font(family, size, id, global);
-                Ok(())
+                self.assign_math_family_font(family, size, id, global, origin)
             }
             Command::Font => {
                 let target = self.next_nonspace_raw()?.ok_or_else(|| {
@@ -1138,7 +1196,7 @@ impl TexEngine<'_> {
                 let key = self.definition_key(target, "font definition")?;
                 // TeX binds the target to nullfont while it scans the filename
                 // and size, so recursive use cannot expand its old meaning.
-                self.assign_meaning(key, Meaning::Font(0), global);
+                self.assign_meaning(key, Meaning::Font(0), global, origin)?;
                 let identifier = match key {
                     Key::Control(id) if self.name(id).is_empty() => "FONT".into(),
                     Key::Control(id) => self.name(id).to_owned(),
@@ -1175,17 +1233,20 @@ impl TexEngine<'_> {
                     }
                 };
                 self.fonts.fonts[usize::from(id)].identifier = identifier;
-                self.assign_meaning(key, Meaning::Font(id), global);
-                Ok(())
+                self.assign_meaning(key, Meaning::Font(id), global, origin)
             }
             Command::Fontdimen => {
-                let parameter = self.scan_font_parameter(
+                let number = self.scan_integer(origin, super::MissingNumber::Recover)?;
+                let id = self.read_font_identity(origin)?;
+                let parameter = self.checked_font_parameter(
+                    id,
+                    number,
                     origin,
                     "only the most recently loaded font can gain parameters",
                 )?;
                 self.consume_optional_equals()?;
                 let value = self.read_dimension(origin)?;
-                if let Some((id, slot)) = parameter {
+                if let Some(slot) = parameter {
                     self.fonts.fonts[usize::from(id)].parameters[slot] = value;
                     if self.fonts.current == id {
                         self.sync_font_measurements();
@@ -1234,50 +1295,43 @@ impl TexEngine<'_> {
             origin,
         )
     }
-    pub(super) fn font_internal_dimension(
+    pub(super) fn font_character_dimension(
         &mut self,
-        token: TexToken,
-    ) -> Result<Option<i64>, CompileError> {
-        match self.primitive_meaning(token.kind) {
-            Some(Primitive::Font(
-                command @ (Command::Fontcharwd
-                | Command::Fontcharht
-                | Command::Fontchardp
-                | Command::Fontcharic),
-            )) => {
-                let id = self.read_font_identity(token.origin)?;
-                let code = self.read_font_character_code(token.origin)?;
-                let dimensions = self
-                    .queried_font_metrics(id, token.origin)?
-                    .and_then(|metrics| metrics.character_dimensions(code))
-                    .unwrap_or([0; 4]);
-                return Ok(Some(
-                    dimensions[match command {
-                        Command::Fontcharwd => 0,
-                        Command::Fontcharht => 1,
-                        Command::Fontchardp => 2,
-                        Command::Fontcharic => 3,
-                        _ => unreachable!(),
-                    }],
-                ));
-            }
-            Some(Primitive::Font(Command::Fontdimen)) => {}
-            _ => return Ok(None),
-        }
-        let parameter =
-            self.scan_font_parameter(token.origin, "font does not have the requested parameter")?;
-        Ok(Some(parameter.map_or(0, |(id, slot)| {
-            self.fonts.fonts[usize::from(id)].parameters[slot]
-        })))
+        id: u16,
+        metric: super::indexed::FontMetric,
+        index: i64,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        let code = self.font_character_code(index, origin)?;
+        let dimensions = self
+            .queried_font_metrics(id, origin)?
+            .and_then(|metrics| metrics.character_dimensions(code))
+            .unwrap_or([0; 4]);
+        Ok(dimensions[metric as usize])
     }
 
-    fn scan_font_parameter(
+    pub(super) fn font_parameter_value(
         &mut self,
+        id: u16,
+        number: i64,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        let parameter = self.checked_font_parameter(
+            id,
+            number,
+            origin,
+            "font does not have the requested parameter",
+        )?;
+        Ok(parameter.map_or(0, |slot| self.fonts.fonts[usize::from(id)].parameters[slot]))
+    }
+
+    fn checked_font_parameter(
+        &mut self,
+        id: u16,
+        number: i64,
         origin: Origin,
         unavailable: &'static str,
-    ) -> Result<Option<(u16, usize)>, CompileError> {
-        let number = self.scan_integer(origin, super::MissingNumber::Recover)?;
-        let id = self.read_font_identity(origin)?;
+    ) -> Result<Option<usize>, CompileError> {
         let index = usize::try_from(number).unwrap_or(0);
         let needs_extension = index > self.source_font_parameter_count(id);
         let cannot_extend = needs_extension && usize::from(id) + 1 != self.fonts.fonts.len();
@@ -1299,20 +1353,24 @@ impl TexEngine<'_> {
         if needs_extension {
             self.grow_font_parameters(id, index, origin)?;
         }
-        Ok(Some((id, index - 1)))
+        Ok(Some(index - 1))
     }
 
     /// These e-TeX primitives use scan_font_ident then scan_char_num: font
     /// aliases/family values do not select a font, and character codes are
     /// strictly font-local bytes, including when a font has no such slot.
-    fn read_font_character_code(&mut self, origin: Origin) -> Result<u8, CompileError> {
-        let value = self.read_integer(origin)?;
-        u8::try_from(value).map_err(|_| {
-            self.source_map.error(
+    fn font_character_code(&mut self, value: i64, origin: Origin) -> Result<u8, CompileError> {
+        match u8::try_from(value) {
+            Ok(code) => Ok(code),
+            Err(_) if self.runtime.active_error_recovery().is_some() => {
+                self.recover_integer_range_error(IntegerRangeError::Character(value), origin)?;
+                Ok(0)
+            }
+            Err(_) => Err(self.source_map.error(
                 origin,
                 format!("Bad character code ({value}): font character code must be 0..255"),
-            )
-        })
+            )),
+        }
     }
 
     fn queried_font_metrics(
@@ -1338,7 +1396,8 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<bool, CompileError> {
         let id = self.read_font_identity(origin)?;
-        let code = self.read_font_character_code(origin)?;
+        let index = self.scan_integer(origin, super::MissingNumber::Recover)?;
+        let code = self.font_character_code(index, origin)?;
         Ok(self
             .queried_font_metrics(id, origin)?
             .is_some_and(|metrics| metrics.glyph(code).is_some()))
@@ -1387,19 +1446,6 @@ impl TexEngine<'_> {
         params.resize(index, 0);
         self.fonts.parameter_slots += added;
         Ok(())
-    }
-    pub(super) fn font_internal_integer(
-        &mut self,
-        command: Command,
-        origin: Origin,
-    ) -> Result<i64, CompileError> {
-        let id = self.read_font_identity(origin)?;
-        let font = &self.fonts.fonts[usize::from(id)];
-        Ok(if command == Command::Hyphenchar {
-            font.hyphenchar
-        } else {
-            font.skewchar
-        })
     }
     pub(super) fn expand_font_value(&mut self, token: TexToken) -> Result<bool, CompileError> {
         let id = self.font_identity_value(token)?;

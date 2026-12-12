@@ -345,31 +345,43 @@ impl TexEngine<'_> {
         }
     }
 
-    fn set_paragraph_shape(&mut self, value: Rc<[(i64, i64)]>, global: bool) {
-        self.save_equivalent(SavedKey::Parshape, global, |engine| {
-            let previous = &engine.boxes.paragraphs.shape;
-            (!(previous.is_empty() && value.is_empty()))
-                .then(|| SavedValue::Parshape(Rc::clone(previous)))
-        });
-        self.boxes.paragraphs.shape = value;
+    fn set_paragraph_shape(
+        &mut self,
+        value: Rc<[(i64, i64)]>,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.assign_equivalent(
+            SavedKey::Parshape,
+            global,
+            origin,
+            value,
+            |engine, value| {
+                let previous = &engine.boxes.paragraphs.shape;
+                (!(previous.is_empty() && value.is_empty()))
+                    .then(|| SavedValue::Parshape(Rc::clone(previous)))
+            },
+            |engine, value| engine.boxes.paragraphs.shape = value,
+        )
     }
 
-    pub(super) fn normal_source_paragraph(&mut self) {
+    pub(super) fn normal_source_paragraph(&mut self, origin: Origin) -> Result<(), CompileError> {
         if self.count_value(41019) != 0 {
-            self.set_count_value(41019, 0, false);
+            self.set_count_value(41019, 0, false, origin)?;
         }
         if self.measurement_value(RegisterKind::Dimen, 42012).width != 0 {
-            self.set_dimension_value(42012, 0, false);
+            self.set_dimension_value(42012, 0, false, origin)?;
         }
         if self.count_value(41036) != 1 {
-            self.set_count_value(41036, 1, false);
+            self.set_count_value(41036, 1, false, origin)?;
         }
         if !self.boxes.paragraphs.shape.is_empty() {
-            self.set_paragraph_shape(Rc::from([]), false);
+            self.set_paragraph_shape(Rc::from([]), false, origin)?;
         }
         if self.boxes.paragraphs.penalties[PenaltyKind::Interline as usize].is_some() {
-            self.set_paragraph_penalties(PenaltyKind::Interline, None, false);
+            self.set_paragraph_penalties(PenaltyKind::Interline, None, false, origin)?;
         }
+        Ok(())
     }
 
     pub(super) fn execute_paragraph_command(
@@ -405,8 +417,7 @@ impl TexEngine<'_> {
                 for _ in 0..count {
                     shape.push((self.read_dimension(origin)?, self.read_dimension(origin)?));
                 }
-                self.set_paragraph_shape(shape.into(), self.effective_global(global));
-                Ok(())
+                self.set_paragraph_shape(shape.into(), self.effective_global(global), origin)
             }
             Command::Prevgraf => {
                 self.consume_optional_equals()?;
@@ -432,7 +443,7 @@ impl TexEngine<'_> {
                     .last()
                     .is_none_or(|builder| builder.kind != BoxKind::Horizontal)
                 {
-                    self.normal_source_paragraph();
+                    self.normal_source_paragraph(origin)?;
                     self.request_page_build();
                 }
                 Ok(())
@@ -711,7 +722,7 @@ impl TexEngine<'_> {
         if !builder.nodes.is_empty() {
             self.break_source_paragraph(builder, &mut paragraph, false, origin)?;
         }
-        self.normal_source_paragraph();
+        self.normal_source_paragraph(origin)?;
         self.reset_paragraph_errors();
         self.request_page_build();
         Ok(())

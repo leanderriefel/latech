@@ -1313,6 +1313,10 @@ const BUILTINS: &[(&str, &str)] = &[
         "Read or assign the scoped overfull-box marker width. TeX overfull-box marker rendering is not implemented.",
     ),
     (
+        "let",
+        "Copy a token's current meaning to a control sequence. Later changes to the original do not change the copy.",
+    ),
+    (
         "futurelet",
         "Snapshot the next token's meaning for lookahead.",
     ),
@@ -2097,6 +2101,12 @@ fn definition_category(document: &Document, span: Span) -> &'static str {
     binding_category(&document.text, &document.syntax, span)
 }
 
+// A direct command's source range includes its escape character. For
+// \csname syntax the range covers just the name between the two commands.
+fn constructed_control(text: &str, span: Span) -> bool {
+    text.as_bytes().get(span.start) != Some(&b'\\')
+}
+
 fn binding_command<'a>(text: &'a str, syntax: &SyntaxTree, span: Span) -> Option<&'a str> {
     let before = syntax
         .tokens
@@ -2106,6 +2116,9 @@ fn binding_command<'a>(text: &'a str, syntax: &SyntaxTree, span: Span) -> Option
         .rev()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
     let mut token = previous.next()?;
+    if &text[token.span.start..token.span.end] == "\\csname" && constructed_control(text, span) {
+        token = previous.next()?;
+    }
     if token.kind == TokenKind::OpenBrace {
         token = previous.next()?;
     }
@@ -2117,6 +2130,10 @@ fn binding_command<'a>(text: &'a str, syntax: &SyntaxTree, span: Span) -> Option
 
 fn binding_category(text: &str, syntax: &SyntaxTree, span: Span) -> &'static str {
     match binding_command(text, syntax, span) {
+        Some("\\let") => "Control sequence alias",
+        Some("\\def" | "\\gdef" | "\\edef" | "\\xdef") if constructed_control(text, span) => {
+            "Constructed control sequence"
+        }
         Some("\\font") => "Font control sequence",
         Some("\\newbox") => "Box register",
         Some("\\DeclareMathOperator") => "Math operator",
@@ -2134,6 +2151,14 @@ fn hover(
     };
     if let Some(index) = document.symbol_at(offset) {
         let s = &document.syntax.symbols[index];
+        let control_name = || {
+            let spelling = &document.text[s.span.start..s.span.end];
+            if constructed_control(&document.text, s.span) {
+                format!("\\csname {spelling}\\endcsname")
+            } else {
+                spelling.to_owned()
+            }
+        };
         let site = if matches!(
             s.kind,
             SymbolKind::MacroReference
@@ -2147,16 +2172,16 @@ fn hover(
         let mut text = match s.kind {
             SymbolKind::MacroDefinition => {
                 format!(
-                    "{} `\\{}` defined here (raw source)",
+                    "{} `{}` defined here (raw source)",
                     definition_category(document, s.span),
-                    s.name.trim_start_matches('\\')
+                    control_name()
                 )
             }
             SymbolKind::MacroReference => {
                 let category = site
                     .as_ref()
                     .map_or("Control sequence", |(category, _)| *category);
-                format!("{category} `\\{}`", s.name.trim_start_matches('\\'))
+                format!("{category} `{}`", control_name())
             }
             SymbolKind::LabelDefinition => format!("Label `{}` defined here", s.name),
             SymbolKind::LabelReference => format!("Reference to label `{}`", s.name),
@@ -2171,6 +2196,19 @@ fn hover(
             && let Some(docs) = command_docs(s.name.trim_start_matches('\\'))
         {
             text.push_str(&format!("\n\n{docs}"));
+        }
+        let definition = match s.kind {
+            SymbolKind::MacroDefinition => Some(s),
+            SymbolKind::MacroReference => s.target.map(|id| &document.syntax.symbols[id]),
+            _ => None,
+        };
+        if let Some(definition) = definition
+            && let Some(value) = document.syntax.let_source(&document.text, definition.span)
+        {
+            let source = &document.text[value.start..value.end];
+            text.push_str(&format!(
+                "\n\nRaw `\\let` declaration. When executed, it copies the meaning of `{source}` at the declaration."
+            ));
         }
         return json!({ "contents": {"kind": "markdown", "value": text}, "range": document.range(s.span) });
     }
@@ -2224,30 +2262,58 @@ fn completion(
         return json!([]);
     }
     let scope = scope_at(document, offset);
-    let command = document.syntax.tokens.iter().find_map(|t| {
-        (t.kind == TokenKind::Command && t.span.start < offset && offset <= t.span.end)
-            .then(|| (&document.text[t.span.start + 1..offset], t.span))
-    });
+    let command = document
+        .syntax
+        .tokens
+        .iter()
+        .find_map(|t| {
+            (t.kind == TokenKind::Command && t.span.start < offset && offset <= t.span.end)
+                .then(|| (&document.text[t.span.start + 1..offset], t.span))
+        })
+        .or_else(|| {
+            document.syntax.symbols.iter().find_map(|s| {
+                (s.kind == SymbolKind::MacroReference
+                    && s.span.start <= offset
+                    && offset <= s.span.end
+                    && constructed_control(&document.text, s.span))
+                .then(|| (&document.text[s.span.start..offset], s.span))
+            })
+        });
     let mut items = Vec::new();
     if let Some((prefix, span)) = command {
         let Some(range) = document.range(span) else {
             return json!([]);
         };
-        // Stable label deduplication keeps the first visible definition.
-        for s in &document.syntax.symbols {
+        let in_csname = constructed_control(&document.text, span);
+        // Stable label deduplication keeps the most recent visible definition.
+        for s in document.syntax.symbols.iter().rev() {
             if s.kind == SymbolKind::MacroDefinition
                 && s.span.start < offset
                 && scope_contains(document, s.scope, scope)
             {
-                let name = s.name.trim_start_matches('\\');
+                let name = s.name.strip_prefix('\\').unwrap_or(&s.name);
+                // A punctuation-bearing name needs \csname syntax. A direct
+                // command edit would terminate at the first non-letter.
+                if in_csname != constructed_control(&document.text, s.span)
+                    && !name.bytes().all(|byte| byte.is_ascii_alphabetic())
+                {
+                    continue;
+                }
                 if name.starts_with(prefix) {
-                    let label = format!("\\{name}");
+                    let label = if in_csname {
+                        name.to_owned()
+                    } else {
+                        s.name.clone()
+                    };
                     items.push(
                         json!({"label": label, "kind": 3, "detail": format!("Document {} (raw source)", definition_category(document, s.span).to_lowercase()),
                         "textEdit": {"range": range, "newText": label}}),
                     );
                 }
             }
+        }
+        if in_csname {
+            return sorted_completions(items);
         }
         add_imports(
             SymbolKind::MacroDefinition,
@@ -2346,6 +2412,10 @@ fn completion(
             }
         }
     }
+    sorted_completions(items)
+}
+
+fn sorted_completions(mut items: Vec<Value>) -> Value {
     items.sort_by(|a, b| {
         a.get("label")
             .and_then(Value::as_str)

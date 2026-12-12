@@ -89,7 +89,7 @@ impl Config {
         target: Target,
         input: OsString,
         mut args: impl Iterator<Item = OsString>,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Result<(Self, crate::texmf::TreePaths), Box<dyn Error>> {
         let input = PathBuf::from(input);
         let mut value = Self {
             output: input.with_extension(target.extension()),
@@ -266,8 +266,7 @@ impl Config {
                 return Err("--eps requires --backend dvips".into());
             }
         }
-        value.trees = tree_paths.load()?;
-        Ok(value)
+        Ok((value, tree_paths))
     }
 }
 
@@ -377,17 +376,13 @@ fn include_initialization<'a>(
         .map(|init| (&init.map, first_initialization_output))
 }
 
-pub(super) fn run(
-    target: Target,
-    mut args: impl Iterator<Item = OsString>,
-) -> Result<ExitCode, Box<dyn Error>> {
-    let help = target.help();
-    let input = args.next().ok_or(help)?;
-    if input == "--help" || input == "-h" {
-        print!("{help}{}", super::INTERACTION_HELP);
-        return Ok(ExitCode::SUCCESS);
-    }
-    let mut config = Config::parse(target, input, args)?;
+struct Prepared {
+    files: LocalFiles,
+    source: Option<latech_core::InputSnapshot>,
+    initialized: Option<Initialized>,
+}
+
+fn prepare(config: &mut Config) -> Result<Prepared, Box<dyn Error>> {
     config.input = fs::canonicalize(&config.input)?;
     if let Some(path) = &mut config.init {
         *path = fs::canonicalize(&path)?;
@@ -411,13 +406,44 @@ pub(super) fn run(
     for root in &config.roots {
         files.add_root(root.clone());
     }
-    for tree in &config.trees {
-        files.add_texmf_tree(Rc::clone(tree));
-    }
     for path in &config.managed {
         files.manage_output(&parent.join(path))?;
     }
-    let initialized = initialize(&config, &mut files)?;
+    let initialized = initialize(config, &mut files)?;
+    Ok(Prepared {
+        files,
+        source,
+        initialized,
+    })
+}
+
+pub(super) fn run(
+    target: Target,
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<ExitCode, Box<dyn Error>> {
+    let help = target.help();
+    let input = args.next().ok_or(help)?;
+    if input == "--help" || input == "-h" {
+        print!("{help}{}", super::INTERACTION_HELP);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (mut config, paths) = Config::parse(target, input, args)?;
+    // A saved snapshot is self-contained. Fresh initialization can read the trees.
+    let Prepared {
+        mut files,
+        source,
+        initialized,
+    } = if config.format.is_some() && !paths.paths().is_empty() {
+        let (trees, prepared) = paths.load_alongside(|| prepare(&mut config))?;
+        config.trees = trees;
+        prepared?
+    } else {
+        config.trees = paths.load()?;
+        prepare(&mut config)?
+    };
+    for tree in &config.trees {
+        files.add_texmf_tree(Rc::clone(tree));
+    }
     let mode = initialized.as_ref().map_or_else(
         || config.input_mode.unwrap_or_default(),
         |init| init.format.input_mode(),

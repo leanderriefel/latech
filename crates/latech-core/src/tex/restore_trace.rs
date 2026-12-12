@@ -1,4 +1,4 @@
-//! Print an equivalent after the group save stack restores or retains it.
+//! Render current values for assignment and group restoration traces.
 
 use super::boxes::{BoxKind, GlueSign, TexBox};
 use super::diagnostics::diagnostic_literal_lf;
@@ -18,14 +18,13 @@ const INTEGER_PARAMETERS: [&str; 6] = [
 ];
 
 impl TexEngine<'_> {
-    pub(super) fn report_restoration(
+    pub(super) fn report_equivalent(
         &mut self,
         key: SavedKey,
-        restoring: bool,
+        action: &'static str,
         origin: Origin,
     ) -> Result<(), CompileError> {
         let escape = self.escape_prefix();
-        let action = if restoring { "restoring" } else { "retaining" };
         let equivalent = match key {
             SavedKey::Meaning(key) => {
                 let token = key.token();
@@ -43,9 +42,12 @@ impl TexEngine<'_> {
                 format!("{name}={}", self.count_value(index))
             }
             SavedKey::Toks(index) => {
-                let name = self.equivalent_name(&escape, "toks", index, |primitive| {
-                    matches!(primitive, Primitive::Parameter(command) if command.token_index() == Some(index))
-                });
+                let name =
+                    self.equivalent_name(&escape, "toks", index, |primitive| match primitive {
+                        Primitive::Parameter(command) => command.token_index() == Some(index),
+                        Primitive::Box(command) => command.token_parameter() == Some(index),
+                        _ => false,
+                    });
                 let mut text = format!("{name}=");
                 let value = self.tok_value(index);
                 self.append_abbreviated_tokens(
@@ -121,15 +123,16 @@ impl TexEngine<'_> {
                 let value = self.boxes.registers.get(&index);
                 let value =
                     value.map_or_else(|| "void".into(), |value| box_description(value, &escape));
-                return self.queue_execution_diagnostic_trace(
+                return self.report_traced_diagnostic(
                     format!("{{{action} {escape}box{index}={value}}}"),
+                    false,
                     origin,
                 );
             }
             SavedKey::MeasurementFont => return Ok(()),
         };
         let equivalent = diagnostic_literal_lf(equivalent, self.integer_parameters[5]);
-        self.queue_execution_diagnostic_trace(format!("{{{action} {equivalent}}}"), origin)
+        self.report_traced_diagnostic(format!("{{{action} {equivalent}}}"), false, origin)
     }
 
     fn equivalent_name(

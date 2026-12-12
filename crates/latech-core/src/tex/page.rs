@@ -546,7 +546,7 @@ impl TexEngine<'_> {
                 .builder
                 .prepend_remainder(page.remainder)
                 .map_err(|error| self.source_map.error(error.origin, error.message))?;
-            self.set_count_value(OUTPUT_PENALTY, page.output_penalty, true);
+            self.set_count_value(OUTPUT_PENALTY, page.output_penalty, true, origin)?;
             self.ensure_void_output_box(BoxError::OccupiedOutput, origin)?;
             let (nodes, held) = self.extract_page_insertions(page.page, page.insertions, origin)?;
             self.page.builder.set_insert_penalties(held.len() as i64);
@@ -607,9 +607,9 @@ impl TexEngine<'_> {
         self.page.output_mode_entry = self.current_mode_entry();
         self.page.output_prevdepth = IGNORE_DEPTH;
         self.page.output_prev_graf = 0;
-        self.begin_group(GroupEntry::Output, origin);
+        self.begin_group(GroupEntry::Output, origin)?;
         // normal_paragraph uses local internal assignments, independent of globaldefs.
-        self.normal_source_paragraph();
+        self.normal_source_paragraph(origin)?;
         let name = self.intern("output");
         let trace = self.record_expansion_trace(origin, hook[0].origin, name)?;
         let mut tokens = Vec::new();
@@ -658,11 +658,13 @@ impl TexEngine<'_> {
                 .ok_or_else(error)?;
             // A brace backed up by a number scan ends its own input list.
             // TeX resumes the pending output text in the enclosing mode.
-            let backed = self.diagnostic_backup.is_some()
-                || matches!(
-                    self.diagnostic_frame,
-                    Some(InputFrame::BackedUp { .. } | InputFrame::BackedList { .. })
-                );
+            let backed = matches!(
+                self.diagnostic_backup,
+                Some(super::SingleTokenContext::Reread(_))
+            ) || matches!(
+                self.diagnostic_frame,
+                Some(InputFrame::BackedUp { .. } | InputFrame::BackedList { .. })
+            );
             if !backed {
                 self.report_unbalanced_output(recovery, origin)?;
                 // Discard the rest of the current list without expansion.
@@ -675,6 +677,7 @@ impl TexEngine<'_> {
                                 | InputFrame::Body { .. }
                                 | InputFrame::Argument { .. }
                                 | InputFrame::Replay { .. }
+                                | InputFrame::EveryEof { .. }
                                 | InputFrame::BackedList { .. }
                         )
                     ) || self.next_raw()?.is_none()

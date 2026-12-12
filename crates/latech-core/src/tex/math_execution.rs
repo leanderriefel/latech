@@ -86,11 +86,11 @@ struct FinishedMath {
     list: Option<Vec<MathNode>>,
 }
 
-struct IncompleteFraction {
-    numerator: Vec<MathNode>,
-    thickness: Option<i64>,
-    left: MathDelimiter,
-    right: MathDelimiter,
+pub(super) struct IncompleteFraction {
+    pub(super) numerator: Vec<MathNode>,
+    pub(super) thickness: Option<i64>,
+    pub(super) left: MathDelimiter,
+    pub(super) right: MathDelimiter,
     origin: Origin,
 }
 #[derive(Default)]
@@ -108,7 +108,7 @@ pub(super) struct Activity<'a> {
     pub(super) display: bool,
     pub(super) prefix: &'a [MathNode],
     pub(super) nodes: &'a [MathNode],
-    pub(super) numerator: Option<(&'a [MathNode], Option<i64>)>,
+    pub(super) fraction: Option<&'a IncompleteFraction>,
 }
 
 impl Frame {
@@ -118,10 +118,7 @@ impl Frame {
             display,
             prefix: &self.prefix,
             nodes: &self.nodes,
-            numerator: self
-                .fraction
-                .as_ref()
-                .map(|fraction| (fraction.numerator.as_slice(), fraction.thickness)),
+            fraction: self.fraction.as_ref(),
         }
     }
 }
@@ -730,8 +727,8 @@ impl TexEngine<'_> {
     }
 
     fn begin_math_shift(&mut self, entry: GroupEntry, origin: Origin) -> Result<(), CompileError> {
-        self.begin_group(entry, origin);
-        self.set_count_value(FAM, -1, false);
+        self.begin_group(entry, origin)?;
+        self.set_count_value(FAM, -1, false, origin)?;
         if self.math.equation.is_none() {
             self.math.nodes = 0;
         }
@@ -1169,7 +1166,7 @@ impl TexEngine<'_> {
         })?;
         // WEB push_math precedes scan_left_brace: expandable opening tokens
         // observe group 13 and its independent internal math nest.
-        self.begin_group(GroupEntry::MathChoice(branch), origin);
+        self.begin_group(GroupEntry::MathChoice(branch), origin)?;
         self.math.frames.push(Frame {
             mode_entry: self.current_mode_entry(),
             prefix: Vec::new(),
@@ -1228,7 +1225,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "unable to allocate math group")
         })?;
-        self.begin_group(GroupEntry::MathGroup, origin);
+        self.begin_group(GroupEntry::MathGroup, origin)?;
         self.math.frames.push(Frame {
             mode_entry: self.current_mode_entry(),
             prefix: Vec::new(),
@@ -1459,7 +1456,7 @@ impl TexEngine<'_> {
                 middle: side == MathFenceSide::Middle,
             },
             origin,
-        );
+        )?;
         self.math.frames.push(Frame {
             mode_entry: self.current_mode_entry(),
             prefix,

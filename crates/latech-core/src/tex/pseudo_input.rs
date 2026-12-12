@@ -8,7 +8,7 @@ pub(super) struct Input {
     pub(super) physical_source: usize,
     pub(super) line: usize,
     pub(super) line_start: usize,
-    traced: bool,
+    pub(super) traced: bool,
 }
 
 impl Input {
@@ -107,17 +107,8 @@ impl TexEngine<'_> {
         );
         self.push_file_input(InputSnapshot { path, text }, Some(input), None, origin)?;
         if traced {
-            self.queue_execution_diagnostic_trace("( ".into(), origin)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn trace_pseudo_input_end(&mut self) -> Result<(), CompileError> {
-        if self.pseudo_input.as_ref().is_some_and(|input| input.traced) {
-            let call = self.source_map.sources[self.source_index]
-                .included_from
-                .expect("pseudo-file has a scantokens call");
-            self.queue_execution_diagnostic_trace(")".into(), call)?;
+            self.charge_printed_diagnostic(2, origin)?;
+            self.queue_input_boundary(origin, super::input_transcript::Boundary::Open(" "))?;
         }
         Ok(())
     }

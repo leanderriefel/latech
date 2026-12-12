@@ -106,6 +106,21 @@ For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), cop
 
 The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
+## Labeled arrows and accents
+
+Pass `A \xrightarrow[b]{f} B` to `renderMath` as a raw string for an arrow
+with an upper label and an optional lower label. The renderer measures
+both labels before stretching the shaft. The 19 commands include left and
+right arrows, double arrows, hooks, harpoons, two-headed arrows, mapsto,
+`\xlongequal` and `\xtofrom`.
+
+Horizontal accents include `\widecheck`, `\mathring`, `\utilde`,
+`\overgroup`, `\undergroup`, `\overbracket`, `\underbracket`,
+`\Overrightarrow`, `\overleftharpoon` and `\overrightharpoon`.
+For `\overlinesegment` and `\underlinesegment`, SVG and raster output draw
+the end caps. MathML uses `⊢⊣` for the segment and depends on the viewer's
+font and layout.
+
 ## Create and save a TeX format
 
 `engine.makeSourceFormat(request)` runs TeX initialization through `\dump` in

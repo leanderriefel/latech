@@ -26,6 +26,45 @@ pub(super) enum ModeEntry {
     Pseudo(usize),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PackingLocation {
+    Explicit,
+    Paragraph(ModeEntry),
+    Alignment(ModeEntry),
+}
+
+pub(super) enum PackingProblem {
+    Overfull(i64),
+    Tight(i64),
+    Stretched(i64),
+    Directions { missing: usize, extra: usize },
+}
+
+impl PackingProblem {
+    fn title(self, kind: BoxKind) -> String {
+        let (name, dimension) = match kind {
+            BoxKind::Horizontal => (r"\hbox", "wide"),
+            BoxKind::Vertical | BoxKind::Top => (r"\vbox", "high"),
+        };
+        match self {
+            Self::Overfull(excess) => {
+                format!(
+                    "Overfull {name} ({}pt too {dimension})",
+                    print_scaled(excess)
+                )
+            }
+            Self::Tight(badness) => format!("Tight {name} (badness {badness})"),
+            Self::Stretched(badness) => {
+                let kind = if badness > 100 { "Underfull" } else { "Loose" };
+                format!("{kind} {name} (badness {badness})")
+            }
+            Self::Directions { missing, extra } => {
+                format!(r"\endL or \endR problem ({missing} missing, {extra} extra)")
+            }
+        }
+    }
+}
+
 impl TexEngine<'_> {
     pub(super) fn current_mode_entry(&self) -> ModeEntry {
         if let Some(input) = &self.pseudo_input {
@@ -56,37 +95,49 @@ impl TexEngine<'_> {
         }
     }
 
-    pub(super) fn report_direction_problems(
+    pub(super) fn report_packing_problem(
         &mut self,
         value: &TexBox,
-        missing: usize,
-        extra: usize,
-        paragraph: Option<ModeEntry>,
-        origin: Origin,
+        problem: PackingProblem,
+        location: PackingLocation,
+        pending_ends: usize,
     ) -> Result<(), CompileError> {
+        let problem = problem.title(value.kind);
         let mut preview = ListDisplay::new(self);
         let mut details = ListDisplay::new(self);
-        let line = self.line_at_checkpoint(self.input_line_checkpoint());
-        let location = if self.page.output_active {
-            r"has occurred while \output is active".to_owned()
-        } else if let Some(start) = paragraph.and_then(|entry| self.mode_entry_line(entry)) {
-            format!("in paragraph at lines {start}--{line}")
-        } else {
-            format!("detected at line {line}")
+        let start = match location {
+            PackingLocation::Explicit => None,
+            PackingLocation::Paragraph(entry) => {
+                self.mode_entry_line(entry).map(|line| ("paragraph", line))
+            }
+            PackingLocation::Alignment(entry) => {
+                self.mode_entry_line(entry).map(|line| ("alignment", line))
+            }
         };
-        preview.text =
-            format!(r"\endL or \endR problem ({missing} missing, {extra} extra) {location}");
-        preview
-            .node_line()
-            .and_then(|_| preview.short_list(&value.nodes, &mut 0))
-            .and_then(|_| details.single_box(value))
+        let line = self.line_at_checkpoint(self.input_line_checkpoint());
+        preview.text = if self.page.output_active {
+            format!(r"{problem} has occurred while \output is active")
+        } else if let Some((kind, start)) = start {
+            format!("{problem} in {kind} at lines {start}--{line}")
+        } else {
+            format!("{problem} detected at line {line}")
+        };
+        let nodes = value.diagnostic_nodes(pending_ends);
+        let summary = if value.kind == BoxKind::Horizontal {
+            preview
+                .node_line()
+                .and_then(|_| preview.short_list(nodes.clone(), &mut 0))
+        } else {
+            Ok(())
+        };
+        summary
+            .and_then(|_| details.single_box_nodes(value, nodes))
             .map_err(|_| {
                 self.source_map
-                    .error(origin, "TeX list diagnostic exceeds 1 MiB")
+                    .error(value.origin, "TeX list diagnostic exceeds 1 MiB")
             })?;
         let (preview, details) = (preview.text, details.text);
-        self.report_traced_diagnostic(preview, true, origin)?;
-        self.report_traced_diagnostic(details, false, origin)
+        self.report_packing_trace(value, preview, details)
     }
 
     pub(super) fn execute_list_show(
@@ -219,11 +270,19 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
     }
 
     fn single_box(&mut self, value: &TexBox) -> fmt::Result {
+        self.single_box_nodes(value, value.nodes.iter())
+    }
+
+    fn single_box_nodes<'a>(
+        &mut self,
+        value: &TexBox,
+        nodes: impl Iterator<Item = &'a BoxNode>,
+    ) -> fmt::Result {
         if self.depth < 0 {
             self.write_str(" []")
         } else {
             self.node_line()?;
-            self.box_value(value, 0)
+            self.box_value_nodes(value, 0, nodes)
         }
     }
 
@@ -406,7 +465,11 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         self.write_str(name)
     }
 
-    fn short_list(&mut self, nodes: &[BoxNode], font: &mut u16) -> fmt::Result {
+    fn short_list<'a>(
+        &mut self,
+        nodes: impl Iterator<Item = &'a BoxNode>,
+        font: &mut u16,
+    ) -> fmt::Result {
         for node in nodes {
             match node {
                 BoxNode::Glyph(glyph) => {
@@ -432,8 +495,8 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                     self.write_char('$')?
                 }
                 BoxNode::Discretionary { pre, post, .. } => {
-                    self.short_list(pre, font)?;
-                    self.short_list(post, font)?;
+                    self.short_list(pre.iter(), font)?;
+                    self.short_list(post.iter(), font)?;
                 }
                 BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {}
                 _ => self.write_str("[]")?,
@@ -662,6 +725,15 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
     }
 
     fn box_value(&mut self, value: &TexBox, shift: i64) -> fmt::Result {
+        self.box_value_nodes(value, shift, value.nodes.iter())
+    }
+
+    fn box_value_nodes<'a>(
+        &mut self,
+        value: &TexBox,
+        shift: i64,
+        nodes: impl Iterator<Item = &'a BoxNode>,
+    ) -> fmt::Result {
         self.escaped(if value.unresolved_alignment {
             "unsetbox"
         } else if value.kind == BoxKind::Horizontal {
@@ -706,7 +778,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         if value.is_display() {
             self.write_str(", display")?;
         }
-        self.nested('.', |display| display.nodes(value.nodes.iter()))
+        self.nested('.', |display| display.nodes(nodes))
     }
 
     fn glue(&mut self, spec: Glue, unit: &str) -> fmt::Result {

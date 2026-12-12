@@ -107,6 +107,7 @@ pub(super) struct ReadContext {
     pub(super) source: SourceText,
     pub(super) cursor: usize,
     pub(super) input_line: Option<InputLine>,
+    pub(super) endline_consumed: bool,
     pub(super) pseudo_input: Option<Box<super::pseudo_input::Input>>,
 }
 
@@ -125,15 +126,16 @@ pub(super) struct State {
     file_ids: HashMap<String, usize>,
     bytes: usize,
     captured_traces: HashSet<u32>,
+    trace_lines: HashMap<usize, (usize, i64)>,
     output_expansion_depth: usize,
 }
 
-/// A conditional can outlive its input file. Save the active line without
+/// Groups and conditionals can outlive their input files. Save the active line without
 /// counting preceding lines on the normal expansion path.
 #[derive(Clone, Copy)]
 pub(super) enum InputLineCheckpoint {
     Physical { source: usize, end: usize },
-    Pseudo(i64),
+    Known(i64),
 }
 
 impl TexEngine<'_> {
@@ -238,7 +240,9 @@ impl TexEngine<'_> {
 
     pub(super) fn input_line_checkpoint(&self) -> InputLineCheckpoint {
         if let Some(input) = &self.pseudo_input {
-            InputLineCheckpoint::Pseudo(input.line as i64)
+            InputLineCheckpoint::Known(input.line as i64)
+        } else if self.input_line.is_none() && self.synthetic_eof_line() {
+            InputLineCheckpoint::Known(self.line_from(self.source_index, self.cursor, (0, 1)) + 1)
         } else {
             InputLineCheckpoint::Physical {
                 source: self.source_index,
@@ -247,9 +251,29 @@ impl TexEngine<'_> {
         }
     }
 
+    // Tracing can visit every group on a long input. Scan newly read bytes
+    // once per source and keep the resolved line for the matching exit.
+    pub(super) fn resolve_trace_line(
+        &mut self,
+        checkpoint: InputLineCheckpoint,
+    ) -> InputLineCheckpoint {
+        let InputLineCheckpoint::Physical { source, end } = checkpoint else {
+            return checkpoint;
+        };
+        let start = self
+            .streams
+            .trace_lines
+            .get(&source)
+            .copied()
+            .unwrap_or((0, 1));
+        let line = self.line_from(source, end, start);
+        self.streams.trace_lines.insert(source, (end, line));
+        InputLineCheckpoint::Known(line)
+    }
+
     pub(super) fn line_at_checkpoint(&self, checkpoint: InputLineCheckpoint) -> i64 {
         match checkpoint {
-            InputLineCheckpoint::Pseudo(number) => number,
+            InputLineCheckpoint::Known(number) => number,
             InputLineCheckpoint::Physical { source, end } => self.line_from(source, end, (0, 1)),
         }
     }
@@ -263,7 +287,7 @@ impl TexEngine<'_> {
         let mut positions = HashMap::new();
         entries
             .map(|entry| match entry {
-                InputLineCheckpoint::Pseudo(number) => number,
+                InputLineCheckpoint::Known(number) => number,
                 InputLineCheckpoint::Physical { source, end } => {
                     let position = positions.entry(source).or_insert((0, 1));
                     let line = self.line_from(source, end, *position);
@@ -337,8 +361,7 @@ impl TexEngine<'_> {
             Command::Newlinechar => {
                 self.consume_optional_equals()?;
                 let value = self.scan_integer(origin, MissingNumber::Recover)?;
-                self.set_integer_parameter(5, value, self.effective_global(global));
-                Ok(())
+                self.set_integer_parameter(5, value, self.effective_global(global), origin)
             }
             Command::Immediate => {
                 let Some((next, frozen)) = self.next_expanded_token()? else {
@@ -620,8 +643,8 @@ impl TexEngine<'_> {
                 definition: target.origin,
             })),
             global,
-        );
-        Ok(())
+            origin,
+        )
     }
 
     fn stream_read_tokens(
@@ -737,6 +760,7 @@ impl TexEngine<'_> {
                     source: std::mem::replace(&mut self.source, text.clone()),
                     cursor: self.cursor,
                     input_line: self.input_line,
+                    endline_consumed: self.synthetic_endline_consumed,
                     pseudo_input: self.pseudo_input.take(),
                 });
                 let saved = (
@@ -744,7 +768,6 @@ impl TexEngine<'_> {
                     self.source_limit,
                     self.source_index,
                     self.line_state,
-                    self.synthetic_endline_consumed,
                 );
                 self.source_base = base;
                 self.source_limit = next;
@@ -826,8 +849,8 @@ impl TexEngine<'_> {
                     self.source_limit,
                     self.source_index,
                     self.line_state,
-                    self.synthetic_endline_consumed,
                 ) = saved;
+                self.synthetic_endline_consumed = parent.endline_consumed;
                 scanned?;
             }
             stream.cursor = next;

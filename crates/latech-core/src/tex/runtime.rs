@@ -250,9 +250,7 @@ impl TexEngine<'_> {
             clock.time() / 60,
             clock.time() % 60,
         );
-        for (index, value) in self.runtime.job_clock_values() {
-            self.assign_count_value(index, value, true);
-        }
+        self.counts.extend(self.runtime.job_clock_values());
     }
     pub(super) fn register_runtime_primitives(&mut self) {
         for (name, command) in [
@@ -531,7 +529,10 @@ impl TexEngine<'_> {
                 return self.push_decimal(value, origin);
             }
             Command::Creationdate => self.runtime.creation_date.clone(),
-            Command::Etexrevision => ".0".to_owned(),
+            // This identifies the e-TeX language target, including the 2.6
+            // directional paragraph and hyphenation behavior. It belongs to
+            // the executing engine, independently of the format's capture date.
+            Command::Etexrevision => ".6".to_owned(),
             Command::Pdftexrevision => "29".to_owned(),
             Command::Pdftexbanner => concat!(
                 "This is Latech ",

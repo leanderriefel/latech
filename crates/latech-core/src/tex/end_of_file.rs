@@ -15,16 +15,23 @@
 //! Reference: https://tug.ctan.org/systems/doc/etex/etex_ref.html
 
 use super::parameters::Command;
-use super::{Key, MAX_INPUT_SNAPSHOTS, Meaning, Primitive, TexEngine};
+use super::{InputFrame, Key, MAX_INPUT_SNAPSHOTS, Meaning, Primitive, TexEngine};
 use crate::{CompileError, Origin, Span};
 
 // User token registers stop at 32767. The other private token indices are
 // everyhbox=40030, everyvbox=40031, and everyjob=45000.
 const EVERY_EOF_INDEX: u16 = 45001;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileEnd {
+    Pending,
+    Closed,
+    SyntheticLine,
+}
+
 #[derive(Default)]
 pub(super) struct State {
-    completed: Vec<bool>,
+    files: Vec<FileEnd>,
     disabled: bool,
     forced_pending: bool,
 }
@@ -58,19 +65,28 @@ impl TexEngine<'_> {
             return false;
         }
         self.end_of_file.forced_pending = false;
-        self.suppress_end_of_file_hook();
+        self.mark_file_closed();
         true
     }
 
-    /// Call when pending \endinput actually forces the current input to close,
-    /// not when the primitive sets that global pending flag.
-    pub(super) fn suppress_end_of_file_hook(&mut self) {
-        if self.end_of_file.completed.len() <= self.source_index {
+    /// Only the first EOF can run the hook. An \endinput inside the hook
+    /// must preserve its empty line until the file frame is popped.
+    fn mark_file_closed(&mut self) -> bool {
+        if self.end_of_file.files.len() <= self.source_index {
             self.end_of_file
-                .completed
-                .resize(self.source_index + 1, false);
+                .files
+                .resize(self.source_index + 1, FileEnd::Pending);
         }
-        self.end_of_file.completed[self.source_index] = true;
+        let state = &mut self.end_of_file.files[self.source_index];
+        if *state != FileEnd::Pending {
+            return false;
+        }
+        *state = FileEnd::Closed;
+        true
+    }
+
+    pub(super) fn synthetic_eof_line(&self) -> bool {
+        self.end_of_file.files.get(self.physical_source_index()) == Some(&FileEnd::SyntheticLine)
     }
 
     /// The article frontend checks a raw unread tail after \end{document}.
@@ -97,15 +113,9 @@ impl TexEngine<'_> {
                 "input snapshot count exceeded while inserting EOF tokens",
             ));
         }
-        if self.end_of_file.completed.len() <= self.source_index {
-            self.end_of_file
-                .completed
-                .resize(self.source_index + 1, false);
-        }
-        if self.end_of_file.completed[self.source_index] {
+        if !self.mark_file_closed() {
             return Ok(false);
         }
-        self.end_of_file.completed[self.source_index] = true;
         let hook = self.tok_value(EVERY_EOF_INDEX);
         let Some(first) = hook.first() else {
             return Ok(false);
@@ -120,6 +130,14 @@ impl TexEngine<'_> {
                 .error(call, "TeX token budget exceeded while inserting EOF tokens"));
         }
         let name = self.intern("everyeof");
+        // WEB supplies an empty line for the hook. A final line separator
+        // already advances physical byte checkpoints to that line.
+        if self.pseudo_input.is_none()
+            && !matches!(self.source.as_bytes().last(), Some(b'\r' | b'\n'))
+        {
+            self.end_of_file.files[self.source_index] = FileEnd::SyntheticLine;
+        }
+        self.input_nesting.note_eof_hook();
         let trace = self.record_expansion_trace(call, first.origin, name)?;
         // Definition spans stay physical; the invocation trace identifies the
         // file which ended. Copy only when a nonempty hook actually runs.
@@ -131,7 +149,8 @@ impl TexEngine<'_> {
                 token
             })
             .collect();
-        self.push_replay(tokens, false, call)?;
+        self.prepare_replay(call)?;
+        self.frames.push(InputFrame::EveryEof { tokens, index: 0 });
         Ok(true)
     }
 }

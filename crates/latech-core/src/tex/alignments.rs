@@ -446,7 +446,7 @@ impl TexEngine<'_> {
                 packing,
             },
             origin,
-        );
+        )?;
         self.scan_math_construction_brace(origin)?;
         self.alignments.raw_state = -1_000_000;
         self.alignments
@@ -457,7 +457,7 @@ impl TexEngine<'_> {
         self.scan_restricted(super::outer::ScannerStatus::Aligning, origin, |engine| {
             engine.scan_alignment_preamble(origin)
         })?;
-        self.begin_group(GroupEntry::AlignRow, origin);
+        self.begin_group(GroupEntry::AlignRow, origin)?;
         self.extra_replay_shared(self.tok_value(EVERY_CR), false, origin)?;
         self.peek_alignment(origin)
     }
@@ -643,7 +643,7 @@ impl TexEngine<'_> {
             match self.primitive_meaning(token.kind) {
                 Some(Primitive::Alignment(Command::Noalign)) => {
                     self.scan_math_construction_brace(token.origin)?;
-                    self.begin_group(GroupEntry::NoAlign, token.origin);
+                    self.begin_group(GroupEntry::NoAlign, token.origin)?;
                     if self
                         .alignments
                         .frames
@@ -652,7 +652,7 @@ impl TexEngine<'_> {
                         .orientation
                         == Orientation::Halign
                     {
-                        self.normal_source_paragraph();
+                        self.normal_source_paragraph(token.origin)?;
                     }
                     self.alignments
                         .frames
@@ -706,7 +706,7 @@ impl TexEngine<'_> {
         builder.mode_entry = self.current_mode_entry();
         self.boxes.active.push(builder);
         if orientation == Orientation::Valign {
-            self.normal_source_paragraph();
+            self.normal_source_paragraph(origin)?;
         }
         Ok(())
     }
@@ -788,7 +788,7 @@ impl TexEngine<'_> {
             // Unsaving precedes packing: assignments and aftergroup callbacks
             // belong to the entry, while the next entry already has group 6.
             self.end_group(GroupKind::Alignment, origin)?;
-            self.begin_group(GroupEntry::AlignRow, origin);
+            self.begin_group(GroupEntry::AlignRow, origin)?;
             let builder = self.boxes.active.pop().ok_or_else(|| {
                 self.source_map
                     .error(origin, "alignment entry lost its list")
@@ -1023,12 +1023,14 @@ impl TexEngine<'_> {
         let orientation = frame.orientation;
         let mut prototype =
             alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
+        prototype.mode_entry = self.boxes.active[frame.list_builder].mode_entry;
         prototype
             .nodes
             .push(tabskip_node(frame.initial_skip, frame.origin));
         for column in &frame.columns {
             alignment_work(&mut self.alignments.work, &self.source_map, origin)?;
             let mut empty = TexBox::empty(orientation.entry_kind(), 0, origin);
+            empty.unresolved_alignment = true;
             orientation.set_extent(&mut empty, column.width.expect("resolved alignment width"));
             prototype.nodes.push(BoxNode::Box {
                 value: Rc::new(empty),

@@ -25,9 +25,14 @@ pub(super) const SPLIT_TOP_SKIP: u16 = GlueParameter::SplitTop.index();
 pub(super) const MAG: u16 = INTEGER_BASE + 17;
 pub(super) const DEFAULT_MAG: i64 = 1000;
 pub(super) const LANGUAGE: u16 = INTEGER_BASE + 30;
+pub(super) const TRACING_COMMANDS: u16 = INTEGER_BASE + 28;
 pub(super) const TRACING_RESTORES: u16 = INTEGER_BASE + 29;
 pub(super) const ERROR_CONTEXT_LINES: u16 = INTEGER_BASE + 35;
+pub(super) const TRACING_ASSIGNS: u16 = INTEGER_BASE + 45;
+pub(super) const TRACING_GROUPS: u16 = INTEGER_BASE + 46;
+pub(super) const TRACING_IFS: u16 = INTEGER_BASE + 47;
 pub(super) const TRACING_SCAN_TOKENS: u16 = INTEGER_BASE + 48;
+pub(super) const TRACING_NESTING: u16 = INTEGER_BASE + 49;
 pub(super) const IGNORE_PRIMITIVE_ERROR: u16 = INTEGER_BASE + 50;
 pub(super) const PDF_IMAGE_RESOLUTION: u16 = INTEGER_BASE + 51;
 pub(super) const PDF_OUTPUT: u16 = INTEGER_BASE + 52;
@@ -140,14 +145,18 @@ pub(super) const TRACING_OUTPUT: u16 = INTEGER_BASE + 26;
 pub(super) const TRACING_LOST_CHARS: u16 = INTEGER_BASE + 27;
 pub(super) const SHOW_BOX_BREADTH: u16 = INTEGER_BASE + 41;
 pub(super) const SHOW_BOX_DEPTH: u16 = INTEGER_BASE + 42;
+pub(super) const H_BADNESS: u16 = INTEGER_BASE + 43;
+pub(super) const V_BADNESS: u16 = INTEGER_BASE + 44;
+pub(super) const V_FUZZ: u16 = 40000;
+pub(super) const H_FUZZ: u16 = 40001;
 
 // The first five existing parameters keep their established indices because
 // restricted list packing already consumes these locations directly.
 const DIMENSION_SPECS: &[(&str, u16)] = &[
     ("lineskiplimit", 40012),
     ("boxmaxdepth", 40013),
-    ("hfuzz", 40001),
-    ("vfuzz", 40000),
+    ("hfuzz", H_FUZZ),
+    ("vfuzz", V_FUZZ),
     ("overfullrule", 40002),
     ("parindent", DIMENSION_BASE),
     ("mathsurround", DIMENSION_BASE + 1),
@@ -253,8 +262,14 @@ impl TexEngine<'_> {
         );
     }
 
-    pub(super) fn register_restoration_parameter(&mut self) {
+    pub(super) fn register_tracing_parameters(&mut self) {
+        self.bind_parameter("tracingonline", Command::Integer(TRACING_ONLINE));
+        self.bind_parameter("tracingcommands", Command::Integer(TRACING_COMMANDS));
         self.bind_parameter("tracingrestores", Command::Integer(TRACING_RESTORES));
+        self.bind_parameter("tracingassigns", Command::Integer(TRACING_ASSIGNS));
+        self.bind_parameter("tracinggroups", Command::Integer(TRACING_GROUPS));
+        self.bind_parameter("tracingifs", Command::Integer(TRACING_IFS));
+        self.bind_parameter("tracingnesting", Command::Integer(TRACING_NESTING));
     }
 
     pub(super) fn register_pseudo_input_parameter(&mut self) {

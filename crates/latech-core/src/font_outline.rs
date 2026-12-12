@@ -888,8 +888,17 @@ fn flatten_cubic_commands(
 }
 
 fn number(output: &mut String, value: f32) {
-    if value.fract() == 0.0 {
-        let _ = write!(output, "{value:.0}");
+    // TrueType stores integral points. Implied on-curve midpoints can add a half unit.
+    let half_units = value.abs() * 2.0;
+    if half_units <= MAX_COORDINATE * 2.0 && half_units.fract() == 0.0 {
+        let half_units = half_units as u32;
+        if value.is_sign_negative() {
+            output.push('-');
+        }
+        let _ = write!(output, "{}", half_units / 2);
+        if half_units % 2 == 1 {
+            output.push_str(".5");
+        }
         return;
     }
     let start = output.len();

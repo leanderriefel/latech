@@ -58,7 +58,10 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
-| Brace accents | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}` |
+| Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
+| Stretchy accents | `\widecheck{ABC}`, `\utilde{abc}`, `\overgroup{a+b}`, `\undergroup{a+b}` |
+| Arrow accents | `\overrightarrow{AB}`, `\overleftarrow{AB}`, `\overleftrightarrow{AB}`, `\Overrightarrow{AB}`, `\overleftharpoon{AB}`, `\overrightharpoon{AB}`, `\underrightarrow{AB}`, `\underleftarrow{AB}`, `\underleftrightarrow{AB}` |
+| Horizontal braces and brackets | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}`, `\overbracket{x+y}^{s}`, `\underbracket{x+y}_{s}` |
 | Phantom spacing and smash | `\phantom{xy}`, `\hphantom{x}`, `\vphantom{x}`, `\smash[t]{x}` |
 | Matrices | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `pmatrix*` |
 | Arrays and spanning cells | `array`, `darray`, `\multicolumn{2}{c}{x+y}` |
@@ -104,9 +107,17 @@ The browser stretches the arrow to fit the wider label when the math font
 provides a stretchy glyph. Some fonts keep harpoons, two-headed arrows, and
 `\xlongequal` at their original width.
 
-Brace accents render their bodies in display style. Add an annotation with
-`^` or `_`. Annotations stack by default. Use `\nolimits` for side placement
-or `\displaylimits` to stack annotations only in display style.
+Accent widths depend on the browser and math font. Checks, tildes, harpoons,
+and group marks can remain shorter than the expression. The line-segment
+commands `\overlinesegment` and `\underlinesegment` raise a `ParseError`.
+
+Horizontal braces and brackets render their bodies in display style. For a
+brace, annotations stack by default. Use `\nolimits` for side placement or
+`\displaylimits` to stack annotations only in display style.
+
+An overbracket stacks a lone superscript above the mark. An underbracket
+stacks a lone subscript below it. An opposite script or a pair of scripts
+sits to the right. Brackets reject limit controls and optional dimensions.
 
 `\substack` centers one column of script-style rows. Separate the rows with
 `\\`, `\\*`, `\cr`, or `\crcr`. Add space after a row with an option such as

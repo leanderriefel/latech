@@ -55,13 +55,20 @@ impl TexEngine<'_> {
         kind: PenaltyKind,
         values: Option<Rc<[i64]>>,
         global: bool,
-    ) {
-        self.save_equivalent(SavedKey::Penalties(kind), global, |engine| {
-            let previous = &engine.boxes.paragraphs.penalties[kind as usize];
-            (previous.is_some() || values.is_some())
-                .then(|| SavedValue::Penalties(kind, previous.clone()))
-        });
-        self.boxes.paragraphs.penalties[kind as usize] = values;
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.assign_equivalent(
+            SavedKey::Penalties(kind),
+            global,
+            origin,
+            values,
+            |engine, values| {
+                let previous = &engine.boxes.paragraphs.penalties[kind as usize];
+                (previous.is_some() || values.is_some())
+                    .then(|| SavedValue::Penalties(kind, previous.clone()))
+            },
+            |engine, values| engine.boxes.paragraphs.penalties[kind as usize] = values,
+        )
     }
 
     pub(super) fn assign_paragraph_penalties(
@@ -90,8 +97,7 @@ impl TexEngine<'_> {
             }
             Some(values.into())
         };
-        self.set_paragraph_penalties(kind, values, self.effective_global(global));
-        Ok(())
+        self.set_paragraph_penalties(kind, values, self.effective_global(global), origin)
     }
 
     pub(super) fn paragraph_penalty(&self, kind: PenaltyKind, line: usize) -> i64 {

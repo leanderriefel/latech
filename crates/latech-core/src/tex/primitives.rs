@@ -4,6 +4,7 @@
 //! `\numexpr` is an internal integer, evaluated by an integer scanner, while
 //! `\number` and `\the` turn its value into character tokens.
 
+use super::expressions::Expression;
 use super::{
     BodyItem, CatCode, InputFrame, Key, MAX_TEX_INTEGER, Macro, Meaning, MissingNumber, Primitive,
     SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
@@ -12,6 +13,7 @@ use crate::{CompileError, Origin};
 use std::rc::Rc;
 
 const MAX_EXPRESSION_DEPTH: usize = 32;
+const MAX_MESSAGE_BYTES: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -190,19 +192,32 @@ impl TexEngine<'_> {
                 "token register assignment requires a group or another token register",
             ));
         };
-        self.assign_tok_value(index, value, global);
-        Ok(())
+        self.assign_tok_value(index, value, global, origin)
     }
 
-    pub(super) fn assign_tok_value(&mut self, index: u16, value: Rc<[TexToken]>, global: bool) {
+    pub(super) fn assign_tok_value(
+        &mut self,
+        index: u16,
+        value: Rc<[TexToken]>,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        self.save_equivalent(SavedKey::Toks(index), global, |engine| {
-            let previous = engine.tok_value(index);
-            let unchanged =
-                Rc::ptr_eq(&previous, &value) || (previous.is_empty() && value.is_empty());
-            (!unchanged).then_some(SavedValue::Toks(index, previous))
-        });
-        self.toks.insert(index, value);
+        self.assign_equivalent(
+            SavedKey::Toks(index),
+            global,
+            origin,
+            value,
+            |engine, value| {
+                let previous = engine.tok_value(index);
+                let unchanged =
+                    Rc::ptr_eq(&previous, value) || (previous.is_empty() && value.is_empty());
+                (!unchanged).then_some(SavedValue::Toks(index, previous))
+            },
+            |engine, value| {
+                engine.toks.insert(index, value);
+            },
+        )
     }
 
     pub(super) fn expand_the(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -373,20 +388,18 @@ impl TexEngine<'_> {
             Command::Newif => self.extra_newif(origin),
             Command::Chardef => {
                 let target = self.extra_target("\\chardef", origin)?;
-                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
+                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
                 let value = self.scan_integer(origin, MissingNumber::Recover)?;
                 let ch = self.extra_character(value, origin)?;
-                self.assign_meaning(target, Meaning::CharacterCode(ch as u32), global);
-                Ok(())
+                self.assign_meaning(target, Meaning::CharacterCode(ch as u32), global, origin)
             }
             Command::Countdef => {
                 let target = self.extra_target("\\countdef", origin)?;
-                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
+                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
                 let index = self.read_count_index(origin, MissingNumber::Recover)?;
-                self.assign_meaning(target, Meaning::CountRegister(index), global);
-                Ok(())
+                self.assign_meaning(target, Meaning::CountRegister(index), global, origin)
             }
             Command::Futurelet => self.extra_futurelet(origin, global),
             Command::Toks => {
@@ -403,17 +416,15 @@ impl TexEngine<'_> {
                 }
                 let index = self.next_toks;
                 self.next_toks += 1;
-                self.assign_meaning(target, Meaning::TokenRegister(index), true);
-                self.assign_tok_value(index, Rc::from([]), true);
-                Ok(())
+                self.assign_meaning(target, Meaning::TokenRegister(index), true, origin)?;
+                self.assign_tok_value(index, Rc::from([]), true, origin)
             }
             Command::Toksdef => {
                 let target = self.extra_target("\\toksdef", origin)?;
-                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global);
+                self.assign_meaning(target, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
                 let index = self.read_token_index(origin, MissingNumber::Recover)?;
-                self.assign_meaning(target, Meaning::TokenRegister(index), global);
-                Ok(())
+                self.assign_meaning(target, Meaning::TokenRegister(index), global, origin)
             }
             Command::Newcounter => self.extra_newcounter(origin),
             Command::Setcounter | Command::Addtocounter | Command::Stepcounter => {
@@ -421,7 +432,8 @@ impl TexEngine<'_> {
             }
             Command::Errmessage => self.execute_errmessage(origin),
             Command::Message => {
-                let message = self.extra_message(origin, false)?;
+                let raw = self.extra_message(origin, true)?;
+                let message = self.print_message(&raw, origin)?;
                 self.queue_terminal_output(origin, format!("TeX message: {message}"))
             }
             _ => Err(self.source_map.error(
@@ -516,79 +528,14 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "integer expression nesting depth exceeded"));
         }
-        let value = self.extra_expression(origin, 0)?;
-        if let Some(token) = self.next_nonspace_expanded()?
-            && self.primitive_meaning(token.kind) != Some(Primitive::Relax)
-        {
-            self.unread(token);
-        }
-        Ok(value)
-    }
-
-    fn extra_expression(&mut self, origin: Origin, depth: usize) -> Result<i64, CompileError> {
-        let mut result = self.extra_term(origin, depth)?;
-        loop {
-            let Some(token) = self.next_nonspace_expanded()? else {
-                return Ok(result);
-            };
-            let subtract = match token.kind {
-                TexTokenKind::Character('+', CatCode::Other) => false,
-                TexTokenKind::Character('-', CatCode::Other) => true,
-                _ => {
-                    self.unread(token);
-                    return Ok(result);
-                }
-            };
-            let rhs = self.extra_term(origin, depth)?;
-            let value = if subtract {
-                result.checked_sub(rhs)
-            } else {
-                result.checked_add(rhs)
-            };
-            result = self.extra_integer_range(value, token.origin)?;
-        }
-    }
-
-    fn extra_term(&mut self, origin: Origin, depth: usize) -> Result<i64, CompileError> {
-        let mut result = self.extra_factor(origin, depth)?;
-        loop {
-            let Some(token) = self.next_nonspace_expanded()? else {
-                return Ok(result);
-            };
-            match token.kind {
-                TexTokenKind::Character('*', CatCode::Other) => {
-                    let rhs = self.extra_factor(origin, depth)?;
-                    let operator = self.next_nonspace_expanded()?;
-                    if operator.is_some_and(|token| {
-                        token.kind == TexTokenKind::Character('/', CatCode::Other)
-                    }) {
-                        let divisor = self.extra_factor(origin, depth)?;
-                        // e-TeX combines a multiplication immediately followed
-                        // by division, avoiding an overflowing 31-bit product.
-                        result = self.extra_rounded_divide(result * rhs, divisor, token.origin)?;
-                    } else {
-                        if let Some(operator) = operator {
-                            self.unread(operator);
-                        }
-                        result = self.extra_integer_range(result.checked_mul(rhs), token.origin)?;
-                    }
-                }
-                TexTokenKind::Character('/', CatCode::Other) => {
-                    let divisor = self.extra_factor(origin, depth)?;
-                    result = self.extra_rounded_divide(result, divisor, token.origin)?;
-                }
-                _ => {
-                    self.unread(token);
-                    return Ok(result);
-                }
-            }
-        }
+        Expression::scan(self, (), origin)
     }
 
     pub(super) fn extra_factor(
         &mut self,
         origin: Origin,
         depth: usize,
+        expression: &mut Expression,
     ) -> Result<i64, CompileError> {
         if depth >= MAX_EXPRESSION_DEPTH || self.number_depth >= MAX_EXPRESSION_DEPTH {
             return Err(self
@@ -611,35 +558,42 @@ impl TexEngine<'_> {
             // Share the integer scanner's nesting counter so mixing nested
             // parentheses and nested \numexpr calls cannot bypass the bound.
             self.number_depth += 1;
-            let value = self.extra_expression(origin, depth + 1);
+            let value = expression.evaluate::<i64>(self, (), origin, depth + 1);
             self.number_depth -= 1;
-            let value = value?;
-            let close = self.next_nonspace_expanded()?.ok_or_else(|| {
+            let (value, close) = value?;
+            let close = close.ok_or_else(|| {
                 self.source_map
                     .error(token.origin, "unclosed integer expression parenthesis")
             })?;
             if close.kind != TexTokenKind::Character(')', CatCode::Other) {
-                return Err(self.source_map.error(
-                    close.origin,
+                self.recover_missing_expression_paren(
+                    close,
                     "expected closing parenthesis in integer expression",
-                ));
+                )?;
             }
             value
         } else {
             self.unread(token);
             self.read_integer(origin)?
         };
-        self.extra_integer_range(
-            if negative {
-                value.checked_neg()
-            } else {
-                Some(value)
-            },
-            token.origin,
+        expression.checked(
+            self,
+            self.extra_integer_range(
+                if negative {
+                    value.checked_neg()
+                } else {
+                    Some(value)
+                },
+                token.origin,
+            ),
         )
     }
 
-    fn extra_integer_range(&self, value: Option<i64>, origin: Origin) -> Result<i64, CompileError> {
+    pub(super) fn extra_integer_range(
+        &self,
+        value: Option<i64>,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
         value
             .filter(|value| (-MAX_TEX_INTEGER..=MAX_TEX_INTEGER).contains(value))
             .ok_or_else(|| {
@@ -650,7 +604,7 @@ impl TexEngine<'_> {
             })
     }
 
-    fn extra_rounded_divide(
+    pub(super) fn extra_rounded_divide(
         &self,
         numerator: i64,
         denominator: i64,
@@ -710,7 +664,7 @@ impl TexEngine<'_> {
                 .error(origin, "missing lookahead token after \\futurelet target")
         })?;
         let meaning = self.current_raw_meaning(second.kind);
-        self.assign_meaning(target, meaning, global);
+        self.assign_meaning(target, meaning, global, origin)?;
         self.back_input(second)?;
         self.back_input(first)
     }
@@ -731,7 +685,12 @@ impl TexEngine<'_> {
                 "\\newif target must begin with 'if' and contain a name",
             ));
         };
-        self.assign_meaning(target, Meaning::Primitive(Primitive::Iffalse), false);
+        self.assign_meaning(
+            target,
+            Meaning::Primitive(Primitive::Iffalse),
+            false,
+            origin,
+        )?;
         let let_id = self.intern("let");
         for (suffix, primitive) in [("true", Primitive::Iftrue), ("false", Primitive::Iffalse)] {
             let name_id = self.intern(&format!("{base}{suffix}"));
@@ -770,7 +729,8 @@ impl TexEngine<'_> {
                     definition: origin,
                 })),
                 false,
-            );
+                origin,
+            )?;
         }
         Ok(())
     }
@@ -845,8 +805,9 @@ impl TexEngine<'_> {
             Key::Control(register_id),
             Meaning::CountRegister(index),
             true,
-        );
-        self.assign_count_value(index, 0, true);
+            origin,
+        )?;
+        self.assign_count_value(index, 0, true, origin)?;
         let output_id = self.intern(&format!("the{name}"));
         if self
             .bindings
@@ -900,8 +861,8 @@ impl TexEngine<'_> {
                 definition: origin,
             })),
             true,
-        );
-        Ok(())
+            origin,
+        )
     }
 
     fn extra_counter_assignment(
@@ -922,8 +883,7 @@ impl TexEngine<'_> {
             self.count_value(index).checked_add(operand)
         };
         let value = self.extra_integer_range(value, origin)?;
-        self.assign_count_value(index, value, true);
-        Ok(())
+        self.assign_count_value(index, value, true, origin)
     }
 
     fn extra_integer_argument(&mut self, origin: Origin) -> Result<i64, CompileError> {
@@ -985,13 +945,40 @@ impl TexEngine<'_> {
                 self.converted_token(token.kind, true, true)
             };
             message.push_str(&printed);
-            if message.len() > 16_384 {
-                return Err(self
-                    .source_map
-                    .error(origin, "message text exceeds 16384 bytes"));
-            }
+            self.check_message_size(&message, origin)?;
         }
         Ok(message)
+    }
+
+    fn print_message(&self, raw: &str, origin: Origin) -> Result<String, CompileError> {
+        let newline = u8::try_from(self.integer_parameters[5])
+            .ok()
+            .map(char::from);
+        let byte_print = self.input_mode == super::TexInputMode::ClassicBytes;
+        let mut printed = String::with_capacity(raw.len());
+        for ch in raw.chars() {
+            if Some(ch) == newline {
+                printed.push('\n');
+                continue;
+            }
+            // TeX Live also recognizes newlinechar inside a printed ^^ escape.
+            let (sequence, len) = super::diagnostics::diagnostic_character(ch, byte_print);
+            for &piece in &sequence[..len] {
+                printed.push(if Some(piece) == newline { '\n' } else { piece });
+            }
+        }
+        self.check_message_size(&printed, origin)?;
+        Ok(printed)
+    }
+
+    fn check_message_size(&self, text: &str, origin: Origin) -> Result<(), CompileError> {
+        if text.len() > MAX_MESSAGE_BYTES {
+            return Err(self.source_map.error(
+                origin,
+                format!("message text exceeds {MAX_MESSAGE_BYTES} bytes"),
+            ));
+        }
+        Ok(())
     }
 
     fn extra_roman(

@@ -88,8 +88,23 @@ positions. Pages 5, 6 and 16 were empty in both files. Movement instructions
 and stack usage differ. A two-page stock LaTeX article with cross-references
 and display math also matched on all 194 glyphs, one rule and one special.
 
-The unmodified e-TRIP run stops at its version check. Neither protocol
-counts as a conformance pass. Separate comparisons with TeX Live e-TeX
+The pinned, unmodified `etrip.tex` now reaches `\dump` with `make-format`
+in classic byte mode. Both `run-format --typeset` and `source-dvi` restored
+that format in nonstop and scroll modes. In each mode the initialization
+error and all 180 replay blocks beginning with `!` matched TeX Live 2026.
+The intentional errors produce exit status 1. Both jobs wrote identical
+`etrip.out` bytes. The three DVI pages were empty in both engines, with
+matching counters, magnification and maximum extents. This run exercises
+no drawing operations. The 192-byte and 220-byte DVI files differ in encoding.
+
+All 336 message and write payloads appeared in order. One long write needed
+TeX's 79-column wrapping for comparison. Full log and terminal comparisons,
+including tracing, resource statistics and interaction, remain open for
+both protocols. Neither run counts as a full conformance pass.
+
+A separate extended-mode probe compared all 66 e-TeX control sequences
+and their aliases before and after format reload. Their meanings, existence
+checks, token categories and sampled values matched. Further checks
 covered 423 last-line fitting cases in both recovery modes, 40 penalty
 queries, 82 group and conditional reports and 42 vertical split cases.
 For 46 display cases the preceding line measurements, box listings and

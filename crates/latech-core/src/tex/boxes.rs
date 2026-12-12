@@ -6,7 +6,8 @@
 
 use super::diagnostics::{IntegerRangeError, MathError, VsplitError};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
-use super::parameters::GlueParameter;
+use super::list_diagnostics::{PackingLocation, PackingProblem};
+use super::parameters::{GlueParameter, H_BADNESS, H_FUZZ, V_BADNESS, V_FUZZ};
 use super::{
     CatCode, GroupEntry, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
     TexToken, TexTokenKind,
@@ -47,7 +48,7 @@ pub(crate) enum BoxKind {
     Top,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SemanticMode {
     None,
     Vertical,
@@ -514,6 +515,25 @@ impl TexBox {
         }
     }
 
+    /// TeX has already moved adjustments off this list when hpack prints it.
+    /// Missing direction markers are appended only after any badness report.
+    pub(super) fn diagnostic_nodes(
+        &self,
+        pending_ends: usize,
+    ) -> impl Iterator<Item = &BoxNode> + Clone {
+        self.nodes[..self.nodes.len() - pending_ends]
+            .iter()
+            .filter(|node| {
+                !self.adjusted_marks
+                    || !matches!(
+                        node,
+                        BoxNode::Mark { .. }
+                            | BoxNode::Adjustment { .. }
+                            | BoxNode::Insertion { .. }
+                    )
+            })
+    }
+
     pub(super) fn mark_display(&mut self) {
         debug_assert!(self.kind == BoxKind::Horizontal && !self.unresolved_alignment);
         self.display = true;
@@ -774,6 +794,7 @@ pub(super) enum Packing {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum PackingContext {
     Box,
+    Page,
     AlignmentPreamble,
     UnsetCell,
 }
@@ -953,7 +974,14 @@ impl TexEngine<'_> {
         max_depth: i64,
         origin: Origin,
     ) -> Result<Rc<TexBox>, CompileError> {
-        self.pack_vertical_nodes(nodes, Packing::To(target), max_depth, origin)
+        self.pack_nodes(
+            BoxKind::Vertical,
+            nodes,
+            Packing::To(target),
+            max_depth,
+            PackingContext::Page,
+            origin,
+        )
     }
     pub(super) fn page_output_box(&self) -> Option<Rc<TexBox>> {
         self.boxes.registers.get(&255).cloned()
@@ -1236,8 +1264,11 @@ impl TexEngine<'_> {
         }
     }
 
-    fn read_sfcode_character(&mut self, origin: Origin) -> Result<char, CompileError> {
-        let value = self.read_integer(origin)?;
+    pub(super) fn sfcode_character(
+        &self,
+        value: i64,
+        origin: Origin,
+    ) -> Result<char, CompileError> {
         u32::try_from(value)
             .ok()
             .and_then(char::from_u32)
@@ -1253,14 +1284,6 @@ impl TexEngine<'_> {
             Command::Badness => Ok(self.boxes.last_badness),
             Command::Prevgraf => Ok(self.paragraph_prev_graf()),
             Command::Parshape => Ok(self.boxes.paragraphs.shape.len() as i64),
-            Command::Penalties(kind) => {
-                let index = self.scan_integer(origin, MissingNumber::Recover)?;
-                Ok(self.boxes.paragraphs.penalty_query(kind, index))
-            }
-            Command::Sfcode => {
-                let character = self.read_sfcode_character(origin)?;
-                Ok(self.sfcode(character))
-            }
             Command::Spacefactor => {
                 if self.in_output_expansion() {
                     return Err(self.source_map.error(
@@ -1293,18 +1316,30 @@ impl TexEngine<'_> {
         }
     }
 
-    fn assign_box(&mut self, index: u16, value: Option<Rc<TexBox>>, global: bool) {
+    fn assign_box(
+        &mut self,
+        index: u16,
+        value: Option<Rc<TexBox>>,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        self.save_equivalent(SavedKey::Box(index), global, |engine| {
-            let previous = engine.boxes.registers.get(&index);
-            let unchanged = match (previous, &value) {
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            };
-            (!unchanged).then(|| SavedValue::Box(index, previous.cloned()))
-        });
-        self.store_box(index, value);
+        self.assign_equivalent(
+            SavedKey::Box(index),
+            global,
+            origin,
+            value,
+            |engine, value| {
+                let previous = engine.boxes.registers.get(&index);
+                let unchanged = match (previous, value) {
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                (!unchanged).then(|| SavedValue::Box(index, previous.cloned()))
+            },
+            |engine, value| engine.store_box(index, value),
+        )
     }
 
     fn extract_box(&mut self, index: u16, copy: bool) -> Option<Rc<TexBox>> {
@@ -1348,11 +1383,7 @@ impl TexEngine<'_> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        self.scan_register_index(
-            origin,
-            missing_number,
-            "box register index must be 0..32767",
-        )
+        self.scan_register_index(origin, missing_number, super::indexed::BOX_INDEX_ERROR)
     }
 
     pub(super) fn semantic_mode(&self) -> SemanticMode {
@@ -1416,17 +1447,13 @@ impl TexEngine<'_> {
         })
     }
 
-    pub(super) fn box_internal_dimension(
+    pub(super) fn auxiliary_dimension(
         &mut self,
         token: TexToken,
     ) -> Result<Option<i64>, CompileError> {
         let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind) else {
             return Ok(None);
         };
-        if let Command::ParshapeQuery(query) = command {
-            let index = self.scan_integer(token.origin, MissingNumber::Recover)?;
-            return Ok(Some(self.boxes.paragraphs.shape_dimension(query, index)));
-        }
         if matches!(command, Command::Spacefactor | Command::Prevdepth)
             && self.recover_improper_auxiliary(token)?
         {
@@ -1449,18 +1476,7 @@ impl TexEngine<'_> {
             }
             return Ok(Some(self.vertical_builder(token.origin)?.prevdepth));
         }
-        if !matches!(command, Command::Wd | Command::Ht | Command::Dp) {
-            return Ok(None);
-        }
-        let index = self.read_box_index(token.origin)?;
-        Ok(Some(self.boxes.registers.get(&index).map_or(
-            0,
-            |value| match command {
-                Command::Wd => value.width,
-                Command::Ht => value.height,
-                _ => value.depth,
-            },
-        )))
+        Ok(None)
     }
 
     pub(super) fn execute_box(
@@ -1538,9 +1554,13 @@ impl TexEngine<'_> {
                         .error(origin, "box register allocation exhausted"));
                 }
                 self.boxes.next += 1;
-                self.assign_meaning(target, Meaning::CharacterCode(u32::from(index)), true);
-                self.assign_box(index, None, true);
-                Ok(())
+                self.assign_meaning(
+                    target,
+                    Meaning::CharacterCode(u32::from(index)),
+                    true,
+                    origin,
+                )?;
+                self.assign_box(index, None, true, origin)
             }
             Command::Setbox => {
                 let index = self.scan_box_index(origin, MissingNumber::Recover)?;
@@ -1598,7 +1618,7 @@ impl TexEngine<'_> {
                         .source_map
                         .error(origin, "setbox does not accept a shifted box"));
                 }
-                self.assign_box(index, value.map(|(value, _)| value), global);
+                self.assign_box(index, value.map(|(value, _)| value), global, origin)?;
                 if unopened {
                     self.complete_assignment()?;
                 }
@@ -1633,19 +1653,25 @@ impl TexEngine<'_> {
                 Ok(())
             }
             Command::Sfcode => {
-                let character = self.read_sfcode_character(origin)?;
+                let index = self.read_integer(origin)?;
+                let character = self.sfcode_character(index, origin)?;
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
                 if !(0..=32_767).contains(&value) {
                     return Err(self.source_map.error(origin, "sfcode must be 0..32767"));
                 }
                 let global = self.effective_global(global);
-                self.save_equivalent(SavedKey::Sfcode(character), global, |engine| {
-                    let previous = engine.sfcode(character);
-                    (previous != value).then_some(SavedValue::Sfcode(character, previous))
-                });
-                self.restore_sfcode(character, value);
-                Ok(())
+                self.assign_equivalent(
+                    SavedKey::Sfcode(character),
+                    global,
+                    origin,
+                    value,
+                    |engine, &value| {
+                        let previous = engine.sfcode(character);
+                        (previous != value).then_some(SavedValue::Sfcode(character, previous))
+                    },
+                    |engine, value| engine.restore_sfcode(character, value),
+                )
             }
             Command::Hbox
             | Command::Vbox
@@ -2125,7 +2151,14 @@ impl TexEngine<'_> {
         packing: Packing,
         origin: Origin,
     ) -> Result<Rc<TexBox>, CompileError> {
-        self.pack_nodes(BoxKind::Horizontal, nodes, packing, 0, origin)
+        self.pack_nodes(
+            BoxKind::Horizontal,
+            nodes,
+            packing,
+            0,
+            PackingContext::Box,
+            origin,
+        )
     }
 
     pub(super) fn pack_vertical_nodes(
@@ -2135,7 +2168,14 @@ impl TexEngine<'_> {
         max_depth: i64,
         origin: Origin,
     ) -> Result<Rc<TexBox>, CompileError> {
-        self.pack_nodes(BoxKind::Vertical, nodes, packing, max_depth, origin)
+        self.pack_nodes(
+            BoxKind::Vertical,
+            nodes,
+            packing,
+            max_depth,
+            PackingContext::Box,
+            origin,
+        )
     }
 
     fn pack_nodes(
@@ -2144,9 +2184,10 @@ impl TexEngine<'_> {
         nodes: Vec<BoxNode>,
         packing: Packing,
         max_depth: i64,
+        context: PackingContext,
         origin: Origin,
     ) -> Result<Rc<TexBox>, CompileError> {
-        self.pack_box(
+        self.layout_box(
             Builder {
                 mode_entry: Default::default(),
                 kind,
@@ -2164,6 +2205,7 @@ impl TexEngine<'_> {
             },
             packing,
             max_depth,
+            context,
             origin,
         )
         .map(Rc::new)
@@ -2186,11 +2228,11 @@ impl TexEngine<'_> {
             Packing::Natural
         };
         let boundary = self.group_depth();
-        self.begin_group(GroupEntry::Vcenter(packing), origin);
+        self.begin_group(GroupEntry::Vcenter(packing), origin)?;
         // scan_spec installs group 12 before expanding its left-brace scan;
         // the independent vertical nest and everyvbox start only afterwards.
         self.scan_math_construction_brace(origin)?;
-        self.normal_source_paragraph();
+        self.normal_source_paragraph(origin)?;
         let suspended = self.suspend_source_math();
         let result = (|| {
             self.boxes.active.push(Builder {
@@ -2262,7 +2304,7 @@ impl TexEngine<'_> {
                 adjusted: adjusted_marks,
             },
             origin,
-        );
+        )?;
         let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing opening brace for box")
@@ -2274,7 +2316,7 @@ impl TexEngine<'_> {
         let restore_math = suspended_math.is_some();
         let result = (|| {
             if kind != BoxKind::Horizontal && !self.runtime.native_bootstrap {
-                self.normal_source_paragraph();
+                self.normal_source_paragraph(opening.origin)?;
             }
             self.boxes.active.push(Builder {
                 mode_entry: self.current_mode_entry(),
@@ -2434,7 +2476,7 @@ impl TexEngine<'_> {
                 .error(origin, "discretionary/box nesting depth exceeded"));
         }
         let boundary = self.group_depth();
-        self.begin_group(GroupEntry::Discretionary(part), origin);
+        self.begin_group(GroupEntry::Discretionary(part), origin)?;
         let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing discretionary fragment")
@@ -3214,6 +3256,7 @@ impl TexEngine<'_> {
         let delta = self.packed_sum(target, -natural, origin)?;
         let mut glue_set = GlueSet::default();
         let mut badness = 0;
+        let mut warning = None;
         if delta != 0 {
             let values = if delta > 0 { stretch } else { shrink };
             let order = (1..4).rev().find(|&order| values[order] != 0).unwrap_or(0);
@@ -3222,9 +3265,6 @@ impl TexEngine<'_> {
             let overfull = delta < 0 && order == 0 && requested > total;
             if order == 0 && builder.nodes.len() > migrated_nodes {
                 badness = if overfull {
-                    if horizontal && context == PackingContext::Box {
-                        self.append_overfull_rule(&mut builder.nodes, requested - total, origin)?;
-                    }
                     1_000_000
                 } else {
                     i64::from(
@@ -3232,6 +3272,42 @@ impl TexEngine<'_> {
                             .expect("absolute box delta is nonnegative"),
                     )
                 };
+                if context != PackingContext::UnsetCell {
+                    // TeX suppresses ordinary page-building warnings while
+                    // packing box 255. Explicit splits still use the registers.
+                    let limit = if context == PackingContext::Page {
+                        Some(10_000)
+                    } else {
+                        self.counts
+                            .get(&if horizontal { H_BADNESS } else { V_BADNESS })
+                            .copied()
+                    };
+                    if overfull {
+                        let excess = requested - total;
+                        let fuzz = if context == PackingContext::Page {
+                            MAX_DIMENSION
+                        } else {
+                            self.measurement_value(
+                                RegisterKind::Dimen,
+                                if horizontal { H_FUZZ } else { V_FUZZ },
+                            )
+                            .width
+                        };
+                        let beyond_fuzz = excess > fuzz;
+                        if horizontal && beyond_fuzz && context == PackingContext::Box {
+                            self.append_overfull_rule(&mut builder.nodes, origin)?;
+                        }
+                        if limit.is_some_and(|limit| beyond_fuzz || limit < 100) {
+                            warning = Some(PackingProblem::Overfull(excess));
+                        }
+                    } else if limit.is_some_and(|limit| badness > limit) {
+                        warning = Some(if delta < 0 {
+                            PackingProblem::Tight(badness)
+                        } else {
+                            PackingProblem::Stretched(badness)
+                        });
+                    }
+                }
             }
             if total != 0 {
                 glue_set = GlueSet {
@@ -3250,19 +3326,6 @@ impl TexEngine<'_> {
             width = target;
         } else {
             height = target;
-            if builder.kind == BoxKind::Top {
-                let first_height = match builder.nodes.first() {
-                    Some(BoxNode::Box { value, .. }) => value.height,
-                    Some(BoxNode::Rule { height, .. }) => height.unwrap_or(0),
-                    _ => 0,
-                };
-                depth = self.packed_sum(
-                    self.packed_sum(height, depth, origin)?,
-                    -first_height,
-                    origin,
-                )?;
-                height = first_height;
-            }
         }
         let (missing, extra) = if has_boundary
             && context != PackingContext::UnsetCell
@@ -3286,14 +3349,40 @@ impl TexEngine<'_> {
             glue_set,
             origin,
         };
-        if missing != 0 || extra != 0 {
-            self.report_direction_problems(
-                &value,
-                missing,
-                extra,
-                builder.paragraph.then_some(builder.mode_entry),
+        if warning.is_some() || missing != 0 || extra != 0 {
+            let location = if builder.paragraph {
+                PackingLocation::Paragraph(builder.mode_entry)
+            } else if context == PackingContext::AlignmentPreamble {
+                PackingLocation::Alignment(builder.mode_entry)
+            } else {
+                PackingLocation::Explicit
+            };
+            if let Some(problem) = warning {
+                self.report_packing_problem(&value, problem, location, missing)?;
+            }
+            if missing != 0 || extra != 0 {
+                self.report_packing_problem(
+                    &value,
+                    PackingProblem::Directions { missing, extra },
+                    location,
+                    0,
+                )?;
+            }
+        }
+        // A vtop is diagnosed as the vbox returned by vpackage, before
+        // its reference point moves to the first item's baseline.
+        if value.kind == BoxKind::Top {
+            let first_height = match value.nodes.first() {
+                Some(BoxNode::Box { value, .. }) => value.height,
+                Some(BoxNode::Rule { height, .. }) => height.unwrap_or(0),
+                _ => 0,
+            };
+            value.depth = self.packed_sum(
+                self.packed_sum(value.height, value.depth, origin)?,
+                -first_height,
                 origin,
             )?;
+            value.height = first_height;
         }
         if freeze_tail {
             value = (*self.snapshot_alignment_box(Rc::new(value), origin)?).clone();
@@ -3307,12 +3396,10 @@ impl TexEngine<'_> {
     fn append_overfull_rule(
         &mut self,
         nodes: &mut Vec<BoxNode>,
-        excess: i64,
         origin: Origin,
     ) -> Result<(), CompileError> {
         let width = self.measurement_value(RegisterKind::Dimen, 40002).width;
-        let hfuzz = self.measurement_value(RegisterKind::Dimen, 40001).width;
-        if width <= 0 || excess <= hfuzz {
+        if width <= 0 {
             return Ok(());
         }
         if nodes.len() >= MAX_LIST_NODES {

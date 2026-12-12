@@ -440,6 +440,20 @@ the included document. Limits are 128 files, 8 MiB source, 32 edge depth, and 25
 file instances. The graph does not scan directories or discover an unopened root;
 open a main article to establish the project context.
 
+### Local aliases and constructed names
+
+The editor indexes literal `\let\alias=\original` definitions at their
+declaration site. Hover, references and completion respect local scope.
+Reassigning the original leaves the earlier alias in place.
+
+For common package idioms such as
+`\expandafter\def\csname Parent-4\endcsname{...}`, navigation selects
+`Parent-4`. This also works for literal targets of `\let`, `\gdef`,
+`\edef` and `\xdef` after `\expandafter`. Completion preserves the
+delimiters. A name containing only ordinary letters can also be used
+directly as a control word. Computed or whitespace-sensitive names,
+character operands and ambiguous renames remain outside this raw analysis.
+
 Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
 `\let` and constructed names are not treated as proven cross-file bindings.
 Navigation remains conservative and rename is unavailable when the connected

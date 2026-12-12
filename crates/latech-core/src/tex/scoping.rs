@@ -6,7 +6,7 @@ use super::characters::Table;
 use super::dimensions::{RegisterKind, SavedMeasurement};
 use super::fonts::MathFontSize;
 use super::paragraph::PenaltyKind;
-use super::parameters::TRACING_RESTORES;
+use super::parameters::{TRACING_ASSIGNS, TRACING_RESTORES};
 use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::collections::{HashMap, hash_map::Entry};
@@ -109,7 +109,7 @@ impl SavedValue {
             Self::Catcode(ch, previous) => engine.set_catcode(ch, previous),
             Self::Count(index, previous) => match previous {
                 Some(value) => {
-                    engine.counts.insert(index, value);
+                    engine.store_count(index, value);
                 }
                 None => {
                     engine.counts.remove(&index);
@@ -193,6 +193,48 @@ impl SaveStack {
 }
 
 impl TexEngine<'_> {
+    pub(super) fn assign_equivalent<T>(
+        &mut self,
+        key: SavedKey,
+        global: bool,
+        origin: Origin,
+        value: T,
+        previous: impl FnOnce(&Self, &T) -> Option<SavedValue>,
+        store: impl FnOnce(&mut Self, T),
+    ) -> Result<(), CompileError> {
+        let tracing = self.count_value(TRACING_ASSIGNS) > 0;
+        if tracing {
+            // Local reassignments report only once, even at the outer level
+            // where the save stack would never need to compare the values.
+            let old = if global { None } else { previous(self, &value) };
+            if !global && old.is_none() {
+                self.report_equivalent(key, "reassigning", origin)?;
+                store(self, value);
+                return Ok(());
+            }
+            let action = if global {
+                "globally changing"
+            } else {
+                "changing"
+            };
+            self.report_equivalent(key, action, origin)?;
+            self.save_equivalent(key, global, |_| old);
+        } else {
+            self.save_equivalent(key, global, |engine| previous(engine, &value));
+        }
+        store(self, value);
+        // Setting the tracing parameter itself can enable or suppress "into".
+        let trace_into = if key == SavedKey::Count(TRACING_ASSIGNS) {
+            self.count_value(TRACING_ASSIGNS) > 0
+        } else {
+            tracing
+        };
+        if trace_into {
+            self.report_equivalent(key, "into", origin)?;
+        }
+        Ok(())
+    }
+
     /// A local write saves once per assignment level, unless a global write
     /// makes the next local write save again. The closure can elide an e-TeX
     /// reassignment of an identical value before the level is changed.
@@ -285,7 +327,8 @@ impl TexEngine<'_> {
             *tracing = self.count_value(TRACING_RESTORES) > 0;
         }
         if *tracing && report.is_ok() {
-            *report = self.report_restoration(key, restoring, origin);
+            let action = if restoring { "restoring" } else { "retaining" };
+            *report = self.report_equivalent(key, action, origin);
         }
     }
 }

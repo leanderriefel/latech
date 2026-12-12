@@ -51,7 +51,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Characters | `\char`, `\chardef`, `\string`, `\meaning`, `\detokenize`; conversions honor scoped `\escapechar`, including empty control sequence names; character codes use this engine's Unicode scalar model |
 | Definition controls | `\protected`, `\long`, `\unexpanded`; protected definitions survive direct `\edef`/`\xdef` collection; `\noexpand` retains token identity with TeX's transient relax257 command; nested name/integer and explicit `\expandafter` scanners retain their expansion rules |
 | Execution parameters | Scoped `\globaldefs` overrides assignment prefixes; scoped `\endlinechar` is captured when each physical input line is read; values outside 0–255 suppress its character |
-| Restoration tracing | Positive `\tracingrestores` reports restored or retained equivalents in save-stack order. Trace messages carry the group-closing source location and use the TeX diagnostic budget. |
+| Execution tracing | `\tracingassigns` and `\tracingrestores` show local and global changes, reassignments and save-stack restoration. `\tracinggroups`, `\tracingifs`, `\tracingscantokens` and `\tracingnesting` expose group, branch and input boundaries. |
 | Dimensions | Scaled-point `\dimen`, `\newdimen`, `\dimendef`, `\dimexpr`, `\ifdim`; exact physical units, current-font `em`/`ex`, internal operands, arithmetic and canonical `\the` output |
 | Glue | `\skip`, `\muskip`, allocators/aliases, `\glueexpr`/`\muexpr`, stretch/shrink and `fil`/`fill`/`filll`, copying and arithmetic; `\newlength`, source `\setlength`/`\addtolength`. Register copies, unmodified expressions and unit conversions preserve allocation identity for scoped assignments. |
 | Glue inspection | `\gluestretch`, `\glueshrink`, order queries, `\mutoglue`, `\gluetomu`; conversions reinterpret the stored unit values, following e-TeX |
@@ -277,6 +277,13 @@ An operator must have category code 12. Recovery also diagnoses stray
 interrupts `\csname`, the engine constructs the name scanned so far and
 executes the command after it.
 
+The four e-TeX expression scanners share operator precedence and rounding.
+In recovery mode, overflow is reported once at the end of the expression and
+the result becomes zero. Parentheses share that error state. An explicit
+nested expression has its own error state. The outer expression can keep
+computing with the inner zero. Strict jobs stop on the arithmetic error.
+Nested register indices use an iterative scanner with a depth limit of 128.
+
 Outside an alignment, TeX reports and discards misplaced tabs, row endings,
 `\span`, `\omit` and `\noalign`. When an assignment mixes math and normal
 glue, recovery reports the incompatible units and treats one mu as one
@@ -331,9 +338,12 @@ aliases, skipping and noexpand semantics. Complete math remains unfinished;
 these queries are not exposed as working
 article mode controls.
 Ordinary `initex` rejects disk `\dump` output explicitly. The opt-in in-memory
-format API below consumes the real dump boundary. Diagnostic tracing flags are
-stored format state, while the complete
-TeX tracing machinery remains unfinished. Stored `\mag` does not implement
+format API below consumes the real dump boundary. Formats retain tracing
+parameters. Set `\tracingcommands=1` for executed commands, 2 to include
+non-macro expansions and branch results, or 3 for commands following
+prefixes. Diagnostics use the job's output budget. Positive `\tracingonline`
+also routes trace events to the terminal outside batch mode. Full transcript
+parity remains open. Stored `\mag` does not implement
 `true` dimensions. `initex` accepts source setup and rejects document output.
 Missing sources never fall back to the native article/bootstrap in this profile.
 The global `\interactionmode` integer and `\batchmode`, `\nonstopmode`,
@@ -857,8 +867,11 @@ Automatic Unicode bidi resolution and contextual shaping remain open.
 The native clock defaults to UTC. A provider can supply a validated `JobClock`;
 the TypeScript wrapper supplies local wall-clock fields once per compile, and
 direct WASM ABI requests without one use the epoch because the module has no
-clock imports. Experimental `\eTeXversion=2`/revision `.0` metadata describes
-the targeted extension interface, not complete e-TeX compatibility.
+clock imports. The executing engine reports `\eTeXversion` 2 and `\eTeXrevision` .6,
+including when restoring older snapshots. These values identify the language
+target. A saved format retains the meanings it captured. Rebuild older
+formats to pick up newly installed primitives. See the [e-TRIP
+results and remaining gaps](CONFORMANCE.md).
 
 ## Source horizontal alignments
 

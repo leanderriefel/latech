@@ -5,7 +5,7 @@ use super::diagnostics::MAX_DIAGNOSTIC_BYTES;
 use super::dimensions::print_scaled;
 use super::leaders::LeaderKind;
 use super::primitives::Command;
-use super::{GroupKind, TexEngine};
+use super::{Group, GroupKind, Primitive, TexEngine, parameters};
 use crate::{CompileError, Origin};
 use std::fmt::Write;
 
@@ -48,6 +48,10 @@ pub(super) enum GroupEntry {
 impl GroupEntry {
     pub(super) fn kind(self) -> GroupKind {
         self.classification().0
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        self.classification().2
     }
 
     pub(super) fn source_type(self) -> u8 {
@@ -179,58 +183,128 @@ impl BoxContext {
     }
 }
 
+pub(super) enum GroupTrace {
+    Enter,
+    Leave,
+}
+
 impl TexEngine<'_> {
-    pub(super) fn execute_stack_show(
+    pub(super) fn trace_group(
         &mut self,
-        command: Command,
+        group: &Group,
+        event: GroupTrace,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        let name = group.entry.name();
+        let line = self.line_at_checkpoint(group.start);
+        let level = self.group_depth() + 1;
+        let (action, location) = match event {
+            GroupTrace::Enter => ("entering", "at"),
+            GroupTrace::Leave => ("leaving", "entered at"),
+        };
+        self.report_traced_diagnostic(
+            format!("{{{action} {name} group (level {level}) {location} line {line}}}"),
+            false,
+            origin,
+        )
+    }
+
+    pub(super) fn group_stack(&self, origin: Origin) -> Result<String, CompileError> {
         let mut body = String::new();
         let escape = self.escape_prefix();
         let too_large = || {
             self.source_map
                 .error(origin, "TeX stack diagnostic exceeds 1 MiB")
         };
-        match command {
-            Command::Showifs => {
-                if self.conditionals.is_empty() {
-                    body.push_str("\n### no active conditionals");
-                }
-                let lines = self.stack_lines(self.conditionals.iter().map(|test| test.start));
-                for (index, (test, line)) in self.conditionals.iter().zip(lines).enumerate().rev() {
-                    let name = self.conditional_label(test, origin)?;
-                    write!(body, "\n### level {}: {name}", index + 1).unwrap();
-                    if test.in_else {
-                        write!(body, "{escape}else").unwrap();
-                    }
-                    write!(body, " entered on line {line}").unwrap();
-                    if body.len() > MAX_DIAGNOSTIC_BYTES {
-                        return Err(too_large());
-                    }
-                }
-            }
-            Command::Showgroups => {
-                if self.groups.len() > MAX_DIAGNOSTIC_BYTES / 32 {
-                    return Err(too_large());
-                }
-                let lines = self.stack_lines(self.groups.iter().map(|group| group.start));
-                for (index, (group, line)) in self.groups.iter().zip(lines).enumerate().rev() {
-                    let (_, _, name) = group.entry.classification();
-                    let opener = group.entry.opener(&escape);
-                    write!(
-                        body,
-                        "\n### {name} group (level {}) entered at line {line} ({opener})",
-                        index + 1
-                    )
-                    .unwrap();
-                    if body.len() > MAX_DIAGNOSTIC_BYTES {
-                        return Err(too_large());
-                    }
-                }
-                body.push_str("\n### bottom level");
-            }
-            _ => unreachable!("stack diagnostic"),
+        if self.groups.len() > MAX_DIAGNOSTIC_BYTES / 32 {
+            return Err(too_large());
         }
+        let lines = self.stack_lines(self.groups.iter().map(|group| group.start));
+        for (index, (group, line)) in self.groups.iter().zip(lines).enumerate().rev() {
+            let name = group.entry.name();
+            let opener = group.entry.opener(&escape);
+            write!(
+                body,
+                "\n### {name} group (level {}) entered at line {line} ({opener})",
+                index + 1
+            )
+            .unwrap();
+            if body.len() > MAX_DIAGNOSTIC_BYTES {
+                return Err(too_large());
+            }
+        }
+        body.push_str("\n### bottom level");
+        Ok(body)
+    }
+
+    pub(super) fn trace_conditional(
+        &mut self,
+        command: Primitive,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.count_value(parameters::TRACING_IFS) <= 0 {
+            return Ok(());
+        }
+        let mut body = self.command_trace_opening();
+        let delimiter = match command {
+            Primitive::Or => Some("or"),
+            Primitive::Else => Some("else"),
+            Primitive::Fi => Some("fi"),
+            _ => None,
+        };
+        if let Some(name) = delimiter {
+            write!(body, "{}{name}: ", self.escape_prefix()).unwrap();
+        }
+        let level = self.conditionals.len();
+        if let Some(test) = self.conditionals.last() {
+            let name = self.conditional_label(test, origin)?;
+            let start = self.resolve_trace_line(test.start);
+            self.conditionals[level - 1].start = start;
+            let line = self.line_at_checkpoint(start);
+            let colon = if delimiter.is_some() { "" } else { ":" };
+            write!(body, "{name}{colon} (level {level}) entered on line {line}").unwrap();
+        } else {
+            write!(body, "{}if (level 0)", self.escape_prefix()).unwrap();
+        }
+        body.push('}');
+        self.report_traced_diagnostic(body, false, origin)
+    }
+
+    fn conditional_stack(&self, origin: Origin) -> Result<String, CompileError> {
+        let mut body = String::new();
+        let escape = self.escape_prefix();
+        let too_large = || {
+            self.source_map
+                .error(origin, "TeX stack diagnostic exceeds 1 MiB")
+        };
+        if self.conditionals.is_empty() {
+            body.push_str("\n### no active conditionals");
+        }
+        let lines = self.stack_lines(self.conditionals.iter().map(|test| test.start));
+        for (index, (test, line)) in self.conditionals.iter().zip(lines).enumerate().rev() {
+            let name = self.conditional_label(test, origin)?;
+            write!(body, "\n### level {}: {name}", index + 1).unwrap();
+            if test.in_else {
+                write!(body, "{escape}else").unwrap();
+            }
+            write!(body, " entered on line {line}").unwrap();
+            if body.len() > MAX_DIAGNOSTIC_BYTES {
+                return Err(too_large());
+            }
+        }
+        Ok(body)
+    }
+
+    pub(super) fn execute_stack_show(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let body = match command {
+            Command::Showifs => self.conditional_stack(origin)?,
+            Command::Showgroups => self.group_stack(origin)?,
+            _ => unreachable!("stack diagnostic"),
+        };
         self.report_list_show(body, origin)
     }
 }

@@ -74,7 +74,7 @@ impl Command {
         self.internal_integer() || self == Self::Mathchardef
     }
 
-    fn table(self) -> Option<Table> {
+    pub(super) fn table(self) -> Option<Table> {
         match self {
             Self::Lccode => Some(Table::Lowercase),
             Self::Uccode => Some(Table::Uppercase),
@@ -596,11 +596,12 @@ impl TexEngine<'_> {
         global: bool,
     ) -> Result<(), CompileError> {
         if let Some(table) = command.table() {
-            let character = self.read_character_table_index(table, origin)?;
+            let index = self.read_integer(origin)?;
+            let character = self.character_table_index(table, index, origin)?;
             self.consume_character_equals()?;
             let value = self.read_integer(origin)?;
             self.validate_character_table_value(table, value, origin)?;
-            self.assign_character_table(table, character, value, global);
+            self.assign_character_table(table, character, value, global, origin)?;
             return Ok(());
         }
         match command {
@@ -620,11 +621,10 @@ impl TexEngine<'_> {
                 let key = self.definition_key(target, "\\mathchardef")?;
                 // TeX first defines the target as relax, which matters when
                 // its previous meaning occurs while scanning the new value.
-                self.assign_meaning(key, Meaning::Primitive(Primitive::Relax), global);
+                self.assign_meaning(key, Meaning::Primitive(Primitive::Relax), global, origin)?;
                 self.consume_optional_equals()?;
                 let value = self.read_math_character(origin)?;
-                self.assign_meaning(key, Meaning::MathCharacter(value), global);
-                Ok(())
+                self.assign_meaning(key, Meaning::MathCharacter(value), global, origin)
             }
             Command::Mathchar => {
                 let value = self.read_math_character(origin)?;
@@ -655,16 +655,6 @@ impl TexEngine<'_> {
             }
             _ => unreachable!("table commands returned above"),
         }
-    }
-
-    pub(super) fn character_internal_integer(
-        &mut self,
-        command: Command,
-        origin: Origin,
-    ) -> Result<i64, CompileError> {
-        let table = command.table().expect("character table internal integer");
-        let character = self.read_character_table_index(table, origin)?;
-        Ok(self.characters.value(table, character))
     }
 
     pub(super) fn restore_character_table(&mut self, table: Table, character: char, value: i64) {
@@ -753,12 +743,12 @@ impl TexEngine<'_> {
         ((character as u32) <= 255).then(|| self.characters.value(Table::Delimiter, character))
     }
 
-    fn read_character_table_index(
-        &mut self,
+    pub(super) fn character_table_index(
+        &self,
         table: Table,
+        value: i64,
         origin: Origin,
     ) -> Result<char, CompileError> {
-        let value = self.read_integer(origin)?;
         let scalar = u32::try_from(value).ok().and_then(char::from_u32);
         match scalar {
             Some(character) if table.case_table() || value <= 255 => Ok(character),
@@ -804,13 +794,26 @@ impl TexEngine<'_> {
         ))
     }
 
-    fn assign_character_table(&mut self, table: Table, character: char, value: i64, global: bool) {
+    fn assign_character_table(
+        &mut self,
+        table: Table,
+        character: char,
+        value: i64,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        self.save_equivalent(SavedKey::Character(table, character), global, |engine| {
-            let previous = engine.characters.value(table, character);
-            (previous != value).then_some(SavedValue::Character(table, character, previous))
-        });
-        self.characters.set(table, character, value);
+        self.assign_equivalent(
+            SavedKey::Character(table, character),
+            global,
+            origin,
+            value,
+            |engine, &value| {
+                let previous = engine.characters.value(table, character);
+                (previous != value).then_some(SavedValue::Character(table, character, previous))
+            },
+            |engine, value| engine.characters.set(table, character, value),
+        )
     }
 
     pub(super) fn read_math_character(&mut self, origin: Origin) -> Result<u16, CompileError> {

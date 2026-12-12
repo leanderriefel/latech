@@ -15,6 +15,8 @@ mod bindings;
 pub(crate) mod boxes;
 mod callbacks;
 mod characters;
+mod command_tracing;
+use command_tracing::TraceLevel;
 mod conditionals;
 mod diagnostics;
 mod end_of_file;
@@ -23,6 +25,7 @@ pub(crate) use characters::NativeMathCapture;
 pub(crate) mod dimensions;
 pub use dimensions::{DEFAULT_PDF_ORIGIN_SP, Magnification};
 mod expansion;
+mod expressions;
 mod fonts;
 pub use fonts::{TexFontSnapshot, TexFontSource};
 mod format;
@@ -35,6 +38,8 @@ mod hyphenation;
 pub use hyphenation::HyphenationPoint;
 mod display_math;
 mod images;
+mod indexed;
+mod input_nesting;
 mod input_transcript;
 mod insertions;
 mod latex;
@@ -70,7 +75,7 @@ mod shipout;
 pub use shipout::{ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
 mod specials;
 mod stack_diagnostics;
-use stack_diagnostics::GroupEntry;
+use stack_diagnostics::{GroupEntry, GroupTrace};
 mod streams;
 mod text_accent;
 mod token_lists;
@@ -340,9 +345,19 @@ impl Primitive {
     }
 
     fn is_last_item_query(self) -> bool {
+        if let Self::Dimension(command) = self {
+            return command.is_last_item_query();
+        }
         matches!(
             self,
             Self::Box(boxes::Command::Badness | boxes::Command::ParshapeQuery(_))
+                | Self::Extra(primitives::Command::Numexpr)
+                | Self::Font(
+                    fonts::Command::Fontcharwd
+                        | fonts::Command::Fontcharht
+                        | fonts::Command::Fontchardp
+                        | fonts::Command::Fontcharic
+                )
                 | Self::Stream(streams::Command::Inputlineno)
                 | Self::Page(
                     page::Command::Lastpenalty
@@ -428,6 +443,12 @@ impl ArgumentError {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SingleTokenContext {
+    Reread(TexToken),
+    Inserted(TexToken),
+}
+
 enum InputFrame {
     LatexReturn {
         resource: usize,
@@ -462,6 +483,10 @@ enum InputFrame {
         tokens: Rc<[TexToken]>,
         index: usize,
         frozen: bool,
+    },
+    EveryEof {
+        tokens: Rc<[TexToken]>,
+        index: usize,
     },
     Output {
         tokens: Rc<[TexToken]>,
@@ -585,6 +610,7 @@ pub struct TexEngine<'a> {
     math: math_execution::State,
     callbacks: callbacks::State,
     end_of_file: end_of_file::State,
+    input_nesting: input_nesting::State,
     provenance: provenance::State,
     runtime: runtime::State,
     characters: characters::State,
@@ -642,7 +668,7 @@ pub struct TexEngine<'a> {
     /// Last completed token frame, retained only until the next raw read for
     /// diagnostic context. It is not pending execution or saved format state.
     diagnostic_frame: Option<InputFrame>,
-    diagnostic_backup: Option<TexToken>,
+    diagnostic_backup: Option<SingleTokenContext>,
     control_contexts: Vec<diagnostics::ControlContext>,
     diagnostic_reports: usize,
     diagnostic_bytes: usize,
@@ -650,6 +676,8 @@ pub struct TexEngine<'a> {
     number_depth: usize,
     groups: Vec<Group>,
     conditionals: Vec<Conditional>,
+    command_trace: TraceLevel,
+    last_trace_mode: Option<boxes::SemanticMode>,
     conditional_relax: Option<u32>,
     frozen_protection: Option<u32>,
     saves: scoping::SaveStack,
@@ -682,6 +710,7 @@ impl<'a> TexEngine<'a> {
             math: math_execution::State::default(),
             callbacks: callbacks::State::default(),
             end_of_file: end_of_file::State::default(),
+            input_nesting: input_nesting::State::default(),
             provenance: provenance::State::default(),
             runtime: runtime::State::default(),
             characters: characters::State::default(),
@@ -745,6 +774,8 @@ impl<'a> TexEngine<'a> {
             number_depth: 0,
             groups: Vec::new(),
             conditionals: Vec::new(),
+            command_trace: TraceLevel::Off,
+            last_trace_mode: None,
             conditional_relax: None,
             frozen_protection: None,
             saves: scoping::SaveStack::default(),
@@ -1027,7 +1058,7 @@ impl<'a> TexEngine<'a> {
         engine.register_end_of_file_parameter();
         engine.register_pseudo_input_parameter();
         engine.register_error_help_parameter();
-        engine.register_restoration_parameter();
+        engine.register_tracing_parameters();
         let space_token = engine.intern("latech@spacetoken");
         engine.bindings.insert(
             Key::Control(space_token),
@@ -1254,7 +1285,8 @@ impl<'a> TexEngine<'a> {
     /// Open a scope owned by a frontend environment. This shares TeX's undo
     /// stack with brace groups and `\begingroup`, while requiring its own close.
     pub fn begin_frontend_group(&mut self, origin: Origin) {
-        self.begin_group(GroupEntry::Frontend, origin);
+        self.groups
+            .push(self.new_group(GroupEntry::Frontend, origin));
     }
 
     pub fn end_frontend_group(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -1379,6 +1411,9 @@ impl<'a> TexEngine<'a> {
                 self.finish_pdf_output(self.source_map.main_origin())?;
                 return Ok(None);
             };
+            if self.command_trace >= TraceLevel::Execution {
+                self.trace_executed_command(token)?;
+            }
             if self.raw_noexpand {
                 // The token's temporary command is relax257. Its original
                 // control identity is retained for scanners and saved lists.
@@ -1782,7 +1817,7 @@ impl<'a> TexEngine<'a> {
         match token.kind {
             TexTokenKind::Character(_, CatCode::BeginGroup) => {
                 self.box_execution_boundary(token.origin)?;
-                self.begin_group(GroupEntry::Brace, token.origin);
+                self.begin_group(GroupEntry::Brace, token.origin)?;
             }
             TexTokenKind::Character(_, CatCode::EndGroup) => {
                 self.box_execution_boundary(token.origin)?;
@@ -1888,10 +1923,7 @@ impl<'a> TexEngine<'a> {
                 self.arithmetic(primitive, global, origin)
             }
             Primitive::Global => self.prefixed_assignment(true, false, origin),
-            Primitive::Begingroup => {
-                self.begin_group(GroupEntry::Explicit, origin);
-                Ok(())
-            }
+            Primitive::Begingroup => self.begin_group(GroupEntry::Explicit, origin),
             Primitive::Endgroup => {
                 if self.groups.is_empty()
                     && let Some(recovery) = self.runtime.active_error_recovery()
@@ -1905,18 +1937,16 @@ impl<'a> TexEngine<'a> {
             }
             Primitive::Relax | Primitive::NoexpandRelax => Ok(()),
             Primitive::Include => self.execute_input(origin, true),
-            Primitive::Makeatletter | Primitive::Makeatother => {
-                self.assign_catcode_value(
-                    '@',
-                    if primitive == Primitive::Makeatletter {
-                        CatCode::Letter
-                    } else {
-                        CatCode::Other
-                    },
-                    false,
-                );
-                Ok(())
-            }
+            Primitive::Makeatletter | Primitive::Makeatother => self.assign_catcode_value(
+                '@',
+                if primitive == Primitive::Makeatletter {
+                    CatCode::Letter
+                } else {
+                    CatCode::Other
+                },
+                false,
+                origin,
+            ),
             _ => Err(self
                 .source_map
                 .error(origin, "expansion primitive used as an assignment")),
@@ -2208,6 +2238,7 @@ impl<'a> TexEngine<'a> {
         if let Some(token) = page_break {
             self.push_replay(vec![token], false, origin)?;
         }
+        self.begin_input_scope(origin)?;
         self.frames.push(InputFrame::File {
             source: self.source.clone(),
             cursor: self.cursor,
@@ -2276,6 +2307,9 @@ impl<'a> TexEngine<'a> {
                 self.source_map
                     .error(origin, "expected assignment after prefix")
             })?;
+            if self.command_trace >= TraceLevel::Prefixes {
+                self.trace_executed_command(next)?;
+            }
             match self.primitive_meaning(next.kind) {
                 Some(Primitive::Global) => global = true,
                 Some(Primitive::Long) => long = true,
@@ -2411,6 +2445,9 @@ impl<'a> TexEngine<'a> {
             let Some(key) = key else {
                 return Ok(Some((token, false)));
             };
+            if self.command_trace >= TraceLevel::Expansion {
+                self.trace_expansion(token, false)?;
+            }
             match self.bindings.get(&key).cloned() {
                 None | Some(Meaning::Undefined)
                     if self.recover_undefined_control(token.origin)? => {}
@@ -2507,19 +2544,18 @@ impl<'a> TexEngine<'a> {
                     )
                     | Primitive::Stream(streams::Command::Ifeof)),
                 )) => self.start_conditional(primitive, token.origin)?,
-                Some(Meaning::Primitive(Primitive::Else | Primitive::Or | Primitive::Fi))
-                    if self
-                        .conditionals
-                        .last()
-                        .is_some_and(|conditional| conditional.pending) =>
-                {
-                    let relax = self.delay_with_relax(token)?;
-                    return Ok(Some((relax, false)));
-                }
                 Some(Meaning::Primitive(Primitive::Ifcase)) => self.start_case(token.origin)?,
                 Some(Meaning::Primitive(
                     delimiter @ (Primitive::Or | Primitive::Else | Primitive::Fi),
-                )) => self.finish_conditional_branch(delimiter, token.origin)?,
+                )) => {
+                    if let Some(relax) = self.expand_conditional_delimiter(delimiter, token)? {
+                        // This path returns the inserted token directly. If a number
+                        // scanner backs it up, the next read gets its own context.
+                        self.diagnostic_frame = None;
+                        self.diagnostic_backup = Some(SingleTokenContext::Inserted(relax));
+                        return Ok(Some((relax, false)));
+                    }
+                }
                 Some(Meaning::Primitive(Primitive::Endcsname)) => return Ok(Some((token, false))),
                 _ => return Ok(Some((token, false))),
             }
@@ -2622,6 +2658,9 @@ impl<'a> TexEngine<'a> {
                 TexTokenKind::Active(ch) => Some(Key::Active(ch)),
                 _ => None,
             };
+            if self.command_trace >= TraceLevel::Expansion && !self.raw_noexpand {
+                self.trace_expansion(second, false)?;
+            }
             let binding = key.map(|key| (key, self.current_raw_meaning(second.kind)));
             let Some((_, Meaning::Primitive(Primitive::Expandafter))) = binding else {
                 break (first, second, binding);
@@ -2683,19 +2722,14 @@ impl<'a> TexEngine<'a> {
                 self.expand_scantokens(second.origin)?
             }
             Some((_, Meaning::Primitive(Primitive::Ifcase))) => self.start_case(second.origin)?,
-            Some((_, Meaning::Primitive(Primitive::Else | Primitive::Or | Primitive::Fi)))
-                if self
-                    .conditionals
-                    .last()
-                    .is_some_and(|conditional| conditional.pending) =>
-            {
-                let relax = self.delay_with_relax(second)?;
-                self.push_replay(vec![relax], false, second.origin)?;
-            }
             Some((
                 _,
                 Meaning::Primitive(delimiter @ (Primitive::Or | Primitive::Else | Primitive::Fi)),
-            )) => self.finish_conditional_branch(delimiter, second.origin)?,
+            )) => {
+                if let Some(relax) = self.expand_conditional_delimiter(delimiter, second)? {
+                    self.push_replay(vec![relax], false, second.origin)?;
+                }
+            }
             Some((
                 _,
                 Meaning::Primitive(
@@ -2737,7 +2771,7 @@ impl<'a> TexEngine<'a> {
         let id = self.intern(&name);
         let key = Key::Control(id);
         if matches!(self.bindings.get(&key), None | Some(Meaning::Undefined)) {
-            self.assign_meaning(key, Meaning::Primitive(Primitive::Relax), false);
+            self.assign_meaning(key, Meaning::Primitive(Primitive::Relax), false, origin)?;
         }
         Ok(TexToken {
             kind: TexTokenKind::Control(id),
@@ -2798,12 +2832,12 @@ impl<'a> TexEngine<'a> {
         self.start_conditional_reversed(primitive, origin, false)
     }
 
-    fn start_conditional_reversed(
+    fn push_conditional(
         &mut self,
         primitive: Primitive,
         origin: Origin,
         reversed: bool,
-    ) -> Result<(), CompileError> {
+    ) -> Result<usize, CompileError> {
         if self.conditionals.len() >= MAX_EXPANSION_DEPTH {
             return Err(self
                 .source_map
@@ -2816,11 +2850,23 @@ impl<'a> TexEngine<'a> {
         self.conditionals.push(Conditional {
             origin,
             start: self.input_line_checkpoint(),
-            type_code: conditionals::conditional_type_code(primitive, reversed),
+            type_code: conditionals::conditional_type_code(primitive, reversed)
+                .expect("pushed a conditional primitive"),
             pending: true,
             in_else: false,
             test: primitive,
         });
+        self.trace_conditional(primitive, origin)?;
+        Ok(saved)
+    }
+
+    fn start_conditional_reversed(
+        &mut self,
+        primitive: Primitive,
+        origin: Origin,
+        reversed: bool,
+    ) -> Result<(), CompileError> {
+        let saved = self.push_conditional(primitive, origin, reversed)?;
         let result = match primitive {
             Primitive::Iftrue => true,
             Primitive::Iffalse => false,
@@ -2920,6 +2966,9 @@ impl<'a> TexEngine<'a> {
             _ => unreachable!(),
         };
         self.finish_conditional_comparison(saved, origin)?;
+        if self.command_trace >= TraceLevel::Expansion {
+            self.report_traced_diagnostic(format!("{{{}}}", result != reversed), false, origin)?;
+        }
         if result == reversed {
             loop {
                 let (delimiter, at) = self.pass_conditional_text(origin)?;
@@ -2927,7 +2976,7 @@ impl<'a> TexEngine<'a> {
                     match delimiter {
                         Primitive::Else => self.conditionals[saved].in_else = true,
                         Primitive::Fi => {
-                            self.conditionals.pop();
+                            self.pop_conditional(at)?;
                         }
                         Primitive::Or => {
                             self.recover_extra_delimiter(
@@ -2943,7 +2992,7 @@ impl<'a> TexEngine<'a> {
                 } else if delimiter == Primitive::Fi {
                     // This is a child left open by operand expansion. Its
                     // else/or delimiters do not belong to the saved parent.
-                    self.conditionals.pop();
+                    self.pop_conditional(at)?;
                 }
             }
         }
@@ -2951,36 +3000,26 @@ impl<'a> TexEngine<'a> {
     }
 
     fn start_case(&mut self, origin: Origin) -> Result<(), CompileError> {
-        if self.conditionals.len() >= MAX_EXPANSION_DEPTH {
-            return Err(self
-                .source_map
-                .error(origin, "conditional nesting depth exceeded"));
-        }
-        let saved = self.conditionals.len();
-        self.conditionals.push(Conditional {
-            origin,
-            start: self.input_line_checkpoint(),
-            type_code: conditionals::conditional_type_code(Primitive::Ifcase, false),
-            pending: true,
-            in_else: false,
-            test: Primitive::Ifcase,
-        });
+        let saved = self.push_conditional(Primitive::Ifcase, origin, false)?;
         let mut selected = self.scan_integer(origin, MissingNumber::Recover)?;
         self.finish_conditional_comparison(saved, origin)?;
+        if self.command_trace >= TraceLevel::Expansion {
+            self.report_traced_diagnostic(format!("{{case {selected}}}"), false, origin)?;
+        }
         if selected == 0 {
             return Ok(());
         }
         loop {
-            let (delimiter, _) = self.pass_conditional_text(origin)?;
+            let (delimiter, at) = self.pass_conditional_text(origin)?;
             if self.conditionals.len() != saved + 1 {
                 if delimiter == Primitive::Fi {
-                    self.conditionals.pop();
+                    self.pop_conditional(at)?;
                 }
                 continue;
             }
             match delimiter {
                 Primitive::Fi => {
-                    self.conditionals.pop();
+                    self.pop_conditional(at)?;
                     return Ok(());
                 }
                 Primitive::Else => {
@@ -3097,6 +3136,7 @@ impl<'a> TexEngine<'a> {
                 Some(delimiter @ (Primitive::Else | Primitive::Or | Primitive::Fi))
                     if depth == 0 =>
                 {
+                    self.trace_conditional(delimiter, token.origin)?;
                     return Ok((delimiter, token.origin));
                 }
                 Some(Primitive::Fi) => depth -= 1,
@@ -3242,58 +3282,6 @@ impl<'a> TexEngine<'a> {
         self.scan_integer(origin, MissingNumber::Fatal)
     }
 
-    fn scan_integer(
-        &mut self,
-        mut origin: Origin,
-        mut missing_number: MissingNumber,
-    ) -> Result<i64, CompileError> {
-        // A shape query can itself be another query's index. Resolve the
-        // innermost integer first without recursing through dimension scanning.
-        let depth = self.number_depth;
-        let mut queries = Vec::new();
-        let result = loop {
-            if self.number_depth >= MAX_EXPANSION_DEPTH {
-                break Err(self
-                    .source_map
-                    .error(origin, "integer scanning depth exceeded"));
-            }
-            self.number_depth += 1;
-            let (token, spelling, negative) = match self.read_integer_signs(origin) {
-                Ok(start) => start,
-                Err(error) => break Err(error),
-            };
-            if !self.raw_noexpand
-                && let Some(Primitive::Box(boxes::Command::ParshapeQuery(query))) =
-                    self.primitive_meaning(token.kind)
-            {
-                queries.push((query, negative, origin));
-                origin = token.origin;
-                missing_number = MissingNumber::Recover;
-            } else {
-                break self.read_integer_value(origin, missing_number, token, spelling, negative);
-            }
-        };
-        self.number_depth = depth;
-        let mut value = result?;
-        loop {
-            if i32::try_from(value).is_err() {
-                return Err(self
-                    .source_map
-                    .error(origin, "integer overflow (allowed magnitude is 2147483647)"));
-            }
-            let Some((query, negative, outer)) = queries.pop() else {
-                return Ok(value);
-            };
-            origin = outer;
-            value = self.boxes.paragraphs.shape_dimension(query, value);
-            if negative {
-                value = value
-                    .checked_neg()
-                    .ok_or_else(|| self.source_map.error(origin, "integer too large"))?;
-            }
-        }
-    }
-
     fn read_integer_signs(
         &mut self,
         origin: Origin,
@@ -3322,7 +3310,6 @@ impl<'a> TexEngine<'a> {
         missing_number: MissingNumber,
         mut token: TexToken,
         spelling: TexTokenKind,
-        negative: bool,
     ) -> Result<i64, CompileError> {
         if self.raw_noexpand {
             if let Some(recovery) = self.missing_number_recovery(missing_number) {
@@ -3335,21 +3322,14 @@ impl<'a> TexEngine<'a> {
                 "noexpanded control sequence is not an integer",
             ));
         }
-        if let Some((_, value)) = self.internal_measurement(token, origin)? {
-            return Ok(if negative { -value.width } else { value.width });
+        if let Some((kind, value)) = self.internal_measurement(token, origin)? {
+            return self.measurement_as_integer(kind, value, token.origin);
         }
         if let Some(value) = self.internal_integer(token)? {
-            return if negative {
-                value
-                    .checked_neg()
-                    .ok_or_else(|| self.source_map.error(origin, "integer too large"))
-            } else {
-                Ok(value)
-            };
+            return Ok(value);
         }
         if matches!(spelling, TexTokenKind::Character('`', CatCode::Other)) {
-            let value = i64::from(self.read_alphabetic_constant(origin)? as u32);
-            return Ok(if negative { -value } else { value });
+            return Ok(i64::from(self.read_alphabetic_constant(origin)? as u32));
         }
         let radix = match spelling {
             TexTokenKind::Character('\'', CatCode::Other) => 8,
@@ -3396,8 +3376,7 @@ impl<'a> TexEngine<'a> {
             self.report_missing_number(recovery, origin)?;
             return Ok(0);
         }
-        let value = digits.value;
-        Ok(if negative { -value } else { value })
+        Ok(digits.value)
     }
 
     fn read_alphabetic_constant(&mut self, origin: Origin) -> Result<char, CompileError> {
@@ -3430,36 +3409,21 @@ impl<'a> TexEngine<'a> {
             return Ok(Some(i64::from(value)));
         }
         let origin = token.origin;
-        let value = match self.primitive_meaning(token.kind) {
+        let primitive = self.primitive_meaning(token.kind);
+        if let Some(primitive) = primitive
+            && let Some(value) = self.indexed_integer(primitive, origin)?
+        {
+            return Ok(Some(value));
+        }
+        let value = match primitive {
             Some(Primitive::Runtime(command)) => return Ok(self.runtime_integer(command)),
-            Some(Primitive::Character(command)) if command.internal_integer() => {
-                self.character_internal_integer(command, origin)?
-            }
             Some(Primitive::Stream(command)) => return Ok(self.stream_internal_integer(command)),
-            Some(Primitive::Font(command)) if command.internal_integer() => {
-                self.font_internal_integer(command, origin)?
-            }
             Some(Primitive::Box(command)) if command.internal_integer() => {
                 self.box_internal_integer(command, origin)?
             }
             Some(Primitive::Page(command)) if command.integer() => self.page_integer(command),
             Some(Primitive::Image(images::Command::Integer(integer))) => {
                 self.images.integer(integer)
-            }
-            Some(Primitive::Count) => {
-                let index = self.read_count_index(origin, MissingNumber::Fatal)?;
-                self.count_value(index)
-            }
-            Some(Primitive::Catcode) => {
-                let scalar = self.read_integer(origin)?;
-                let ch = u32::try_from(scalar)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .ok_or_else(|| {
-                        self.source_map
-                            .error(origin, "invalid category-code character")
-                    })?;
-                self.catcode(ch) as i64
             }
             Some(Primitive::Extra(command)) if command.internal_integer() => {
                 self.extra_integer_value(command, origin)?
@@ -3520,10 +3484,12 @@ impl<'a> TexEngine<'a> {
         {
             let original = self.original_token_alias(token).unwrap_or(token);
             self.unread(token);
+            let frame = self.diagnostic_frame.take();
             let value = self.read_integer(origin)?;
-            if self.diagnostic_backup == Some(original) {
+            if self.diagnostic_backup == Some(SingleTokenContext::Reread(original)) {
                 // TeX reads the initial internal integer token directly.
                 self.diagnostic_backup = None;
+                self.diagnostic_frame = frame;
             }
             Ok(value)
         } else {
@@ -3564,11 +3530,7 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        self.scan_register_index(
-            origin,
-            missing_number,
-            "\\count register index must be 0..32767",
-        )
+        self.scan_register_index(origin, missing_number, indexed::COUNT_INDEX_ERROR)
     }
 
     fn scan_register_index(
@@ -3578,6 +3540,15 @@ impl<'a> TexEngine<'a> {
         fail_fast: &'static str,
     ) -> Result<u16, CompileError> {
         let value = self.scan_integer(origin, missing_number)?;
+        self.checked_register_index(value, origin, fail_fast)
+    }
+
+    fn checked_register_index(
+        &mut self,
+        value: i64,
+        origin: Origin,
+        fail_fast: &'static str,
+    ) -> Result<u16, CompileError> {
         if (0..=32_767).contains(&value) {
             return Ok(value as u16);
         }
@@ -3596,31 +3567,57 @@ impl<'a> TexEngine<'a> {
     ) -> Result<(), CompileError> {
         self.consume_optional_equals()?;
         let value = self.scan_integer(origin, MissingNumber::Recover)?;
-        self.assign_count_value(index, value, global);
-        Ok(())
+        self.assign_count_value(index, value, global, origin)
     }
 
-    fn assign_count_value(&mut self, index: u16, value: i64, global: bool) {
-        self.set_count_value(index, value, self.effective_global(global));
+    fn assign_count_value(
+        &mut self,
+        index: u16,
+        value: i64,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.set_count_value(index, value, self.effective_global(global), origin)
     }
 
-    fn set_count_value(&mut self, index: u16, value: i64, global: bool) {
-        self.save_equivalent(SavedKey::Count(index), global, |engine| {
-            let previous = engine.counts.get(&index).copied();
-            let previous = if matches!(
-                index,
-                parameters::PDF_OUTPUT
-                    | parameters::PDF_MINOR_VERSION
-                    | parameters::PDF_COMPRESS_LEVEL
-                    | parameters::PDF_DECIMAL_DIGITS
-            ) {
-                previous
-            } else {
-                Some(previous.unwrap_or_default())
-            };
-            (previous != Some(value)).then_some(SavedValue::Count(index, previous))
-        });
+    fn set_count_value(
+        &mut self,
+        index: u16,
+        value: i64,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.assign_equivalent(
+            SavedKey::Count(index),
+            global,
+            origin,
+            value,
+            |engine, &value| {
+                let previous = engine.counts.get(&index).copied();
+                let previous = if matches!(
+                    index,
+                    parameters::PDF_OUTPUT
+                        | parameters::PDF_MINOR_VERSION
+                        | parameters::PDF_COMPRESS_LEVEL
+                        | parameters::PDF_DECIMAL_DIGITS
+                ) {
+                    previous
+                } else {
+                    Some(previous.unwrap_or_default())
+                };
+                (previous != Some(value)).then_some(SavedValue::Count(index, previous))
+            },
+            |engine, value| {
+                engine.store_count(index, value);
+            },
+        )
+    }
+
+    fn store_count(&mut self, index: u16, value: i64) {
         self.counts.insert(index, value);
+        if index == parameters::TRACING_COMMANDS {
+            self.command_trace = TraceLevel::from(value);
+        }
     }
 
     fn new_count(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -3636,7 +3633,7 @@ impl<'a> TexEngine<'a> {
         }
         let index = self.next_count;
         self.next_count += 1;
-        self.assign_meaning(key, Meaning::CountRegister(index), true);
+        self.assign_meaning(key, Meaning::CountRegister(index), true, origin)?;
         self.counts.insert(index, 0);
         Ok(())
     }
@@ -3667,7 +3664,7 @@ impl<'a> TexEngine<'a> {
             Primitive::Advance => {
                 let value = register_sum(current, operand)
                     .ok_or_else(|| self.source_map.error(origin, "count arithmetic overflow"))?;
-                self.assign_count_value(index, value, global);
+                self.assign_count_value(index, value, global, origin)?;
                 return Ok(());
             }
             Primitive::Multiply => current.checked_mul(operand),
@@ -3684,8 +3681,7 @@ impl<'a> TexEngine<'a> {
             };
             return self.recover_register_overflow(self.source_map.error(origin, message), origin);
         };
-        self.assign_count_value(index, value, global);
-        Ok(())
+        self.assign_count_value(index, value, global, origin)
     }
 
     fn expand_number(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -3891,8 +3887,8 @@ impl<'a> TexEngine<'a> {
                 definition,
             })),
             global,
-        );
-        Ok(())
+            origin,
+        )
     }
 
     fn read_body(&mut self, origin: Origin) -> Result<Vec<TexToken>, CompileError> {
@@ -4236,8 +4232,8 @@ impl<'a> TexEngine<'a> {
                 definition: target.origin,
             })),
             false,
-        );
-        Ok(())
+            origin,
+        )
     }
 
     fn latex_environment(
@@ -4402,7 +4398,8 @@ impl<'a> TexEngine<'a> {
                 definition,
             })),
             false,
-        );
+            origin,
+        )?;
         self.assign_meaning(
             end_key,
             Meaning::Macro(Rc::new(Macro {
@@ -4419,8 +4416,8 @@ impl<'a> TexEngine<'a> {
                 definition,
             })),
             false,
-        );
-        Ok(())
+            origin,
+        )
     }
 
     fn assign_let(&mut self, global: bool, origin: Origin) -> Result<(), CompileError> {
@@ -4445,8 +4442,7 @@ impl<'a> TexEngine<'a> {
             }
         }
         let meaning = self.current_raw_meaning(value.kind);
-        self.assign_meaning(key, meaning, global);
-        Ok(())
+        self.assign_meaning(key, meaning, global, origin)
     }
 
     fn assign_catcode(&mut self, global: bool, origin: Origin) -> Result<(), CompileError> {
@@ -4467,8 +4463,7 @@ impl<'a> TexEngine<'a> {
                 self.source_map
                     .error(origin, "category number must be 0..15")
             })?;
-        self.assign_catcode_value(character, catcode, global);
-        Ok(())
+        self.assign_catcode_value(character, catcode, global, origin)
     }
 
     fn consume_optional_equals(&mut self) -> Result<(), CompileError> {
@@ -4937,15 +4932,25 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn begin_group(&mut self, entry: GroupEntry, origin: Origin) {
-        self.groups.push(Group {
+    fn new_group(&self, entry: GroupEntry, origin: Origin) -> Group {
+        Group {
             kind: entry.kind(),
             entry,
             start: self.input_line_checkpoint(),
             origin,
             saves: self.saves.boundary(),
             after: Vec::new(),
-        });
+        }
+    }
+
+    fn begin_group(&mut self, entry: GroupEntry, origin: Origin) -> Result<(), CompileError> {
+        let mut group = self.new_group(entry, origin);
+        if self.count_value(parameters::TRACING_GROUPS) > 0 {
+            group.start = self.resolve_trace_line(group.start);
+            self.trace_group(&group, GroupTrace::Enter, origin)?;
+        }
+        self.groups.push(group);
+        Ok(())
     }
 
     fn end_group(&mut self, kind: GroupKind, origin: Origin) -> Result<(), CompileError> {
@@ -4968,6 +4973,11 @@ impl<'a> TexEngine<'a> {
         self.box_before_group_close();
         let group = self.groups.pop().expect("group presence checked");
         self.unsave(group.saves, origin)?;
+        // A local assignment to tracinggroups has already reverted at group exit.
+        if group.kind != GroupKind::Frontend && self.count_value(parameters::TRACING_GROUPS) > 0 {
+            self.trace_group(&group, GroupTrace::Leave, origin)?;
+        }
+        self.check_group_input(&group, origin)?;
         if self.fonts.initialized {
             self.sync_font_measurements();
         }
@@ -4978,23 +4988,49 @@ impl<'a> TexEngine<'a> {
         Ok(())
     }
 
-    fn assign_meaning(&mut self, key: Key, meaning: Meaning, global: bool) {
+    fn assign_meaning(
+        &mut self,
+        key: Key,
+        meaning: Meaning,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        self.save_equivalent(SavedKey::Meaning(key), global, |engine| {
-            let previous = engine.bindings.get(&key);
-            (!meaning.same_equivalent(previous))
-                .then(|| SavedValue::Meaning(key, previous.cloned()))
-        });
-        self.bindings.insert(key, meaning);
+        self.assign_equivalent(
+            SavedKey::Meaning(key),
+            global,
+            origin,
+            meaning,
+            |engine, meaning| {
+                let previous = engine.bindings.get(&key);
+                (!meaning.same_equivalent(previous))
+                    .then(|| SavedValue::Meaning(key, previous.cloned()))
+            },
+            |engine, meaning| {
+                engine.bindings.insert(key, meaning);
+            },
+        )
     }
 
-    fn assign_catcode_value(&mut self, ch: char, value: CatCode, global: bool) {
+    fn assign_catcode_value(
+        &mut self,
+        ch: char,
+        value: CatCode,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let global = self.effective_global(global);
-        self.save_equivalent(SavedKey::Catcode(ch), global, |engine| {
-            let previous = engine.catcode(ch);
-            (previous != value).then_some(SavedValue::Catcode(ch, previous))
-        });
-        self.set_catcode(ch, value);
+        self.assign_equivalent(
+            SavedKey::Catcode(ch),
+            global,
+            origin,
+            value,
+            |engine, &value| {
+                let previous = engine.catcode(ch);
+                (previous != value).then_some(SavedValue::Catcode(ch, previous))
+            },
+            |engine, value| engine.set_catcode(ch, value),
+        )
     }
 
     fn set_catcode(&mut self, ch: char, value: CatCode) {
@@ -5105,7 +5141,7 @@ impl<'a> TexEngine<'a> {
         self.diagnostic_frame = None;
         self.diagnostic_backup = None;
         if let Some(token) = self.lookahead.take() {
-            self.diagnostic_backup = Some(token);
+            self.diagnostic_backup = Some(SingleTokenContext::Reread(token));
             self.raw_frozen = self.lookahead_frozen;
             return self.check_outer_validity(token).map(Some);
         }
@@ -5144,9 +5180,9 @@ impl<'a> TexEngine<'a> {
                     if self.replay_end_of_file_hook()? {
                         continue;
                     }
-                    self.trace_pseudo_input_end()?;
+                    self.finish_input_scope()?;
                     self.trace_input_eof()?;
-                    self.check_scanner_file_end()?;
+                    let end = self.source_base + self.source_limit;
                     let Some(InputFrame::File {
                         source,
                         cursor,
@@ -5174,6 +5210,7 @@ impl<'a> TexEngine<'a> {
                     if let Some(category) = restore_at_catcode {
                         self.set_catcode('@', category);
                     }
+                    self.check_scanner_file_end(Some(end))?;
                     continue;
                 }
                 if let Some(InputFrame::CloseFrontendGroup {
@@ -5244,6 +5281,7 @@ impl<'a> TexEngine<'a> {
                     }) => FrameStep::list_token(tokens, index, *frozen),
                     Some(
                         InputFrame::Output { tokens, index }
+                        | InputFrame::EveryEof { tokens, index }
                         | InputFrame::Write { tokens, index }
                         | InputFrame::BackedList { tokens, index },
                     ) => FrameStep::list_token(tokens, index, false),
@@ -5313,7 +5351,7 @@ impl<'a> TexEngine<'a> {
                         if self.replay_end_of_file_hook()? {
                             continue;
                         }
-                        self.check_scanner_file_end()?;
+                        self.check_scanner_file_end(None)?;
                         break None;
                     }
                 };
@@ -5380,6 +5418,7 @@ impl<'a> TexEngine<'a> {
             Some(
                 InputFrame::Replay { tokens, index, .. }
                 | InputFrame::Output { tokens, index }
+                | InputFrame::EveryEof { tokens, index }
                 | InputFrame::Write { tokens, index }
                 | InputFrame::BackedList { tokens, index },
             ) => *index == tokens.len(),
@@ -5666,7 +5705,12 @@ impl<'a> TexEngine<'a> {
             if let Some(character) = self.take_char() {
                 return Some(character);
             }
-            self.cursor = self.input_line.take().expect("input line exists").next;
+            let line = self.input_line.take().expect("input line exists");
+            if self.streams.read_context.is_none() {
+                self.input_nesting
+                    .note_line(line, self.pseudo_input.as_deref());
+            }
+            self.cursor = line.next;
             self.synthetic_endline_consumed = false;
             self.line_state = LineState::NewLine;
         }

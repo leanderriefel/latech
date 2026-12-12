@@ -50,11 +50,31 @@ impl TreePaths {
         &self.0
     }
 
-    pub fn load(self) -> Result<Vec<Rc<TexLiveTree>>, String> {
+    fn read(&self) -> Result<Vec<TexLiveTree>, String> {
         self.0
-            .into_iter()
-            .map(|path| TexLiveTree::from_directory(&path).map(Rc::new))
+            .iter()
+            .map(|path| TexLiveTree::from_directory(path))
             .collect()
+    }
+
+    pub fn load(&self) -> Result<Vec<Rc<TexLiveTree>>, String> {
+        Ok(self.read()?.into_iter().map(Rc::new).collect())
+    }
+
+    pub fn load_alongside<T>(
+        &self,
+        prepare: impl FnOnce() -> T,
+    ) -> Result<(Vec<Rc<TexLiveTree>>, T), String> {
+        // Only completed indexes cross threads. Report tree errors first,
+        // just as when loading serially.
+        std::thread::scope(|scope| {
+            let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, || self.read()) else {
+                return Ok((self.load()?, prepare()));
+            };
+            let result = prepare();
+            let trees = worker.join().map_err(|_| "TeX tree loader panicked")??;
+            Ok((trees.into_iter().map(Rc::new).collect(), result))
+        })
     }
 }
 

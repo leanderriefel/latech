@@ -270,13 +270,13 @@ impl TexEngine<'_> {
         let boundary = self.group_depth();
         // scan_left_brace expands in the original semantic nest, but after
         // insert_group has already been installed on the save stack.
-        self.begin_group(GroupEntry::Insert { pre }, origin);
+        self.begin_group(GroupEntry::Insert { pre }, origin)?;
         let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing adjustment opening brace")
         })?;
         self.require_left_brace(opening, "adjustment body requires an opening brace")?;
-        self.normal_source_paragraph();
+        self.normal_source_paragraph(origin)?;
         let suspended = self.suspend_source_math();
         let restore_math = suspended.is_some();
         let result = (|| {

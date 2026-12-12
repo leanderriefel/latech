@@ -27,6 +27,21 @@ pub(super) enum ArgumentState {
     Interrupted,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Interruption {
+    Outer(TexToken),
+    FileEnd(Origin),
+}
+
+impl Interruption {
+    pub(super) fn origin(self) -> Origin {
+        match self {
+            Self::Outer(token) => token.origin,
+            Self::FileEnd(origin) => origin,
+        }
+    }
+}
+
 impl ScannerStatus {
     fn description(self) -> &'static str {
         match self {
@@ -188,7 +203,7 @@ impl TexEngine<'_> {
         if self.runtime.active_error_recovery().is_some() {
             match context.status {
                 ScannerStatus::Skipping(start) => {
-                    self.recover_incomplete_conditional(token, start)?;
+                    self.recover_incomplete_conditional(Interruption::Outer(token), start)?;
                     return Ok(TexToken {
                         kind: TexTokenKind::Space,
                         ..token
@@ -205,7 +220,11 @@ impl TexEngine<'_> {
                     owner,
                     preview_start,
                 } => {
-                    self.recover_forbidden_definition(owner, token, preview_start)?;
+                    self.recover_interrupted_definition(
+                        owner,
+                        Interruption::Outer(token),
+                        preview_start,
+                    )?;
                     return Ok(TexToken {
                         kind: TexTokenKind::Space,
                         ..token
@@ -247,21 +266,39 @@ impl TexEngine<'_> {
         Err(error)
     }
 
-    /// A physical file boundary is also an outer boundary. An input hook gets
-    /// its opportunity to finish the scan before the raw scanner calls this.
-    pub(super) fn check_scanner_file_end(&self) -> Result<(), CompileError> {
+    /// After everyeof, recovery tokens belong to the resumed parent input.
+    /// Keep the interrupted file's end as the diagnostic's source location.
+    pub(super) fn check_scanner_file_end(
+        &mut self,
+        closed_end: Option<usize>,
+    ) -> Result<(), CompileError> {
         let Some(context) = self.scanner_context else {
             return Ok(());
         };
+        let end = closed_end.unwrap_or(self.source_base + self.source_limit);
+        let origin = Origin {
+            span: crate::Span { start: end, end },
+            expansion: None,
+        };
+        if closed_end.is_some() && self.runtime.active_error_recovery().is_some() {
+            let interruption = Interruption::FileEnd(origin);
+            match context.status {
+                ScannerStatus::Skipping(start) => {
+                    return self.recover_incomplete_conditional(interruption, start);
+                }
+                ScannerStatus::DefiningMacro {
+                    owner,
+                    preview_start,
+                } => {
+                    return self.recover_interrupted_definition(owner, interruption, preview_start);
+                }
+                _ => {}
+            }
+        }
         let context_name = context.status.description();
-        let end = self.source_base + self.source_limit;
-        let mut error = self.source_map.error(
-            Origin {
-                span: crate::Span { start: end, end },
-                expansion: None,
-            },
-            format!("file ended while scanning {context_name}"),
-        );
+        let mut error = self
+            .source_map
+            .error(origin, format!("file ended while scanning {context_name}"));
         error.notes.push(TraceNote {
             span: context.origin.span,
             message: format!("scanning {context_name} started here"),

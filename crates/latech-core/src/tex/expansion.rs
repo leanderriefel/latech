@@ -117,16 +117,32 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         self.consume_optional_equals()?;
         let value = self.read_integer(origin)?;
-        self.set_integer_parameter(command.index(), value, self.effective_global(global));
-        Ok(())
+        self.set_integer_parameter(
+            command.index(),
+            value,
+            self.effective_global(global),
+            origin,
+        )
     }
 
-    pub(super) fn set_integer_parameter(&mut self, index: usize, value: i64, global: bool) {
-        self.save_equivalent(SavedKey::IntegerParameter(index), global, |engine| {
-            let previous = engine.integer_parameters[index];
-            (previous != value).then_some(SavedValue::IntegerParameter(index, previous))
-        });
-        self.integer_parameters[index] = value;
+    pub(super) fn set_integer_parameter(
+        &mut self,
+        index: usize,
+        value: i64,
+        global: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.assign_equivalent(
+            SavedKey::IntegerParameter(index),
+            global,
+            origin,
+            value,
+            |engine, &value| {
+                let previous = engine.integer_parameters[index];
+                (previous != value).then_some(SavedValue::IntegerParameter(index, previous))
+            },
+            |engine, value| engine.integer_parameters[index] = value,
+        )
     }
 
     pub(super) fn escape_prefix(&self) -> String {

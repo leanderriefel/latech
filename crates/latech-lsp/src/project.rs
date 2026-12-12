@@ -833,9 +833,12 @@ impl Project {
         }
         if definition.kind != SymbolKind::LabelDefinition {
             let syntax = &target_document.syntax;
-            if binding_command(&target_document.text, syntax, definition.span)
-                == Some("\\DeclareMathOperator")
-                && !available_operator_name(definition.name.trim_start_matches('\\'))
+            let binding = binding_command(&target_document.text, syntax, definition.span);
+            if binding == Some("\\let")
+                || (definition.kind == SymbolKind::MacroDefinition
+                    && constructed_control(&target_document.text, definition.span))
+                || (binding == Some("\\DeclareMathOperator")
+                    && !available_operator_name(definition.name.trim_start_matches('\\')))
             {
                 return Value::Null;
             }
@@ -1261,21 +1264,16 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
                 .find(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment));
             if let Some(target) = next.filter(|token| token.kind == TokenKind::Command) {
                 bound_commands.insert(target.span.start);
-                if command == "let" {
-                    let mut cursor = target.span.end;
-                    skip_space_comments(&document.text, &mut cursor);
-                    if document.text.as_bytes().get(cursor) == Some(&b'=') {
-                        cursor += 1;
-                        skip_space_comments(&document.text, &mut cursor);
-                    }
-                    if let Some(value) = document.syntax.tokens[index + 1..]
-                        .iter()
-                        .find(|token| token.span.start >= cursor)
-                        .filter(|token| token.kind == TokenKind::Command)
-                    {
-                        // The meaning copied by \let is also read as a token.
-                        bound_commands.insert(value.span.start);
-                    }
+                // Expanded definitions can be navigated locally. Their names
+                // still depend on expansion and active categories at execution.
+                if &document.text[target.span.start..target.span.end] == "\\csname" {
+                    uncertain = true;
+                }
+                if command == "let"
+                    && let Some(value) = document.syntax.let_source(&document.text, target.span)
+                {
+                    // The meaning copied by \let is also read as a token.
+                    bound_commands.insert(value.start);
                 }
                 if matches!(command, "def" | "gdef" | "edef" | "xdef") {
                     let next_brace =

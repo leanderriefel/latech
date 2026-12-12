@@ -10,11 +10,12 @@
 //! https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/etexdir/etex.ch
 
 use super::{
-    CatCode, MissingNumber, Primitive, TexEngine, TexTokenKind, boxes, dimensions, streams,
+    CatCode, MissingNumber, Primitive, TexEngine, TexToken, TexTokenKind, boxes, dimensions,
+    streams,
 };
 use crate::{CompileError, Origin};
 
-pub(super) fn conditional_type_code(primitive: Primitive, reversed: bool) -> i8 {
+pub(super) fn conditional_type_code(primitive: Primitive, reversed: bool) -> Option<i8> {
     // e-TeX reports cur_if + 1 and negates reversed tests. The numbers are
     // the TeX/e-TeX command codes, independent of Rust's enum representation.
     let code = match primitive {
@@ -39,9 +40,9 @@ pub(super) fn conditional_type_code(primitive: Primitive, reversed: bool) -> i8 
         Primitive::Ifcsname => 19,
         Primitive::Iffontchar => 20,
         Primitive::Ifincsname => 21,
-        _ => unreachable!("conditional type code requires a supported test"),
+        _ => return None,
     };
-    if reversed { -code } else { code }
+    Some(if reversed { -code } else { code })
 }
 
 #[derive(Clone, Copy)]
@@ -85,12 +86,19 @@ impl TexEngine<'_> {
         Ok(left.cmp(&operand(self)?) == relation)
     }
 
-    pub(super) fn finish_conditional_branch(
+    pub(super) fn expand_conditional_delimiter(
         &mut self,
         delimiter: Primitive,
-        origin: Origin,
-    ) -> Result<(), CompileError> {
+        token: TexToken,
+    ) -> Result<Option<TexToken>, CompileError> {
+        let origin = token.origin;
+        // A delimiter interrupting an operand is traced both here and when
+        // TeX sees it again after the inserted \relax.
+        self.trace_conditional(delimiter, origin)?;
         let open = self.conditionals.last();
+        if open.is_some_and(|test| test.pending) {
+            return self.delay_with_relax(token).map(Some);
+        }
         let invalid = match delimiter {
             Primitive::Fi if open.is_none() => Some("unexpected \\fi"),
             Primitive::Else if open.is_none() => Some("unexpected \\else"),
@@ -101,13 +109,14 @@ impl TexEngine<'_> {
             _ => None,
         };
         if let Some(message) = invalid {
-            return self.recover_extra_delimiter(delimiter, origin, message);
+            self.recover_extra_delimiter(delimiter, origin, message)?;
+            return Ok(None);
         }
         if delimiter != Primitive::Fi {
             while self.pass_conditional_text(origin)?.0 != Primitive::Fi {}
         }
-        self.conditionals.pop();
-        Ok(())
+        self.pop_conditional(origin)?;
+        Ok(None)
     }
 
     pub(super) fn start_unless_conditional(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -120,32 +129,12 @@ impl TexEngine<'_> {
         // unexpandable relax meaning, even though its saved identity is an if.
         if !self.raw_noexpand
             && let Some(primitive) = primitive
-            && matches!(
-                primitive,
-                Primitive::Iftrue
-                    | Primitive::Iffalse
-                    | Primitive::Ifdefined
-                    | Primitive::Ifcsname
-                    | Primitive::Iffontchar
-                    | Primitive::Ifincsname
-                    | Primitive::Ifx
-                    | Primitive::Ifnum
-                    | Primitive::If
-                    | Primitive::Ifcat
-                    | Primitive::Ifodd
-                    | Primitive::Dimension(dimensions::Command::Ifdim)
-                    | Primitive::Stream(streams::Command::Ifeof)
-                    | Primitive::Box(
-                        boxes::Command::Ifvoid
-                            | boxes::Command::Ifhbox
-                            | boxes::Command::Ifvbox
-                            | boxes::Command::Ifhmode
-                            | boxes::Command::Ifvmode
-                            | boxes::Command::Ifmmode
-                            | boxes::Command::Ifinner,
-                    )
-            )
+            && primitive != Primitive::Ifcase
+            && conditional_type_code(primitive, true).is_some()
         {
+            if self.command_trace >= super::TraceLevel::Expansion {
+                self.trace_expansion(token, true)?;
+            }
             return self.start_conditional_reversed(primitive, token.origin, true);
         }
         Err(self.source_map.error(

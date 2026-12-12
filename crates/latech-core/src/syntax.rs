@@ -362,9 +362,148 @@ fn inline_verbatim_end(source: &str, command_end: usize, command: &str) -> (usiz
     (source.len(), false)
 }
 
-fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>) {
+#[derive(Clone, Copy)]
+enum LetOperand {
+    Target { name: Span },
+    Value { target: usize },
+}
+
+type LetOperands = HashMap<usize, LetOperand>;
+
+fn control_trivia(source: &str, at: usize) -> Option<usize> {
+    let end = skip_raw_trivia(source, at);
+    // A blank line contributes a \par token. Neither comments nor indentation
+    // on the next line are blank lines.
+    let skipped = source.get(at..end)?.trim_end_matches([' ', '\t']);
+    (!skipped.lines().skip(1).any(|line| line.trim().is_empty())).then_some(end)
+}
+
+fn literal_control(source: &str, start: usize) -> Option<Span> {
+    let token = Lexer::new(source.get(start..)?).next()?;
+    (token.kind == TokenKind::Command && !source.as_bytes().get(start + 1)?.is_ascii_whitespace())
+        .then_some(Span {
+            start,
+            end: start + token.span.end,
+        })
+}
+
+fn let_value(source: &str, target: Span) -> Option<Span> {
+    let mut at = control_trivia(source, target.end)?;
+    if source.as_bytes().get(at) == Some(&b'=') {
+        at = control_trivia(source, at + 1)?;
+    }
+    let value = literal_control(source, at)?;
+    // Package and expl3 syntax can change which characters are letters. A
+    // prefix such as \@ in \@undefined is not a reliable source operand.
+    let rest = &source[value.end..];
+    if (matches!(&source[value.start..value.end], "\\@" | "\\_" | "\\:")
+        && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic))
+        || (rest.starts_with(['@', '_', ':'])
+            && rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic))
+    {
+        return None;
+    }
+    Some(value)
+}
+
+/// The navigable part of a name and the token that ends the operand coincide
+/// for a direct command, but differ in \csname Parent-4\endcsname.
+struct ControlTarget {
+    name: Span,
+    last: Span,
+}
+
+fn constructed_name(source: &str, opening: Span) -> Option<ControlTarget> {
+    if source.get(opening.start..opening.end)? != "\\csname" {
+        return None;
+    }
+    let start = control_trivia(source, opening.end)?;
+    // Whitespace inside a name (even a trailing space) is significant. Keep
+    // only a contiguous, literal spelling under ordinary category assumptions.
+    let end = start
+        + source[start..]
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || b"@:/+*-._".contains(byte))
+            .count();
+    if start == end {
+        return None;
+    }
+    let last = literal_control(source, end)?;
+    (&source[last.start..last.end] == "\\endcsname").then_some(ControlTarget {
+        name: Span { start, end },
+        last,
+    })
+}
+
+fn significant(tokens: &[Token]) -> impl Iterator<Item = &Token> {
+    tokens
+        .iter()
+        .rev()
+        .filter(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment))
+}
+
+fn read_unexpanded<'a>(
+    source: &str,
+    mut previous: impl Iterator<Item = &'a Token>,
+    operands: &LetOperands,
+) -> bool {
+    let command = |token: &Token| {
+        (token.kind == TokenKind::Command && !operands.contains_key(&token.span.start))
+            .then(|| token_text(source, *token))
+    };
+    matches!(
+        previous.next().and_then(command),
+        Some(
+            "\\string"
+                | "\\meaning"
+                | "\\show"
+                | "\\noexpand"
+                | "\\futurelet"
+                | "\\ifdefined"
+                | "\\ifx"
+                | "\\afterassignment"
+                | "\\aftergroup"
+                | "\\expandafter"
+                | "\\let"
+                | "\\def"
+                | "\\gdef"
+                | "\\edef"
+                | "\\xdef"
+        )
+    ) || previous.next().and_then(command) == Some("\\ifx")
+}
+
+fn control_target(
+    source: &str,
+    previous: &[Token],
+    operands: &LetOperands,
+    first: Span,
+) -> Option<ControlTarget> {
+    let mut prior = significant(previous).peekable();
+    if let Some(token) = prior.peek()
+        && token.kind == TokenKind::Command
+        && !operands.contains_key(&token.span.start)
+        && token_text(source, **token) == "\\expandafter"
+    {
+        prior.next();
+        if read_unexpanded(source, prior, operands) {
+            return None;
+        }
+        return constructed_name(source, first);
+    }
+    if read_unexpanded(source, prior, operands) {
+        return None;
+    }
+    Some(ControlTarget {
+        name: first,
+        last: first,
+    })
+}
+
+fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>, LetOperands) {
     let mut tokens = Vec::new();
     let mut regions = Vec::new();
+    let mut operands = LetOperands::new();
     let mut offset = 0;
     while offset < source.len() {
         let Some(mut token) = Lexer::new(&source[offset..]).next() else {
@@ -374,6 +513,33 @@ fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>) {
         token.span.end += offset;
         if token.kind == TokenKind::Command {
             let command = token_text(source, token);
+            // Both operands are read as tokens, even when one spells \verb,
+            // \begin, a math delimiter, or another definition primitive.
+            if command == "\\let"
+                && let Some(first) = control_trivia(source, token.span.end)
+                    .and_then(|at| literal_control(source, at))
+                && let Some(target) = control_target(source, &tokens, &operands, first)
+                && let Some(value) = let_value(source, target.last)
+            {
+                operands.insert(first.start, LetOperand::Target { name: target.name });
+                operands.insert(
+                    value.start,
+                    LetOperand::Value {
+                        target: target.name.start,
+                    },
+                );
+                tokens.push(token);
+                append_lexed(
+                    &mut tokens,
+                    source,
+                    Span {
+                        start: token.span.end,
+                        end: value.end,
+                    },
+                );
+                offset = value.end;
+                continue;
+            }
             if matches!(command, "\\verb" | "\\lstinline" | "\\mintinline") {
                 let (end, closed) = inline_verbatim_end(source, token.span.end, command);
                 tokens.push(token);
@@ -441,7 +607,7 @@ fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>) {
         push_split_token(&mut tokens, token, source);
         offset = token.span.end;
     }
-    (tokens, regions)
+    (tokens, regions, operands)
 }
 
 fn skip_trivia(tokens: &[Token], mut i: usize) -> usize {
@@ -578,10 +744,15 @@ impl LatexDeclaration {
 
 /// Identify delayed token-list bodies before structural parsing: environment
 /// and math fragments are source templates until TeX executes their tokens.
-fn macro_body_opens(tokens: &[Token], source: &str, mates: &DelimiterMates) -> HashSet<usize> {
+fn macro_body_opens(
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    operands: &LetOperands,
+) -> HashSet<usize> {
     let mut opens = HashSet::new();
     for (i, token) in tokens.iter().enumerate() {
-        if token.kind != TokenKind::Command {
+        if token.kind != TokenKind::Command || operands.contains_key(&token.span.start) {
             continue;
         }
         let command = token_text(source, *token);
@@ -704,10 +875,10 @@ fn macro_body_opens(tokens: &[Token], source: &str, mates: &DelimiterMates) -> H
 
 /// Recognize only direct literal bodies. Macro aliases and computed dimensions
 /// need execution; treating their next arbitrary brace as a body is unsound.
-fn text_body_opens(tokens: &[Token], source: &str) -> HashSet<usize> {
+fn text_body_opens(tokens: &[Token], source: &str, operands: &LetOperands) -> HashSet<usize> {
     let mut opens = HashSet::new();
     for (i, token) in tokens.iter().enumerate() {
-        if token.kind != TokenKind::Command {
+        if token.kind != TokenKind::Command || operands.contains_key(&token.span.start) {
             continue;
         }
         let command = token_text(source, *token);
@@ -755,6 +926,40 @@ fn text_body_opens(tokens: &[Token], source: &str) -> HashSet<usize> {
 }
 
 impl SyntaxTree {
+    /// Literal source operand of a control-sequence \let declaration.
+    /// For an expanded \csname target, accept either the opening command's
+    /// token span or the name span used for navigation.
+    /// The caller supplies the same source snapshot used to build this tree.
+    pub fn let_source(&self, source: &str, target: Span) -> Option<Span> {
+        let before = self
+            .tokens
+            .partition_point(|token| token.span.start < target.start);
+        let token = self.tokens.get(before)?;
+        let mut previous = significant(&self.tokens[..before]);
+        let first = if token.kind == TokenKind::Command && token.span == target {
+            token.span
+        } else {
+            previous.next()?.span
+        };
+        let command = previous.next()?.span;
+        if source.get(command.start..command.end)? != "\\let" {
+            return None;
+        }
+        if let Some(prefix) = previous.next()
+            && source.get(prefix.span.start..prefix.span.end)? == "\\expandafter"
+            && let Some(constructed) = constructed_name(source, first)
+        {
+            if target == first || target == constructed.name {
+                return let_value(source, constructed.last);
+            }
+            return None;
+        }
+        if target != first {
+            return None;
+        }
+        let_value(source, first)
+    }
+
     fn add_node(
         &mut self,
         parent: NodeId,
@@ -994,6 +1199,7 @@ fn build_nodes(
     regions: &[VerbatimRegion],
     body_opens: &HashSet<usize>,
     text_opens: &HashSet<usize>,
+    operands: &LetOperands,
 ) -> Vec<NodeId> {
     let mut token_scopes = vec![0; tree.tokens.len()];
     let mut frames = vec![Frame {
@@ -1013,6 +1219,12 @@ fn build_nodes(
         let token = tree.tokens[i];
         let parent = frames.last().expect("root frame").node;
         token_scopes[i] = parent;
+        if operands.contains_key(&token.span.start) {
+            tree.leaf(parent, i);
+            frames.last_mut().expect("root frame").pending_argument = false;
+            i += 1;
+            continue;
+        }
         if let Some(&region_index) = region_at.get(&token.span.start) {
             let region = &regions[region_index];
             let end_i = token_after(&tree.tokens, region.span().end);
@@ -1314,7 +1526,17 @@ fn add_symbol(
     level: u8,
 ) -> usize {
     let span = trim_span(source, span);
-    let name = source[span.start..span.end].to_owned();
+    let spelling = &source[span.start..span.end];
+    // Both \Alpha and \csname Alpha\endcsname belong to the same namespace.
+    let name = if matches!(
+        kind,
+        SymbolKind::MacroDefinition | SymbolKind::MacroReference
+    ) && !spelling.starts_with('\\')
+    {
+        format!("\\{spelling}")
+    } else {
+        spelling.to_owned()
+    };
     let id = symbols.len();
     symbols.push(SymbolOccurrence {
         kind,
@@ -1353,6 +1575,7 @@ fn macro_definition_target(
     command_index: usize,
     command: &str,
     declaration: Option<LatexDeclaration>,
+    operands: &LetOperands,
 ) -> Option<Span> {
     let mut next = skip_trivia(tokens, command_index + 1);
     if command == "\\font" {
@@ -1382,12 +1605,27 @@ fn macro_definition_target(
     }
     if matches!(
         command,
-        "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\newbox"
+        "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\let" | "\\newbox"
     ) {
-        return tokens
+        let first = tokens
             .get(next)
-            .filter(|t| t.kind == TokenKind::Command)
-            .map(|t| t.span);
+            .filter(|t| t.kind == TokenKind::Command)?
+            .span;
+        if command == "\\let" {
+            return match operands.get(&first.start) {
+                Some(LetOperand::Target { name }) => Some(*name),
+                _ => None,
+            };
+        }
+        if command != "\\newbox" && &source[first.start..first.end] == "\\csname" {
+            let target = control_target(source, &tokens[..command_index], operands, first)?;
+            if target.name != first {
+                let body = mates.next_brace(token_after(tokens, target.last.end))?;
+                mates.group(body)?;
+            }
+            return Some(target.name);
+        }
+        return Some(first);
     }
     if let Some(declaration) = declaration {
         next = declaration.name_index(tokens, source, next);
@@ -1489,6 +1727,7 @@ fn symbols_and_semantics(
     regions: &[VerbatimRegion],
     body_opens: &HashSet<usize>,
     mates: &DelimiterMates,
+    operands: &LetOperands,
 ) {
     let bodies = body_spans(&tree.tokens, body_opens, mates);
     let mut definition_tokens = HashSet::new();
@@ -1498,6 +1737,7 @@ fn symbols_and_semantics(
     for (i, token) in tree.tokens.iter().copied().enumerate() {
         if token.kind != TokenKind::Command
             || definition_tokens.contains(&token.span.start)
+            || operands.contains_key(&token.span.start)
             || is_inside_verbatim_body(regions, token.span.start)
         {
             continue;
@@ -1505,7 +1745,7 @@ fn symbols_and_semantics(
         let command = token_text(source, token);
         let in_body = inside_span(&bodies, token.span.start);
         let declaration = LatexDeclaration::parse(command);
-        if (matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\font")
+        if (matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\font" | "\\let")
             || declaration.is_some_and(LatexDeclaration::is_command)
             || is_register_definition(command))
             // In \the\font and \fontname\font, \font denotes the current
@@ -1524,15 +1764,18 @@ fn symbols_and_semantics(
                                 "\\the" | "\\fontname" | "\\hyphenchar" | "\\skewchar"
                             )
                     }))
-            && let Some(span) = macro_definition_target(&tree.tokens, source, mates, i, command, declaration)
+            && let Some(span) = macro_definition_target(&tree.tokens, source, mates, i, command, declaration, operands)
         {
             definition_tokens.insert(span.start);
-            let previous_is_global = tree.tokens[..i]
-                .iter()
-                .rfind(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
-                .is_some_and(|t| {
-                    t.kind == TokenKind::Command && token_text(source, *t) == "\\global"
-                });
+            let mut previous = significant(&tree.tokens[..i]);
+            if !source[span.start..span.end].starts_with('\\') {
+                previous.next(); // \expandafter
+            }
+            let previous_is_global = previous.next().is_some_and(|t| {
+                t.kind == TokenKind::Command
+                    && token_text(source, *t) == "\\global"
+                    && !operands.contains_key(&t.span.start)
+            });
             let scope = if !in_body
                 && (matches!(command, "\\gdef" | "\\xdef")
                     || previous_is_global
@@ -1685,10 +1928,26 @@ fn symbols_and_semantics(
             continue;
         }
         let command = token_text(source, token);
+        if command == "\\csname"
+            && !operands.contains_key(&token.span.start)
+            && !read_unexpanded(source, significant(&tree.tokens[..i]), operands)
+            && let Some(target) = constructed_name(source, token.span)
+            && !definition_tokens.contains(&target.name.start)
+        {
+            add_symbol(
+                &mut tree.symbols,
+                SymbolKind::MacroReference,
+                source,
+                target.name,
+                scopes[i],
+                0,
+            );
+        }
         if matches!(
             command,
             "\\verb" | "\\lstinline" | "\\mintinline" | "\\(" | "\\)" | "\\[" | "\\]"
-        ) {
+        ) && !operands.contains_key(&token.span.start)
+        {
             continue;
         }
         add_symbol(
@@ -1750,8 +2009,13 @@ fn symbols_and_semantics(
                 };
                 let mut best = None;
                 if let Some(candidates) = definitions.get(&symbol.name) {
+                    // In \let\x=\x the value still denotes the previous \x.
+                    let at = match operands.get(&symbol.span.start) {
+                        Some(LetOperand::Value { target }) => *target,
+                        _ => symbol.span.start,
+                    };
                     let before = candidates.partition_point(|&candidate_id| {
-                        tree.symbols[candidate_id].span.start <= symbol.span.start
+                        tree.symbols[candidate_id].span.start < at
                     });
                     for &candidate_id in candidates[..before].iter().rev() {
                         if is_scope_ancestor(tree, tree.symbols[candidate_id].scope, symbol.scope) {
@@ -1802,10 +2066,10 @@ fn symbols_and_semantics(
 /// Parse a source snapshot without expansion. Diagnostics remain useful for
 /// incomplete editor buffers; unsupported category-changing syntax is noted.
 pub fn parse(source: &str) -> SyntaxTree {
-    let (tokens, regions) = tokenize(source);
+    let (tokens, regions, operands) = tokenize(source);
     let mates = DelimiterMates::new(&tokens, source);
-    let body_opens = macro_body_opens(&tokens, source, &mates);
-    let text_opens = text_body_opens(&tokens, source);
+    let body_opens = macro_body_opens(&tokens, source, &mates, &operands);
+    let text_opens = text_body_opens(&tokens, source, &operands);
     let mut tree = SyntaxTree {
         root: 0,
         nodes: vec![Node {
@@ -1822,11 +2086,27 @@ pub fn parse(source: &str) -> SyntaxTree {
         diagnostics: Vec::new(),
         symbols: Vec::new(),
     };
-    let scopes = build_nodes(&mut tree, source, &regions, &body_opens, &text_opens);
+    let scopes = build_nodes(
+        &mut tree,
+        source,
+        &regions,
+        &body_opens,
+        &text_opens,
+        &operands,
+    );
     packages::check(&mut tree, source);
-    symbols_and_semantics(&mut tree, source, &scopes, &regions, &body_opens, &mates);
+    symbols_and_semantics(
+        &mut tree,
+        source,
+        &scopes,
+        &regions,
+        &body_opens,
+        &mates,
+        &operands,
+    );
     for token in &tree.tokens {
         if token.kind == TokenKind::Command
+            && !operands.contains_key(&token.span.start)
             && matches!(
                 token_text(source, *token),
                 "\\catcode"
