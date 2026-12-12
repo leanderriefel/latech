@@ -357,6 +357,28 @@ notes. Older WASM modules report `supportsSourcePdf === false`. Calling the
 method on them throws a `ParseError` with code `sourcePdfUnavailable`. The
 module-level `compileSourcePdf` uses the engine loaded with `await init()`.
 
+## Stock classes and packages
+
+The [PGFPlots paper](../../examples/charging-curve/main.tex) and
+[Beamer presentation](../../examples/charging-slides/main.tex) both ran
+with a retained `pdflatex.ltf`, `rerun: true` and `maxTokens: 160000000`.
+Both converged in two passes. The one-page paper and five-page slide deck
+matched the corresponding native PDFs byte for byte. A Chromium worker
+also produced the same slide deck with 299 virtual files, including fonts,
+graphics and package sources.
+
+The caller supplies the installed class and package sources, font metrics,
+font programs, map entries and graphics in the virtual project. Include
+`charging.csv` for the paper. Beamer probes its PDF icons through TeX input
+streams. Put the original bytes of the `beamericon*.pdf` files in `files` as
+`Uint8Array` entries so TeX can both find the files and use them as images.
+
+WASM shares the native engine's compact representation of macro calls and
+definitions. Its expansion trace storage limit remains 36,000,000 bytes.
+Decoded formats have a separate allocation budget. The amount charged
+depends on the internal representation, so a format close to that budget
+can fail to load even when the file itself fits the upload limit.
+
 ## Direct WASM source requests
 
 Direct WASM callers can detect `latech_source_abi_version() === 1` and read the

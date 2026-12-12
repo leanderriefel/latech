@@ -36,7 +36,11 @@ describe the scope of this milestone. Try `latech build examples/charging-curve`
 for a [paper with a two-series PGFPlots graph](examples/charging-curve/main.tex)
 that reads its data from a CSV file. For the same experiment in slides, run
 `latech build examples/charging-slides`. The [Beamer deck](examples/charging-slides/main.tex)
-uses overlays and a clickable return button.
+uses overlays and a clickable return button. Both examples also compile
+with the [full WASM library](packages/latech-math/README.md#stock-classes-and-packages)
+when supplied with a stock format, packages and fonts. The
+[WASM benchmark](docs/PERFORMANCE.md#wasm-source-locations-in-package-heavy-projects)
+covers two smaller TikZ articles and includes format loading.
 
 **Native builds.** [Six projects](docs/PERFORMANCE.md#native-builds-against-pdflatex)
 with 23 pages matched pdfLaTeX on text, geometry, font embedding, links,

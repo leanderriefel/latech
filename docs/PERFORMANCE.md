@@ -283,6 +283,39 @@ checksum over the generated MathML. All 70 outputs matched. These results
 cover string generation on the shared subset. Chrome layout samples
 overlapped, so the browser speed difference remains unresolved.
 
+## WASM source locations in package-heavy projects
+
+On Windows with Node 24.19.0, five pairs of fresh processes compiled two
+one-page TikZ articles in succession. Each pair used the same JavaScript,
+an 80,887,466-byte stock format and identical virtual resources. Each
+process created the WASM engine once and reused the loaded format. The
+first article used a filled shape and the second used a pattern. Input files
+were already in memory when timing began. This was a shared Ryzen 9 3900X
+desktop with Rust builds active at the start.
+
+| Median per process | `813439c` | Compact expansion traces and cached line indexes |
+| --- | ---: | ---: |
+| Load the saved format | 1.58 s | 1.51 s |
+| Compile the first article | 4.63 s | 0.98 s |
+| Compile the second article | 4.12 s | 1.08 s |
+| Total including WASM initialization | 10.36 s | 3.55 s |
+| Peak WASM linear memory | 159 MiB | 152.875 MiB |
+
+Total times ranged from 9.39 to 11.12 seconds and from 3.46 to 4.17
+seconds respectively. Both builds produced the same PDF bytes, generated
+files, diagnostics and source positions. These timings describe the two
+articles on one machine. They exclude browser startup and PDF display.
+The WASM file grew by 19,880 bytes. Loading the stock format alone showed
+no clear change.
+
+Profiling showed that preparing source locations repeatedly scanned large
+package files for line breaks. The bridge now reuses a file's UTF-16 line
+index across warnings, log messages and notes within one response. It
+retains at most 4 MiB of index arrays. A larger index can still be built
+temporarily. Compact expansion storage also lets the full library compile
+the [Beamer example](../examples/charging-slides/main.tex) within the
+existing trace budget.
+
 ## Interrupting paragraph layout
 
 A Windows release run compared the language server from `0f5e29a` with

@@ -378,8 +378,11 @@ implements.
 Latech tracks translations in PDF literals across graphics saves and
 restores. Links can follow a translation and its inverse, as in Beamer
 overlays. Coordinates use double precision. A translation that is still
-active, scaling and rotation can prevent link placement. This example
-exceeds the WASM engine's storage budget for macro expansion traces.
+active, scaling and rotation can prevent link placement.
+
+The [WASM library](../packages/latech-math/README.md#stock-classes-and-packages)
+also compiled this deck in two passes with a supplied stock format.
+Its PDF matched the native file byte for byte.
 
 ## PDF drawing operations
 

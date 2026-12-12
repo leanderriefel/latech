@@ -871,15 +871,37 @@ fn origin_json(map: &SourceMap, origin: Origin) -> JsonResult<Value> {
     Ok(Value::Object(value))
 }
 
-fn ranged_location_json(map: &SourceMap, span: Span) -> JsonResult<Object> {
-    let mut value = location_json(map, span)?;
-    if let Some((file, local)) = map.locate_display(span) {
-        value.insert(
-            "range".into(),
-            range_json(&LineIndex::new(&file.text), local)?,
-        )?;
+// Within one response, file offsets distinguish separate reads of the same
+// path. Reuse the UTF-16 index for warnings, log messages and error notes.
+#[derive(Default)]
+struct RangeIndexes<'a> {
+    files: std::collections::BTreeMap<usize, LineIndex<'a>>,
+    retained: usize,
+}
+
+impl<'a> RangeIndexes<'a> {
+    fn location(&mut self, map: &'a SourceMap, span: Span) -> JsonResult<Object> {
+        const MAX_RETAINED: usize = 4 * 1024 * 1024;
+
+        let mut value = location_json(map, span)?;
+        if let Some((file, local)) = map.locate_display(span) {
+            let key = file.span.start;
+            let range = if let Some(index) = self.files.get(&key) {
+                range_json(index, local)?
+            } else {
+                let index = LineIndex::new(&file.text);
+                let range = range_json(&index, local)?;
+                let bytes = index.storage_bytes();
+                if bytes <= MAX_RETAINED - self.retained {
+                    self.retained += bytes;
+                    self.files.insert(key, index);
+                }
+                range
+            };
+            value.insert("range".into(), range)?;
+        }
+        Ok(value)
     }
-    Ok(value)
 }
 
 fn map_json(map: &SourceMap) -> JsonResult<Object> {
@@ -887,6 +909,14 @@ fn map_json(map: &SourceMap) -> JsonResult<Object> {
 }
 
 fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonResult<Object> {
+    map_json_with_indexes(map, include_expansions, &mut RangeIndexes::default())
+}
+
+fn map_json_with_indexes<'a>(
+    map: &'a SourceMap,
+    include_expansions: bool,
+    indexes: &mut RangeIndexes<'a>,
+) -> JsonResult<Object> {
     let origin = |point: Origin| {
         if include_expansions {
             origin_json(map, point)
@@ -981,7 +1011,7 @@ fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonRe
             array(
                 map.warnings
                     .iter()
-                    .map(|warning| execution_message_json(map, warning)),
+                    .map(|warning| execution_message_json(map, warning, indexes)),
             )?,
         ),
         (
@@ -989,19 +1019,23 @@ fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonRe
             array(
                 map.log_messages
                     .iter()
-                    .map(|message| execution_message_json(map, &message.diagnostic)),
+                    .map(|message| execution_message_json(map, &message.diagnostic, indexes)),
             )?,
         ),
     ])
 }
 
-fn execution_message_json(map: &SourceMap, message: &CompileError) -> JsonResult<Value> {
-    let mut value = ranged_location_json(map, message.span)?;
+fn execution_message_json<'a>(
+    map: &'a SourceMap,
+    message: &CompileError,
+    indexes: &mut RangeIndexes<'a>,
+) -> JsonResult<Value> {
+    let mut value = indexes.location(map, message.span)?;
     value.insert("message".into(), string(&message.message)?)?;
     value.insert(
         "notes".into(),
         array(message.notes.iter().map(|note| {
-            let mut value = ranged_location_json(map, note.span)?;
+            let mut value = indexes.location(map, note.span)?;
             value.insert("message".into(), string(&note.message)?)?;
             Ok(Value::Object(value))
         }))?,
@@ -1333,20 +1367,25 @@ fn project_error_with_expansions(
     include_expansions: bool,
 ) -> BridgeError {
     response_error((|| {
-        let mut value = ranged_location_json(map, error.span)?;
+        let mut indexes = RangeIndexes::default();
+        let mut value = indexes.location(map, error.span)?;
         value.insert("code".into(), string("compile")?)?;
         value.insert("message".into(), Value::String(error.message))?;
         value.insert(
             "notes".into(),
             array(error.notes.iter().map(|note| {
-                let mut value = ranged_location_json(map, note.span)?;
+                let mut value = indexes.location(map, note.span)?;
                 value.insert("message".into(), string(&note.message)?)?;
                 Ok(Value::Object(value))
             }))?,
         )?;
         value.insert(
             "sourceMap".into(),
-            Value::Object(map_json_with_expansions(map, include_expansions)?),
+            Value::Object(map_json_with_indexes(
+                map,
+                include_expansions,
+                &mut indexes,
+            )?),
         )?;
         record([("ok", Value::Bool(false)), ("error", Value::Object(value))])
     })())
