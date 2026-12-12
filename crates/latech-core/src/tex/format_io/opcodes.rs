@@ -21,10 +21,10 @@ use super::super::{
     paragraph::{PenaltyKind, ShapeQuery},
     parameters::{
         Command as ParameterCommand, LAST_LINE_FIT, PDF_ADJUST_SPACING, PDF_COMPRESS_LEVEL,
-        PDF_DECIMAL_DIGITS, PDF_GEN_TO_UNICODE, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_MINOR_VERSION,
-        PDF_OBJ_COMPRESS_LEVEL, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES, PDF_PK_RESOLUTION,
-        PDF_PROTRUDE_CHARS, PDF_V_ORIGIN, PRE_DISPLAY_DIRECTION, SAVING_HYPH_CODES,
-        SAVING_VDISCARDS, TEXXET_STATE,
+        PDF_DECIMAL_DIGITS, PDF_GEN_TO_UNICODE, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_MAJOR_VERSION,
+        PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES,
+        PDF_PK_RESOLUTION, PDF_PROTRUDE_CHARS, PDF_V_ORIGIN, PRE_DISPLAY_DIRECTION,
+        SAVING_HYPH_CODES, SAVING_VDISCARDS, TEXXET_STATE,
     },
     pdf_graphics::Command as PdfGraphicsCommand,
     pdf_links::Command as PdfLinkCommand,
@@ -858,4 +858,9 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
     ),
     (526, Primitive::PdfLink(PdfLinkCommand::Running(false))),
     (527, Primitive::PdfLink(PdfLinkCommand::Running(true))),
+    (
+        528,
+        Primitive::Parameter(ParameterCommand::Integer(PDF_MAJOR_VERSION)),
+    ),
+    (529, Primitive::Utility(UtilityCommand::PageRef)),
 ];

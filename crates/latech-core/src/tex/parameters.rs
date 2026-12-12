@@ -52,9 +52,11 @@ pub(super) const PDF_ADJUST_SPACING: u16 = INTEGER_BASE + 63;
 pub(super) const PDF_PROTRUDE_CHARS: u16 = INTEGER_BASE + 64;
 pub(super) const PDF_GEN_TO_UNICODE: u16 = INTEGER_BASE + 65;
 pub(super) const PAR_TOKEN_CONTEXT: u16 = INTEGER_BASE + 66;
+pub(super) const PDF_MAJOR_VERSION: u16 = INTEGER_BASE + 67;
 pub(super) const DEFAULT_PK_DPI: i64 = 72;
 pub(super) const DEFAULT_PDF_DECIMAL_DIGITS: i64 = 3;
 pub(super) const DEFAULT_PDF_COMPRESS_LEVEL: i64 = 9;
+pub(super) const DEFAULT_PDF_MAJOR_VERSION: i64 = 1;
 pub(super) const DEFAULT_PDF_MINOR_VERSION: i64 = 4;
 pub(super) const H_OFFSET: u16 = DIMENSION_BASE + 13;
 pub(super) const V_OFFSET: u16 = DIMENSION_BASE + 14;
@@ -308,6 +310,7 @@ impl TexEngine<'_> {
             "predisplaydirection",
             Command::Integer(PRE_DISPLAY_DIRECTION),
         );
+        self.bind_parameter("pdfmajorversion", Command::Integer(PDF_MAJOR_VERSION));
         self.bind_parameter("pdfminorversion", Command::Integer(PDF_MINOR_VERSION));
         self.bind_parameter(
             "pdfobjcompresslevel",

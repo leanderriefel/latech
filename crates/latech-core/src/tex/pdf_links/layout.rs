@@ -13,7 +13,37 @@ pub(in crate::tex) struct State {
     pub(in crate::tex) outlines: Vec<crate::PdfOutline>,
     destinations: HashSet<Rc<[u8]>>,
     unresolved: BTreeMap<Rc<[u8]>, Origin>,
+    budget: JobBudget,
+}
+
+#[derive(Default)]
+struct JobBudget {
     payload_bytes: usize,
+    annotations: usize,
+}
+
+impl JobBudget {
+    fn charge(&mut self, amount: usize) -> Result<()> {
+        if amount > 16 * 1024 * 1024 - self.payload_bytes {
+            return Err("PDF link targets exceed the 16 MiB job limit");
+        }
+        self.payload_bytes += amount;
+        Ok(())
+    }
+
+    fn charge_link(&mut self, link: &PdfLink) -> Result<()> {
+        // Like outlines, rectangles live until PDF finalization. Even a one-byte
+        // target costs a shipped mark and a separate PDF writer entry per copy.
+        if self.annotations >= 65_535 {
+            return Err("PDF job exceeds the 65535-link annotation limit");
+        }
+        self.charge(match &link.target {
+            PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
+            PdfLinkTarget::Viewer(action) => action.name().len(),
+        })?;
+        self.annotations += 1;
+        Ok(())
+    }
 }
 
 struct Active {
@@ -42,6 +72,7 @@ impl Page {
 
     fn append_segment(
         &mut self,
+        budget: &mut JobBudget,
         active: &mut Active,
         parent: &TexBox,
         point: [i64; 2],
@@ -70,6 +101,10 @@ impl Page {
         let [Some(left), Some(top), Some(right), Some(bottom)] = rect_sp else {
             return Err("PDF link rectangle overflow");
         };
+        budget.charge_link(&active.link)?;
+        self.marks
+            .try_reserve(1)
+            .map_err(|_| "could not allocate shipped PDF link")?;
         active.segment = Some(self.marks.len());
         self.marks.push(ShippedPdfMark::Link {
             rect_sp: [left, top, right, bottom],
@@ -86,10 +121,8 @@ impl State {
         if self.outlines.len() >= 65535 {
             return Err("PDF outline count exceeds 65535");
         }
-        Self::charge(
-            &mut self.payload_bytes,
-            outline.title.len() + outline.target.len(),
-        )?;
+        self.budget
+            .charge(outline.title.len() + outline.target.len())?;
         self.reference(&outline.target, origin)?;
         self.outlines.push(outline);
         Ok(())
@@ -111,21 +144,6 @@ impl State {
 
     pub(in crate::tex) fn unfinished(&self) -> Option<Origin> {
         self.active.last().map(|active| active.origin)
-    }
-
-    fn charge(bytes: &mut usize, amount: usize) -> Result<()> {
-        *bytes = bytes.saturating_add(amount);
-        if *bytes > 16 * 1024 * 1024 {
-            return Err("PDF link targets exceed the 16 MiB job limit");
-        }
-        Ok(())
-    }
-
-    fn target_len(link: &PdfLink) -> usize {
-        match &link.target {
-            PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
-            PdfLinkTarget::Viewer(action) => action.name().len(),
-        }
     }
 
     pub(in crate::tex) fn begin_page(&mut self) {
@@ -150,8 +168,7 @@ impl State {
         }
         for active in &mut self.active {
             if active.level == level {
-                Self::charge(&mut self.payload_bytes, Self::target_len(&active.link))?;
-                page.append_segment(active, parent, point, point[0])?;
+                page.append_segment(&mut self.budget, active, parent, point, point[0])?;
             }
         }
         Ok(())
@@ -179,8 +196,7 @@ impl State {
             origin,
             segment: None,
         };
-        Self::charge(&mut self.payload_bytes, Self::target_len(&spec.link))?;
-        page.append_segment(&mut active, parent, point, x)?;
+        page.append_segment(&mut self.budget, &mut active, parent, point, x)?;
         self.active.push(active);
         Ok(())
     }
@@ -229,7 +245,7 @@ impl State {
         if self.destinations.len() + self.unresolved.len() > 4095 {
             return Err("PDF destinations exceed the 4095-name limit");
         }
-        Self::charge(&mut self.payload_bytes, name.len())?;
+        self.budget.charge(name.len())?;
         page.marks.push(ShippedPdfMark::Destination {
             name: Rc::clone(name),
             point_sp,

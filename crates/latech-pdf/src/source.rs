@@ -909,19 +909,20 @@ fn render_cached(
             form_ids.insert(Rc::as_ptr(form), allocate_id(&mut next_id)?);
         }
     }
-    let mut objects = settings
-        .objects
-        .allocate(&mut next_id, |image| match image {
-            SourceImage::Form(form) => form_ids
-                .get(&Rc::as_ptr(form))
-                .copied()
-                .ok_or_else(|| "missing PDF form resource".into()),
-            SourceImage::Raster(raster)
-            | SourceImage::RasterWithInterpolation { image: raster, .. } => {
-                Ok(rasters.resource(raster, image.raster_interpolation())?.id)
-            }
-            SourceImage::Pdf(page) => Ok(forms.resource(page)?.id),
-        })?;
+    let mut objects =
+        settings
+            .objects
+            .allocate(&mut next_id, &page_objects, |image| match image {
+                SourceImage::Form(form) => form_ids
+                    .get(&Rc::as_ptr(form))
+                    .copied()
+                    .ok_or_else(|| "missing PDF form resource".into()),
+                SourceImage::Raster(raster)
+                | SourceImage::RasterWithInterpolation { image: raster, .. } => {
+                    Ok(rasters.resource(raster, image.raster_interpolation())?.id)
+                }
+                SourceImage::Pdf(page) => Ok(forms.resource(page)?.id),
+            })?;
     let mut reserved_links = std::mem::take(&mut objects.reserved_links);
     let mut pdf = Pdf::new(settings);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");

@@ -53,7 +53,7 @@ column counts documents with identical extracted text.
 | --- | ---: | ---: | ---: |
 | All installed `latex/base` classes | 11 of 11 | 25 | 11 of 11 |
 | Required package families | 36 of 36 | 44 | 30 of 36 |
-| First aid and metadata examples | 1 of 3 | 1 | 1 of 3 |
+| First aid and metadata examples | 2 of 3 | 2 | 2 of 3 |
 
 The class examples cover `article`, `book`, `report`, `letter`, `proc`,
 `slides`, `ltnews`, `ltxdoc`, `ltxguide`, `minimal` and `source2edoc`.
@@ -74,9 +74,12 @@ diagrams or large operators. The LCY example uses a supplied
 local character codes in that example. Matching those codes does not
 establish Cyrillic Unicode extraction.
 
-The two remaining failures are separate metadata examples. The default
-`\DocumentMetadata` example asks for PDF 2.0 through version registers.
-The phase-III tagging example needs `\pdfpageref` to identify a page object.
+The default `\DocumentMetadata{lang=en-US}` example produced PDF 2.0.
+With the same job clock, the CLI, Node and Chromium produced identical
+PDF bytes. With the reference clock, both WebAssembly runs matched all
+12,085 bytes of pdfLaTeX's XMP packet. The remaining failure is the
+phase-III tagged document. It stops at `\pdfinterwordspaceon` in the
+first-page shipout hook.
 
 Four additional diagnostic variants and the obsolete `amstex` package,
 which both engines rejected, are outside the 50. These checks cover

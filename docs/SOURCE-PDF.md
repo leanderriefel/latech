@@ -359,14 +359,21 @@ paper dimensions from the shipped box and driver offsets.
 
 ## Set the PDF version
 
-Assign `\pdfminorversion` a value from `4` through `7` to select the exact
-native PDF version. Set it before the first PDF shipout, `\pdfximage`,
-`\immediate\pdfobj`, or `\immediate\pdfxform`.
-Latech checks the value at later output operations and when it finishes the
-document. A saved format retains the assignment. With no assignment, the
-register reads as `4`. Unless the source requests object streams, the writer
-then chooses PDF 1.7 or a newer version as required by the document. An
-explicit version that is too low for the document produces an error.
+For a LaTeX document, place `\DocumentMetadata{lang=en-US}` before
+`\documentclass` to use the installed kernel's PDF management and XMP.
+The TeX Live 2026 example selects PDF 2.0.
+
+In raw pdfTeX-compatible source, set `\pdfmajorversion=2` and
+`\pdfminorversion=0` for PDF 2.0. For PDF 1.4 through 1.7, set the major
+version to `1` and the minor version to `4` through `7`. Make assignments
+before the first PDF page, `\pdfximage`, `\immediate\pdfobj` or
+`\immediate\pdfxform`. The writer checks the pair at subsequent output
+operations and at the end of the document. A saved format retains both
+registers. Versions outside those ranges, late changes and versions too low
+for the document produce errors.
+
+Unassigned registers read as `1` and `4`. With no assignments or explicit
+object streams the writer chooses PDF 1.7 or newer as required.
 
 ## Set coordinate precision
 
@@ -520,9 +527,17 @@ do not create a structure tree or establish accessible PDF conformance.
 `\pdfrunninglinkoff` suspends automatic continuation of an active link onto
 subsequent lines. `\pdfrunninglinkon` resumes it. A three-line paragraph
 with the middle line disabled matched both pdfTeX link rectangles.
-Explicit links inside repeated leaders still lack annotations.
+Explicit links in repeated leaders follow each painted copy. Two probes
+differ from pdfTeX, which repeated oversized rectangles in those examples.
+Limits are 8,191 rectangles per page, 65,535 per job and 16 MiB for targets.
 
 ## Add PDF objects and page resources
+
+`\pdfpageref 2` expands to the source object number for physical page 2,
+even before that page ships. The writer resolves that reference to the
+actual page in the PDF. Source numbers can differ from pdfTeX's after
+shipout. A nonpositive page number fails. A query for an unshipped page
+warns at the end of the job. A dangling reference inside a PDF object fails.
 
 Use the native backend with `--pdftex-compat` or a format built with that
 option. This example registers an extended graphics state and rotates the

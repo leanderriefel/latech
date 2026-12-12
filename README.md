@@ -44,8 +44,9 @@ the median diagnostic latency fell from 82.9 to 12.8 ms.
 **Class and package coverage.** Examples for all 11 installed LaTeX base
 classes and [36 required-package cases](docs/CONFORMANCE.md#base-classes-and-required-packages)
 matched pdfLaTeX visually across 69 pages at 72 and 144 dpi. Six package
-cases still differ in extracted text. Two additional metadata documents
-remain blocked.
+cases still differ in extracted text. A separate [PDF 2.0 metadata
+example](docs/SOURCE-PDF.md#set-the-pdf-version) now builds in the CLI,
+Node and Chromium. The phase-III tagging example remains blocked.
 
 **ACM papers.** Run `latech build examples/lost-sample` for a
 [two-column conference paper](examples/lost-sample/main.tex) with equations,

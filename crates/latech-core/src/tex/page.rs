@@ -289,6 +289,7 @@ pub(super) struct State {
     output_prevdepth: i64,
     dead_cycles: i64,
     shipped: Vec<ShippedPage>,
+    page_refs: std::collections::BTreeMap<usize, (u32, Origin)>,
     pub(super) pdf_links: pdf_links::State,
     pdf_precision: Option<PdfPrecision>,
     pdf_pk_resolution: u16,
@@ -315,6 +316,7 @@ impl Default for State {
             output_prevdepth: IGNORE_DEPTH,
             dead_cycles: 0,
             shipped: Vec::new(),
+            page_refs: Default::default(),
             pdf_links: Default::default(),
             pdf_precision: None,
             pdf_pk_resolution: DEFAULT_PK_DPI as u16,
@@ -342,7 +344,48 @@ impl State {
 }
 
 impl TexEngine<'_> {
+    pub(super) fn expand_pdf_page_ref(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let page = self.scan_integer(origin, MissingNumber::Recover)?;
+        let index = usize::try_from(page)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, r"\pdfpageref: invalid page number")
+            })?;
+        let id = if let Some(&(id, _)) = self.page.page_refs.get(&index) {
+            id
+        } else {
+            if self.page.page_refs.len() >= MAX_SHIPOUTS {
+                return Err(self
+                    .source_map
+                    .error(origin, "PDF page reference limit exceeded"));
+            }
+            self.retain_special_trace(origin, origin)?;
+            let id = self.images.next_id();
+            self.page.page_refs.insert(index, (id, origin));
+            id
+        };
+        self.push_decimal(i64::from(id), origin)
+    }
+
+    /// Source object numbers paired with zero-based physical page indices.
+    pub fn shipped_pdf_page_references(&self) -> impl Iterator<Item = (u32, usize)> {
+        self.page
+            .page_refs
+            .range(..self.page.shipped.len())
+            .map(|(&page, &(id, _))| (id, page))
+    }
+
     pub(super) fn finish_pdf_links(&mut self) -> Result<(), CompileError> {
+        if !matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+            for (page, (_, origin)) in self.page.page_refs.split_off(&self.page.shipped.len()) {
+                self.queue_execution_warning(
+                    origin,
+                    format!("Page {} has been referenced but does not exist!", page + 1),
+                )?;
+            }
+        }
         if let Some(start) = self.page.pdf_links.unfinished() {
             return Err(self
                 .source_map
@@ -1233,7 +1276,7 @@ impl TexEngine<'_> {
                         "PDF links and destinations are not allowed in a PDF form",
                     ));
                 }
-                BoxNode::PdfLink { operation, origin } if !doing_leaders => {
+                BoxNode::PdfLink { operation, origin } => {
                     use pdf_links::Operation;
                     let result = match operation {
                         Operation::Start(spec) if horizontal => self.page.pdf_links.start(
@@ -1246,6 +1289,7 @@ impl TexEngine<'_> {
                         Operation::End if horizontal => {
                             self.page.pdf_links.end(&mut effects.links, depth, pen)
                         }
+                        Operation::Destination { .. } if doing_leaders => Ok(()),
                         Operation::Destination { name, view } => {
                             let inserted = self
                                 .page

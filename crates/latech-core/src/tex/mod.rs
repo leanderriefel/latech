@@ -3508,6 +3508,7 @@ impl<'a> TexEngine<'a> {
 
     fn count_value(&self, index: u16) -> i64 {
         let default = match index {
+            parameters::PDF_MAJOR_VERSION => parameters::DEFAULT_PDF_MAJOR_VERSION,
             parameters::PDF_MINOR_VERSION => parameters::DEFAULT_PDF_MINOR_VERSION,
             parameters::PDF_COMPRESS_LEVEL => parameters::DEFAULT_PDF_COMPRESS_LEVEL,
             parameters::PDF_DECIMAL_DIGITS => parameters::DEFAULT_PDF_DECIMAL_DIGITS,
@@ -3588,6 +3589,7 @@ impl<'a> TexEngine<'a> {
                 let previous = if matches!(
                     index,
                     parameters::PDF_OUTPUT
+                        | parameters::PDF_MAJOR_VERSION
                         | parameters::PDF_MINOR_VERSION
                         | parameters::PDF_COMPRESS_LEVEL
                         | parameters::PDF_DECIMAL_DIGITS

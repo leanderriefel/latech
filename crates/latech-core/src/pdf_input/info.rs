@@ -51,11 +51,19 @@ impl PdfInfo {
     }
 
     /// The caller can supply dates explicitly. No ambient clock enters the PDF here.
-    pub fn defaults(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+    pub fn defaults(
+        &self,
+        version: crate::PdfVersion,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let banner = if version >= crate::PdfVersion::V2_0 {
+            "PTEX_Fullbanner"
+        } else {
+            "PTEX.Fullbanner"
+        };
         [
             ("Creator", "TeX"),
             ("Producer", concat!("Latech-", env!("CARGO_PKG_VERSION"))),
-            ("PTEX.Fullbanner", Self::BANNER),
+            (banner, Self::BANNER),
         ]
         .into_iter()
         .filter(|(key, _)| !self.strings.contains_key(key.as_bytes()))

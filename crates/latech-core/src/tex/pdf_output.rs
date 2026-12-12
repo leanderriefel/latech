@@ -1,6 +1,6 @@
 use super::TexEngine;
 use super::parameters::{
-    PDF_COMPRESS_LEVEL, PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_OUTPUT,
+    PDF_COMPRESS_LEVEL, PDF_MAJOR_VERSION, PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_OUTPUT,
 };
 use crate::{CompileError, Origin, PdfVersion};
 
@@ -174,17 +174,17 @@ impl TexEngine<'_> {
             Some(header)
         } else {
             let level = self.count_value(PDF_OBJ_COMPRESS_LEVEL);
-            // An explicit request for object streams uses the TeX minor-version
-            // default. Otherwise leave the host's automatic version choice intact.
-            let version = if self.counts.contains_key(&PDF_MINOR_VERSION) || level > 0 {
-                let minor = self.count_value(PDF_MINOR_VERSION);
-                let version = PdfVersion::from_pdf1_minor(minor)
-                    .filter(|version| *version >= PdfVersion::V1_4)
-                    .ok_or_else(|| self.source_map.error(
+            // Object streams force the TeX version defaults even if neither
+            // register was assigned. Otherwise the host may choose its version.
+            let version = if self.has_pdf_version() || level > 0 {
+                Some(self.pdf_version().ok_or_else(|| {
+                    let major = self.count_value(PDF_MAJOR_VERSION);
+                    let minor = self.count_value(PDF_MINOR_VERSION);
+                    self.source_map.error(
                         origin,
-                        format!("unsupported \\pdfminorversion {minor}. Native output supports PDF 1.4 through 1.7"),
-                    ))?;
-                Some(version)
+                        format!("unsupported \\pdfminorversion {minor} with \\pdfmajorversion {major}. Native output supports PDF 1.4 through 1.7 or 2.0"),
+                    )
+                })?)
             } else {
                 None
             };
@@ -216,12 +216,25 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    fn has_pdf_version(&self) -> bool {
+        self.counts.contains_key(&PDF_MAJOR_VERSION) || self.counts.contains_key(&PDF_MINOR_VERSION)
+    }
+
+    fn pdf_version(&self) -> Option<PdfVersion> {
+        match (
+            self.count_value(PDF_MAJOR_VERSION),
+            self.count_value(PDF_MINOR_VERSION),
+        ) {
+            (1, minor @ 4..=7) => PdfVersion::from_pdf1_minor(minor),
+            (2, 0) => Some(PdfVersion::V2_0),
+            _ => None,
+        }
+    }
+
     fn check_pdf_version(&self, header: PdfHeader, origin: Origin) -> Result<(), CompileError> {
         let unchanged = match header.version {
-            Some(version) => {
-                PdfVersion::from_pdf1_minor(self.count_value(PDF_MINOR_VERSION)) == Some(version)
-            }
-            None => !self.counts.contains_key(&PDF_MINOR_VERSION),
+            Some(version) => self.pdf_version() == Some(version),
+            None => !self.has_pdf_version(),
         };
         if !unchanged {
             return Err(self.source_map.error(

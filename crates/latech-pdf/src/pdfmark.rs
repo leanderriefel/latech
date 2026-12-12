@@ -411,7 +411,7 @@ impl MarkWriter {
             body.clear();
             body.extend_from_slice(b"<<");
             if let Some(native) = &settings.info {
-                write_info(&mut body, native, &self.info)?;
+                write_info(&mut body, native, &self.info, pdf.version)?;
             }
             for (key, value) in self.info {
                 put!(body, " /{key} ");
@@ -430,10 +430,11 @@ fn write_info(
     out: &mut Vec<u8>,
     native: &latech_core::PdfInfo,
     marks: &BTreeMap<&str, Vec<u8>>,
+    version: latech_core::PdfVersion,
 ) -> Result<(), String> {
     let defaults = || {
         native
-            .defaults()
+            .defaults(version)
             .filter(|(key, _)| !marks.contains_key(key))
     };
     if marks.len() + native.strings().len() + defaults().count() + 1 > 4095 {

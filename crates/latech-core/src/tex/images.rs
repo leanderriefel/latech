@@ -62,7 +62,8 @@ pub(super) enum Registration {
 
 #[derive(Default)]
 pub(super) struct State {
-    // Link nodes share these numbers but keep their bodies in the TeX lists.
+    // Source object numbers are shared by graphics, objects, links and page references.
+    last_id: u32,
     pub(super) registered: Vec<(u32, Registration)>,
     last_link: u32,
     pub(super) shipped_objects: Vec<ShippedPdfObject>,
@@ -91,13 +92,12 @@ impl State {
     }
 
     pub(super) fn has_registrations(&self) -> bool {
-        !self.registered.is_empty() || self.last_link != 0
+        self.last_id != 0
     }
 
-    pub(super) fn next_id(&self) -> u32 {
-        self.last_link
-            .max(self.registered.last().map_or(0, |entry| entry.0))
-            + 1
+    pub(super) fn next_id(&mut self) -> u32 {
+        self.last_id += 1;
+        self.last_id
     }
 
     pub(super) fn register_link(&mut self) -> u32 {

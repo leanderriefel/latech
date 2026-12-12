@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct SourceObjects {
     bodies: Vec<ShippedPdfObject>,
     links: BTreeSet<u32>,
+    page_refs: BTreeMap<u32, usize>,
     pub graphics: BTreeMap<u32, SourceImage>,
     pub font_attributes: BTreeMap<u16, PdfEntries>,
 }
@@ -23,6 +24,7 @@ impl SourceObjects {
     pub fn is_empty(&self) -> bool {
         self.bodies.is_empty()
             && self.links.is_empty()
+            && self.page_refs.is_empty()
             && self.graphics.is_empty()
             && self.font_attributes.is_empty()
     }
@@ -38,7 +40,10 @@ impl SourceObjects {
         let bodies = engine.take_pdf_objects();
         let font_attributes = engine.take_pdf_font_attributes();
         let map = engine.source_map();
-        let mut defined = BTreeSet::new();
+        let page_refs = engine
+            .shipped_pdf_page_references()
+            .collect::<BTreeMap<_, _>>();
+        let mut defined = page_refs.keys().copied().collect::<BTreeSet<_>>();
         for object in &bodies {
             if object.id == 0 || !defined.insert(object.id) {
                 return Err(map.error(
@@ -150,6 +155,7 @@ impl SourceObjects {
         Ok(Self {
             bodies,
             links,
+            page_refs,
             graphics,
             font_attributes,
         })
@@ -158,9 +164,16 @@ impl SourceObjects {
     pub fn allocate(
         &self,
         next: &mut u32,
+        page_objects: &[(u32, u32)],
         graphic_id: impl Fn(&SourceImage) -> Result<u32, String>,
     ) -> Result<NumberedObjects<'_>, String> {
         let mut ids = BTreeMap::new();
+        for (&source, &index) in &self.page_refs {
+            let &(page_id, _) = page_objects
+                .get(index)
+                .ok_or("missing referenced PDF page")?;
+            ids.insert(source, page_id);
+        }
         let mut mask_groups = BTreeMap::new();
         let mut mask_members = BTreeSet::new();
         for (&source, image) in &self.graphics {

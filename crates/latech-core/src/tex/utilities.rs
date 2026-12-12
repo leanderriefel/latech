@@ -23,6 +23,7 @@ pub(super) enum Command {
     Strcmp,
     Md5,
     ColorStackInit,
+    PageRef,
     Match,
     LastMatch,
     LeftMarginKern,
@@ -65,6 +66,7 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         match command {
             Command::ColorStackInit => self.expand_color_stack_init(origin),
+            Command::PageRef => self.expand_pdf_page_ref(origin),
             Command::LeftMarginKern | Command::RightMarginKern => {
                 let index = self.read_box_index(origin)?;
                 let width =

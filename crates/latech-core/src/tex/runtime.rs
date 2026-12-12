@@ -199,7 +199,7 @@ const PDFTEX_PARAGRAPH_COMMANDS: [(&str, Primitive); 2] = [
     ("partokenname", Primitive::Runtime(Command::ParTokenName)),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 12] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 13] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -220,6 +220,10 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 12] = [
         )),
     )],
     &super::pdf_links::PDFTEX_RUNNING_LINKS,
+    &[(
+        "pdfpageref",
+        Primitive::Utility(super::utilities::Command::PageRef),
+    )],
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {
