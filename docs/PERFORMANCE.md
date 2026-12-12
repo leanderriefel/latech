@@ -6,6 +6,38 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Project builds and math rendering on 2026-12-12
+
+These measurements isolated individual changes on a Windows desktop with
+other work running. Process timings include startup where indicated.
+
+| Workload | Observed change | Output check |
+| --- | --- | --- |
+| Load an 81 MB saved LaTeX format and run a 5,120-token job | Median paired CPU cycles fell 2.94% across 42 pairs, with 36 wins. Full-book elapsed time was inconclusive. | 26 valid and malformed snapshot replays matched status and diagnostics. The 13-page book retained its PDF, AUX and TOC bytes. |
+| WASM `rasterizeMath` in Node at 48 pixels per em | Median time fell from 1.719 to 1.593 ms across 13 pairs. | All 1,298 RGBA images and six error results matched. |
+| Fast Math `renderToString` in Node 24, 8,192 distinct formulas | Median time per call fell from 4.291 to 3.834 µs over 21 pairs. Reversing the run order gave 4.216 to 3.675 µs. | Both modes over 19,272 inputs matched all 24,330 outputs and 14,214 error results. |
+
+The raw scanner now handles forbidden outer commands on a separate cold path.
+On six paired fresh `pdflatex.ini` captures pinned to one logical CPU,
+process CPU time fell in all six pairs with a median paired reduction of 5.26%.
+Elapsed time improved in four of six pairs and depended on run order. All
+captures consumed 510,755,723 tokens. Replaying a 13-page book from each
+snapshot produced the same PDF, AUX and TOC bytes.
+
+The native engine stores repeated call sites compactly after the first million
+expansion records. The zinc equation from the `mhchem` manual expanded to
+7,384,591 records and rendered successfully under the same 56 MB trace limit.
+Its first 6,224,895 records matched the earlier run before that run exhausted
+the budget. A longer alignment still reaches the limit. The index itself takes
+space, so traces with few repeats or unusually wide spans can hit it sooner.
+
+On a synthetic macro-heavy job, six paired runs gave median elapsed times of
+2.059 and 1.739 seconds. Peak committed memory fell from 244.1 to 219.7 MB.
+The 13-page book had nearly unchanged median times of 1.218 and 1.221 seconds.
+
+The Fast Math timing includes string consumption. Browser layout, painting
+and full-document compilation were outside that comparison.
+
 ## Local measurements on 2026-12-12
 
 These paired comparisons isolate three changes on a Windows machine with

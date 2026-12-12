@@ -21,6 +21,7 @@ pub(super) enum Command {
     Filesize,
     Strcmp,
     Md5,
+    ColorStackInit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         match command {
+            Command::ColorStackInit => self.expand_color_stack_init(origin),
             Command::Md5 => self.expand_md5(origin),
             Command::Strcmp => {
                 let first = self.utility_string(origin, StringArgument::Utility)?;

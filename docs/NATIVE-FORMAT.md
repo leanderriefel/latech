@@ -52,7 +52,7 @@ latech source-pdf article.tex --format pdflatex.ltf `
 
 ### How LaTeX chooses the driver
 
-`--pdftex-compat` selects classic-byte input and exposes three primitives
+`--pdftex-compat` selects classic-byte input and exposes the pdfTeX identity
 before any initialization source runs. The read-only integer
 `\pdftexversion` returns 140. The expandable `\pdftexrevision` returns
 the digits 29. The expandable `\pdftexbanner` identifies Latech and the
@@ -60,7 +60,9 @@ pdfTeX 1.40.29 compatibility target. These values let the installed expl3
 kernel identify the driver. Package code can still require unsupported
 primitives. The job's `\pdfoutput` controls PDF versus DVI selection.
 
-The format retains these bindings, including aliases and redefinitions.
+The same option enables `\ifpdfabsnum` and `\ifpdfabsdim` for comparisons
+of absolute values and the `nd` and `nc` dimension units. The format retains
+these bindings, including aliases and redefinitions.
 The CLI, language server, and browser inherit them on replay. To enable
 this behavior on an older snapshot, recapture it. Passing
 `--pdftex-compat` with `--format` or `--input-mode unicode` is an error.
@@ -191,6 +193,12 @@ runs in saved boxes. A snapshot with the four penalty primitive labels
 also carries a `PENS` section with up to 32,767 entries per array. The
 decoder rejects missing, truncated or oversized sections. Formats that
 predate these labels keep their existing encoding and bindings.
+
+Optional profile 3 opcodes 489–502 cover the two absolute comparisons,
+`\pdfcolorstack`, `\pdfcolorstackinit`, `\pdflinkmargin`, `\pdfcatalog`,
+`\pdfstartlink`, `\pdfendlink`, `\pdfdest`, `\pdfinfo`, `\pdfoutline`,
+`\pdfxform`, `\pdfrefxform` and `\pdflastxform`. A saved box may include
+color operations. Capturing boxes with positioned links is unsupported.
 
 New captures also retain the PDF version, origin, object packing, stream
 compression, coordinate precision, and PK resolution primitives and their

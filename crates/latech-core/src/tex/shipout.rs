@@ -2,12 +2,69 @@
 use super::boxes::{BoxKind, BoxNode, GlueKind, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
-use super::pdf_graphics::PdfGraphicsOperation;
+use super::pdf_graphics::{PdfColor, PdfGraphicsOperand, PdfGraphicsOperation};
+use super::{PdfStreamCompression, ShippedSpecial};
 use crate::{Origin, SourceImage};
 use std::fmt;
 use std::rc::Rc;
 
 const MAX_ITEMS: usize = 2_000_000;
+pub(super) const MAX_FORM_DEPTH: usize = 32;
+
+/// One reusable PDF form, with coordinates relative to the captured box's top left.
+pub struct ShippedForm {
+    pub width_sp: i64,
+    pub height_sp: i64,
+    pub pdf_stream_compression: PdfStreamCompression,
+    items: Box<[ShippedItem]>,
+    nesting: usize,
+}
+
+impl fmt::Debug for ShippedForm {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("ShippedForm")
+            .field("width_sp", &self.width_sp)
+            .field("height_sp", &self.height_sp)
+            .field("items", &self.items.len())
+            .finish()
+    }
+}
+
+impl ShippedForm {
+    pub fn items(&self) -> &[ShippedItem] {
+        &self.items
+    }
+
+    pub(super) fn from_box(
+        value: &TexBox,
+        specials: &[ShippedSpecial],
+        colors: &[PdfColor],
+        pdf_stream_compression: PdfStreamCompression,
+    ) -> Result<Self, ShippedLayoutError> {
+        let items = Walker::layout(value, specials, colors, PdfColor::default())?;
+        // A form can also refer to another form that has already shipped.
+        let mut nesting = 1;
+        for item in &items {
+            if let ShippedItem::Image {
+                image: SourceImage::Form(form),
+                ..
+            } = item
+            {
+                nesting = nesting.max(form.nesting + 1);
+            }
+        }
+        if nesting > MAX_FORM_DEPTH {
+            return Err(fail(value.origin, "PDF form nesting limit exceeded"));
+        }
+        Ok(Self {
+            width_sp: value.width,
+            height_sp: add(value.height, value.depth, value.origin)?,
+            pdf_stream_compression,
+            items: items.into_boxed_slice(),
+            nesting,
+        })
+    }
+}
 
 /// One original source character contributing to a painted ligature.
 #[derive(Clone, Copy, Debug)]
@@ -99,20 +156,12 @@ impl ShippedPage {
     /// Resolve packed lists using original font IDs, scaled metrics, cumulative
     /// glue rounding and captured special bytes. Paper and font mapping are not imposed.
     pub fn display_list(&self) -> Result<Vec<ShippedItem>, ShippedLayoutError> {
-        let mut walker = Walker {
-            page: self,
-            items: Vec::new(),
-            special: 0,
-            work: 0,
-        };
-        walker.walk(&self.value, 0, self.value.height, 0)?;
-        if walker.special != self.specials().len() {
-            return Err(fail(
-                self.origin,
-                "shipped special list does not match page contents",
-            ));
-        }
-        Ok(walker.items)
+        Walker::layout(
+            &self.value,
+            self.specials(),
+            &self.colors,
+            self.initial_color,
+        )
     }
 }
 
@@ -174,12 +223,53 @@ impl ListCoordinates {
 }
 
 struct Walker<'a> {
-    page: &'a ShippedPage,
+    specials: &'a [ShippedSpecial],
     items: Vec<ShippedItem>,
     special: usize,
+    colors: std::slice::Iter<'a, PdfColor>,
     work: usize,
 }
 impl Walker<'_> {
+    fn layout(
+        value: &TexBox,
+        specials: &[ShippedSpecial],
+        colors: &[PdfColor],
+        initial_color: PdfColor,
+    ) -> Result<Vec<ShippedItem>, ShippedLayoutError> {
+        let mut walker = Walker {
+            specials,
+            items: Vec::new(),
+            special: 0,
+            colors: colors.iter(),
+            work: 0,
+        };
+        if initial_color != PdfColor::default() {
+            walker.push(
+                ShippedItem::PdfGraphics {
+                    operation: PdfGraphicsOperation::Color(initial_color),
+                    x_sp: 0,
+                    y_sp: 0,
+                    origin: value.origin,
+                },
+                value.origin,
+            )?;
+        }
+        walker.walk(value, 0, value.height, 0)?;
+        if walker.colors.len() != 0 {
+            return Err(fail(
+                value.origin,
+                "shipped PDF color list does not match box contents",
+            ));
+        }
+        if walker.special != specials.len() {
+            return Err(fail(
+                value.origin,
+                "shipped special list does not match box contents",
+            ));
+        }
+        Ok(walker.items)
+    }
+
     fn push(&mut self, item: ShippedItem, origin: Origin) -> Result<(), ShippedLayoutError> {
         if self.items.len() >= MAX_ITEMS {
             return Err(fail(origin, "shipped display-list item limit exceeded"));
@@ -257,10 +347,12 @@ impl Walker<'_> {
                 }
                 BoxNode::Image { image, origin } => {
                     let extent = image.extent();
-                    if image.width > 0 && extent > 0 {
+                    if image.is_form() || (image.width > 0 && extent > 0) {
                         self.push(
                             ShippedItem::Image {
-                                image: image.graphic.clone(),
+                                image: image
+                                    .shipped()
+                                    .ok_or_else(|| fail(*origin, "PDF form has not shipped"))?,
                                 x_sp: if horizontal { pen } else { x },
                                 y_sp: if horizontal {
                                     sub(baseline, image.height, *origin)?
@@ -410,9 +502,30 @@ impl Walker<'_> {
                 }
                 BoxNode::PdfGraphics { operation, origin } => {
                     let [x_sp, y_sp] = coordinates.at(pen);
+                    let operation = match operation {
+                        PdfGraphicsOperand::Scanning => {
+                            return Err(fail(
+                                *origin,
+                                "unfinished PDF graphics operand at shipout",
+                            ));
+                        }
+                        PdfGraphicsOperand::Direct(result) => {
+                            result.map_err(|error| fail(*origin, error.message()))?
+                        }
+                        PdfGraphicsOperand::Color(_) => {
+                            let color = self
+                                .colors
+                                .next()
+                                .ok_or_else(|| fail(*origin, "shipped PDF color is missing"))?;
+                            if *color == PdfColor::default() {
+                                continue;
+                            }
+                            PdfGraphicsOperation::Color(*color)
+                        }
+                    };
                     self.push(
                         ShippedItem::PdfGraphics {
-                            operation: operation.map_err(|error| fail(*origin, error.message()))?,
+                            operation,
                             x_sp,
                             y_sp,
                             origin: *origin,
@@ -421,10 +534,10 @@ impl Walker<'_> {
                     )?;
                 }
                 BoxNode::Special(value) => {
-                    let special =
-                        self.page.specials().get(self.special).ok_or_else(|| {
-                            fail(value.origin, "shipped special bytes are missing")
-                        })?;
+                    let special = self
+                        .specials
+                        .get(self.special)
+                        .ok_or_else(|| fail(value.origin, "shipped special bytes are missing"))?;
                     self.special += 1;
                     self.push(
                         ShippedItem::Special {
@@ -449,9 +562,10 @@ impl Walker<'_> {
                         *origin,
                     )?;
                 }
-                // Actual mark and stream effects were handled during page building/shipout.
+                // Marks, PDF links and stream effects were resolved at shipout.
                 BoxNode::Penalty { .. }
                 | BoxNode::Mark { .. }
+                | BoxNode::PdfLink { .. }
                 | BoxNode::Adjustment { .. }
                 | BoxNode::Insertion { .. }
                 | BoxNode::DeferredOutput(_) => {}

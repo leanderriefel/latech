@@ -6,12 +6,14 @@ use latech_core::InputProvider;
 use std::collections::HashSet;
 
 mod citations;
+mod labels;
 pub(super) use citations::is_bibliography;
 
 const MAX_FILES: usize = 128;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_INSTANCES: usize = 256;
+const MAX_COMPLETIONS: usize = 256;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Edge {
@@ -30,12 +32,27 @@ struct Instance {
     points: Vec<(usize, usize)>,
 }
 
+/// Missing package definitions prevent command resolution and rename. Missing
+/// document inputs also make the set of literal source labels uncertain.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Gap {
+    Commands,
+    Inputs,
+}
+
+#[derive(Clone)]
+struct Dependency {
+    name: String,
+    span: Span,
+    missing: Gap,
+}
+
 /// Only raw-source analysis is reusable. Dependency resolution still runs on
 /// every refresh so disk changes and newly created inputs remain visible.
 struct SourceAnalysis {
     text: Arc<str>,
-    dependencies: Vec<(String, Span)>,
-    uncertain: bool,
+    dependencies: Vec<Dependency>,
+    gap: Option<Gap>,
     source_end: usize,
     declarations: Vec<usize>,
 }
@@ -46,11 +63,11 @@ impl SourceAnalysis {
     }
 
     fn new(document: &Document) -> Self {
-        let (dependencies, uncertain, source_end) = literal_dependencies(document);
+        let (dependencies, gap, source_end) = literal_dependencies(document);
         Self {
             text: Arc::clone(&document.text),
             dependencies,
-            uncertain,
+            gap,
             source_end,
             declarations: declaration_indices(document, source_end),
         }
@@ -68,7 +85,7 @@ pub(super) struct Project {
     instances: HashMap<String, Vec<Instance>>,
     definitions: HashMap<Target, Vec<(usize, usize)>>,
     declarations: HashMap<String, Vec<Target>>,
-    incomplete: HashSet<String>,
+    incomplete: HashMap<String, Gap>,
     source_ends: HashMap<String, usize>,
     binding_sources: HashMap<String, Arc<str>>,
     citations: citations::Bibliographies,
@@ -234,7 +251,7 @@ impl Project {
                 if !reserved.contains(&uri)
                     && (reserved.len() >= MAX_FILES || bytes + document.text.len() > MAX_BYTES)
                 {
-                    self.incomplete.insert(seed.clone());
+                    self.incomplete.insert(seed.clone(), Gap::Inputs);
                     break;
                 }
                 if reserved.insert(uri.clone()) {
@@ -248,28 +265,31 @@ impl Project {
                     .unwrap_or_else(|| Arc::new(SourceAnalysis::new(document)));
                 self.analysis.insert(uri.clone(), Arc::clone(&analysis));
                 self.source_ends.insert(uri.clone(), analysis.source_end);
-                if analysis.uncertain {
-                    self.incomplete.insert(uri.clone());
-                }
+                let mut gap = analysis.gap;
                 visited.insert(uri.clone());
                 let Ok(parent) = file_uri_path(&uri) else {
                     continue;
                 };
                 let mut edges = Vec::new();
-                for (name, span) in &analysis.dependencies {
+                for dependency in &analysis.dependencies {
                     if depth >= MAX_DEPTH || reserved.len() >= MAX_FILES {
-                        self.incomplete.insert(uri.clone());
+                        gap = Some(Gap::Inputs);
                         break;
                     }
-                    let source = match files.load(&parent.to_string_lossy(), name) {
-                        Ok(source) => source,
-                        Err(_) if latech_core::builtin_input(name).is_some() => {
+                    let name = &dependency.name;
+                    let source = match files.try_load(&parent.to_string_lossy(), name) {
+                        Ok(Some(source)) => source,
+                        Ok(None) if latech_core::builtin_input(name).is_some() => {
                             // Embedded resources are resolved by the compiler. They
                             // have no editable physical file in this raw project.
                             continue;
                         }
+                        Ok(None) => {
+                            gap = gap.max(Some(dependency.missing));
+                            continue;
+                        }
                         Err(_) => {
-                            self.incomplete.insert(uri.clone());
+                            gap = Some(Gap::Inputs);
                             continue;
                         }
                     };
@@ -277,7 +297,7 @@ impl Project {
                     if source.text.len() > MAX_BYTES.saturating_sub(bytes)
                         && !reserved.contains(&target)
                     {
-                        self.incomplete.insert(uri.clone());
+                        gap = Some(Gap::Inputs);
                         continue;
                     }
                     if reserved.insert(target.clone()) {
@@ -293,12 +313,15 @@ impl Project {
                             .insert(target.clone(), Document::new(source.text.to_string(), 0));
                     }
                     edges.push(Edge {
-                        span: *span,
+                        span: dependency.span,
                         target: target.clone(),
                     });
                     if !visited.contains(&target) {
                         pending.push((target, depth + 1));
                     }
+                }
+                if let Some(gap) = gap {
+                    self.incomplete.insert(uri.clone(), gap);
                 }
                 self.edges.insert(uri, edges);
             }
@@ -413,7 +436,7 @@ impl Project {
         active: &mut HashSet<String>,
     ) {
         if *count >= MAX_INSTANCES || active.len() >= MAX_DEPTH || !active.insert(uri.to_owned()) {
-            self.incomplete.insert(uri.to_owned());
+            self.incomplete.insert(uri.to_owned(), Gap::Inputs);
             return;
         }
         *count += 1;
@@ -473,6 +496,13 @@ impl Project {
 
     fn component(&self, uri: &str) -> HashSet<String> {
         Self::component_in(&self.edges, uri)
+    }
+
+    fn component_gap(&self, component: &HashSet<String>) -> Option<Gap> {
+        component
+            .iter()
+            .filter_map(|uri| self.incomplete.get(uri).copied())
+            .max()
     }
 
     fn component_in(edges: &HashMap<String, Vec<Edge>>, uri: &str) -> HashSet<String> {
@@ -551,11 +581,8 @@ impl Project {
     ) -> Option<Target> {
         let uri = key(uri);
         let document = self.document(open, &uri)?;
-        let incomplete = self
-            .component(&uri)
-            .iter()
-            .any(|uri| self.incomplete.contains(uri));
-        self.resolve_with(&uri, document, symbol, incomplete, |kind, name| {
+        let gap = self.component_gap(&self.component(&uri));
+        self.resolve_with(&uri, document, symbol, gap, |kind, name| {
             self.candidates(open, &uri, kind, name)
         })
     }
@@ -565,7 +592,7 @@ impl Project {
         uri: &str,
         document: &Document,
         symbol: usize,
-        incomplete: bool,
+        gap: Option<Gap>,
         candidates: impl FnOnce(SymbolKind, &str) -> Vec<Target>,
     ) -> Option<Target> {
         let occurrence = document.syntax.symbols.get(symbol)?;
@@ -582,7 +609,7 @@ impl Project {
         } else {
             occurrence.target
         };
-        if incomplete {
+        if gap == Some(Gap::Inputs) || (gap.is_some() && kind != SymbolKind::LabelDefinition) {
             return local.map(|symbol| Target {
                 uri: uri.to_owned(),
                 symbol,
@@ -727,15 +754,13 @@ impl Project {
         else {
             return found;
         };
-        for uri in self.component(&target.uri) {
+        let component = self.component(&target.uri);
+        let gap = self.component_gap(&component);
+        for uri in component {
             let canonical = key(&uri);
             let Some(document) = self.document(open, &canonical) else {
                 continue;
             };
-            let incomplete = self
-                .component(&canonical)
-                .iter()
-                .any(|uri| self.incomplete.contains(uri));
             // Every matching occurrence has the same name. At most three
             // declaration namespaces can resolve it; reuse their candidates
             // within this request instead of walking paths for every symbol.
@@ -744,7 +769,7 @@ impl Project {
                 if occurrence.name == definition.name
                     && (!is_definition(occurrence.kind) || declaration)
                     && self
-                        .resolve_with(&canonical, document, symbol, incomplete, |kind, name| {
+                        .resolve_with(&canonical, document, symbol, gap, |kind, name| {
                             if let Some((_, found)) =
                                 candidates.iter().find(|(cached, _)| *cached == kind)
                             {
@@ -799,7 +824,7 @@ impl Project {
                 } else if occurrence.kind == reference && delayed {
                     delayed_reference = true;
                     if self
-                        .resolve_with(&uri, document, index, false, |_, _| candidates.to_vec())
+                        .resolve_with(&uri, document, index, None, |_, _| candidates.to_vec())
                         .as_ref()
                         != Some(target)
                     {
@@ -824,11 +849,7 @@ impl Project {
             return Value::Null;
         };
         let definition = &target_document.syntax.symbols[target.symbol];
-        if self
-            .component(uri)
-            .iter()
-            .any(|uri| self.incomplete.contains(uri))
-        {
+        if self.component_gap(&self.component(uri)).is_some() {
             return Value::Null;
         }
         if definition.kind != SymbolKind::LabelDefinition {
@@ -952,11 +973,7 @@ impl Project {
         uri: &str,
         span: Span,
     ) -> bool {
-        if self
-            .component(uri)
-            .iter()
-            .any(|uri| self.incomplete.contains(uri))
-        {
+        if self.component_gap(&self.component(uri)) == Some(Gap::Inputs) {
             return false;
         }
         let Some(document) = self.document(open, uri) else {
@@ -979,6 +996,7 @@ impl Project {
         open: &HashMap<String, Document>,
         uri: &str,
         pos: Position,
+        trigger: Option<&str>,
     ) -> Value {
         let Some(document) = self.document(open, uri) else {
             return json!([]);
@@ -986,9 +1004,17 @@ impl Project {
         let Some(offset) = document.offset(pos) else {
             return json!([]);
         };
+        if let Some(slot) = labels::Slot::at(document, offset) {
+            return self.label_completions(open, uri, document, slot);
+        }
+        // Citation slots have already been handled. Ordinary prose commas
+        // should not trigger a scan for commands and environments.
+        if trigger == Some(",") {
+            return json!([]);
+        }
         super::completion(document, offset, |kind, prefix, range, items| {
             let component = self.component(uri);
-            if component.iter().any(|uri| self.incomplete.contains(uri)) {
+            if self.component_gap(&component).is_some() {
                 return;
             }
             let current = key(uri);
@@ -1172,9 +1198,9 @@ pub(super) fn literal_article_candidate(source: &str, tree: &SyntaxTree) -> bool
     false
 }
 
-fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usize) {
+fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, usize) {
     let mut found = Vec::new();
-    let mut uncertain = false;
+    let mut gap = None;
     let mut conditional_depth = 0usize;
     let mut input_end = document.text.len();
     let mut consumed_until = 0usize;
@@ -1192,24 +1218,6 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
         .filter(|token| token.kind == TokenKind::OpenBrace)
         .map(|token| token.span.start)
         .collect();
-    let mut body_spans: Vec<_> = document
-        .syntax
-        .nodes
-        .iter()
-        .filter(|node| matches!(node.kind, NodeKind::MacroBody))
-        .map(|node| node.span)
-        .collect();
-    body_spans.sort_unstable_by_key(|span| span.start);
-    let mut macro_bodies: Vec<Span> = Vec::new();
-    for body in body_spans {
-        if let Some(previous) = macro_bodies.last_mut()
-            && body.start <= previous.end
-        {
-            previous.end = previous.end.max(body.end);
-        } else {
-            macro_bodies.push(body);
-        }
-    }
     for (index, token) in document.syntax.tokens.iter().enumerate() {
         if token.span.start >= input_end {
             break;
@@ -1230,7 +1238,7 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
                 ) && &document.text[token.span.start..token.span.end] != "*"
             });
             if target.is_none_or(|token| !bound_commands.contains(&token.span.start)) {
-                uncertain = true;
+                gap = Some(Gap::Inputs);
             }
             continue;
         }
@@ -1267,7 +1275,7 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
                 // Expanded definitions can be navigated locally. Their names
                 // still depend on expansion and active categories at execution.
                 if &document.text[target.span.start..target.span.end] == "\\csname" {
-                    uncertain = true;
+                    gap = Some(Gap::Inputs);
                 }
                 if command == "let"
                     && let Some(value) = document.syntax.let_source(&document.text, target.span)
@@ -1282,23 +1290,19 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
                         // TeX parameter delimiters are not executed either.
                         consumed_until = start;
                     } else {
-                        uncertain = true;
+                        gap = Some(Gap::Inputs);
                     }
                 }
             } else {
                 // Active-character and constructed targets need execution.
-                uncertain = true;
+                gap = Some(Gap::Inputs);
             }
             if command == "let" {
-                uncertain = true;
+                gap = Some(Gap::Inputs);
             }
             continue;
         }
-        let previous_body = macro_bodies.partition_point(|span| span.start <= token.span.start);
-        let in_macro_body = previous_body
-            .checked_sub(1)
-            .and_then(|index| macro_bodies.get(index))
-            .is_some_and(|body| token.span.end <= body.end);
+        let in_macro_body = document.regions.macro_bodies.contains_span(token.span);
         if command == "endinput" && conditional_depth == 0 && !in_macro_body {
             input_end = token.span.end
                 + document.text[token.span.end..]
@@ -1306,10 +1310,12 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
                     .unwrap_or(document.text.len() - token.span.end);
         }
         if command.starts_with("if") {
-            if !in_macro_body {
+            if in_macro_body {
+                gap.get_or_insert(Gap::Commands);
+            } else {
                 conditional_depth += 1;
+                gap = Some(Gap::Inputs);
             }
-            uncertain = true;
         }
         if command == "fi" && !in_macro_body {
             conditional_depth = conditional_depth.saturating_sub(1);
@@ -1318,7 +1324,7 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
             command,
             "catcode" | "csname" | "let" | "ExplSyntaxOn" | "ExplSyntaxOff"
         ) {
-            uncertain = true;
+            gap = Some(Gap::Inputs);
         }
         if !matches!(
             command,
@@ -1339,7 +1345,7 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
                 .dependency_arguments
                 .contains_span(token.span)
         {
-            uncertain = true;
+            gap = Some(Gap::Inputs);
             continue;
         }
         let package = matches!(
@@ -1355,7 +1361,7 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
         skip_space_comments(&document.text, &mut cursor);
         if resource && document.text.as_bytes().get(cursor) == Some(&b'[') {
             let Some((_, next)) = braced_argument(&document.text, cursor, b'[', b']') else {
-                uncertain = true;
+                gap = Some(Gap::Inputs);
                 continue;
             };
             cursor = next;
@@ -1365,7 +1371,7 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
         let end;
         if document.text.as_bytes().get(cursor) == Some(&b'{') {
             let Some((span, next)) = braced_argument(&document.text, cursor, b'{', b'}') else {
-                uncertain = true;
+                gap = Some(Gap::Inputs);
                 continue;
             };
             start = span.start;
@@ -1379,14 +1385,14 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
                     .unwrap_or(document.text.len() - start);
             cursor = end;
         } else {
-            uncertain = true;
+            gap = Some(Gap::Inputs);
             continue;
         }
         if resource {
             skip_space_comments(&document.text, &mut cursor);
             if document.text.as_bytes().get(cursor) == Some(&b'[') {
                 let Some((_, next)) = braced_argument(&document.text, cursor, b'[', b']') else {
-                    uncertain = true;
+                    gap = Some(Gap::Inputs);
                     continue;
                 };
                 cursor = next;
@@ -1395,7 +1401,7 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
         consumed_until = cursor;
         let raw = &document.text[start..end];
         if raw.is_empty() || raw.contains(['\\', '{', '%', '#', '$']) {
-            uncertain = true;
+            gap = Some(Gap::Inputs);
             continue;
         }
         for name in if package {
@@ -1405,25 +1411,30 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
         } {
             let trimmed = name.trim();
             if trimmed.is_empty() {
-                uncertain = true;
+                gap = Some(Gap::Inputs);
                 continue;
             }
             let offset = start + name.as_ptr() as usize - raw.as_ptr() as usize + name.len()
                 - name.trim_start().len();
-            found.push((
-                if resource {
+            found.push(Dependency {
+                name: if resource {
                     format!("{trimmed}.{}", if class { "cls" } else { "sty" })
                 } else {
                     trimmed.to_owned()
                 },
-                Span {
+                span: Span {
                     start: offset,
                     end: offset + trimmed.len(),
                 },
-            ));
+                missing: if resource && !trimmed.contains(['/', '\\', ':']) {
+                    Gap::Commands
+                } else {
+                    Gap::Inputs
+                },
+            });
         }
     }
-    (found, uncertain, input_end)
+    (found, gap, input_end)
 }
 
 /// Find an argument boundary without executing tokens. Braces protect optional

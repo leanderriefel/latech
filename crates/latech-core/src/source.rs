@@ -458,13 +458,18 @@ pub struct Position {
     pub character: u32,
 }
 
-/// Build once per snapshot; line lookup is logarithmic, column lookup scans one line.
+/// Line starts and sparse UTF-16 offsets for one immutable source snapshot.
 pub struct LineIndex<'a> {
     source: &'a str,
     starts: Vec<usize>,
+    utf16: Vec<usize>,
 }
 
 impl<'a> LineIndex<'a> {
+    // A word every 256 bytes adds about 3% on 64-bit hosts. Round each
+    // checkpoint down to a character boundary, including during lookup.
+    const STRIDE: usize = 256;
+
     pub fn new(source: &'a str) -> Self {
         let mut starts = vec![0];
         let bytes = source.as_bytes();
@@ -473,12 +478,34 @@ impl<'a> LineIndex<'a> {
                 starts.push(offset + 1);
             }
         }
-        Self { source, starts }
+        let mut utf16 = Vec::new();
+        if !source.is_ascii() {
+            utf16.reserve_exact(source.len() / Self::STRIDE + 1);
+            let mut units = 0;
+            let mut start = 0;
+            for byte in (0..=source.len()).step_by(Self::STRIDE) {
+                let end = source.floor_char_boundary(byte);
+                units += source[start..end].encode_utf16().count();
+                utf16.push(units);
+                start = end;
+            }
+        }
+        Self {
+            source,
+            starts,
+            utf16,
+        }
     }
 
-    /// Allocated line-offset storage, excluding the borrowed source text.
+    /// Allocated index storage, excluding the borrowed source text.
     pub fn storage_bytes(&self) -> usize {
-        self.starts.capacity() * std::mem::size_of::<usize>()
+        (self.starts.capacity() + self.utf16.capacity()) * std::mem::size_of::<usize>()
+    }
+
+    fn utf16_offset(&self, offset: usize) -> usize {
+        let block = offset / Self::STRIDE;
+        let start = self.source.floor_char_boundary(block * Self::STRIDE);
+        self.utf16[block] + self.source[start..offset].encode_utf16().count()
     }
 
     /// Returns None for out-of-bounds offsets and offsets inside a UTF-8 character.
@@ -487,9 +514,14 @@ impl<'a> LineIndex<'a> {
             return None;
         }
         let line = self.starts.partition_point(|&start| start <= offset) - 1;
-        let character = self.source[self.starts[line]..offset]
-            .encode_utf16()
-            .count();
+        let start = self.starts[line];
+        let character = if self.utf16.is_empty() {
+            offset - start
+        } else if offset - start <= Self::STRIDE {
+            self.source[start..offset].encode_utf16().count()
+        } else {
+            self.utf16_offset(offset) - self.utf16_offset(start)
+        };
         Some(Position {
             line: u32::try_from(line).ok()?,
             character: u32::try_from(character).ok()?,

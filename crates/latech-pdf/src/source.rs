@@ -9,7 +9,7 @@ use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
 use crate::source_images::{FormImports, PageImages};
 use latech_core::{
-    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ScaledTfm,
+    DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ScaledTfm, ShippedForm,
     ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font,
     Type1Program,
 };
@@ -17,6 +17,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
+use std::rc::Rc;
+
+mod links;
 
 const SP_TO_BP: f64 = 7200.0 / (7227.0 * 65_536.0);
 const MAX_ITEMS: usize = 2_000_000;
@@ -100,7 +103,7 @@ impl SourcePdfPages {
         render_cached(
             &self.pages,
             &mut self.cache,
-            self.settings,
+            &self.settings,
             fonts,
             options,
             backend,
@@ -368,8 +371,8 @@ pub trait SourceSpecialHandler {
     fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String>;
 }
 
-/// Serialize executed pages with explicit Type 1 bindings. Every special is an
-/// error; use the extension API only when a real backend implements its meaning.
+/// Serialize executed pages with explicit Type 1 bindings. Empty specials paint
+/// nothing. Nonempty specials require a handler that implements their meaning.
 pub fn render_source(
     pages: &[ShippedPage],
     fonts: &[SourceType1Font<'_>],
@@ -385,6 +388,9 @@ impl SourceSpecialHandler for RejectSpecials {
     }
 
     fn render(&mut self, special: SourceSpecial<'_>, _: &mut Vec<u8>) -> Result<(), String> {
+        if special.payload.is_empty() {
+            return Ok(());
+        }
         let preview = special
             .payload
             .iter()
@@ -442,7 +448,7 @@ pub fn render_source_with_specials(
     render_cached(
         pages,
         &mut DisplayLists::default(),
-        PdfSettings::default(),
+        &PdfSettings::default(),
         fonts,
         options,
         PageBackend::Specials(special_handler),
@@ -462,10 +468,62 @@ pub(crate) struct PaintedSourcePages {
     pub first_page_size_bp: [f64; 2],
 }
 
+// A Form has its own local coordinates and resource dictionary. The page that
+// first uses it supplies PDF precision, never its offsets or paper dimensions.
+#[derive(Clone)]
+enum Surface {
+    Page(usize),
+    Form {
+        first_page: usize,
+        form: Rc<ShippedForm>,
+    },
+}
+
+impl Surface {
+    fn page_index(&self) -> usize {
+        match self {
+            Self::Page(index) => *index,
+            Self::Form { first_page, .. } => *first_page,
+        }
+    }
+
+    fn contents<'a>(
+        &'a self,
+        cache: &'a mut DisplayLists,
+        pages: &[ShippedPage],
+    ) -> Result<Cow<'a, [ShippedItem]>, String> {
+        match self {
+            Self::Page(index) => cache
+                .items(pages, *index)
+                .map_err(|error| error.to_string()),
+            Self::Form { form, .. } => Ok(Cow::Borrowed(form.items())),
+        }
+    }
+
+    fn geometry(&self, pages: &[Geometry]) -> Geometry {
+        let parent = &pages[self.page_index()];
+        match self {
+            Self::Page(_) => *parent,
+            Self::Form { form, .. } => Self::form_geometry(parent, form),
+        }
+    }
+
+    fn form_geometry(page: &Geometry, form: &ShippedForm) -> Geometry {
+        Geometry {
+            width: page.length(form.width_sp),
+            height: page.length(form.height_sp),
+            x_offset: 0,
+            y_offset: 0,
+            sp_to_bp: page.sp_to_bp,
+            digits: page.digits,
+        }
+    }
+}
+
 fn render_cached(
     pages: &[ShippedPage],
     cache: &mut DisplayLists,
-    settings: PdfSettings,
+    settings: &PdfSettings,
     fonts: &[SourceType1Font<'_>],
     options: SourcePdfOptions,
     backend: PageBackend<'_>,
@@ -522,10 +580,14 @@ fn render_cached(
     let mut remaining_source_items = MAX_ITEMS;
     let mut item_count = 0usize;
     let mut mapping_bytes = 0usize;
-    for (page_index, geometry) in page_geometry.iter().enumerate() {
-        let items = cache
-            .items(pages, page_index)
-            .map_err(|error| error.to_string())?;
+    let mut surfaces = (0..pages.len()).map(Surface::Page).collect::<Vec<_>>();
+    let mut seen_forms = BTreeSet::new();
+    let mut next_surface = 0;
+    while let Some(surface) = surfaces.get(next_surface).cloned() {
+        next_surface += 1;
+        let page_index = surface.page_index();
+        let geometry = surface.geometry(&page_geometry);
+        let items = surface.contents(cache, pages)?;
         remaining_source_items = remaining_source_items
             .checked_sub(items.len())
             .ok_or("source PDF exceeds the 2000000-item limit")?;
@@ -596,7 +658,7 @@ fn render_cached(
                     }
                     keys.insert(key);
                 }
-            } else if let ShippedItem::Image { image, .. } = item {
+            } else if let ShippedItem::Image { image, origin, .. } = item {
                 match image {
                     SourceImage::Raster(image) => rasters.register(
                         image,
@@ -604,6 +666,15 @@ fn render_cached(
                         pages[page_index].pdf_stream_compression,
                     )?,
                     SourceImage::Pdf(page) => forms.register(page),
+                    SourceImage::Form(form) => {
+                        if seen_forms.insert(Rc::as_ptr(form)) {
+                            special_handler.preflight_pdf_graphics(*origin)?;
+                            surfaces.push(Surface::Form {
+                                first_page: page_index,
+                                form: Rc::clone(form),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -737,6 +808,14 @@ fn render_cached(
     for _ in pages {
         page_objects.push((allocate_id(&mut next_id)?, allocate_id(&mut next_id)?));
     }
+    // The writer is sequential. Assign form IDs in discovery order after
+    // pages so both page-to-form and nested references can point forward.
+    let mut form_ids = BTreeMap::new();
+    for surface in &surfaces[pages.len()..] {
+        if let Surface::Form { form, .. } = surface {
+            form_ids.insert(Rc::as_ptr(form), allocate_id(&mut next_id)?);
+        }
+    }
     let mut pdf = Pdf::new(settings);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut tree = Vec::new();
@@ -771,12 +850,18 @@ fn render_cached(
     let mut text_baseline = None;
     let mut text_baseline_pdf = Vec::new();
     let mut marks = None;
-    for (page_index, (geometry, &(page_id, content_id))) in
-        page_geometry.iter().zip(&page_objects).enumerate()
-    {
-        let items = cache
-            .items(pages, page_index)
-            .map_err(|error| error.to_string())?;
+    if !settings.outlines.is_empty() {
+        if !use_pdf_page_dimensions {
+            return Err("pdfTeX outlines require the native PDF backend".into());
+        }
+        marks
+            .get_or_insert_with(MarkWriter::default)
+            .add_outlines(&settings.outlines);
+    }
+    for surface in &surfaces {
+        let page_index = surface.page_index();
+        let geometry = surface.geometry(&page_geometry);
+        let items = surface.contents(cache, pages)?;
         let mut resources = BTreeSet::new();
         let mut page_images = PageImages::default();
         content.clear();
@@ -788,15 +873,24 @@ fn render_cached(
         let mut graphics = PdfGraphicsState::new();
         let mut text_run = TextRun::default();
         let grouped = native.is_some() && geometry.digits.is_some();
-        special_handler.begin_page(paint_page, &mut content)?;
+        let is_page = matches!(surface, Surface::Page(_));
+        if is_page {
+            special_handler.begin_page(paint_page, &mut content)?;
+        }
         let mag = pages[page_index].magnification();
-        if geometry.digits.is_some() && mag != Magnification::NORMAL {
+        if is_page && geometry.digits.is_some() && mag != Magnification::NORMAL {
             // pdfTeX rounds content coordinates before magnifying the page.
             let scale = f64::from(mag.per_thousand()) / 1000.;
             put!(content, "{scale} 0 0 {scale} 0 0 cm\n");
         }
         let mut cursor = packets.cursor(&items, &bindings, None);
         while let Some((item, logical)) = cursor.next()? {
+            // Restarting a native text run here would round the next glyph's position again.
+            if native.is_some()
+                && matches!(item, ShippedItem::Special { payload, .. } if payload.is_empty())
+            {
+                continue;
+            }
             if !matches!(
                 item,
                 ShippedItem::Glyph { .. }
@@ -960,16 +1054,26 @@ fn render_cached(
                     let (x, y) = geometry.position(*x_sp, bottom)?;
                     let width = geometry.length(*width_sp);
                     let height = geometry.length(*height_sp);
-                    if width <= 0.0
-                        || height <= 0.0
-                        || width > f64::from(MAX_PAGE_POINTS) * 2.0
-                        || height > f64::from(MAX_PAGE_POINTS) * 2.0
+                    if ((width <= 0.0 || height <= 0.0) && !matches!(image, SourceImage::Form(_)))
+                        || width.abs() > f64::from(MAX_PAGE_POINTS) * 2.0
+                        || height.abs() > f64::from(MAX_PAGE_POINTS) * 2.0
                     {
                         return Err("invalid source image dimensions".into());
                     }
                     native_pdf.clear();
-                    let (resource, matrix) = match image {
-                        SourceImage::Raster(image) => (
+                    match image {
+                        SourceImage::Form(form) => {
+                            let id = *form_ids
+                                .get(&Rc::as_ptr(form))
+                                .ok_or("missing PDF form resource")?;
+                            page_images.paint_form(
+                                id,
+                                geometry.coordinate(x),
+                                geometry.coordinate(y),
+                                &mut native_pdf,
+                            );
+                        }
+                        SourceImage::Raster(image) => page_images.paint(
                             rasters.resource(image)?,
                             [
                                 geometry.size(width),
@@ -977,6 +1081,7 @@ fn render_cached(
                                 geometry.coordinate(x),
                                 geometry.coordinate(y),
                             ],
+                            &mut native_pdf,
                         ),
                         SourceImage::Pdf(page) => {
                             let [a, _, _, d, tx, ty] =
@@ -991,7 +1096,7 @@ fn render_cached(
                                 );
                             }
                             let [w, h] = page.geometry().natural_sp();
-                            (
+                            page_images.paint(
                                 forms.resource(page)?,
                                 [
                                     geometry.form_scale(a, *width_sp, w),
@@ -999,10 +1104,10 @@ fn render_cached(
                                     geometry.coordinate(tx),
                                     geometry.coordinate(ty),
                                 ],
+                                &mut native_pdf,
                             )
                         }
                     };
-                    page_images.paint(resource, matrix, &mut native_pdf);
                     special_handler.paint_image(
                         SourcePaintImage {
                             x_bp: x,
@@ -1053,7 +1158,9 @@ fn render_cached(
             }
         }
         text_run.finish(&mut content);
-        special_handler.end_page(paint_page, &mut content)?;
+        if is_page {
+            special_handler.end_page(paint_page, &mut content)?;
+        }
         if content.len() > MAX_CONTENT {
             return Err("source PDF page content exceeds 256 MiB".into());
         }
@@ -1064,20 +1171,43 @@ fn render_cached(
         if content_bytes > MAX_CONTENT {
             return Err("source PDF content exceeds 256 MiB".into());
         }
-        put!(
-            body,
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font <<",
-            geometry.paper(geometry.width),
-            geometry.paper(geometry.height)
-        );
+        match surface {
+            Surface::Page(_) => put!(
+                body,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}]",
+                geometry.paper(geometry.width),
+                geometry.paper(geometry.height)
+            ),
+            Surface::Form { .. } => put!(
+                body,
+                " /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 {} {}] /Matrix [1 0 0 1 0 0]",
+                geometry.coordinate(geometry.width),
+                geometry.coordinate(geometry.height)
+            ),
+        }
+        body.extend_from_slice(b" /Resources << /Font <<");
         for id in resources {
             put!(body, " /F{id} {id} 0 R");
         }
         body.extend_from_slice(b" >>");
         page_images.write_resources(&mut body);
-        put!(body, " >> /Contents {content_id} 0 R");
+        body.extend_from_slice(b" >>");
+        if let Surface::Form { form, .. } = surface {
+            let id = form_ids[&Rc::as_ptr(form)];
+            pdf.generated_stream(id, &content, None, &body, form.pdf_stream_compression)?;
+            continue;
+        }
+        let (page_id, content_id) = page_objects[page_index];
+        put!(body, " /Contents {content_id} 0 R");
         page_images.write_group(&mut body);
-        let page_marks = special_handler.take_pdf_marks();
+        let mut page_marks = special_handler.take_pdf_marks();
+        let links = pages[page_index].pdf_marks();
+        if !links.is_empty() {
+            if !use_pdf_page_dimensions {
+                return Err("pdfTeX links require the native PDF backend".into());
+            }
+            links::append(&mut page_marks, links, &geometry, page_index)?;
+        }
         if !page_marks.is_empty() {
             marks.get_or_insert_with(MarkWriter::default).collect(
                 page_marks,
@@ -1101,9 +1231,12 @@ fn render_cached(
             .get_or_insert_with(MarkWriter::default)
             .collect(last_marks, &mut next_id, None)?;
     }
-    let pdf = match marks {
-        Some(marks) => marks.finish(pdf, &page_objects, &mut next_id),
-        None => pdf.finish(),
+    let pdf = if marks.is_some() || settings.catalog.is_some() || settings.info.is_some() {
+        marks
+            .unwrap_or_default()
+            .finish(pdf, &page_objects, &mut next_id, settings)
+    } else {
+        pdf.finish()
     }?;
     Ok(PaintedSourcePages {
         warnings,
@@ -1270,16 +1403,38 @@ fn embed_font(
         let mut descriptor = Vec::new();
         put!(
             descriptor,
-            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{:.8} {:.8} {:.8} {:.8}] /ItalicAngle {italic:.8} /Ascent {:.8} /Descent {:.8} /StemV 0 /FontFile {} 0 R",
+            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{:.8} {:.8} {:.8} {:.8}] /ItalicAngle {italic:.8}",
             font.bbox[0],
             font.bbox[1],
             font.bbox[2],
-            font.bbox[3],
-            font.bbox[3],
-            font.bbox[1],
-            font.file_id
+            font.bbox[3]
         );
-        if let Some(height) = font.cap_height {
+        let cap_height = if let Some(metrics) = metrics {
+            // pdfTeX samples physical TFM slots even for symbol fonts. The
+            // full FontBBox can span several lines for extensible delimiters.
+            let (_, font_sp) = TextMetrics::size(metrics.size_sp())?;
+            let units = |sp| scaled_ratio(sp, font_sp, 1000).0;
+            let height = |slot| units(metrics.glyph(slot).map_or(0, |g| g.height_sp));
+            let depth = units(metrics.glyph(b'y').map_or(0, |g| g.depth_sp));
+            put!(
+                descriptor,
+                " /Ascent {} /Descent {} /XHeight {}",
+                height(b'h'),
+                -depth.max(0),
+                units(metrics.fontdimen(5).unwrap_or(0))
+            );
+            Some(height(b'H') as f64)
+        } else {
+            put!(
+                descriptor,
+                " /Ascent {:.8} /Descent {:.8}",
+                font.bbox[3],
+                font.bbox[1]
+            );
+            font.cap_height
+        };
+        put!(descriptor, " /StemV 0 /FontFile {} 0 R", font.file_id);
+        if let Some(height) = cap_height {
             put!(descriptor, " /CapHeight {height:.8}");
         }
         descriptor.extend_from_slice(b" >>\n");
@@ -1385,11 +1540,16 @@ struct TextMetrics {
 }
 
 impl TextMetrics {
-    fn new(size: i64, advance: i64) -> Result<Self, String> {
+    fn size(size: i64) -> Result<(i64, i64), String> {
         let (font_size, font_sp) = scaled_ratio(size, HUNDRED_BP, 1_000_000);
         if font_size == 0 || font_sp <= 0 {
             return Err("PDF font size rounds to zero at four decimal places".into());
         }
+        Ok((font_size, font_sp))
+    }
+
+    fn new(size: i64, advance: i64) -> Result<Self, String> {
+        let (font_size, font_sp) = Self::size(size)?;
         let (width, advance_sp) = scaled_ratio(advance, font_sp, 10_000);
         Ok(Self {
             font_size,
@@ -1558,6 +1718,7 @@ impl fmt::Display for PdfNumber {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Geometry {
     width: f64,
     height: f64,

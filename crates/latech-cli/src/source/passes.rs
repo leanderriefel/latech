@@ -2,7 +2,9 @@ use super::{Config, same_path};
 use latech_core::{GeneratedFile, InputSnapshot, SourceMap, SourceText};
 use latech_host::{
     BuildInputs, LocalFiles, ValidatedOutputs,
-    bibtex::{BibliographyLookup, JobStatus, prepare_bibliography},
+    bibtex::{
+        BibliographyLookup, JobStatus, Severity, bibliography_requested, prepare_bibliography,
+    },
 };
 use latech_pdf::SourcePasses;
 use std::{
@@ -15,6 +17,7 @@ use std::{
 pub(super) struct Options {
     pub rerun: bool,
     pub bibtex: bool,
+    pub auto_bibtex: bool,
     pub limit: Option<usize>,
 }
 
@@ -31,22 +34,33 @@ impl Options {
     }
 }
 
-pub(super) struct Passes {
+pub(super) struct Passes<'a> {
     state: SourcePasses,
     inputs: BuildInputs,
-    bibliography: Option<Bibliography>,
+    bibliography: Option<Bibliography<'a>>,
 }
 
-struct Bibliography {
+struct Bibliography<'a> {
     auxiliary: PathBuf,
-    lookup: BibliographyLookup,
+    mode: Mode<'a>,
     outputs: Vec<InputSnapshot>,
+    warnings: Vec<String>,
 }
 
-impl Passes {
-    pub fn new(config: &Config, files: &LocalFiles) -> Result<Option<Self>, Box<dyn Error>> {
+enum Mode<'a> {
+    Explicit(BibliographyLookup),
+    Automatic {
+        config: &'a Config,
+        lookup: Option<BibliographyLookup>,
+    },
+    Supplied,
+}
+
+impl<'a> Passes<'a> {
+    pub fn new(config: &'a Config, files: &LocalFiles) -> Result<Option<Self>, Box<dyn Error>> {
         let options = &config.passes;
-        if !options.rerun && !options.bibtex && options.limit.is_none() {
+        let enable_bibtex = options.bibtex || options.auto_bibtex;
+        if !options.rerun && !enable_bibtex && options.limit.is_none() {
             return Ok(None);
         }
         let feedback = options.bibtex.then(|| config.input.with_extension("bbl"));
@@ -54,16 +68,19 @@ impl Passes {
         for tree in &config.trees {
             inputs.protect(&tree.root().join("ls-R"))?;
         }
-        let bibliography = if options.bibtex {
-            let trees: Vec<_> = config
-                .trees
-                .iter()
-                .map(|tree| tree.root().to_owned())
-                .collect();
+        let bibliography = if enable_bibtex {
             Some(Bibliography {
                 auxiliary: config.input.with_extension("aux"),
-                lookup: BibliographyLookup::new(&config.roots, &trees)?,
+                mode: if options.bibtex {
+                    Mode::Explicit(Bibliography::lookup(config)?)
+                } else {
+                    Mode::Automatic {
+                        config,
+                        lookup: None,
+                    }
+                },
                 outputs: Vec::new(),
+                warnings: Vec::new(),
             })
         } else {
             None
@@ -76,10 +93,21 @@ impl Passes {
     }
 
     pub fn stable(&self, number: usize, files: &[GeneratedFile]) -> Result<bool, String> {
-        if self.bibliography.is_some() && files.is_empty() {
+        if files.is_empty()
+            && self
+                .bibliography
+                .as_ref()
+                .is_some_and(|bib| matches!(bib.mode, Mode::Explicit(_)))
+        {
             return Ok(false);
         }
-        self.state.stable(number, files, same_path)
+        let stable = self.state.stable(number, files, same_path)?;
+        if stable && let Some(bib) = &self.bibliography {
+            for warning in &bib.warnings {
+                eprintln!("{warning}");
+            }
+        }
+        Ok(stable)
     }
 
     pub fn validate(
@@ -118,26 +146,92 @@ impl Passes {
     }
 }
 
-impl Bibliography {
+impl Bibliography<'_> {
+    fn lookup(config: &Config) -> io::Result<BibliographyLookup> {
+        let trees: Vec<_> = config
+            .trees
+            .iter()
+            .map(|tree| tree.root().to_owned())
+            .collect();
+        BibliographyLookup::new(&config.roots, &trees)
+    }
+
+    fn supplied(auxiliary: &Path, inputs: &mut BuildInputs) -> Result<bool, Box<dyn Error>> {
+        let bbl = auxiliary.with_extension("bbl");
+        let filename = bbl.file_name().unwrap_or_default().to_string_lossy();
+        match std::fs::metadata(&bbl) {
+            Ok(info) if info.is_file() => {
+                inputs.protect(&bbl)?;
+                eprintln!("Using existing bibliography {filename}. Use --bibtex to regenerate it.");
+                Ok(true)
+            }
+            Ok(_) => Err(format!("expected a bibliography file at {}", bbl.display()).into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("cannot inspect {}: {error}", bbl.display()).into()),
+        }
+    }
+
     fn prepare(
         &mut self,
         files: &[GeneratedFile],
         next: &mut LocalFiles,
         inputs: &mut BuildInputs,
     ) -> Result<(), Box<dyn Error>> {
-        if !files
-            .iter()
-            .any(|f| same_path(&f.path, &self.auxiliary.to_string_lossy()))
-        {
-            return Err(format!(
-                "--bibtex needs the generated AUX file {}",
-                self.auxiliary.display()
-            )
-            .into());
-        }
-        let prepared = prepare_bibliography(&self.auxiliary, &self.lookup, next, 2)?;
+        // A subsequent pass can change or remove a citation.
+        self.warnings.clear();
+        let name = self.auxiliary.to_string_lossy();
+        let generated = files.iter().any(|f| same_path(&f.path, &name));
+        let lookup = match &mut self.mode {
+            Mode::Supplied => return Ok(()),
+            Mode::Explicit(lookup) => {
+                if !generated {
+                    return Err(format!("--bibtex needs the generated AUX file {name}").into());
+                }
+                lookup
+            }
+            Mode::Automatic { config, lookup } => {
+                if !generated || !bibliography_requested(&self.auxiliary, next, &config.roots)? {
+                    return Ok(());
+                }
+                if let Some(lookup) = lookup {
+                    lookup
+                } else {
+                    if Self::supplied(&self.auxiliary, inputs)? {
+                        self.mode = Mode::Supplied;
+                        return Ok(());
+                    }
+                    let filename = self
+                        .auxiliary
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    eprintln!("Running BibTeX in memory for {filename}.");
+                    lookup.insert(Self::lookup(config)?)
+                }
+            }
+        };
+        let prepared = prepare_bibliography(&self.auxiliary, lookup, next, 2)?;
+        let automatic = matches!(self.mode, Mode::Automatic { .. });
         for diagnostic in prepared.diagnostics {
-            eprintln!("{diagnostic}");
+            let path = diagnostic.location.path.as_ref();
+            if !automatic || prepared.inputs.contains(path) {
+                eprintln!("{diagnostic}");
+                continue;
+            }
+            // Staged AUX offsets need not correspond to any file on disk.
+            let name = self
+                .auxiliary
+                .parent()
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or(path);
+            let name = name.display();
+            let message = diagnostic.message;
+            match diagnostic.severity {
+                Severity::Error => eprintln!("BibTeX error (in-memory {name}): {message}"),
+                Severity::Warning => self
+                    .warnings
+                    .push(format!("BibTeX warning (in-memory {name}): {message}")),
+            }
         }
         for message in prepared.messages {
             let mut out = io::stdout().lock();
@@ -156,6 +250,10 @@ impl Bibliography {
             let path = self.auxiliary.with_extension(extension);
             let text = SourceText::from_bytes(bytes)?;
             next.overlay_source_text(&path, text.clone())?;
+            if automatic {
+                inputs.protect(&path)?;
+                continue;
+            }
             self.outputs.push(InputSnapshot {
                 path: path
                     .to_str()

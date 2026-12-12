@@ -190,6 +190,7 @@ impl Vm {
         fields.finish()?;
         Ok((
             PdfMark::Link(Link {
+                flags: None,
                 rect,
                 border,
                 color,
@@ -282,7 +283,16 @@ impl Vm {
         let target = self.destination_name(fields.require("Dest")?)?;
         fields.finish()?;
         let bytes = title.len() + target.len();
-        Ok((PdfMark::Outline(Outline { title, target }), bytes))
+        Ok((
+            PdfMark::Outline(Outline {
+                title,
+                target: LinkTarget::Named(target),
+                count: 0,
+                flags: None,
+                color: None,
+            }),
+            bytes,
+        ))
     }
 
     fn document_info(&self, fields: Fields<'_>) -> Result<(PdfMark, usize), String> {

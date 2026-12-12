@@ -1,4 +1,4 @@
-use latech_core::PdfGraphicsOperation;
+use latech_core::{PdfDeviceColor, PdfGraphicsOperation};
 use std::io::Write;
 
 type Matrix = [f64; 6];
@@ -29,6 +29,14 @@ impl PdfGraphicsState {
         content: &mut Vec<u8>,
     ) -> Result<(), String> {
         match operation {
+            PdfGraphicsOperation::Color(color) => {
+                if let Some(fill) = color.fill {
+                    write_color(content, fill, false);
+                }
+                if let Some(stroke) = color.stroke {
+                    write_color(content, stroke, true);
+                }
+            }
             PdfGraphicsOperation::Save => {
                 self.saved
                     .try_reserve(1)
@@ -75,6 +83,22 @@ impl PdfGraphicsState {
         put!(content, "{a} {b} {c} {d} {e} {f} cm\n");
         self.matrix = combined;
         Ok(())
+    }
+}
+
+fn write_color(content: &mut Vec<u8>, color: PdfDeviceColor, stroke: bool) {
+    match color {
+        PdfDeviceColor::Gray(g) => put!(content, "{g} {}\n", if stroke { "G" } else { "g" }),
+        PdfDeviceColor::Rgb([r, g, b]) => put!(
+            content,
+            "{r} {g} {b} {}\n",
+            if stroke { "RG" } else { "rg" }
+        ),
+        PdfDeviceColor::Cmyk([c, m, y, k]) => put!(
+            content,
+            "{c} {m} {y} {k} {}\n",
+            if stroke { "K" } else { "k" }
+        ),
     }
 }
 

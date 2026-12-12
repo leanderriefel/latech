@@ -150,6 +150,7 @@ enum OutputBatch {
 /// Retain only file identities and the intersection of replacement permissions.
 #[derive(Default)]
 pub struct BuildInputs {
+    intermediate_root: Option<PathBuf>,
     inputs: HashMap<PathBuf, Protection>,
     managed: HashSet<PathBuf>,
 }
@@ -167,13 +168,15 @@ impl BuildInputs {
         let mut managed = files.managed_outputs.clone();
         managed.extend(feedback);
         Self {
+            intermediate_root: files.intermediate_root.clone(),
             managed,
             inputs: HashMap::new(),
         }
     }
 
     fn manages(&self, path: &Path) -> bool {
-        self.managed.contains(path)
+        super::is_chapter_aux(self.intermediate_root.as_deref(), path)
+            || self.managed.contains(path)
             || (cfg!(windows) && self.managed.iter().any(|grant| same_identity(grant, path)))
     }
 
@@ -384,6 +387,19 @@ fn validate_output_batches(
             },
             canonical,
         ));
+    }
+    // Check aliases and collisions on the entire batch before restricting
+    // publication. Explicit host outputs (e.g. --bibtex) still participate.
+    if build
+        .as_deref()
+        .is_some_and(|history| history.intermediate_root.is_some())
+    {
+        validated.retain(|(entry, _)| {
+            matches!(
+                entry.batch,
+                OutputBatch::Primary | OutputBatch::Additional(_)
+            )
+        });
     }
     let entries = match validated.len() {
         0 => Entries::Empty,

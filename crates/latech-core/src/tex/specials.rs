@@ -177,48 +177,7 @@ impl TexEngine<'_> {
                 expanded.as_slice()
             }
         };
-        let mut bytes = Vec::new();
-        for token in tokens {
-            // Avoid allocating an unbounded control name before checking the
-            // byte cap. Printing itself below never allocates a token string.
-            match token.kind {
-                TexTokenKind::Control(id) => {
-                    self.special_escape(&mut bytes, special.origin)?;
-                    let name = self.name(id);
-                    if name.is_empty() {
-                        self.special_text(&mut bytes, "csname", special.origin)?;
-                        self.special_escape(&mut bytes, special.origin)?;
-                        self.special_text(&mut bytes, "endcsname ", special.origin)?;
-                    } else {
-                        self.special_text(&mut bytes, name, special.origin)?;
-                        if name.chars().count() > 1
-                            || name
-                                .chars()
-                                .next()
-                                .is_some_and(|ch| self.catcode(ch) == CatCode::Letter)
-                        {
-                            self.special_byte(&mut bytes, b' ', special.origin)?;
-                        }
-                    }
-                }
-                TexTokenKind::Character(ch, category) => {
-                    self.special_character(&mut bytes, ch, special.origin)?;
-                    if category == CatCode::Parameter {
-                        self.special_character(&mut bytes, ch, special.origin)?;
-                    }
-                }
-                TexTokenKind::Active(ch) => {
-                    self.special_character(&mut bytes, ch, special.origin)?;
-                }
-                TexTokenKind::Space => self.special_byte(&mut bytes, b' ', special.origin)?,
-                // These execution token encodings print their command
-                // identity, as show_token_list does for frozen font/mathchar.
-                kind @ (TexTokenKind::Font(_) | TexTokenKind::MathCharacter(_)) => {
-                    let text = self.converted_write_token(kind, true, true);
-                    self.special_text(&mut bytes, &text, special.origin)?;
-                }
-            }
-        }
+        let bytes = self.whatsit_bytes(tokens, special.origin)?;
         if bytes.len() > MAX_JOB_SPECIAL_BYTES.saturating_sub(self.page.special_bytes) {
             return Err(self.source_map.error(
                 special.origin,
@@ -230,6 +189,56 @@ impl TexEngine<'_> {
             payload: bytes.into(),
             origin: special.origin,
         })
+    }
+
+    pub(super) fn whatsit_bytes(
+        &self,
+        tokens: &[TexToken],
+        origin: Origin,
+    ) -> Result<Vec<u8>, CompileError> {
+        let mut bytes = Vec::new();
+        for token in tokens {
+            // Avoid allocating an unbounded control name before checking the
+            // byte cap. Printing itself below never allocates a token string.
+            match token.kind {
+                TexTokenKind::Control(id) => {
+                    self.special_escape(&mut bytes, origin)?;
+                    let name = self.name(id);
+                    if name.is_empty() {
+                        self.special_text(&mut bytes, "csname", origin)?;
+                        self.special_escape(&mut bytes, origin)?;
+                        self.special_text(&mut bytes, "endcsname ", origin)?;
+                    } else {
+                        self.special_text(&mut bytes, name, origin)?;
+                        if name.chars().count() > 1
+                            || name
+                                .chars()
+                                .next()
+                                .is_some_and(|ch| self.catcode(ch) == CatCode::Letter)
+                        {
+                            self.special_byte(&mut bytes, b' ', origin)?;
+                        }
+                    }
+                }
+                TexTokenKind::Character(ch, category) => {
+                    self.special_character(&mut bytes, ch, origin)?;
+                    if category == CatCode::Parameter {
+                        self.special_character(&mut bytes, ch, origin)?;
+                    }
+                }
+                TexTokenKind::Active(ch) => {
+                    self.special_character(&mut bytes, ch, origin)?;
+                }
+                TexTokenKind::Space => self.special_byte(&mut bytes, b' ', origin)?,
+                // These execution token encodings print their command
+                // identity, as show_token_list does for frozen font/mathchar.
+                kind @ (TexTokenKind::Font(_) | TexTokenKind::MathCharacter(_)) => {
+                    let text = self.converted_write_token(kind, true, true);
+                    self.special_text(&mut bytes, &text, origin)?;
+                }
+            }
+        }
+        Ok(bytes)
     }
 
     fn special_escape(&self, bytes: &mut Vec<u8>, origin: Origin) -> Result<(), CompileError> {

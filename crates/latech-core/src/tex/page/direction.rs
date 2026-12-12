@@ -254,9 +254,9 @@ impl Visual<'_> {
                     (image.width, image.height, image.depth, *origin)
                 }
                 BoxNode::Special(special) => (0, 0, 0, special.origin),
-                BoxNode::Language { origin, .. } | BoxNode::PdfGraphics { origin, .. } => {
-                    (0, 0, 0, *origin)
-                }
+                BoxNode::Language { origin, .. }
+                | BoxNode::PdfGraphics { origin, .. }
+                | BoxNode::PdfLink { origin, .. } => (0, 0, 0, *origin),
                 BoxNode::Glue { spec, kind, origin } => {
                     let advance = parent.glue_set.advance(*spec, &mut total, &mut rounded);
                     *spec = Glue {

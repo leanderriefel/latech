@@ -20,8 +20,81 @@ with an immutable box or rule pattern. Horizontal, vertical and math lists use
 TeX's integer placement and rounding tolerance; rule leaders fill the complete
 glue extent. Leader glue keeps its normal break, `\lastskip` and `\unskip`
 behavior. Repeated boxes suppress deferred stream operations and retain each
-executed special, which still requires an explicit supported PDF backend.
+executed special. Nonempty specials require a PDF backend that supports them.
 Saved native formats retain the patterns and their shared box identities.
+
+## Build a paper
+
+```sh
+latech build paper.tex
+latech build "Field Report.tex" -o report.pdf
+latech build paper.tex --texlive-root D:/texlive/2026 --verbose
+```
+
+Run `latech build` inside a project, pass a directory, or name the main file.
+For a directory, Latech chooses `main.tex` or the only top-level `.tex` file.
+If there is no `main.tex` and several files remain, name the main file explicitly.
+
+Latech reads installed sources, metrics and fonts without launching TeX or
+downloading packages. It looks
+for the installation in `--texlive-root`, then `LATECH_TEXLIVE_ROOT`, then
+a TeX Live `bin/<platform>` directory on `PATH`. The root must contain
+`texmf-var` and `texmf-dist` with their `ls-R` indexes. Use `-I directory`
+for project resources. Only the installed trees participate in the stock
+kernel capture. To choose a saved format, pass `--format saved.ltf`.
+
+The first build executes `pdflatex.ini` in the native engine. It can take
+about a minute on a desktop. Later builds reuse a per-user snapshot.
+Latech checks the format, engine identity, tree order, indexes and captured
+file contents before reuse. Run `latech build paper.tex --fresh` after adding
+unindexed overrides or changing search precedence. A missing or unreadable
+cache triggers a fresh capture. If the cache cannot be saved, the job
+continues in memory.
+
+The default location is `%LOCALAPPDATA%/Latech/Cache` on Windows,
+`~/Library/Caches/latech` on macOS and `$XDG_CACHE_HOME/latech` or
+`~/.cache/latech` elsewhere. Set `LATECH_CACHE_DIR` to an absolute path
+to move it. An empty value disables disk caching. Keep this location private.
+
+The default build reruns until generated files stabilize. It follows
+bibliography instructions in generated AUX files and runs native classic
+BibTeX in memory when the BBL is absent. A supplied BBL takes precedence,
+even if it is stale. Use `--bibtex` to regenerate it and publish the BBL
+and BLG. Use `--verbose` to see engine messages and expansion notes.
+The document budget defaults to 160 million raw tokens per pass. Adjust
+`--max-tokens` and `--max-passes` for larger projects.
+
+Only the PDF is published by default. Existing auxiliary files can supply
+initial values. Generated files, including arbitrary `\openout` streams,
+stay in memory. For a job that must write those files to disk, use
+[`source-pdf` with explicit output grants](#resolve-references-and-bibliographies).
+TeX output streams reject a symbolic link at the destination.
+
+## PDF links and color
+
+The native PDF driver executes color stacks for device gray, RGB and CMYK.
+Each stack operand accepts up to 256 tokens. The renderer tracks the color
+through boxes and page boundaries. Unsupported color operators produce
+a diagnostic. AMS symbol fonts MSAM and MSBM at sizes 5 through 10 use
+font-specific Unicode mappings. Explicit `--unicode-map` overrides take
+priority. Where physical TFM data is available, the Type 1 descriptor
+uses its height and depth metrics for text selection, including math symbols.
+
+`\pdfdest` defines named destinations. `\pdfstartlink` and `\pdfendlink`
+place clickable rectangles across lines and pages, with the current
+`\pdflinkmargin`. Supported actions include named jumps and HTTP, HTTPS
+and mail links. Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH
+and FitBV. Numeric targets, transformed link rectangles, FitR destinations
+and arbitrary actions remain open. `\pdfcatalog` validates supported
+dictionary entries and opening actions before the writer emits them.
+`\pdfinfo` supplies document information, including Unicode strings, explicit
+dates and the trapped flag. No current date is injected automatically.
+`\pdfoutline` writes hierarchical bookmarks pointing to named destinations.
+Recapture older formats to enable the new primitives.
+
+The native font mapper also recognizes regular and bold Latin Modern math
+symbols, italic alphabets and extensible operators. T1 and TS1 text includes
+German capital sharp S, old-style figures and compound word marks.
 
 ## Classic DVI output
 
@@ -366,8 +439,15 @@ With that format, an article that loads stock `graphicx` can use
 `\includegraphics[page=2,pagebox=trimbox]{chapter.pdf}`. Use `width` and `angle`
 to scale and rotate included PDF, PNG, or JPEG images. For PDF input, the
 driver supplies a transparency group. A group declared by the PDF page takes
-precedence. Clipping a `viewport` or `trim` selection requires TeX box forms
-(`\pdfxform` and `\pdfrefxform`) and currently reports an error.
+precedence. With a fresh pdfTeX-compatible format, `viewport,clip` and
+`trim,clip` use PDF Form XObjects for cropped figures.
+
+`\pdfxform` consumes a non-void TeX box register. `\pdflastxform`
+identifies the resulting form and `\pdfrefxform` inserts a reference.
+Copies reuse the same stream with its own fonts, images, bounding box and
+color state. The handle is local to the job and can differ from the final
+PDF object number. Custom `attr` and `resources` operands and links inside
+forms remain unsupported.
 
 Supply the font programs and grant the document's auxiliary outputs when
 running `source-pdf`.
@@ -411,8 +491,9 @@ explicit directory or tree-relative filename. Missing listed files are skipped,
 unlisted files are not discovered, and selected canonical paths must remain
 inside the tree. This bounded policy uses only the supplied indexes. Both
 `make-format` and `source-pdf` support these trees. `source-pdf` also uses them
-for the indexed font and dvips header lookups below. Graphics use their own
-input policy.
+for the indexed font and dvips header lookups below. The graphic file search accepts indexed
+PDF, PNG, JPG and JPEG files under `tex/latex` and `tex/generic` in that
+order. TeX source reads still exclude these binary files.
 
 `--input-mode classic-bytes` selects the classic TeX input boundary for both
 initialization and its restored job: each physical byte is a character
@@ -439,7 +520,10 @@ Generated outputs remain bounded text/`^^` output, not arbitrary binary writes.
 
 ## Explicit dvips resources and native procedure transport
 
-By default every source special is rejected. Select `--backend dvips` to execute
+LaTeX uses `\special{}` as an empty marker for link targets in vertical mode.
+The default PDF backend paints nothing for zero-byte specials and rejects
+nonempty specials. DVI retains the exact bytes in both cases.
+Select `--backend dvips` to execute
 PostScript resources and transport supported graphics into the native PDF writer.
 The renderer resolves `tex.pro`, `special.pro`, `color.pro`, and headers requested
 by shipped specials through the supplied `ls-R` indexes under `dvips/`.
@@ -1571,7 +1655,7 @@ available to use them in a restored job.
 The dvips backend requires `\mag=1000` and uses A4 when neither the caller
 nor a shipped `papersize` special supplies dimensions.
 
-The default backend rejects every source special before publication. With
+The default backend rejects nonempty source specials before publication. With
 `--backend dvips`, granted or indexed headers execute their actual PostScript
 programs and supported paint procedures. This includes the real LaTeX backend's
 `header=l3backend-dvips.pro`; the request is never discarded to render an article.

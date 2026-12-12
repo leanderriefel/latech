@@ -52,8 +52,11 @@ mod math_list;
 mod outer;
 mod page;
 mod page_break;
+mod pdf_catalog;
 mod pdf_graphics;
-pub use pdf_graphics::{PdfGraphicsOperation, PdfTransform};
+mod pdf_links;
+pub use pdf_graphics::{PdfColor, PdfDeviceColor, PdfGraphicsOperation, PdfTransform};
+pub use pdf_links::{PdfDestinationView, ShippedPdfMark};
 mod paragraph;
 mod paragraph_hyphenation;
 pub use page::ShippedPage;
@@ -72,7 +75,7 @@ pub use runtime::TexInteractionMode;
 mod scoping;
 use scoping::{SavedKey, SavedValue};
 mod shipout;
-pub use shipout::{ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
+pub use shipout::{ShippedForm, ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
 mod specials;
 mod stack_diagnostics;
 use stack_diagnostics::{GroupEntry, GroupTrace};
@@ -259,6 +262,7 @@ enum Primitive {
     Page(page::Command),
     Image(images::Command),
     PdfGraphics(pdf_graphics::Command),
+    PdfLink(pdf_links::Command),
     Mark(marks::Command),
     Insertion(insertions::Command),
     Alignment(alignments::Command),
@@ -299,6 +303,8 @@ enum Primitive {
     Ifcsname,
     Iffontchar,
     Ifincsname,
+    Ifpdfabsnum,
+    Ifpdfabsdim,
     Ifx,
     Ifnum,
     If,
@@ -621,6 +627,9 @@ pub struct TexEngine<'a> {
     marks: marks::State,
     page: page::State,
     output_lock: Option<pdf_output::OutputLock>,
+    pdf_catalog: Option<Box<crate::pdf_catalog::PdfCatalog>>,
+    pdf_info: Option<Box<crate::PdfInfo>>,
+    pdf_input_budget: crate::pdf_input::Budget,
     images: images::State,
     hyphenation: hyphenation::State,
     integer_parameters: [i64; 6],
@@ -721,6 +730,9 @@ impl<'a> TexEngine<'a> {
             marks: marks::State::default(),
             page: page::State::default(),
             output_lock: None,
+            pdf_catalog: None,
+            pdf_info: None,
+            pdf_input_budget: crate::pdf_input::Budget::default(),
             images: images::State::default(),
             hyphenation: hyphenation::State::default(),
             integer_parameters: [92, 0, 13, 45, -1, 0],
@@ -1559,6 +1571,11 @@ impl<'a> TexEngine<'a> {
                     self.execute_image(command, token.origin)?;
                     continue;
                 }
+                if let Some(Primitive::PdfLink(command)) = self.primitive_meaning(token.kind) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.execute_pdf_link(command, token.origin)?;
+                    continue;
+                }
                 if let Some(Primitive::PdfGraphics(command)) = self.primitive_meaning(token.kind) {
                     self.box_execution_boundary(token.origin)?;
                     self.execute_pdf_graphics(command, token.origin)?;
@@ -1875,6 +1892,7 @@ impl<'a> TexEngine<'a> {
             Primitive::Box(command) => self.execute_box(command, target, global),
             Primitive::Page(command) => self.execute_page(command, origin),
             Primitive::PdfGraphics(command) => self.execute_pdf_graphics(command, origin),
+            Primitive::PdfLink(command) => self.execute_pdf_link(command, origin),
             Primitive::Mark(command) => self.execute_mark(command, origin),
             Primitive::Insertion(command) => self.execute_insertion(command, origin),
             Primitive::Alignment(command) => self.execute_alignment_command(command, target),
@@ -1955,64 +1973,72 @@ impl<'a> TexEngine<'a> {
         self.complete_primitive_assignment(primitive)
     }
 
-    fn scan_input_name(&mut self, origin: Origin) -> Result<String, CompileError> {
+    fn read_filename(&mut self, origin: Origin, context: &str) -> Result<String, CompileError> {
+        self.scan_filename(|engine| engine.read_filename_inner(origin, context))
+    }
+
+    fn read_filename_inner(
+        &mut self,
+        origin: Origin,
+        context: &str,
+    ) -> Result<String, CompileError> {
+        const LIMIT: usize = 4096;
         let first = self
             .next_nonspace_expanded()?
-            .ok_or_else(|| self.source_map.error(origin, "missing input filename"))?;
-        let braced = matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup));
-        let mut quoted = false;
-        let mut depth = 0_usize;
+            .ok_or_else(|| self.source_map.error(origin, format!("missing {context}")))?;
         let mut name = String::new();
-        let mut current = if braced {
-            self.next_expanded_token()?.map(|(token, _)| token)
+        if matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+            // Web2C expands a balanced token list and prints it with spaces enabled.
+            let tokens = self.collect_live_expanded_list_limited(origin, true, context, LIMIT)?;
+            for token in tokens {
+                self.append_write_token(&mut name, token.kind, true, true);
+                if name.len() > LIMIT {
+                    return Err(self
+                        .source_map
+                        .error(origin, format!("{context} exceeds {LIMIT} bytes")));
+                }
+            }
+            name.retain(|ch| ch != '"');
         } else {
-            Some(first)
-        };
-        loop {
-            let Some(token) = current else {
-                if braced || quoted {
-                    return Err(self.source_map.error(origin, "unclosed input filename"));
+            let mut quoted = false;
+            let mut current = Some(first);
+            while let Some(token) = current {
+                let ch = match token.kind {
+                    TexTokenKind::Character(ch, _) => ch,
+                    TexTokenKind::Space => ' ',
+                    _ => {
+                        self.unread(token);
+                        break;
+                    }
+                };
+                match ch {
+                    '"' => quoted = !quoted,
+                    ' ' if !quoted || self.filename_line_ended() => break,
+                    _ => name.push(ch),
                 }
-                break;
-            };
-            match token.kind {
-                TexTokenKind::Character(ch, CatCode::BeginGroup) if braced => {
-                    depth += 1;
-                    name.push(ch);
+                if name.len() > LIMIT {
+                    return Err(self
+                        .source_map
+                        .error(origin, format!("{context} exceeds {LIMIT} bytes")));
                 }
-                TexTokenKind::Character(_, CatCode::EndGroup) if braced && depth == 0 => break,
-                TexTokenKind::Character(ch, CatCode::EndGroup) if braced => {
-                    depth -= 1;
-                    name.push(ch);
-                }
-                TexTokenKind::Character('"', CatCode::Other | CatCode::Letter) => {
-                    quoted = !quoted;
-                }
-                TexTokenKind::Space if !braced && !quoted => break,
-                TexTokenKind::Space => name.push(' '),
-                TexTokenKind::Character(ch, _) if ch != '\0' => name.push(ch),
-                _ if !braced => {
-                    self.unread(token);
-                    break;
-                }
-                _ => {
-                    return Err(self.source_map.error(
-                        token.origin,
-                        "input filename must expand to plain characters",
-                    ));
-                }
+                current = self.next_expanded_token()?.map(|(token, _)| token);
             }
-            if name.len() > 4096 {
-                return Err(self
-                    .source_map
-                    .error(origin, "input filename exceeds 4096 bytes"));
-            }
-            current = self.next_expanded_token()?.map(|(token, _)| token);
         }
-        if name.is_empty() {
-            return Err(self.source_map.error(origin, "empty input filename"));
+        if name.is_empty() || name.contains('\0') {
+            return Err(self.source_map.error(
+                origin,
+                format!("{context} must be nonempty and contain no NUL"),
+            ));
         }
         self.host_filename(name, origin)
+    }
+
+    // A physical endline terminates a quoted name. Spaces from token lists do not.
+    fn filename_line_ended(&self) -> bool {
+        self.synthetic_endline_consumed
+            && self.diagnostic_backup.is_none()
+            && self.diagnostic_frame.is_none()
+            && matches!(self.frames.last(), None | Some(InputFrame::File { .. }))
     }
 
     fn host_filename(&self, name: String, origin: Origin) -> Result<String, CompileError> {
@@ -2058,7 +2084,7 @@ impl<'a> TexEngine<'a> {
     }
 
     fn execute_input(&mut self, origin: Origin, include: bool) -> Result<(), CompileError> {
-        let name = self.scan_filename(|engine| engine.scan_input_name(origin))?;
+        let name = self.read_filename(origin, "input filename")?;
         self.open_input(&name, origin, include)
     }
 
@@ -2520,30 +2546,9 @@ impl<'a> TexEngine<'a> {
                 Some(Meaning::Primitive(Primitive::Scantokens)) => {
                     self.expand_scantokens(token.origin)?
                 }
-                Some(Meaning::Primitive(
-                    primitive @ (Primitive::Iftrue
-                    | Primitive::Iffalse
-                    | Primitive::Ifdefined
-                    | Primitive::Ifcsname
-                    | Primitive::Iffontchar
-                    | Primitive::Ifincsname
-                    | Primitive::Ifx
-                    | Primitive::Ifnum
-                    | Primitive::If
-                    | Primitive::Ifcat
-                    | Primitive::Ifodd
-                    | Primitive::Dimension(dimensions::Command::Ifdim)
-                    | Primitive::Box(
-                        boxes::Command::Ifvoid
-                        | boxes::Command::Ifhbox
-                        | boxes::Command::Ifvbox
-                        | boxes::Command::Ifhmode
-                        | boxes::Command::Ifvmode
-                        | boxes::Command::Ifmmode
-                        | boxes::Command::Ifinner,
-                    )
-                    | Primitive::Stream(streams::Command::Ifeof)),
-                )) => self.start_conditional(primitive, token.origin)?,
+                Some(Meaning::Primitive(primitive)) if conditionals::boolean_test(primitive) => {
+                    self.start_conditional(primitive, token.origin)?
+                }
                 Some(Meaning::Primitive(Primitive::Ifcase)) => self.start_case(token.origin)?,
                 Some(Meaning::Primitive(
                     delimiter @ (Primitive::Or | Primitive::Else | Primitive::Fi),
@@ -2730,33 +2735,9 @@ impl<'a> TexEngine<'a> {
                     self.push_replay(vec![relax], false, second.origin)?;
                 }
             }
-            Some((
-                _,
-                Meaning::Primitive(
-                    primitive @ (Primitive::Iftrue
-                    | Primitive::Iffalse
-                    | Primitive::Ifdefined
-                    | Primitive::Ifcsname
-                    | Primitive::Iffontchar
-                    | Primitive::Ifincsname
-                    | Primitive::Ifx
-                    | Primitive::Ifnum
-                    | Primitive::If
-                    | Primitive::Ifcat
-                    | Primitive::Ifodd
-                    | Primitive::Dimension(dimensions::Command::Ifdim)
-                    | Primitive::Box(
-                        boxes::Command::Ifvoid
-                        | boxes::Command::Ifhbox
-                        | boxes::Command::Ifvbox
-                        | boxes::Command::Ifhmode
-                        | boxes::Command::Ifvmode
-                        | boxes::Command::Ifmmode
-                        | boxes::Command::Ifinner,
-                    )
-                    | Primitive::Stream(streams::Command::Ifeof)),
-                ),
-            )) => self.start_conditional(primitive, second.origin)?,
+            Some((_, Meaning::Primitive(primitive))) if conditionals::boolean_test(primitive) => {
+                self.start_conditional(primitive, second.origin)?
+            }
             _ => self.back_input(second)?,
         }
         self.back_input(first)?;
@@ -2963,6 +2944,12 @@ impl<'a> TexEngine<'a> {
                 self.box_condition(command, origin)?
             }
             Primitive::Ifnum => self.compare_operands(conditionals::Comparison::Integer, origin)?,
+            Primitive::Ifpdfabsnum => {
+                self.compare_operands(conditionals::Comparison::AbsoluteInteger, origin)?
+            }
+            Primitive::Ifpdfabsdim => {
+                self.compare_operands(conditionals::Comparison::AbsoluteDimension, origin)?
+            }
             _ => unreachable!(),
         };
         self.finish_conditional_comparison(saved, origin)?;
@@ -3101,31 +3088,7 @@ impl<'a> TexEngine<'a> {
                 self.primitive_meaning(token.kind)
             };
             match meaning {
-                Some(
-                    Primitive::Iftrue
-                    | Primitive::Iffalse
-                    | Primitive::Ifdefined
-                    | Primitive::Ifcsname
-                    | Primitive::Iffontchar
-                    | Primitive::Ifincsname
-                    | Primitive::Ifx
-                    | Primitive::Ifnum
-                    | Primitive::If
-                    | Primitive::Ifcat
-                    | Primitive::Ifodd
-                    | Primitive::Ifcase
-                    | Primitive::Dimension(dimensions::Command::Ifdim)
-                    | Primitive::Stream(streams::Command::Ifeof)
-                    | Primitive::Box(
-                        boxes::Command::Ifvoid
-                        | boxes::Command::Ifhbox
-                        | boxes::Command::Ifvbox
-                        | boxes::Command::Ifhmode
-                        | boxes::Command::Ifvmode
-                        | boxes::Command::Ifmmode
-                        | boxes::Command::Ifinner,
-                    ),
-                ) => {
+                Some(primitive) if conditionals::is_conditional(primitive) => {
                     depth += 1;
                     if depth > MAX_EXPANSION_DEPTH {
                         return Err(self

@@ -36,6 +36,36 @@ The preview serves the app files and their generated runtime modules on
 to choose a different port, or use `0` to let the OS choose one. The server
 prints both URLs and its process ID. Press Ctrl+C when finished.
 
+## Open an existing paper
+
+1. Choose **Projects** and **Open project folder**. Select the folder that
+   contains your paper. Workbench saves the current project before switching.
+2. Check **Root file**. Workbench looks for a `.tex` or `.ltx` file with
+   `\documentclass` or `\begin{document}`. It prefers shallower paths, then
+   a file named `main`. A `main.tex` that uses `\input` or `\include` also qualifies.
+   Change the root if your folder contains several papers.
+3. For figures or BibTeX, choose **Source format** and
+   [load a matching bundle](#source-format-workbench-projects). Choose
+   **Auto + BibTeX** for a bibliography. Select **Compile PDF**.
+
+The browser copy keeps subfolders, UTF-8 TeX sources, local packages,
+`.bib` databases, `.bst` styles, and PNG, JPEG, and PDF figures.
+Workbench skips hidden paths and the PDF beside the root with the same base name.
+Select a figure in the tree to download it. Source format searches the project
+folder when the bundle omits `searchRoots`. If you specify search roots, include
+`"."` for references relative to the project folder.
+
+Use **Projects** to return to a saved copy. Selecting the original folder
+again creates a separate copy. To remove an inactive copy, choose its trash
+icon and confirm. Keep your originals and download edited sources with
+**File actions** and **Download active file**. Browser storage has limited
+space and can expire. Workbench never writes to the original folder.
+If the browser loses its copy of the figures, the saved sources remain
+editable. Download your edits before opening another copy of the folder.
+
+To add text files to the current project, use **File actions** and
+**Import folder**. This keeps the enclosing folder and the current root.
+
 ## Create a format in the browser
 
 Workbench can build a format from local TeX files. To try it, put a copy of

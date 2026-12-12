@@ -3,10 +3,11 @@
 use crate::SourcePdfPages;
 use crate::pdfmark::structure::AttachmentInputs;
 use latech_core::{
-    CatCode, CompileError, GeneratedFile, Origin, ParagraphStatistics, ProjectError, ShippedItem,
-    SourceMap, TexEngine, TexFontSnapshot, TexOutputMode, TexTokenKind,
+    CatCode, CompileError, GeneratedFile, Origin, ParagraphStatistics, ProjectError, ShippedForm,
+    ShippedItem, SourceImage, SourceMap, TexEngine, TexFontSnapshot, TexOutputMode, TexTokenKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// Compare consecutive TeX journals without keeping past engines, page
 /// lists or source maps alive. Hosts decide how their file names compare.
@@ -111,13 +112,12 @@ impl SourceExecution {
         &mut self,
         engine: &TexEngine<'_>,
     ) -> Result<SourceRenderData, CompileError> {
-        let mut needed = BTreeMap::<u16, BTreeSet<char>>::new();
-        for page_index in 0..self.pages.pages().len() {
-            let items = self
-                .pages
-                .display_list(page_index)
-                .map_err(|error| self.map.error(error.origin, error.message))?;
-            for item in items.iter() {
+        fn collect(
+            items: &[ShippedItem],
+            needed: &mut BTreeMap<u16, BTreeSet<char>>,
+            seen: &mut BTreeSet<*const ShippedForm>,
+        ) {
+            for item in items {
                 if let ShippedItem::Glyph {
                     font,
                     character,
@@ -130,8 +130,24 @@ impl SourceExecution {
                     if let Some(parts) = components {
                         chars.extend(parts.iter().map(|part| part.character));
                     }
+                } else if let ShippedItem::Image {
+                    image: SourceImage::Form(form),
+                    ..
+                } = item
+                    && seen.insert(Rc::as_ptr(form))
+                {
+                    collect(form.items(), needed, seen);
                 }
             }
+        }
+        let mut needed = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for page_index in 0..self.pages.pages().len() {
+            let items = self
+                .pages
+                .display_list(page_index)
+                .map_err(|error| self.map.error(error.origin, error.message))?;
+            collect(&items, &mut needed, &mut seen);
         }
         let mut fonts = BTreeMap::new();
         for &id in needed.keys() {
@@ -176,6 +192,9 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
         Ok(()) => {
             let mut pages = SourcePdfPages::new(engine.take_shipped_pages());
             pages.settings = crate::PdfSettings {
+                catalog: engine.take_pdf_catalog(),
+                info: engine.take_pdf_info(),
+                outlines: engine.take_pdf_outlines(),
                 version: engine.fixed_pdf_version(),
                 object_compression: engine.fixed_pdf_object_compression(),
                 final_compression: engine.pdf_stream_compression(),

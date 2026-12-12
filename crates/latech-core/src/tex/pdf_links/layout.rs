@@ -1,0 +1,229 @@
+use super::{PdfLink, PdfLinkTarget, ShippedPdfMark};
+use crate::Origin;
+use crate::tex::boxes::TexBox;
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Default)]
+pub(in crate::tex) struct State {
+    active: Vec<Active>,
+    pub(in crate::tex) outlines: Vec<crate::PdfOutline>,
+    destinations: HashSet<Rc<[u8]>>,
+    unresolved: BTreeMap<Rc<[u8]>, Origin>,
+    payload_bytes: usize,
+}
+
+struct Active {
+    level: usize,
+    dimensions: [Option<i64>; 3],
+    link: Rc<PdfLink>,
+    origin: Origin,
+    segment: Option<usize>,
+}
+
+#[derive(Default)]
+pub(in crate::tex) struct Page {
+    pub(in crate::tex) marks: Vec<ShippedPdfMark>,
+    pub(in crate::tex) transformed: bool,
+    margin: i64,
+    links: usize,
+}
+
+impl Page {
+    pub(in crate::tex) fn new(margin: i64) -> Self {
+        Self {
+            margin,
+            ..Self::default()
+        }
+    }
+
+    fn append_segment(
+        &mut self,
+        active: &mut Active,
+        parent: &TexBox,
+        point: [i64; 2],
+        start: i64,
+    ) -> Result<()> {
+        if self.transformed {
+            return Err("PDF links inside a transformed graphics state are unsupported");
+        }
+        if self.links >= 8191 {
+            return Err("PDF page exceeds the 8191-link annotation limit");
+        }
+        let [x, y] = point;
+        let [width, height, depth] = active.dimensions;
+        let right = match width {
+            Some(w) => start.checked_add(w),
+            None => x.checked_add(parent.width),
+        };
+        let rect_sp = [
+            start.checked_sub(self.margin),
+            y.checked_sub(height.unwrap_or(parent.height))
+                .and_then(|v| v.checked_sub(self.margin)),
+            right.and_then(|v| v.checked_add(self.margin)),
+            y.checked_add(depth.unwrap_or(parent.depth))
+                .and_then(|v| v.checked_add(self.margin)),
+        ];
+        let [Some(left), Some(top), Some(right), Some(bottom)] = rect_sp else {
+            return Err("PDF link rectangle overflow");
+        };
+        active.segment = Some(self.marks.len());
+        self.marks.push(ShippedPdfMark::Link {
+            rect_sp: [left, top, right, bottom],
+            link: Rc::clone(&active.link),
+            origin: active.origin,
+        });
+        self.links += 1;
+        Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn outline(&mut self, outline: crate::PdfOutline, origin: Origin) -> Result<()> {
+        if self.outlines.len() >= 65535 {
+            return Err("PDF outline count exceeds 65535");
+        }
+        Self::charge(
+            &mut self.payload_bytes,
+            outline.title.len() + outline.target.len(),
+        )?;
+        self.reference(&outline.target, origin)?;
+        self.outlines.push(outline);
+        Ok(())
+    }
+
+    fn reference(&mut self, name: &Rc<[u8]>, origin: Origin) -> Result<()> {
+        if !self.destinations.contains(name) {
+            self.unresolved.entry(Rc::clone(name)).or_insert(origin);
+            if self.destinations.len() + self.unresolved.len() > 4095 {
+                return Err("PDF destinations exceed the 4095-name limit");
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::tex) fn take_unresolved(&mut self) -> BTreeMap<Rc<[u8]>, Origin> {
+        std::mem::take(&mut self.unresolved)
+    }
+
+    pub(in crate::tex) fn unfinished(&self) -> Option<Origin> {
+        self.active.last().map(|active| active.origin)
+    }
+
+    fn charge(bytes: &mut usize, amount: usize) -> Result<()> {
+        *bytes = bytes.saturating_add(amount);
+        if *bytes > 16 * 1024 * 1024 {
+            return Err("PDF link targets exceed the 16 MiB job limit");
+        }
+        Ok(())
+    }
+
+    fn target_len(link: &PdfLink) -> usize {
+        match &link.target {
+            PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
+        }
+    }
+
+    pub(in crate::tex) fn begin_page(&mut self) {
+        for active in &mut self.active {
+            active.segment = None;
+        }
+    }
+
+    pub(in crate::tex) fn begin_line(
+        &mut self,
+        page: &mut Page,
+        level: usize,
+        parent: &TexBox,
+        point: [i64; 2],
+    ) -> Result<()> {
+        for active in &mut self.active {
+            if active.level == level && active.dimensions[0].is_none() {
+                Self::charge(&mut self.payload_bytes, Self::target_len(&active.link))?;
+                page.append_segment(active, parent, point, point[0])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::tex) fn start(
+        &mut self,
+        page: &mut Page,
+        line: (&TexBox, [i64; 2], usize),
+        x: i64,
+        spec: &super::LinkSpec,
+        origin: Origin,
+    ) -> Result<()> {
+        if self.active.len() == 10 {
+            return Err("PDF link stack size exceeded (10)");
+        }
+        if let PdfLinkTarget::GoTo(name) = &spec.link.target {
+            self.reference(name, origin)?;
+        }
+        let (parent, point, level) = line;
+        let mut active = Active {
+            level,
+            dimensions: spec.dimensions,
+            link: Rc::clone(&spec.link),
+            origin,
+            segment: None,
+        };
+        Self::charge(&mut self.payload_bytes, Self::target_len(&spec.link))?;
+        page.append_segment(&mut active, parent, point, x)?;
+        self.active.push(active);
+        Ok(())
+    }
+
+    pub(in crate::tex) fn end(&mut self, page: &mut Page, level: usize, x: i64) -> Result<()> {
+        let active = self
+            .active
+            .pop()
+            .ok_or("\\pdfendlink without \\pdfstartlink")?;
+        if active.level != level {
+            return Err("\\pdfendlink at a different box nesting level than \\pdfstartlink");
+        }
+        if active.dimensions[0].is_none() {
+            if page.transformed {
+                return Err("PDF links inside a transformed graphics state are unsupported");
+            }
+            let index = active.segment.ok_or("missing running PDF link segment")?;
+            let ShippedPdfMark::Link { rect_sp, .. } = &mut page.marks[index] else {
+                unreachable!()
+            };
+            rect_sp[2] = x
+                .checked_add(page.margin)
+                .ok_or("PDF link rectangle overflow")?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::tex) fn destination(
+        &mut self,
+        page: &mut Page,
+        name: &Rc<[u8]>,
+        point_sp: [i64; 2],
+        view: super::PdfDestinationView,
+        origin: Origin,
+    ) -> Result<bool> {
+        if page.transformed {
+            return Err("PDF destinations inside a transformed graphics state are unsupported");
+        }
+        if !self.destinations.insert(Rc::clone(name)) {
+            return Ok(false);
+        }
+        self.unresolved.remove(name);
+        if self.destinations.len() + self.unresolved.len() > 4095 {
+            return Err("PDF destinations exceed the 4095-name limit");
+        }
+        Self::charge(&mut self.payload_bytes, name.len())?;
+        page.marks.push(ShippedPdfMark::Destination {
+            name: Rc::clone(name),
+            point_sp,
+            view,
+            origin,
+        });
+        Ok(true)
+    }
+}

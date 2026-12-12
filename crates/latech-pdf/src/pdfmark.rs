@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, io::Write};
 
 mod catalog;
 pub(crate) mod date;
+mod outline;
 pub(crate) mod structure;
 pub(crate) mod text;
 pub(super) use catalog::{
@@ -109,6 +110,7 @@ pub(super) struct Link {
     pub border: Option<[f64; 3]>,
     pub color: Option<[f64; 3]>,
     pub highlight: Option<&'static str>,
+    pub flags: Option<u32>,
     pub target: LinkTarget,
     pub annotation: Option<NamedAnnotation>,
 }
@@ -124,19 +126,60 @@ pub(super) enum LinkTarget {
     GoTo(Vec<u8>),
 }
 
+impl LinkTarget {
+    fn write(
+        &self,
+        body: &mut Vec<u8>,
+        destinations: &BTreeMap<Vec<u8>, Destination>,
+    ) -> Result<(), String> {
+        match self {
+            LinkTarget::Named(name) => {
+                body.extend_from_slice(b" /Dest ");
+                string(body, name);
+            }
+            LinkTarget::Uri(uri) => {
+                body.extend_from_slice(b" /A << /S /URI /URI ");
+                string(body, uri);
+                body.extend_from_slice(b" >>");
+            }
+            LinkTarget::GoTo(name) => {
+                if !destinations.contains_key(name) {
+                    return Err(format!(
+                        "undefined /GoTo destination {:?}",
+                        String::from_utf8_lossy(name)
+                    ));
+                }
+                body.extend_from_slice(b" /A << /S /GoTo /D ");
+                string(body, name);
+                body.extend_from_slice(b" >>");
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Destination {
     pub page_index: usize,
     pub view: View,
 }
 
 pub(super) enum View {
+    Start(latech_core::pdf_catalog::StartView),
     Fit,
+    FitB,
+    FitH(f64),
+    FitV(f64),
+    FitBH(f64),
+    FitBV(f64),
     Xyz([Option<f64>; 3]),
 }
 
 pub(super) struct Outline {
     pub title: Vec<u8>,
-    pub target: Vec<u8>,
+    pub target: LinkTarget,
+    pub count: i32,
+    pub flags: Option<u32>,
+    pub color: Option<[f64; 3]>,
 }
 
 #[derive(Default)]
@@ -258,11 +301,18 @@ impl MarkWriter {
     }
 
     pub(super) fn finish(
-        self,
+        mut self,
         mut pdf: Pdf,
         pages: &[(u32, u32)],
         next: &mut u32,
+        settings: &crate::PdfSettings,
     ) -> Result<Vec<u8>, String> {
+        let mut catalog = Vec::new();
+        if let Some(native) = &settings.catalog {
+            pdf.require_version(native.minimum_version(), r"\pdfcatalog")?;
+            self.apply_catalog(native)?;
+            native.encode_direct_entries(&mut catalog)?;
+        }
         let mut body = Vec::new();
         for (id, link) in self.links {
             body.clear();
@@ -279,36 +329,17 @@ impl MarkWriter {
             if let Some(highlight) = link.highlight {
                 put!(body, " /H /{highlight}");
             }
+            if let Some(flags) = link.flags {
+                put!(body, " /F {flags}");
+            }
             if let Some(annotation) = link.annotation {
                 put!(body, " /StructParent {}", annotation.struct_parent);
             }
-            match link.target {
-                LinkTarget::Named(name) => {
-                    body.extend_from_slice(b" /Dest ");
-                    string(&mut body, &name);
-                }
-                LinkTarget::Uri(uri) => {
-                    body.extend_from_slice(b" /A << /S /URI /URI ");
-                    string(&mut body, &uri);
-                    body.extend_from_slice(b" >>");
-                }
-                LinkTarget::GoTo(name) => {
-                    if !self.destinations.contains_key(&name) {
-                        return Err(format!(
-                            "undefined /GoTo destination {:?}",
-                            String::from_utf8_lossy(&name)
-                        ));
-                    }
-                    body.extend_from_slice(b" /A << /S /GoTo /D ");
-                    string(&mut body, &name);
-                    body.extend_from_slice(b" >>");
-                }
-            }
+            link.target.write(&mut body, &self.destinations)?;
             body.extend_from_slice(b" >>\n");
             pdf.object(id, &body);
         }
 
-        let mut catalog = Vec::new();
         let explicit_metadata = self.structure.has_explicit_metadata();
         let structure_id = self.structure.finish(
             &mut pdf,
@@ -339,34 +370,7 @@ impl MarkWriter {
         }
 
         if !self.outlines.is_empty() {
-            let root = allocate_id(next)?;
-            let first = *next;
-            let count = self.outlines.len() as u32;
-            let last = first
-                .checked_add(count - 1)
-                .ok_or("source PDF outline numbering overflow")?;
-            body.clear();
-            put!(
-                body,
-                "<< /Type /Outlines /Count {count} /First {first} 0 R /Last {last} 0 R >>\n"
-            );
-            pdf.object(root, &body);
-            for outline in self.outlines {
-                let id = allocate_id(next)?;
-                body.clear();
-                put!(body, "<< /Parent {root} 0 R /Title ");
-                string(&mut body, &outline.title);
-                body.extend_from_slice(b" /Dest ");
-                string(&mut body, &outline.target);
-                if id > first {
-                    put!(body, " /Prev {} 0 R", id - 1);
-                }
-                if id < last {
-                    put!(body, " /Next {} 0 R", id + 1);
-                }
-                body.extend_from_slice(b" >>\n");
-                pdf.object(id, &body);
-            }
+            let root = outline::write(&mut pdf, next, &self.outlines, &self.destinations)?;
             put!(catalog, " /Outlines {root} 0 R");
         }
         if let Some(mode) = self.view.mode {
@@ -381,12 +385,15 @@ impl MarkWriter {
             action.write(&mut catalog, pages, &self.destinations, structure_id)?;
         }
 
-        let info_id = if self.info.is_empty() {
+        let info_id = if self.info.is_empty() && settings.info.is_none() {
             None
         } else {
             let id = allocate_id(next)?;
             body.clear();
             body.extend_from_slice(b"<<");
+            if let Some(native) = &settings.info {
+                write_info(&mut body, native, &self.info)?;
+            }
             for (key, value) in self.info {
                 put!(body, " /{key} ");
                 string(&mut body, &value);
@@ -398,6 +405,41 @@ impl MarkWriter {
         pdf.extend_catalog(&catalog);
         pdf.finish_with_info(info_id)
     }
+}
+
+fn write_info(
+    out: &mut Vec<u8>,
+    native: &latech_core::PdfInfo,
+    marks: &BTreeMap<&str, Vec<u8>>,
+) -> Result<(), String> {
+    let defaults = || {
+        native
+            .defaults()
+            .filter(|(key, _)| !marks.contains_key(key))
+    };
+    if marks.len() + native.strings().len() + defaults().count() + 1 > 4095 {
+        return Err("PDF information dictionary exceeds 4095 entries".into());
+    }
+    for (key, bytes) in native.strings() {
+        let name = crate::pdf_name_bytes(key);
+        if marks.contains_key(name.as_str()) {
+            return Err(format!("duplicate PDF document information /{name}"));
+        }
+        let field = format!(r"\pdfinfo /{name}");
+        put!(out, " /{name} ");
+        if matches!(key, b"CreationDate" | b"ModDate") {
+            let date = date::PdfDate::new(bytes, &field)?;
+            string(out, date.as_bytes());
+        } else {
+            text::PdfTextString::new(bytes, &field)?.write(out);
+        }
+    }
+    for (key, value) in defaults() {
+        put!(out, " /{key} ");
+        string(out, value.as_bytes());
+    }
+    put!(out, " /Trapped /{}", native.trapped());
+    Ok(())
 }
 
 impl Destination {
@@ -414,7 +456,16 @@ impl View {
     fn write_on(&self, out: &mut Vec<u8>, target: u32) {
         put!(out, "[{target} 0 R");
         match self {
+            View::Start(view) => {
+                out.push(b' ');
+                out.extend_from_slice(view.encoded());
+            }
             View::Fit => out.extend_from_slice(b" /Fit"),
+            View::FitB => out.extend_from_slice(b" /FitB"),
+            View::FitH(y) => put!(out, " /FitH {y}"),
+            View::FitV(x) => put!(out, " /FitV {x}"),
+            View::FitBH(y) => put!(out, " /FitBH {y}"),
+            View::FitBV(x) => put!(out, " /FitBV {x}"),
             View::Xyz(components) => {
                 out.extend_from_slice(b" /XYZ");
                 for v in components {

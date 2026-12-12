@@ -14,6 +14,7 @@ use crate::{CompileError, Origin, Span};
 use std::fmt::{self, Write};
 
 mod math;
+pub(super) mod paragraph;
 
 const MAX_DISPLAY_DEPTH: i64 = 64;
 const TOKEN_PREVIEW_BYTES: usize = 79;
@@ -696,7 +697,11 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 self.tokens(tokens)
             }
             BoxNode::Image { image, .. } => {
-                self.escaped("pdfrefximage")?;
+                self.escaped(if image.is_form() {
+                    "pdfrefxform"
+                } else {
+                    "pdfrefximage"
+                })?;
                 write!(
                     self,
                     "({}+{})x{}",
@@ -705,9 +710,32 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                     print_scaled(image.width)
                 )
             }
+            BoxNode::PdfLink { operation, .. } => self.escaped(operation.command().name()),
             BoxNode::PdfGraphics { operation, .. } => {
-                self.escaped("pdfgraphics ")?;
-                write!(self, "{operation:?}")
+                use super::pdf_graphics::{PdfGraphicsOperand, color::Action};
+                match operation {
+                    PdfGraphicsOperand::Scanning => self.escaped("pdfgraphics"),
+                    PdfGraphicsOperand::Direct(operation) => {
+                        self.escaped("pdfgraphics ")?;
+                        write!(self, "{operation:?}")
+                    }
+                    PdfGraphicsOperand::Color(node) => {
+                        self.escaped("pdfcolorstack ")?;
+                        write!(self, "{} ", node.stack)?;
+                        match &node.action {
+                            Action::Set(tokens) => {
+                                self.write_str("set ")?;
+                                self.tokens(tokens)
+                            }
+                            Action::Push(tokens) => {
+                                self.write_str("push ")?;
+                                self.tokens(tokens)
+                            }
+                            Action::Pop => self.write_str("pop"),
+                            Action::Current => self.write_str("current"),
+                        }
+                    }
+                }
             }
         }
     }

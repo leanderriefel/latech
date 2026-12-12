@@ -178,6 +178,125 @@ const BUILTINS: &[(&str, &str)] = &[
     ("label", "Define a cross-reference label."),
     ("ref", "Reference a label."),
     ("pageref", "Reference a label's page."),
+    (
+        "eqref",
+        "Reference an equation number in parentheses with amsmath.",
+    ),
+    (
+        "autoref",
+        "Reference a label with its object type using hyperref.",
+    ),
+    (
+        "nameref",
+        "Reference a section or caption by name with nameref.",
+    ),
+    (
+        "vref",
+        "Reference a label with contextual page information using varioref.",
+    ),
+    ("cref", "Reference a list of labels by type with cleveref."),
+    (
+        "Cref",
+        "Start a sentence with a cleveref reference to one or more labels.",
+    ),
+    (
+        "cite",
+        "Cite one or more comma-separated bibliography keys.",
+    ),
+    (
+        "nocite",
+        "Include bibliography entries without printing a citation. Use * for all entries.",
+    ),
+    (
+        "bibitem",
+        "Define a bibliography item and its citation key in thebibliography.",
+    ),
+    (
+        "bibliography",
+        "Select comma-separated BibTeX databases and include the bibliography.",
+    ),
+    (
+        "addbibresource",
+        "Register a bibliography file with biblatex, including the .bib extension.",
+    ),
+    ("citet", "Make a textual citation with natbib."),
+    (
+        "Citet",
+        "Start a sentence with a textual citation using natbib.",
+    ),
+    ("citep", "Make a parenthetical citation with natbib."),
+    (
+        "Citep",
+        "Make a capitalized parenthetical citation with natbib.",
+    ),
+    (
+        "citealt",
+        "Make a textual citation without parentheses using natbib.",
+    ),
+    (
+        "Citealt",
+        "Make a capitalized textual citation without parentheses using natbib.",
+    ),
+    (
+        "citealp",
+        "Omit the outer parentheses of a natbib parenthetical citation.",
+    ),
+    (
+        "Citealp",
+        "Capitalize a natbib parenthetical citation and omit its outer parentheses.",
+    ),
+    ("citeauthor", "Cite the authors with natbib or biblatex."),
+    (
+        "Citeauthor",
+        "Start a sentence with the cited authors using natbib or biblatex.",
+    ),
+    ("citefullauthor", "Cite the full author list with natbib."),
+    ("citeyear", "Cite the year with natbib or biblatex."),
+    ("citeyearpar", "Cite the year in parentheses with natbib."),
+    ("citenum", "Print the citation number with natbib."),
+    (
+        "citetalias",
+        "Use a predefined natbib citation alias in the text.",
+    ),
+    (
+        "citepalias",
+        "Use a predefined natbib citation alias in parentheses.",
+    ),
+    ("Cite", "Start a sentence with a biblatex citation."),
+    ("parencite", "Make a parenthetical citation with biblatex."),
+    (
+        "Parencite",
+        "Make a capitalized parenthetical citation with biblatex.",
+    ),
+    (
+        "autocite",
+        "Use the citation form configured by the biblatex autocite option.",
+    ),
+    (
+        "Autocite",
+        "Use the configured biblatex citation form at the start of a sentence.",
+    ),
+    (
+        "textcite",
+        "Integrate the cited authors into the text with biblatex.",
+    ),
+    (
+        "Textcite",
+        "Start a sentence with a textual citation using biblatex.",
+    ),
+    ("footcite", "Place a biblatex citation in a footnote."),
+    (
+        "footcitetext",
+        "Supply the text of a citation footnote without adding a marker using biblatex.",
+    ),
+    (
+        "smartcite",
+        "Let the biblatex style choose a citation form for text or footnotes.",
+    ),
+    (
+        "Smartcite",
+        "Use a capitalized context-sensitive citation with biblatex.",
+    ),
     ("section", "Start a section."),
     ("subsection", "Start a subsection."),
     ("subsubsection", "Start a subsubsection."),
@@ -458,7 +577,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         "special",
-        "Source execution expands the special's tokens when constructing its whatsit and retains the exact bytes and origin at shipout. Source PDF rejects specials by default; its explicit bounded dvips backend executes authorized header resources and supported native paint procedures. Unknown executed operations fail.",
+        "Source execution expands the special's tokens when constructing its whatsit and retains the exact bytes and origin at shipout. Source PDF rejects specials by default except zero-byte markers, which leave the page unchanged. The bounded dvips backend executes authorized header resources and supported native paint procedures. Unknown executed operations fail.",
     ),
     (
         "shipout",
@@ -2336,24 +2455,13 @@ fn completion(
         }
     } else {
         let head = &document.text[..offset];
-        let context = [
-            "\\begin{",
-            "\\end{",
-            "\\ref{",
-            "\\eqref{",
-            "\\pageref{",
-            "\\autoref{",
-            "\\cref{",
-            "\\Cref{",
-            "\\nameref{",
-            "\\vref{",
-        ]
-        .iter()
-        .filter_map(|marker| head.rfind(marker).map(|at| (at, *marker)))
-        .max_by_key(|(at, _)| *at);
+        let context = ["\\begin{", "\\end{"]
+            .iter()
+            .filter_map(|marker| head.rfind(marker).map(|at| (at, *marker)))
+            .max_by_key(|(at, _)| *at);
         if let Some((at, marker)) = context {
             // A matching string in a comment, escaped command, or verbatim
-            // body is not an actual \ref or \begin command token.
+            // body is not an actual environment command token.
             let command_end = at + marker.len() - 1;
             if !document.syntax.tokens.iter().any(|token| {
                 token.kind == TokenKind::Command
@@ -2374,27 +2482,22 @@ fn completion(
                     _ => offset,
                 };
                 if let Some(range) = document.range(Span { start, end }) {
-                    let environment = matches!(marker, "\\begin{" | "\\end{");
-                    if environment && "document".starts_with(prefix) {
+                    if "document".starts_with(prefix) {
                         items.push(json!({"label": "document", "kind": 7,
                             "textEdit": {"range": range, "newText": "document"}}));
                     }
                     for s in &document.syntax.symbols {
-                        if ((environment && s.kind == SymbolKind::EnvironmentDefinition)
-                            || (!environment && s.kind == SymbolKind::LabelDefinition))
+                        if s.kind == SymbolKind::EnvironmentDefinition
                             && s.name.starts_with(prefix)
-                            && (!environment
-                                || (s.span.start < offset
-                                    && scope_contains(document, s.scope, scope)))
+                            && s.span.start < offset
+                            && scope_contains(document, s.scope, scope)
                         {
-                            items.push(json!({"label": s.name, "kind": if environment { 7 } else { 18 },
-                                "detail": if environment { "Document environment" } else { "Document label" },
+                            items.push(json!({"label": s.name, "kind": 7,
+                                "detail": "Document environment",
                                 "textEdit": {"range": range, "newText": s.name}}));
                         }
                     }
-                    if environment {
-                        add_imports(SymbolKind::EnvironmentDefinition, prefix, range, &mut items);
-                    }
+                    add_imports(SymbolKind::EnvironmentDefinition, prefix, range, &mut items);
                     if marker == "\\end{" {
                         for node in &document.syntax.nodes {
                             if let NodeKind::Environment { name } = &node.kind
@@ -2859,7 +2962,11 @@ fn handle_request(
             })
         }),
         "textDocument/completion" => {
-            position_param(params).map(|pos| project.completion(documents, uri, pos))
+            let trigger = params
+                .get("context")
+                .and_then(|context| context.get("triggerCharacter"))
+                .and_then(Value::as_str);
+            position_param(params).map(|pos| project.completion(documents, uri, pos, trigger))
         }
         "textDocument/definition" => {
             position_param(params).map(|pos| project.definition(documents, uri, pos))
@@ -2933,7 +3040,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "positionEncoding": "utf-16",
         "textDocumentSync": {"openClose": true, "change": 2},
         "hoverProvider": true,
-        "completionProvider": {"triggerCharacters": ["\\", "{"]},
+        "completionProvider": {"triggerCharacters": ["\\", "{", ","]},
         "definitionProvider": true, "referencesProvider": true,
         "renameProvider": {"prepareProvider": true},
         "documentLinkProvider": {"resolveProvider": false},

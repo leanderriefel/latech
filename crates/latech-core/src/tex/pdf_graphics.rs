@@ -4,6 +4,9 @@ use super::format_io::{Decoder, Encoder};
 use super::{Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 
+pub(super) mod color;
+pub use color::{PdfColor, PdfDeviceColor};
+
 const MAX_MATRIX_TOKENS: usize = 256;
 
 /// The four linear coefficients of a PDF matrix, in PDF operand order.
@@ -33,6 +36,7 @@ pub enum PdfGraphicsOperation {
     Save,
     SetMatrix(PdfTransform),
     Restore,
+    Color(PdfColor),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +44,7 @@ pub(super) enum Command {
     Save,
     SetMatrix,
     Restore,
+    ColorStack,
 }
 
 impl Command {
@@ -48,6 +53,7 @@ impl Command {
             Self::Save => "pdfsave",
             Self::SetMatrix => "pdfsetmatrix",
             Self::Restore => "pdfrestore",
+            Self::ColorStack => "pdfcolorstack",
         }
     }
 }
@@ -69,17 +75,32 @@ impl MatrixError {
 
 // As in pdfTeX, scanning expands the operand now, but invalid numeric text
 // only raises an error when this occurrence of the whatsit is shipped.
-pub(crate) type PdfGraphicsOperand = Result<PdfGraphicsOperation, MatrixError>;
+#[derive(Clone, Debug)]
+pub(crate) enum PdfGraphicsOperand {
+    Scanning,
+    Direct(Result<PdfGraphicsOperation, MatrixError>),
+    Color(color::Node),
+}
 
 impl TexEngine<'_> {
     pub(super) fn register_pdf_graphics_primitives(&mut self) {
-        for command in [Command::Save, Command::SetMatrix, Command::Restore] {
+        for command in [
+            Command::Save,
+            Command::SetMatrix,
+            Command::Restore,
+            Command::ColorStack,
+        ] {
             let id = self.intern(command.name());
             let primitive = Primitive::PdfGraphics(command);
             self.bindings
                 .insert(Key::Control(id), Meaning::Primitive(primitive));
             self.primitive_labels.push((primitive, id));
         }
+        let id = self.intern("pdfcolorstackinit");
+        let primitive = Primitive::Utility(super::utilities::Command::ColorStackInit);
+        self.bindings
+            .insert(Key::Control(id), Meaning::Primitive(primitive));
+        self.primitive_labels.push((primitive, id));
     }
 
     pub(super) fn execute_pdf_graphics(
@@ -89,10 +110,26 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         self.check_pdf_output(command.name(), origin)?;
         let operation = match command {
-            Command::Save => Ok(PdfGraphicsOperation::Save),
-            Command::SetMatrix => Err(MatrixError::Syntax),
-            Command::Restore => Ok(PdfGraphicsOperation::Restore),
+            Command::Save => PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Save)),
+            Command::SetMatrix => PdfGraphicsOperand::Scanning,
+            Command::Restore => PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Restore)),
+            Command::ColorStack => return self.execute_color_stack(origin),
         };
+        self.append_pdf_graphics(operation, origin)?;
+        if command == Command::SetMatrix {
+            // Expansion such as \the\lastnodetype observes the linked whatsit.
+            let tokens =
+                self.scan_braced_whatsit_tokens(origin, "\\pdfsetmatrix", MAX_MATRIX_TOKENS)?;
+            self.seal_pdf_graphics(origin, PdfGraphicsOperand::Direct(parse_matrix(&tokens)))?;
+        }
+        Ok(())
+    }
+
+    fn append_pdf_graphics(
+        &mut self,
+        operation: PdfGraphicsOperand,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let node = BoxNode::PdfGraphics { operation, origin };
         self.retain_special_trace(origin, origin)?;
         if self.in_source_math() {
@@ -101,33 +138,35 @@ impl TexEngine<'_> {
             self.append_box_node(node, origin)?;
         }
 
-        if command == Command::SetMatrix {
-            // Expansion such as \the\lastnodetype observes the linked whatsit.
-            let tokens =
-                self.scan_braced_whatsit_tokens(origin, "\\pdfsetmatrix", MAX_MATRIX_TOKENS)?;
-            let tail = if self.in_source_math() {
-                self.source_math_box_tail_mut()
-            } else {
-                self.current_list_tail_mut()
-            };
-            match tail {
-                Some(BoxNode::PdfGraphics {
-                    operation,
-                    origin: saved,
-                }) if *saved == origin && operation.is_err() => *operation = parse_matrix(&tokens),
-                _ => {
-                    return Err(self.source_map.error(
-                        origin,
-                        "\\pdfsetmatrix operand changed its construction list",
-                    ));
-                }
-            }
-        }
         Ok(())
+    }
+
+    fn seal_pdf_graphics(
+        &mut self,
+        origin: Origin,
+        operation: PdfGraphicsOperand,
+    ) -> Result<(), CompileError> {
+        let tail = if self.in_source_math() {
+            self.source_math_box_tail_mut()
+        } else {
+            self.current_list_tail_mut()
+        };
+        match tail {
+            Some(BoxNode::PdfGraphics {
+                operation: saved,
+                origin: at,
+            }) if *at == origin && matches!(saved, PdfGraphicsOperand::Scanning) => {
+                *saved = operation;
+                Ok(())
+            }
+            _ => Err(self
+                .source_map
+                .error(origin, "PDF graphics operand changed its construction list")),
+        }
     }
 }
 
-fn parse_matrix(tokens: &[TexToken]) -> PdfGraphicsOperand {
+fn parse_matrix(tokens: &[TexToken]) -> Result<PdfGraphicsOperation, MatrixError> {
     let mut text = [0; MAX_MATRIX_TOKENS];
     for (byte, token) in text.iter_mut().zip(tokens) {
         *byte = match token.kind {
@@ -155,8 +194,15 @@ fn parse_matrix(tokens: &[TexToken]) -> PdfGraphicsOperand {
     PdfTransform::new(coefficients).map(PdfGraphicsOperation::SetMatrix)
 }
 
-pub(crate) fn encode(writer: &mut Encoder, operation: PdfGraphicsOperand) -> Result<(), String> {
-    match operation {
+pub(crate) fn encode(writer: &mut Encoder, operation: &PdfGraphicsOperand) -> Result<(), String> {
+    let direct = match operation {
+        PdfGraphicsOperand::Scanning => {
+            return Err("unfinished PDF graphics operand in saved box".into());
+        }
+        PdfGraphicsOperand::Color(node) => return node.encode(writer),
+        PdfGraphicsOperand::Direct(direct) => direct,
+    };
+    match direct {
         Ok(PdfGraphicsOperation::Save) => writer.u8(0),
         Ok(PdfGraphicsOperation::SetMatrix(matrix)) => {
             writer.u8(1)?;
@@ -166,13 +212,14 @@ pub(crate) fn encode(writer: &mut Encoder, operation: PdfGraphicsOperand) -> Res
             Ok(())
         }
         Ok(PdfGraphicsOperation::Restore) => writer.u8(2),
+        Ok(PdfGraphicsOperation::Color(_)) => Err("unexpected resolved color in saved box".into()),
         Err(MatrixError::Syntax) => writer.u8(3),
         Err(MatrixError::Range) => writer.u8(4),
     }
 }
 
 pub(crate) fn decode(reader: &mut Decoder<'_>) -> Result<PdfGraphicsOperand, String> {
-    Ok(match reader.u8()? {
+    Ok(PdfGraphicsOperand::Direct(match reader.u8()? {
         0 => Ok(PdfGraphicsOperation::Save),
         1 => {
             let mut coefficients = [0.0; 4];
@@ -187,6 +234,7 @@ pub(crate) fn decode(reader: &mut Decoder<'_>) -> Result<PdfGraphicsOperand, Str
         2 => Ok(PdfGraphicsOperation::Restore),
         3 => Err(MatrixError::Syntax),
         4 => Err(MatrixError::Range),
+        5 => return color::Node::decode(reader).map(PdfGraphicsOperand::Color),
         _ => return reader.fail("invalid PDF graphics operation"),
-    })
+    }))
 }

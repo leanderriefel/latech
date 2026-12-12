@@ -1,6 +1,6 @@
 use super::{
     DirectOrNamed, IdTreeContents, IdTreeNode, ObjectName, RoleMap, RoleTarget, StructureObject,
-    StructureTree, string, write_references,
+    StructureTree, write_references,
 };
 use crate::pdfmark::text::PdfTextString;
 use std::{
@@ -76,15 +76,7 @@ impl PageLabel {
         }
         if let Some(prefix) = &self.prefix {
             out.extend_from_slice(b" /P ");
-            let bytes = prefix.as_bytes();
-            if bytes.starts_with(b"\xEF\xBB\xBF") {
-                // UTF-16BE preserves the prefix in PDF 1.7 as well as PDF 2.0.
-                let mut utf16 = b"\xFE\xFF".to_vec();
-                utf16.extend(prefix.as_str().encode_utf16().flat_map(u16::to_be_bytes));
-                string(out, &utf16);
-            } else {
-                string(out, bytes);
-            }
+            prefix.write(out);
         }
         if let Some(start) = self.start {
             put!(out, " /St {start}");

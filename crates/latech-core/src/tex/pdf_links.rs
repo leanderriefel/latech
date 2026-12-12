@@ -1,0 +1,313 @@
+//! pdfTeX links are list nodes. Their rectangles depend on the packed line
+//! and the margin in force at shipout, even when the box was built earlier.
+use super::boxes::{BoxNode, SemanticMode};
+use super::{Key, Meaning, Primitive, TexEngine};
+use crate::pdf_input::links::{self, PdfLink, PdfLinkTarget};
+use crate::{CompileError, Origin};
+use std::rc::Rc;
+
+mod layout;
+
+pub(super) use layout::{Page, State};
+
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(crate) enum Command {
+    Start,
+    End,
+    Destination,
+    Outline,
+}
+
+impl Command {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Start => "pdfstartlink",
+            Self::End => "pdfendlink",
+            Self::Destination => "pdfdest",
+            Self::Outline => "pdfoutline",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PdfDestinationView {
+    Xyz { zoom: Option<i64> },
+    Fit,
+    FitB,
+    FitH,
+    FitV,
+    FitBH,
+    FitBV,
+}
+
+/// Nonpainting PDF annotations and named anchors in the same scaled-point
+/// coordinate space as the shipped display list, before page offsets.
+#[derive(Clone, Debug)]
+pub enum ShippedPdfMark {
+    Link {
+        /// Left, top, right and bottom, including the link margin.
+        rect_sp: [i64; 4],
+        link: Rc<PdfLink>,
+        origin: Origin,
+    },
+    Destination {
+        name: Rc<[u8]>,
+        point_sp: [i64; 2],
+        view: PdfDestinationView,
+        origin: Origin,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LinkSpec {
+    dimensions: [Option<i64>; 3],
+    link: Rc<PdfLink>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Operation {
+    Pending(Command),
+    Start(LinkSpec),
+    End,
+    Destination {
+        name: Rc<[u8]>,
+        view: PdfDestinationView,
+    },
+}
+
+impl Operation {
+    pub(super) fn command(&self) -> Command {
+        match self {
+            Self::Pending(command) => *command,
+            Self::Start(_) => Command::Start,
+            Self::End => Command::End,
+            Self::Destination { .. } => Command::Destination,
+        }
+    }
+}
+
+impl TexEngine<'_> {
+    pub(super) fn register_pdf_link_primitives(&mut self) {
+        for command in [
+            Command::Start,
+            Command::End,
+            Command::Destination,
+            Command::Outline,
+        ] {
+            let id = self.intern(command.name());
+            let primitive = Primitive::PdfLink(command);
+            self.bindings
+                .insert(Key::Control(id), Meaning::Primitive(primitive));
+            self.primitive_labels.push((primitive, id));
+        }
+    }
+
+    pub(super) fn execute_pdf_link(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.check_pdf_output(command.name(), origin)?;
+        if command == Command::Outline {
+            return self.execute_pdf_outline(origin);
+        }
+        if command != Command::Destination
+            && matches!(
+                self.semantic_mode(),
+                SemanticMode::Vertical | SemanticMode::InternalVertical
+            )
+        {
+            return Err(self.source_map.error(
+                origin,
+                format!("\\{} cannot be used in vertical mode", command.name()),
+            ));
+        }
+        // Expansion of the operands (including \lastnodetype) sees the whatsit.
+        let node = BoxNode::PdfLink {
+            operation: if command == Command::End {
+                Operation::End
+            } else {
+                Operation::Pending(command)
+            },
+            origin,
+        };
+        self.retain_special_trace(origin, origin)?;
+        if self.in_source_math() {
+            self.append_source_math_passthrough(node, origin)?;
+        } else {
+            self.append_box_node(node, origin)?;
+        }
+        let operation = match command {
+            Command::Outline => unreachable!("outlines do not produce list nodes"),
+            Command::End => return Ok(()),
+            Command::Start => self.scan_pdf_startlink(origin)?,
+            Command::Destination => {
+                let name = self.scan_pdf_link_name(origin)?;
+                let view = self.scan_pdf_destination_view(origin)?;
+                Operation::Destination { name, view }
+            }
+        };
+        let tail = if self.in_source_math() {
+            self.source_math_box_tail_mut()
+        } else {
+            self.current_list_tail_mut()
+        };
+        match tail {
+            Some(BoxNode::PdfLink {
+                operation: saved,
+                origin: node_origin,
+            }) if *node_origin == origin
+                && matches!(&*saved,Operation::Pending(c) if *c == command) =>
+            {
+                *saved = operation;
+                Ok(())
+            }
+            _ => Err(self
+                .source_map
+                .error(origin, "PDF link operand changed its construction list")),
+        }
+    }
+
+    pub fn take_pdf_outlines(&mut self) -> Vec<crate::PdfOutline> {
+        std::mem::take(&mut self.page.pdf_links.outlines)
+    }
+
+    fn execute_pdf_outline(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let attributes = if self.measurement_keyword("attr", origin)? {
+            self.pdf_link_bytes(origin)?
+        } else {
+            Vec::new()
+        };
+        if !self.measurement_keyword("goto", origin)? {
+            return Err(self.source_map.error(
+                origin,
+                "unsupported \\pdfoutline action (expected goto name)",
+            ));
+        }
+        let target = self.scan_pdf_link_name(origin)?;
+        let count = if self.measurement_keyword("count", origin)? {
+            i32::try_from(self.read_integer(origin)?).map_err(|_| {
+                self.source_map
+                    .error(origin, "PDF outline count out of range")
+            })?
+        } else {
+            0
+        };
+        let title = self.pdf_link_bytes(origin)?;
+        let outline = links::outline(
+            &attributes,
+            target,
+            count,
+            &title,
+            &mut self.pdf_input_budget,
+        )
+        .map_err(|message| self.source_map.error(origin, message))?;
+        self.start_pdf_output(origin)?;
+        self.page
+            .pdf_links
+            .outline(outline, origin)
+            .map_err(|message| self.source_map.error(origin, message))
+    }
+
+    fn scan_pdf_destination_view(
+        &mut self,
+        origin: Origin,
+    ) -> Result<PdfDestinationView, CompileError> {
+        if self.measurement_keyword("xyz", origin)? {
+            let zoom = if self.measurement_keyword("zoom", origin)? {
+                let zoom = self.read_integer(origin)?;
+                if !(0..=268_435_455).contains(&zoom) {
+                    return Err(self
+                        .source_map
+                        .error(origin, "PDF destination zoom out of range"));
+                }
+                Some(zoom)
+            } else {
+                None
+            };
+            return Ok(PdfDestinationView::Xyz { zoom });
+        }
+        if self.measurement_keyword("fitr", origin)? {
+            return Err(self
+                .source_map
+                .error(origin, "\\pdfdest fitr is unsupported"));
+        }
+        for (keyword, view) in [
+            ("fitbh", PdfDestinationView::FitBH),
+            ("fitbv", PdfDestinationView::FitBV),
+            ("fitb", PdfDestinationView::FitB),
+            ("fith", PdfDestinationView::FitH),
+            ("fitv", PdfDestinationView::FitV),
+            ("fit", PdfDestinationView::Fit),
+        ] {
+            if self.measurement_keyword(keyword, origin)? {
+                return Ok(view);
+            }
+        }
+        Err(self
+            .source_map
+            .error(origin, "missing or unsupported \\pdfdest view"))
+    }
+
+    fn scan_pdf_link_name(&mut self, origin: Origin) -> Result<Rc<[u8]>, CompileError> {
+        if !self.measurement_keyword("name", origin)? {
+            return Err(self
+                .source_map
+                .error(origin, "expected a named PDF destination"));
+        }
+        let bytes = self.pdf_link_bytes(origin)?;
+        crate::pdf_input::destination_name(&bytes, &mut self.pdf_input_budget)
+            .map_err(|message| self.source_map.error(origin, message))
+    }
+
+    fn scan_pdf_startlink(&mut self, origin: Origin) -> Result<Operation, CompileError> {
+        let mut dimensions = [None; 3];
+        loop {
+            let axis = if self.measurement_keyword("width", origin)? {
+                0
+            } else if self.measurement_keyword("height", origin)? {
+                1
+            } else if self.measurement_keyword("depth", origin)? {
+                2
+            } else {
+                break;
+            };
+            dimensions[axis] = Some(self.read_dimension(origin)?);
+        }
+        let attributes = if self.measurement_keyword("attr", origin)? {
+            self.pdf_link_bytes(origin)?
+        } else {
+            Vec::new()
+        };
+        let (target, flags) = if self.measurement_keyword("goto", origin)? {
+            (PdfLinkTarget::GoTo(self.scan_pdf_link_name(origin)?), None)
+        } else if self.measurement_keyword("user", origin)? {
+            let action = self.pdf_link_bytes(origin)?;
+            links::user_action(&action, &mut self.pdf_input_budget)
+                .map_err(|message| self.source_map.error(origin, message))?
+        } else {
+            return Err(self.source_map.error(
+                origin,
+                "unsupported \\pdfstartlink action (expected goto name or user URI)",
+            ));
+        };
+        let link = links::link(&attributes, target, flags, &mut self.pdf_input_budget)
+            .map_err(|message| self.source_map.error(origin, message))?;
+        Ok(Operation::Start(LinkSpec {
+            dimensions,
+            link: Rc::new(link),
+        }))
+    }
+
+    fn pdf_link_bytes(&mut self, origin: Origin) -> Result<Vec<u8>, CompileError> {
+        const LIMIT: usize = 65536;
+        let tokens = self.scan_braced_whatsit_tokens(origin, "PDF link", LIMIT)?;
+        let bytes = self.whatsit_bytes(&tokens, origin)?;
+        if bytes.len() > LIMIT {
+            return Err(self
+                .source_map
+                .error(origin, "PDF link operand exceeds 64 KiB"));
+        }
+        Ok(bytes)
+    }
+}

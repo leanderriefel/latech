@@ -16,7 +16,7 @@ use crate::{CompileError, Origin, RecoveredTexError, SourceText, TraceNote};
 pub(super) const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
 const MAX_JOB_DIAGNOSTIC_BYTES: usize = 16 * 1024 * 1024;
 const HALF_ERROR_LINE: usize = 50;
-const ERROR_LINE: usize = 79;
+pub(super) const ERROR_LINE: usize = 79;
 
 /// WEB rewrites ^^ notation in the line buffer while scanning a control
 /// name. Keep only the visible suffix for each live input. The original
@@ -103,14 +103,6 @@ const UNUSED_OUTPUT_BOX_HELP: &str = concat!(
     "Proceed; I'll discard its present contents.",
 );
 
-const INVALID_UNIT_HELP: &str = concat!(
-    "Dimensions can be in units of em, ex, in, pt, pc,\n",
-    "cm, mm, dd, cc, bp, or sp; but yours is a new one!\n",
-    "I'll assume that you meant to say pt, for printer's points.\n",
-    "To recover gracefully from this error, it's best to\n",
-    "delete the erroneous units; e.g., type `2' to delete\n",
-    "two letters. (See Chapter 27 of The TeXbook.)",
-);
 const INVALID_MU_UNIT_HELP: &str = concat!(
     "The unit of measurement in math glue must be mu.\n",
     "To recover gracefully from this error, it's best to\n",
@@ -639,6 +631,8 @@ impl TexEngine<'_> {
         let (name, strict) = match kind {
             Comparison::Integer => ("ifnum", "\\ifnum requires <, =, or >"),
             Comparison::Dimension => ("ifdim", "dimension comparison requires <, =, or >"),
+            Comparison::AbsoluteInteger => ("ifpdfabsnum", "\\ifpdfabsnum requires <, =, or >"),
+            Comparison::AbsoluteDimension => ("ifpdfabsdim", "\\ifpdfabsdim requires <, =, or >"),
         };
         let recovery = self
             .runtime
@@ -1477,6 +1471,22 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_color_stack_error(
+        &mut self,
+        origin: Origin,
+        message: String,
+        help: &'static str,
+    ) -> Result<(), CompileError> {
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self.source_map.error(origin, message));
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_insertion_class(
         &mut self,
         value: i64,
@@ -2279,13 +2289,31 @@ impl TexEngine<'_> {
         kind: RegisterKind,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        macro_rules! dimension_unit {
+            ($extra:literal) => {
+                (
+                    "pt",
+                    concat!(
+                        "Dimensions can be in units of em, ex, in, pt, pc,\n",
+                        "cm, mm, dd, cc, ", $extra, "bp, or sp; but yours is a new one!\n",
+                        "I'll assume that you meant to say pt, for printer's points.\n",
+                        "To recover gracefully from this error, it's best to\n",
+                        "delete the erroneous units; e.g., type `2' to delete\n",
+                        "two letters. (See Chapter 27 of The TeXbook.)",
+                    ),
+                    concat!(
+                        "illegal or missing dimension unit (expected pt, pc, in, bp, cm, mm, dd, cc, ",
+                        $extra, "sp, em, or ex)",
+                    ),
+                )
+            };
+        }
         let (unit, help, fail_fast) = match kind {
             RegisterKind::Muskip => ("mu", INVALID_MU_UNIT_HELP, "math glue requires mu units"),
-            RegisterKind::Dimen | RegisterKind::Skip => (
-                "pt",
-                INVALID_UNIT_HELP,
-                "illegal or missing dimension unit (expected pt, pc, in, bp, cm, mm, dd, cc, sp, em, or ex)",
-            ),
+            RegisterKind::Dimen | RegisterKind::Skip if self.pdftex_compatibility_enabled() => {
+                dimension_unit!("nd, nc, ")
+            }
+            RegisterKind::Dimen | RegisterKind::Skip => dimension_unit!(""),
         };
         let recovery = self
             .runtime

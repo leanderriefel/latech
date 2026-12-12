@@ -1,0 +1,40 @@
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage[hidelinks]{hyperref}
+\DeclareSIUnit{\texpoint}{pt}
+\title{How many lines does a wider column save?}
+\author{Latech example}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}
+A short paragraph occupied five lines at 72 points and two at 150 points.
+We report the four measurements and a simple way to reproduce them.
+\end{abstract}
+\input{sections/method}
+\input{sections/results}
+\newpage
+\section{Reproducing the measurements}
+Each bar in Figure~\ref{fig:lines} comes from a separate run of the
+paragraph builder. The following code sets the same paragraph in four
+boxes and writes the line counts to the log. It uses the 10-point
+\texttt{article} class with its default font.
+\begin{verbatim}
+\newcommand{\measure}[1]{%
+  \setbox0=\vbox{%
+    \hsize=#1pt \parindent=9pt
+    \pretolerance=100 \tolerance=10000
+    The quick brown fox jumps over the lazy dog
+    and then it stops.\par
+    \message{WIDTH #1 RESULT \the\prevgraf}}}
+\measure{72}\measure{90}\measure{120}\measure{150}
+\end{verbatim}
+
+Read the count immediately after the paragraph ends. For example, the
+last call gives \texttt{WIDTH 150 RESULT 2}. Substituting this value
+in Equation~\eqref{eq:reduction} gives $(5-2)/5=0.6$.
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

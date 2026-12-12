@@ -14,10 +14,9 @@ use super::*;
 mod database;
 mod requests;
 use database::{CrossDuplicates, Databases};
-use requests::{citation_slot, literal_site};
+use requests::{completion_slot, literal_site};
 
 const MAX_KEY_BYTES: usize = 1024;
-const MAX_COMPLETIONS: usize = 256;
 const MAX_COMPLETION_CANDIDATES: usize = 1024;
 const MAX_REFERENCES: usize = 256;
 const MAX_DIAGNOSTICS: usize = 128;
@@ -72,24 +71,24 @@ struct Source {
     text: Arc<str>,
     lines: Vec<usize>,
     analysis: CitationSyntax,
-    dependencies: Vec<(String, Span)>,
+    dependencies: Vec<Dependency>,
     incomplete: bool,
 }
 
 impl Source {
     fn new(document: &Document, cached: Option<&SourceAnalysis>) -> Self {
-        let (dependencies, incomplete) = cached
-            .map(|analysis| (analysis.dependencies.clone(), analysis.uncertain))
+        let (dependencies, gap) = cached
+            .map(|analysis| (analysis.dependencies.clone(), analysis.gap))
             .unwrap_or_else(|| {
-                let (dependencies, incomplete, _) = literal_dependencies(document);
-                (dependencies, incomplete)
+                let (dependencies, gap, _) = literal_dependencies(document);
+                (dependencies, gap)
             });
         Self {
             text: Arc::clone(&document.text),
             lines: document.line_starts.clone(),
             analysis: document.citations().clone(),
             dependencies,
-            incomplete,
+            incomplete: gap.is_some(),
         }
     }
 
@@ -357,7 +356,7 @@ impl Project {
         }
         self.document(open, uri).is_some_and(|document| {
             document.offset(position).is_some_and(|offset| {
-                citation_slot(document.citations(), &document.text, offset, true).is_some()
+                completion_slot(document, offset).is_some()
                     || literal_site(document.citations(), offset).is_some()
             })
         }) || self.citations.site_at(uri, position).is_some()
@@ -373,18 +372,19 @@ impl Project {
     ) -> Option<Result<Value, String>> {
         let bibliography = &self.citations;
         match method {
+            "textDocument/hover" => {
+                let site = bibliography.site_at(uri, position)?;
+                Some(Ok(bibliography.hover(site).unwrap_or(Value::Null)))
+            }
             "textDocument/completion" => {
                 let document = self.document(open, uri)?;
                 let offset = document.offset(position)?;
-                if suppressed_completion_region(document, offset) {
-                    return None;
-                }
-                let context = citation_slot(document.citations(), &document.text, offset, true)?;
+                let context = completion_slot(document, offset)?;
                 Some(Ok(bibliography.completion(document, uri, offset, context)))
             }
             "textDocument/definition" => {
                 let site = bibliography.site_at(uri, position)?;
-                Some(Ok(bibliography.definition(self, uri, site)))
+                Some(Ok(bibliography.definition(self, site)))
             }
             "textDocument/references" => {
                 let site = bibliography.site_at(uri, position)?;
@@ -393,7 +393,7 @@ impl Project {
                     .and_then(|context| context.get("includeDeclaration"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                Some(bibliography.references(self, uri, site, include_declaration))
+                Some(bibliography.references(self, site, include_declaration))
             }
             _ => None,
         }
@@ -741,7 +741,8 @@ impl Rebuild<'_> {
                 catalog.complete = false;
                 continue;
             };
-            for (name, _) in &source.dependencies {
+            for dependency in &source.dependencies {
+                let name = &dependency.name;
                 if pending.len() >= MAX_INSTANCES {
                     catalog.complete = false;
                     break;

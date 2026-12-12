@@ -115,6 +115,7 @@ pub(super) enum ImageGroup {
 #[derive(Default)]
 pub(super) struct PageImages {
     resources: BTreeSet<u32>,
+    forms: BTreeSet<u32>,
     group: Option<ImageGroup>,
 }
 
@@ -131,13 +132,27 @@ impl PageImages {
         put!(content, "q\n{a} 0 0 {d} {x} {y} cm\n/Im{id} Do\nQ\n");
     }
 
+    pub(super) fn paint_form(
+        &mut self,
+        id: u32,
+        x: PdfNumber,
+        y: PdfNumber,
+        content: &mut Vec<u8>,
+    ) {
+        self.forms.insert(id);
+        put!(content, "q\n1 0 0 1 {x} {y} cm\n/Fm{id} Do\nQ\n");
+    }
+
     pub(super) fn write_resources(&self, body: &mut Vec<u8>) {
-        if self.resources.is_empty() {
+        if self.resources.is_empty() && self.forms.is_empty() {
             return;
         }
         body.extend_from_slice(b" /XObject <<");
         for id in &self.resources {
             put!(body, " /Im{id} {id} 0 R");
+        }
+        for id in &self.forms {
+            put!(body, " /Fm{id} {id} 0 R");
         }
         body.extend_from_slice(b" >>");
     }

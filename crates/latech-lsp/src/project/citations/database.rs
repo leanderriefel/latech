@@ -1,6 +1,6 @@
 use std::{fs::File, io::Read, time::SystemTime};
 
-use latech_host::bibtex::{self, MAX_INPUT_BYTES, index_entries};
+use latech_host::bibtex::{self, EntryIndex, MAX_INPUT_BYTES};
 
 use super::*;
 
@@ -91,17 +91,21 @@ pub(super) struct Database {
 pub(super) struct Entry {
     pub(super) spelling: String,
     pub(super) span: Span,
+    title: Option<Span>,
+    author: Option<Span>,
+    issued: Option<Span>,
 }
 
 impl Database {
     fn new(uri: String, path: &Path, contents: Contents, origin: Origin, revision: u64) -> Self {
         let bytes = contents.bytes();
-        let indexed = index_entries(path, bytes);
+        let (indexed, fields) =
+            EntryIndex::with_literal_fields(path, bytes, [b"title", b"author", b"year", b"date"]);
         let mut folded = BTreeMap::<String, Vec<usize>>::new();
         let mut exact = BTreeMap::<String, Vec<usize>>::new();
         let mut entries = Vec::new();
         let mut complete = indexed.complete;
-        for entry in indexed.entries {
+        for (entry, [title, author, year, date]) in indexed.entries.into_iter().zip(fields) {
             let span = entry.key_span;
             let Ok(key) = std::str::from_utf8(&bytes[span.start..span.end]) else {
                 continue;
@@ -118,6 +122,9 @@ impl Database {
             entries.push(Entry {
                 spelling: key.to_owned(),
                 span,
+                title,
+                author,
+                issued: year.or(date),
             });
         }
         let repeats = |keys: &BTreeMap<String, Vec<usize>>| {
@@ -172,6 +179,68 @@ impl Database {
             .get(i)
             .filter(|entry| entry.span.start <= offset)
     }
+
+    pub(super) fn entry(&self, span: Span) -> Option<&Entry> {
+        let i = self
+            .entries
+            .partition_point(|entry| entry.span.start < span.start);
+        self.entries.get(i).filter(|entry| entry.span == span)
+    }
+
+    pub(super) fn summary(&self, span: Span, separator: &str) -> Option<String> {
+        let entry = self.entry(span)?;
+        let Contents::Text(text, _) = &self.contents else {
+            return None;
+        };
+        let field = |span: Option<Span>, limit: usize| {
+            let span = span?;
+            compact_field(text.get(span.start..span.end)?, limit)
+        };
+        let title = field(entry.title, 240);
+        let author = field(entry.author, 160);
+        let issued = field(entry.issued, 32);
+        let byline = author
+            .into_iter()
+            .chain(issued)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut lines = title.into_iter().collect::<Vec<_>>();
+        if !byline.is_empty() {
+            lines.push(byline);
+        }
+        (!lines.is_empty()).then(|| lines.join(separator))
+    }
+
+    pub(super) fn preview(&self, span: Span) -> Option<String> {
+        let entry = self.entry(span)?;
+        let summary = self.summary(span, "\n")?;
+        let filename = self.uri.rsplit('/').next()?;
+        Some(format!("{summary}\n\n{} · {filename}", entry.spelling))
+    }
+}
+
+// Keep author lists and long titles within a small plain-text hover.
+fn compact_field(value: &str, limit: usize) -> Option<String> {
+    let mut text = String::new();
+    let mut space = false;
+    for (index, ch) in value.chars().enumerate() {
+        if index == limit {
+            if !text.is_empty() {
+                text.push('…');
+            }
+            break;
+        }
+        if ch.is_whitespace() || ch.is_control() {
+            space = !text.is_empty();
+        } else {
+            if space {
+                text.push(' ');
+            }
+            space = false;
+            text.push(ch);
+        }
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 impl Databases {

@@ -147,7 +147,7 @@ const infixFractions = new Map<string, InfixFraction>([
 
 const ascii: (string | undefined)[] = new Array(128).fill(undefined);
 const upright: string[] = new Array(128).fill("");
-const commands: Record<string, Atom | undefined> = Object.create(null);
+const commands = new Map<string, Atom>();
 const unicode: Record<string, Atom | undefined> = Object.create(null);
 
 function isLetter(code: number): boolean {
@@ -324,12 +324,14 @@ for (const character of "+=<>!,;:") {
 ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
-commands.arraystretch = "<mn>1</mn>";
+commands.set("arraystretch", "<mn>1</mn>");
 for (const character of "()[]|/") {
   ascii[character.charCodeAt(0)] = token(
     "mo", character, ' stretchy="false" lspace="0" rspace="0"',
   );
 }
+// Build each single-atom group as one string so scripts and fractions can reuse it directly.
+const groupedAscii = ascii.map(value => value === undefined ? undefined : ["<mrow>", value, "</mrow>"].join(""));
 
 function registerSymbols(
   tag: string,
@@ -338,7 +340,7 @@ function registerSymbols(
 ): void {
   for (const [command, character] of Object.entries(symbols)) {
     const markup = token(tag, escapeText(character), attributes);
-    commands[command] = markup;
+    commands.set(command, markup);
     unicode[character] = markup;
   }
 }
@@ -402,9 +404,9 @@ const delimiters: Delimiters = Object.assign(Object.create(null), openingDelimit
   "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
 });
 for (const [command, character] of Object.entries(delimiters)) {
-  if (command[0] === "\\" && commands[command.slice(1)] === undefined) {
+  if (command[0] === "\\" && !commands.has(command.slice(1))) {
     const markup = token("mo", character!, ' stretchy="false" lspace="0" rspace="0"');
-    commands[command.slice(1)] = markup;
+    commands.set(command.slice(1), markup);
     unicode[character!] ??= markup;
   }
 }
@@ -437,11 +439,15 @@ for (const [command, character] of Object.entries({
   sum: "∑", prod: "∏", coprod: "∐", bigcup: "⋃", bigcap: "⋂", bigvee: "⋁",
   bigwedge: "⋀", bigoplus: "⨁", bigotimes: "⨂", bigodot: "⨀",
 })) {
-  unicode[character] = commands[command] = operator(character, true, true);
+  const atom = operator(character, true, true);
+  commands.set(command, atom);
+  unicode[character] = atom;
 }
 
 for (const [command, character] of Object.entries({ int: "∫", iint: "∬", iiint: "∭", oint: "∮" })) {
-  unicode[character] = commands[command] = operator(character, false, true);
+  const atom = operator(character, false, true);
+  commands.set(command, atom);
+  unicode[character] = atom;
 }
 
 for (const name of [
@@ -449,14 +455,14 @@ for (const name of [
   "sinh", "cosh", "tanh", "coth", "exp", "log", "ln", "lg", "arg", "deg", "dim",
   "hom", "ker",
 ]) {
-  commands[name] = operator(name, false);
+  commands.set(name, operator(name, false));
 }
 
 for (const name of ["lim", "sup", "inf", "max", "min", "det", "gcd", "Pr"]) {
-  commands[name] = operator(name, true);
+  commands.set(name, operator(name, true));
 }
-commands.liminf = operator("lim inf", true);
-commands.limsup = operator("lim sup", true);
+commands.set("liminf", operator("lim inf", true));
+commands.set("limsup", operator("lim sup", true));
 
 for (const [name, width] of Object.entries({
   ",": "0.166667em", ":": "0.222222em", ";": "0.277778em", "!": "-0.166667em",
@@ -464,9 +470,9 @@ for (const [name, width] of Object.entries({
   enspace: "0.5em", thinspace: "0.166667em", medspace: "0.222222em",
   thickspace: "0.277778em", negthinspace: "-0.166667em",
 })) {
-  commands[name] = width.startsWith("-")
+  commands.set(name, width.startsWith("-")
     ? '<mspace style="margin-inline-end:' + width + '"></mspace>'
-    : '<mspace width="' + width + '"></mspace>';
+    : '<mspace width="' + width + '"></mspace>');
 }
 
 const extensibleArrows: Record<string, string | undefined> = Object.assign(Object.create(null), {
@@ -672,7 +678,7 @@ class MacroExpander {
     }
     const name = target.text.slice(1);
     const reserved = definitionNames.has(name) || syntaxNames.has(name);
-    const defined = reserved || commands[name] !== undefined || accents[name] !== undefined ||
+    const defined = reserved || commands.has(name) || accents[name] !== undefined ||
       this.lookup(name) !== undefined;
     if ((command === "newcommand" || declareOperator) && defined) {
       throw new ParseError("Already defined " + shortName(target.text), target.position);
@@ -1091,6 +1097,14 @@ class Parser {
     }
     switch (code) {
       case Code.OpenBrace:
+        if (!roman && source.charCodeAt(start + 2) === Code.CloseBrace) {
+          const group = groupedAscii[source.charCodeAt(start + 1)];
+          if (group !== undefined) {
+            this.checkDepth(depth + 1);
+            this.position = start + 3;
+            return group;
+          }
+        }
         return row(this.readList(End.Group, depth + 1, roman, style));
       case Code.CloseBrace:
         throw new ParseError("Unexpected }", start);
@@ -1209,14 +1223,16 @@ class Parser {
   private readCommand(
     name: string, start: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
   ): ListItem {
-    const registered = commands[name];
+    if (name === "frac" && context !== AtomContext.SimpleArgument) {
+      return "<mfrac>" + this.readFractionBody(depth, roman, style) + "</mfrac>";
+    }
+    const registered = commands.get(name);
     if (registered !== undefined) return registered;
 
     if (context === AtomContext.SimpleArgument) {
       throw new ParseError("Expected a grouped argument for \\" + shortName(name), start);
     }
     switch (name) {
-      case "frac":
       case "dfrac":
       case "tfrac":
       case "cfrac":
@@ -1245,10 +1261,8 @@ class Parser {
             rule = "none";
           }
         }
-        const argumentStyle = fractionStyle(forcedStyle ?? style);
-        const numerator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
-        const denominator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
-        return fraction(numerator + denominator, rule, opening, closing, forcedStyle);
+        const body = this.readFractionBody(depth, roman, forcedStyle ?? style);
+        return fraction(body, rule, opening, closing, forcedStyle);
       }
       case "sqrt": {
         if (this.skipSpace() !== Code.OpenBracket) {
@@ -1368,6 +1382,13 @@ class Parser {
     }
     if (definitionNames.has(name) || name === "begingroup") throw NEEDS_EXPANSION;
     throw new ParseError("Unsupported command \\" + shortName(name), start);
+  }
+
+  private readFractionBody(depth: number, roman: boolean, style: MathStyle): string {
+    const argumentStyle = fractionStyle(style);
+    const numerator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
+    const denominator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
+    return numerator + denominator;
   }
 
   private readFractionDelimiter(allowed: Delimiters): string {

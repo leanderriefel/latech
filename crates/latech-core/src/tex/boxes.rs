@@ -286,6 +286,10 @@ pub(crate) enum BoxNode {
     },
     DeferredOutput(super::streams::DeferredOutput),
     Special(super::specials::Special),
+    PdfLink {
+        operation: super::pdf_links::Operation,
+        origin: Origin,
+    },
     PdfGraphics {
         operation: super::pdf_graphics::PdfGraphicsOperand,
         origin: Origin,
@@ -1030,6 +1034,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::Image { .. } => nodes.push(node.clone()),
                 BoxNode::Box { .. } | BoxNode::Rule { .. } => {
@@ -1342,7 +1347,7 @@ impl TexEngine<'_> {
         )
     }
 
-    fn extract_box(&mut self, index: u16, copy: bool) -> Option<Rc<TexBox>> {
+    pub(super) fn extract_box(&mut self, index: u16, copy: bool) -> Option<Rc<TexBox>> {
         if copy {
             return self
                 .boxes
@@ -2036,6 +2041,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::Image { .. } => leading_marks += 1,
                 BoxNode::Glue { .. } | BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {
@@ -2079,6 +2085,7 @@ impl TexEngine<'_> {
                                 | BoxNode::DeferredOutput(_)
                                 | BoxNode::Special(_)
                                 | BoxNode::PdfGraphics { .. }
+                                | BoxNode::PdfLink { .. }
                                 | BoxNode::Language { .. }
                                 | BoxNode::Image { .. }
                         )
@@ -3227,6 +3234,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. } => {}
                 BoxNode::Mark { .. } => migrated_nodes += usize::from(builder.adjusted_marks),
                 BoxNode::Adjustment { value, .. } | BoxNode::Insertion { value, .. } => {
@@ -4131,9 +4139,12 @@ mod format {
                 BoxNode::Image { .. } => {
                     return Err("images in saved format boxes are unsupported".into());
                 }
+                BoxNode::PdfLink { .. } => {
+                    return Err("PDF links in saved format boxes are unsupported".into());
+                }
                 BoxNode::PdfGraphics { operation, origin } => {
                     encoder.u8(14)?;
-                    super::super::pdf_graphics::encode(encoder, *operation)?;
+                    super::super::pdf_graphics::encode(encoder, operation)?;
                     encoder.origin(*origin)?;
                 }
                 BoxNode::Language { value, origin } => {

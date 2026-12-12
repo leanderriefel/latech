@@ -1,0 +1,73 @@
+use super::Geometry;
+use crate::pdfmark::{Destination, Link, LinkTarget, PdfMark, SourcePdfMarks, View};
+use latech_core::{PdfDestinationView, PdfLinkTarget, ShippedPdfMark};
+
+pub(super) fn append(
+    output: &mut SourcePdfMarks,
+    marks: &[ShippedPdfMark],
+    geometry: &Geometry,
+    page_index: usize,
+) -> Result<(), String> {
+    let point = |x, y| -> Result<_, String> {
+        let (x, y) = geometry.position(x, y)?;
+        Ok((geometry.paper(x).value(), geometry.paper(y).value()))
+    };
+    for mark in marks {
+        output.marks.push(match mark {
+            ShippedPdfMark::Destination {
+                name,
+                point_sp: [x, y],
+                view,
+                ..
+            } => {
+                let view = match view {
+                    PdfDestinationView::Xyz { zoom } => {
+                        let (x, y) = point(*x, *y)?;
+                        View::Xyz([Some(x), Some(y), zoom.map(zoom_factor)])
+                    }
+                    PdfDestinationView::Fit => View::Fit,
+                    PdfDestinationView::FitB => View::FitB,
+                    PdfDestinationView::FitH => View::FitH(point(*x, *y)?.1),
+                    PdfDestinationView::FitV => View::FitV(point(*x, *y)?.0),
+                    PdfDestinationView::FitBH => View::FitBH(point(*x, *y)?.1),
+                    PdfDestinationView::FitBV => View::FitBV(point(*x, *y)?.0),
+                };
+                PdfMark::Destination(name.to_vec(), Destination { page_index, view })
+            }
+            ShippedPdfMark::Link {
+                rect_sp: [left, top, right, bottom],
+                link,
+                ..
+            } => {
+                let (left, bottom) = point(*left, *bottom)?;
+                let (right, top) = point(*right, *top)?;
+                let target = match &link.target {
+                    PdfLinkTarget::GoTo(name) => LinkTarget::GoTo(name.to_vec()),
+                    PdfLinkTarget::Uri(uri) => LinkTarget::Uri(uri.to_vec()),
+                };
+                PdfMark::Link(Link {
+                    rect: [left, bottom, right, top],
+                    border: link.border,
+                    color: link.color,
+                    highlight: link.highlight,
+                    flags: link.flags,
+                    target,
+                    annotation: None,
+                })
+            }
+        });
+    }
+    Ok(())
+}
+
+// pdfTeX prints the remainder as an unpadded integer after the point.
+// For example, "zoom 1050" writes 1.50.
+fn zoom_factor(zoom: i64) -> f64 {
+    let fraction = zoom % 1000;
+    let scale = match fraction {
+        0..=9 => 10.,
+        10..=99 => 100.,
+        _ => 1000.,
+    };
+    (zoom / 1000) as f64 + fraction as f64 / scale
+}

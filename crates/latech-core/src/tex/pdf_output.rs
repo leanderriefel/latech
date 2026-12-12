@@ -123,7 +123,8 @@ impl TexEngine<'_> {
         self.fix_output_mode(writes_pdf_header, origin)
     }
 
-    pub(super) fn finish_pdf_output(&self, origin: Origin) -> Result<(), CompileError> {
+    pub(super) fn finish_pdf_output(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.finish_pdf_links()?;
         if !self.shipped_pages().is_empty()
             && let Some(header) = self.output_lock.as_ref().and_then(|lock| lock.pdf_header)
         {

@@ -1023,6 +1023,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Option<(Rc<super::boxes::TexBox>, i64)>, CompileError> {
         use super::line_break::{LineBreakError, LineGeometry, LineShape, Parameters};
+        use super::list_diagnostics::paragraph::{ParagraphTrace, Pass};
         let mut nodes = builder.nodes;
         let language = paragraph.language.expect("active paragraph language");
         let protected_end = BoxNode::Penalty {
@@ -1098,8 +1099,9 @@ impl TexEngine<'_> {
             initial_line,
             ..Default::default()
         };
+        let mut trace = ParagraphTrace::new(self);
         let first = if pretolerance >= 0 {
-            super::line_break::solve(&widths, &breaks, &parameters)
+            trace.solve(self, Pass::First, &nodes, &widths, &breaks, &parameters)
         } else {
             Err(LineBreakError::NoFeasibleSolution)
         };
@@ -1123,7 +1125,7 @@ impl TexEngine<'_> {
                 parameters.threshold = self.count_value(41001);
                 let emergency = self.measurement_value(RegisterKind::Dimen, 42015).width;
                 parameters.final_pass = emergency <= 0;
-                let second = super::line_break::solve(&widths, &breaks, &parameters);
+                let second = trace.solve(self, Pass::Second, &nodes, &widths, &breaks, &parameters);
                 match second {
                     Ok(result)
                         if emergency <= 0
@@ -1139,7 +1141,8 @@ impl TexEngine<'_> {
                                 self.source_map.error(origin, "emergency stretch overflow")
                             })?;
                         parameters.final_pass = true;
-                        super::line_break::solve(&widths, &breaks, &parameters)
+                        trace
+                            .solve(self, Pass::Emergency, &nodes, &widths, &breaks, &parameters)
                             .map_err(|error| self.source_map.error(origin, error.to_string()))?
                     }
                     Err(error) => return Err(self.source_map.error(origin, error.to_string())),
@@ -1148,6 +1151,7 @@ impl TexEngine<'_> {
             }
             Err(error) => return Err(self.source_map.error(origin, error.to_string())),
         };
+        trace.report(self, origin)?;
         if let Some(delta) = result.par_fill_adjustment {
             let Some(BoxNode::Glue { spec, .. }) = nodes.last_mut() else {
                 return Err(self

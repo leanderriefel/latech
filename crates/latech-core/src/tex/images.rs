@@ -1,9 +1,10 @@
-use super::boxes::BoxNode;
+use super::boxes::{BoxNode, TexBox};
 use super::dimensions::MAX_DIMENSION;
 use super::parameters::PDF_IMAGE_RESOLUTION;
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
-use crate::pdf_input::{Budget, PageAttributes, PageBox, PageRequest, PdfInput};
+use crate::pdf_input::{PageAttributes, PageBox, PageRequest, PdfInput};
 use crate::{BinaryInputSource, BinarySource, CompileError, Origin, RasterImage, SourceImage};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -19,6 +20,8 @@ const MAX_NATURAL_INCHES: i64 = MAX_DIMENSION * 100 / SP_PER_100_INCH;
 pub(super) enum Command {
     Register,
     Reference,
+    RegisterForm,
+    ReferenceForm,
     Integer(ImageInteger),
 }
 
@@ -26,6 +29,7 @@ pub(super) enum Command {
 pub(super) enum ImageInteger {
     Last,
     Pages,
+    LastForm,
 }
 
 impl ImageInteger {
@@ -33,6 +37,7 @@ impl ImageInteger {
         match self {
             Self::Last => "pdflastximage",
             Self::Pages => "pdflastximagepages",
+            Self::LastForm => "pdflastxform",
         }
     }
 }
@@ -45,34 +50,78 @@ enum LoadedImage {
 #[derive(Default)]
 pub(super) struct State {
     registered: Vec<Rc<RegisteredImage>>,
+    // Keep unshipped boxes outside reference nodes so a long chain of unused
+    // forms cannot build a recursive ownership tree.
+    pending_forms: HashMap<usize, Rc<TexBox>>,
     loaded: HashMap<String, LoadedImage>,
     decoded_bytes: usize,
-    pdf_budget: Budget,
     last_pages: u32,
+    last_image: usize,
+    last_form: usize,
 }
 
 impl State {
     pub(super) fn integer(&self, integer: ImageInteger) -> i64 {
         match integer {
-            ImageInteger::Last => self.registered.len() as i64,
+            ImageInteger::Last => self.last_image as i64,
             ImageInteger::Pages => i64::from(self.last_pages),
+            ImageInteger::LastForm => self.last_form as i64,
         }
     }
 
     pub(super) fn has_registrations(&self) -> bool {
         !self.registered.is_empty()
     }
+
+    pub(super) fn take_form(&mut self, index: usize) -> Option<(Rc<RegisteredImage>, Rc<TexBox>)> {
+        let value = self.pending_forms.remove(&index)?;
+        Some((Rc::clone(&self.registered[index]), value))
+    }
+}
+
+#[derive(Debug)]
+enum Graphic {
+    Image(SourceImage),
+    Form {
+        index: usize,
+        shipped: OnceCell<Rc<super::ShippedForm>>,
+    },
 }
 
 #[derive(Debug)]
 pub(crate) struct RegisteredImage {
-    pub(crate) graphic: SourceImage,
+    graphic: Graphic,
     pub(crate) width: i64,
     pub(crate) height: i64,
     pub(crate) depth: i64,
 }
 
 impl RegisteredImage {
+    pub(super) fn is_form(&self) -> bool {
+        matches!(self.graphic, Graphic::Form { .. })
+    }
+
+    pub(super) fn pending_form(&self) -> Option<usize> {
+        match &self.graphic {
+            Graphic::Form { index, shipped } if shipped.get().is_none() => Some(*index),
+            _ => None,
+        }
+    }
+
+    pub(super) fn finish_form(&self, form: super::ShippedForm) {
+        let Graphic::Form { shipped, .. } = &self.graphic else {
+            unreachable!("only a pending PDF form can ship")
+        };
+        shipped.set(Rc::new(form)).expect("PDF form shipped twice");
+    }
+
+    pub(super) fn shipped(&self) -> Option<SourceImage> {
+        match &self.graphic {
+            Graphic::Image(image) => Some(image.clone()),
+            Graphic::Form { shipped, .. } => shipped.get().cloned().map(SourceImage::Form),
+        }
+    }
+
     pub(crate) fn extent(&self) -> i64 {
         self.height + self.depth
     }
@@ -111,19 +160,25 @@ impl TexEngine<'_> {
                 self.start_pdf_output(origin)?;
                 self.register_image(origin)
             }
-            Command::Reference => {
-                self.check_pdf_output("pdfrefximage", origin)?;
+            Command::RegisterForm => self.register_pdf_form(origin, false),
+            Command::Reference | Command::ReferenceForm => {
+                let form = command == Command::ReferenceForm;
+                let (name, kind) = if form {
+                    ("pdfrefxform", "form")
+                } else {
+                    ("pdfrefximage", "image")
+                };
+                self.check_pdf_output(name, origin)?;
                 let id = self.read_integer(origin)?;
                 let image = id
                     .checked_sub(1)
                     .and_then(|index| usize::try_from(index).ok())
                     .and_then(|index| self.images.registered.get(index))
+                    .filter(|image| image.is_form() == form)
                     .cloned()
                     .ok_or_else(|| {
-                        self.source_map.error(
-                            origin,
-                            format!("no image registered for \\pdfrefximage {id}"),
-                        )
+                        self.source_map
+                            .error(origin, format!("no {kind} registered for \\{name} {id}"))
                     })?;
                 let node = BoxNode::Image { image, origin };
                 if self.in_source_math() {
@@ -137,6 +192,58 @@ impl TexEngine<'_> {
                 format!(r"\{} requires an internal-value context", integer.name()),
             )),
         }
+    }
+
+    pub(super) fn register_pdf_form(
+        &mut self,
+        origin: Origin,
+        immediate: bool,
+    ) -> Result<(), CompileError> {
+        self.check_pdf_output("pdfxform", origin)?;
+        if self.measurement_keyword("attr", origin)?
+            || self.measurement_keyword("resources", origin)?
+        {
+            return Err(self
+                .source_map
+                .error(origin, r"\pdfxform attr and resources are unsupported"));
+        }
+        let register = self.read_box_index(origin)?;
+        let value = self.extract_box(register, false).ok_or_else(|| {
+            self.source_map
+                .error(origin, r"\pdfxform cannot be used with a void box")
+        })?;
+        let value = self.snapshot_alignment_box(value, origin)?;
+        let index = self.images.registered.len();
+        if index >= MAX_IMAGES {
+            return Err(self
+                .source_map
+                .error(origin, "PDF image and form registration limit exceeded"));
+        }
+        self.images.registered.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "could not allocate PDF form registration")
+        })?;
+        self.images.pending_forms.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "could not retain PDF form box")
+        })?;
+        self.images.registered.push(Rc::new(RegisteredImage {
+            graphic: Graphic::Form {
+                index,
+                shipped: OnceCell::new(),
+            },
+            width: value.width,
+            height: value.height,
+            depth: value.depth,
+        }));
+        self.images.pending_forms.insert(index, value);
+        self.images.last_form = index + 1;
+        if immediate {
+            self.start_pdf_output(origin)?;
+            self.prepare_magnification(origin)?;
+            self.ship_pdf_form(index, 0)?;
+        }
+        Ok(())
     }
 
     fn register_image(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -194,7 +301,7 @@ impl TexEngine<'_> {
                                 "PDF image {requested:?} needs a positive page number, got {page}"
                             ))
                         })?;
-                    let budget = &mut self.images.pdf_budget;
+                    let budget = &mut self.pdf_input_budget;
                     let attributes = attributes
                         .as_deref()
                         .map(|text| PageAttributes::parse(text, budget))
@@ -265,11 +372,12 @@ impl TexEngine<'_> {
                 .error(origin, "could not allocate image registration")
         })?;
         self.images.registered.push(Rc::new(RegisteredImage {
-            graphic,
+            graphic: Graphic::Image(graphic),
             width,
             height,
             depth,
         }));
+        self.images.last_image = self.images.registered.len();
         self.images.last_pages = pages;
         Ok(())
     }
@@ -352,7 +460,7 @@ impl TexEngine<'_> {
                 && !RasterImage::has_signature(&loaded.data));
         let image = if pdf {
             let doc =
-                PdfInput::read(loaded.data, &mut self.images.pdf_budget).map_err(|detail| {
+                PdfInput::read(loaded.data, &mut self.pdf_input_budget).map_err(|detail| {
                     self.source_map
                         .error(origin, format!("PDF image {requested:?}: {detail}"))
                 })?;

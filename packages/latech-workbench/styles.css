@@ -495,6 +495,14 @@ dialog::backdrop { background: #28332d5c; }
 .path-input { width: 100%; min-height: 36px; border: 1px solid var(--strong-line); border-radius: 5px; padding: 6px 8px; background: var(--surface); font-family: var(--mono); }
 .form-error { min-height: 1.5em; margin: 4px 0 0; color: var(--red); font-size: 12px; }
 .examples-list { display: flex; flex-direction: column; gap: 7px; }
+#project-choices h3 { margin: 14px 0 7px; font-size: 13px; }
+#project-feedback { margin-bottom: 8px; }
+#project-feedback:empty { display: none; }
+#projects-dialog:has(#project-choices[inert]) #project-feedback { color: var(--soft-ink); }
+#project-feedback, .example-choice { overflow-wrap: anywhere; }
+.saved-project { display: flex; align-items: center; gap: 7px; }
+.saved-project .example-choice { min-width: 0; }
+.saved-project .icon-button { flex: none; }
 .example-choice {
   display: grid;
   width: 100%;

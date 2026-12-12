@@ -1,10 +1,14 @@
+pub mod catalog;
 mod filters;
 mod form;
+mod info;
+pub(crate) mod links;
 mod page;
 mod syntax;
 mod xref;
 
 pub use form::{EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PdfPageImage};
+pub use info::PdfInfo;
 pub(crate) use page::PageBox;
 pub use page::PageGeometry;
 
@@ -27,6 +31,7 @@ const MAX_JOB_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
 pub enum SourceImage {
     Raster(RasterImage),
     Pdf(Rc<PdfPageImage>),
+    Form(Rc<crate::ShippedForm>),
 }
 
 #[derive(Default)]
@@ -64,6 +69,18 @@ impl Budget {
         self.expanded += bytes;
         Ok(())
     }
+}
+
+pub(crate) fn destination_name(bytes: &[u8], budget: &mut Budget) -> PdfResult<Rc<[u8]>> {
+    let literal = [b"(".as_slice(), bytes, b")"].concat();
+    let mut syntax = Syntax::new(&literal, 0);
+    let Value::String(name) = syntax.value(budget)? else {
+        unreachable!("literal string")
+    };
+    if syntax.offset != literal.len() || name.is_empty() {
+        return Err("invalid or empty PDF destination name".into());
+    }
+    Ok(name)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

@@ -10,6 +10,7 @@ use latech_core::{
 };
 use std::{collections::BTreeMap, rc::Rc};
 
+mod ams;
 mod computer_modern;
 mod font_map;
 pub(crate) mod virtual_fonts;
@@ -262,6 +263,33 @@ fn latin_ligature(name: &str) -> bool {
     matches!(name, "ff" | "fi" | "fl" | "ffi" | "ffl")
 }
 
+// pdfTeX's glyphtounicode.tex also expands direct slots and replaces
+// Adobe's private-use dotless j with the Unicode letter.
+fn pdftex_text(name: &str) -> Option<&str> {
+    match name {
+        "SS" | "Germandbls" => Some("SS"),
+        "cwm" | "compwordmark" => Some("\u{200C}"),
+        "dotlessj" => Some("ȷ"),
+        "dblbracketleft" => Some("⟦"),
+        "dblbracketright" => Some("⟧"),
+        "interrobang" => Some("‽"),
+        "zerooldstyle" => Some("0"),
+        "oneoldstyle" => Some("1"),
+        "twooldstyle" => Some("2"),
+        "threeoldstyle" => Some("3"),
+        "fouroldstyle" => Some("4"),
+        "fiveoldstyle" => Some("5"),
+        "sixoldstyle" => Some("6"),
+        "sevenoldstyle" => Some("7"),
+        "eightoldstyle" => Some("8"),
+        "nineoldstyle" => Some("9"),
+        "centoldstyle" => Some("¢"),
+        "dollaroldstyle" => Some("$"),
+        _ if latin_ligature(name) => Some(name),
+        _ => None,
+    }
+}
+
 impl PaintFont {
     pub(crate) fn use_ligature_mapping(&self, name: &str, components: &str) -> bool {
         if !self.pdftex_unicode {
@@ -440,13 +468,13 @@ fn paint_fonts(
                 .get(name)
                 .cloned()
                 .or_else(|| {
-                    // TeX's glyph list expands these names even for direct slots.
-                    if pdftex_unicode && latin_ligature(name) {
-                        Some(name.to_owned())
+                    if pdftex_unicode && let Some(text) = pdftex_text(name) {
+                        Some(text.to_owned())
                     } else if font.postscript_name() == "ZapfDingbats" {
                         glyph_name_to_unicode_zapf_strict(name)
                     } else {
-                        glyph_name_to_unicode_strict(name)
+                        ams::lookup(font.postscript_name(), name)
+                            .or_else(|| glyph_name_to_unicode_strict(name))
                             .or_else(|| computer_modern::lookup(font.postscript_name(), name))
                     }
                 })

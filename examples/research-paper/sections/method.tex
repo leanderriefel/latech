@@ -1,0 +1,11 @@
+\section{Method}\label{sec:method}
+We typeset the sentence \lq\lq The quick brown fox jumps over the lazy dog and then it stops.''
+in Computer Modern Roman at 10 points. We varied the line width $w$, held
+the first-line indent at \qty{9}{\texpoint} and counted the lines after the
+paragraph ended. We used \TeX's paragraph builder~\cite{knuth84} with
+pretolerance 100 and tolerance 10000.
+For each count $L(w)\in\mathbb{N}$ we defined the reduction relative to the
+narrowest setting as
+\begin{equation}\label{eq:reduction}
+ R(w)=\frac{L(72)-L(w)}{L(72)}.
+\end{equation}

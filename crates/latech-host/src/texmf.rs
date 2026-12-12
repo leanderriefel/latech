@@ -20,6 +20,7 @@ const HEADER: &str = "% ls-R -- filename database for kpathsea; do not change th
 pub(crate) enum TreeInputKind {
     VirtualFont,
     Text,
+    Image,
     Tfm,
     Bib,
     Bst,
@@ -104,7 +105,7 @@ impl Candidates {
 /// encoding and dvips header requests. Database names are matched exactly,
 /// independent of host filesystem case folding.
 ///
-/// Text searches prefer LaTeX over generic TeX. Distinct existing matches in the
+/// Text and image searches prefer LaTeX over generic TeX. Distinct matches in the
 /// same namespace are errors; aliases of one canonical file are one match.
 /// Repeated trees are ordered by the host. Missing database entries are skipped,
 /// and unlisted files are never discovered. No environment, configuration file,
@@ -281,11 +282,10 @@ impl TexLiveTree {
         if !relative_path(requested) || requested.len() > MAX_PATH_BYTES {
             return Ok(None);
         }
-        if kind == TreeInputKind::Text && binary_resource(requested) {
-            return Ok(None);
-        }
-        if kind == TreeInputKind::Tfm
-            && Path::new(requested).extension().and_then(|e| e.to_str()) != Some("tfm")
+        if matches!(
+            kind,
+            TreeInputKind::Text | TreeInputKind::Image | TreeInputKind::Tfm
+        ) && metadata_kind(requested) != Some(kind)
         {
             return Ok(None);
         }
@@ -293,7 +293,7 @@ impl TexLiveTree {
             && Path::new(requested).extension().is_none())
         .then(|| format!("{requested}.tex"));
         let namespaces: &[Namespace] = match kind {
-            TreeInputKind::Text => &[Namespace::Latex, Namespace::Generic],
+            TreeInputKind::Text | TreeInputKind::Image => &[Namespace::Latex, Namespace::Generic],
             TreeInputKind::Tfm => &[Namespace::Tfm],
             TreeInputKind::VirtualFont => &[Namespace::VirtualFont],
             TreeInputKind::Bib => &[Namespace::Bib],
@@ -378,7 +378,10 @@ impl TexLiveTree {
                         TreeInputKind::Bib | TreeInputKind::Bst => {
                             "; use an explicit -I directory or tree-relative filename"
                         }
-                        TreeInputKind::Text | TreeInputKind::Tfm | TreeInputKind::VirtualFont => {
+                        TreeInputKind::Text
+                        | TreeInputKind::Image
+                        | TreeInputKind::Tfm
+                        | TreeInputKind::VirtualFont => {
                             ". Use an explicit -I directory or tree-relative filename"
                         }
                         TreeInputKind::PdftexMap | TreeInputKind::DvipsMap => {
@@ -458,48 +461,18 @@ fn require_containment(root: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-fn binary_resource(requested: &str) -> bool {
-    Path::new(requested)
+/// Indexed file probes and reads share one extension policy. An image may
+/// live beside package sources without becoming an executable TeX input.
+pub(crate) fn metadata_kind(requested: &str) -> Option<TreeInputKind> {
+    let extension = Path::new(requested)
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "tfm"
-                    | "vf"
-                    | "pfb"
-                    | "pfa"
-                    | "ttf"
-                    | "otf"
-                    | "woff"
-                    | "woff2"
-                    | "pdf"
-                    | "png"
-                    | "jpg"
-                    | "jpeg"
-                    | "eps"
-                    | "ps"
-                    | "pro"
-                    | "svg"
-                    | "bmp"
-                    | "tif"
-                    | "tiff"
-                    | "gif"
-                    | "webp"
-                    | "avif"
-                    | "mps"
-                    | "dvi"
-                    | "xdv"
-            )
-        })
-}
-
-/// Binary/graphics/font-program names do not gain metadata lookup through a
-/// text namespace. TFM metadata follows the same policy as byte-loaded metrics.
-pub(crate) fn metadata_kind(requested: &str) -> Option<TreeInputKind> {
-    match Path::new(requested).extension().and_then(|e| e.to_str()) {
-        Some("tfm") => Some(TreeInputKind::Tfm),
-        _ if !binary_resource(requested) => Some(TreeInputKind::Text),
-        _ => None,
+        .unwrap_or_default();
+    match extension.to_ascii_lowercase().as_str() {
+        "tfm" => (extension == "tfm").then_some(TreeInputKind::Tfm),
+        "pdf" | "png" | "jpg" | "jpeg" => Some(TreeInputKind::Image),
+        "vf" | "pfb" | "pfa" | "ttf" | "otf" | "woff" | "woff2" | "eps" | "ps" | "pro" | "svg"
+        | "bmp" | "tif" | "tiff" | "gif" | "webp" | "avif" | "mps" | "dvi" | "xdv" => None,
+        _ => Some(TreeInputKind::Text),
     }
 }

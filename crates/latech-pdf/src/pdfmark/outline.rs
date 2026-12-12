@@ -1,0 +1,114 @@
+//! pdfTeX counts immediate children in preorder. PDF counts the descendants
+//! visible when an item opens, including the sign of its initial open state.
+use super::{Destination, LinkTarget, MarkWriter, Outline, Pdf, allocate_id, numbers, string};
+use std::collections::BTreeMap;
+use std::io::Write;
+
+impl MarkWriter {
+    pub(crate) fn add_outlines(&mut self, entries: &[latech_core::PdfOutline]) {
+        self.outlines.extend(entries.iter().map(|entry| Outline {
+            title: entry.title.to_vec(),
+            target: LinkTarget::GoTo(entry.target.to_vec()),
+            count: entry.count,
+            color: entry.color,
+            flags: entry.flags,
+        }));
+    }
+}
+
+#[derive(Default)]
+struct Node {
+    parent: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+    first: Option<usize>,
+    last: Option<usize>,
+    remaining: u32,
+    visible: i32,
+}
+
+fn hierarchy(entries: &[Outline]) -> Vec<Node> {
+    let mut nodes = Vec::with_capacity(entries.len() + 1);
+    nodes.push(Node::default());
+    let mut parent = 0;
+    for entry in entries {
+        let index = nodes.len();
+        let prev = nodes[parent].last;
+        if let Some(prev) = prev {
+            nodes[prev].next = Some(index);
+        } else {
+            nodes[parent].first = Some(index);
+        }
+        nodes[parent].last = Some(index);
+        if parent != 0 {
+            nodes[parent].remaining -= 1;
+        }
+        nodes.push(Node {
+            parent,
+            prev,
+            remaining: entry.count.unsigned_abs(),
+            ..Default::default()
+        });
+        if entry.count != 0 {
+            parent = index;
+        }
+        while parent != 0 && nodes[parent].remaining == 0 {
+            parent = nodes[parent].parent;
+        }
+    }
+    for i in (1..nodes.len()).rev() {
+        if entries[i - 1].count < 0 {
+            nodes[i].visible = -nodes[i].visible;
+        }
+        let parent = nodes[i].parent;
+        nodes[parent].visible += 1 + nodes[i].visible.max(0);
+    }
+    nodes
+}
+
+pub(super) fn write(
+    pdf: &mut Pdf,
+    next: &mut u32,
+    entries: &[Outline],
+    destinations: &BTreeMap<Vec<u8>, Destination>,
+) -> Result<u32, String> {
+    let nodes = hierarchy(entries);
+    let ids = (0..nodes.len())
+        .map(|_| allocate_id(next))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut body = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        body.clear();
+        if index == 0 {
+            body.extend_from_slice(b"<< /Type /Outlines");
+        } else {
+            let entry = &entries[index - 1];
+            put!(body, "<< /Parent {} 0 R /Title ", ids[node.parent]);
+            string(&mut body, &entry.title);
+            entry.target.write(&mut body, destinations)?;
+            if let Some(flags) = entry.flags {
+                put!(body, " /F {flags}");
+            }
+            if let Some(color) = entry.color {
+                body.extend_from_slice(b" /C ");
+                numbers(&mut body, color);
+            }
+        }
+        if node.visible != 0 {
+            put!(body, " /Count {}", node.visible);
+        }
+        for (key, link) in [
+            ("First", node.first),
+            ("Last", node.last),
+            ("Prev", node.prev),
+            ("Next", node.next),
+        ] {
+            if let Some(link) = link {
+                put!(body, " /{key} {} 0 R", ids[link]);
+            }
+        }
+        body.extend_from_slice(b" >>\n");
+        pdf.object(ids[index], &body);
+    }
+    Ok(ids[0])
+}

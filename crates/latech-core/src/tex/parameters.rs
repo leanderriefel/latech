@@ -56,6 +56,7 @@ pub(super) const PDF_PAGE_WIDTH: u16 = DIMENSION_BASE + 16;
 pub(super) const PDF_PAGE_HEIGHT: u16 = DIMENSION_BASE + 17;
 pub(super) const PDF_H_ORIGIN: u16 = DIMENSION_BASE + 18;
 pub(super) const PDF_V_ORIGIN: u16 = DIMENSION_BASE + 19;
+pub(super) const PDF_LINK_MARGIN: u16 = DIMENSION_BASE + 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -141,6 +142,7 @@ const INTEGER_NAMES: &[&str] = &[
 ];
 
 pub(super) const TRACING_ONLINE: u16 = INTEGER_BASE + 21;
+pub(super) const TRACING_PARAGRAPHS: u16 = INTEGER_BASE + 24;
 pub(super) const TRACING_OUTPUT: u16 = INTEGER_BASE + 26;
 pub(super) const TRACING_LOST_CHARS: u16 = INTEGER_BASE + 27;
 pub(super) const SHOW_BOX_BREADTH: u16 = INTEGER_BASE + 41;
@@ -325,6 +327,7 @@ impl TexEngine<'_> {
             ("pdfpageheight", PDF_PAGE_HEIGHT),
             ("pdfhorigin", PDF_H_ORIGIN),
             ("pdfvorigin", PDF_V_ORIGIN),
+            ("pdflinkmargin", PDF_LINK_MARGIN),
         ] {
             self.bind_parameter(name, Command::Measurement(RegisterKind::Dimen, index));
         }

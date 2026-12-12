@@ -269,6 +269,17 @@ Classic BibTeX lookup uses ASCII case folding and reports unique spelling
 differences. Inline and BibLaTeX keys use their exact spelling. Ambiguous keys
 report related definitions. Missing-key warnings require a complete scope.
 
+Command completion includes citation and reference commands. A comma in a
+multi-key reference triggers completion for the next key. Citation suggestions
+include literal title, author and year when available and skip keys already
+present in the list. An unfinished key can be completed without replacing
+the prose that follows.
+
+Hover over a unique citation key to see the literal title, authors, year or date
+and source from the current bibliography snapshot. Unsaved fields update the
+preview. A repeated field, a macro value or a concatenated expression is omitted.
+Inline `\bibitem` entries show the source location.
+
 ## Compiler diagnostics
 
 Raw diagnostics are published on each accepted open/change. A cached raw-source
@@ -458,8 +469,13 @@ Scoped/conditional inputs, macro-generated filenames, uncertain category changes
 `\let` and constructed names are not treated as proven cross-file bindings.
 Navigation remains conservative and rename is unavailable when the connected
 analysis is incomplete or multiple bindings could apply. Local source scopes still
-resolve through the recoverable syntax tree. Imported completion covers macros
-and environments. Label completion is document-local. Workspace symbol search
+resolve through the recoverable syntax tree. Imported completion covers macros,
+environments and literal labels. In a reference list such as `\cref{fig:a,sec:me}`
+only the active key changes. The other keys and separators stay intact.
+A framed session with the installed MIT thesis sample resolved chapter and
+appendix citations, six chapter inputs and the bibliography. Unsaved edits
+changed cross-file label targets immediately. Missing bare class or package
+files can still permit read-only navigation through literal inputs. Workspace symbol search
 uses a separate directory index. This source graph is not an execution
 checkpoint cache or a complete TeX semantic database. The compiler's supported subset and PDF
 limits are described in [the article profile](ARTICLE.md).

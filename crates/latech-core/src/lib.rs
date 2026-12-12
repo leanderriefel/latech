@@ -55,9 +55,11 @@ pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
 };
 pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
+pub use pdf_input::catalog as pdf_catalog;
+pub use pdf_input::links::{PdfLink, PdfLinkTarget, PdfOutline};
 pub use pdf_input::{
-    EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PageGeometry, PdfPageImage,
-    SourceImage,
+    EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PageGeometry, PdfInfo,
+    PdfPageImage, SourceImage,
 };
 pub use pdf_version::PdfVersion;
 pub use project::{
@@ -83,11 +85,12 @@ pub use syntax::{
 pub use tex::{
     CatCode, DEFAULT_PDF_ORIGIN_SP, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET,
     MAX_EXPANSION_DEPTH, MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES,
-    MAX_TOKEN_BUDGET, MAX_UNPRODUCTIVE_EXPANSIONS, Magnification, ParagraphStatistics,
-    PdfGraphicsOperation, PdfObjectCompression, PdfStreamCompression, PdfTransform,
-    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, ShippedSpecial, TexEngine,
-    TexFontSnapshot, TexFontSource, TexFormat, TexInputMode, TexInteractionMode, TexOutputMode,
-    TexToken, TexTokenKind, builtin_input,
+    MAX_TOKEN_BUDGET, MAX_UNPRODUCTIVE_EXPANSIONS, Magnification, ParagraphStatistics, PdfColor,
+    PdfDestinationView, PdfDeviceColor, PdfGraphicsOperation, PdfObjectCompression,
+    PdfStreamCompression, PdfTransform, ShippedForm, ShippedGlyphComponent, ShippedItem,
+    ShippedLayoutError, ShippedPage, ShippedPdfMark, ShippedSpecial, TexEngine, TexFontSnapshot,
+    TexFontSource, TexFormat, TexInputMode, TexInteractionMode, TexOutputMode, TexToken,
+    TexTokenKind, builtin_input,
 };
 pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,

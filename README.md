@@ -16,12 +16,12 @@ remain open.
 | Project | Progress | Verified | Open |
 | --- | ---: | --- | --- |
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion, register and expression arithmetic, execution traces and error recovery · Paragraph and page building with last-line fitting, penalty lists, discard lists and [directional text and displays](docs/KERNEL.md#directional-paragraphs-and-displays) · TeX math lists, scoped missing-glyph diagnostics, text accents and TFM metrics · Versioned saved formats | [Full TRIP and e-TRIP passes](docs/CONFORMANCE.md) · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
-| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 56% (5/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Two-pass Hyperref · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) | Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
-| [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article PDFs and saved-format [PDF and DVI jobs](docs/SOURCE-PDF.md#classic-dvi-output) · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · One-command multi-pass builds · Indexed resource discovery in TeX Live | Packaged cross-platform releases |
-| [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1 and Type 1 fonts with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, and imported PDF pages · Unicode extraction for text, ligatures, punctuation and Computer Modern math · Native unhinted rasterization and PNG/PDF compression · Native magnification, physical origins and grouped text across font sizes | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
+| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 56% (5/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Hyperref links and bookmarks · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) | Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
+| [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article PDFs and saved-format [PDF and DVI jobs](docs/SOURCE-PDF.md#classic-dvi-output) · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · [One-command LaTeX builds with automatic BibTeX](docs/SOURCE-PDF.md#build-a-paper) · Indexed resource discovery in TeX Live | Packaged cross-platform releases |
+| [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1 and Type 1 fonts with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, imported PDF pages and clipped figure forms · Unicode extraction for text, ligatures, Computer Modern, Latin Modern and AMS symbols · Native unhinted rasterization and PNG/PDF compression · Native magnification, grouped text, device color stacks, PDF links and bookmarks | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 86% (6/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules · Package placement, option clashes and documented conflicts | Full source syntax coverage |
-| [Language server](docs/EDITOR.md) | 75% (6/8) | Incremental UTF-16 edits · Cancelable diagnostics and PDF commands with shared source indexes · Definitions, references and rename for literal declarations, plus [local navigation for aliases and static names](docs/EDITOR.md#local-aliases-and-constructed-names) · Completion and hover with local definition priority, syntax and package placement fixes, and semantic token deltas · Scoped citation navigation · Cancelable workspace symbol searches across open and closed files | Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
-| [Full browser and Node library](packages/latech-math/README.md) | 56% (5/9) | PDF and [DVI builds](packages/latech-math/README.md#source-format-dvi) from virtual projects · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output with [labeled arrows and accents](packages/latech-math/README.md#labeled-arrows-and-accents) · Typed errors and source maps · In-browser kernel initialization | Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
+| [Language server](docs/EDITOR.md) | 75% (6/8) | Incremental UTF-16 edits · Cancelable diagnostics and PDF commands with shared source indexes · Definitions, references and rename for literal declarations, plus [local navigation for aliases and static names](docs/EDITOR.md#local-aliases-and-constructed-names) · Cross-file label completion and hover with local definition priority, syntax and package placement fixes, and semantic token deltas · Citation navigation and bibliography previews · Cancelable workspace symbol searches across open and closed files | Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
+| [Full browser and Node library](packages/latech-math/README.md) | 56% (5/9) | PDF and [DVI builds](packages/latech-math/README.md#source-format-dvi) from virtual projects and [local folders](docs/WEB.md#open-an-existing-paper) · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output with [labeled arrows and accents](packages/latech-math/README.md#labeled-arrows-and-accents) · Typed errors and source maps · In-browser kernel initialization | Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
 | [Browser Workbench](docs/WEB.md) | 100% (6/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Format creation and persistent bundles · Automatic reference and bibliography reruns · Cross-browser project checks | — |
 | [Fast Math](packages/latech-fast-math/README.md) | 100% (7/7) | Synchronous MathML API with zero runtime dependencies · Common math, infix, generalized and continued fractions, matrices, fixed-column arrays and alignment · Browser playground · Local expression benchmark · Scoped macros, AMS operator declarations, 22 labeled arrow commands and 22 additional accents and brackets · Array rules, spanning cells, and matrix controls · [Matched-feature browser comparisons](docs/PERFORMANCE.md#fast-math-in-browsers) | — |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
@@ -35,10 +35,22 @@ modes. All 180 replay diagnostic blocks, the generated file and the three
 empty pages matched TeX Live. [Full transcript comparisons remain open
 for both protocols.](docs/CONFORMANCE.md)
 
+**Research papers.** A two-page article using `amsmath`, `amssymb`, `siunitx`,
+`graphicx`, `booktabs`, `hyperref` and BibTeX matched pdfLaTeX's extracted
+text and rendered pixels at 72 and 144 dpi. Its five link targets and
+rectangles and both bookmarks matched. An IEEEtran conference example
+retained both columns, a full-width table, a footnote and references.
+Small rendering differences remain in the IEEEtran and AMS examples.
+
 **Browser coverage.** Workbench project checks covered Chrome, Firefox and
 Windows Playwright WebKit. WebKit produced the expected downloads but left
 the inline preview blank. Fast Math benchmarks cover 102 shared expressions
 with 58 exclusions. Warm layout timing ranges overlap in all three engines.
+
+**Build a paper.** With TeX Live 2026 on your path, run `latech build paper.tex`.
+Latech prepares LaTeX from the installed sources once, then reuses a local
+snapshot. It resolves references and runs classic BibTeX in memory. The default
+build writes only the PDF. [Build options and cache behavior](docs/SOURCE-PDF.md#build-a-paper)
 
 Latech can save TeX Live 2026's unmodified `pdflatex.ini` as a reusable format.
 Use `make-format pdflatex.ini --pdftex-compat --texlive-root <directory>` with the
@@ -119,6 +131,15 @@ Rust standard library. The TypeScript package build uses `tsc`.
 The native `compile` profile needs no TeX distribution, external fonts, network
 or helper server. `source-pdf` consumes explicitly supplied font data and uses
 the same native execution and rendering code without external engines.
+
+With TeX Live installed, build the [two-page research paper](examples/research-paper/main.tex).
+Its sections, figure and bibliography live in separate files.
+
+```powershell
+cargo run -p latech-cli --release -- build examples/research-paper -o target/paper.pdf
+```
+
+The following examples use the bundled article compiler.
 
 ```powershell
 cargo build --workspace --locked

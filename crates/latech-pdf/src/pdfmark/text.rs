@@ -16,6 +16,18 @@ impl PdfTextString {
         &self.bytes
     }
 
+    pub(super) fn write(&self, out: &mut Vec<u8>) {
+        let bytes = self.as_bytes();
+        if bytes.starts_with(b"\xEF\xBB\xBF") {
+            // UTF-16BE preserves the text in PDF 1.7 as well as PDF 2.0.
+            let mut utf16 = b"\xFE\xFF".to_vec();
+            utf16.extend(self.as_str().encode_utf16().flat_map(u16::to_be_bytes));
+            super::string(out, &utf16);
+        } else {
+            super::string(out, bytes);
+        }
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.text
     }

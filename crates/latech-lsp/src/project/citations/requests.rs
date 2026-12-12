@@ -1,4 +1,5 @@
 use super::*;
+use latech_core::CitationCall;
 
 #[derive(Clone, Copy)]
 pub(super) enum LiteralSite {
@@ -25,39 +26,88 @@ pub(super) fn literal_site(syntax: &CitationSyntax, offset: usize) -> Option<Lit
         })
 }
 
-pub(super) fn citation_slot(
-    syntax: &CitationSyntax,
-    text: &str,
-    offset: usize,
-    completion: bool,
-) -> Option<CitationSlotKind> {
+fn active_slot(syntax: &CitationSyntax, offset: usize) -> Option<(&CitationCall, usize)> {
     let i = syntax
         .citations
         .partition_point(|call| call.argument.end < offset);
     let call = syntax.citations.get(i)?;
-    if offset < call.argument.start
-        || (!contains(call.argument, offset)
-            && !(completion && (call.closed || call.argument.end == text.len())))
+    let index = call.slots.partition_point(|slot| slot.span.end < offset);
+    (call.slots.get(index)?.span.start <= offset).then_some((call, index))
+}
+
+pub(super) struct KeyCompletion<'a> {
+    call: &'a CitationCall,
+    active: usize,
+    edit: Span,
+}
+
+impl KeyCompletion<'_> {
+    fn sibling_keys(&self) -> impl Iterator<Item = Span> {
+        self.call
+            .slots
+            .iter()
+            .enumerate()
+            // After a missing brace, the next comma may be ordinary prose.
+            .take_while(|(_, slot)| self.call.closed || slot.kind != CitationSlotKind::Dynamic)
+            .filter_map(|(index, slot)| match slot.kind {
+                CitationSlotKind::Key(key) if index != self.active => Some(key),
+                _ => None,
+            })
+    }
+}
+
+pub(super) fn completion_slot(document: &Document, offset: usize) -> Option<KeyCompletion<'_>> {
+    if suppressed_completion_region(document, offset) {
+        return None;
+    }
+    let (call, active) = active_slot(document.citations(), offset)?;
+    let slot = call.slots[active];
+    let text = &document.text;
+    if !call.closed
+        && (offset == call.argument.end && offset != text.len()
+            || call.slots[..active]
+                .iter()
+                .any(|slot| !matches!(slot.kind, CitationSlotKind::Key(_))))
     {
         return None;
     }
-    call.slots.iter().find_map(|slot| match slot.kind {
-        CitationSlotKind::Key(key) if contains(key, offset) || completion && offset == key.end => {
-            Some(slot.kind)
-        }
-        CitationSlotKind::Empty
-            if completion && slot.span.start <= offset && offset <= slot.span.end =>
+    let edit = match slot.kind {
+        CitationSlotKind::Key(key) if key.start <= offset && offset <= key.end => key,
+        CitationSlotKind::Empty => Span {
+            start: offset,
+            end: offset,
+        },
+        // An unfinished argument can absorb the rest of the paragraph. Only
+        // replace a literal prefix immediately before whitespace, never prose.
+        CitationSlotKind::Dynamic
+            if !call.closed && text[offset..].starts_with(char::is_whitespace) =>
         {
-            Some(slot.kind)
+            let prefix = text[slot.span.start..offset].trim_start();
+            if !prefix
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || "-_.:/+".contains(ch))
+                || text[call.argument.start..offset].contains(['\r', '\n'])
+            {
+                return None;
+            }
+            Span {
+                start: offset - prefix.len(),
+                end: offset,
+            }
         }
-        _ => None,
-    })
+        _ => return None,
+    };
+    Some(KeyCompletion { call, active, edit })
 }
 
 pub(super) enum Site<'a> {
-    Cite(&'a str),
+    Cite {
+        uri: String,
+        key: &'a str,
+        span: Span,
+    },
     Declaration(Definition, &'a str),
-    Resource(Span),
+    Resource(String, Span),
 }
 
 impl Definition {
@@ -86,10 +136,7 @@ impl Definition {
             Self::Inline(uri, span) => Some(bibliography.sources.get(uri)?.slice(*span)),
             Self::Database(uri, span) => {
                 let database = bibliography.databases.get(uri)?;
-                let i = database
-                    .entries
-                    .partition_point(|entry| entry.span.start < span.start);
-                Some(&database.entries.get(i)?.spelling)
+                Some(&database.entry(*span)?.spelling)
             }
         }
     }
@@ -115,26 +162,68 @@ impl Bibliographies {
                 LiteralSite::Item(span) => {
                     Site::Declaration(Definition::Inline(uri, span), source.slice(span))
                 }
-                LiteralSite::Resource(span) => Site::Resource(span),
+                LiteralSite::Resource(span) => Site::Resource(uri, span),
             });
         }
-        let CitationSlotKind::Key(span) =
-            citation_slot(&source.analysis, &source.text, offset, false)?
-        else {
+        let (call, active) = active_slot(&source.analysis, offset)?;
+        let CitationSlotKind::Key(span) = call.slots[active].kind else {
             return None;
         };
-        Some(Site::Cite(source.slice(span)))
+        if !contains(span, offset) {
+            return None;
+        }
+        Some(Site::Cite {
+            uri,
+            key: source.slice(span),
+            span,
+        })
     }
 
-    pub(super) fn definition(&self, project: &Project, uri: &str, site: Site<'_>) -> Value {
-        let uri = self.identity(uri);
+    pub(super) fn hover(&self, site: Site<'_>) -> Option<Value> {
+        let (definition, range) = match site {
+            Site::Cite { uri, key, span } => {
+                let Binding::Unique(definition) = self.bind(&uri, key) else {
+                    return None;
+                };
+                (definition, self.sources.get(&uri)?.range(span)?)
+            }
+            Site::Declaration(Definition::Database(identity, span), key) => {
+                let database = self.databases.get(&identity)?;
+                let unique = if self.memberships.contains_key(&identity) {
+                    matches!(self.bind(&identity, key), Binding::Unique(_))
+                } else {
+                    database.keys(false).get(key)?.len() == 1
+                };
+                if !unique {
+                    return None;
+                }
+                (Definition::Database(identity, span), database.range(span)?)
+            }
+            _ => return None,
+        };
+        let text = match definition {
+            Definition::Database(identity, span) => self.databases.get(&identity)?.preview(span)?,
+            Definition::Inline(identity, span) => {
+                let source = self.sources.get(&identity)?;
+                let file = identity.rsplit('/').next()?;
+                let line = source.range(span)?.start.line + 1;
+                format!(
+                    "Bibliography item {}\n{file} · line {line}",
+                    source.slice(span)
+                )
+            }
+        };
+        Some(json!({"contents": {"kind": "plaintext", "value": text}, "range": range}))
+    }
+
+    pub(super) fn definition(&self, project: &Project, site: Site<'_>) -> Value {
         let definition = match site {
             Site::Declaration(definition, _) => definition,
-            Site::Cite(key) => match self.bind(&uri, key) {
+            Site::Cite { uri, key, .. } => match self.bind(&uri, key) {
                 Binding::Unique(definition) => definition,
                 _ => return Value::Null,
             },
-            Site::Resource(span) => {
+            Site::Resource(uri, span) => {
                 return self
                     .resource_target(&uri, span)
                     .map(|target| json!({"uri": target, "range": Range::default()}))
@@ -168,26 +257,32 @@ impl Bibliographies {
         document: &Document,
         uri: &str,
         offset: usize,
-        context: CitationSlotKind,
+        context: KeyCompletion<'_>,
     ) -> Value {
-        let span = match context {
-            CitationSlotKind::Key(span) => span,
-            _ => Span {
-                start: offset,
-                end: offset,
-            },
-        };
+        let span = context.edit;
         let Some(range) = document.range(span) else {
             return Value::Null;
         };
         let prefix = &document.text[span.start..offset];
         let uri = self.identity(uri);
+        // Comparing definitions respects each catalog's key case rules.
+        let mut used = HashSet::new();
+        for span in context.sibling_keys() {
+            if let Binding::Unique(definition) =
+                self.bind(&uri, &document.text[span.start..span.end])
+            {
+                used.insert(definition);
+            }
+        }
         let (candidates, mut incomplete) = self.completion_keys(&uri, prefix);
         let mut items = Vec::new();
         for key in candidates {
             let Binding::Unique(definition) = self.bind(&uri, &key) else {
                 continue;
             };
+            if used.contains(&definition) {
+                continue;
+            }
             let Some(label) = definition.spelling(self) else {
                 continue;
             };
@@ -195,9 +290,18 @@ impl Bibliographies {
                 incomplete = true;
                 break;
             }
-            items.push(
-                json!({"label": label, "kind": 18, "textEdit": {"range": range, "newText": label}}),
-            );
+            let mut item =
+                json!({"label": label, "kind": 18, "textEdit": {"range": range, "newText": label}});
+            if let Definition::Database(identity, span) = &definition
+                && let Some(database) = self.databases.get(identity)
+                && let Some(detail) = database.summary(*span, " · ")
+            {
+                item.as_object_mut()
+                    .expect("citation completion object")
+                    .insert("detail".into(), Value::String(detail))
+                    .expect("citation detail allocation");
+            }
+            items.push(item);
         }
         json!({"isIncomplete": incomplete, "items": items})
     }
@@ -252,17 +356,16 @@ impl Bibliographies {
     pub(super) fn references(
         &self,
         project: &Project,
-        uri: &str,
         site: Site<'_>,
         include_declaration: bool,
     ) -> Result<Value, String> {
         let (target, key) = match site {
             Site::Declaration(definition, key) => (definition, key),
-            Site::Cite(key) => match self.bind(&self.identity(uri), key) {
+            Site::Cite { uri, key, .. } => match self.bind(&uri, key) {
                 Binding::Unique(definition) => (definition, key),
                 _ => return Ok(json!([])),
             },
-            Site::Resource(_) => return Ok(json!([])),
+            Site::Resource(..) => return Ok(json!([])),
         };
         let mut found = Vec::new();
         if include_declaration {

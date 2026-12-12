@@ -693,6 +693,15 @@ enum LatexDeclaration {
 }
 
 impl LatexDeclaration {
+    // biblatex uses the \newcommand argument grammar for its own named
+    // macros. Only the replacement is a template in our control-sequence index.
+    fn body_syntax(command: &str) -> Option<Self> {
+        match command {
+            "\\newbibmacro" | "\\renewbibmacro" | "\\providebibmacro" => Some(Self::Command),
+            _ => Self::parse(command),
+        }
+    }
+
     fn parse(command: &str) -> Option<Self> {
         match command {
             "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareRobustCommand" => {
@@ -823,7 +832,11 @@ fn macro_body_opens(
             {
                 opens.insert(tokens[body].span.start);
             }
-        } else if let Some(declaration) = LatexDeclaration::parse(command) {
+        } else if matches!(command, "\\AtEveryBibitem" | "\\AtEveryCitekey") {
+            if mates.group(next).is_some() {
+                opens.insert(tokens[next].span.start);
+            }
+        } else if let Some(declaration) = LatexDeclaration::body_syntax(command) {
             next = declaration.name_index(tokens, source, next);
             if tokens
                 .get(next)

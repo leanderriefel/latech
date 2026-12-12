@@ -5,7 +5,7 @@
 
 use super::expressions::Expression;
 use super::parameters::{
-    DEFAULT_MAG, MAG, PDF_H_ORIGIN, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_V_ORIGIN,
+    DEFAULT_MAG, MAG, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_V_ORIGIN,
 };
 use super::{
     CatCode, InputFrame, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
@@ -529,7 +529,7 @@ fn valid_format_register(kind: RegisterKind, index: u16) -> bool {
         || match kind {
             RegisterKind::Dimen => matches!(
                 index,
-                40000..=40002 | 40012 | 40013 | 42000..=42015 | PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT | PDF_H_ORIGIN | PDF_V_ORIGIN
+                40000..=40002 | 40012 | 40013 | 42000..=42015 | PDF_PAGE_WIDTH | PDF_PAGE_HEIGHT | PDF_H_ORIGIN | PDF_V_ORIGIN | PDF_LINK_MARGIN
             ),
             RegisterKind::Skip => matches!(index, 40010 | 40011 | 40014 | 40015 | 43000..=43010),
             RegisterKind::Muskip => matches!(index, 44000..=44002),
@@ -1505,6 +1505,7 @@ impl TexEngine<'_> {
         let has_suffix = match prefix {
             Some('m') => true,
             Some('e') => !mu && !absolute,
+            Some('n') => !mu && self.pdftex_compatibility_enabled(),
             Some('p' | 'i' | 'b' | 'c' | 'd' | 's') => !mu,
             _ => false,
         };
@@ -1525,6 +1526,9 @@ impl TexEngine<'_> {
             (Some('m'), Some('m')) if !mu => (7227, 2540),
             (Some('d'), Some('d')) => (1238, 1157),
             (Some('c'), Some('c')) => (14856, 1157),
+            // pdftex.web chooses these ratios to keep 1nc = 12nd before truncation.
+            (Some('n'), Some('d')) => (685, 642),
+            (Some('n'), Some('c')) => (1370, 107),
             (Some('s'), Some('p')) => return Ok(Some(coefficient.integer)),
             (Some('e'), Some('m')) => (self.measurements.em, UNITY),
             (Some('e'), Some('x')) => {

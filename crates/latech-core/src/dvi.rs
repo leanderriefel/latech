@@ -115,6 +115,12 @@ impl Writer {
         previous: i32,
         font: &mut impl FnMut(u16) -> Option<TexFontSnapshot>,
     ) -> Result<(), ShippedLayoutError> {
+        if !page.pdf_marks().is_empty() {
+            return Err(error(
+                page.origin,
+                "DVI output cannot represent PDF links or destinations",
+            ));
+        }
         reserve(&mut self.bytes, 45, page.origin)?;
         self.bytes.push(BOP);
         for count in page.counts {

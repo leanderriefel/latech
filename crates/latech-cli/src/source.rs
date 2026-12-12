@@ -1,7 +1,5 @@
 //! Host policy and publication for executed source pages.
-use latech_core::{
-    BinarySource, ProjectError, SourceMap, TexEngine, TexInputMode, TexInteractionMode,
-};
+use latech_core::{BinarySource, SourceMap, TexEngine, TexInputMode, TexInteractionMode};
 use latech_host::{LocalFiles, TexLiveTree};
 use latech_pdf::{
     SourceBackend, SourcePaintError, SourcePaintOptions, execute_source, paint_source,
@@ -16,6 +14,7 @@ use std::{
     rc::Rc,
 };
 
+mod build;
 mod passes;
 use passes::Passes;
 
@@ -55,6 +54,9 @@ impl Target {
 }
 
 struct Config {
+    build: bool,
+    fresh: bool,
+    verbose: bool,
     input: PathBuf,
     output: PathBuf,
     init: Option<PathBuf>,
@@ -87,11 +89,15 @@ fn assignment(value: OsString, map: &mut BTreeMap<String, String>) -> Result<(),
 impl Config {
     fn parse(
         target: Target,
+        build: bool,
         input: OsString,
         mut args: impl Iterator<Item = OsString>,
     ) -> Result<(Self, crate::texmf::TreePaths), Box<dyn Error>> {
         let input = PathBuf::from(input);
         let mut value = Self {
+            build,
+            fresh: false,
+            verbose: !build,
             output: input.with_extension(target.extension()),
             input,
             init: None,
@@ -115,6 +121,8 @@ impl Config {
         let mut offset_seen = false;
         while let Some(option) = args.next() {
             match (option.to_str(), &mut value.target) {
+                (Some("--fresh"), _) if build && !value.fresh => value.fresh = true,
+                (Some("--verbose"), _) if build && !value.verbose => value.verbose = true,
                 (Some("-o"), _) if !output_seen => {
                     value.output = PathBuf::from(args.next().ok_or("-o requires an output path")?);
                     output_seen = true;
@@ -232,6 +240,13 @@ impl Config {
                     paint.paper.offset_y_sp = y.to_str().ok_or("offset must be UTF-8")?.parse()?;
                     offset_seen = true;
                 }
+                _ if build => {
+                    return Err(format!(
+                        "unknown, repeated, or excessive build option: {option:?}\n{}",
+                        build::HELP
+                    )
+                    .into());
+                }
                 _ => {
                     return Err(format!(
                         "unknown, repeated, or excessive source-{} option: {option:?}\n{}",
@@ -266,12 +281,88 @@ impl Config {
                 return Err("--eps requires --backend dvips".into());
             }
         }
+        if build {
+            value.input = build::project(value.input)?;
+            if !output_seen {
+                value.output = value.input.with_extension("pdf");
+            }
+        }
         Ok((value, tree_paths))
     }
 }
 
-fn report(error: &ProjectError) {
-    super::report_project_diagnostics(&error.source_map, Some(&error.error));
+pub(super) fn compact_message(message: &str) -> &str {
+    let body = [
+        "TeX write: ",
+        "TeX write (log): ",
+        "TeX message: ",
+        "TeX diagnostic: ",
+        "TeX diagnostic (log): ",
+    ]
+    .into_iter()
+    .find_map(|prefix| message.strip_prefix(prefix))
+    .unwrap_or(message)
+    .trim();
+    // LaTeX prompts a terminal user for a replacement file. This command
+    // has no terminal input stream, so print the actual missing file once.
+    if let Some((missing, _)) = body.split_once("\n\nType X to quit or <RETURN> to proceed") {
+        return missing.trim_start_matches("! ");
+    }
+    body.strip_prefix("LaTeX Warning: ").unwrap_or(body)
+}
+
+impl Config {
+    fn diagnostics(&self, map: &SourceMap, error: Option<&latech_core::CompileError>) {
+        if self.verbose {
+            return super::report_project_diagnostics(map, error);
+        }
+        let mut missing_input = false;
+        let mut visible = map
+            .execution_diagnostics()
+            .filter_map(|(severity, diagnostic)| {
+                if severity == latech_core::Severity::Error {
+                    return Some((diagnostic, "error"));
+                }
+                let message = diagnostic.message.as_str();
+                if message.starts_with("TeX input:")
+                    || message.starts_with("TeX input (log):")
+                    || message
+                        .strip_prefix("TeX diagnostic (log):")
+                        .is_some_and(|d| d.trim() == "[]")
+                {
+                    return None;
+                }
+                if message.starts_with("TeX write") || message.starts_with("TeX message:") {
+                    if message.contains("! LaTeX Error: File ") && message.contains("not found.") {
+                        missing_input = true;
+                        return Some((diagnostic, "error"));
+                    }
+                    if ![
+                        "Warning:",
+                        "warning:",
+                        "Error:",
+                        "error:",
+                        "WARNING",
+                        "ERROR",
+                        "Missing character",
+                        "Overfull",
+                        "Underfull",
+                    ]
+                    .iter()
+                    .any(|key| message.contains(key))
+                    {
+                        return None;
+                    }
+                }
+                Some((diagnostic, "warning"))
+            });
+        super::report_messages(map, &mut visible, false);
+        if let Some(error) = error
+            && !(missing_input && error.message.starts_with("terminal reads are unavailable"))
+        {
+            super::report_messages(map, [(error, "error")], false);
+        }
+    }
 }
 
 struct Initialized {
@@ -406,6 +497,12 @@ fn prepare(config: &mut Config) -> Result<Prepared, Box<dyn Error>> {
     for root in &config.roots {
         files.add_root(root.clone());
     }
+    if config.build {
+        files.keep_intermediates_in_memory();
+        for ext in ["aux", "toc", "lof", "lot", "out", "nav", "snm"] {
+            files.manage_output(&config.input.with_extension(ext))?;
+        }
+    }
     for path in &config.managed {
         files.manage_output(&parent.join(path))?;
     }
@@ -419,28 +516,67 @@ fn prepare(config: &mut Config) -> Result<Prepared, Box<dyn Error>> {
 
 pub(super) fn run(
     target: Target,
-    mut args: impl Iterator<Item = OsString>,
+    args: impl Iterator<Item = OsString>,
 ) -> Result<ExitCode, Box<dyn Error>> {
-    let help = target.help();
-    let input = args.next().ok_or(help)?;
+    run_job(target, args, false)
+}
+
+pub(super) fn build(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
+    run_job(Target::Pdf(Default::default()), args, true)
+}
+
+fn run_job(
+    target: Target,
+    args: impl Iterator<Item = OsString>,
+    build: bool,
+) -> Result<ExitCode, Box<dyn Error>> {
+    let help = if build { build::HELP } else { target.help() };
+    let mut args = args.peekable();
+    let input = if build
+        && args.peek().is_none_or(|a| {
+            a.to_str()
+                .is_some_and(|s| s.starts_with('-') && !matches!(s, "-h" | "--help"))
+        }) {
+        OsString::from(".")
+    } else {
+        args.next().ok_or(help)?
+    };
     if input == "--help" || input == "-h" {
-        print!("{help}{}", super::INTERACTION_HELP);
+        print!("{help}{}", if build { "" } else { super::INTERACTION_HELP });
         return Ok(ExitCode::SUCCESS);
     }
-    let (mut config, paths) = Config::parse(target, input, args)?;
+    let (mut config, mut paths) = Config::parse(target, build, input, args)?;
+    let stock = if build {
+        build::configure(&mut config, &mut paths)?
+    } else {
+        None
+    };
     // A saved snapshot is self-contained. Fresh initialization can read the trees.
     let Prepared {
         mut files,
         source,
-        initialized,
-    } = if config.format.is_some() && !paths.paths().is_empty() {
-        let (trees, prepared) = paths.load_alongside(|| prepare(&mut config))?;
+        mut initialized,
+    } = if (config.format.is_some() || stock.is_some()) && !paths.paths().is_empty() {
+        let (trees, prepared) = paths.load_alongside(|| {
+            let mut ready = prepare(&mut config)?;
+            if let Some(stock) = &stock {
+                ready.initialized = stock.restore(&paths);
+            }
+            Ok::<_, Box<dyn Error>>(ready)
+        })?;
         config.trees = trees;
         prepared?
     } else {
         config.trees = paths.load()?;
         prepare(&mut config)?
     };
+    if let Some(stock) = stock {
+        if initialized.is_none() {
+            initialized = Some(stock.capture(&config, &paths)?);
+        } else if config.verbose {
+            eprintln!("Using cached LaTeX format.");
+        }
+    }
     for tree in &config.trees {
         files.add_texmf_tree(Rc::clone(tree));
     }
@@ -486,19 +622,19 @@ pub(super) fn run(
         let mut job = match execute_source(&mut engine) {
             Ok(value) => value,
             Err(error) => {
-                report(&error);
+                config.diagnostics(&error.source_map, Some(&error.error));
                 return Ok(ExitCode::FAILURE);
             }
         };
         if let Some(init) = &initialized {
             job.diagnostics += init.diagnostics;
             if number == 1 {
-                super::report_project_diagnostics(&init.map, None);
+                config.diagnostics(&init.map, None);
             }
         }
         if let Some(passes) = &mut passes {
             if job.diagnostics != 0 {
-                super::report_project_diagnostics(&job.map, None);
+                config.diagnostics(&job.map, None);
                 return Err(format!(
                     "pass {number} reported TeX errors, preserving previous outputs"
                 )
@@ -517,19 +653,19 @@ pub(super) fn run(
                 let dvi = match job.render_dvi(&engine) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        super::report_project_diagnostics(&job.map, Some(&error));
+                        config.diagnostics(&job.map, Some(&error));
                         return Ok(ExitCode::FAILURE);
                     }
                 };
                 drop(engine);
-                super::report_project_diagnostics(&job.map, None);
+                config.diagnostics(&job.map, None);
                 (dvi, String::new())
             }
             Target::Pdf(paint) => {
                 let render_data = match job.prepare_render_data(&engine) {
                     Ok(data) => data,
                     Err(error) => {
-                        super::report_project_diagnostics(&job.map, Some(&error));
+                        config.diagnostics(&job.map, Some(&error));
                         return Ok(ExitCode::FAILURE);
                     }
                 };
@@ -541,14 +677,18 @@ pub(super) fn run(
                     provider,
                     LocalFiles::read_pdf_resource,
                 );
-                super::report_project_diagnostics(&job.map, None);
+                config.diagnostics(&job.map, None);
                 let painted = match painted {
                     Ok(painted) => painted,
                     Err(SourcePaintError::Pdf {
                         message,
                         origin: Some(origin),
                     }) => {
-                        super::report_project_error(&job.map, &job.map.error(origin, message));
+                        super::report_messages(
+                            &job.map,
+                            [(&job.map.error(origin, message), "error")],
+                            config.verbose,
+                        );
                         return Ok(ExitCode::FAILURE);
                     }
                     Err(
@@ -579,19 +719,31 @@ pub(super) fn run(
             &job.map,
             Some(latech_host::PrimaryOutput::Last(&bytes)),
         )?;
-        if passes.is_some() {
-            let unit = if number == 1 { "pass" } else { "passes" };
-            println!("Auxiliary files stable after {number} {unit}.");
+        if config.build && !config.verbose {
+            let pages = job.pages.pages().len();
+            println!(
+                "Wrote {} ({} {}, {} {}).",
+                config.output.display(),
+                pages,
+                if pages == 1 { "page" } else { "pages" },
+                number,
+                if number == 1 { "pass" } else { "passes" }
+            );
+        } else {
+            if passes.is_some() {
+                let unit = if number == 1 { "pass" } else { "passes" };
+                println!("Auxiliary files stable after {number} {unit}.");
+            }
+            println!(
+                "Compiled {} executed source page(s) to {} ({} bytes; {font_summary}{} paragraph(s), {} line(s), {} generated file(s))",
+                job.pages.pages().len(),
+                config.output.display(),
+                bytes.len(),
+                job.paragraphs.paragraphs,
+                job.paragraphs.lines,
+                job.map.generated_files.len()
+            );
         }
-        println!(
-            "Compiled {} executed source page(s) to {} ({} bytes; {font_summary}{} paragraph(s), {} line(s), {} generated file(s))",
-            job.pages.pages().len(),
-            config.output.display(),
-            bytes.len(),
-            job.paragraphs.paragraphs,
-            job.paragraphs.lines,
-            job.map.generated_files.len()
-        );
         return Ok(if job.diagnostics == 0 {
             ExitCode::SUCCESS
         } else {

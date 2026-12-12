@@ -22,8 +22,8 @@
         <a class="quiet-action lab-link" href="/fast/">
           <span>Fast Math</span><span data-icon="arrowUpRight"></span>
         </a>
-        <button class="secondary-button" id="open-examples" type="button" aria-haspopup="dialog">
-          <span data-icon="book"></span><span>Examples</span>
+        <button class="secondary-button" id="open-projects" type="button" aria-haspopup="dialog">
+          <span data-icon="folder"></span><span>Projects</span>
         </button>
       </div>
     </div>
@@ -172,13 +172,23 @@
     <noscript><p class="noscript">Enable JavaScript to edit and compile LaTeX in the workbench.</p></noscript>
   </main>
 
-  <dialog id="examples-dialog" aria-labelledby="examples-heading">
+  <dialog id="projects-dialog" aria-labelledby="projects-heading">
     <div class="dialog-heading">
-      <h2 id="examples-heading">Example projects</h2>
-      <form method="dialog"><button class="icon-button" title="Close examples" aria-label="Close examples"><span data-icon="close"></span></button></form>
+      <h2 id="projects-heading">Projects</h2>
+      <form method="dialog"><button class="icon-button" title="Close projects" aria-label="Close projects"><span data-icon="close"></span></button></form>
     </div>
-    <div class="examples-list" id="examples-list"></div>
-    <p class="dialog-note">The browser article profile supports a subset of LaTeX. The compiler reports unsupported commands.</p>
+    <p class="form-error" id="project-feedback" role="status"></p>
+    <div id="project-choices">
+      <button class="primary-button" id="open-folder" type="button">
+        <span data-icon="folder"></span>Open project folder
+      </button>
+      <input type="file" id="project-folder" webkitdirectory multiple hidden>
+      <p class="dialog-note">Edit a browser copy of your TeX files, bibliography and figures. The originals stay unchanged.</p>
+      <div class="examples-list" id="saved-projects"></div>
+      <h3>Examples</h3>
+      <div class="examples-list" id="examples-list"></div>
+    </div>
+    <p class="dialog-note">Browser article supports a subset of LaTeX. Use Source format for figures and BibTeX.</p>
   </dialog>
 
   <dialog id="file-dialog" aria-labelledby="file-dialog-heading">

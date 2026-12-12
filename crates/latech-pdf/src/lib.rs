@@ -190,7 +190,7 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
     if page_count > (u32::MAX as usize - 8) / 2 {
         return Err("too many pages for PDF object numbering".into());
     }
-    let mut pdf = Pdf::new(PdfSettings::default());
+    let mut pdf = Pdf::new(&PdfSettings::default());
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut pages = Vec::new();
     put!(pages, "<< /Type /Pages /Count {} /Kids [", page_count);
@@ -600,8 +600,11 @@ fn pdf_name_bytes(name: &[u8]) -> String {
 
 const OBJECTS_PER_STREAM: usize = 100;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct PdfSettings {
+    catalog: Option<Box<latech_core::pdf_catalog::PdfCatalog>>,
+    info: Option<Box<latech_core::PdfInfo>>,
+    outlines: Vec<latech_core::PdfOutline>,
     version: Option<PdfVersion>,
     object_compression: PdfObjectCompression,
     final_compression: PdfStreamCompression,
@@ -630,7 +633,7 @@ struct Pdf {
 }
 
 impl Pdf {
-    fn new(settings: PdfSettings) -> Self {
+    fn new(settings: &PdfSettings) -> Self {
         Self {
             version: settings.version.unwrap_or(PdfVersion::V1_7),
             exact_version: settings.version.is_some(),
@@ -880,7 +883,7 @@ fn file_identifier(bytes: &[u8]) -> [u8; 16] {
 
 /// A one-page backend smoke example using a standard PDF font.
 pub fn demo_pdf() -> Vec<u8> {
-    let mut pdf = Pdf::new(PdfSettings::default());
+    let mut pdf = Pdf::new(&PdfSettings::default());
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     pdf.object(2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>\n");
     pdf.object(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\n");

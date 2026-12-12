@@ -4,6 +4,7 @@
 use super::{
     BodyItem, CatCode, Key, Macro, Meaning, Origin, Primitive, SourceMap, Span, TexToken,
     TexTokenKind,
+    runtime::{PDFTEX_COMPARISONS, PDFTEX_FORMS, PDFTEX_IDENTITY},
 };
 use std::{cell::Cell, collections::HashMap, hash::Hash, mem::size_of, rc::Rc};
 
@@ -525,33 +526,39 @@ impl<'a> Decoder<'a> {
         Ok(Origin { span, expansion })
     }
     pub(crate) fn validate_origin(&self, value: Origin) -> Result<()> {
-        if value.span.start > value.span.end
-            || value
-                .expansion
-                .is_some_and(|id| id as usize >= self.source_map.expansions.len())
+        if value
+            .expansion
+            .is_some_and(|id| id as usize >= self.source_map.expansions.len())
+            || !self.valid_source_span(value.span)
         {
             return self.fail("invalid source origin");
+        }
+        Ok(())
+    }
+    pub(crate) fn valid_source_span(&self, span: Span) -> bool {
+        if span.start > span.end {
+            return false;
         }
         let sources = &self.source_map.sources;
         let contains = |index: usize| {
             sources.get(index).is_some_and(|source| {
-                source.span.start <= value.span.start && value.span.end <= source.span.end
+                source.span.start <= span.start && span.end <= source.span.end
             })
         };
         // Expansion traces alternate between call and definition sources.
         let [first, second] = self.recent_sources.get();
         if contains(first) || contains(second) {
-            return Ok(());
+            return true;
         }
         let Some(index) = sources
-            .partition_point(|source| source.span.start <= value.span.start)
+            .partition_point(|source| source.span.start <= span.start)
             .checked_sub(1)
             .filter(|&index| contains(index))
         else {
-            return self.fail("invalid source origin");
+            return false;
         };
         self.recent_sources.set([index, first]);
-        Ok(())
+        true
     }
     pub(crate) fn origin(&mut self) -> Result<Origin> {
         let value = self.raw_origin()?;
@@ -678,10 +685,11 @@ impl<'a> Decoder<'a> {
             return self.fail("frozen alignment template has a public primitive label");
         }
         let name = self.name_id()?;
-        if let Primitive::Runtime(command) = primitive
-            && let Some(&(canonical, _)) = super::runtime::PDFTEX_IDENTITY
-                .iter()
-                .find(|&&(_, item)| item == command)
+        if let Some(&(canonical, _)) = PDFTEX_IDENTITY
+            .iter()
+            .chain(&PDFTEX_COMPARISONS)
+            .chain(&PDFTEX_FORMS)
+            .find(|&&(_, item)| item == primitive)
             && (self.source_map.names[name as usize] != canonical
                 || self.primitives[index] == PrimitiveUse::Labelled)
         {
@@ -695,6 +703,8 @@ impl<'a> Decoder<'a> {
     // and active aliases follow it. Validate their union once all are decoded.
     pub(super) fn validate_primitive_labels(&self, mode: super::TexInputMode) -> Result<()> {
         let mut identity = 0;
+        let mut comparisons = 0;
+        let mut forms = 0;
         for &(opcode, primitive) in opcodes::CATALOGUE {
             let usage = self.primitives[opcode as usize];
             if (opcode <= opcodes::LAST_REQUIRED_OPCODE || usage == PrimitiveUse::Referenced)
@@ -708,17 +718,26 @@ impl<'a> Decoder<'a> {
             {
                 return self.fail("primitive has no registered diagnostic label");
             }
-            if usage == PrimitiveUse::Labelled
-                && let Primitive::Runtime(command) = primitive
-                && super::runtime::PDFTEX_IDENTITY
+            if usage == PrimitiveUse::Labelled {
+                if PDFTEX_IDENTITY.iter().any(|&(_, item)| item == primitive) {
+                    identity += 1;
+                }
+                if PDFTEX_COMPARISONS
                     .iter()
-                    .any(|&(_, item)| item == command)
-            {
-                identity += 1;
+                    .any(|&(_, item)| item == primitive)
+                {
+                    comparisons += 1;
+                }
+                if PDFTEX_FORMS.iter().any(|&(_, item)| item == primitive) {
+                    forms += 1;
+                }
             }
         }
-        if identity != 0
-            && (identity != super::runtime::PDFTEX_IDENTITY.len()
+        // Each extension group is absent from captures made before its introduction.
+        if (identity != 0 || comparisons != 0 || forms != 0)
+            && (identity != PDFTEX_IDENTITY.len()
+                || (comparisons != 0 && comparisons != PDFTEX_COMPARISONS.len())
+                || (forms != 0 && forms != PDFTEX_FORMS.len())
                 || mode != super::TexInputMode::ClassicBytes)
         {
             return self.fail("inconsistent pdfTeX compatibility metadata");

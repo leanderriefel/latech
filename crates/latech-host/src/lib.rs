@@ -25,13 +25,38 @@ pub use texmf::{TexLiveTree, TexLiveTreeStatistics};
 
 fn output_identity(path: &Path) -> Result<PathBuf, String> {
     let path = identity(path)?;
+    resolve_output_parent(&path)
+}
+
+fn resolve_output_parent(path: &Path) -> Result<PathBuf, String> {
     let Some(filename) = path.file_name() else {
         return Err(format!("output path has no filename: {}", path.display()));
     };
     let parent = path
         .parent()
         .ok_or_else(|| format!("output path has no parent: {}", path.display()))?;
-    Ok(fs::canonicalize(parent).map_or(path.clone(), |parent| parent.join(filename)))
+    Ok(identity(parent)?.join(filename))
+}
+
+// TeX stores this path as the destination itself. Following a final symlink
+// here would give publication the target's name and hide the link.
+fn stream_destination(path: &Path) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let path = resolve_output_parent(&absolute)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_symlink() => Err(format!(
+            "output path is a symbolic link: {}",
+            path.display()
+        )),
+        // Existing Windows files must keep the same spelling as loaded inputs,
+        // including short names and non-ASCII case aliases.
+        #[cfg(windows)]
+        Ok(_) => identity(&path),
+        Err(error) if !missing_input(&error, &path) => {
+            Err(format!("cannot inspect output {}: {error}", path.display()))
+        }
+        _ => Ok(path),
+    }
 }
 
 fn same_identity(left: &Path, right: &Path) -> bool {
@@ -57,6 +82,7 @@ pub struct LocalFiles {
     binary_cache: HashMap<PathBuf, Rc<[u8]>>,
     managed_outputs: HashSet<PathBuf>,
     initialization_outputs: HashSet<PathBuf>,
+    intermediate_root: Option<PathBuf>,
 }
 
 const MAX_BINARY_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -117,6 +143,7 @@ impl LocalFiles {
             binary_cache: HashMap::new(),
             managed_outputs: HashSet::new(),
             initialization_outputs: HashSet::new(),
+            intermediate_root: None,
         }
     }
     /// Start a local lookup with the same normalized text overlays.
@@ -142,16 +169,22 @@ impl LocalFiles {
             self.texmf_trees.push(tree);
         }
     }
+    /// Enable included chapter AUX feedback for a PDF-only multi-pass build.
+    /// Use BuildInputs for every pass so intermediate streams cannot be published.
+    pub fn keep_intermediates_in_memory(&mut self) {
+        self.intermediate_root = self.roots.first().cloned();
+    }
     /// Declare one exact local job artifact as replaceable after source input.
     /// An absent path is resolved through its existing parent directory, so
     /// symlinked parents cannot produce a second policy identity.
     pub fn manage_output(&mut self, path: &Path) -> Result<(), String> {
-        self.managed_outputs.insert(output_identity(path)?);
+        self.managed_outputs.insert(stream_destination(path)?);
         Ok(())
     }
     /// Permit a document to consume and replace a staged initialization file.
     pub fn manage_initialization_output(&mut self, path: &Path) -> Result<(), String> {
-        self.initialization_outputs.insert(output_identity(path)?);
+        self.initialization_outputs
+            .insert(stream_destination(path)?);
         Ok(())
     }
     pub fn overlay(&mut self, path: &Path, text: impl Into<Rc<str>>) -> Result<(), String> {
@@ -183,6 +216,7 @@ impl LocalFiles {
             overlays: self.overlays.clone(),
             managed_outputs: self.managed_outputs.clone(),
             initialization_outputs: self.initialization_outputs.clone(),
+            intermediate_root: self.intermediate_root.clone(),
             cache: HashMap::new(),
             binary_cache: HashMap::new(),
         };
@@ -521,7 +555,8 @@ impl LocalFiles {
             }
         }
         let kind = match lookup {
-            BinaryLookup::Resource => Some(TreeInputKind::Tfm),
+            BinaryLookup::Resource => texmf::metadata_kind(requested_name)
+                .filter(|kind| matches!(kind, TreeInputKind::Tfm | TreeInputKind::Image)),
             BinaryLookup::File => texmf::metadata_kind(requested_name),
             BinaryLookup::LocalFile => None,
         };
@@ -537,14 +572,19 @@ impl LocalFiles {
         Ok(None)
     }
 }
+fn is_chapter_aux(root: Option<&Path>, path: &Path) -> bool {
+    root.is_some_and(|root| path.starts_with(root) && path.extension().is_some_and(|s| s == "aux"))
+}
+
 impl InputProvider for LocalFiles {
     fn managed_output(&mut self, path: &str) -> Result<bool, String> {
-        let path = output_identity(Path::new(path))?;
-        Ok(self
-            .managed_outputs
-            .iter()
-            .chain(&self.initialization_outputs)
-            .any(|managed| same_identity(managed, &path)))
+        let path = stream_destination(Path::new(path))?;
+        Ok(is_chapter_aux(self.intermediate_root.as_deref(), &path)
+            || self
+                .managed_outputs
+                .iter()
+                .chain(&self.initialization_outputs)
+                .any(|managed| same_identity(managed, &path)))
     }
     fn managed_output_path(
         &mut self,
@@ -571,7 +611,7 @@ impl InputProvider for LocalFiles {
         if null_device_name(requested) {
             return Err("output to a host null device is unsupported".into());
         }
-        let path = output_identity(&lookup_path(
+        let path = stream_destination(&lookup_path(
             Path::new(root).parent().unwrap_or(Path::new(".")),
             Path::new(requested),
         ))?;

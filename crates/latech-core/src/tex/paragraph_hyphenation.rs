@@ -134,6 +134,7 @@ impl TexEngine<'_> {
                 | BoxNode::Special(_)
                 | BoxNode::Image { .. }
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfLink { .. }
                 | BoxNode::DeferredOutput(_) => {}
                 node if node.is_text_direction() => {}
                 _ => return Ok(None),
@@ -259,6 +260,7 @@ impl TexEngine<'_> {
                 | BoxNode::Special(_)
                 | BoxNode::Image { .. }
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::DeferredOutput(_) => break,
                 node if node.is_text_direction() => break,

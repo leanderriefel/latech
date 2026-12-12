@@ -639,6 +639,7 @@ impl State {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::PdfGraphics { .. }
+            | BoxNode::PdfLink { .. }
             | BoxNode::Language { .. } => {}
             BoxNode::Discretionary { .. } => {
                 return Err(failure(
@@ -786,6 +787,7 @@ pub(super) fn node_type(node: &BoxNode) -> i64 {
         BoxNode::DeferredOutput(_)
         | BoxNode::Special(_)
         | BoxNode::PdfGraphics { .. }
+        | BoxNode::PdfLink { .. }
         | BoxNode::Language { .. }
         | BoxNode::Image { .. } => 9,
         BoxNode::Glue { .. } => 11,
@@ -804,6 +806,7 @@ fn precedes_break(node: &BoxNode) -> bool {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::PdfGraphics { .. }
+            | BoxNode::PdfLink { .. }
             | BoxNode::Language { .. }
             | BoxNode::Image { .. }
     )
@@ -824,6 +827,7 @@ fn node_origin(node: &BoxNode) -> Origin {
         | BoxNode::Language { origin, .. }
         | BoxNode::Image { origin, .. }
         | BoxNode::PdfGraphics { origin, .. }
+        | BoxNode::PdfLink { origin, .. }
         | BoxNode::MathBoundary { origin, .. } => *origin,
         BoxNode::DeferredOutput(value) => value.origin(),
         BoxNode::Special(value) => value.origin,

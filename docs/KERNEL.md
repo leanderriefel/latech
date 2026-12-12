@@ -186,6 +186,12 @@ executes unmodified `pdflatex.ini` with Babel and the installed multilingual
 patterns. Capturing with `--pdftex-compat` lets expl3 select the PDF driver
 without changes to an ordinary article. The real kernel's startup hook and
 a metadata job also execute successfully in memory.
+
+The default `build` command uses that driver for installed classes and
+packages. The Greek Babel sample exercises TeX's numbered `\read` behavior.
+An unmatched end-group character ends the returned value. The scanner
+continues checking the rest of the line for invalid characters and outer
+control sequences. This applies even when error recovery is disabled.
 In a separate restored job, the actual kernel loads a custom class through
 `\documentclass`, processes declared/default/requested options and runs its
 end-of-class hook. Unchanged installed `iftex.sty`, `keyval.sty`, `amsgen.sty`,

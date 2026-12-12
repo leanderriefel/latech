@@ -204,7 +204,11 @@ impl<'a> Scan<'a> {
                 NodeKind::Command => {
                     let token = self.tree.tokens[index];
                     let command = token_text(self.source, token);
-                    scope.pending = if text_argument(command) {
+                    // A standalone group after \makeatother is ordinary text,
+                    // even when it contains a complete table environment.
+                    scope.pending = if category_switch(command) && !redefined.contains(command) {
+                        Pending::None
+                    } else if text_argument(command) {
                         Pending::Text
                     } else {
                         Pending::Opaque
@@ -227,11 +231,12 @@ impl<'a> Scan<'a> {
                         if let Some(name) = self.command_text(target) {
                             if command == "\\newif" {
                                 custom_conditionals.insert(name);
-                            } else if let Some(role) = Command::new(name)
-                                && is_definition(command)
-                            {
-                                redefined.insert(name);
-                                result.uncertain |= role.defines();
+                            } else if is_definition(command) {
+                                let role = Command::new(name);
+                                if role.is_some() || category_switch(name) {
+                                    redefined.insert(name);
+                                }
+                                result.uncertain |= role.is_some_and(Command::defines);
                             }
                         }
                         if matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef") {
@@ -567,6 +572,10 @@ fn unsupported_resources(command: &str) -> bool {
         command,
         "\\addglobalbib" | "\\addsectionbib" | "\\defbibentryset"
     )
+}
+
+fn category_switch(command: &str) -> bool {
+    matches!(command, "\\makeatletter" | "\\makeatother")
 }
 
 fn text_argument(command: &str) -> bool {

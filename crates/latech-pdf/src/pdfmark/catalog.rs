@@ -1,41 +1,15 @@
-use super::{Destination, View, string, structure::ObjectName, text::decode_text_string};
+use super::{
+    Destination, MarkWriter, View, string,
+    structure::{
+        CatalogLinks, DirectOrNamed, NumberTreeContents, NumberTreeNode, NumberTreeValue,
+        ObjectName, PageLabel, PageLabelStyle,
+    },
+    text::{PdfTextString, decode_text_string},
+};
+use latech_core::pdf_catalog::{OpenAction as NativeAction, PdfCatalog};
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Clone, Copy)]
-pub(crate) enum PageMode {
-    UseNone,
-    UseOutlines,
-    UseThumbs,
-    FullScreen,
-    UseOc,
-    UseAttachments,
-}
-
-impl PageMode {
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::UseNone,
-            Self::UseOutlines,
-            Self::UseThumbs,
-            Self::FullScreen,
-            Self::UseOc,
-            Self::UseAttachments,
-        ]
-        .into_iter()
-        .find(|mode| mode.name() == name)
-    }
-
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::UseNone => "UseNone",
-            Self::UseOutlines => "UseOutlines",
-            Self::UseThumbs => "UseThumbs",
-            Self::FullScreen => "FullScreen",
-            Self::UseOc => "UseOC",
-            Self::UseAttachments => "UseAttachments",
-        }
-    }
-}
+pub(crate) use latech_core::pdf_catalog::PageMode;
 
 pub(crate) enum OpenAction {
     Page(Destination),
@@ -228,4 +202,75 @@ fn alphanumeric(tag: &str, minimum: usize) -> bool {
 fn private_use<'a>(mut subtags: impl Iterator<Item = &'a str>) -> bool {
     subtags.next().is_some_and(|tag| alphanumeric(tag, 1))
         && subtags.all(|tag| alphanumeric(tag, 1))
+}
+
+impl MarkWriter {
+    pub(super) fn apply_catalog(&mut self, catalog: &PdfCatalog) -> Result<(), String> {
+        if let Some(mode) = catalog.page_mode
+            && self.view.mode.replace(mode).is_some()
+        {
+            return Err("duplicate catalog /PageMode".into());
+        }
+        if let Some(language) = &catalog.language {
+            if self.language.is_some() {
+                return Err("duplicate catalog /Lang".into());
+            }
+            self.language = Some(DocumentLanguage::from_pdf_text(language)?);
+        }
+        if let Some(action) = &catalog.open_action {
+            if self.view.open_action.is_some() {
+                return Err("duplicate catalog /OpenAction".into());
+            }
+            let destination = match action {
+                NativeAction::Page { index, view } => GoToDestination::Page(Destination {
+                    page_index: *index,
+                    view: View::Start(view.clone()),
+                }),
+                NativeAction::Named(name) => GoToDestination::Named(name.to_vec()),
+            };
+            self.view.open_action = Some(OpenAction::GoTo(Box::new(GoToAction {
+                has_type: false,
+                destination,
+                structure: None,
+            })));
+        }
+        if let Some(labels) = &catalog.page_labels {
+            let mut rows = BTreeMap::new();
+            for label in labels {
+                let style = label
+                    .style
+                    .as_deref()
+                    .map(|name| {
+                        PageLabelStyle::from_name(name).ok_or("unsupported PDF page label /S")
+                    })
+                    .transpose()?;
+                let prefix = label
+                    .prefix
+                    .as_deref()
+                    .map(|bytes| PdfTextString::new(bytes, "PDF page label /P"))
+                    .transpose()?;
+                rows.insert(
+                    label.index,
+                    NumberTreeValue::Label(Box::new(PageLabel {
+                        has_type: label.has_type,
+                        style,
+                        prefix,
+                        start: label.start,
+                    })),
+                );
+            }
+            let tree = NumberTreeNode {
+                limits: None,
+                contents: NumberTreeContents::Nums(rows),
+            };
+            self.structure.link_catalog(CatalogLinks {
+                root: None,
+                mark_info: None,
+                metadata: None,
+                associated_files: None,
+                page_labels: Some(Box::new(DirectOrNamed::Direct(tree))),
+            })?;
+        }
+        Ok(())
+    }
 }

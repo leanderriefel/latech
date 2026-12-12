@@ -349,7 +349,7 @@ impl TexEngine<'_> {
             Command::Openin => {
                 let index = self.stream_register(origin)?;
                 self.consume_optional_equals()?;
-                let name = self.scan_filename(|engine| engine.stream_filename(origin))?;
+                let name = self.read_filename(origin, "stream filename")?;
                 self.stream_open_input(index, &name, origin)
             }
             Command::Closein => {
@@ -377,6 +377,9 @@ impl TexEngine<'_> {
                     Some(Primitive::Image(super::images::Command::Register)) => Err(self
                         .source_map
                         .error(next.origin, "\\immediate\\pdfximage is unsupported")),
+                    Some(Primitive::Image(super::images::Command::RegisterForm)) => {
+                        self.register_pdf_form(next.origin, true)
+                    }
                     _ => {
                         self.unread(next);
                         self.lookahead_frozen = frozen;
@@ -411,58 +414,6 @@ impl TexEngine<'_> {
         }
         self.recover_integer_range_error(IntegerRangeError::FileStream(index), origin)?;
         Ok(0)
-    }
-
-    fn stream_filename(&mut self, origin: Origin) -> Result<String, CompileError> {
-        let first = self
-            .next_nonspace_expanded()?
-            .ok_or_else(|| self.source_map.error(origin, "missing stream filename"))?;
-        let braced = matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup));
-        let mut quoted = false;
-        let mut text = String::new();
-        let mut next = if braced {
-            self.next_expanded_token()?.map(|(token, _)| token)
-        } else {
-            Some(first)
-        };
-        loop {
-            let Some(token) = next else {
-                if braced || quoted {
-                    return Err(self.source_map.error(origin, "unclosed stream filename"));
-                }
-                break;
-            };
-            match token.kind {
-                TexTokenKind::Character(_, CatCode::EndGroup) if braced && !quoted => break,
-                TexTokenKind::Character('"', CatCode::Other) => quoted = !quoted,
-                TexTokenKind::Space if !braced && !quoted => break,
-                TexTokenKind::Space => text.push(' '),
-                TexTokenKind::Character(
-                    ch,
-                    CatCode::Letter | CatCode::Other | CatCode::Subscript,
-                ) if ch != '\0' => text.push(ch),
-                _ if !braced && !quoted => {
-                    self.unread(token);
-                    break;
-                }
-                _ => {
-                    return Err(self.source_map.error(
-                        token.origin,
-                        "stream filename must expand to plain characters",
-                    ));
-                }
-            }
-            if text.len() > 4096 {
-                return Err(self
-                    .source_map
-                    .error(origin, "stream filename exceeds 4096 bytes"));
-            }
-            next = self.next_expanded_token()?.map(|(token, _)| token);
-        }
-        if text.is_empty() {
-            return Err(self.source_map.error(origin, "empty stream filename"));
-        }
-        self.host_filename(text, origin)
     }
 
     fn stream_output_path(&mut self, name: &str, origin: Origin) -> Result<String, CompileError> {
@@ -820,19 +771,13 @@ impl TexEngine<'_> {
                         }
                         match token.kind {
                             TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                            TexTokenKind::Character(_, CatCode::EndGroup)
-                                if depth == 0 && self.runtime.active_error_recovery().is_some() =>
-                            {
-                                // Keep scanning the tail for invalid characters and outer calls.
+                            TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
+                                // TeX ends the read here even in halt mode, but still scans
+                                // the rest of the line for invalid characters and outer calls.
                                 discarded = 1;
                                 continue;
                             }
-                            TexTokenKind::Character(_, CatCode::EndGroup) => {
-                                depth = depth.checked_sub(1).ok_or_else(|| {
-                                    self.source_map
-                                        .error(token.origin, "extra closing group in read stream")
-                                })?
-                            }
+                            TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
                             _ => {}
                         }
                         tokens.push(token);
@@ -903,7 +848,7 @@ impl TexEngine<'_> {
             Command::Openout => {
                 let index = self.stream_register(origin)?;
                 self.consume_optional_equals()?;
-                let name = self.scan_filename(|engine| engine.stream_filename(origin))?;
+                let name = self.read_filename(origin, "stream filename")?;
                 Ok(DeferredOutput::Open {
                     index: index as u8,
                     name,

@@ -8,6 +8,12 @@ use crate::{
 };
 
 impl TexFormat {
+    /// Identifies the current kernel producer for host-managed format caches.
+    /// Explicit snapshots can still be read from older compatible producers.
+    pub fn producer_id() -> &'static str {
+        env!("LATECH_NATIVE_FORMAT_PRODUCER")
+    }
+
     /// Encode the snapshot with its original capture provenance and its
     /// selected replay profile, using the current native wire version.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
@@ -555,6 +561,7 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
     let trace_bytes = ExpansionTraces::decode_budget(count);
     reader.claim(trace_bytes)?;
     let mut expansions = ExpansionTraces::with_capacity(count)?;
+    let mut valid_trace_spans = true;
     {
         let mut definitions = DefinitionIndex::default();
         for index in 0..count {
@@ -566,6 +573,10 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
             {
                 return reader.fail("non-ancestral expansion provenance edge");
             }
+            // Ancestry already bounds both parent IDs. Check spans before
+            // packing, but report errors at the original source-map boundary.
+            valid_trace_spans &=
+                reader.valid_source_span(call.span) && reader.valid_source_span(definition.span);
             expansions.push(
                 ExpansionTrace {
                     call,
@@ -622,9 +633,8 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
             reader.validate_origin(origin)?;
         }
     }
-    for trace in reader.source_map.expansions.iter() {
-        reader.validate_origin(trace.call)?;
-        reader.validate_origin(trace.definition)?;
+    if !valid_trace_spans {
+        return reader.fail("invalid source origin");
     }
     Ok(())
 }

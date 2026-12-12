@@ -104,14 +104,21 @@ impl<'a> ImportObjectView<'a> {
         output
             .try_reserve(self.object.encoded_size)
             .map_err(|_| "could not allocate encoded PDF import object")?;
+        let resolve = |slot: &ImportSlot| {
+            destinations
+                .get(slot.index())
+                .copied()
+                .filter(|&id| id != 0)
+                .ok_or_else(|| "missing destination ID for imported PDF object".to_owned())
+        };
         match &self.object.body {
             ImportBody::Plain(value) => {
-                encode_value(value, destinations, output)?;
+                encode_value(value, resolve, output)?;
                 output.push(b'\n');
                 Ok(EncodedBody::Plain)
             }
             ImportBody::Stream { dictionary, bytes } => {
-                encode_entries(dictionary, destinations, output)?;
+                encode_entries(dictionary, resolve, output)?;
                 Ok(EncodedBody::Stream(bytes.bytes()))
             }
         }
@@ -391,23 +398,23 @@ fn value_size(value: &Value<ImportSlot>) -> usize {
     }
 }
 
-fn encode_entries(
-    dictionary: &Dictionary<ImportSlot>,
-    destinations: &[u32],
+pub(super) fn encode_entries<R>(
+    dictionary: &Dictionary<R>,
+    resolve: impl Fn(&R) -> PdfResult<u32> + Copy,
     out: &mut Vec<u8>,
 ) -> PdfResult<()> {
     for (key, value) in dictionary.entries() {
         out.push(b' ');
         encode_name(key, out);
         out.push(b' ');
-        encode_value(value, destinations, out)?;
+        encode_value(value, resolve, out)?;
     }
     Ok(())
 }
 
-fn encode_value(
-    value: &Value<ImportSlot>,
-    destinations: &[u32],
+pub(super) fn encode_value<R>(
+    value: &Value<R>,
+    resolve: impl Fn(&R) -> PdfResult<u32> + Copy,
     out: &mut Vec<u8>,
 ) -> PdfResult<()> {
     match value {
@@ -430,21 +437,17 @@ fn encode_value(
                 if index != 0 {
                     out.push(b' ');
                 }
-                encode_value(value, destinations, out)?;
+                encode_value(value, resolve, out)?;
             }
             out.push(b']');
         }
         Value::Dict(dictionary) => {
             out.extend_from_slice(b"<<");
-            encode_entries(dictionary, destinations, out)?;
+            encode_entries(dictionary, resolve, out)?;
             out.extend_from_slice(b" >>");
         }
         Value::Ref(slot) => {
-            let id = destinations
-                .get(slot.index())
-                .copied()
-                .filter(|&id| id != 0)
-                .ok_or("missing destination ID for imported PDF object")?;
+            let id = resolve(slot)?;
             write!(out, "{id} 0 R").expect("write to Vec");
         }
     }

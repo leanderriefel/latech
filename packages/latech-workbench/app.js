@@ -1,7 +1,10 @@
 import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
-import {activeExample, canonicalPath, checkPathAvailable, examples, fileName, fileTree, openProject, saveProject} from "./ui/project.js";
+import {
+  canonicalPath, checkPathAvailable, examples, fileName, fileTree, forgetFolder, openProject, readProjectFolder,
+  savedFolders, saveProject, sourceExtensions,
+} from "./ui/project.js";
 import {
   forgetBundle, nextSourceJournal, readSourceBundle, reopenBundle, saveBundle, savedBundles, sourceJob, sourcePassMode,
 } from "./ui/source-bundle.js";
@@ -12,16 +15,23 @@ const profileSelect = byId("build-profile");
 const passSelect = byId("source-passes");
 const compileButton = byId("compile");
 const fileMenu = byId("file-menu");
-const examplesDialog = byId("examples-dialog");
+const projectsDialog = byId("projects-dialog");
+const projectFeedback = byId("project-feedback");
 const fileDialog = byId("file-dialog");
 const deleteDialog = byId("delete-dialog");
 const bundleDialog = byId("bundle-dialog");
 const savedSelect = byId("saved-bundles");
 const filePath = byId("file-path");
-const sourceExtensions = /\.(?:tex|sty|cls|bib|ltx|def|cfg|clo|bst|txt|fd|dtx|ins)$/i;
 const profileNames = {article: "Browser article", "source-format": "Source format"};
 
-let project = openProject(activeExample());
+let project;
+let restoreError;
+try {
+  project = await openProject();
+} catch (error) {
+  restoreError = error;
+  project = await openProject(examples[0].id);
+}
 const collapsedFolders = new Set();
 let workerModule;
 let engine;
@@ -44,6 +54,7 @@ let buildRequest = 0;
 let analysisRequest = 0;
 let analysisTimer;
 let storageTimer;
+let unsaved = false;
 let analysis = {diagnostics: [], pending: false, error: false};
 let compilerDiagnostics = [];
 let renamingPath = null;
@@ -172,12 +183,31 @@ async function probeEngine() {
   }
 }
 
+function storageStatus(saved) {
+  byId("storage-status").textContent = !saved ? "Browser storage unavailable" :
+    project.missingFigures ? "Sources saved · Figures unavailable" : "Saved in this browser";
+}
+
 function storeProject() {
   clearTimeout(storageTimer);
-  byId("storage-status").textContent = saveProject(project) ? "Saved in this browser" : "Browser storage unavailable";
+  const saved = saveProject(project);
+  if (saved) {
+    unsaved = false;
+    window.removeEventListener("beforeunload", protectEdits);
+  }
+  storageStatus(saved);
+  return saved;
+}
+
+function protectEdits(event) {
+  if (storeProject()) return;
+  event.preventDefault();
+  event.returnValue = true;
 }
 
 function saveSoon() {
+  unsaved = true;
+  window.addEventListener("beforeunload", protectEdits);
   clearTimeout(storageTimer);
   byId("storage-status").textContent = "Saving…";
   storageTimer = setTimeout(storeProject, 240);
@@ -282,11 +312,24 @@ function treeFile({path, name}) {
   const select = document.createElement("button");
   select.type = "button";
   select.className = "tree-file";
+  const figure = project.figures.get(path);
   select.title = path;
-  if (path === project.active) select.setAttribute("aria-current", "true");
-  select.append(fileIcon(path), textNode("span", name, "tree-name"));
+  if (figure === null) {
+    select.disabled = true;
+    select.title = "Figure unavailable. Choose the original folder again to recover " + path + ".";
+    select.append(icon("warning"));
+  } else if (figure) {
+    select.title = "Download " + path;
+    select.append(icon("download"));
+    select.setAttribute("aria-label", select.title);
+    select.addEventListener("click", () => download(path, new Blob([figure])));
+  } else {
+    select.append(fileIcon(path));
+    if (path === project.active) select.setAttribute("aria-current", "true");
+    select.addEventListener("click", () => openFile(path, true));
+  }
+  select.append(textNode("span", name, "tree-name"));
   if (path === project.root) select.append(textNode("span", "Root", "root-marker"));
-  select.addEventListener("click", () => openFile(path, true));
   item.append(select);
   return item;
 }
@@ -323,10 +366,15 @@ function treeList(tree, parent = "") {
   return list;
 }
 
+function renderTree() {
+  const entries = new Map([...project.files, ...project.figures]);
+  byId("file-count").textContent = entries.size + (entries.size === 1 ? " file" : " files");
+  byId("file-tree").replaceChildren(treeList(fileTree(entries)));
+}
+
 function renderProject() {
   byId("project-name").textContent = project.name;
-  byId("file-count").textContent = project.files.size + (project.files.size === 1 ? " file" : " files");
-  byId("file-tree").replaceChildren(treeList(fileTree(project.files)));
+  renderTree();
   byId("active-path").textContent = project.active;
   byId("active-path").title = project.active;
   byId("delete-file").disabled = project.files.size < 2;
@@ -641,11 +689,9 @@ async function loadBundle(read) {
   }
 }
 
-function selectExample(example) {
-  examplesDialog.close();
-  if (project.id === example.id) return;
-  storeProject();
-  project = openProject(example);
+function selectProject(next) {
+  projectsDialog.close();
+  project = next;
   revision = 0;
   clearBuild();
   collapsedFolders.clear();
@@ -653,27 +699,81 @@ function selectExample(example) {
   setPane("source");
   setOutput("problems");
   renderProject();
-  storeProject();
+  storageStatus(true);
   scheduleAnalysis();
   renderBuild();
   void compile();
 }
 
-function showExamples() {
-  const choices = examples.map(example => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "example-choice";
-    const current = example.id === project.id;
-    if (current) button.setAttribute("aria-current", "true");
-    const description = document.createElement("span");
-    description.append(textNode("strong", example.name), textNode("small", example.description));
-    button.append(icon("paper"), description, icon(current ? "check" : "next"));
-    button.addEventListener("click", () => selectExample(example));
-    return button;
+async function switchProject(id, selected) {
+  if (id === project.id) return projectsDialog.close();
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  projectsDialog.addEventListener("close", cancel);
+  const choices = byId("project-choices");
+  choices.inert = true;
+  projectFeedback.textContent = "Opening project…";
+  try {
+    if (unsaved && !storeProject()) throw new Error("Could not save your edits. Free browser storage before switching projects.");
+    const next = selected ? await readProjectFolder(selected, project.profile, controller.signal) : await openProject(id);
+    if (controller.signal.aborted || !projectsDialog.open || !saveProject(next, Boolean(selected))) {
+      if (selected) await forgetFolder(next.id, next.figures.size);
+      throw new Error("Could not save this project. Free browser storage or choose a smaller folder.");
+    }
+    selectProject(next);
+  } catch (error) {
+    if (!controller.signal.aborted) projectFeedback.textContent = error.message;
+  } finally {
+    projectsDialog.removeEventListener("close", cancel);
+    choices.inert = false;
+  }
+}
+
+function projectChoice(entry, folder) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "example-choice";
+  const current = entry.id === project.id;
+  if (current) button.setAttribute("aria-current", "true");
+  const description = document.createElement("span");
+  description.append(textNode("strong", entry.name), textNode("small", entry.description));
+  button.append(icon(folder ? "folder" : "paper"), description, icon(current ? "check" : "next"));
+  button.addEventListener("click", () => switchProject(entry.id));
+  if (!folder || current) return button;
+  const row = document.createElement("div");
+  row.className = "saved-project";
+  const forget = document.createElement("button");
+  forget.type = "button";
+  forget.className = "icon-button";
+  forget.title = "Forget " + entry.name;
+  forget.setAttribute("aria-label", forget.title);
+  forget.append(icon("trash"));
+  forget.addEventListener("click", async () => {
+    if (!confirm("Forget the browser copy of " + entry.name + " and its edits? The original folder stays unchanged.")) return;
+    row.inert = true;
+    try {
+      await forgetFolder(entry.id);
+      row.remove();
+    } catch (error) {
+      row.inert = false;
+      projectFeedback.textContent = error.message;
+    }
   });
-  byId("examples-list").replaceChildren(...choices);
-  examplesDialog.showModal();
+  row.append(button, forget);
+  return row;
+}
+
+function showProjects() {
+  projectFeedback.textContent = "";
+  const saved = byId("saved-projects");
+  saved.replaceChildren();
+  try {
+    saved.replaceChildren(...savedFolders().map(entry => projectChoice(entry, true)));
+  } catch {
+    projectFeedback.textContent = "Browser storage unavailable.";
+  }
+  byId("examples-list").replaceChildren(...examples.map(example => projectChoice(example, false)));
+  projectsDialog.showModal();
 }
 
 function beginFileDialog(path) {
@@ -695,6 +795,7 @@ function addOrRename(event) {
   try {
     path = canonicalPath(filePath.value);
     checkPathAvailable(project.files, path, renamingPath);
+    checkPathAvailable(project.figures, path);
   } catch (error) {
     byId("file-form-error").textContent = error.message;
     filePath.focus();
@@ -779,6 +880,7 @@ async function importFiles(input, folder) {
     for (const [path, content] of imported) {
       try {
         checkPathAvailable(files, path);
+        checkPathAvailable(project.figures, path);
       } catch (error) {
         throw new Error(path + ". " + error.message);
       }
@@ -801,7 +903,13 @@ async function importFiles(input, folder) {
 
 installIcons();
 if (/Mac|iPhone|iPad/.test(navigator.platform)) byId("compile-shortcut").textContent = "⌘ ↵";
-byId("open-examples").addEventListener("click", showExamples);
+byId("open-projects").addEventListener("click", showProjects);
+byId("open-folder").addEventListener("click", () => byId("project-folder").click());
+byId("project-folder").addEventListener("change", ({target}) => {
+  const selected = Array.from(target.files);
+  target.value = "";
+  if (selected.length) void switchProject(null, selected);
+});
 compileButton.addEventListener("click", compile);
 profileSelect.addEventListener("change", changeProfile);
 passSelect.addEventListener("change", () => {
@@ -837,7 +945,7 @@ for (const [action, picker, folder] of [["choose-bundle-folder", "bundle-folder-
 byId("view-problems").addEventListener("click", showProblems);
 rootSelect.addEventListener("change", () => {
   setRoot(rootSelect.value);
-  byId("file-tree").replaceChildren(treeList(fileTree(project.files)));
+  renderTree();
   sourceChanged();
   status("Root file set to " + project.root + ".");
 });
@@ -881,7 +989,7 @@ document.addEventListener("keydown", event => {
   }
 });
 window.addEventListener("pagehide", event => {
-  storeProject();
+  if (unsaved) storeProject();
   if (!event.persisted) {
     if (pdf) URL.revokeObjectURL(pdf.url);
     engine?.dispose();
@@ -893,3 +1001,7 @@ storeProject();
 scheduleAnalysis();
 void probeEngine();
 void compile();
+if (restoreError) {
+  showProjects();
+  projectFeedback.textContent = restoreError.message;
+}

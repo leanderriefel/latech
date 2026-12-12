@@ -40,15 +40,27 @@ pub(super) fn conditional_type_code(primitive: Primitive, reversed: bool) -> Opt
         Primitive::Ifcsname => 19,
         Primitive::Iffontchar => 20,
         Primitive::Ifincsname => 21,
+        Primitive::Ifpdfabsnum => 23,
+        Primitive::Ifpdfabsdim => 24,
         _ => return None,
     };
     Some(if reversed { -code } else { code })
+}
+
+pub(super) fn is_conditional(primitive: Primitive) -> bool {
+    conditional_type_code(primitive, false).is_some()
+}
+
+pub(super) fn boolean_test(primitive: Primitive) -> bool {
+    primitive != Primitive::Ifcase && is_conditional(primitive)
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Comparison {
     Integer,
     Dimension,
+    AbsoluteInteger,
+    AbsoluteDimension,
 }
 
 impl TexEngine<'_> {
@@ -60,8 +72,10 @@ impl TexEngine<'_> {
         use std::cmp::Ordering;
 
         let operand = |engine: &mut Self| match kind {
-            Comparison::Integer => engine.scan_integer(origin, MissingNumber::Recover),
-            Comparison::Dimension => engine.read_dimension(origin),
+            Comparison::Integer | Comparison::AbsoluteInteger => {
+                engine.scan_integer(origin, MissingNumber::Recover)
+            }
+            Comparison::Dimension | Comparison::AbsoluteDimension => engine.read_dimension(origin),
         };
         let left = operand(self)?;
         let token = self.next_nonspace_expanded()?.ok_or_else(|| {
@@ -70,6 +84,8 @@ impl TexEngine<'_> {
                 match kind {
                     Comparison::Integer => "missing \\ifnum comparison operator",
                     Comparison::Dimension => "missing dimension comparison relation",
+                    Comparison::AbsoluteInteger => "missing \\ifpdfabsnum comparison operator",
+                    Comparison::AbsoluteDimension => "missing \\ifpdfabsdim comparison operator",
                 },
             )
         })?;
@@ -83,7 +99,14 @@ impl TexEngine<'_> {
                 Ordering::Equal
             }
         };
-        Ok(left.cmp(&operand(self)?) == relation)
+        let right = operand(self)?;
+        let order = match kind {
+            Comparison::Integer | Comparison::Dimension => left.cmp(&right),
+            Comparison::AbsoluteInteger | Comparison::AbsoluteDimension => {
+                left.unsigned_abs().cmp(&right.unsigned_abs())
+            }
+        };
+        Ok(order == relation)
     }
 
     pub(super) fn expand_conditional_delimiter(
@@ -129,8 +152,7 @@ impl TexEngine<'_> {
         // unexpandable relax meaning, even though its saved identity is an if.
         if !self.raw_noexpand
             && let Some(primitive) = primitive
-            && primitive != Primitive::Ifcase
-            && conditional_type_code(primitive, true).is_some()
+            && boolean_test(primitive)
         {
             if self.command_trace >= super::TraceLevel::Expansion {
                 self.trace_expansion(token, true)?;

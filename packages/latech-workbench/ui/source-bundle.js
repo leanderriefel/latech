@@ -1,7 +1,7 @@
 import {
   MAX_RETAINED_FORMAT_BYTES, MAX_SOURCE_BYTES, checkCaptureFields, checkSourcePasses, retainedFormatCharge,
 } from "../engine/source-request.js";
-import {canonicalPath, fileName} from "./project.js";
+import {browserStore, canonicalPath, fileName} from "./project.js";
 
 const manifestName = "latech-source.json";
 const maxManifestBytes = 1024 * 1024;
@@ -220,35 +220,8 @@ async function parseBundle(files, makeFormat) {
   };
 }
 
-async function bundleStore(mode, action) {
-  const db = await new Promise((resolve, reject) => {
-    const request = indexedDB.open("latech.workbench.bundles", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("bundles");
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-  });
-  try {
-    return await new Promise((resolve, reject) => {
-      const transaction = db.transaction("bundles", mode);
-      const request = action(transaction.objectStore("bundles"));
-      transaction.oncomplete = () => resolve(request.result);
-      transaction.onabort = () => reject(transaction.error ?? new Error("The browser canceled the storage operation."));
-    });
-  } catch (error) {
-    if (error?.name === "QuotaExceededError") {
-      throw new Error("Not enough browser storage. Forget an old copy or free space and try again.");
-    }
-    if (error?.name === "NotReadableError") {
-      throw new Error("Could not read the bundle files. Choose the original files again.");
-    }
-    throw error;
-  } finally {
-    db.close();
-  }
-}
-
 export async function savedBundles() {
-  const keys = await bundleStore("readonly", store => store.getAllKeys());
+  const keys = await browserStore("bundles", "readonly", store => store.getAllKeys());
   return keys.reverse().map(key => {
     const [saved, name, bytes] = Array.isArray(key) ? key : [];
     const label = typeof name === "string" && Number.isSafeInteger(saved) && Number.isSafeInteger(bytes)
@@ -262,15 +235,15 @@ export async function saveBundle(bundle) {
   const key = [Date.now(), bundle.name, bundle.byteLength, crypto.randomUUID()];
   const inputs = new Map();
   for (const [path, file] of bundle.inputs) inputs.set(path, file.slice());
-  await bundleStore("readwrite", store => store.add(inputs, key));
+  await browserStore("bundles", "readwrite", store => store.add(inputs, key));
 }
 
 export function forgetBundle(key) {
-  return bundleStore("readwrite", store => store.delete(key));
+  return browserStore("bundles", "readwrite", store => store.delete(key));
 }
 
 export async function reopenBundle(key) {
-  const inputs = await bundleStore("readonly", store => store.get(key));
+  const inputs = await browserStore("bundles", "readonly", store => store.get(key));
   if (inputs === undefined) throw new Error("This saved copy is gone. Choose the original files again.");
   if (!(inputs instanceof Map) || inputs.size > maxResources + 2) throw new Error("Invalid saved bundle.");
   for (const [path, blob] of inputs) {
@@ -286,7 +259,7 @@ export async function reopenBundle(key) {
 }
 
 function canRetain(bundle, project, path) {
-  return bundle.managedOutputs.has(path) && !project.files.has(path) && path !== bundle.format.path &&
+  return bundle.managedOutputs.has(path) && !project.files.has(path) && !project.figures?.has(path) && path !== bundle.format.path &&
     !Object.hasOwn(bundle.files, path) && !Object.hasOwn(bundle.binaryFiles, path);
 }
 
@@ -296,18 +269,22 @@ export function sourcePassMode({rerun, maxPasses, bibtex}) {
 }
 
 export function sourceJob(bundle, project, journal = new Map(), mode = sourcePassMode(bundle.settings)) {
-  const {root, files} = project;
+  if (project.missingFigures) throw new Error("Saved figures are unavailable. Download your edits and open the original folder again.");
+  const {root, files, figures = new Map()} = project;
   const text = new Map(Object.entries(bundle.files));
-  for (const [path, source] of files) {
-    if (text.has(path) || Object.hasOwn(bundle.binaryFiles, path)) {
+  for (const path of [...files.keys(), ...figures.keys()]) {
+    if (text.has(path) || Object.hasOwn(bundle.binaryFiles, path) || path === bundle.format.path) {
       throw new Error("Project file " + path + " also appears in the source-format bundle.");
     }
+  }
+  for (const [path, source] of files) {
     if (path !== root) text.set(path, source);
   }
   for (const [path, source] of journal) {
     if (canRetain(bundle, project, path)) text.set(path, source);
   }
   const settings = {...bundle.settings};
+  if (project.searchRoots && settings.searchRoots === undefined) settings.searchRoots = project.searchRoots;
   if (mode !== sourcePassMode(settings)) {
     delete settings.bibtex;
     delete settings.rerun;
@@ -321,13 +298,15 @@ export function sourceJob(bundle, project, journal = new Map(), mode = sourcePas
     path: root,
     source: files.get(root),
     files: Object.fromEntries(text),
-    binaryFiles: bundle.binaryFiles,
+    binaryFiles: {...bundle.binaryFiles, ...Object.fromEntries(figures)},
   };
 }
 
 function fitsSourceJob(bundle, project, files) {
-  if (bundle.resourceCount + project.files.size - 1 + files.size > maxResources) return false;
+  const figures = project.figures ?? new Map();
+  if (bundle.resourceCount + project.files.size + figures.size - 1 + files.size > maxResources) return false;
   let bytes = bundle.jobBytes;
+  for (const data of figures.values()) bytes += data.byteLength;
   for (const text of [...project.files.values(), ...files.values()]) {
     if (text.length > MAX_SOURCE_BYTES - bytes) return false;
     bytes += new Blob([text]).size;

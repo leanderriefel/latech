@@ -1,0 +1,25 @@
+\section{Results}\label{sec:results}
+Table~\ref{tab:counts} reports the measurements from Section~\ref{sec:method}.
+Equation~\eqref{eq:reduction} gives a \qty{60}{\percent} reduction at
+\qty{150}{\texpoint}. Figure~\ref{fig:lines} shows the change in line count.
+\begin{table}[htbp]
+\centering
+\caption{Observed line counts at each width.}\label{tab:counts}
+\begin{tabular}{rrr}
+\toprule
+Width (pt) & Lines & Reduction (\%) \\
+\midrule
+72 & 5 & 0 \\
+90 & 4 & 20 \\
+120 & 3 & 40 \\
+150 & 2 & 60 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure}[htbp]
+\centering
+\input{figures/lines}
+\caption{Each 12-point segment represents one line.}\label{fig:lines}
+\end{figure}
+The spacing of the width settings differs. These four observations
+do not establish a linear relationship or predict line counts for longer text.

@@ -1558,16 +1558,16 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     let width = result.width as usize;
     let height = result.height as usize;
     let rows = usize::from(options.subpixel_rows);
-    let mut critical = Vec::with_capacity(edge_count * 2);
+    // Charge both ends as before, even when adjacent edges share a vertex.
+    let endpoints = edge_count * 2;
+    budget.charge(endpoints.saturating_mul(endpoints.max(1).ilog2() as usize + 1))?;
+    let mut critical = Vec::with_capacity(endpoints);
     for (edge, _) in edges.clone() {
-        critical.push(edge.y0);
+        if critical.last() != Some(&edge.y0) {
+            critical.push(edge.y0);
+        }
         critical.push(edge.y1);
     }
-    budget.charge(
-        critical
-            .len()
-            .saturating_mul(critical.len().max(1).ilog2() as usize + 1),
-    )?;
     critical.sort_unstable_by(f32::total_cmp);
     critical.dedup();
     // Assembly parts span many rows. Charge the row filter here and sample
@@ -1587,7 +1587,8 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     let mut coverage = vec![0.0_f32; width];
     let mut crossings = Vec::<(f32, i32, Group)>::with_capacity(edge_count);
     let mut row_edges = Vec::new();
-    let mut cuts = Vec::new();
+    let mut cuts = Vec::with_capacity(rows + 1);
+    let mut vertices = critical.as_slice();
     for row in 0..height {
         coverage.fill(0.0);
         let low = origin[1] + row as f32;
@@ -1596,18 +1597,28 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         row_edges.extend(edges.clone().filter(|(edge, _)| {
             (edge.y0 <= high && edge.y1 >= low) || (edge.y1 <= high && edge.y0 >= low)
         }));
-        cuts.clear();
-        for sample in 0..=rows {
-            cuts.push(low + sample as f32 / rows as f32);
+        // Both sample heights and vertices are ordered. Merge each vertex once.
+        while let Some((&y, rest)) = vertices.split_first()
+            && y <= low
+        {
+            vertices = rest;
         }
-        let first = critical.partition_point(|value| *value <= low);
-        let last = critical.partition_point(|value| *value < high);
-        cuts.extend_from_slice(&critical[first..last]);
+        cuts.clear();
+        cuts.push(low);
+        for sample in 1..=rows {
+            let y = low + sample as f32 / rows as f32;
+            while let Some((&vertex, rest)) = vertices.split_first()
+                && vertex < y
+            {
+                cuts.push(vertex);
+                vertices = rest;
+            }
+            cuts.push(y);
+        }
         budget.charge(
             cuts.len()
                 .saturating_mul(cuts.len().max(1).ilog2() as usize + 1),
         )?;
-        cuts.sort_unstable_by(f32::total_cmp);
         cuts.dedup();
         if ASSEMBLY {
             budget.charge(cuts.len().saturating_sub(1).saturating_mul(row_edges.len()))?;
@@ -1632,17 +1643,22 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             let mut start = 0.0_f32;
             for &(x, direction, group) in &crossings {
                 if inside {
-                    let from = start.max(0.0).min(width as f32);
-                    let to = x.max(0.0).min(width as f32);
+                    let from = start.max(0.0);
+                    let to = x.min(width as f32);
                     if to > from {
-                        let first = from.floor() as usize;
-                        let last = (to.ceil() as usize).min(width);
+                        let first = from as usize;
+                        let last = to.ceil() as usize;
                         budget.charge(last - first)?;
-                        for (index, value) in coverage.iter_mut().enumerate().take(last).skip(first)
-                        {
-                            *value += (to.min(index as f32 + 1.0) - from.max(index as f32))
-                                .max(0.0)
-                                * weight;
+                        match &mut coverage[first..last] {
+                            [only] => *only += (to - from) * weight,
+                            [left, full @ .., right] => {
+                                *left += (first as f32 + 1.0 - from) * weight;
+                                for pixel in full {
+                                    *pixel += weight;
+                                }
+                                *right += (to - (last - 1) as f32) * weight;
+                            }
+                            [] => {}
                         }
                     }
                 }

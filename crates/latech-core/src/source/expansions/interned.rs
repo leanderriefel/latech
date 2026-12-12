@@ -1,21 +1,32 @@
 use super::{
-    ExpansionTrace, MAX_TRACE_BYTES, Origin, PARENT_BITS, PARENT_MASK, PackedOrigin, Span,
-    WIDE_END_BYTES, grow, limit_error,
+    ExpansionTrace, MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES, Origin, PARENT_BITS, PARENT_MASK,
+    PackedOrigin, Span, WIDE_END_BYTES, grow, limit_error,
 };
 use std::hash::{BuildHasher, RandomState};
 use std::mem::size_of;
 
 const BLOCK_LEN: usize = u64::BITS as usize;
-const ELEMENT_BYTES: [usize; 7] = [
+// Keep snapshot decoding and small jobs on the original two-row layout.
+const FIRST_REUSE_BLOCK: usize = MAX_FORMAT_TRACE_ENTRIES.div_ceil(BLOCK_LEN);
+const SITE_SLOTS: usize = 4096;
+type Capacities = [usize; 10];
+const GROWABLE: usize = 8;
+const ELEMENT_BYTES: Capacities = [
     size_of::<CompactTrace>(),
     size_of::<FullTrace>(),
     size_of::<TraceBlock>(),
     size_of::<PackedDefinition>(),
     WIDE_END_BYTES,
     WIDE_END_BYTES,
+    size_of::<RepeatedCall>(),
+    size_of::<u64>(),
+    size_of::<u32>(),
     size_of::<u32>(),
 ];
-const _: () = assert!(MAX_TRACE_BYTES / size_of::<CompactTrace>() < PARENT_MASK as usize);
+// A block of entirely repeated calls is the densest possible representation.
+const MIN_BLOCK_BYTES: usize =
+    BLOCK_LEN * size_of::<RepeatedCall>() + size_of::<TraceBlock>() + size_of::<u64>();
+const _: () = assert!(MAX_TRACE_BYTES.div_ceil(MIN_BLOCK_BYTES) * BLOCK_LEN < PARENT_MASK as usize);
 const _: () = assert!(MAX_TRACE_BYTES / size_of::<PackedDefinition>() < 1 << 24);
 
 #[derive(Default, Clone)]
@@ -26,11 +37,13 @@ pub(super) struct Arena {
     definitions: Vec<PackedDefinition>,
     call_ends: Vec<(u32, u32)>,
     definition_ends: Vec<(u32, u32)>,
+    repeated: Vec<RepeatedCall>,
+    repeat_masks: Vec<u64>,
 }
 
 impl Arena {
     pub(super) fn len(&self) -> usize {
-        self.compact.len() + self.full.len()
+        self.compact.len() + self.full.len() + self.repeated.len()
     }
 
     pub(super) fn get(&self, index: usize) -> Option<ExpansionTrace> {
@@ -49,7 +62,10 @@ impl Arena {
             count,
             count,
             count,
+            0,
+            0,
             DefinitionIndex::slots_for(count),
+            0,
         ])
         .min(MAX_TRACE_BYTES)
     }
@@ -78,35 +94,47 @@ impl Arena {
             end: definition_end,
         };
         if lookup.slots.is_empty() && !self.definitions.is_empty() {
-            self.reserve(lookup, [0; 6], budget)?;
+            self.reserve(lookup, [0; 7], budget)?;
         }
+        let index = self.len() as u32;
+        let offset = index as usize % BLOCK_LEN;
+        if !lookup.sites.is_empty()
+            && let Some(repeated) = lookup.repeated_call(self, index, call, key)
+        {
+            if offset == 0 || self.repeated.len() == self.repeated.capacity() {
+                self.reserve(lookup, [0, 0, usize::from(offset == 0), 0, 0, 0, 1], budget)?;
+                if offset == 0 {
+                    self.start_block();
+                }
+            }
+            self.repeated.push(repeated);
+            *self.repeat_masks.last_mut().expect("current repeat mask") |= 1 << offset;
+            return Ok(index);
+        }
+
         let existing = lookup.find(self, key);
         let new_definition = existing.is_none();
         let definition_id = existing.unwrap_or(self.definitions.len() as u32);
-        let index = self.len() as u32;
         let entry = CompactTrace::pack(index, call, definition_id);
-        let offset = index as usize % BLOCK_LEN;
-
-        if let Some(entry) = entry
-            && !new_definition
-            && offset != 0
-            && self.compact.len() < self.compact.capacity()
+        if offset == 0
+            || new_definition
+            || entry.is_none()
+            || self.compact.len() == self.compact.capacity()
         {
-            self.compact.push(entry);
-            return Ok(index);
+            self.reserve(
+                lookup,
+                [
+                    usize::from(entry.is_some()),
+                    usize::from(entry.is_none()),
+                    usize::from(offset == 0),
+                    usize::from(new_definition),
+                    usize::from(call_end.is_some()),
+                    usize::from(new_definition && definition_end.is_some()),
+                    0,
+                ],
+                budget,
+            )?;
         }
-        self.reserve(
-            lookup,
-            [
-                usize::from(entry.is_some()),
-                usize::from(entry.is_none()),
-                usize::from(offset == 0),
-                usize::from(new_definition),
-                usize::from(call_end.is_some()),
-                usize::from(new_definition && definition_end.is_some()),
-            ],
-            budget,
-        )?;
         if new_definition {
             self.definitions.push(definition);
             if let Some(end) = definition_end {
@@ -115,13 +143,13 @@ impl Arena {
             lookup.insert(self, key, definition_id);
         }
         if offset == 0 {
-            self.blocks.push(TraceBlock {
-                full_before: self.full.len() as u32,
-                full_mask: 0,
-            });
+            self.start_block();
         }
         if let Some(entry) = entry {
             self.compact.push(entry);
+            if !lookup.sites.is_empty() {
+                lookup.sites[site_slot(call, trace.name)] = self.compact.len() as u32;
+            }
         } else {
             if let Some(end) = call_end {
                 self.call_ends.push((index, end));
@@ -135,7 +163,18 @@ impl Arena {
         Ok(index)
     }
 
-    fn capacities(&self, lookup: &DefinitionIndex) -> [usize; 7] {
+    fn start_block(&mut self) {
+        if self.blocks.len() >= FIRST_REUSE_BLOCK {
+            self.repeat_masks.push(0);
+        }
+        self.blocks.push(TraceBlock {
+            full_before: self.full.len() as u32,
+            repeated_before: self.repeated.len() as u32,
+            full_mask: 0,
+        });
+    }
+
+    fn capacities(&self, lookup: &DefinitionIndex) -> Capacities {
         [
             self.compact.capacity(),
             self.full.capacity(),
@@ -143,17 +182,29 @@ impl Arena {
             self.definitions.capacity(),
             self.call_ends.capacity(),
             self.definition_ends.capacity(),
+            self.repeated.capacity(),
+            self.repeat_masks.capacity(),
             lookup.slots.capacity(),
+            lookup.sites.capacity(),
         ]
     }
 
     fn reserve(
         &mut self,
         lookup: &mut DefinitionIndex,
-        [compact, full, block, definition, call_end, definition_end]: [usize; 6],
+        [
+            compact,
+            full,
+            block,
+            definition,
+            call_end,
+            definition_end,
+            repeated,
+        ]: [usize; 7],
         budget: usize,
     ) -> Result<(), String> {
         let definitions_needed = self.definitions.len() + definition;
+        let masks = (self.blocks.len() + block).saturating_sub(FIRST_REUSE_BLOCK);
         let needed = [
             self.compact.len() + compact,
             self.full.len() + full,
@@ -161,7 +212,10 @@ impl Arena {
             definitions_needed,
             self.call_ends.len() + call_end,
             self.definition_ends.len() + definition_end,
+            self.repeated.len() + repeated,
+            masks,
             DefinitionIndex::slots_for(definitions_needed),
+            if masks == 0 { 0 } else { SITE_SLOTS },
         ];
         let current = self.capacities(lookup);
         if needed
@@ -179,7 +233,10 @@ impl Arena {
             definitions,
             call_ends,
             definition_ends,
+            repeated,
+            repeat_masks,
             slots,
+            sites,
         ] = desired;
         self.compact.shrink_to(compact);
         self.full.shrink_to(full);
@@ -187,6 +244,8 @@ impl Arena {
         self.definitions.shrink_to(definitions);
         self.call_ends.shrink_to(call_ends);
         self.definition_ends.shrink_to(definition_ends);
+        self.repeated.shrink_to(repeated);
+        self.repeat_masks.shrink_to(repeat_masks);
         let retained = self.capacities(lookup);
         if storage_bytes(std::array::from_fn(|i| desired[i].max(retained[i]))) > budget {
             return Err(limit_error(budget));
@@ -197,6 +256,10 @@ impl Arena {
         grow(&mut self.definitions, definitions)?;
         grow(&mut self.call_ends, call_ends)?;
         grow(&mut self.definition_ends, definition_ends)?;
+        grow(&mut self.repeated, repeated)?;
+        grow(&mut self.repeat_masks, repeat_masks)?;
+        grow(&mut lookup.sites, sites)?;
+        lookup.sites.resize(sites, 0);
         grow(&mut lookup.slots, slots)?;
         if slots > lookup.slots.len() {
             lookup.rebuild(self, slots);
@@ -205,14 +268,28 @@ impl Arena {
     }
 
     fn unpack(&self, index: usize) -> ExpansionTrace {
-        let block = self.blocks[index / BLOCK_LEN];
+        let block_index = index / BLOCK_LEN;
+        let block = self.blocks[block_index];
         let bit = 1 << (index % BLOCK_LEN);
         let mut full_before = block.full_before as usize;
         if block.full_mask != 0 {
             full_before += (block.full_mask & (bit - 1)).count_ones() as usize;
         }
         let (call, definition_id) = if block.full_mask & bit == 0 {
-            self.compact[index - full_before].unpack(index as u32)
+            let mask = if block_index < FIRST_REUSE_BLOCK {
+                0
+            } else {
+                self.repeat_masks[block_index - FIRST_REUSE_BLOCK]
+            };
+            let repeated_before =
+                block.repeated_before as usize + (mask & (bit - 1)).count_ones() as usize;
+            let compact_before = index - full_before - repeated_before;
+            let entry = if mask & bit == 0 {
+                self.compact[compact_before]
+            } else {
+                self.repeated[repeated_before].unpack(&self.compact[..compact_before])
+            };
+            entry.unpack(index as u32)
         } else {
             let full = self.full[full_before];
             (
@@ -239,7 +316,7 @@ impl Arena {
     }
 }
 
-fn storage_bytes(capacities: [usize; 7]) -> usize {
+fn storage_bytes(capacities: Capacities) -> usize {
     capacities
         .into_iter()
         .zip(ELEMENT_BYTES)
@@ -248,23 +325,23 @@ fn storage_bytes(capacities: [usize; 7]) -> usize {
 }
 
 fn capacity_plan(
-    current: [usize; 7],
-    needed: [usize; 7],
+    current: Capacities,
+    needed: Capacities,
     budget: usize,
-) -> Result<[usize; 7], String> {
+) -> Result<Capacities, String> {
     let mut next = std::array::from_fn(|i| current[i].max(needed[i]));
     let kept = storage_bytes(next);
     if kept > budget {
         let spare = budget
             .checked_sub(storage_bytes(needed))
             .ok_or_else(|| limit_error(budget))?;
-        let entries = spare / ELEMENT_BYTES[..6].iter().sum::<usize>();
-        for (next, need) in next[..6].iter_mut().zip(needed) {
-            *next = need + entries;
+        let entries = spare / ELEMENT_BYTES[..GROWABLE].iter().sum::<usize>();
+        for (next, need) in next[..GROWABLE].iter_mut().zip(needed) {
+            *next = if need == 0 { 0 } else { need + entries };
         }
     } else {
         let mut available = budget - kept;
-        for i in 0..6 {
+        for i in 0..GROWABLE {
             if needed[i] > current[i] {
                 let extra = (current[i].max(2) * 2)
                     .saturating_sub(needed[i])
@@ -280,10 +357,38 @@ fn capacity_plan(
 #[derive(Default)]
 pub(crate) struct DefinitionIndex {
     slots: Vec<u32>,
+    sites: Vec<u32>,
     hash: RandomState,
 }
 
+fn site_slot(call: PackedOrigin, name: u32) -> usize {
+    let hash = (call.start ^ name.rotate_left(11)).wrapping_mul(0x9e37_79b1);
+    (hash >> (u32::BITS - SITE_SLOTS.ilog2())) as usize
+}
+
 impl DefinitionIndex {
+    fn repeated_call(
+        &self,
+        traces: &Arena,
+        index: u32,
+        call: PackedOrigin,
+        key: DefinitionKey,
+    ) -> Option<RepeatedCall> {
+        let anchor = self.sites[site_slot(call, key.definition.name)].checked_sub(1)? as usize;
+        let back = traces.compact.len() - 1 - anchor;
+        if back > RepeatedCall::MASK as usize {
+            return None;
+        }
+        // A collision or a redefinition must fall back to the normal intern table.
+        let prior = traces.compact[anchor];
+        let id = (prior.0 >> DEFINITION_SHIFT) as u32;
+        let entry = CompactTrace::pack(index, call, id)?;
+        if prior.site() != entry.site() || traces.definition_key(id) != key {
+            return None;
+        }
+        RepeatedCall::pack(entry, back as u32)
+    }
+
     fn slots_for(definitions: usize) -> usize {
         if definitions == 0 {
             0
@@ -330,11 +435,11 @@ impl DefinitionIndex {
     }
 }
 
-// Each bit selects a full row. The count from earlier blocks and the rank
-// of that bit give both array positions without storing a second index.
+// Prefix counts and the rank of each bit give all three array positions.
 #[derive(Clone, Copy)]
 struct TraceBlock {
     full_before: u32,
+    repeated_before: u32,
     full_mask: u64,
 }
 
@@ -344,11 +449,16 @@ const DISTANCE_BITS: u32 = 15;
 const WIDTH_SHIFT: u32 = START_BITS;
 const DISTANCE_SHIFT: u32 = WIDTH_SHIFT + WIDTH_BITS;
 const DEFINITION_SHIFT: u32 = DISTANCE_SHIFT + DISTANCE_BITS;
+const DISTANCE_MASK: u64 = ((1 << DISTANCE_BITS) - 1) << DISTANCE_SHIFT;
 
 #[derive(Clone, Copy)]
 struct CompactTrace(u64);
 
 impl CompactTrace {
+    fn site(self) -> u64 {
+        self.0 & !DISTANCE_MASK
+    }
+
     fn pack(index: u32, call: PackedOrigin, definition: u32) -> Option<Self> {
         let parent = call.parent_and_width & PARENT_MASK;
         let distance = if parent == 0 {
@@ -387,6 +497,32 @@ impl CompactTrace {
     }
 }
 
+// The two 12-bit distances point to a compact row and to this call's own
+// parent. Anchors are never references, so any trace takes at most one hop.
+#[derive(Clone, Copy)]
+struct RepeatedCall([u8; 3]);
+
+impl RepeatedCall {
+    const BITS: u32 = 12;
+    const MASK: u32 = (1 << Self::BITS) - 1;
+
+    fn pack(entry: CompactTrace, back: u32) -> Option<Self> {
+        let parent = ((entry.0 & DISTANCE_MASK) >> DISTANCE_SHIFT) as u32;
+        if parent > Self::MASK {
+            return None;
+        }
+        let [a, b, c, _] = (back << Self::BITS | parent).to_le_bytes();
+        Some(Self([a, b, c]))
+    }
+
+    fn unpack(self, compact: &[CompactTrace]) -> CompactTrace {
+        let [a, b, c] = self.0;
+        let bits = u32::from_le_bytes([a, b, c, 0]);
+        let anchor = compact[compact.len() - 1 - (bits >> Self::BITS) as usize];
+        CompactTrace(anchor.site() | (u64::from(bits & Self::MASK) << DISTANCE_SHIFT))
+    }
+}
+
 // Three definition bytes leave room for the block index within the old
 // per-record storage cost, even when every call in a block takes this path.
 #[derive(Clone, Copy)]
@@ -417,7 +553,7 @@ struct PackedDefinition {
     name: u32,
 }
 
-#[derive(Clone, Copy, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct DefinitionKey {
     definition: PackedDefinition,
     end: Option<u32>,

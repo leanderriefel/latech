@@ -187,6 +187,7 @@ impl TexEngine<'_> {
         }
     }
 
+    #[inline]
     pub(super) fn check_outer_validity(
         &mut self,
         token: TexToken,
@@ -200,6 +201,15 @@ impl TexEngine<'_> {
         if self.raw_noexpand || self.raw_frozen || !self.is_outer_command(token) {
             return Ok(token);
         }
+        self.handle_forbidden_outer(token, context)
+    }
+
+    #[cold]
+    fn handle_forbidden_outer(
+        &mut self,
+        token: TexToken,
+        context: ScannerContext,
+    ) -> Result<TexToken, CompileError> {
         if self.runtime.active_error_recovery().is_some() {
             match context.status {
                 ScannerStatus::Skipping(start) => {

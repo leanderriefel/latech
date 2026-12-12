@@ -24,10 +24,15 @@ const MAX_PDF_GRAPHICS_SAVES: usize = 64;
 #[derive(Default)]
 struct ShipoutEffects {
     specials: Vec<ShippedSpecial>,
+    links: pdf_links::Page,
     pdf_saves: Vec<GraphicsSave>,
+    colors: Vec<PdfColor>,
+    forms: Vec<usize>,
+    is_form: bool,
 }
 
 struct GraphicsSave {
+    transformed: bool,
     origin: Origin,
     point: [i64; 2],
 }
@@ -35,11 +40,11 @@ struct GraphicsSave {
 impl ShipoutEffects {
     fn pdf_graphics(
         &mut self,
-        operation: PdfGraphicsOperand,
+        operation: PdfGraphicsOperation,
         origin: Origin,
         [x, y]: [i64; 2],
     ) -> Result<Option<[i64; 2]>, &'static str> {
-        match operation.map_err(|error| error.message())? {
+        match operation {
             PdfGraphicsOperation::Save => {
                 if self.pdf_saves.len() >= MAX_PDF_GRAPHICS_SAVES {
                     return Err("PDF graphics save depth exceeds 64");
@@ -48,6 +53,7 @@ impl ShipoutEffects {
                     .try_reserve(1)
                     .map_err(|_| "could not allocate PDF graphics saves")?;
                 self.pdf_saves.push(GraphicsSave {
+                    transformed: self.links.transformed,
                     origin,
                     point: [x, y],
                 });
@@ -57,6 +63,7 @@ impl ShipoutEffects {
                     .pdf_saves
                     .pop()
                     .ok_or("unmatched \\pdfrestore on the shipped page")?;
+                self.links.transformed = saved.transformed;
                 let [saved_x, saved_y] = saved.point;
                 let [dx, dy] = [
                     x.checked_sub(saved_x)
@@ -66,7 +73,13 @@ impl ShipoutEffects {
                 ];
                 return Ok(([dx, dy] != [0, 0]).then_some([dx, dy]));
             }
-            PdfGraphicsOperation::SetMatrix(_) => {}
+            PdfGraphicsOperation::SetMatrix(_) => self.links.transformed = true,
+            PdfGraphicsOperation::Color(paint) => {
+                self.colors
+                    .try_reserve(1)
+                    .map_err(|_| "could not allocate shipped PDF color list")?;
+                self.colors.push(paint);
+            }
         }
         Ok(None)
     }
@@ -102,8 +115,14 @@ pub struct ShippedPage {
     magnification: Magnification,
     pub(crate) value: Rc<TexBox>,
     specials: Vec<ShippedSpecial>,
+    pub(super) initial_color: PdfColor,
+    pub(super) colors: Vec<PdfColor>,
+    pdf_marks: Vec<ShippedPdfMark>,
 }
 impl ShippedPage {
+    pub fn pdf_marks(&self) -> &[ShippedPdfMark] {
+        &self.pdf_marks
+    }
     /// Coordinate precision fixed at the first shipout. An unset register
     /// preserves the host's full-precision writer.
     pub fn pdf_decimal_digits(&self) -> Option<u8> {
@@ -178,12 +197,14 @@ pub(super) struct State {
     output_prevdepth: i64,
     dead_cycles: i64,
     shipped: Vec<ShippedPage>,
+    pub(super) pdf_links: pdf_links::State,
     pdf_precision: Option<PdfPrecision>,
     dvi_magnification: Option<Magnification>,
     shipout_work: usize,
     direction_work: usize,
     pub(super) special_traces: std::collections::HashSet<u32>,
     pub(super) special_bytes: usize,
+    pub(super) colors: super::pdf_graphics::color::Stacks,
 }
 impl Default for State {
     fn default() -> Self {
@@ -201,12 +222,14 @@ impl Default for State {
             output_prevdepth: IGNORE_DEPTH,
             dead_cycles: 0,
             shipped: Vec::new(),
+            pdf_links: Default::default(),
             pdf_precision: None,
             dvi_magnification: None,
             shipout_work: 0,
             direction_work: 0,
             special_traces: std::collections::HashSet::new(),
             special_bytes: 0,
+            colors: Default::default(),
         }
     }
 }
@@ -214,6 +237,8 @@ impl State {
     pub(super) fn format_boundary_error(&self) -> Option<&'static str> {
         if self.output_active || !self.output_nodes.is_empty() || !self.held_insertions.is_empty() {
             Some("cannot capture a format during an output routine")
+        } else if !self.pdf_links.outlines.is_empty() {
+            Some("cannot capture a format with PDF outlines")
         } else if !self.shipped.is_empty() {
             Some("consume shipped initialization pages before capturing a format")
         } else {
@@ -223,6 +248,31 @@ impl State {
 }
 
 impl TexEngine<'_> {
+    pub(super) fn finish_pdf_links(&mut self) -> Result<(), CompileError> {
+        if let Some(start) = self.page.pdf_links.unfinished() {
+            return Err(self
+                .source_map
+                .error(start, "unclosed \\pdfstartlink at end of job"));
+        }
+        for (name, origin) in self.page.pdf_links.take_unresolved() {
+            self.queue_execution_warning(origin,format!(
+                "PDF destination {:?} has been referenced but does not exist, replaced by a fixed one",
+                String::from_utf8_lossy(&name)
+            ))?;
+            let first = self.page.shipped.first_mut().ok_or_else(|| {
+                self.source_map
+                    .error(origin, "missing first page for unresolved PDF destination")
+            })?;
+            first.pdf_marks.push(ShippedPdfMark::Destination {
+                name,
+                point_sp: [0, 0],
+                view: PdfDestinationView::Fit,
+                origin,
+            });
+        }
+        Ok(())
+    }
+
     pub fn shipped_pages(&self) -> &[ShippedPage] {
         &self.page.shipped
     }
@@ -798,6 +848,22 @@ impl TexEngine<'_> {
         Ok(magnification)
     }
 
+    // The first page or immediate form fixes the precision. An earlier image
+    // registration may already have fixed the version without shipping either.
+    fn shipout_precision(&mut self, pdf_mode: bool) -> PdfPrecision {
+        *self.page.pdf_precision.get_or_insert_with(|| {
+            // pdfTeX writes the fallback directly at the current assignment level.
+            // Only bitmap embedding would clamp the effective resolution.
+            if pdf_mode && self.counts.get(&PDF_PK_RESOLUTION).copied().unwrap_or(0) == 0 {
+                self.counts.insert(PDF_PK_RESOLUTION, DEFAULT_PK_DPI);
+            }
+            match self.counts.get(&PDF_DECIMAL_DIGITS) {
+                Some(&value) => PdfPrecision::Digits(value.clamp(0, 4) as u8),
+                None => PdfPrecision::Host,
+            }
+        })
+    }
+
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
         let value = self.snapshot_alignment_box(value, origin)?;
         if self.page.shipped.len() >= MAX_SHIPOUTS {
@@ -823,18 +889,7 @@ impl TexEngine<'_> {
         self.fix_shipout_mode(origin)?;
         let pdf_stream_compression = self.pdf_stream_compression();
         let pdf_mode = matches!(self.fixed_output_mode(), Some((TexOutputMode::Pdf, _)));
-        // Image registration can lock the PDF version before the first shipout.
-        let pdf_precision = *self.page.pdf_precision.get_or_insert_with(|| {
-            // pdfTeX writes the fallback directly at the current assignment level.
-            // Only bitmap embedding would clamp the effective resolution.
-            if pdf_mode && self.counts.get(&PDF_PK_RESOLUTION).copied().unwrap_or(0) == 0 {
-                self.counts.insert(PDF_PK_RESOLUTION, DEFAULT_PK_DPI);
-            }
-            match self.counts.get(&PDF_DECIMAL_DIGITS) {
-                Some(&value) => PdfPrecision::Digits(value.clamp(0, 4) as u8),
-                None => PdfPrecision::Host,
-            }
-        });
+        let pdf_precision = self.shipout_precision(pdf_mode);
         pdf_stream_compression
             .validate()
             .map_err(|error| self.source_map.error(origin, error))?;
@@ -852,13 +907,31 @@ impl TexEngine<'_> {
         } else {
             value
         };
-        let mut effects = ShipoutEffects::default();
+        let initial_color = if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+            PdfColor::default()
+        } else {
+            self.page
+                .colors
+                .page_start()
+                .map_err(|msg| self.source_map.error(origin, msg))?
+        };
+        let margin = self
+            .measurement_value(RegisterKind::Dimen, parameters::PDF_LINK_MARGIN)
+            .width;
+        self.page.pdf_links.begin_page();
+        let mut effects = ShipoutEffects {
+            links: pdf_links::Page::new(margin),
+            ..Default::default()
+        };
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
         if let Some(saved) = effects.pdf_saves.last() {
             return Err(self.source_map.error(
                 saved.origin,
                 "unmatched \\pdfsave at the end of the shipped page",
             ));
+        }
+        for form in effects.forms {
+            self.ship_pdf_form(form, 0)?;
         }
         self.page.shipped.try_reserve(1).map_err(|_| {
             self.source_map
@@ -879,10 +952,58 @@ impl TexEngine<'_> {
             origin,
             value,
             specials: effects.specials,
+            initial_color,
+            colors: effects.colors,
+            pdf_marks: effects.links.marks,
         });
         self.page.dead_cycles = 0;
         Ok(())
     }
+    // pdfTeX processes a form's deferred writes after the enclosing page's
+    // list, once per form even when its reference is copied or repeated.
+    pub(super) fn ship_pdf_form(&mut self, index: usize, depth: usize) -> Result<(), CompileError> {
+        let Some((image, value)) = self.images.take_form(index) else {
+            return Ok(());
+        };
+        if depth >= shipout::MAX_FORM_DEPTH {
+            return Err(self
+                .source_map
+                .error(value.origin, "PDF form nesting limit exceeded"));
+        }
+        let value = if self.boxes.has_direction_nodes {
+            direction::visual_page(value, &mut self.page.direction_work)
+                .map_err(|(origin, message)| self.source_map.error(origin, message))?
+        } else {
+            value
+        };
+        self.shipout_precision(true);
+        let compression = self.pdf_stream_compression();
+        compression
+            .validate()
+            .map_err(|error| self.source_map.error(value.origin, error))?;
+        let mut effects = ShipoutEffects {
+            is_form: true,
+            ..Default::default()
+        };
+        self.page
+            .colors
+            .begin_form()
+            .map_err(|error| self.source_map.error(value.origin, error))?;
+        self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
+        if let Some(saved) = effects.pdf_saves.last() {
+            return Err(self
+                .source_map
+                .error(saved.origin, "unmatched \\pdfsave at the end of a PDF form"));
+        }
+        for form in effects.forms {
+            self.ship_pdf_form(form, depth + 1)?;
+        }
+        let form = ShippedForm::from_box(&value, &effects.specials, &effects.colors, compression)
+            .map_err(|error| self.source_map.error(error.origin, error.message))?;
+        image.finish_form(form);
+        Ok(())
+    }
+
     fn execute_shipout_nodes(
         &mut self,
         value: &TexBox,
@@ -899,6 +1020,12 @@ impl TexEngine<'_> {
         let horizontal = value.kind == super::boxes::BoxKind::Horizontal;
         let coordinates = ListCoordinates::new(value, point)
             .map_err(|error| self.source_map.error(error.origin, error.message))?;
+        if horizontal && !doing_leaders && !effects.is_form {
+            self.page
+                .pdf_links
+                .begin_line(&mut effects.links, depth, value, point)
+                .map_err(|message| self.source_map.error(value.origin, message))?;
+        }
         let (mut pen, mut total, mut rounded) = (coordinates.start(), 0_i64, 0_i64);
         for node in super::boxes::NoBreakNodes::new(&value.nodes, horizontal) {
             let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
@@ -924,9 +1051,75 @@ impl TexEngine<'_> {
                     effects.specials.push(special);
                     0
                 }
+                BoxNode::PdfLink { origin, .. } if effects.is_form => {
+                    return Err(self.source_map.error(
+                        *origin,
+                        "PDF links and destinations are not allowed in a PDF form",
+                    ));
+                }
+                BoxNode::PdfLink { operation, origin } if !doing_leaders => {
+                    use pdf_links::Operation;
+                    let result = match operation {
+                        Operation::Start(spec) if horizontal => self.page.pdf_links.start(
+                            &mut effects.links,
+                            (value, point, depth),
+                            pen,
+                            spec,
+                            *origin,
+                        ),
+                        Operation::End if horizontal => {
+                            self.page.pdf_links.end(&mut effects.links, depth, pen)
+                        }
+                        Operation::Destination { name, view } => {
+                            let inserted = self
+                                .page
+                                .pdf_links
+                                .destination(
+                                    &mut effects.links,
+                                    name,
+                                    coordinates.at(pen),
+                                    *view,
+                                    *origin,
+                                )
+                                .map_err(|message| self.source_map.error(*origin, message))?;
+                            if !inserted {
+                                self.queue_execution_warning(
+                                    *origin,
+                                    "duplicate PDF destination ignored".into(),
+                                )?;
+                            }
+                            Ok(())
+                        }
+                        _ => Err("PDF link reached a vertical list at shipout"),
+                    };
+                    result.map_err(|message| self.source_map.error(*origin, message))?;
+                    0
+                }
                 BoxNode::PdfGraphics { operation, origin } => {
+                    let operation = match operation {
+                        PdfGraphicsOperand::Scanning => {
+                            return Err(self
+                                .source_map
+                                .error(*origin, "unfinished PDF graphics operand at shipout"));
+                        }
+                        PdfGraphicsOperand::Direct(result) => {
+                            result.map_err(|err| self.source_map.error(*origin, err.message()))?
+                        }
+                        PdfGraphicsOperand::Color(node) => {
+                            if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+                                return Err(self
+                                    .source_map
+                                    .error(*origin, "PDF color node ended up in DVI mode"));
+                            }
+                            PdfGraphicsOperation::Color(self.ship_color_stack(
+                                node,
+                                *origin,
+                                effects.is_form,
+                            )?)
+                        }
+                    };
                     if let Some([dx, dy]) = effects
-                        .pdf_graphics(*operation, *origin, coordinates.at(pen))
+                        .pdf_graphics(operation, *origin, coordinates.at(pen))
                         .map_err(|error| self.source_map.error(*origin, error))?
                     {
                         // pdfTeX prints both signed displacements as unsigned SP.
@@ -996,7 +1189,23 @@ impl TexEngine<'_> {
                     advance
                 }
                 BoxNode::Glyph(glyph) => glyph.width,
-                BoxNode::Image { image, .. } => {
+                BoxNode::Image { image, origin } => {
+                    if image.is_form()
+                        && matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _)))
+                    {
+                        return Err(self
+                            .source_map
+                            .error(*origin, "PDF form reference reached DVI shipout"));
+                    }
+                    if let Some(index) = image.pending_form()
+                        && effects.forms.last() != Some(&index)
+                    {
+                        effects.forms.try_reserve(1).map_err(|_| {
+                            self.source_map
+                                .error(*origin, "could not retain PDF form reference")
+                        })?;
+                        effects.forms.push(index);
+                    }
                     if horizontal {
                         image.width
                     } else {

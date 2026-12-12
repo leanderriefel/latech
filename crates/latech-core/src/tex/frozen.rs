@@ -26,22 +26,12 @@ impl TexEngine<'_> {
         match self.bindings.get(&key) {
             None | Some(Meaning::Undefined | Meaning::Macro(_)) => true,
             Some(Meaning::Primitive(primitive)) => match primitive {
+                test if super::conditionals::is_conditional(*test) => true,
                 &super::alignments::END_TEMPLATE
                 | Primitive::Noexpand
                 | Primitive::Expandafter
                 | Primitive::Csname
                 | Primitive::Unless
-                | Primitive::Iftrue
-                | Primitive::Iffalse
-                | Primitive::Ifdefined
-                | Primitive::Ifcsname
-                | Primitive::Ifincsname
-                | Primitive::Ifx
-                | Primitive::Ifnum
-                | Primitive::If
-                | Primitive::Ifcat
-                | Primitive::Ifodd
-                | Primitive::Ifcase
                 | Primitive::Or
                 | Primitive::Else
                 | Primitive::Fi
@@ -56,10 +46,7 @@ impl TexEngine<'_> {
                 Primitive::Extra(command) => command.expandable(),
                 Primitive::Expansion(command) => command.expandable(),
                 Primitive::Font(command) => command.expandable(),
-                Primitive::Box(command) => command.conditional(),
                 Primitive::Mark(command) => command.expandable(),
-                Primitive::Dimension(super::dimensions::Command::Ifdim)
-                | Primitive::Stream(super::streams::Command::Ifeof) => true,
                 _ => false,
             },
             _ => false,

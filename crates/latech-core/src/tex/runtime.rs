@@ -46,6 +46,8 @@ pub(super) enum Command {
     Pdftexversion,
     Pdftexrevision,
     Pdftexbanner,
+    PdfCatalog,
+    PdfInfo,
     Currentgrouplevel,
     Currentgrouptype,
     Currentiflevel,
@@ -59,10 +61,33 @@ pub(super) enum Command {
     End,
     Dump,
 }
-pub(super) const PDFTEX_IDENTITY: [(&str, Command); 3] = [
-    ("pdftexversion", Command::Pdftexversion),
-    ("pdftexrevision", Command::Pdftexrevision),
-    ("pdftexbanner", Command::Pdftexbanner),
+pub(super) const PDFTEX_IDENTITY: [(&str, Primitive); 3] = [
+    ("pdftexversion", Primitive::Runtime(Command::Pdftexversion)),
+    (
+        "pdftexrevision",
+        Primitive::Runtime(Command::Pdftexrevision),
+    ),
+    ("pdftexbanner", Primitive::Runtime(Command::Pdftexbanner)),
+];
+pub(super) const PDFTEX_COMPARISONS: [(&str, Primitive); 2] = [
+    ("ifpdfabsnum", Primitive::Ifpdfabsnum),
+    ("ifpdfabsdim", Primitive::Ifpdfabsdim),
+];
+pub(super) const PDFTEX_FORMS: [(&str, Primitive); 3] = [
+    (
+        "pdfxform",
+        Primitive::Image(super::images::Command::RegisterForm),
+    ),
+    (
+        "pdfrefxform",
+        Primitive::Image(super::images::Command::ReferenceForm),
+    ),
+    (
+        "pdflastxform",
+        Primitive::Image(super::images::Command::Integer(
+            super::images::ImageInteger::LastForm,
+        )),
+    ),
 ];
 
 impl Command {
@@ -369,15 +394,17 @@ impl TexEngine<'_> {
         self.register_page_primitives();
         self.register_image_primitives();
         self.register_pdf_graphics_primitives();
+        self.register_pdf_link_primitives();
+        self.register_source_primitive("pdfcatalog", Primitive::Runtime(Command::PdfCatalog));
+        self.register_source_primitive("pdfinfo", Primitive::Runtime(Command::PdfInfo));
         self.register_paragraph_primitives();
         self.register_discretionary_primitives();
-        self.register_source_runtime("end", Command::End);
-        self.register_source_runtime("dump", Command::Dump);
+        self.register_source_primitive("end", Primitive::Runtime(Command::End));
+        self.register_source_primitive("dump", Primitive::Runtime(Command::Dump));
     }
 
-    fn register_source_runtime(&mut self, name: &str, command: Command) {
+    fn register_source_primitive(&mut self, name: &str, primitive: Primitive) {
         let id = self.intern(name);
-        let primitive = Primitive::Runtime(command);
         self.bindings
             .insert(Key::Control(id), Meaning::Primitive(primitive));
         self.primitive_labels.push((primitive, id));
@@ -397,11 +424,24 @@ impl TexEngine<'_> {
             return Ok(());
         }
         self.input_mode_locked = true;
-        for (name, command) in PDFTEX_IDENTITY {
-            self.register_source_runtime(name, command);
+        for (name, primitive) in PDFTEX_IDENTITY
+            .into_iter()
+            .chain(PDFTEX_COMPARISONS)
+            .chain(PDFTEX_FORMS)
+        {
+            self.register_source_primitive(name, primitive);
         }
         Ok(())
     }
+
+    pub(super) fn pdftex_compatibility_enabled(&self) -> bool {
+        // The validated labels survive aliases, redefinitions and format replay.
+        self.primitive_labels
+            .iter()
+            .rev()
+            .any(|&(primitive, _)| primitive == Primitive::Runtime(Command::Pdftexversion))
+    }
+
     pub(super) fn runtime_integer(&self, command: Command) -> Option<i64> {
         match command {
             Command::Etexversion => Some(2),
@@ -465,6 +505,8 @@ impl TexEngine<'_> {
                     )
                 }
             }
+            Command::PdfCatalog => self.execute_pdf_catalog(origin),
+            Command::PdfInfo => self.execute_pdf_info(origin),
             Command::End => {
                 let unfinished = !self.groups.is_empty() || !self.conditionals.is_empty();
                 if self.in_box_builder()
@@ -534,20 +576,17 @@ impl TexEngine<'_> {
             // the executing engine, independently of the format's capture date.
             Command::Etexrevision => ".6".to_owned(),
             Command::Pdftexrevision => "29".to_owned(),
-            Command::Pdftexbanner => concat!(
-                "This is Latech ",
-                env!("CARGO_PKG_VERSION"),
-                " (pdfTeX compatibility target 1.40.29)"
-            )
-            .to_owned(),
+            Command::Pdftexbanner => crate::PdfInfo::BANNER.to_owned(),
             Command::Jobname => {
-                let path = self.source_map.sources[self.source_map.main_source]
-                    .path
-                    .replace('\\', "/");
-                let file = path.rsplit('/').next().unwrap_or("texput");
-                file.rsplit_once('.')
-                    .map_or(file, |(stem, _)| stem)
-                    .to_owned()
+                let path = &self.source_map.sources[self.source_map.main_source].path;
+                let file = path.rsplit(['/', '\\']).next().unwrap_or("texput");
+                let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+                // Web2C quotes the stem independently so \jobname.aux scans as one name.
+                if stem.contains(' ') {
+                    format!("\"{stem}\"")
+                } else {
+                    stem.to_owned()
+                }
             }
             _ => unreachable!("runtime command must be expandable"),
         };

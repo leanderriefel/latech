@@ -18,7 +18,7 @@ const WIDE_END_BYTES: usize = size_of::<(u32, u32)>();
 #[cfg(target_arch = "wasm32")]
 const PARENT_BITS: u32 = 22;
 #[cfg(not(target_arch = "wasm32"))]
-const PARENT_BITS: u32 = 23;
+const PARENT_BITS: u32 = 24;
 const PARENT_MASK: u32 = (1 << PARENT_BITS) - 1;
 const WIDE_SPAN: u32 = u32::MAX >> PARENT_BITS;
 

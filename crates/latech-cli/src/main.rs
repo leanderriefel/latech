@@ -81,6 +81,15 @@ fn report_project_messages<'a>(
     map: &SourceMap,
     messages: impl IntoIterator<Item = (&'a CompileError, &'a str)>,
 ) {
+    report_messages(map, messages, true);
+}
+
+fn report_messages<'a>(
+    map: &SourceMap,
+    messages: impl IntoIterator<Item = (&'a CompileError, &'a str)>,
+    verbose: bool,
+) {
+    let relative_to = (!verbose).then(|| fs::canonicalize(".").ok()).flatten();
     // Cache only referenced snapshots for this batch. The immutable map keeps
     // SourceFile addresses stable; paths can name multiple generated snapshots.
     const MAX_INDEX_BYTES: usize = 4 * 1024 * 1024;
@@ -93,6 +102,7 @@ fn report_project_messages<'a>(
                 error
                     .notes
                     .iter()
+                    .take(if verbose { usize::MAX } else { 0 })
                     .map(|note| (note.span, "note", note.message.as_str())),
             )
         {
@@ -113,10 +123,29 @@ fn report_project_messages<'a>(
                 };
                 position.map(|position| (file, position))
             });
+            let message = if verbose {
+                message
+            } else {
+                source::compact_message(message)
+            };
             if let Some((file, position)) = location {
+                let path = std::path::Path::new(&file.path);
+                let path = relative_to
+                    .as_ref()
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path);
+                let path = path.to_string_lossy();
+                let mut display = path.as_ref();
+                if !verbose
+                    && cfg!(windows)
+                    && let Some(local) = path.strip_prefix(r"\\?\")
+                    && local.as_bytes().get(1) == Some(&b':')
+                {
+                    display = local;
+                }
                 eprintln!(
                     "{}:{}:{}: {label}: {message}",
-                    file.path,
+                    display,
                     position.line + 1,
                     position.character + 1
                 );
@@ -344,7 +373,7 @@ fn run_source_format(
     })
 }
 
-const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
+const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
@@ -378,6 +407,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     }
     if command == "bibtex" {
         return bibtex::run(args);
+    }
+    if command == "build" {
+        return source::build(args);
     }
     if command == "source-pdf" {
         return source::run(source::Target::Pdf(Default::default()), args);

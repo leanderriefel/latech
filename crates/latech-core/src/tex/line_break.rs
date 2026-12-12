@@ -328,11 +328,50 @@ struct Candidate {
     line: Line,
 }
 
+/// A feasible break is reported even if another predecessor wins its class.
+/// Only breaks retained after fitness pruning get a serial number.
+pub(super) enum BreakTrace<'a> {
+    Feasible {
+        breakpoint: &'a Breakpoint,
+        via: usize,
+        badness: Option<u16>,
+        demerits: Option<i64>,
+    },
+    Retained {
+        serial: usize,
+        line: &'a Line,
+        breakpoint: &'a Breakpoint,
+        fit: Option<FitTrace>,
+        previous: usize,
+    },
+}
+
+pub(super) struct FitTrace {
+    pub(super) shortfall: i64,
+    pub(super) glue: i64,
+}
+
 #[derive(Clone, Copy)]
 enum LineFit {
     None,
     Finite { shortfall: i64, glue: i64 },
     Adjusted { fill_delta: i64 },
+}
+
+impl LineFit {
+    fn trace(self, shortfall: i64) -> FitTrace {
+        match self {
+            Self::None => FitTrace {
+                shortfall: 0,
+                glue: 0,
+            },
+            Self::Finite { shortfall, glue } => FitTrace { shortfall, glue },
+            Self::Adjusted { fill_delta } => FitTrace {
+                shortfall,
+                glue: shortfall - fill_delta,
+            },
+        }
+    }
 }
 
 struct LastLineFit {
@@ -367,6 +406,7 @@ impl LastLineFit {
                 shortfall: prior,
                 glue,
             } = previous
+            && glue > 0
         {
             let available = if prior > 0 {
                 widths.stretch[0]
@@ -392,17 +432,18 @@ impl LastLineFit {
             }
         }
         let (badness, fitness) = classify(shortfall, widths)?;
-        let glue = if shortfall < 0 {
-            widths.shrink
-        } else if shortfall > 0 && widths.stretch[1..] == [0; 3] {
-            widths.stretch[0]
-        } else {
-            0
-        };
-        let fit = if !last && glue > 0 {
-            LineFit::Finite { shortfall, glue }
-        } else {
+        // e-TeX prints finite shortfalls even without usable glue.
+        let fit = if last || shortfall == 0 || (shortfall > 0 && widths.stretch[1..] != [0; 3]) {
             LineFit::None
+        } else {
+            LineFit::Finite {
+                shortfall,
+                glue: if shortfall < 0 {
+                    widths.shrink
+                } else {
+                    widths.stretch[0]
+                },
+            }
         };
         Ok((badness, fitness, fit))
     }
@@ -437,6 +478,15 @@ pub fn solve(
     nodes: &[Widths],
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
+) -> Result<ParagraphBreaks, LineBreakError> {
+    solve_with_trace(nodes, breakpoints, parameters, |_| Ok(()))
+}
+
+pub(super) fn solve_with_trace(
+    nodes: &[Widths],
+    breakpoints: &[Breakpoint],
+    parameters: &Parameters,
+    mut trace: impl FnMut(BreakTrace<'_>) -> Result<(), LineBreakError>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
     validate(nodes, breakpoints, parameters)?;
     let mut prefix = Vec::new();
@@ -514,6 +564,12 @@ pub fn solve(
                 } else {
                     line_demerits(badness, fitness, state, breakpoint, parameters)?
                 };
+                trace(BreakTrace::Feasible {
+                    breakpoint,
+                    via: state.passive.map_or(0, |index| index + 1),
+                    badness: (badness <= INFINITE_BADNESS).then_some(badness),
+                    demerits: (!artificial).then_some(demerits),
+                })?;
                 let total = state
                     .demerits
                     .checked_add(demerits)
@@ -567,6 +623,15 @@ pub fn solve(
                         previous: candidate.previous,
                         line: candidate.line,
                     });
+                    trace(BreakTrace::Retained {
+                        serial: passive.len(),
+                        line: &candidate.line,
+                        breakpoint,
+                        fit: last_line_fit
+                            .as_ref()
+                            .map(|_| candidate.fit.trace(candidate.line.shortfall)),
+                        previous: candidate.previous.map_or(0, |index| index + 1),
+                    })?;
                     let state =
                         Active {
                             next: breakpoint.next,
