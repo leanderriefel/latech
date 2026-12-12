@@ -61,6 +61,10 @@ bibliography instructions in generated AUX files and runs native classic
 BibTeX in memory when the BBL is absent. A supplied BBL takes precedence,
 even if it is stale. Use `--bibtex` to regenerate it and publish the BBL
 and BLG. Use `--verbose` to see engine messages and expansion notes.
+A location marked `[in memory]` names the version used during this build.
+For example, a warning in a generated `.bbl` can point to a file that has
+never been saved to disk.
+
 The document budget defaults to 160 million raw tokens per pass. Adjust
 `--max-tokens` and `--max-passes` for larger projects.
 

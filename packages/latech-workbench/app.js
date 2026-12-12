@@ -2,8 +2,8 @@ import {attachEditor} from "./ui/editor.js";
 import {icon, installIcons} from "./ui/icons.js";
 import {updateBuild, updatePreview, updateProblems} from "./ui/panels.js";
 import {
-  canonicalPath, checkPathAvailable, examples, fileName, fileTree, forgetFolder, openProject, readProjectFolder,
-  savedFolders, saveProject, sourceExtensions,
+  canonicalPath, checkPathAvailable, examples, fileName, fileTree, forgetFolder, includedPath, openProject,
+  readProjectFolder, referenceSummary, savedFolders, saveProject, sourceExtensions,
 } from "./ui/project.js";
 import {
   forgetBundle, nextSourceJournal, readSourceBundle, reopenBundle, saveBundle, savedBundles, sourceJob, sourcePassMode,
@@ -33,6 +33,7 @@ try {
   project = await openProject(examples[0].id);
 }
 const collapsedFolders = new Set();
+const referenceSummaries = new Map();
 let workerModule;
 let engine;
 let backend;
@@ -403,6 +404,33 @@ function renderProblems() {
   updateProblems(diagnostics, project, jumpTo, analysis.pending, analysis.error);
 }
 
+async function editorDiagnostics(result, id) {
+  const {diagnostics, symbols} = result;
+  if (!diagnostics.some(item => item.code === "L0011")) return diagnostics;
+  const paths = new Set([project.root]);
+  const labels = new Set();
+  for (const path of paths) {
+    const source = project.files.get(path);
+    let summary = referenceSummaries.get(path);
+    if (summary?.source !== source) {
+      const file = path === project.active ? result : await request("analyze", {source, path}).catch(() => null);
+      if (id !== analysisRequest) return diagnostics;
+      if (!file) continue;
+      summary = referenceSummary(source, file);
+      referenceSummaries.set(path, summary);
+    }
+    for (const name of summary.labels) labels.add(name);
+    for (const input of summary.inputs) {
+      const child = includedPath(project.files, path, input);
+      if (child) paths.add(child);
+    }
+  }
+  if (!paths.has(project.active)) return diagnostics;
+  const resolved = new Set(symbols.filter(item => item.kind === "LabelReference" && labels.has(item.name))
+    .map(item => item.span.start));
+  return diagnostics.filter(item => item.code !== "L0011" || !resolved.has(item.span.start));
+}
+
 function scheduleAnalysis() {
   const id = ++analysisRequest;
   const current = project;
@@ -415,9 +443,11 @@ function scheduleAnalysis() {
     try {
       const result = await request("analyze", {source, path});
       if (analysisRequest !== id || project !== current) return;
+      const diagnostics = await editorDiagnostics(result, id);
+      if (analysisRequest !== id || project !== current) return;
       setEngineState(result.backend);
       analysis = {
-        diagnostics: result.diagnostics.map(item => ({...item, path: item.path ?? path, kind: "Editor"})),
+        diagnostics: diagnostics.map(item => ({...item, path: item.path ?? path, kind: "Editor"})),
         pending: false,
         error: false,
       };
@@ -691,6 +721,7 @@ async function loadBundle(read) {
 
 function selectProject(next) {
   projectsDialog.close();
+  referenceSummaries.clear();
   project = next;
   revision = 0;
   clearBuild();
@@ -806,6 +837,7 @@ function addOrRename(event) {
   if (renamingPath) {
     project.files.set(path, project.files.get(renamingPath));
     project.files.delete(renamingPath);
+    referenceSummaries.delete(renamingPath);
     if (project.root === renamingPath) setRoot(path);
     project.tabs = project.tabs.map(tab => tab === renamingPath ? path : tab);
   } else {
@@ -832,6 +864,7 @@ function deleteFile() {
   if (deleteDialog.returnValue !== "delete" || !project.files.has(deletingPath)) return;
   const deletingRoot = project.root === deletingPath;
   project.files.delete(deletingPath);
+  referenceSummaries.delete(deletingPath);
   project.tabs = project.tabs.filter(tab => tab !== deletingPath);
   if (deletingRoot) {
     const remaining = Array.from(project.files.keys());

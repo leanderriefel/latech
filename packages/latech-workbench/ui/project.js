@@ -115,6 +115,34 @@ export function fileName(path) {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+export function referenceSummary(source, {symbols, nodes}) {
+  const labels = [];
+  const inputs = [];
+  let lines;
+  for (const symbol of symbols) {
+    const scope = nodes[symbol.scope]?.kind;
+    if (scope !== "Document" && scope !== "Environment") continue;
+    if (symbol.kind === "MacroReference" && /^\\(?:if\w*|includeonly|endinput)$/.test(symbol.name)) {
+      return {source, labels: [], inputs: []};
+    }
+    if (symbol.kind === "LabelDefinition" && !symbol.name.includes("\\")) labels.push(symbol.name);
+    if (symbol.kind !== "MacroReference" || !symbol.range || symbol.target !== null ||
+        (symbol.name !== "\\input" && symbol.name !== "\\include")) continue;
+    lines ??= source.split(/\r\n?|\n/);
+    const {line, character} = symbol.range.end;
+    const match = /^\s*\{([a-zA-Z0-9._/-]+)\}/.exec(lines[line]?.slice(character));
+    if (match) inputs.push(match[1].replace(/^\.\//, ""));
+  }
+  return {source, labels, inputs};
+}
+
+export function includedPath(files, parent, input) {
+  const directory = parent.slice(0, parent.lastIndexOf("/") + 1);
+  const paths = new Set([input, directory + input, input + ".tex", directory + input + ".tex"]);
+  const matches = [...paths].filter(path => files.has(path));
+  if (matches.length === 1) return matches[0];
+}
+
 export function checkPathAvailable(files, path, current) {
   for (const existing of files.keys()) {
     if (existing === current) continue;

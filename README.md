@@ -42,6 +42,11 @@ rectangles and both bookmarks matched. An IEEEtran conference example
 retained both columns, a full-width table, a footnote and references.
 Small rendering differences remain in the IEEEtran and AMS examples.
 
+The [bundled paper](examples/research-paper/main.tex) also compiled in
+Chrome and Node with a supplied [source format](docs/WEB.md#source-format-workbench-projects)
+and project resources. Both produced identical PDFs with seven links and
+three bookmarks.
+
 **Browser coverage.** Workbench project checks covered Chrome, Firefox and
 Windows Playwright WebKit. WebKit produced the expected downloads but left
 the inline preview blank. Fast Math benchmarks cover 102 shared expressions

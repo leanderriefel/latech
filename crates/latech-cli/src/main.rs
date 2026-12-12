@@ -81,14 +81,15 @@ fn report_project_messages<'a>(
     map: &SourceMap,
     messages: impl IntoIterator<Item = (&'a CompileError, &'a str)>,
 ) {
-    report_messages(map, messages, true);
+    report_messages(map, messages, None);
 }
 
 fn report_messages<'a>(
     map: &SourceMap,
     messages: impl IntoIterator<Item = (&'a CompileError, &'a str)>,
-    verbose: bool,
+    build: Option<&files::LocalFiles>,
 ) {
+    let verbose = build.is_none();
     let relative_to = (!verbose).then(|| fs::canonicalize(".").ok()).flatten();
     // Cache only referenced snapshots for this batch. The immutable map keeps
     // SourceFile addresses stable; paths can name multiple generated snapshots.
@@ -130,6 +131,13 @@ fn report_messages<'a>(
             };
             if let Some((file, position)) = location {
                 let path = std::path::Path::new(&file.path);
+                let in_memory = build.is_some_and(|provider| {
+                    provider.is_overlay(path)
+                        || map
+                            .generated_sources
+                            .iter()
+                            .any(|&i| std::ptr::eq(file, &map.sources[i]))
+                });
                 let path = relative_to
                     .as_ref()
                     .and_then(|root| path.strip_prefix(root).ok())
@@ -144,7 +152,8 @@ fn report_messages<'a>(
                     display = local;
                 }
                 eprintln!(
-                    "{}:{}:{}: {label}: {message}",
+                    "{}{}:{}:{}: {label}: {message}",
+                    if in_memory { "[in memory] " } else { "" },
                     display,
                     position.line + 1,
                     position.character + 1

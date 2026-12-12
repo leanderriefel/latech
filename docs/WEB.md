@@ -48,6 +48,11 @@ prints both URLs and its process ID. Press Ctrl+C when finished.
    [load a matching bundle](#source-format-workbench-projects). Choose
    **Auto + BibTeX** for a bibliography. Select **Compile PDF**.
 
+The editor checks references against labels in files reachable from the root
+through literal `\input{...}` and `\include{...}` commands. It skips ambiguous
+paths and can still warn about labels behind conditionals or macros.
+Compiling the project runs the actual TeX commands.
+
 The browser copy keeps subfolders, UTF-8 TeX sources, local packages,
 `.bib` databases, `.bst` styles, and PNG, JPEG, and PDF figures.
 Workbench skips hidden paths and the PDF beside the root with the same base name.

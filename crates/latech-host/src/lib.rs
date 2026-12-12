@@ -315,6 +315,11 @@ impl LocalFiles {
         Ok(None)
     }
 
+    /// Does this exact resolved input name refer to an in-memory overlay?
+    pub fn is_overlay(&self, path: &Path) -> bool {
+        self.overlays.contains_key(path)
+    }
+
     fn overlay_source(&self, path: &Path) -> Option<(&PathBuf, &SourceText)> {
         if let Some(source) = self.overlays.get_key_value(path) {
             return Some(source);

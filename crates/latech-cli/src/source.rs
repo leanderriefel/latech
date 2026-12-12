@@ -312,7 +312,12 @@ pub(super) fn compact_message(message: &str) -> &str {
 }
 
 impl Config {
-    fn diagnostics(&self, map: &SourceMap, error: Option<&latech_core::CompileError>) {
+    fn diagnostics(
+        &self,
+        provider: &LocalFiles,
+        map: &SourceMap,
+        error: Option<&latech_core::CompileError>,
+    ) {
         if self.verbose {
             return super::report_project_diagnostics(map, error);
         }
@@ -356,11 +361,11 @@ impl Config {
                 }
                 Some((diagnostic, "warning"))
             });
-        super::report_messages(map, &mut visible, false);
+        super::report_messages(map, &mut visible, Some(provider));
         if let Some(error) = error
             && !(missing_input && error.message.starts_with("terminal reads are unavailable"))
         {
-            super::report_messages(map, [(error, "error")], false);
+            super::report_messages(map, [(error, "error")], Some(provider));
         }
     }
 }
@@ -622,19 +627,21 @@ fn run_job(
         let mut job = match execute_source(&mut engine) {
             Ok(value) => value,
             Err(error) => {
-                config.diagnostics(&error.source_map, Some(&error.error));
+                drop(engine);
+                config.diagnostics(provider, &error.source_map, Some(&error.error));
                 return Ok(ExitCode::FAILURE);
             }
         };
         if let Some(init) = &initialized {
             job.diagnostics += init.diagnostics;
             if number == 1 {
-                config.diagnostics(&init.map, None);
+                super::report_project_diagnostics(&init.map, None);
             }
         }
         if let Some(passes) = &mut passes {
             if job.diagnostics != 0 {
-                config.diagnostics(&job.map, None);
+                drop(engine);
+                config.diagnostics(provider, &job.map, None);
                 return Err(format!(
                     "pass {number} reported TeX errors, preserving previous outputs"
                 )
@@ -653,19 +660,21 @@ fn run_job(
                 let dvi = match job.render_dvi(&engine) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        config.diagnostics(&job.map, Some(&error));
+                        drop(engine);
+                        config.diagnostics(provider, &job.map, Some(&error));
                         return Ok(ExitCode::FAILURE);
                     }
                 };
                 drop(engine);
-                config.diagnostics(&job.map, None);
+                config.diagnostics(provider, &job.map, None);
                 (dvi, String::new())
             }
             Target::Pdf(paint) => {
                 let render_data = match job.prepare_render_data(&engine) {
                     Ok(data) => data,
                     Err(error) => {
-                        config.diagnostics(&job.map, Some(&error));
+                        drop(engine);
+                        config.diagnostics(provider, &job.map, Some(&error));
                         return Ok(ExitCode::FAILURE);
                     }
                 };
@@ -677,7 +686,7 @@ fn run_job(
                     provider,
                     LocalFiles::read_pdf_resource,
                 );
-                config.diagnostics(&job.map, None);
+                config.diagnostics(provider, &job.map, None);
                 let painted = match painted {
                     Ok(painted) => painted,
                     Err(SourcePaintError::Pdf {
@@ -687,7 +696,7 @@ fn run_job(
                         super::report_messages(
                             &job.map,
                             [(&job.map.error(origin, message), "error")],
-                            config.verbose,
+                            (!config.verbose).then_some(&*provider),
                         );
                         return Ok(ExitCode::FAILURE);
                     }
