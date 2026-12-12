@@ -631,6 +631,9 @@ reinsert them with `\pagediscards`. After `\vsplit`, `\splitdiscards`
 reinserts the material removed from the top of the remainder. Each command
 consumes its own list in order. A new split clears previous split discards.
 Restoring a format preserves the parameter and starts with empty lists.
+When a vertical split encounters infinite shrink, recovery reports the
+offending glue and gives that occurrence finite shrink. Unvisited nodes
+and independent copies retain the original value. Strict mode stops.
 
 `\shipout` records an immutable `ShippedPage` with scaled-point dimensions,
 the ten count registers, source origin and semantic box tree. Rust callers inspect `shipped_pages` or
@@ -817,6 +820,20 @@ the source context independently of their existing closure/mark handling. The
 native frontend's artificial scope is modeled as simple group 1; this does not
 claim implementation of every e-TeX group or semantic mode.
 
+`\showgroups` reports the group stack with opening lines and the active
+group's parameters. `\showifs` reports the conditional stack, including
+the branches of nested `\ifcase` and `\unless` tests.
+
+## Directional paragraphs and displays
+
+Use `\parshapeindent` and `\parshapelength` to query a line. The flat
+`\parshapedimen` index alternates between its indent and width. A positive
+`\lastlinefit` scales the preceding line's finite glue adjustment
+for an eligible final line. A value of 500 applies half the adjustment.
+Values of 1000 or more apply the full adjustment. Scoped
+`\interlinepenalties`, `\clubpenalties`, `\widowpenalties` and
+`\displaywidowpenalties` control page breaks between lines.
+
 Outer `$$` displays interrupt the current paragraph without resetting its shape,
 use the packed final line for `\predisplaysize`, and initialize display width
 and indentation before `\everydisplay` runs. Output routines suspend and
@@ -825,8 +842,17 @@ enter a separate text-style math group with `\everymath`; TeX's packing rules
 place fitting or detached numbers and select normal/short display glue. Closing
 the display resumes the horizontal paragraph without indentation or another
 `\everypar`. Horizontal display alignments and migrating adjustment/insertion
-material use their source execution paths described here. TeXXeT remains
-unfinished; unsupported operations fail explicitly.
+material use their source execution paths described here.
+
+With `\TeXXeTstate=1`, the pairs `\beginL` and `\endL`, or `\beginR` and
+`\endR`, select explicit writing directions. Paragraph lines close and
+reopen nested runs across breaks. The display uses the preceding line's
+direction, margins and glue setting. In a right-to-left span, equation
+numbers change sides and the math itself stays left-to-right. The engine
+measures the visible end of each run without copying the line. Shipout
+resolves the runs before placing glyphs, rules, leaders and specials and
+executing deferred writes. This requires explicit direction controls.
+Automatic Unicode bidi resolution and contextual shaping remain open.
 
 The native clock defaults to UTC. A provider can supply a validated `JobClock`;
 the TypeScript wrapper supplies local wall-clock fields once per compile, and

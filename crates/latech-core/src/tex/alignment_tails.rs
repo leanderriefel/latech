@@ -105,9 +105,8 @@ impl TexEngine<'_> {
         self.alignment_tails.tails.iter().any(|tail| matches!(tail.owner, Some(Owner::Builder { buffer: saved, depth, anchor: saved_anchor }) if saved == buffer && depth == self.boxes.active.len() + 1 && saved_anchor == anchor))
     }
 
-    pub(super) fn alignment_tail_node(&self) -> Option<BoxNode> {
-        self.current_alignment_tail()
-            .and_then(|id| self.alignment_tails.tails[id].nodes.last().cloned())
+    pub(super) fn alignment_tail_nodes(&self, id: usize) -> &[BoxNode] {
+        &self.alignment_tails.tails[id].nodes
     }
 
     pub(super) fn append_alignment_tail(
@@ -150,32 +149,8 @@ impl TexEngine<'_> {
         Ok(None)
     }
 
-    pub(super) fn remove_alignment_tail_node(&mut self, command: super::page::Command) -> bool {
-        let Some(id) = self.current_alignment_tail() else {
-            return false;
-        };
-        let nodes = &mut self.alignment_tails.tails[id].nodes;
-        if nodes.last().is_some_and(|node| command.removes(node)) {
-            nodes.pop();
-        }
-        true
-    }
-
-    pub(super) fn alignment_tail_lastbox(&mut self) -> Option<Option<Rc<TexBox>>> {
-        let id = self.current_alignment_tail()?;
-        let nodes = &mut self.alignment_tails.tails[id].nodes;
-        if !matches!(nodes.last(), Some(BoxNode::Box { value, .. }) if !value.unresolved_alignment)
-        {
-            return Some(None);
-        }
-        match nodes.pop().expect("linked alignment box tail") {
-            BoxNode::Box { value, .. } => Some(Some(value)),
-            _ => unreachable!(),
-        }
-    }
-
-    pub(super) fn alignment_tail_node_mut(&mut self, id: usize) -> Option<&mut BoxNode> {
-        self.alignment_tails.tails[id].nodes.last_mut()
+    pub(super) fn alignment_tail_nodes_mut(&mut self, id: usize) -> &mut Vec<BoxNode> {
+        &mut self.alignment_tails.tails[id].nodes
     }
 
     /// A live reference is an engine-local ID, never a mutable stored box.

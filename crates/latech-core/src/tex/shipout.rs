@@ -378,6 +378,7 @@ impl Walker<'_> {
                     width,
                     after,
                     origin,
+                    ..
                 } => {
                     if !horizontal {
                         return Err(fail(*origin, "math boundary in vertical shipped list"));

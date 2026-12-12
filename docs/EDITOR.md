@@ -418,6 +418,12 @@ formula. This
 recognition does not expand aliases, parse computed box dimensions or model
 execution modes. Adjustment and insertion completion and hover describe the compiler's
 source-list migration behavior.
+Visible definitions in the document and its imports take precedence over
+built-in command suggestions. Completion and hover cover e-TeX paragraph
+shape queries, last-line fitting, penalty arrays, discard lists, direction
+controls and the group and conditional inspectors. The structural linter
+leaves operand evaluation to execution diagnostics.
+
 Horizontal-alignment completion and hover describe source templates, entry
 scopes, row hooks and glue. Vertical-alignment hover describes real vertical
 entries, shared heights and the horizontal-mode requirement. Overline hover

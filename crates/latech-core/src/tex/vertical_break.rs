@@ -4,6 +4,7 @@
 use super::TexEngine;
 use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
+use super::page_break::{BreakError, PageContext, PumpError};
 use crate::{CompileError, Origin};
 
 const INF_BAD: i64 = 10_000;
@@ -11,12 +12,6 @@ const INF_PENALTY: i64 = 10_000;
 const EJECT_PENALTY: i64 = -10_000;
 const DEPLORABLE: i64 = 100_000;
 const AWFUL_BAD: i64 = 1_073_741_823;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum InfiniteShrink {
-    Error,
-    Finite,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Selection {
@@ -44,36 +39,18 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Error {
-    pub(super) origin: Origin,
-    pub(super) message: &'static str,
-}
-
 impl TexEngine<'_> {
-    pub(super) fn split_infinite_shrink(&self) -> InfiniteShrink {
-        if self.count_value(super::parameters::IGNORE_PRIMITIVE_ERROR) & 1 == 0 {
-            InfiniteShrink::Error
-        } else {
-            InfiniteShrink::Finite
-        }
-    }
-
     pub(super) fn vertical_break(
-        &self,
+        &mut self,
         nodes: &[BoxNode],
         target: i64,
         max_depth: i64,
         origin: Origin,
     ) -> Result<Selection, CompileError> {
-        select(
-            nodes,
-            target,
-            max_depth,
-            self.split_infinite_shrink(),
-            origin,
-        )
-        .map_err(|error| self.source_map.error(error.origin, error.message))
+        select(nodes, target, max_depth, self, origin).map_err(|error| match error {
+            PumpError::Break(error) => self.source_map.error(error.origin, error.message),
+            PumpError::Execution(error) => error,
+        })
     }
 }
 
@@ -81,9 +58,9 @@ pub(super) fn select(
     nodes: &[BoxNode],
     target: i64,
     max_depth: i64,
-    infinite_shrink: InfiniteShrink,
+    context: &mut impl PageContext,
     origin: Origin,
-) -> Result<Selection, Error> {
+) -> Result<Selection, PumpError> {
     let mut height = 0;
     let mut depth = 0;
     let mut stretch = [0_i64; 4];
@@ -144,13 +121,15 @@ pub(super) fn select(
                 return Err(failure(
                     *origin,
                     "discretionary nodes cannot be split as a vertical TeX list",
-                ));
+                )
+                .into());
             }
             Some(BoxNode::Glyph(glyph)) => {
                 return Err(failure(
                     glyph.origin,
                     "glyph nodes cannot be split as a vertical TeX list",
-                ));
+                )
+                .into());
             }
         };
         if let Some(penalty) = penalty.filter(|value| *value < INF_PENALTY) {
@@ -193,12 +172,7 @@ pub(super) fn select(
                 spec, origin: at, ..
             }) => {
                 if spec.shrink.order != 0 && spec.shrink.amount != 0 {
-                    if infinite_shrink == InfiniteShrink::Error {
-                        return Err(failure(
-                            *at,
-                            "infinite glue shrinkage found in box being split",
-                        ));
-                    }
+                    context.infinite_split_shrink(*at)?;
                     finite_shrink_end = index + 1;
                 }
                 let amount = stretch
@@ -241,11 +215,11 @@ fn precedes_break(node: &BoxNode) -> bool {
     )
 }
 
-fn failure(origin: Origin, message: &'static str) -> Error {
-    Error { origin, message }
+fn failure(origin: Origin, message: &'static str) -> BreakError {
+    BreakError { origin, message }
 }
 
-fn sum(left: i64, right: i64, origin: Origin) -> Result<i64, Error> {
+fn sum(left: i64, right: i64, origin: Origin) -> Result<i64, BreakError> {
     left.checked_add(right)
         .filter(|value| (-MAX_DIMENSION..=MAX_DIMENSION).contains(value))
         .ok_or_else(|| failure(origin, "vertical break dimension overflow"))

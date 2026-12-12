@@ -37,6 +37,58 @@ impl TexEngine<'_> {
         }
     }
 
+    fn mode_entry_line(&self, entry: ModeEntry) -> Option<usize> {
+        match entry {
+            ModeEntry::Outer => Some(0),
+            ModeEntry::Input(at) => self
+                .source_map
+                .locate_display(Span { start: at, end: at })
+                .map(|(file, local)| {
+                    let mut line = 1;
+                    let mut previous_cr = false;
+                    for byte in file.text.as_bytes()[..local.start].iter().copied() {
+                        line += usize::from(byte == b'\r' || byte == b'\n' && !previous_cr);
+                        previous_cr = byte == b'\r';
+                    }
+                    line
+                }),
+            ModeEntry::Pseudo(line) => Some(line),
+        }
+    }
+
+    pub(super) fn report_direction_problems(
+        &mut self,
+        value: &TexBox,
+        missing: usize,
+        extra: usize,
+        paragraph: Option<ModeEntry>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let mut preview = ListDisplay::new(self);
+        let mut details = ListDisplay::new(self);
+        let line = self.line_at_checkpoint(self.input_line_checkpoint());
+        let location = if self.page.output_active {
+            r"has occurred while \output is active".to_owned()
+        } else if let Some(start) = paragraph.and_then(|entry| self.mode_entry_line(entry)) {
+            format!("in paragraph at lines {start}--{line}")
+        } else {
+            format!("detected at line {line}")
+        };
+        preview.text =
+            format!(r"\endL or \endR problem ({missing} missing, {extra} extra) {location}");
+        preview
+            .node_line()
+            .and_then(|_| preview.short_list(&value.nodes, &mut 0))
+            .and_then(|_| details.single_box(value))
+            .map_err(|_| {
+                self.source_map
+                    .error(origin, "TeX list diagnostic exceeds 1 MiB")
+            })?;
+        let (preview, details) = (preview.text, details.text);
+        self.report_traced_diagnostic(preview, true, origin)?;
+        self.report_traced_diagnostic(details, false, origin)
+    }
+
     pub(super) fn execute_list_show(
         &mut self,
         command: Command,
@@ -180,7 +232,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             self.math_activity(list)?;
         }
         let in_output = self.engine.page.output_active;
-        let mut languages = self.engine.boxes.paragraphs.languages.iter().rev();
+        let mut languages = self.engine.boxes.paragraphs.languages();
         for (index, builder) in self.engine.boxes.active.iter().enumerate().rev() {
             self.suspended_math_at(index + 1, in_output)?;
             let language = if builder.paragraph {
@@ -271,23 +323,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         language: Option<Language>,
     ) -> fmt::Result {
         write!(self, "\n### {} mode", mode.name())?;
-        let line = match entry {
-            ModeEntry::Outer => Some(0),
-            ModeEntry::Input(at) => self
-                .engine
-                .source_map
-                .locate_display(Span { start: at, end: at })
-                .map(|(file, local)| {
-                    let mut line = 1;
-                    let mut previous_cr = false;
-                    for byte in file.text.as_bytes()[..local.start].iter().copied() {
-                        line += usize::from(byte == b'\r' || byte == b'\n' && !previous_cr);
-                        previous_cr = byte == b'\r';
-                    }
-                    line
-                }),
-            ModeEntry::Pseudo(line) => Some(line),
-        };
+        let line = self.engine.mode_entry_line(entry);
         if let Some(line) = line {
             write!(self, " entered at line {line}")?;
         }
@@ -368,6 +404,42 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         }
         self.text.push_str(&self.escape);
         self.write_str(name)
+    }
+
+    fn short_list(&mut self, nodes: &[BoxNode], font: &mut u16) -> fmt::Result {
+        for node in nodes {
+            match node {
+                BoxNode::Glyph(glyph) => {
+                    let components = glyph
+                        .ligature_components()
+                        .unwrap_or(std::slice::from_ref(glyph));
+                    for part in components {
+                        if *font != part.font {
+                            self.escaped(self.engine.font_identifier(part.font))?;
+                            self.write_char(' ')?;
+                            *font = part.font;
+                        }
+                        self.write_char(part.character)?;
+                    }
+                }
+                BoxNode::Rule { .. } => self.write_char('|')?,
+                BoxNode::Glue { spec, kind, .. } => {
+                    if *spec != Glue::default() || !matches!(kind, GlueKind::Parameter(_)) {
+                        self.write_char(' ')?;
+                    }
+                }
+                BoxNode::MathBoundary { .. } if !node.is_text_direction() => {
+                    self.write_char('$')?
+                }
+                BoxNode::Discretionary { pre, post, .. } => {
+                    self.short_list(pre, font)?;
+                    self.short_list(post, font)?;
+                }
+                BoxNode::Kern { .. } | BoxNode::Penalty { .. } => {}
+                _ => self.write_str("[]")?,
+            }
+        }
+        Ok(())
     }
 
     fn node(&mut self, node: &BoxNode) -> fmt::Result {
@@ -467,6 +539,11 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 self.escaped("penalty ")?;
                 write!(self, "{value}")
             }
+            BoxNode::MathBoundary {
+                direction: Some(direction),
+                after,
+                ..
+            } => self.escaped(direction.marker(*after)),
             BoxNode::MathBoundary { width, after, .. } => {
                 self.escaped(if *after { "mathoff" } else { "mathon" })?;
                 if *width != 0 {

@@ -69,6 +69,8 @@ use scoping::{SavedKey, SavedValue};
 mod shipout;
 pub use shipout::{ShippedGlyphComponent, ShippedItem, ShippedLayoutError};
 mod specials;
+mod stack_diagnostics;
+use stack_diagnostics::GroupEntry;
 mod streams;
 mod text_accent;
 mod token_lists;
@@ -340,7 +342,7 @@ impl Primitive {
     fn is_last_item_query(self) -> bool {
         matches!(
             self,
-            Self::Box(boxes::Command::Badness)
+            Self::Box(boxes::Command::Badness | boxes::Command::ParshapeQuery(_))
                 | Self::Stream(streams::Command::Inputlineno)
                 | Self::Page(
                     page::Command::Lastpenalty
@@ -568,9 +570,8 @@ struct Conditional {
 
 struct Group {
     kind: GroupKind,
-    // TeX's currentgrouptype code is independent of our closure dispatch:
-    // constructed boxes and discretionary fragments still close with `}`.
-    source_type: u8,
+    entry: GroupEntry,
+    start: streams::InputLineCheckpoint,
     origin: Origin,
     saves: scoping::GroupBoundary,
     after: Vec<TexToken>,
@@ -1253,7 +1254,7 @@ impl<'a> TexEngine<'a> {
     /// Open a scope owned by a frontend environment. This shares TeX's undo
     /// stack with brace groups and `\begingroup`, while requiring its own close.
     pub fn begin_frontend_group(&mut self, origin: Origin) {
-        self.begin_group(GroupKind::Frontend, origin);
+        self.begin_group(GroupEntry::Frontend, origin);
     }
 
     pub fn end_frontend_group(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -1781,7 +1782,7 @@ impl<'a> TexEngine<'a> {
         match token.kind {
             TexTokenKind::Character(_, CatCode::BeginGroup) => {
                 self.box_execution_boundary(token.origin)?;
-                self.begin_group(GroupKind::Brace, token.origin);
+                self.begin_group(GroupEntry::Brace, token.origin);
             }
             TexTokenKind::Character(_, CatCode::EndGroup) => {
                 self.box_execution_boundary(token.origin)?;
@@ -1888,7 +1889,7 @@ impl<'a> TexEngine<'a> {
             }
             Primitive::Global => self.prefixed_assignment(true, false, origin),
             Primitive::Begingroup => {
-                self.begin_group(GroupKind::Explicit, origin);
+                self.begin_group(GroupEntry::Explicit, origin);
                 Ok(())
             }
             Primitive::Endgroup => {
@@ -3243,33 +3244,60 @@ impl<'a> TexEngine<'a> {
 
     fn scan_integer(
         &mut self,
-        origin: Origin,
-        missing_number: MissingNumber,
+        mut origin: Origin,
+        mut missing_number: MissingNumber,
     ) -> Result<i64, CompileError> {
-        if self.number_depth >= MAX_EXPANSION_DEPTH {
-            return Err(self
-                .source_map
-                .error(origin, "integer scanning depth exceeded"));
-        }
-        self.number_depth += 1;
-        let result = self.read_integer_inner(origin, missing_number);
-        self.number_depth -= 1;
-        result.and_then(|value| {
-            if i32::try_from(value).is_ok() {
-                Ok(value)
-            } else {
-                Err(self
+        // A shape query can itself be another query's index. Resolve the
+        // innermost integer first without recursing through dimension scanning.
+        let depth = self.number_depth;
+        let mut queries = Vec::new();
+        let result = loop {
+            if self.number_depth >= MAX_EXPANSION_DEPTH {
+                break Err(self
                     .source_map
-                    .error(origin, "integer overflow (allowed magnitude is 2147483647)"))
+                    .error(origin, "integer scanning depth exceeded"));
             }
-        })
+            self.number_depth += 1;
+            let (token, spelling, negative) = match self.read_integer_signs(origin) {
+                Ok(start) => start,
+                Err(error) => break Err(error),
+            };
+            if !self.raw_noexpand
+                && let Some(Primitive::Box(boxes::Command::ParshapeQuery(query))) =
+                    self.primitive_meaning(token.kind)
+            {
+                queries.push((query, negative, origin));
+                origin = token.origin;
+                missing_number = MissingNumber::Recover;
+            } else {
+                break self.read_integer_value(origin, missing_number, token, spelling, negative);
+            }
+        };
+        self.number_depth = depth;
+        let mut value = result?;
+        loop {
+            if i32::try_from(value).is_err() {
+                return Err(self
+                    .source_map
+                    .error(origin, "integer overflow (allowed magnitude is 2147483647)"));
+            }
+            let Some((query, negative, outer)) = queries.pop() else {
+                return Ok(value);
+            };
+            origin = outer;
+            value = self.boxes.paragraphs.shape_dimension(query, value);
+            if negative {
+                value = value
+                    .checked_neg()
+                    .ok_or_else(|| self.source_map.error(origin, "integer too large"))?;
+            }
+        }
     }
 
-    fn read_integer_inner(
+    fn read_integer_signs(
         &mut self,
         origin: Origin,
-        missing_number: MissingNumber,
-    ) -> Result<i64, CompileError> {
+    ) -> Result<(TexToken, TexTokenKind, bool), CompileError> {
         let mut token = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing integer"))?;
@@ -3285,6 +3313,17 @@ impl<'a> TexEngine<'a> {
                 .next_nonspace_expanded()?
                 .ok_or_else(|| self.source_map.error(origin, "missing integer digits"))?;
         };
+        Ok((token, spelling, negative))
+    }
+
+    fn read_integer_value(
+        &mut self,
+        origin: Origin,
+        missing_number: MissingNumber,
+        mut token: TexToken,
+        spelling: TexTokenKind,
+        negative: bool,
+    ) -> Result<i64, CompileError> {
         if self.raw_noexpand {
             if let Some(recovery) = self.missing_number_recovery(missing_number) {
                 self.unread(token);
@@ -4898,23 +4937,11 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn begin_group(&mut self, kind: GroupKind, origin: Origin) {
+    fn begin_group(&mut self, entry: GroupEntry, origin: Origin) {
         self.groups.push(Group {
-            kind,
-            source_type: match kind {
-                // Frontend scopes are synthetic native-article scopes; expose
-                // them as simple groups, not as a claimed TeX source construct.
-                GroupKind::Brace | GroupKind::Frontend => 1,
-                GroupKind::Output => 8,
-                GroupKind::MathGroup => 9,
-                GroupKind::Explicit => 14,
-                GroupKind::MathShift => 15,
-                GroupKind::MathLeft => 16,
-                GroupKind::Insert => 11,
-                GroupKind::MathChoice => 13,
-                GroupKind::Alignment => 6,
-                GroupKind::NoAlign => 7,
-            },
+            kind: entry.kind(),
+            entry,
+            start: self.input_line_checkpoint(),
             origin,
             saves: self.saves.boundary(),
             after: Vec::new(),

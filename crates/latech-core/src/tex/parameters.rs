@@ -38,6 +38,9 @@ pub(super) const PDF_COMPRESS_LEVEL: u16 = INTEGER_BASE + 56;
 pub(super) const PDF_DECIMAL_DIGITS: u16 = INTEGER_BASE + 57;
 pub(super) const PDF_PK_RESOLUTION: u16 = INTEGER_BASE + 58;
 pub(super) const SAVING_VDISCARDS: u16 = INTEGER_BASE + 59;
+pub(super) const LAST_LINE_FIT: u16 = INTEGER_BASE + 60;
+pub(super) const TEXXET_STATE: u16 = INTEGER_BASE + 61;
+pub(super) const PRE_DISPLAY_DIRECTION: u16 = INTEGER_BASE + 62;
 pub(super) const DEFAULT_PK_DPI: i64 = 72;
 pub(super) const DEFAULT_PDF_DECIMAL_DIGITS: i64 = 3;
 pub(super) const DEFAULT_PDF_COMPRESS_LEVEL: i64 = 9;
@@ -275,6 +278,11 @@ impl TexEngine<'_> {
         self.bind_parameter("pdfoutput", Command::Integer(PDF_OUTPUT));
         self.bind_parameter("savinghyphcodes", Command::Integer(SAVING_HYPH_CODES));
         self.bind_parameter("savingvdiscards", Command::Integer(SAVING_VDISCARDS));
+        self.bind_parameter("TeXXeTstate", Command::Integer(TEXXET_STATE));
+        self.bind_parameter(
+            "predisplaydirection",
+            Command::Integer(PRE_DISPLAY_DIRECTION),
+        );
         self.bind_parameter("pdfminorversion", Command::Integer(PDF_MINOR_VERSION));
         self.bind_parameter(
             "pdfobjcompresslevel",
@@ -283,6 +291,7 @@ impl TexEngine<'_> {
         self.bind_parameter("pdfcompresslevel", Command::Integer(PDF_COMPRESS_LEVEL));
         self.bind_parameter("pdfdecimaldigits", Command::Integer(PDF_DECIMAL_DIGITS));
         self.bind_parameter("pdfpkresolution", Command::Integer(PDF_PK_RESOLUTION));
+        self.bind_parameter("lastlinefit", Command::Integer(LAST_LINE_FIT));
         for &(name, index) in DIMENSION_SPECS {
             self.clear_measurement(RegisterKind::Dimen, index);
             if index >= DIMENSION_BASE {

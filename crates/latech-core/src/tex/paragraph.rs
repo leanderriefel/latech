@@ -1,10 +1,15 @@
 //! Genuine source paragraph mode and its bridge to optimal line breaking.
 //! Native article parsing and token inspection retain their separate contracts.
-use super::boxes::{BoxKind, BoxNode, Builder, Command, KernKind, Packing, TexBox};
+use super::boxes::{
+    BoxKind, BoxNode, Builder, Command, Direction, DirectionStack, KernKind, Packing, TexBox,
+};
 use super::diagnostics::IntegerRangeError;
 use super::dimensions::{Glue, RegisterKind};
 use super::parameters::GlueParameter;
 use super::*;
+
+mod penalties;
+pub(super) use penalties::PenaltyKind;
 
 const IGNORE_DEPTH: i64 = -65_536_000;
 const EVERY_PAR: u16 = 45003;
@@ -46,21 +51,60 @@ pub struct ParagraphStatistics {
     pub last_line_demerits: i64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ShapeQuery {
+    Length,
+    Indent,
+    Dimension,
+}
+
+/// A display ends the current language run but preserves the paragraph's
+/// directional spans, even across consecutive displays with no intervening text.
+struct ActiveParagraph {
+    language: Option<Language>,
+    directions: DirectionStack,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) enabled: bool,
     pub(super) shape: Rc<[(i64, i64)]>,
+    pub(super) penalties: [Option<Rc<[i64]>>; PenaltyKind::ALL.len()],
     pub(super) suspended: Option<Builder>,
-    pub(super) languages: Vec<Language>,
+    active: Vec<ActiveParagraph>,
     statistics: ParagraphStatistics,
 }
 impl State {
+    pub(super) fn shape_dimension(&self, query: ShapeQuery, index: i64) -> i64 {
+        if index <= 0 || self.shape.is_empty() {
+            return 0;
+        }
+        let offset = (index - 1) as usize;
+        // \parshapedimen counts individual dimensions. Select the column
+        // before repeating the final row for out-of-range indices.
+        let (row, use_indent) = match query {
+            ShapeQuery::Length => (offset, false),
+            ShapeQuery::Indent => (offset, true),
+            ShapeQuery::Dimension => (offset / 2, offset.is_multiple_of(2)),
+        };
+        let (indent, width) = self.shape[row.min(self.shape.len() - 1)];
+        if use_indent { indent } else { width }
+    }
+
+    pub(super) fn languages(&self) -> impl Iterator<Item = &Language> {
+        self.active
+            .iter()
+            .rev()
+            .filter_map(|paragraph| paragraph.language.as_ref())
+    }
+
     pub(super) fn clone_for_format(&self) -> Self {
         Self {
             enabled: false,
             shape: Rc::clone(&self.shape),
+            penalties: self.penalties.clone(),
             suspended: None,
-            languages: Vec::new(),
+            active: Vec::new(),
             statistics: ParagraphStatistics::default(),
         }
     }
@@ -117,8 +161,9 @@ impl State {
         Ok(Self {
             enabled: false,
             shape,
+            penalties: Default::default(),
             suspended: None,
-            languages: Vec::new(),
+            active: Vec::new(),
             statistics: ParagraphStatistics::default(),
         })
     }
@@ -225,8 +270,17 @@ impl TexEngine<'_> {
             ("indent", Command::Indent),
             ("noindent", Command::Noindent),
             ("parshape", Command::Parshape),
+            ("parshapelength", Command::ParshapeQuery(ShapeQuery::Length)),
+            ("parshapeindent", Command::ParshapeQuery(ShapeQuery::Indent)),
+            (
+                "parshapedimen",
+                Command::ParshapeQuery(ShapeQuery::Dimension),
+            ),
             ("prevgraf", Command::Prevgraf),
-        ] {
+        ]
+        .into_iter()
+        .chain(PenaltyKind::ALL.map(|kind| (kind.name(), Command::Penalties(kind))))
+        {
             let id = self.intern(name);
             let primitive = Primitive::Box(command);
             self.bindings
@@ -313,6 +367,9 @@ impl TexEngine<'_> {
         if !self.boxes.paragraphs.shape.is_empty() {
             self.set_paragraph_shape(Rc::from([]), false);
         }
+        if self.boxes.paragraphs.penalties[PenaltyKind::Interline as usize].is_some() {
+            self.set_paragraph_penalties(PenaltyKind::Interline, None, false);
+        }
     }
 
     pub(super) fn execute_paragraph_command(
@@ -323,6 +380,7 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         self.flush_box_word(origin)?;
         match command {
+            Command::Penalties(kind) => self.assign_paragraph_penalties(kind, origin, global),
             Command::Parshape => {
                 self.consume_optional_equals()?;
                 let count = self.read_integer(origin)?;
@@ -451,7 +509,10 @@ impl TexEngine<'_> {
             body_depth: self.group_depth(),
             packing_max_depth: 0,
         });
-        self.boxes.paragraphs.languages.push(language);
+        self.boxes.paragraphs.active.push(ActiveParagraph {
+            language: Some(language),
+            directions: DirectionStack::default(),
+        });
         if indent {
             self.append_paragraph_indent(origin)?;
         }
@@ -537,6 +598,8 @@ impl TexEngine<'_> {
                                 | Command::Noboundary
                                 | Command::Discretionary
                                 | Command::DiscretionaryHyphen
+                                | Command::Begin(_)
+                                | Command::End(_)
                         ))
                 ))
         {
@@ -639,14 +702,14 @@ impl TexEngine<'_> {
     fn finish_source_paragraph(&mut self, origin: Origin) -> Result<(), CompileError> {
         self.flush_box_word(origin)?;
         let builder = self.boxes.active.pop().expect("active paragraph checked");
-        let language = self
+        let mut paragraph = self
             .boxes
             .paragraphs
-            .languages
+            .active
             .pop()
-            .expect("paragraph language captured");
+            .expect("active paragraph");
         if !builder.nodes.is_empty() {
-            self.break_source_paragraph(builder.nodes, language, false, origin)?;
+            self.break_source_paragraph(builder, &mut paragraph, false, origin)?;
         }
         self.normal_source_paragraph();
         self.reset_paragraph_errors();
@@ -662,16 +725,33 @@ impl TexEngine<'_> {
     ) -> Result<Option<(Rc<super::boxes::TexBox>, i64)>, CompileError> {
         self.flush_box_word(origin)?;
         let builder = self.boxes.active.pop().expect("display in paragraph");
-        let language = self
+        let mut paragraph = self
             .boxes
             .paragraphs
-            .languages
+            .active
             .pop()
-            .expect("paragraph language");
-        if builder.nodes.is_empty() {
-            Ok(None)
+            .expect("display in paragraph");
+        let line = if builder.nodes.is_empty() {
+            None
         } else {
-            self.break_source_paragraph(builder.nodes, language, true, origin)
+            self.break_source_paragraph(builder, &mut paragraph, true, origin)?
+        };
+        paragraph.language = None;
+        self.boxes.paragraphs.active.push(paragraph);
+        Ok(line)
+    }
+
+    pub(super) fn source_predisplay_direction(&self) -> i64 {
+        match self
+            .boxes
+            .paragraphs
+            .active
+            .last()
+            .and_then(|paragraph| paragraph.directions.top())
+        {
+            None => 0,
+            Some(Direction::Right) => -1,
+            Some(Direction::Left | Direction::Math) => 1,
         }
     }
 
@@ -720,7 +800,12 @@ impl TexEngine<'_> {
             body_depth: self.group_depth(),
             packing_max_depth: 0,
         });
-        self.boxes.paragraphs.languages.push(language);
+        self.boxes
+            .paragraphs
+            .active
+            .last_mut()
+            .expect("interrupted paragraph")
+            .language = Some(language);
         // get_x_token occurs in the resumed horizontal nest, after unsave.
         if let Some((token, _)) = self.next_expanded_token()?
             && (token.kind != TexTokenKind::Space || self.raw_noexpand)
@@ -845,7 +930,9 @@ impl TexEngine<'_> {
         let mut breaks = Vec::new();
         let mut auto_breaking = true;
         for (index, node) in nodes.iter().enumerate() {
-            if let BoxNode::MathBoundary { after, .. } = node {
+            if let BoxNode::MathBoundary { after, .. } = node
+                && !node.is_text_direction()
+            {
                 auto_breaking = *after;
             }
             if let BoxNode::Discretionary {
@@ -919,12 +1006,14 @@ impl TexEngine<'_> {
 
     fn break_source_paragraph(
         &mut self,
-        mut nodes: Vec<BoxNode>,
-        language: Language,
+        builder: Builder,
+        paragraph: &mut ActiveParagraph,
         display: bool,
         origin: Origin,
     ) -> Result<Option<(Rc<super::boxes::TexBox>, i64)>, CompileError> {
         use super::line_break::{LineBreakError, LineGeometry, LineShape, Parameters};
+        let mut nodes = builder.nodes;
+        let language = paragraph.language.expect("active paragraph language");
         let protected_end = BoxNode::Penalty {
             value: 10_000,
             origin,
@@ -993,6 +1082,7 @@ impl TexEngine<'_> {
             double_hyphen_demerits: self.count_value(41014),
             final_hyphen_demerits: self.count_value(41015),
             adjacent_fitness_demerits: self.count_value(41016),
+            last_line_fit: self.count_value(parameters::LAST_LINE_FIT),
             looseness: self.count_value(41019),
             initial_line,
             ..Default::default()
@@ -1047,6 +1137,18 @@ impl TexEngine<'_> {
             }
             Err(error) => return Err(self.source_map.error(origin, error.to_string())),
         };
+        if let Some(delta) = result.par_fill_adjustment {
+            let Some(BoxNode::Glue { spec, .. }) = nodes.last_mut() else {
+                return Err(self
+                    .source_map
+                    .error(origin, "missing final paragraph glue"));
+            };
+            spec.width = spec.width.checked_add(delta).ok_or_else(|| {
+                self.source_map
+                    .error(origin, "paragraph fill width overflow")
+            })?;
+            spec.stretch = Default::default();
+        }
         let count = result.lines.len();
         let statistics = &mut self.boxes.paragraphs.statistics;
         statistics.paragraphs += 1;
@@ -1055,6 +1157,8 @@ impl TexEngine<'_> {
         statistics.peak_active = statistics.peak_active.max(result.statistics.peak_active);
         statistics.passive_states += result.statistics.passive_states;
         statistics.total_demerits += result.total_demerits;
+        let directional = self.count_value(super::parameters::TEXXET_STATE) > 0;
+        let stack = &mut paragraph.directions;
         let mut start = 0;
         let mut previous_break = None;
         let mut last_line = None;
@@ -1085,10 +1189,16 @@ impl TexEngine<'_> {
                     (Some(marker), pre)
                 }
                 Some(node @ BoxNode::Penalty { .. }) => (Some(node.clone()), &[]),
-                Some(BoxNode::MathBoundary { after, origin, .. }) => (
+                Some(BoxNode::MathBoundary {
+                    after,
+                    direction,
+                    origin,
+                    ..
+                }) => (
                     Some(BoxNode::MathBoundary {
                         width: 0,
                         after: *after,
+                        direction: *direction,
                         origin: *origin,
                     }),
                     &[],
@@ -1111,16 +1221,31 @@ impl TexEngine<'_> {
             if left != Glue::default() {
                 content.push(BoxNode::parameter_glue(GlueParameter::Left, left, origin));
             }
+            if directional {
+                stack.append_markers(self, &mut content, false, origin)?;
+            }
             content.extend(post.iter().cloned());
             content.extend(body.iter().cloned());
             content.extend(break_node);
             content.extend(pre.iter().cloned());
+            let mut next_start = breakpoint.next;
+            if directional {
+                // A selected break belongs to the current line. Discarded
+                // boundaries after it affect only the next line's opening.
+                let first_discarded = (breakpoint.at + 1).min(nodes.len());
+                stack.scan(&nodes[start..first_discarded]);
+                stack.append_markers(self, &mut content, true, origin)?;
+                if let Some(next) = result.lines.get(index + 1) {
+                    next_start = next_start.min(breaks[next.breakpoint].at);
+                    stack.scan(&nodes[first_discarded..next_start]);
+                }
+            }
             content.push(BoxNode::parameter_glue(GlueParameter::Right, right, origin));
             let value = self.pack_box(
                 Builder {
-                    mode_entry: Default::default(),
+                    mode_entry: builder.mode_entry,
                     kind: BoxKind::Horizontal,
-                    paragraph: false,
+                    paragraph: true,
                     adjusted_marks: true,
                     nodes: content,
                     word: Vec::new(),
@@ -1142,13 +1267,14 @@ impl TexEngine<'_> {
             }
             self.emit_box(value, line.geometry.indent, origin)?;
             if index + 1 < count {
-                let mut penalty = self.count_value(41013);
-                if index == 0 {
-                    penalty += self.count_value(41005);
-                }
-                if index + 2 == count {
-                    penalty += self.count_value(if display { 41007 } else { 41006 });
-                }
+                let widow = if display {
+                    PenaltyKind::DisplayWidow
+                } else {
+                    PenaltyKind::Widow
+                };
+                let mut penalty = self.paragraph_penalty(PenaltyKind::Interline, line.line_number)
+                    + self.paragraph_penalty(PenaltyKind::Club, index + 1)
+                    + self.paragraph_penalty(widow, count - index - 1);
                 if breakpoint.hyphenated {
                     penalty += self.count_value(41008);
                 }
@@ -1162,7 +1288,7 @@ impl TexEngine<'_> {
                     )?;
                 }
             }
-            start = breakpoint.next;
+            start = next_start;
             previous_break = Some(breakpoint.at);
         }
         self.set_paragraph_prev_graf(previous.checked_add(count as i64).ok_or_else(|| {

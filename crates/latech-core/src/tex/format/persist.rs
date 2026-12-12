@@ -138,7 +138,12 @@ impl TexFormat {
         writer.origin(self.dump_origin)?;
         writer.usize(self.initialization_tokens)?;
         writer.usize(self.input_bytes)?;
-        Ok(())
+        self.boxes.paragraphs.encode_penalties(
+            writer,
+            &self.primitive_labels,
+            &self.source_map.names,
+            self.metadata.capture_profile(),
+        )
     }
 
     fn decode_payload(
@@ -159,7 +164,7 @@ impl TexFormat {
         let characters = characters::State::decode_format(reader)?;
         let measurements = dimensions::State::decode_format(reader)?;
         let hyphenation = hyphenation::State::decode_format(reader)?;
-        let boxes = boxes::State::decode_format(reader, capture)?;
+        let mut boxes = boxes::State::decode_format(reader, capture)?;
         let latex = latex::State::decode_format(reader)?;
         let mut integer_parameters = [0; 6];
         for value in &mut integer_parameters {
@@ -330,6 +335,9 @@ impl TexFormat {
         if input_bytes > MAX_INPUT_BYTES || Some(input_bytes) != actual_bytes {
             return reader.fail("format source byte accounting is inconsistent");
         }
+        boxes
+            .paragraphs
+            .decode_penalties(reader, &primitive_labels, capture)?;
         Ok(Self {
             metadata,
             input_mode,

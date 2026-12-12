@@ -7,7 +7,9 @@ use super::math_list::{
     MathClass, MathDelimiter, MathFenceSide, MathField, MathLimits, MathNode, MathStyle,
 };
 use super::page::Command as PageCommand;
-use super::{CatCode, GroupKind, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
+use super::{
+    CatCode, GroupEntry, GroupKind, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
+};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -96,6 +98,7 @@ pub(super) struct State {
     frames: Vec<Frame>,
     nodes: usize,
     display: bool,
+    pub(super) display_line: Option<(Rc<TexBox>, i64)>,
     equation: Option<(Frame, bool)>,
     suspended: Vec<SavedMath>,
 }
@@ -167,6 +170,7 @@ struct SavedMath {
     frames: Vec<Frame>,
     nodes: usize,
     display: bool,
+    display_line: Option<(Rc<TexBox>, i64)>,
     equation: Option<(Frame, bool)>,
 }
 
@@ -234,6 +238,7 @@ impl TexEngine<'_> {
             .pop()
             .expect("alignment display math frame");
         self.math.display = false;
+        self.math.display_line = None;
         self.append_display_alignment(nodes, previous_depth, tail, origin)?;
         self.end_group(GroupKind::MathShift, origin)?;
         self.resume_display_paragraph(origin)
@@ -248,6 +253,7 @@ impl TexEngine<'_> {
                 frames: std::mem::take(&mut self.math.frames),
                 nodes: std::mem::take(&mut self.math.nodes),
                 display: std::mem::take(&mut self.math.display),
+                display_line: self.math.display_line.take(),
                 equation: self.math.equation.take(),
             });
             SuspendedMath(index)
@@ -266,6 +272,7 @@ impl TexEngine<'_> {
             self.math.frames = saved.frames;
             self.math.nodes = saved.nodes;
             self.math.display = saved.display;
+            self.math.display_line = saved.display_line;
             self.math.equation = saved.equation;
         }
     }
@@ -487,8 +494,12 @@ impl TexEngine<'_> {
             ));
         }
         let primitive = self.primitive_meaning(token.kind);
-        if primitive == Some(Primitive::Box(BoxCommand::Par))
-            || primitive.is_some_and(Primitive::requires_vertical_mode)
+        if matches!(
+            primitive,
+            Some(Primitive::Box(
+                BoxCommand::Par | BoxCommand::Begin(_) | BoxCommand::End(_)
+            ))
+        ) || primitive.is_some_and(Primitive::requires_vertical_mode)
         {
             let recovery = self
                 .runtime
@@ -706,20 +717,20 @@ impl TexEngine<'_> {
                 ))
         {
             let previous = self.interrupt_source_paragraph(origin)?;
-            self.begin_math_shift(origin)?;
+            self.begin_math_shift(GroupEntry::DisplayMath, origin)?;
             self.math.display = true;
             self.initialize_display_dimensions(previous, origin)?;
             self.extra_replay_shared(self.tok_value(45005), false, origin)?;
             self.request_page_build();
             return Ok(());
         }
-        self.begin_math_shift(origin)?;
+        self.begin_math_shift(GroupEntry::InlineMath, origin)?;
         self.unread(next);
         self.extra_replay_shared(self.tok_value(45004), false, origin)
     }
 
-    fn begin_math_shift(&mut self, origin: Origin) -> Result<(), CompileError> {
-        self.begin_group(GroupKind::MathShift, origin);
+    fn begin_math_shift(&mut self, entry: GroupEntry, origin: Origin) -> Result<(), CompileError> {
+        self.begin_group(entry, origin);
         self.set_count_value(FAM, -1, false);
         if self.math.equation.is_none() {
             self.math.nodes = 0;
@@ -770,6 +781,7 @@ impl TexEngine<'_> {
             BoxNode::MathBoundary {
                 width: surround,
                 after: false,
+                direction: None,
                 origin: math_origin,
             },
             math_origin,
@@ -781,6 +793,7 @@ impl TexEngine<'_> {
             BoxNode::MathBoundary {
                 width: surround,
                 after: true,
+                direction: None,
                 origin,
             },
             origin,
@@ -848,7 +861,7 @@ impl TexEngine<'_> {
         }
         let frame = self.math.frames.pop().expect("display frame");
         self.math.equation = Some((frame, left));
-        self.begin_math_shift(origin)?;
+        self.begin_math_shift(GroupEntry::Equation { left }, origin)?;
         self.extra_replay_shared(self.tok_value(45004), false, origin)
     }
 
@@ -1156,7 +1169,7 @@ impl TexEngine<'_> {
         })?;
         // WEB push_math precedes scan_left_brace: expandable opening tokens
         // observe group 13 and its independent internal math nest.
-        self.begin_group(GroupKind::MathChoice, origin);
+        self.begin_group(GroupEntry::MathChoice(branch), origin);
         self.math.frames.push(Frame {
             mode_entry: self.current_mode_entry(),
             prefix: Vec::new(),
@@ -1215,7 +1228,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "unable to allocate math group")
         })?;
-        self.begin_group(GroupKind::MathGroup, origin);
+        self.begin_group(GroupEntry::MathGroup, origin);
         self.math.frames.push(Frame {
             mode_entry: self.current_mode_entry(),
             prefix: Vec::new(),
@@ -1428,6 +1441,7 @@ impl TexEngine<'_> {
 
     fn start_math_fence_frame(
         &mut self,
+        side: MathFenceSide,
         prefix: Vec<MathNode>,
         origin: Origin,
     ) -> Result<(), CompileError> {
@@ -1440,7 +1454,12 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "unable to allocate math fence group")
         })?;
-        self.begin_group(GroupKind::MathLeft, origin);
+        self.begin_group(
+            GroupEntry::MathLeft {
+                middle: side == MathFenceSide::Middle,
+            },
+            origin,
+        );
         self.math.frames.push(Frame {
             mode_entry: self.current_mode_entry(),
             prefix,
@@ -1531,7 +1550,7 @@ impl TexEngine<'_> {
         } else {
             // unsave queues aftergroup tokens; they execute only after this new
             // middle scope is installed, with the completed prefix retained.
-            self.start_math_fence_frame(nodes, origin)
+            self.start_math_fence_frame(side, nodes, origin)
         }
     }
 

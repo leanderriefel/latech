@@ -412,7 +412,7 @@ impl TexEngine<'_> {
             Command::Currentgrouptype => Some(
                 self.groups
                     .last()
-                    .map_or(0, |group| i64::from(group.source_type)),
+                    .map_or(0, |group| i64::from(group.entry.source_type())),
             ),
             Command::Currentiflevel => Some(self.conditionals.len() as i64),
             Command::Currentiftype => Some(

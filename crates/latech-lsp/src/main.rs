@@ -357,6 +357,14 @@ const BUILTINS: &[(&str, &str)] = &[
         "Expand while seeking the opening brace, then report balanced tokens without expanding their contents, including source/expansion context. Execution continues; source INITEX and restored-format CLI jobs exit nonzero after diagnostic reports.",
     ),
     (
+        "showifs",
+        "Report the active e-TeX conditionals from the innermost test outward, including nesting levels and opening lines.",
+    ),
+    (
+        "showgroups",
+        "Report the active TeX groups from the innermost group outward, including each group's type and nesting level.",
+    ),
+    (
         "font",
         "Define a scoped font control sequence from a metric or TrueType file, optionally at a dimension or scaled by an integer. As an internal font operand, select the current font identity. TFM metrics alone do not provide a visual face for PDF painting.",
     ),
@@ -423,6 +431,18 @@ const BUILTINS: &[(&str, &str)] = &[
     (
         "vsplit",
         "Split a restricted vertical box to a requested height, replacing its register with the pruned remainder.",
+    ),
+    (
+        "savingvdiscards",
+        "Set a positive value to save glue, kerns and penalties discarded at the top of a page or the remainder of a vertical split.",
+    ),
+    (
+        "pagediscards",
+        "Append the items discarded at the top of the page to the current vertical list, then clear the saved list. Use \\savingvdiscards to retain these items.",
+    ),
+    (
+        "splitdiscards",
+        "Append the items discarded from the top of the last \\vsplit remainder to the current vertical list, then clear the saved list. Use \\savingvdiscards to retain these items.",
     ),
     (
         "vadjust",
@@ -1074,6 +1094,58 @@ const BUILTINS: &[(&str, &str)] = &[
         "Append a nonpainting language whatsit with current hyphenation minima in a source horizontal list; the language parameter remains unchanged.",
     ),
     (
+        "lastlinefit",
+        "Adjust the final line's spacing toward the preceding line's spacing. Positive values specify thousandths of the adjustment, capped at 1000. Fitting requires infinite stretch in \\parfillskip and finite stretch in the side skips.",
+    ),
+    (
+        "parshapeindent",
+        "Read the indent for a one-based line of \\parshape. Later lines reuse the last indent. A nonpositive index or an empty shape gives 0pt.",
+    ),
+    (
+        "parshapelength",
+        "Read the width for a one-based line of \\parshape. Later lines reuse the last width. A nonpositive index or an empty shape gives 0pt.",
+    ),
+    (
+        "parshapedimen",
+        "Read a dimension of \\parshape. Odd indices starting at 1 select indents and even indices starting at 2 select widths. The last pair repeats. A nonpositive index or an empty shape gives 0pt.",
+    ),
+    (
+        "interlinepenalties",
+        "Set a count followed by penalties after successive lines. Line numbering continues across a display. The last value repeats. Index 0 reads the count. A normal paragraph end clears this array.",
+    ),
+    (
+        "clubpenalties",
+        "Set a count followed by penalties after successive lines. Counting restarts after a display. The last value repeats. Index 0 reads the count.",
+    ),
+    (
+        "widowpenalties",
+        "Set a count followed by penalties for leaving one, two or more lines at the end of a paragraph. The last value repeats. Index 0 reads the count.",
+    ),
+    (
+        "displaywidowpenalties",
+        "Set a count followed by penalties for leaving one, two or more lines before a display. The last value repeats. Index 0 reads the count.",
+    ),
+    (
+        "TeXXeTstate",
+        "Set a positive value to enable e-TeX's explicit left-to-right and right-to-left text direction commands.",
+    ),
+    (
+        "beginL",
+        "Start a left-to-right text segment in horizontal mode when \\TeXXeTstate is positive. Close it with \\endL.",
+    ),
+    (
+        "endL",
+        "Close the left-to-right text segment opened by \\beginL and resume the enclosing direction.",
+    ),
+    (
+        "beginR",
+        "Start a right-to-left text segment in horizontal mode when \\TeXXeTstate is positive. Close it with \\endR.",
+    ),
+    (
+        "endR",
+        "Close the right-to-left text segment opened by \\beginR and resume the enclosing direction.",
+    ),
+    (
         "mathaccent",
         "Build a source TeX math accent from a 15-bit code and one field, using the current family, font skew kerns and width variants; character scripts can move inside the accent.",
     ),
@@ -1112,6 +1184,10 @@ const BUILTINS: &[(&str, &str)] = &[
     (
         "predisplaysize",
         "Read or assign the scoped width of the preceding source paragraph's visible final line, computed at display entry with TeX's font-quad and active-glue rules.",
+    ),
+    (
+        "predisplaydirection",
+        "Read or set the text direction preceding a display. At display entry, e-TeX sets 1 for left-to-right, -1 for right-to-left and 0 outside an explicit direction segment.",
     ),
     (
         "displaywidth",
@@ -2157,19 +2233,7 @@ fn completion(
         let Some(range) = document.range(span) else {
             return json!([]);
         };
-        for &(name, docs) in BUILTINS {
-            if name.starts_with(prefix) {
-                let label = format!("\\{name}");
-                items.push(json!({"label": label, "kind": 3, "detail": "TeX / LaTeX command", "documentation": docs,
-                    "textEdit": {"range": range, "newText": label}}));
-            }
-        }
-        for name in latech_core::math_commands() {
-            if name.starts_with(prefix) && !BUILTINS.iter().any(|(builtin, _)| *builtin == name) {
-                let label = format!("\\{name}");
-                items.push(json!({"label":label,"kind":3,"detail":"Native math command","textEdit":{"range":range,"newText":label}}));
-            }
-        }
+        // Stable label deduplication keeps the first visible definition.
         for s in &document.syntax.symbols {
             if s.kind == SymbolKind::MacroDefinition
                 && s.span.start < offset
@@ -2191,6 +2255,19 @@ fn completion(
             range,
             &mut items,
         );
+        for &(name, docs) in BUILTINS {
+            if name.starts_with(prefix) {
+                let label = format!("\\{name}");
+                items.push(json!({"label": label, "kind": 3, "detail": "TeX / LaTeX command", "documentation": docs,
+                    "textEdit": {"range": range, "newText": label}}));
+            }
+        }
+        for name in latech_core::math_commands() {
+            if name.starts_with(prefix) && !BUILTINS.iter().any(|(builtin, _)| *builtin == name) {
+                let label = format!("\\{name}");
+                items.push(json!({"label":label,"kind":3,"detail":"Native math command","textEdit":{"range":range,"newText":label}}));
+            }
+        }
     } else {
         let head = &document.text[..offset];
         let context = [

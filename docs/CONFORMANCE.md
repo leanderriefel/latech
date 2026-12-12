@@ -87,8 +87,15 @@ four font definitions, magnification and maximum page extents. All 173 glyphs,
 positions. Pages 5, 6 and 16 were empty in both files. Movement instructions
 and stack usage differ. A two-page stock LaTeX article with cross-references
 and display math also matched on all 194 glyphs, one rule and one special.
-The current e-TRIP run stops at its version check. Neither protocol counts
-as a conformance pass.
+
+The unmodified e-TRIP run stops at its version check. Neither protocol
+counts as a conformance pass. Separate comparisons with TeX Live e-TeX
+covered 423 last-line fitting cases in both recovery modes, 40 penalty
+queries, 82 group and conditional reports and 42 vertical split cases.
+For 46 display cases the preceding line measurements, box listings and
+DVI geometry matched. A separate set of 32 directional pages matched
+298 glyph, rule and special operations. These comparisons include
+nested runs, copied boxes, leaders and restored formats.
 
 ## Compare classic DVI files
 

@@ -8,18 +8,27 @@ use super::diagnostics::{IntegerRangeError, MathError, VsplitError};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::GlueParameter;
 use super::{
-    CatCode, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine, TexToken,
-    TexTokenKind,
+    CatCode, GroupEntry, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
+    TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
-enum DiscretionaryPart {
+pub(super) enum DiscretionaryPart {
     Pre,
     Post,
     Replace,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BoxContext {
+    Append,
+    Set { index: u16, global: bool },
+    Shipout,
+    Leaders(super::leaders::LeaderKind),
+    Shift { horizontal: bool, amount: i64 },
 }
 
 const UNITY: i64 = 65_536;
@@ -119,6 +128,96 @@ pub(crate) enum KernKind {
     Accent,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Direction {
+    Left,
+    Right,
+    Math,
+}
+
+impl Direction {
+    pub(super) fn marker(self, after: bool) -> &'static str {
+        match (self, after) {
+            (Self::Left, false) => "beginL",
+            (Self::Left, true) => "endL",
+            (Self::Right, false) => "beginR",
+            (Self::Right, true) => "endR",
+            (Self::Math, false) => "beginM",
+            (Self::Math, true) => "endM",
+        }
+    }
+}
+
+/// Each open span expects its own end marker. A mismatched end leaves
+/// the stack intact for both line continuation and hbox repair.
+#[derive(Default)]
+pub(super) struct DirectionStack(Vec<Direction>);
+
+impl DirectionStack {
+    pub(super) fn top(&self) -> Option<Direction> {
+        self.0.last().copied()
+    }
+
+    pub(super) fn scan(&mut self, nodes: &[BoxNode]) {
+        for node in nodes {
+            if let BoxNode::MathBoundary {
+                direction, after, ..
+            } = *node
+            {
+                self.accept(direction, after);
+            }
+        }
+    }
+
+    fn accept(&mut self, direction: Option<Direction>, after: bool) -> bool {
+        let direction = direction.unwrap_or(Direction::Math);
+        if !after {
+            self.0.push(direction);
+        } else if self.top() == Some(direction) {
+            self.0.pop();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn append_markers(
+        &self,
+        engine: &mut TexEngine<'_>,
+        nodes: &mut Vec<BoxNode>,
+        after: bool,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        if self.0.len() > MAX_LIST_NODES.saturating_sub(nodes.len()) {
+            return Err(engine
+                .source_map
+                .error(origin, "box list node budget exceeded"));
+        }
+        engine.charge_repacked_nodes(self.0.len(), origin)?;
+        nodes.try_reserve(self.0.len()).map_err(|_| {
+            engine
+                .source_map
+                .error(origin, "unable to allocate direction markers")
+        })?;
+        engine.boxes.has_direction_nodes = true;
+        let markers = self.0.iter().map(|&direction| BoxNode::MathBoundary {
+            direction: Some(direction),
+            after,
+            origin,
+            width: 0,
+        });
+        if after {
+            nodes.extend(markers.rev());
+        } else {
+            nodes.extend(markers);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum BoxNode {
     Glyph(FontGlyph),
@@ -143,10 +242,11 @@ pub(crate) enum BoxNode {
         kind: KernKind,
         origin: Origin,
     },
-    /// Inline math boundary: a real discardable math node, distinct from kern.
+    /// TeX math node. Only ordinary inline boundaries carry mathsurround.
     MathBoundary {
         width: i64,
         after: bool,
+        direction: Option<Direction>,
         origin: Origin,
     },
     /// TeX's discretionary alternatives. `replace` is the material retained
@@ -203,6 +303,25 @@ pub(crate) enum BoxNode {
 }
 
 impl BoxNode {
+    pub(super) fn is_text_direction(&self) -> bool {
+        matches!(
+            self,
+            Self::MathBoundary {
+                direction: Some(Direction::Left | Direction::Right),
+                ..
+            }
+        )
+    }
+
+    fn physical_tail(&self) -> &Self {
+        // A discretionary's replacements are visible to queries but protected
+        // from removal, since TeX stores them immediately after the marker.
+        match self {
+            Self::Discretionary { replace, .. } => replace.last().unwrap_or(self),
+            _ => self,
+        }
+    }
+
     pub(super) fn glue(spec: Glue, origin: Origin) -> Self {
         Self::Glue {
             spec,
@@ -434,6 +553,8 @@ pub(super) struct State {
     pub(super) active: Vec<Builder>,
     pub(super) paragraphs: super::paragraph::State,
     split_discards: Vec<BoxNode>,
+    /// Once emitted, a marker can outlive the group enabling TeX--XeT.
+    pub(super) has_direction_nodes: bool,
     output: VecDeque<Rc<TexBox>>,
     node_work: usize,
     scanner_depth: usize,
@@ -450,6 +571,7 @@ impl Default for State {
             active: Vec::new(),
             paragraphs: super::paragraph::State::default(),
             split_discards: Vec::new(),
+            has_direction_nodes: false,
             output: VecDeque::new(),
             node_work: 0,
             scanner_depth: 0,
@@ -471,6 +593,7 @@ impl State {
             active: Vec::new(),
             paragraphs: self.paragraphs.clone_for_format(),
             split_discards: Vec::new(),
+            has_direction_nodes: self.has_direction_nodes,
             output: VecDeque::new(),
             node_work: 0,
             scanner_depth: 0,
@@ -551,9 +674,13 @@ pub(super) enum Command {
     Indent,
     Noindent,
     Parshape,
+    Penalties(super::paragraph::PenaltyKind),
+    ParshapeQuery(super::paragraph::ShapeQuery),
     Prevgraf,
     Discretionary,
     DiscretionaryHyphen,
+    Begin(Direction),
+    End(Direction),
 }
 
 impl Command {
@@ -570,6 +697,7 @@ impl Command {
                 | Self::Everyhbox
                 | Self::Everyvbox
                 | Self::Parshape
+                | Self::Penalties(_)
                 | Self::Prevgraf
         )
     }
@@ -594,7 +722,12 @@ impl Command {
     pub(super) fn internal_integer(self) -> bool {
         matches!(
             self,
-            Self::Spacefactor | Self::Sfcode | Self::Parshape | Self::Prevgraf | Self::Badness
+            Self::Spacefactor
+                | Self::Sfcode
+                | Self::Parshape
+                | Self::Penalties(_)
+                | Self::Prevgraf
+                | Self::Badness
         )
     }
 
@@ -645,6 +778,49 @@ pub(super) enum PackingContext {
     UnsetCell,
 }
 
+// e-TeX's find_effective_tail skips a single synthetic endM. An ordinary
+// mathoff or an explicit endL/endR remains a visible math node.
+fn effective_list(nodes: &[BoxNode]) -> &[BoxNode] {
+    match nodes {
+        [
+            list @ ..,
+            BoxNode::MathBoundary {
+                direction: Some(Direction::Math),
+                after: true,
+                ..
+            },
+        ] => list,
+        _ => nodes,
+    }
+}
+
+fn take_effective_tail(
+    nodes: &mut Vec<BoxNode>,
+    matches: impl FnOnce(&BoxNode) -> bool,
+) -> Option<BoxNode> {
+    let list = effective_list(nodes);
+    let (tail, prefix) = list.split_last()?;
+    if !matches(tail) {
+        return None;
+    }
+    if list.len() == nodes.len() {
+        return nodes.pop();
+    }
+    let paired = matches!(
+        prefix.last(),
+        Some(BoxNode::MathBoundary {
+            direction: Some(Direction::Math),
+            after: false,
+            ..
+        })
+    );
+    let node = nodes.remove(prefix.len());
+    if paired {
+        nodes.truncate(nodes.len() - 2);
+    }
+    Some(node)
+}
+
 impl TexEngine<'_> {
     pub(super) fn append_special_node(
         &mut self,
@@ -675,7 +851,7 @@ impl TexEngine<'_> {
     }
     pub(super) fn current_list_tail_mut(&mut self) -> Option<&mut BoxNode> {
         if let Some(id) = self.current_alignment_tail() {
-            self.alignment_tail_node_mut(id)
+            self.alignment_tail_nodes_mut(id).last_mut()
         } else if let Some(builder) = self.boxes.active.last_mut() {
             builder.nodes.last_mut()
         } else if self.page.output_active {
@@ -706,24 +882,25 @@ impl TexEngine<'_> {
         self.boxes.node_work += 1;
         Ok(())
     }
-    pub(super) fn current_list_tail(&self) -> Option<BoxNode> {
-        let tail = if self.current_alignment_tail().is_some() {
-            self.alignment_tail_node()
-        } else if let Some(builder) = self.boxes.active.last() {
-            builder.nodes.last().cloned()
-        } else if self.page.output_active {
-            self.current_output_tail().cloned()
+    fn current_box_nodes(&self) -> Option<&[BoxNode]> {
+        if let Some(id) = self.current_alignment_tail() {
+            Some(self.alignment_tail_nodes(id))
         } else {
-            self.page.builder.pending_tail().cloned()
-        };
-        if let Some(BoxNode::Discretionary { replace, .. }) = &tail {
-            // TeX stores replacement nodes physically after the disc. Tail
-            // queries see their final node, while lastbox/delete_last must
-            // leave replacement material protected by its discretionary.
-            replace.last().cloned().or(tail)
-        } else {
-            tail
+            self.boxes
+                .active
+                .last()
+                .map(|builder| builder.nodes.as_slice())
         }
+    }
+    pub(super) fn current_list_tail(&self) -> Option<BoxNode> {
+        let tail = if let Some(nodes) = self.current_box_nodes() {
+            effective_list(nodes).last()
+        } else if self.page.output_active {
+            self.current_output_tail()
+        } else {
+            self.page.builder.pending_tail()
+        }?;
+        Some(tail.physical_tail().clone())
     }
     pub(super) fn has_pending_box_word(&self) -> bool {
         self.boxes
@@ -736,10 +913,13 @@ impl TexEngine<'_> {
         command: super::page::Command,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        if self.remove_alignment_tail_node(command) {
-            return Ok(());
-        }
-        if self.boxes.active.is_empty() && !self.page.output_active {
+        let nodes = if let Some(id) = self.current_alignment_tail() {
+            self.alignment_tail_nodes_mut(id)
+        } else if let Some(builder) = self.boxes.active.last_mut() {
+            &mut builder.nodes
+        } else if self.page.output_active {
+            &mut self.page.output_nodes
+        } else {
             if self.runtime.native_bootstrap {
                 return Err(self
                     .source_map
@@ -762,20 +942,8 @@ impl TexEngine<'_> {
                 self.page.builder.pop_pending_tail();
             }
             return Ok(());
-        }
-        let nodes = if let Some(builder) = self.boxes.active.last_mut() {
-            &mut builder.nodes
-        } else if self.page.output_active {
-            &mut self.page.output_nodes
-        } else {
-            return Err(self.source_map.error(
-                origin,
-                "cannot remove a node already passed to the outer TeX page builder",
-            ));
         };
-        if nodes.last().is_some_and(|node| command.removes(node)) {
-            nodes.pop();
-        }
+        take_effective_tail(nodes, |node| command.removes(node));
         Ok(())
     }
     pub(super) fn pack_page_nodes(
@@ -877,6 +1045,10 @@ impl TexEngine<'_> {
             ("ifinner", Command::Ifinner),
             ("pagediscards", Command::Pagediscards),
             ("splitdiscards", Command::Splitdiscards),
+            ("beginL", Command::Begin(Direction::Left)),
+            ("endL", Command::End(Direction::Left)),
+            ("beginR", Command::Begin(Direction::Right)),
+            ("endR", Command::End(Direction::Right)),
         ] {
             let id = self.intern(name);
             let primitive = Primitive::Box(command);
@@ -1081,6 +1253,10 @@ impl TexEngine<'_> {
             Command::Badness => Ok(self.boxes.last_badness),
             Command::Prevgraf => Ok(self.paragraph_prev_graf()),
             Command::Parshape => Ok(self.boxes.paragraphs.shape.len() as i64),
+            Command::Penalties(kind) => {
+                let index = self.scan_integer(origin, MissingNumber::Recover)?;
+                Ok(self.boxes.paragraphs.penalty_query(kind, index))
+            }
             Command::Sfcode => {
                 let character = self.read_sfcode_character(origin)?;
                 Ok(self.sfcode(character))
@@ -1247,6 +1423,10 @@ impl TexEngine<'_> {
         let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind) else {
             return Ok(None);
         };
+        if let Command::ParshapeQuery(query) = command {
+            let index = self.scan_integer(token.origin, MissingNumber::Recover)?;
+            return Ok(Some(self.boxes.paragraphs.shape_dimension(query, index)));
+        }
         if matches!(command, Command::Spacefactor | Command::Prevdepth)
             && self.recover_improper_auxiliary(token)?
         {
@@ -1296,6 +1476,7 @@ impl TexEngine<'_> {
                 | Command::Indent
                 | Command::Noindent
                 | Command::Parshape
+                | Command::Penalties(_)
                 | Command::Prevgraf
         ) {
             return self.execute_paragraph_command(command, origin, global);
@@ -1327,6 +1508,10 @@ impl TexEngine<'_> {
             return self.report_illegal_mode(target, recovery);
         }
         match command {
+            Command::ParshapeQuery(_) => Err(self.source_map.error(
+                origin,
+                "paragraph shape query requires an internal-value context",
+            )),
             Command::Badness => Err(self
                 .source_map
                 .error(origin, "badness requires an internal-value context")),
@@ -1398,7 +1583,13 @@ impl TexEngine<'_> {
                 // before everybox/body execution. Copy/extraction completes here.
                 let previous_context = self.callbacks.box_assignment;
                 self.callbacks.box_assignment = true;
-                let value = self.read_box_specification(token);
+                let value = self.read_box_specification(
+                    token,
+                    BoxContext::Set {
+                        index,
+                        global: self.effective_global(global),
+                    },
+                );
                 let unopened = self.callbacks.box_assignment;
                 self.callbacks.box_assignment = previous_context;
                 let value = value?;
@@ -1467,7 +1658,9 @@ impl TexEngine<'_> {
             | Command::Lower
             | Command::Moveleft
             | Command::Moveright => {
-                if let Some((value, shift)) = self.read_box_command(command, origin, true)? {
+                if let Some((value, shift)) =
+                    self.read_box_command(command, origin, BoxContext::Append)?
+                {
                     self.emit_box(value, shift, origin)?;
                 }
                 Ok(())
@@ -1478,6 +1671,23 @@ impl TexEngine<'_> {
             | Command::Unvcopy
             | Command::Pagediscards
             | Command::Splitdiscards => self.unpackage_box(command, origin),
+            Command::Begin(direction) | Command::End(direction) => {
+                self.require_builder_axis(true, origin)?;
+                let after = matches!(command, Command::End(_));
+                if self.count_value(super::parameters::TEXXET_STATE) <= 0 {
+                    return self.report_disabled_direction(direction.marker(after), origin);
+                }
+                self.boxes.has_direction_nodes = true;
+                self.append_box_node_raw(
+                    BoxNode::MathBoundary {
+                        width: 0,
+                        after,
+                        direction: Some(direction),
+                        origin,
+                    },
+                    origin,
+                )
+            }
             Command::Discretionary | Command::DiscretionaryHyphen => {
                 self.execute_discretionary(command, origin)
             }
@@ -1510,7 +1720,11 @@ impl TexEngine<'_> {
             }
             Command::ItalicCorrection => {
                 self.require_builder_axis(true, origin)?;
-                let amount = match self.current_list_tail() {
+                let amount = match self
+                    .current_box_nodes()
+                    .and_then(|nodes| nodes.last())
+                    .map(BoxNode::physical_tail)
+                {
                     Some(BoxNode::Glyph(glyph)) => Some(glyph.italic),
                     _ => None,
                 };
@@ -1590,14 +1804,7 @@ impl TexEngine<'_> {
     pub(super) fn read_box_specification(
         &mut self,
         token: TexToken,
-    ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
-        self.read_box_specification_context(token, false)
-    }
-
-    fn read_box_specification_context(
-        &mut self,
-        token: TexToken,
-        appended: bool,
+        context: BoxContext,
     ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
         let command = match self.primitive_meaning(token.kind) {
             Some(Primitive::Box(command)) => command,
@@ -1608,14 +1815,14 @@ impl TexEngine<'_> {
                 ));
             }
         };
-        self.read_box_command(command, token.origin, appended)
+        self.read_box_command(command, token.origin, context)
     }
 
     fn read_box_command(
         &mut self,
         command: Command,
         origin: Origin,
-        appended: bool,
+        context: BoxContext,
     ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
         if self.boxes.scanner_depth >= MAX_BOX_DEPTH {
             return Err(self
@@ -1623,7 +1830,7 @@ impl TexEngine<'_> {
                 .error(origin, "box specification nesting depth exceeded"));
         }
         self.boxes.scanner_depth += 1;
-        let result = self.read_box_command_inner(command, origin, appended);
+        let result = self.read_box_command_inner(command, origin, context);
         self.boxes.scanner_depth -= 1;
         result
     }
@@ -1632,7 +1839,7 @@ impl TexEngine<'_> {
         &mut self,
         command: Command,
         origin: Origin,
-        appended: bool,
+        context: BoxContext,
     ) -> Result<Option<(Rc<TexBox>, i64)>, CompileError> {
         match command {
             Command::Hbox | Command::Vbox | Command::Vtop => {
@@ -1641,7 +1848,7 @@ impl TexEngine<'_> {
                     Command::Vbox => BoxKind::Vertical,
                     _ => BoxKind::Top,
                 };
-                Ok(Some((self.build_box(kind, origin, appended)?, 0)))
+                Ok(Some((self.build_box(kind, origin, context)?, 0)))
             }
             Command::Box | Command::Copy => {
                 let index = self.read_box_index(origin)?;
@@ -1669,10 +1876,11 @@ impl TexEngine<'_> {
                     self.report_math_error(MathError::LastBox, recovery, origin)?;
                     return Ok(None);
                 }
-                if let Some(value) = self.alignment_tail_lastbox() {
-                    return Ok(value.map(|value| (value, 0)));
-                }
-                let Some(builder) = self.boxes.active.last_mut() else {
+                let nodes = if let Some(id) = self.current_alignment_tail() {
+                    self.alignment_tail_nodes_mut(id)
+                } else if let Some(builder) = self.boxes.active.last_mut() {
+                    &mut builder.nodes
+                } else {
                     if self.page.output_active {
                         return Ok(self.output_lastbox().map(|value| (value, 0)));
                     }
@@ -1687,14 +1895,14 @@ impl TexEngine<'_> {
                     }
                     return Ok(None);
                 };
-                if !matches!(builder.nodes.last(), Some(BoxNode::Box { value, .. }) if !value.unresolved_alignment)
-                {
-                    return Ok(None);
-                }
-                match builder.nodes.pop().expect("last box checked") {
-                    BoxNode::Box { value, .. } => Ok(Some((value, 0))),
-                    _ => unreachable!(),
-                }
+                let node = take_effective_tail(
+                    nodes,
+                    |node| matches!(node, BoxNode::Box { value, .. } if !value.unresolved_alignment),
+                );
+                Ok(match node {
+                    Some(BoxNode::Box { value, .. }) => Some((value, 0)),
+                    _ => None,
+                })
             }
             Command::Raise | Command::Lower | Command::Moveleft | Command::Moveright => {
                 let horizontal = matches!(command, Command::Raise | Command::Lower);
@@ -1721,12 +1929,18 @@ impl TexEngine<'_> {
                         .source_map
                         .error(next.origin, "shift requires a box specification"));
                 }
-                let value = self.read_box_specification_context(next, appended)?;
                 let shift = if matches!(command, Command::Raise | Command::Moveleft) {
                     -amount
                 } else {
                     amount
                 };
+                let value = self.read_box_specification(
+                    next,
+                    BoxContext::Shift {
+                        horizontal,
+                        amount: shift,
+                    },
+                )?;
                 value
                     .map(|(value, previous)| {
                         self.box_sum(previous, shift, origin)
@@ -1972,8 +2186,7 @@ impl TexEngine<'_> {
             Packing::Natural
         };
         let boundary = self.group_depth();
-        self.begin_group(super::GroupKind::Brace, origin);
-        self.groups.last_mut().expect("vcenter group").source_type = 12;
+        self.begin_group(GroupEntry::Vcenter(packing), origin);
         // scan_spec installs group 12 before expanding its left-brace scan;
         // the independent vertical nest and everyvbox start only afterwards.
         self.scan_math_construction_brace(origin)?;
@@ -2018,7 +2231,7 @@ impl TexEngine<'_> {
         &mut self,
         kind: BoxKind,
         origin: Origin,
-        appended: bool,
+        context: BoxContext,
     ) -> Result<Rc<TexBox>, CompileError> {
         if self.boxes.active.len() >= MAX_BOX_DEPTH {
             return Err(self.source_map.error(origin, "box nesting depth exceeded"));
@@ -2030,37 +2243,36 @@ impl TexEngine<'_> {
         } else {
             Packing::Natural
         };
+        let boundary = self.group_depth();
+        // WEB uses adjusted_hbox_group for hboxes appended in vertical mode.
+        let adjusted_marks = kind == BoxKind::Horizontal
+            && matches!(context, BoxContext::Append | BoxContext::Shift { .. })
+            && !self.in_source_math()
+            && self
+                .boxes
+                .active
+                .last()
+                .is_none_or(|parent| parent.kind != BoxKind::Horizontal);
+        // TeX's scan_spec installs the group before scanning the left brace.
+        self.begin_group(
+            GroupEntry::Box {
+                kind,
+                context,
+                packing,
+                adjusted: adjusted_marks,
+            },
+            origin,
+        );
         let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing opening brace for box")
         })?;
         self.require_left_brace(opening, "box body requires an opening brace")?;
-        let boundary = self.group_depth();
-        // WEB uses adjusted_hbox_group for hboxes appended in vertical mode.
-        let group_type = match kind {
-            BoxKind::Horizontal
-                if appended
-                    && !self.in_source_math()
-                    && self
-                        .boxes
-                        .active
-                        .last()
-                        .is_none_or(|parent| parent.kind != BoxKind::Horizontal) =>
-            {
-                3
-            }
-            BoxKind::Horizontal => 2,
-            BoxKind::Vertical => 4,
-            BoxKind::Top => 5,
-        };
-        let adjusted_marks = group_type == 3;
         // Packing dimensions and the opening token were scanned in the outer
         // mode. Only the box body enters an independent restricted nest.
         let suspended_math = self.suspend_source_math();
         let restore_math = suspended_math.is_some();
         let result = (|| {
-            self.begin_group(super::GroupKind::Brace, opening.origin);
-            self.groups.last_mut().expect("box group").source_type = group_type;
             if kind != BoxKind::Horizontal && !self.runtime.native_bootstrap {
                 self.normal_source_paragraph();
             }
@@ -2222,11 +2434,7 @@ impl TexEngine<'_> {
                 .error(origin, "discretionary/box nesting depth exceeded"));
         }
         let boundary = self.group_depth();
-        self.begin_group(super::GroupKind::Brace, origin);
-        self.groups
-            .last_mut()
-            .expect("discretionary group")
-            .source_type = 10;
+        self.begin_group(GroupEntry::Discretionary(part), origin);
         let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing discretionary fragment")
@@ -2804,6 +3012,34 @@ impl TexEngine<'_> {
         Ok((width, height, depth))
     }
 
+    fn repair_box_directions(
+        &mut self,
+        nodes: &mut Vec<BoxNode>,
+        origin: Origin,
+    ) -> Result<(usize, usize), CompileError> {
+        let mut stack = DirectionStack::default();
+        let mut extra = 0;
+        for node in nodes.iter_mut() {
+            if let BoxNode::MathBoundary {
+                width,
+                origin,
+                direction,
+                after,
+            } = *node
+                && !stack.accept(direction, after)
+            {
+                *node = BoxNode::Kern {
+                    width,
+                    kind: KernKind::Explicit,
+                    origin,
+                };
+                extra += 1;
+            }
+        }
+        stack.append_markers(self, nodes, true, origin)?;
+        Ok((stack.0.len(), extra))
+    }
+
     pub(super) fn pack_box(
         &mut self,
         builder: Builder,
@@ -2831,6 +3067,7 @@ impl TexEngine<'_> {
         let mut shrink = [0_i64; 4];
         let mut nesting = 1;
         let mut migrated_nodes = 0;
+        let mut has_boundary = false;
         for node in NoBreakNodes::new(&builder.nodes, horizontal) {
             let node = node.map_err(|(origin, message)| self.source_map.error(origin, message))?;
             match node {
@@ -2941,6 +3178,7 @@ impl TexEngine<'_> {
                             .source_map
                             .error(*origin, "math boundary in vertical TeX list"));
                     }
+                    has_boundary = true;
                     width = self.packed_sum(width, *advance, *origin)?;
                 }
                 BoxNode::Penalty { .. }
@@ -3026,6 +3264,14 @@ impl TexEngine<'_> {
                 height = first_height;
             }
         }
+        let (missing, extra) = if has_boundary
+            && context != PackingContext::UnsetCell
+            && self.count_value(super::parameters::TEXXET_STATE) > 0
+        {
+            self.repair_box_directions(&mut builder.nodes, origin)?
+        } else {
+            (0, 0)
+        };
         let mut value = TexBox {
             nesting,
             adjusted_marks: migrated_nodes != 0,
@@ -3040,6 +3286,15 @@ impl TexEngine<'_> {
             glue_set,
             origin,
         };
+        if missing != 0 || extra != 0 {
+            self.report_direction_problems(
+                &value,
+                missing,
+                extra,
+                builder.paragraph.then_some(builder.mode_entry),
+                origin,
+            )?;
+        }
         if freeze_tail {
             value = (*self.snapshot_alignment_box(Rc::new(value), origin)?).clone();
         }
@@ -3679,10 +3934,23 @@ mod format {
                 BoxNode::MathBoundary {
                     width,
                     after,
+                    direction,
                     origin,
                 } => {
-                    encoder.u8(4)?;
-                    encoder.i64(*width)?;
+                    if let Some(direction) = direction {
+                        if *width != 0 {
+                            return Err("nonzero width on a direction marker".into());
+                        }
+                        encoder.u8(18)?;
+                        encoder.u8(match direction {
+                            Direction::Left => 0,
+                            Direction::Right => 1,
+                            Direction::Math => 2,
+                        })?;
+                    } else {
+                        encoder.u8(4)?;
+                        encoder.i64(*width)?;
+                    }
                     encoder.bool(*after)?;
                     encoder.origin(*origin)?;
                 }
@@ -3810,6 +4078,7 @@ mod format {
 
     struct GraphDecoder {
         capture: CaptureProfile,
+        has_direction_nodes: bool,
         boxes: Vec<Option<(Rc<TexBox>, Summary)>>,
         nodes: Vec<Option<(Rc<[BoxNode]>, Summary)>>,
         glyphs: Vec<Option<(Rc<[FontGlyph]>, Summary)>>,
@@ -4125,8 +4394,24 @@ mod format {
                 4 => BoxNode::MathBoundary {
                     width: decoder.i64()?,
                     after: decoder.bool()?,
+                    direction: None,
                     origin: decoder.origin()?,
                 },
+                18 => {
+                    let direction = match decoder.u8()? {
+                        0 => Direction::Left,
+                        1 => Direction::Right,
+                        2 => Direction::Math,
+                        _ => return decoder.fail("invalid direction marker"),
+                    };
+                    self.has_direction_nodes = true;
+                    BoxNode::MathBoundary {
+                        width: 0,
+                        after: decoder.bool()?,
+                        direction: Some(direction),
+                        origin: decoder.origin()?,
+                    }
+                }
                 5 => {
                     let (pre, pre_summary) = self.nodes(decoder, depth + 1)?;
                     let (post, post_summary) = self.nodes(decoder, depth + 1)?;
@@ -4316,6 +4601,7 @@ mod format {
                 .map_err(|_| "could not allocate native format box registers")?;
             let mut graph = GraphDecoder {
                 capture,
+                has_direction_nodes: false,
                 boxes: Vec::new(),
                 nodes: Vec::new(),
                 glyphs: Vec::new(),
@@ -4357,6 +4643,7 @@ mod format {
                 active: Vec::new(),
                 paragraphs: super::super::paragraph::State::decode_format(decoder)?,
                 split_discards: Vec::new(),
+                has_direction_nodes: graph.has_direction_nodes,
                 output: VecDeque::new(),
                 node_work: 0,
                 scanner_depth: 0,

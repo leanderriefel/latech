@@ -236,6 +236,7 @@ pub(super) enum BoxError {
 pub(super) enum VsplitError {
     MissingTo,
     HorizontalBox,
+    InfiniteShrink,
 }
 
 pub(super) enum FontMetricError {
@@ -692,7 +693,7 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    fn conditional_label(
+    pub(super) fn conditional_label(
         &self,
         test: &super::Conditional,
         origin: Origin,
@@ -1573,6 +1574,26 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn report_disabled_direction(
+        &mut self,
+        marker: &str,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let message = format!("Improper {}{marker}", self.escape_prefix());
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, &message))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message,
+                help: "Sorry, this optional e-TeX feature has been disabled.",
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_vsplit_error(
         &mut self,
         error: VsplitError,
@@ -1595,6 +1616,32 @@ impl TexEngine<'_> {
                     concat!(
                         "The box you are trying to split is an \\hbox.\n",
                         "I can't split such a box, so I'll leave it alone.",
+                    ),
+                )
+            }
+            VsplitError::InfiniteShrink => {
+                let message = "Infinite glue shrinkage found in box being split";
+                if self.count_value(super::parameters::IGNORE_PRIMITIVE_ERROR) & 1 != 0 {
+                    let text = print_diagnostic(
+                        &format!("ignored: {message}"),
+                        self.integer_parameters[5],
+                        self.diagnostic_byte_print(),
+                    );
+                    self.charge_printed_diagnostic(text.len(), origin)?;
+                    return self.queue_log_write(origin, format!("TeX diagnostic (log): {text}"));
+                }
+                // Backing up the token after the split dimension drops its exhausted macro.
+                if self.lookahead.is_some() {
+                    self.diagnostic_frame = None;
+                }
+                (
+                    message.into(),
+                    "infinite glue shrinkage found in box being split",
+                    concat!(
+                        "The box you are \\vsplitting contains some infinitely\n",
+                        "shrinkable glue, e.g., `\\vss' or `\\vskip 0pt minus 1fil'.\n",
+                        "Such glue doesn't belong there; but you can safely proceed,\n",
+                        "since the offensive shrinkability has been made finite.",
                     ),
                 )
             }
@@ -1780,7 +1827,7 @@ impl TexEngine<'_> {
         self.report_traced_diagnostic(message, tracing > 1, origin)
     }
 
-    fn report_traced_diagnostic(
+    pub(super) fn report_traced_diagnostic(
         &mut self,
         text: String,
         force_online: bool,

@@ -12,6 +12,8 @@ use super::shipout::ListCoordinates;
 use super::specials::ShippedSpecial;
 use super::*;
 
+mod direction;
+
 const IGNORE_DEPTH: i64 = -65_536_000;
 const OUTPUT_PENALTY: u16 = 41038;
 const MAX_DEAD_CYCLES: u16 = 41039;
@@ -179,6 +181,7 @@ pub(super) struct State {
     pdf_precision: Option<PdfPrecision>,
     dvi_magnification: Option<Magnification>,
     shipout_work: usize,
+    direction_work: usize,
     pub(super) special_traces: std::collections::HashSet<u32>,
     pub(super) special_bytes: usize,
 }
@@ -201,6 +204,7 @@ impl Default for State {
             pdf_precision: None,
             dvi_magnification: None,
             shipout_work: 0,
+            direction_work: 0,
             special_traces: std::collections::HashSet::new(),
             special_bytes: 0,
         }
@@ -414,7 +418,9 @@ impl TexEngine<'_> {
                 let next = self
                     .next_nonspace_expanded()?
                     .ok_or_else(|| self.source_map.error(origin, "missing box after shipout"))?;
-                if let Some((value, shift)) = self.read_box_specification(next)? {
+                if let Some((value, shift)) =
+                    self.read_box_specification(next, boxes::BoxContext::Shipout)?
+                {
                     if shift != 0 {
                         return Err(self
                             .source_map
@@ -601,7 +607,7 @@ impl TexEngine<'_> {
         self.page.output_mode_entry = self.current_mode_entry();
         self.page.output_prevdepth = IGNORE_DEPTH;
         self.page.output_prev_graf = 0;
-        self.begin_group(GroupKind::Output, origin);
+        self.begin_group(GroupEntry::Output, origin);
         // normal_paragraph uses local internal assignments, independent of globaldefs.
         self.normal_source_paragraph();
         let name = self.intern("output");
@@ -837,6 +843,12 @@ impl TexEngine<'_> {
         let pdf_origins_sp =
             [PDF_H_ORIGIN, PDF_V_ORIGIN].map(|index| self.measurements.assigned_dimension(index));
         let counts = std::array::from_fn(|index| self.count_value(index as u16));
+        let value = if self.boxes.has_direction_nodes {
+            direction::visual_page(value, &mut self.page.direction_work)
+                .map_err(|(origin, message)| self.source_map.error(origin, message))?
+        } else {
+            value
+        };
         let mut effects = ShipoutEffects::default();
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
         if let Some(saved) = effects.pdf_saves.last() {

@@ -257,6 +257,8 @@ impl TexEngine<'_> {
         source_map.warnings.clear();
         source_map.log_messages.clear();
         source_map.recovered_errors.clear();
+        let mut counts = self.counts.clone();
+        counts.remove(&super::parameters::TEXXET_STATE);
         Ok(TexFormat {
             metadata: envelope::Metadata::captured(),
             input_mode: self.input_mode,
@@ -273,7 +275,7 @@ impl TexEngine<'_> {
             source_map,
             name_ids: self.name_ids.clone(),
             bindings: self.bindings.clone(),
-            counts: self.counts.clone(),
+            counts,
             next_count: self.next_count,
             toks: self.toks.clone(),
             next_toks: self.next_toks,

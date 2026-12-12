@@ -92,6 +92,20 @@ impl TexEngine<'_> {
             }
             SavedKey::Sfcode(ch) => format!("{escape}sfcode{}={}", ch as u32, self.sfcode(ch)),
             SavedKey::Parshape => format!("{escape}parshape={}", self.boxes.paragraphs.shape.len()),
+            SavedKey::Penalties(kind) => {
+                let name = kind.name();
+                match &self.boxes.paragraphs.penalties[kind as usize] {
+                    None => format!("{escape}{name}=0"),
+                    Some(values) => {
+                        let mut text = format!("{escape}{name}={} {}", values.len(), values[0]);
+                        if values.len() > 1 {
+                            text.push_str(&escape);
+                            text.push_str("ETC.");
+                        }
+                        text
+                    }
+                }
+            }
             SavedKey::Font => {
                 format!(
                     "current font={escape}{}",

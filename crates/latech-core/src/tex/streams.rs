@@ -250,26 +250,48 @@ impl TexEngine<'_> {
     pub(super) fn line_at_checkpoint(&self, checkpoint: InputLineCheckpoint) -> i64 {
         match checkpoint {
             InputLineCheckpoint::Pseudo(number) => number,
-            InputLineCheckpoint::Physical { source, end } => {
-                let input = if source == self.source_index {
-                    self.source.as_bytes()
-                } else {
-                    self.source_map
-                        .source_bytes(self.source_map.sources[source].span)
-                        .expect("checkpoint refers to a complete source snapshot")
-                };
-                let bytes = &input[..end.min(input.len())];
-                let mut count = 1_i64;
-                let mut previous_cr = false;
-                for &byte in bytes {
-                    if byte == b'\r' || (byte == b'\n' && !previous_cr) {
-                        count += 1;
-                    }
-                    previous_cr = byte == b'\r';
-                }
-                count
-            }
+            InputLineCheckpoint::Physical { source, end } => self.line_from(source, end, (0, 1)),
         }
+    }
+
+    // Stack entries are in opening order. Count each physical prefix just once,
+    // even when one input file opens several groups across nested inputs.
+    pub(super) fn stack_lines(
+        &self,
+        entries: impl Iterator<Item = InputLineCheckpoint>,
+    ) -> Vec<i64> {
+        let mut positions = HashMap::new();
+        entries
+            .map(|entry| match entry {
+                InputLineCheckpoint::Pseudo(number) => number,
+                InputLineCheckpoint::Physical { source, end } => {
+                    let position = positions.entry(source).or_insert((0, 1));
+                    let line = self.line_from(source, end, *position);
+                    *position = (end, line);
+                    line
+                }
+            })
+            .collect()
+    }
+
+    fn line_from(&self, source: usize, end: usize, (start, line): (usize, i64)) -> i64 {
+        let input = if source == self.source_index {
+            self.source.as_bytes()
+        } else {
+            self.source_map
+                .source_bytes(self.source_map.sources[source].span)
+                .expect("checkpoint refers to a complete source snapshot")
+        };
+        let (start, mut count) = if start <= end { (start, line) } else { (0, 1) };
+        let start = start.min(input.len());
+        let mut previous_cr = start > 0 && input[start - 1] == b'\r';
+        for &byte in &input[start..end.min(input.len())] {
+            if byte == b'\r' || (byte == b'\n' && !previous_cr) {
+                count += 1;
+            }
+            previous_cr = byte == b'\r';
+        }
+        count
     }
 
     pub(super) fn stream_internal_integer(&self, command: Command) -> Option<i64> {

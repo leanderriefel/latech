@@ -55,7 +55,9 @@ impl TexEngine<'_> {
         let mut words = Vec::new();
         let mut auto_breaking = true;
         for (index, node) in nodes.iter().enumerate() {
-            if let BoxNode::MathBoundary { after, .. } = node {
+            if let BoxNode::MathBoundary { after, .. } = node
+                && !node.is_text_direction()
+            {
                 auto_breaking = *after;
                 continue;
             }
@@ -133,6 +135,7 @@ impl TexEngine<'_> {
                 | BoxNode::Image { .. }
                 | BoxNode::PdfGraphics { .. }
                 | BoxNode::DeferredOutput(_) => {}
+                node if node.is_text_direction() => {}
                 _ => return Ok(None),
             }
             cursor += 1;
@@ -258,6 +261,7 @@ impl TexEngine<'_> {
                 | BoxNode::PdfGraphics { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::DeferredOutput(_) => break,
+                node if node.is_text_direction() => break,
                 _ => return Ok(None),
             }
         }

@@ -5,6 +5,7 @@ use super::boxes::TexBox;
 use super::characters::Table;
 use super::dimensions::{RegisterKind, SavedMeasurement};
 use super::fonts::MathFontSize;
+use super::paragraph::PenaltyKind;
 use super::parameters::TRACING_RESTORES;
 use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
@@ -16,6 +17,7 @@ pub(super) enum SavedKey {
     Character(Table, char),
     Sfcode(char),
     Parshape,
+    Penalties(PenaltyKind),
     Font,
     Box(u16),
     MathFamilyFont(u8, MathFontSize),
@@ -44,6 +46,7 @@ pub(super) enum SavedValue {
     Character(Table, char, i64),
     Sfcode(char, i64),
     Parshape(Rc<[(i64, i64)]>),
+    Penalties(PenaltyKind, Option<Rc<[i64]>>),
     Font(u16),
     Box(u16, Option<Rc<TexBox>>),
     MathFamilyFont(u8, MathFontSize, u16),
@@ -62,6 +65,7 @@ impl SavedValue {
             Self::Character(table, ch, _) => SavedKey::Character(table, ch),
             Self::Sfcode(ch, _) => SavedKey::Sfcode(ch),
             Self::Parshape(_) => SavedKey::Parshape,
+            Self::Penalties(kind, _) => SavedKey::Penalties(kind),
             Self::Font(_) => SavedKey::Font,
             Self::Box(index, _) => SavedKey::Box(index),
             Self::MathFamilyFont(family, size, _) => SavedKey::MathFamilyFont(family, size),
@@ -97,6 +101,9 @@ impl SavedValue {
             }
             Self::Sfcode(ch, previous) => engine.restore_sfcode(ch, previous),
             Self::Parshape(previous) => engine.boxes.paragraphs.shape = previous,
+            Self::Penalties(kind, previous) => {
+                engine.boxes.paragraphs.penalties[kind as usize] = previous;
+            }
             Self::Box(index, previous) => engine.store_box(index, previous),
             Self::IntegerParameter(index, previous) => engine.integer_parameters[index] = previous,
             Self::Catcode(ch, previous) => engine.set_catcode(ch, previous),

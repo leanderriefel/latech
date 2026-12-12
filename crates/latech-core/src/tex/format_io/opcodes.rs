@@ -4,7 +4,7 @@
 use super::super::{
     Primitive,
     alignments::{self, Command as AlignmentCommand},
-    boxes::Command as BoxCommand,
+    boxes::{Command as BoxCommand, Direction},
     callbacks::Command as CallbackCommand,
     characters::Command as CharacterCommand,
     dimensions::{Command as DimensionCommand, RegisterKind},
@@ -18,10 +18,11 @@ use super::super::{
     math_execution::{Command as MathCommand, FractionKind},
     math_list::{MathClass, MathFenceSide, MathLimits, MathStyle},
     page::Command as PageCommand,
+    paragraph::{PenaltyKind, ShapeQuery},
     parameters::{
-        Command as ParameterCommand, PDF_COMPRESS_LEVEL, PDF_DECIMAL_DIGITS, PDF_H_ORIGIN,
-        PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_PK_RESOLUTION, PDF_V_ORIGIN,
-        SAVING_HYPH_CODES, SAVING_VDISCARDS,
+        Command as ParameterCommand, LAST_LINE_FIT, PDF_COMPRESS_LEVEL, PDF_DECIMAL_DIGITS,
+        PDF_H_ORIGIN, PDF_MINOR_VERSION, PDF_OBJ_COMPRESS_LEVEL, PDF_PK_RESOLUTION, PDF_V_ORIGIN,
+        PRE_DISPLAY_DIRECTION, SAVING_HYPH_CODES, SAVING_VDISCARDS, TEXXET_STATE,
     },
     pdf_graphics::Command as PdfGraphicsCommand,
     primitives::Command as ExtraCommand,
@@ -731,4 +732,50 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
     ),
     (471, Primitive::Box(BoxCommand::Pagediscards)),
     (472, Primitive::Box(BoxCommand::Splitdiscards)),
+    (
+        473,
+        Primitive::Parameter(ParameterCommand::Integer(LAST_LINE_FIT)),
+    ),
+    (
+        474,
+        Primitive::Parameter(ParameterCommand::Integer(TEXXET_STATE)),
+    ),
+    (
+        475,
+        Primitive::Parameter(ParameterCommand::Integer(PRE_DISPLAY_DIRECTION)),
+    ),
+    (476, Primitive::Box(BoxCommand::Begin(Direction::Left))),
+    (477, Primitive::Box(BoxCommand::End(Direction::Left))),
+    (478, Primitive::Box(BoxCommand::Begin(Direction::Right))),
+    (479, Primitive::Box(BoxCommand::End(Direction::Right))),
+    (
+        480,
+        Primitive::Box(BoxCommand::Penalties(PenaltyKind::Interline)),
+    ),
+    (
+        481,
+        Primitive::Box(BoxCommand::Penalties(PenaltyKind::Club)),
+    ),
+    (
+        482,
+        Primitive::Box(BoxCommand::Penalties(PenaltyKind::Widow)),
+    ),
+    (
+        483,
+        Primitive::Box(BoxCommand::Penalties(PenaltyKind::DisplayWidow)),
+    ),
+    (
+        484,
+        Primitive::Box(BoxCommand::ParshapeQuery(ShapeQuery::Length)),
+    ),
+    (
+        485,
+        Primitive::Box(BoxCommand::ParshapeQuery(ShapeQuery::Indent)),
+    ),
+    (
+        486,
+        Primitive::Box(BoxCommand::ParshapeQuery(ShapeQuery::Dimension)),
+    ),
+    (487, Primitive::Extra(ExtraCommand::Showifs)),
+    (488, Primitive::Extra(ExtraCommand::Showgroups)),
 ];

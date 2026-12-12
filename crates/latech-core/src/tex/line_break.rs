@@ -198,6 +198,7 @@ impl Default for Limits {
 pub struct Parameters {
     pub shape: LineShape,
     pub background: Widths,
+    pub last_line_fit: i64,
     pub threshold: i64,
     pub final_pass: bool,
     pub line_penalty: i64,
@@ -216,6 +217,7 @@ impl Default for Parameters {
         Self {
             shape: LineShape::Constant { width: 0 },
             background: Widths::ZERO,
+            last_line_fit: 0,
             threshold: 10_000,
             final_pass: true,
             line_penalty: 0,
@@ -264,6 +266,8 @@ pub struct Statistics {
 #[derive(Clone, Debug)]
 pub struct ParagraphBreaks {
     pub lines: Vec<Line>,
+    /// Change to the winning final fill's natural width, removing its stretch.
+    pub par_fill_adjustment: Option<i64>,
     pub total_demerits: i64,
     pub actual_looseness: i64,
     pub statistics: Statistics,
@@ -303,6 +307,7 @@ impl std::error::Error for LineBreakError {}
 struct Active {
     next: usize,
     post: Widths,
+    fit: LineFit,
     line: usize,
     fitness: Fitness,
     hyphenated: bool,
@@ -319,7 +324,103 @@ struct Passive {
 #[derive(Clone, Copy)]
 struct Candidate {
     previous: Option<usize>,
+    fit: LineFit,
     line: Line,
+}
+
+#[derive(Clone, Copy)]
+enum LineFit {
+    None,
+    Finite { shortfall: i64, glue: i64 },
+    Adjusted { fill_delta: i64 },
+}
+
+struct LastLineFit {
+    per_thousand: i64,
+    fill: [i64; 3],
+}
+
+impl LastLineFit {
+    fn new(parameters: &Parameters, nodes: &[Widths]) -> Option<Self> {
+        if parameters.last_line_fit <= 0 || parameters.background.stretch[1..] != [0; 3] {
+            return None;
+        }
+        let [_, fil, fill, filll] = nodes.last()?.stretch;
+        let fill = [fil, fill, filll];
+        fill.iter().any(|&v| v > 0).then_some(Self {
+            per_thousand: parameters.last_line_fit.min(1000),
+            fill,
+        })
+    }
+
+    fn evaluate(
+        &self,
+        previous: LineFit,
+        last: bool,
+        shortfall: i64,
+        widths: Widths,
+    ) -> Result<(u16, Fitness, LineFit), LineBreakError> {
+        if last
+            && shortfall > 0
+            && widths.stretch[1..] == self.fill
+            && let LineFit::Finite {
+                shortfall: prior,
+                glue,
+            } = previous
+        {
+            let available = if prior > 0 {
+                widths.stretch[0]
+            } else {
+                widths.shrink
+            };
+            if available > 0 {
+                let adjustment = self
+                    .adjustment(prior, glue, available)
+                    .clamp(-widths.shrink.max(0), shortfall);
+                if adjustment != 0 {
+                    let mut finite = widths;
+                    finite.stretch[1..].fill(0);
+                    let (badness, fitness) = classify(adjustment, finite)?;
+                    return Ok((
+                        badness,
+                        fitness,
+                        LineFit::Adjusted {
+                            fill_delta: subtract(shortfall, adjustment)?,
+                        },
+                    ));
+                }
+            }
+        }
+        let (badness, fitness) = classify(shortfall, widths)?;
+        let glue = if shortfall < 0 {
+            widths.shrink
+        } else if shortfall > 0 && widths.stretch[1..] == [0; 3] {
+            widths.stretch[0]
+        } else {
+            0
+        };
+        let fit = if !last && glue > 0 {
+            LineFit::Finite { shortfall, glue }
+        } else {
+            LineFit::None
+        };
+        Ok((badness, fitness, fit))
+    }
+
+    fn adjustment(&self, prior: i64, glue: i64, available: i64) -> i64 {
+        // e-TeX rounds the two fractions separately. Overflow of the first
+        // fraction saturates even when the second would bring it back in range.
+        let denominator = i128::from(glue);
+        let amount =
+            (i128::from(available) * i128::from(prior).abs() + denominator / 2) / denominator;
+        let limit = super::dimensions::MAX_DIMENSION;
+        let scaled = if amount > i128::from(limit) {
+            limit
+        } else {
+            (amount as i64 * self.per_thousand + 500) / 1000
+        };
+        scaled * prior.signum()
+    }
 }
 
 /// Solve one TeX paragraph-breaking pass using integer metrics and prefix sums.
@@ -345,6 +446,7 @@ pub fn solve(
         prefix.push(prefix.last().copied().unwrap().checked_add(node)?);
     }
     let last_special = parameters.shape.last_special_line()?;
+    let last_line_fit = LastLineFit::new(parameters, nodes);
     let mut active = Vec::new();
     let mut next = Vec::new();
     let mut passive = Vec::new();
@@ -352,6 +454,7 @@ pub fn solve(
     active.push(Active {
         next: 0,
         post: Widths::ZERO,
+        fit: LineFit::None,
         line: parameters.initial_line,
         fitness: Fitness::Decent,
         hyphenated: false,
@@ -389,7 +492,12 @@ pub fn solve(
                     .checked_add(breakpoint.pre)?
                     .checked_add(parameters.background)?;
                 let shortfall = subtract(geometry.width, widths.width)?;
-                let (badness, fitness) = classify(shortfall, widths)?;
+                let (badness, fitness, line_fit) = if let Some(adjust) = &last_line_fit {
+                    adjust.evaluate(state.fit, breakpoint.final_break, shortfall, widths)?
+                } else {
+                    let (badness, fitness) = classify(shortfall, widths)?;
+                    (badness, fitness, LineFit::None)
+                };
                 let retires = badness > INFINITE_BADNESS || breakpoint.penalty <= -INFINITE_PENALTY;
                 let artificial =
                     retires && parameters.final_pass && minimum == AWFUL_BAD && live == 1;
@@ -419,6 +527,7 @@ pub fn solve(
                 minimum = minimum.min(total);
                 best[fit] = Some(Candidate {
                     previous: state.passive,
+                    fit: line_fit,
                     line: Line {
                         breakpoint: index,
                         line_number: state.line,
@@ -462,6 +571,7 @@ pub fn solve(
                         Active {
                             next: breakpoint.next,
                             post: breakpoint.post,
+                            fit: candidate.fit,
                             line: candidate.line.line_number.checked_add(1).ok_or(
                                 LineBreakError::ArithmeticOverflow("paragraph line number"),
                             )?,
@@ -712,6 +822,10 @@ fn finish(
     lines.reverse();
     Ok(ParagraphBreaks {
         lines,
+        par_fill_adjustment: match state.fit {
+            LineFit::Adjusted { fill_delta } => Some(fill_delta),
+            _ => None,
+        },
         total_demerits: state.demerits,
         actual_looseness,
         statistics,

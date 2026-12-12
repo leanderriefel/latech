@@ -1,5 +1,5 @@
 //! TeX leader glue and its shared integer shipout placement.
-use super::boxes::{BoxKind, BoxNode, Command, GlueKind, TexBox};
+use super::boxes::{BoxContext, BoxKind, BoxNode, Command, GlueKind, TexBox};
 use super::dimensions::RegisterKind;
 use super::{Primitive, TexEngine, TexToken};
 use crate::{CompileError, Origin};
@@ -136,6 +136,12 @@ impl TexEngine<'_> {
         command: Command,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        let kind = match command {
+            Command::Leaders => LeaderKind::Aligned,
+            Command::Cleaders => LeaderKind::Centered,
+            Command::Xleaders => LeaderKind::Expanded,
+            _ => unreachable!("leader primitive"),
+        };
         let token = self.next_leader_operand(origin)?;
         let body = match self.primitive_meaning(token.kind) {
             Some(Primitive::Box(Command::Hrule | Command::Vrule)) => {
@@ -167,7 +173,9 @@ impl TexEngine<'_> {
                 | Command::Copy
                 | Command::Lastbox,
             )) => {
-                let Some((value, shift)) = self.read_box_specification(token)? else {
+                let Some((value, shift)) =
+                    self.read_box_specification(token, BoxContext::Leaders(kind))?
+                else {
                     // A void box never reaches box_end's glue scan. Its following
                     // token remains available to the ordinary command loop.
                     return Ok(());
@@ -218,12 +226,6 @@ impl TexEngine<'_> {
         let spec = match skip.fixed_glue() {
             Some(spec) => spec,
             None => self.read_measurement(RegisterKind::Skip, token.origin)?,
-        };
-        let kind = match command {
-            Command::Leaders => LeaderKind::Aligned,
-            Command::Cleaders => LeaderKind::Centered,
-            Command::Xleaders => LeaderKind::Expanded,
-            _ => unreachable!("leader primitive"),
         };
         let node = BoxNode::Glue {
             spec,

@@ -44,6 +44,8 @@ pub(super) enum Command {
     Showtokens,
     Showbox,
     Showlists,
+    Showifs,
+    Showgroups,
 }
 
 impl Command {
@@ -313,6 +315,8 @@ impl TexEngine<'_> {
             ("showtokens", Command::Showtokens),
             ("showbox", Command::Showbox),
             ("showlists", Command::Showlists),
+            ("showifs", Command::Showifs),
+            ("showgroups", Command::Showgroups),
         ] {
             let id = self.intern(name);
             self.bindings.insert(
@@ -345,6 +349,7 @@ impl TexEngine<'_> {
                 self.execute_show(command, origin)
             }
             Command::Showbox | Command::Showlists => self.execute_list_show(command, origin),
+            Command::Showifs | Command::Showgroups => self.execute_stack_show(command, origin),
             Command::Ignorespaces => {
                 while let Some((token, frozen)) = self.next_expanded_token()? {
                     if token.kind == TexTokenKind::Space {

@@ -183,6 +183,15 @@ They are optional in older snapshots. Recapture a format to use these primitives
 if it predates them. The scoped integer survives a dump. The discarded nodes
 belong to the current job and do not enter the snapshot.
 
+Optional profile 3 opcodes 473–488 cover `\lastlinefit`, TeXXeT direction
+controls, four paragraph penalty arrays, three paragraph shape queries,
+`\showifs` and `\showgroups`. Saved boxes can contain direction boundaries.
+Restoring a job resets `\TeXXeTstate` to zero and preserves the order of
+runs in saved boxes. A snapshot with the four penalty primitive labels
+also carries a `PENS` section with up to 32,767 entries per array. The
+decoder rejects missing, truncated or oversized sections. Formats that
+predate these labels keep their existing encoding and bindings.
+
 New captures also retain the PDF version, origin, object packing, stream
 compression, coordinate precision, and PK resolution primitives and their
 assignments. Older snapshots keep their original command set after an

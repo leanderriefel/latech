@@ -1,10 +1,10 @@
 //! Source insertion-group execution and shallow horizontal migration.
 //! Reference: TeX WEB begin_insert_or_adjust, insert_group and hpack.
 use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
-use super::diagnostics::BoxError;
+use super::diagnostics::{BoxError, VsplitError};
 use super::dimensions::{Glue, RegisterKind};
 use super::page_break::{InsertionSettings, PageContext};
-use super::{GroupKind, Key, Meaning, MissingNumber, Primitive, TexEngine};
+use super::{GroupEntry, Key, Meaning, MissingNumber, Primitive, TexEngine};
 use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -44,12 +44,15 @@ impl PageContext for TexEngine<'_> {
             limit: self.measurement_value(RegisterKind::Dimen, index).width,
             skip: self.measurement_value(RegisterKind::Skip, index),
             initial_height,
-            split_infinite_shrink: self.split_infinite_shrink(),
         })
     }
 
     fn infinite_page_shrink(&mut self, origin: Origin) -> Result<(), CompileError> {
         self.report_infinite_page_shrink(origin)
+    }
+
+    fn infinite_split_shrink(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.recover_vsplit_error(VsplitError::InfiniteShrink, origin)
     }
 
     fn infinite_skip_shrink(&mut self, class: u8, origin: Origin) -> Result<(), CompileError> {
@@ -267,7 +270,7 @@ impl TexEngine<'_> {
         let boundary = self.group_depth();
         // scan_left_brace expands in the original semantic nest, but after
         // insert_group has already been installed on the save stack.
-        self.begin_group(GroupKind::Insert, origin);
+        self.begin_group(GroupEntry::Insert { pre }, origin);
         let opening = self.next_nonspace_nonrelax()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing adjustment opening brace")

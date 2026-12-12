@@ -10,7 +10,6 @@
 use super::boxes::{BoxKind, BoxNode};
 use super::dimensions::{Glue, MAX_DIMENSION};
 use super::parameters::GlueParameter;
-use super::vertical_break::InfiniteShrink;
 use crate::{CompileError, Origin};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -51,7 +50,6 @@ pub(super) struct InsertionSettings {
     pub(super) limit: i64,
     pub(super) skip: Glue,
     pub(super) initial_height: i64,
-    pub(super) split_infinite_shrink: InfiniteShrink,
 }
 
 pub(super) trait PageContext {
@@ -65,6 +63,8 @@ pub(super) trait PageContext {
     fn infinite_skip_shrink(&mut self, class: u8, origin: Origin) -> Result<(), CompileError>;
 
     fn infinite_page_shrink(&mut self, origin: Origin) -> Result<(), CompileError>;
+
+    fn infinite_split_shrink(&mut self, origin: Origin) -> Result<(), CompileError>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -548,10 +548,9 @@ impl State {
                 &value.nodes,
                 target,
                 *split_max_depth,
-                config.split_infinite_shrink,
+                context,
                 origin,
-            )
-            .map_err(|error| failure(error.origin, error.message))?;
+            )?;
             if selected.finite_shrink_end != 0 {
                 self.charge_insertion_work(value.nodes.len(), origin)?;
                 let nodes = &mut Rc::make_mut(value).nodes;

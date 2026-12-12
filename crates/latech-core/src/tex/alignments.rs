@@ -9,8 +9,8 @@ use super::diagnostics::{AlignmentError, MathError};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{GlueParameter, TAB_SKIP};
 use super::{
-    CatCode, GroupKind, InputFrame, Key, MAX_EXPANSION_DEPTH, Meaning, Primitive, TexEngine,
-    TexToken, TexTokenKind,
+    CatCode, GroupEntry, GroupKind, InputFrame, Key, MAX_EXPANSION_DEPTH, Meaning, Primitive,
+    TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin, SourceMap};
 use std::collections::BTreeMap;
@@ -440,7 +440,13 @@ impl TexEngine<'_> {
         } else {
             Packing::Natural
         };
-        self.begin_group(GroupKind::Alignment, origin);
+        self.begin_group(
+            GroupEntry::Alignment {
+                vertical: orientation == Orientation::Valign,
+                packing,
+            },
+            origin,
+        );
         self.scan_math_construction_brace(origin)?;
         self.alignments.raw_state = -1_000_000;
         self.alignments
@@ -451,7 +457,7 @@ impl TexEngine<'_> {
         self.scan_restricted(super::outer::ScannerStatus::Aligning, origin, |engine| {
             engine.scan_alignment_preamble(origin)
         })?;
-        self.begin_group(GroupKind::Alignment, origin);
+        self.begin_group(GroupEntry::AlignRow, origin);
         self.extra_replay_shared(self.tok_value(EVERY_CR), false, origin)?;
         self.peek_alignment(origin)
     }
@@ -637,7 +643,7 @@ impl TexEngine<'_> {
             match self.primitive_meaning(token.kind) {
                 Some(Primitive::Alignment(Command::Noalign)) => {
                     self.scan_math_construction_brace(token.origin)?;
-                    self.begin_group(GroupKind::NoAlign, token.origin);
+                    self.begin_group(GroupEntry::NoAlign, token.origin);
                     if self
                         .alignments
                         .frames
@@ -710,6 +716,7 @@ impl TexEngine<'_> {
             self.primitive_meaning(first.kind) == Some(Primitive::Alignment(Command::Omit));
         let frame = self.alignments.frames.last_mut().expect("alignment frame");
         frame.omitted = omitted;
+        self.groups.last_mut().expect("alignment group").entry = GroupEntry::AlignEntry;
         if omitted {
             frame.phase = Phase::Cell;
             self.alignments.raw_state = 0;
@@ -781,7 +788,7 @@ impl TexEngine<'_> {
             // Unsaving precedes packing: assignments and aftergroup callbacks
             // belong to the entry, while the next entry already has group 6.
             self.end_group(GroupKind::Alignment, origin)?;
-            self.begin_group(GroupKind::Alignment, origin);
+            self.begin_group(GroupEntry::AlignRow, origin);
             let builder = self.boxes.active.pop().ok_or_else(|| {
                 self.source_map
                     .error(origin, "alignment entry lost its list")
