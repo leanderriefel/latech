@@ -188,6 +188,20 @@ engines open.
 
 ## Starting jobs from a saved format
 
+The native CLI reserves space for the checked snapshot length before its
+bounded read. The reader still enforces the 256 MiB cap if the file grows.
+On a Windows Ryzen 9 3900X, 30 alternating pairs of fresh release processes
+read the same 80,870,846-byte pdfLaTeX snapshot and executed the same
+5,111-token job. With one warmup per executable, median time from launch
+through exit fell from 568 ms (463–636) on `7952aa2` to 530 ms (431–589)
+with only this change. The new reader won 25 pairs. Median peak working
+set fell from 245 to 194 MiB. Output and diagnostics matched.
+
+A separate 18-pair repeat on a two-pass, 13-page book produced identical
+PDF, AUX and TOC bytes. Medians were 1,262 ms (1,075–1,467) and 1,234 ms
+(1,027–1,388). System load varied during the measurements. The effect on
+longer documents remains uncertain.
+
 A restored job shares the frozen hyphenation patterns with its format. A
 change to those patterns copies the shared data first. Exceptions remain
 local to the job. The snapshot decoder caches recent source indices when

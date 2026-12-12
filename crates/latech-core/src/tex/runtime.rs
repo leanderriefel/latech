@@ -467,7 +467,16 @@ impl TexEngine<'_> {
                 Ok(())
             }
             Command::End => {
-                if self.in_box_builder() || !self.groups.is_empty() || !self.conditionals.is_empty()
+                let unfinished = !self.groups.is_empty() || !self.conditionals.is_empty();
+                if self.in_box_builder()
+                    || (unfinished
+                        && (self.runtime.active_error_recovery().is_none()
+                            || self.groups.iter().any(|g| {
+                                !matches!(
+                                    g.kind,
+                                    super::GroupKind::Brace | super::GroupKind::Explicit
+                                )
+                            })))
                 {
                     return Err(self.source_map.error(
                         origin,
@@ -479,6 +488,11 @@ impl TexEngine<'_> {
                 }
                 self.finish_pdf_output(origin)?;
                 self.trace_input_end_job()?;
+                // The final output routine and deferred writes may change
+                // which conditionals remain open. Never synthesize closers.
+                if unfinished {
+                    self.report_unfinished_job(origin)?;
+                }
                 self.runtime.finished = true;
                 Ok(())
             }

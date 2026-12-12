@@ -121,6 +121,10 @@ const BUILTINS: &[(&str, &str)] = &[
     ("newcommand", "Define a LaTeX-style command."),
     ("renewcommand", "Redefine a LaTeX-style command."),
     ("providecommand", "Define a command if absent."),
+    (
+        "DeclareMathOperator",
+        "Declare an AMS math operator. Use the starred form to place limits above and below the operator in display math.",
+    ),
     ("newenvironment", "Define an environment."),
     ("renewenvironment", "Redefine an environment."),
     (
@@ -2039,6 +2043,7 @@ fn binding_category(text: &str, syntax: &SyntaxTree, span: Span) -> &'static str
     match binding_command(text, syntax, span) {
         Some("\\font") => "Font control sequence",
         Some("\\newbox") => "Box register",
+        Some("\\DeclareMathOperator") => "Math operator",
         _ => "Control sequence",
     }
 }

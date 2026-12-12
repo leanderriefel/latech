@@ -24,6 +24,7 @@ pub(super) fn tex_declarations<'a>(
         let kind = match symbol.kind {
             SymbolKind::MacroDefinition => match binding_category(text, syntax, symbol.span) {
                 "Control sequence" => 12,
+                "Math operator" => 25,
                 _ => 13,
             },
             SymbolKind::EnvironmentDefinition => 5,

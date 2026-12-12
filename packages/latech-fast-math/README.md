@@ -56,6 +56,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Labeled arrows | `A\xrightarrow[g]{f}B`, `\xleftarrow{n+1}`, `\xRightarrow{\text{by induction}}`, `\xmapsto{f}` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
+| Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
 | Brace accents | `\overbrace{a+b}^{n}`, `\underbrace{a+b}_{n}` |
 | Phantom spacing and smash | `\phantom{xy}`, `\hphantom{x}`, `\vphantom{x}`, `\smash[t]{x}` |
@@ -118,9 +119,31 @@ to clear only the height or `\smash[b]` to clear only the depth. Group a
 box command and its argument to attach a script to the box itself, as in
 `{\phantom{x}}^2`.
 
-`\mathrm` sets Latin letters upright. `\text` and `\operatorname` accept
-plain text groups with escaped TeX punctuation, such as `\text{A \& B}`.
+`\mathrm` sets Latin letters upright. `\text` accepts plain text groups
+with escaped TeX punctuation, such as `\text{A \& B}`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
+
+## Named operators
+
+`\operatorname{rank}` puts scripts beside the name. As in AMS, it ignores
+an immediately following literal `\limits`. A macro that expands to `\limits`
+still stacks the scripts. The starred form `\operatorname*{arg\,max}`
+and its alias `\operatornamewithlimits{arg\,max}` stack scripts in display
+style. Use `\limits` after the starred form to stack scripts even inline,
+or `\nolimits` to keep them beside the name.
+
+Operator labels accept plain text and escaped punctuation. Ordinary spaces
+inside a label disappear. Use `\,` for a thin space or `\ ` for a word space.
+The browser draws explicit spaces with Unicode spacing characters.
+
+To reuse a name, put the declaration before its first use in the expression.
+The control word must be new. The declaration follows the same scope rules
+as [local macros](#local-macros). A star selects the starred operator form.
+
+```tex
+\DeclareMathOperator*{\argmax}{arg\,max}
+\argmax_{x} f(x) + \argmax_{y} g(y)
+```
 
 ## Matrices and arrays
 

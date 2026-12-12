@@ -96,6 +96,14 @@ name. The scanner treats signatures and replacement groups as templates, so
 the `\begin` and `\end` in separate groups above do not open or close a source
 environment. It does not validate argument specifications or execute declarations.
 
+The scanner also indexes `\DeclareMathOperator` and `\DeclareMathOperator*`
+with a literal command and a complete braced label. For example, declaring
+`\DeclareMathOperator*{\argmax}{arg\,max}` makes `\argmax` available for
+completion, navigation and rename. The label is a delayed template. If
+another definition could change a reference when that template runs, the
+server declines the rename. Reserved operator names and names beginning
+with lowercase `end` are also excluded.
+
 A `Provide` declaration leaves an earlier visible local definition in place.
 Rename refuses `Renew` declarations and repeated definitions in one scope.
 It also checks for name collisions with known commands, including the control
@@ -172,7 +180,7 @@ citation diagnostics, and compiler messages unchanged.
 | `L0003` | A category change makes later source structure approximate. |
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
-| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, or `\NewExpandableDocumentCommand`. |
+| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, `\NewExpandableDocumentCommand`, or either `\DeclareMathOperator` form. |
 | `L0015` | A package command appears outside the preamble. |
 | `L0016` | A later load requests a new option for a package that rejects it. |
 | `L0017` | The document explicitly loads `biblatex` and an incompatible package. |

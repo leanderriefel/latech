@@ -523,6 +523,7 @@ enum LatexDeclaration {
     Environment,
     DocumentCommand,
     DocumentEnvironment,
+    MathOperator,
 }
 
 impl LatexDeclaration {
@@ -534,6 +535,7 @@ impl LatexDeclaration {
             "\\newenvironment" | "\\renewenvironment" | "\\provideenvironment" => {
                 Some(Self::Environment)
             }
+            "\\DeclareMathOperator" => Some(Self::MathOperator),
             "\\NewDocumentCommand"
             | "\\RenewDocumentCommand"
             | "\\ProvideDocumentCommand"
@@ -551,7 +553,10 @@ impl LatexDeclaration {
     }
 
     fn is_command(self) -> bool {
-        matches!(self, Self::Command | Self::DocumentCommand)
+        matches!(
+            self,
+            Self::Command | Self::DocumentCommand | Self::MathOperator
+        )
     }
 
     fn has_signature(self) -> bool {
@@ -666,7 +671,10 @@ fn macro_body_opens(tokens: &[Token], source: &str, mates: &DelimiterMates) -> H
             } else {
                 continue;
             }
-            if !declaration.has_signature() {
+            if matches!(
+                declaration,
+                LatexDeclaration::Command | LatexDeclaration::Environment
+            ) {
                 for _ in 0..2 {
                     let Some(after) = mates.optional_after(next) else {
                         break;
@@ -1396,6 +1404,9 @@ fn macro_definition_target(
     let token = tokens
         .get(target)
         .filter(|token| token.kind == TokenKind::Command)?;
+    if let Some(LatexDeclaration::MathOperator) = declaration {
+        mates.group(skip_trivia(tokens, after))?;
+    }
     if declaration.is_some_and(LatexDeclaration::has_signature)
         && tokens
             .get(skip_trivia(tokens, after))
@@ -1541,7 +1552,10 @@ fn symbols_and_semantics(
             );
             if matches!(
                 command,
-                "\\newcommand" | "\\NewDocumentCommand" | "\\NewExpandableDocumentCommand"
+                "\\newcommand"
+                    | "\\NewDocumentCommand"
+                    | "\\NewExpandableDocumentCommand"
+                    | "\\DeclareMathOperator"
             ) {
                 strict_new_macros.push((id, command));
             } else if matches!(

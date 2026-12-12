@@ -865,9 +865,10 @@ impl TexEngine<'_> {
             })
     }
 
-    fn measurement_reference(
+    pub(super) fn measurement_reference(
         &mut self,
         token: TexToken,
+        missing_number: MissingNumber,
     ) -> Result<Option<(RegisterKind, u16)>, CompileError> {
         if let Some(reference) = self.measurement_meaning(token.kind) {
             return Ok(Some(reference));
@@ -880,7 +881,7 @@ impl TexEngine<'_> {
         };
         Ok(Some((
             kind,
-            self.read_measurement_index(token.origin, MissingNumber::Fatal)?,
+            self.read_measurement_index(token.origin, missing_number)?,
         )))
     }
 
@@ -914,7 +915,7 @@ impl TexEngine<'_> {
                 ScannedMeasurement::fresh(Glue::scalar(value)),
             )));
         }
-        if let Some((kind, index)) = self.measurement_reference(token)? {
+        if let Some((kind, index)) = self.measurement_reference(token, MissingNumber::Fatal)? {
             return Ok(Some((
                 kind,
                 self.measurements.scanned_register(kind, index),
@@ -1560,12 +1561,8 @@ impl TexEngine<'_> {
         primitive: Primitive,
         global: bool,
         origin: Origin,
-        first: TexToken,
-    ) -> Result<bool, CompileError> {
-        let Some((kind, index)) = self.measurement_reference(first)? else {
-            self.unread(first);
-            return Ok(false);
-        };
+        (kind, index): (RegisterKind, u16),
+    ) -> Result<(), CompileError> {
         self.measurement_keyword("by", origin)?;
         let current = self.measurement_value(kind, index);
         let value = if primitive == Primitive::Advance {
@@ -1575,7 +1572,7 @@ impl TexEngine<'_> {
                     .ok_or_else(|| self.source_map.error(origin, "dimension register overflow"))
             })?
         } else {
-            let operand = self.read_integer(origin)?;
+            let operand = self.scan_integer(origin, MissingNumber::Recover)?;
             let scaled = self.scale_measurement(
                 current,
                 if primitive == Primitive::Multiply {
@@ -1594,8 +1591,7 @@ impl TexEngine<'_> {
             match scaled {
                 Ok(value) => value,
                 Err(error) => {
-                    self.recover_register_overflow(error, origin)?;
-                    return Ok(true);
+                    return self.recover_register_overflow(error, origin);
                 }
             }
         };
@@ -1605,8 +1601,7 @@ impl TexEngine<'_> {
             ScannedMeasurement::fresh(value),
             global,
             origin,
-        )?;
-        Ok(true)
+        )
     }
 
     fn add_measurements(

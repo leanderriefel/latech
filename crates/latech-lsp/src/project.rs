@@ -92,6 +92,27 @@ fn environment_names_overlap(left: &str, right: &str) -> bool {
         || right.strip_prefix("end") == Some(left)
 }
 
+fn available_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && command_docs(name).is_none()
+}
+
+fn available_operator_name(name: &str) -> bool {
+    available_command_name(name)
+        && !name.starts_with("end")
+        && !matches!(
+            name,
+            "operatornamewithlimits"
+                | "operatorfont"
+                | "qopname"
+                | "varinjlim"
+                | "varprojlim"
+                | "varliminf"
+                | "varlimsup"
+        )
+}
+
 fn rename_conflict(
     definition: &latech_core::SymbolOccurrence,
     replacement: &str,
@@ -759,28 +780,35 @@ impl Project {
             SymbolKind::EnvironmentDefinition => SymbolKind::EnvironmentReference,
             _ => return false,
         };
+        let mut delayed_reference = false;
+        let mut other_binding = false;
         for uri in self.component(&target.uri) {
             let Some(document) = self.document_by_key(open, &uri) else {
                 return true;
             };
             for (index, occurrence) in document.syntax.symbols.iter().enumerate() {
-                if occurrence.name != definition.name
-                    || !document.regions.macro_bodies.contains_span(occurrence.span)
-                {
+                if occurrence.name != definition.name {
                     continue;
                 }
-                if occurrence.kind == definition.kind
-                    || (occurrence.kind == reference
-                        && self
-                            .resolve_with(&uri, document, index, false, |_, _| candidates.to_vec())
-                            .as_ref()
-                            != Some(target))
-                {
-                    return true;
+                let delayed = document.regions.macro_bodies.contains_span(occurrence.span);
+                if occurrence.kind == definition.kind {
+                    if delayed {
+                        return true;
+                    }
+                    other_binding |= uri != target.uri || index != target.symbol;
+                } else if occurrence.kind == reference && delayed {
+                    delayed_reference = true;
+                    if self
+                        .resolve_with(&uri, document, index, false, |_, _| candidates.to_vec())
+                        .as_ref()
+                        != Some(target)
+                    {
+                        return true;
+                    }
                 }
             }
         }
-        false
+        delayed_reference && other_binding
     }
 
     pub(super) fn prepare_rename(
@@ -805,6 +833,12 @@ impl Project {
         }
         if definition.kind != SymbolKind::LabelDefinition {
             let syntax = &target_document.syntax;
+            if binding_command(&target_document.text, syntax, definition.span)
+                == Some("\\DeclareMathOperator")
+                && !available_operator_name(definition.name.trim_start_matches('\\'))
+            {
+                return Value::Null;
+            }
             let renews_existing = |span| {
                 binding_command(&target_document.text, syntax, span).is_some_and(|command| {
                     command.starts_with("\\Renew") || command.starts_with("\\renew")
@@ -854,10 +888,11 @@ impl Project {
         let symbol = &document.syntax.symbols[target.symbol];
         let replacement = if symbol.kind == SymbolKind::MacroDefinition {
             let name = new_name.strip_prefix('\\').unwrap_or(new_name);
-            if name.is_empty()
-                || !name.bytes().all(|byte| byte.is_ascii_alphabetic())
-                || command_docs(name).is_some()
-            {
+            let available = match binding_command(&document.text, &document.syntax, symbol.span) {
+                Some("\\DeclareMathOperator") => available_operator_name(name),
+                _ => available_command_name(name),
+            };
+            if !available {
                 return Value::Null;
             }
             format!("\\{name}")
@@ -1184,6 +1219,18 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
             continue;
         }
         let command = &document.text[token.span.start + 1..token.span.end];
+        if command == "DeclareMathOperator" {
+            let target = document.syntax.tokens[index + 1..].iter().find(|token| {
+                !matches!(
+                    token.kind,
+                    TokenKind::Whitespace | TokenKind::Comment | TokenKind::OpenBrace
+                ) && &document.text[token.span.start..token.span.end] != "*"
+            });
+            if target.is_none_or(|token| !bound_commands.contains(&token.span.start)) {
+                uncertain = true;
+            }
+            continue;
+        }
         let literal_font_definition = command == "font"
             && document.syntax.tokens[index + 1..]
                 .iter()

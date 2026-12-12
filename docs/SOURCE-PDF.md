@@ -1388,7 +1388,19 @@ The syntax comes from the [dvips manual, section 6.4](https://tug.ctan.org/syste
 Adobe's pinned Glyph List algorithm supplies Unicode text from actual glyph
 names, including suffixes, composed names and `uni`/`u` names. Its strict variant
 requires every component to resolve. Zapf names are used only for the exact
-`ZapfDingbats` font context. Unknown names require an explicit Unicode mapping:
+`ZapfDingbats` font context.
+
+For the Computer Modern math families, a second lookup handles names missing
+from the Adobe list. It uses the embedded Type 1 program's PostScript name.
+The supported programs are CMEX 7–10, CMMI 5–10 and 12, and CMMIB, CMSY
+and CMBSY 5–10. Fixed sizes of an operator or delimiter share its logical
+character. For example, `summationtext` and `summationdisplay` both produce
+`∑`. This changes text extraction without substituting glyph outlines or
+altering TeX metrics. The seven jobs in `examples/source-math` work with
+these fonts without separate Unicode files. The explicit mappings shown
+above take precedence and can still customize extraction.
+
+Unknown names require an explicit Unicode mapping:
 
 ```text
 customGlyph;0041 1F600

@@ -4,7 +4,7 @@
 //! introduce a brace through a macro, or obtain the closing brace from an EOF
 //! hook. Reading a balanced raw body before expansion cannot model those cases.
 
-use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
+use super::{CatCode, InputFrame, Key, Meaning, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -135,7 +135,22 @@ impl TexEngine<'_> {
     ) -> Result<Vec<TexToken>, CompileError> {
         let mut output = Vec::new();
         let mut depth = 1_usize;
-        while let Some(token) = self.next_expanded_list_token(context)? {
+        // A nested conversion can reach the same boundary. Only the saved
+        // write list owns the marker and its runaway preview.
+        let write = matches!(self.frames.last(), Some(InputFrame::Write { index: 0, .. }));
+        loop {
+            let token = match self.next_expanded_list_token(context)? {
+                Some(token) => token,
+                None if write && self.recover_write_end(&output, origin)? => TexToken {
+                    kind: TexTokenKind::Space,
+                    origin,
+                },
+                None => {
+                    return Err(self
+                        .source_map
+                        .error(origin, format!("unclosed group in {context}")));
+                }
+            };
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
                 TexTokenKind::Character(_, CatCode::EndGroup) => {
@@ -161,8 +176,5 @@ impl TexEngine<'_> {
             output.push(token);
             self.unproductive_expansions = 0;
         }
-        Err(self
-            .source_map
-            .error(origin, format!("unclosed group in {context}")))
     }
 }

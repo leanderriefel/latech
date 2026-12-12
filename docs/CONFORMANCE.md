@@ -74,13 +74,23 @@ input is not a TRIP pass. The primary protocols are documented by
 [Web2c](https://www.tug.org/texinfohtml/web2c.html#Triptrap) and the
 [LaTeX regression framework](https://github.com/latex3/l3build).
 
-In local recovery runs, all 78 error blocks from TRIP lines 351–432
-matched TeX's messages, token contexts and help in both nonstop and
-scroll modes. This includes the error inside the generated input file
-`tripos.tex`, the lost alignment terminator, and the oversized page.
-Execution stops on line 434 at `\advance\prevdepth`. The current e-TRIP
-run stops at its version check. Neither protocol counts as a conformance
-pass.
+In both nonstop and scroll modes, TRIP now reaches the final `\end`,
+ships 16 semantic pages and produces `tripos.tex` and `8terminal.tex`
+byte for byte. All 96 diagnostic blocks checked from lines 351–442
+matched TeX Live, including token contexts and help. For the `\showlists`
+on line 441 the comparison uses TeX's terminal response, which includes
+the prompt to see the transcript. The other 95 use the log. All four
+final warnings about open groups and conditionals matched. The job
+returns a failure status because TRIP deliberately provokes errors.
+
+A separate comparison decoded the reference DVI and compared its ordered
+operations with Latech’s semantic pages. All 173 glyphs, 22 rules and two
+specials matched, including positions in scaled points, font sizes, glyph
+advances, rule dimensions and special bytes. Both runs left pages 5, 6
+and 16 empty. This checks the page contents before serialization. A full
+TRIP pass still requires the complete transcript and serialized DVI checks.
+The current e-TRIP run stops at its version check. Neither protocol counts
+as a conformance pass.
 
 Fetch the pinned, unchanged source data once with Git:
 

@@ -546,30 +546,22 @@ impl TexEngine<'_> {
             let value = self.pack_page_nodes(nodes, page.goal, page.max_depth, origin)?;
             self.store_page_output_box(Some(value));
             let hook = self.tok_value(super::parameters::OUTPUT_ROUTINE);
-            if hook.is_empty() {
-                let held = std::mem::take(&mut self.page.held_insertions);
-                self.page
-                    .builder
-                    .prepend_remainder(held)
-                    .map_err(|error| self.source_map.error(error.origin, error.message))?;
-                let value = self.page_output_box().expect("page box stored");
-                let shipped = self.ship_source_box(value, origin);
-                self.store_page_output_box(None);
-                shipped?;
-                continue;
+            if !hook.is_empty() {
+                if self.page.dead_cycles < self.count_value(MAX_DEAD_CYCLES) {
+                    self.page.dead_cycles += 1;
+                    return self.start_output_routine(hook, origin);
+                }
+                self.recover_output_loop(self.page.dead_cycles, origin)?;
             }
-            if self.page.dead_cycles >= self.count_value(MAX_DEAD_CYCLES) {
-                return Err(self.source_map.error(
-                    origin,
-                    format!(
-                        "output loop: {} consecutive dead cycles",
-                        self.page.dead_cycles
-                    ),
-                ));
-            }
-            self.page.dead_cycles += 1;
-            self.start_output_routine(hook, origin)?;
-            return Ok(());
+            let held = std::mem::take(&mut self.page.held_insertions);
+            self.page
+                .builder
+                .prepend_remainder(held)
+                .map_err(|error| self.source_map.error(error.origin, error.message))?;
+            let value = self.page_output_box().expect("page box stored");
+            let shipped = self.ship_source_box(value, origin);
+            self.store_page_output_box(None);
+            shipped?;
         }
     }
     fn ensure_void_output_box(
@@ -619,7 +611,11 @@ impl TexEngine<'_> {
             token.origin.expansion = Some(trace);
             token
         }));
-        self.push_replay(tokens, false, origin)?;
+        self.prepare_replay(origin)?;
+        self.frames.push(InputFrame::Output {
+            tokens: tokens.into(),
+            index: 0,
+        });
         let opening = self.next_nonspace_expanded()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "output routine is missing its opening group")
@@ -635,13 +631,55 @@ impl TexEngine<'_> {
         Ok(())
     }
     pub(super) fn check_output_group_end(&mut self, origin: Origin) -> Result<(), CompileError> {
-        if !matches!(self.frames.last(), Some(InputFrame::OutputEnd { .. })) {
-            return Err(self.source_map.error(
-                origin,
-                "unbalanced output routine: tokens remain after its closing group",
-            ));
+        if matches!(self.frames.last(), Some(InputFrame::OutputEnd { .. })) {
+            self.frames.pop();
+        } else {
+            let error = || {
+                self.source_map.error(
+                    origin,
+                    "unbalanced output routine: tokens remain after its closing group",
+                )
+            };
+            let recovery = self.runtime.active_error_recovery().ok_or_else(error)?;
+            let boundary = self
+                .frames
+                .iter()
+                .rposition(|frame| matches!(frame, InputFrame::OutputEnd { .. }))
+                .ok_or_else(error)?;
+            // A brace backed up by a number scan ends its own input list.
+            // TeX resumes the pending output text in the enclosing mode.
+            let backed = self.diagnostic_backup.is_some()
+                || matches!(
+                    self.diagnostic_frame,
+                    Some(InputFrame::BackedUp { .. } | InputFrame::BackedList { .. })
+                );
+            if !backed {
+                self.report_unbalanced_output(recovery, origin)?;
+                // Discard the rest of the current list without expansion.
+                // Keep file and scanner boundaries intact on malformed input.
+                loop {
+                    if !matches!(
+                        self.frames.last(),
+                        Some(
+                            InputFrame::Output { .. }
+                                | InputFrame::Body { .. }
+                                | InputFrame::Argument { .. }
+                                | InputFrame::Replay { .. }
+                                | InputFrame::BackedList { .. }
+                        )
+                    ) || self.next_raw()?.is_none()
+                    {
+                        return Err(self
+                            .source_map
+                            .error(origin, "unbalanced output routine input"));
+                    }
+                    if self.diagnostic_frame.is_some() {
+                        break;
+                    }
+                }
+            }
+            self.frames.remove(boundary);
         }
-        self.frames.pop();
         self.diagnostic_frame = None;
         self.diagnostic_backup = None;
         Ok(())

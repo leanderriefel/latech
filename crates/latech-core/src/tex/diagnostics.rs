@@ -5,6 +5,7 @@ use super::boxes::{BoxNode, TexBox};
 use super::dimensions::RegisterKind;
 use super::fonts::MathFontSize;
 use super::primitives::Command;
+use super::streams::WriteEnd;
 use super::{
     BodyItem, CatCode, InputFrame, Key, Macro, Meaning, MissingNumber, Primitive, TexEngine,
     TexToken, TexTokenKind,
@@ -378,12 +379,7 @@ impl TexEngine<'_> {
         token: TexToken,
         preview: String,
     ) -> Result<(), CompileError> {
-        let text = if preview.is_empty() {
-            format!("Runaway {kind}?")
-        } else {
-            format!("Runaway {kind}?\n{preview}")
-        };
-        self.queue_execution_diagnostic_trace(text, token.origin)?;
+        self.trace_runaway_list(kind, preview, token.origin)?;
         let name = self.converted_token(owner, false, false);
         self.report_forbidden_outer(
             token,
@@ -395,22 +391,74 @@ impl TexEngine<'_> {
         )
     }
 
+    fn trace_runaway_list(
+        &mut self,
+        kind: &str,
+        preview: String,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let text = if preview.is_empty() {
+            format!("Runaway {kind}?")
+        } else {
+            format!("Runaway {kind}?\n{preview}")
+        };
+        self.queue_execution_diagnostic_trace(text, origin)
+    }
+
+    pub(super) fn recover_write_end(
+        &mut self,
+        partial: &[TexToken],
+        origin: Origin,
+    ) -> Result<bool, CompileError> {
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Ok(false);
+        };
+        let Some(InputFrame::EndWrite(end @ (WriteEnd::Marker | WriteEnd::BackedUp))) =
+            self.frames.last_mut()
+        else {
+            return Ok(false);
+        };
+        *end = WriteEnd::BackedUp;
+        let preview = self.runaway_preview(partial, origin)?;
+        self.trace_runaway_list("text", preview, origin)?;
+        self.push_replay(
+            vec![TexToken {
+                kind: TexTokenKind::Character('}', CatCode::EndGroup),
+                origin,
+            }],
+            false,
+            origin,
+        )?;
+        self.report_outer_error(
+            &format!("text of {}write", self.escape_prefix()),
+            recovery,
+            origin,
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn restore_exhausted_frame(&mut self) {
+        // Preserve the exhausted macro or argument below the recovery
+        // tokens. A backed-up token, by contrast, must never execute twice.
+        if let Some(
+            frame @ (InputFrame::Body { .. }
+            | InputFrame::Argument { .. }
+            | InputFrame::Replay { .. }
+            | InputFrame::Output { .. }
+            | InputFrame::EndWrite(WriteEnd::Exhausted)),
+        ) = self.diagnostic_frame.take()
+        {
+            self.frames.push(frame);
+        }
+    }
+
     fn insert_before_outer(
         &mut self,
         token: TexToken,
         inserted: Vec<TexToken>,
         frozen: bool,
     ) -> Result<(), CompileError> {
-        // Preserve the exhausted macro or argument below the recovery
-        // tokens. A backed-up token, by contrast, must never execute twice.
-        if let Some(
-            frame @ (InputFrame::Body { .. }
-            | InputFrame::Argument { .. }
-            | InputFrame::Replay { .. }),
-        ) = self.diagnostic_frame.take()
-        {
-            self.frames.push(frame);
-        }
+        self.restore_exhausted_frame();
         self.push_backed_token(token)?;
         self.push_replay(inserted, frozen, token.origin)?;
         self.diagnostic_backup = None;
@@ -614,6 +662,48 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn report_unfinished_job(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let escape = self.escape_prefix();
+        let depth = self.group_depth();
+        if depth != 0 {
+            self.report_traced_diagnostic(
+                format!("({escape}end occurred inside a group at level {depth})"),
+                true,
+                origin,
+            )?;
+        }
+        for index in (0..self.conditionals.len()).rev() {
+            let test = &self.conditionals[index];
+            let line = self.line_at_checkpoint(test.start);
+            let name = self.conditional_label(test, origin)?;
+            self.report_traced_diagnostic(
+                format!("({escape}end occurred when {name} on line {line} was incomplete)"),
+                true,
+                origin,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn conditional_label(
+        &self,
+        test: &super::Conditional,
+        origin: Origin,
+    ) -> Result<String, CompileError> {
+        let label = self
+            .primitive_labels
+            .iter()
+            .find(|(primitive, _)| *primitive == test.test)
+            .map(|&(_, id)| self.name(id))
+            .ok_or_else(|| self.source_map.error(origin, "missing conditional name"))?;
+        let escape = self.escape_prefix();
+        if test.type_code < 0 {
+            Ok(format!("{escape}unless{escape}{label}"))
+        } else {
+            Ok(format!("{escape}{label}"))
+        }
+    }
+
     pub(super) fn recover_incomplete_conditional(
         &mut self,
         token: TexToken,
@@ -625,21 +715,9 @@ impl TexEngine<'_> {
             .expect("skipped text recovery");
         let origin = token.origin;
         let test = self.conditionals.last().expect("skipping conditional");
-        let label = self
-            .primitive_labels
-            .iter()
-            .find(|(primitive, _)| *primitive == test.test)
-            .map(|&(_, id)| self.name(id))
-            .ok_or_else(|| self.source_map.error(origin, "missing conditional name"))?;
-        let escape = self.escape_prefix();
-        let unless = if test.type_code < 0 {
-            format!("{escape}unless")
-        } else {
-            String::new()
-        };
+        let label = self.conditional_label(test, origin)?;
         let line = self.line_at_checkpoint(start);
-        let message =
-            format!("Incomplete {unless}{escape}{label}; all text was ignored after line {line}");
+        let message = format!("Incomplete {label}; all text was ignored after line {line}");
         let fi = TexToken {
             kind: TexTokenKind::Control(self.intern("fi")),
             origin,
@@ -1257,6 +1335,35 @@ impl TexEngine<'_> {
         token: TexToken,
         fail_fast: &'static str,
     ) -> Result<(), CompileError> {
+        self.recover_invalid_operand(token, "the", fail_fast, INVALID_INTERNAL_QUANTITY_HELP)
+    }
+
+    pub(super) fn recover_invalid_arithmetic_target(
+        &mut self,
+        primitive: Primitive,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        let operation = match primitive {
+            Primitive::Advance => "advance",
+            Primitive::Multiply => "multiply",
+            Primitive::Divide => "divide",
+            _ => unreachable!(),
+        };
+        self.recover_invalid_operand(
+            token,
+            operation,
+            "expected count register",
+            "I'm forgetting what you said and not changing anything.",
+        )
+    }
+
+    fn recover_invalid_operand(
+        &mut self,
+        token: TexToken,
+        operation: &str,
+        fail_fast: &'static str,
+        help: &'static str,
+    ) -> Result<(), CompileError> {
         let recovery = self
             .runtime
             .active_error_recovery()
@@ -1270,8 +1377,8 @@ impl TexEngine<'_> {
         };
         self.report_recovered_error(
             RecoverableError::BuiltIn {
-                message: format!("You can't use `{command}' after {escape}the"),
-                help: INVALID_INTERNAL_QUANTITY_HELP,
+                message: format!("You can't use `{command}' after {escape}{operation}"),
+                help,
             },
             recovery,
             token.origin,
@@ -1328,6 +1435,49 @@ impl TexEngine<'_> {
             RecoverableError::BuiltIn {
                 message: format!("You can't use `{}hrule' here except with leaders", self.escape_prefix()),
                 help: "To put a horizontal rule in an hbox or an alignment,\nyou should use \\leaders or \\hrulefill (see The TeXbook).",
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_unbalanced_output(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Unbalanced output routine".to_owned(),
+                help: concat!(
+                    "Your sneaky output routine has problematic {'s and/or }'s.\n",
+                    "I can't handle that very well; good luck.",
+                ),
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn recover_output_loop(
+        &mut self,
+        cycles: i64,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map.error(
+                origin,
+                format!("output loop: {cycles} consecutive dead cycles"),
+            )
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Output loop---{cycles} consecutive dead cycles"),
+                help: concat!(
+                    "I've concluded that your \\output is awry; it never does a\n",
+                    "\\shipout, so I'm shipping \\box255 out myself. Next time\n",
+                    "increase \\maxdeadcycles if you want me to be more patient!",
+                ),
             },
             recovery,
             origin,
@@ -2527,6 +2677,7 @@ impl TexEngine<'_> {
         for (frame, completed) in completed.chain(pending) {
             let (label, before, after) = match frame {
                 InputFrame::Replay { tokens, index, .. }
+                | InputFrame::Output { tokens, index }
                 | InputFrame::Write { tokens, index }
                 | InputFrame::BackedList { tokens, index } => {
                     let mut before = String::new();
@@ -2539,6 +2690,7 @@ impl TexEngine<'_> {
                         )?;
                     }
                     let label = match frame {
+                        InputFrame::Output { .. } => "<output> ",
                         InputFrame::Write { .. } => "<write> ",
                         InputFrame::BackedList { .. } if completed => "<recently read> ",
                         InputFrame::BackedList { .. } => "<to be read again> ",
@@ -2546,14 +2698,21 @@ impl TexEngine<'_> {
                     };
                     (label.to_owned(), before, after)
                 }
-                InputFrame::EndWrite { closing } => {
-                    let mut after = format!("{}endwrite ", self.escape_prefix());
-                    let mut before = String::new();
-                    if closing.is_some() {
-                        after.insert(0, '}');
-                    } else {
-                        before.push('}');
-                    }
+                InputFrame::EndWrite(end) => {
+                    let marker = format!("{}endwrite ", self.escape_prefix());
+                    let (before, after) = match end {
+                        WriteEnd::Closing(_) => (String::new(), format!("}}{marker}")),
+                        WriteEnd::Marker => ("}".to_owned(), marker),
+                        WriteEnd::Exhausted => (format!("}}{marker}"), String::new()),
+                        WriteEnd::BackedUp => {
+                            contexts.push((
+                                "<to be read again> ".to_owned(),
+                                String::new(),
+                                marker.clone(),
+                            ));
+                            (format!("}}{marker}"), String::new())
+                        }
+                    };
                     ("<inserted text> ".to_owned(), before, after)
                 }
                 InputFrame::Argument { tokens, index, .. } => {
@@ -2609,14 +2768,14 @@ impl TexEngine<'_> {
                     key,
                     ..
                 } => self.macro_diagnostic_context(definition, *index, *key, origin)?,
-                InputFrame::Noexpand { token } => {
-                    let mut before = self.converted_token(token.kind, true, false);
-                    let escape = super::expansion::diagnostic_escape(self.integer_parameters[0]);
-                    before.insert_str(0, &format!("{escape}notexpanded: "));
-                    ("<recently read> ".to_owned(), before, String::new())
-                }
-                InputFrame::BackedUp { token, .. } => {
-                    let token = self.converted_token(token.kind, true, true);
+                InputFrame::Noexpand { token } | InputFrame::BackedUp { token, .. } => {
+                    let frozen = matches!(frame, InputFrame::Noexpand { .. });
+                    let mut token = self.converted_token(token.kind, true, !frozen);
+                    if frozen {
+                        let escape =
+                            super::expansion::diagnostic_escape(self.integer_parameters[0]);
+                        token.insert_str(0, &format!("{escape}notexpanded: "));
+                    }
                     if completed {
                         ("<recently read> ".to_owned(), token, String::new())
                     } else {

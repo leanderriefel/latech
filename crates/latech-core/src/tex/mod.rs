@@ -459,13 +459,15 @@ enum InputFrame {
         index: usize,
         frozen: bool,
     },
+    Output {
+        tokens: Rc<[TexToken]>,
+        index: usize,
+    },
     Write {
         tokens: Rc<[TexToken]>,
         index: usize,
     },
-    EndWrite {
-        closing: Option<Origin>,
-    },
+    EndWrite(streams::WriteEnd),
     BackedList {
         tokens: Rc<[TexToken]>,
         index: usize,
@@ -553,6 +555,7 @@ enum GroupKind {
 
 struct Conditional {
     origin: Origin,
+    start: streams::InputLineCheckpoint,
     /// e-TeX's one-based conditional code, negated for `\unless`.
     type_code: i8,
     /// TeX's if_code limit: operands are still being scanned.
@@ -1494,6 +1497,12 @@ impl<'a> TexEngine<'a> {
                 }
                 if let Some(Primitive::Runtime(command)) = self.primitive_meaning(token.kind) {
                     if matches!(command, runtime::Command::End | runtime::Command::Dump) {
+                        if let Some(recovery) = self.runtime.active_error_recovery()
+                            && matches!(self.semantic_mode(), boxes::SemanticMode::InternalVertical)
+                        {
+                            self.report_illegal_mode(token, recovery)?;
+                            continue;
+                        }
                         self.runtime.stop_token = Some(token);
                     }
                     self.box_execution_boundary(token.origin)?;
@@ -2805,6 +2814,7 @@ impl<'a> TexEngine<'a> {
         let saved = self.conditionals.len();
         self.conditionals.push(Conditional {
             origin,
+            start: self.input_line_checkpoint(),
             type_code: conditionals::conditional_type_code(primitive, reversed),
             pending: true,
             in_else: false,
@@ -2948,6 +2958,7 @@ impl<'a> TexEngine<'a> {
         let saved = self.conditionals.len();
         self.conditionals.push(Conditional {
             origin,
+            start: self.input_line_checkpoint(),
             type_code: conditionals::conditional_type_code(Primitive::Ifcase, false),
             pending: true,
             in_else: false,
@@ -3524,20 +3535,6 @@ impl<'a> TexEngine<'a> {
             })
     }
 
-    fn read_count_reference(&mut self, origin: Origin) -> Result<u16, CompileError> {
-        let token = self
-            .next_nonspace_expanded()?
-            .ok_or_else(|| self.source_map.error(origin, "missing count register"))?;
-        if self.primitive_meaning(token.kind) == Some(Primitive::Count) {
-            self.read_count_index(token.origin, MissingNumber::Fatal)
-        } else {
-            self.count_meaning(token.kind).ok_or_else(|| {
-                self.source_map
-                    .error(token.origin, "expected count register")
-            })
-        }
-    }
-
     fn assign_count(
         &mut self,
         index: u16,
@@ -3600,12 +3597,18 @@ impl<'a> TexEngine<'a> {
         let first = self
             .next_nonspace_expanded()?
             .ok_or_else(|| self.source_map.error(origin, "missing arithmetic register"))?;
-        if self.measurement_arithmetic(primitive, global, origin, first)? {
-            return Ok(());
+        if let Some(register) = self.measurement_reference(first, MissingNumber::Recover)? {
+            return self.measurement_arithmetic(primitive, global, origin, register);
         }
-        let index = self.read_count_reference(origin)?;
+        let index = if self.primitive_meaning(first.kind) == Some(Primitive::Count) {
+            self.read_count_index(first.origin, MissingNumber::Recover)?
+        } else if let Some(index) = self.count_meaning(first.kind) {
+            index
+        } else {
+            return self.recover_invalid_arithmetic_target(primitive, first);
+        };
         self.measurement_keyword("by", origin)?;
-        let operand = self.read_integer(origin)?;
+        let operand = self.scan_integer(origin, MissingNumber::Recover)?;
         let current = self.count_value(index);
         let value = match primitive {
             Primitive::Advance => {
@@ -5194,13 +5197,16 @@ impl<'a> TexEngine<'a> {
                         frozen,
                     }) => FrameStep::list_token(tokens, index, *frozen),
                     Some(
-                        InputFrame::Write { tokens, index }
+                        InputFrame::Output { tokens, index }
+                        | InputFrame::Write { tokens, index }
                         | InputFrame::BackedList { tokens, index },
                     ) => FrameStep::list_token(tokens, index, false),
-                    Some(InputFrame::EndWrite { closing }) => {
-                        let Some(origin) = closing.take() else {
+                    Some(InputFrame::EndWrite(streams::WriteEnd::Exhausted)) => FrameStep::Pop,
+                    Some(InputFrame::EndWrite(end)) => {
+                        let streams::WriteEnd::Closing(origin) = *end else {
                             return Ok(None);
                         };
+                        *end = streams::WriteEnd::Marker;
                         FrameStep::Token(
                             TexToken {
                                 kind: TexTokenKind::Character('}', CatCode::EndGroup),
@@ -5327,11 +5333,12 @@ impl<'a> TexEngine<'a> {
             Some(InputFrame::Argument { tokens, index, .. }) => *index == tokens.len(),
             Some(
                 InputFrame::Replay { tokens, index, .. }
+                | InputFrame::Output { tokens, index }
                 | InputFrame::Write { tokens, index }
                 | InputFrame::BackedList { tokens, index },
             ) => *index == tokens.len(),
             Some(InputFrame::AlignmentTemplate { .. }) => false,
-            Some(InputFrame::Boundary | InputFrame::EndWrite { .. }) => false,
+            Some(InputFrame::Boundary | InputFrame::EndWrite(_)) => false,
             Some(InputFrame::File { .. }) => false,
             Some(InputFrame::CloseFrontendGroup { .. }) => false,
             Some(InputFrame::OutputEnd { .. }) => false,

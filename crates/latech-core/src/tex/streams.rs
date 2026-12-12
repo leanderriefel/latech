@@ -15,6 +15,13 @@ const MAX_READ_TOKENS: usize = 262_144;
 const MAX_OUTPUT_FILES: usize = 256;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
+pub(super) enum WriteEnd {
+    Closing(Origin),
+    Marker,
+    BackedUp,
+    Exhausted,
+}
+
 pub(super) enum OutputExpansion<'a> {
     Write(&'a Rc<[TexToken]>),
     Special(&'a [TexToken]),
@@ -121,11 +128,11 @@ pub(super) struct State {
     output_expansion_depth: usize,
 }
 
-/// Record the beginning of a skipped branch without counting all preceding
-/// lines unless a diagnostic actually needs the line number.
+/// A conditional can outlive its input file. Save the active line without
+/// counting preceding lines on the normal expansion path.
 #[derive(Clone, Copy)]
 pub(super) enum InputLineCheckpoint {
-    Physical(usize),
+    Physical { source: usize, end: usize },
     Pseudo(i64),
 }
 
@@ -233,15 +240,25 @@ impl TexEngine<'_> {
         if let Some(input) = &self.pseudo_input {
             InputLineCheckpoint::Pseudo(input.line as i64)
         } else {
-            InputLineCheckpoint::Physical(self.input_line.map_or(self.cursor, |line| line.raw_end))
+            InputLineCheckpoint::Physical {
+                source: self.source_index,
+                end: self.input_line.map_or(self.cursor, |line| line.raw_end),
+            }
         }
     }
 
     pub(super) fn line_at_checkpoint(&self, checkpoint: InputLineCheckpoint) -> i64 {
         match checkpoint {
             InputLineCheckpoint::Pseudo(number) => number,
-            InputLineCheckpoint::Physical(end) => {
-                let bytes = &self.source.as_bytes()[..end.min(self.source.len())];
+            InputLineCheckpoint::Physical { source, end } => {
+                let input = if source == self.source_index {
+                    self.source.as_bytes()
+                } else {
+                    self.source_map
+                        .source_bytes(self.source_map.sources[source].span)
+                        .expect("checkpoint refers to a complete source snapshot")
+                };
+                let bytes = &input[..end.min(input.len())];
                 let mut count = 1_i64;
                 let mut previous_cr = false;
                 for &byte in bytes {
@@ -1071,6 +1088,12 @@ impl TexEngine<'_> {
         expansion: OutputExpansion<'_>,
         origin: Origin,
     ) -> Result<Vec<TexToken>, CompileError> {
+        // A number scanner can already have backed up the final brace of
+        // the output routine (e.g. after \shipout\box255). Its exhausted
+        // list was popped before backup and must stay off the input stack.
+        if self.lookahead.is_none() && matches!(expansion, OutputExpansion::Write(_)) {
+            self.restore_exhausted_frame();
+        }
         let frame_depth = self.frames.len();
         let pending = self.lookahead.take();
         let pending_frozen = self.lookahead_frozen;
@@ -1082,9 +1105,9 @@ impl TexEngine<'_> {
                     OutputExpansion::Write(tokens) => {
                         // Keep the synthetic closing brace and frozen endwrite
                         // separate from the saved text, as in TeX's write_out.
-                        engine.frames.push(InputFrame::EndWrite {
-                            closing: Some(origin),
-                        });
+                        engine
+                            .frames
+                            .push(InputFrame::EndWrite(WriteEnd::Closing(origin)));
                         engine.prepare_replay(origin)?;
                         engine.frames.push(InputFrame::Write {
                             tokens: Rc::clone(tokens),
@@ -1131,6 +1154,14 @@ impl TexEngine<'_> {
                     }
                     Ok(())
                 })?;
+                // After a backed-up marker, TeX leaves the original inserted
+                // list visible to later writes until the next input token.
+                if matches!(
+                    engine.frames.last(),
+                    Some(InputFrame::EndWrite(WriteEnd::BackedUp))
+                ) {
+                    engine.diagnostic_frame = Some(InputFrame::EndWrite(WriteEnd::Exhausted));
+                }
                 Ok(output)
             });
         self.frames.truncate(frame_depth);

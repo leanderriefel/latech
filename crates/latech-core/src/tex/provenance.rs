@@ -133,11 +133,13 @@ impl TexEngine<'_> {
             } => *index < tokens.len() && *active == trace,
             InputFrame::AlignmentTemplate { trace: active, .. } => *active == trace,
             InputFrame::Replay { tokens, index, .. }
+            | InputFrame::Output { tokens, index }
             | InputFrame::Write { tokens, index }
             | InputFrame::BackedList { tokens, index } => {
                 tokens[*index..].iter().any(|token| refers(token.origin))
             }
-            InputFrame::EndWrite { closing } => closing.is_some_and(refers),
+            InputFrame::EndWrite(super::streams::WriteEnd::Closing(origin)) => refers(*origin),
+            InputFrame::EndWrite(_) => false,
             InputFrame::Noexpand { token } | InputFrame::BackedUp { token, .. } => {
                 refers(token.origin)
             }

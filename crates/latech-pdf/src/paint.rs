@@ -10,6 +10,7 @@ use latech_core::{
 };
 use std::{collections::BTreeMap, rc::Rc};
 
+mod computer_modern;
 mod font_map;
 pub(crate) mod virtual_fonts;
 
@@ -446,6 +447,7 @@ fn paint_fonts(
                         glyph_name_to_unicode_zapf_strict(name)
                     } else {
                         glyph_name_to_unicode_strict(name)
+                            .or_else(|| computer_modern::lookup(font.postscript_name(), name))
                     }
                 })
                 .ok_or_else(|| {

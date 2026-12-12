@@ -128,9 +128,10 @@ fn load_with(
     if metadata.len() > MAX_NATIVE_FORMAT_BYTES as u64 {
         return Err("native format exceeds 256 MiB".into());
     }
+    let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_NATIVE_FORMAT_BYTES as u64 + 1)
+    bytes.try_reserve_exact(usize::try_from(metadata.len())?)?;
+    file.take(MAX_NATIVE_FORMAT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_NATIVE_FORMAT_BYTES {
         return Err("native format exceeds 256 MiB".into());
