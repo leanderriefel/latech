@@ -1,0 +1,33 @@
+\documentclass[border=8pt]{standalone}
+\usepackage{tikz}
+\begin{document}
+\begin{tikzpicture}[x=1.15cm,y=0.55cm]
+  \definecolor{outward}{RGB}{0,112,123}
+  \definecolor{returning}{RGB}{175,71,22}
+  \node[font=\large\bfseries] at (4.3,7.3) {A round trip in eight seconds};
+  \node[font=\small] at (4.3,6.2) {Signed area gives displacement. Total area gives distance.};
+
+  \fill[outward!16] (0,0) -- (2,4) -- (4,0) -- cycle;
+  \fill[returning!16] (4,0) -- (6,-4) -- (8,0) -- cycle;
+  \draw[gray,dashed] (0,4) -- (2,4) (0,-4) -- (6,-4);
+  \draw[->] (0,-4.6) -- (0,5) node[above] {$v$ (m/s)};
+  \draw[->] (0,0) -- (8.5,0) node[right] {$t$ (s)};
+  \draw[very thick,outward] (0,0) -- (2,4) -- (4,0);
+  \draw[very thick,returning] (4,0) -- (6,-4) -- (8,0);
+
+  \node[left] at (0,4) {$4$};
+  \node[left] at (0,-4) {$-4$};
+  \node[below left] at (0,0) {$0$};
+  \foreach \t in {2,4}
+    \draw (\t,0) -- ++(0,-0.15) node[below] {$\t$};
+  \foreach \t in {6,8}
+    \draw (\t,0) -- ++(0,0.15) node[above] {$\t$};
+  \node[outward] at (2,1.3) {$+8\,\mathrm{m}$};
+  \node[returning] at (6,-1.3) {$-8\,\mathrm{m}$};
+
+  \node[align=center] at (2,-6.1)
+    {\textbf{Displacement}\\$8\,\mathrm{m}-8\,\mathrm{m}=0\,\mathrm{m}$};
+  \node[align=center] at (6,-6.1)
+    {\textbf{Distance}\\$8\,\mathrm{m}+8\,\mathrm{m}=16\,\mathrm{m}$};
+\end{tikzpicture}
+\end{document}

@@ -4,6 +4,7 @@ use super::*;
 use latech_host::{PrimaryOutput, ValidatedOutputs};
 use latech_lsp_wire::RequestId;
 use latech_pdf::{SourcePaintError, execute_source};
+use std::collections::VecDeque;
 
 const MAX_JOBS: usize = 8;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
@@ -25,34 +26,42 @@ enum Target {
     Source(Arc<source_profile::Profile>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 enum Phase {
-    Running,
+    #[default]
+    Idle,
+    Running(RequestId),
     Cancelled,
-    Publishing,
-    Finished,
-}
-
-struct Job {
-    id: RequestId,
-    snapshot: Snapshot,
-    phase: Arc<Mutex<Phase>>,
-}
-
-enum Work {
-    Compile(Job),
-    RefreshSource,
+    Publishing(RequestId),
 }
 
 #[derive(Default)]
 struct Pending {
-    jobs: HashMap<RequestId, (usize, Arc<Mutex<Phase>>)>,
+    jobs: VecDeque<(RequestId, Snapshot)>,
+    active: Phase,
     bytes: usize,
     source_refresh_queued: bool,
 }
 
+impl Pending {
+    fn start_next(&mut self) -> Option<Snapshot> {
+        let (id, snapshot) = self.jobs.pop_front()?;
+        self.active = Phase::Running(id);
+        Some(snapshot)
+    }
+
+    fn finish(&mut self, bytes: usize) -> Option<RequestId> {
+        self.bytes -= bytes;
+        match std::mem::take(&mut self.active) {
+            Phase::Running(id) | Phase::Publishing(id) => Some(id),
+            Phase::Cancelled => None,
+            Phase::Idle => unreachable!(),
+        }
+    }
+}
+
 pub(super) struct Worker {
-    sender: mpsc::SyncSender<Work>,
+    wake: mpsc::SyncSender<()>,
     pending: Arc<Mutex<Pending>>,
     thread: thread::JoinHandle<()>,
     compiler: CompileQueue,
@@ -65,8 +74,11 @@ fn cancelled() -> (i32, String) {
     )
 }
 
-fn checkpoint(phase: &Mutex<Phase>) -> Result<(), (i32, String)> {
-    if *phase.lock().expect("command phase lock") == Phase::Cancelled {
+fn checkpoint(pending: &Mutex<Pending>) -> Result<(), (i32, String)> {
+    if matches!(
+        pending.lock().expect("command pending lock").active,
+        Phase::Cancelled
+    ) {
         Err(cancelled())
     } else {
         Ok(())
@@ -79,46 +91,39 @@ impl Worker {
         compiler: CompileQueue,
         respond: impl Fn(Response) -> bool + Send + 'static,
     ) -> Self {
-        // A coalesced profile refresh has a slot even when all job slots are reserved.
-        let (sender, receiver) = mpsc::sync_channel::<Work>(MAX_JOBS + 1);
+        let (wake, receiver) = mpsc::sync_channel(1);
         let pending = Arc::new(Mutex::new(Pending::default()));
         let active = Arc::clone(&pending);
         let profiles = compiler.clone();
         let thread = thread::spawn(move || {
             let mut sources = source_profile::Cache::default();
-            while let Ok(work) = receiver.recv() {
-                let job = match work {
-                    Work::Compile(job) => job,
-                    Work::RefreshSource => {
-                        active
-                            .lock()
-                            .expect("command pending lock")
-                            .source_refresh_queued = false;
-                        sources.retain(profiles.source_revision());
-                        continue;
+            loop {
+                let (refresh, snapshot) = {
+                    let mut state = active.lock().expect("command pending lock");
+                    (
+                        std::mem::take(&mut state.source_refresh_queued),
+                        state.start_next(),
+                    )
+                };
+                if refresh {
+                    sources.retain(profiles.source_revision());
+                }
+                let Some(snapshot) = snapshot else {
+                    if receiver.recv().is_err() {
+                        break;
                     }
+                    continue;
                 };
-                let result = execute(&job.snapshot, &font, &job.phase, &profiles, &mut sources);
-                let result = {
-                    let mut phase = job.phase.lock().expect("command phase lock");
-                    let result = if *phase == Phase::Cancelled {
-                        Err(cancelled())
-                    } else {
-                        result
-                    };
-                    *phase = Phase::Finished;
-                    result
+                let result = execute(&snapshot, &font, &active, &profiles, &mut sources);
+                let bytes = snapshot.bytes;
+                drop(snapshot);
+                let id = active.lock().expect("command pending lock").finish(bytes);
+                let Some(id) = id else {
+                    continue;
                 };
-                drop(job.snapshot);
-                // Release this job's reservation before replying. A client may
-                // reuse its numeric or string request ID after that response.
-                let mut state = active.lock().expect("command pending lock");
-                let (bytes, _) = state.jobs.remove(&job.id).expect("active command job");
-                state.bytes -= bytes;
-                drop(state);
                 let response = match result {
-                    Ok(value) => Response::new_ok(job.id, value),
-                    Err((code, message)) => Response::new_err(job.id, code, message),
+                    Ok(value) => Response::new_ok(id, value),
+                    Err((code, message)) => Response::new_err(id, code, message),
                 };
                 if !respond(response) {
                     break;
@@ -126,7 +131,7 @@ impl Worker {
             }
         });
         Self {
-            sender,
+            wake,
             pending,
             thread,
             compiler,
@@ -141,81 +146,76 @@ impl Worker {
         let fail = |(code, message)| Response::new_err(request.id.clone(), code, message);
         let snapshot = prepare(documents, &request.params, &self.compiler).map_err(fail)?;
         let mut state = self.pending.lock().expect("command pending lock");
-        if state.jobs.contains_key(&request.id) {
+        if matches!(&state.active, Phase::Running(id) | Phase::Publishing(id) if *id == request.id)
+            || state.jobs.iter().any(|(id, _)| *id == request.id)
+        {
             return Err(fail((
                 ErrorCode::InvalidRequest as i32,
                 "request ID already has an active PDF command".into(),
             )));
         }
-        if state.jobs.len() >= MAX_JOBS || snapshot.bytes > MAX_PENDING_BYTES - state.bytes {
+        let outstanding = state.jobs.len() + usize::from(!matches!(state.active, Phase::Idle));
+        if outstanding >= MAX_JOBS || snapshot.bytes > MAX_PENDING_BYTES - state.bytes {
             return Err(fail((
                 ErrorCode::RequestFailed as i32,
                 "PDF command queue is full; wait for an outstanding command to finish".into(),
             )));
         }
-        let phase = Arc::new(Mutex::new(Phase::Running));
-        state.bytes += snapshot.bytes;
-        state
-            .jobs
-            .insert(request.id.clone(), (snapshot.bytes, Arc::clone(&phase)));
-        match self.sender.try_send(Work::Compile(Job {
-            id: request.id.clone(),
-            snapshot,
-            phase,
-        })) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let (bytes, _) = state
-                    .jobs
-                    .remove(&request.id)
-                    .expect("reserved command job");
-                state.bytes -= bytes;
-                Err(fail((
-                    ErrorCode::RequestFailed as i32,
-                    format!("PDF command worker unavailable: {error}"),
-                )))
-            }
+        if let Err(mpsc::TrySendError::Disconnected(())) = self.wake.try_send(()) {
+            return Err(fail((
+                ErrorCode::RequestFailed as i32,
+                "PDF command worker unavailable".into(),
+            )));
         }
+        state.bytes += snapshot.bytes;
+        state.jobs.push_back((request.id, snapshot));
+        Ok(())
     }
 
     pub(super) fn refresh_source(&self) {
         let mut state = self.pending.lock().expect("command pending lock");
-        if !state.source_refresh_queued && self.sender.try_send(Work::RefreshSource).is_ok() {
-            state.source_refresh_queued = true;
-        }
+        state.source_refresh_queued = true;
+        let _ = self.wake.try_send(());
     }
 
-    pub(super) fn cancel(&self, params: &Value) {
-        let Some(id) = params.get("id").and_then(RequestId::from_value) else {
-            return;
+    pub(super) fn cancel(&self, params: &Value) -> Option<Response> {
+        let id = params.get("id").and_then(RequestId::from_value)?;
+        self.cancel_matching(|candidate| candidate == &id).pop()
+    }
+
+    pub(super) fn cancel_all(&self) -> Vec<Response> {
+        self.cancel_matching(|_| true)
+    }
+
+    fn cancel_matching(&self, matches: impl Fn(&RequestId) -> bool) -> Vec<Response> {
+        let mut replies = Vec::new();
+        let mut cancel = |id: &RequestId| {
+            let (code, message) = cancelled();
+            replies.push(Response::new_err(id.clone(), code, message));
         };
-        let phase = self
-            .pending
-            .lock()
-            .expect("command pending lock")
-            .jobs
-            .get(&id)
-            .map(|(_, phase)| Arc::clone(phase));
-        if let Some(phase) = phase {
-            let mut phase = phase.lock().expect("command phase lock");
-            if *phase == Phase::Running {
-                *phase = Phase::Cancelled;
-            }
+        let mut state = self.pending.lock().expect("command pending lock");
+        if let Phase::Running(id) = &state.active
+            && matches(id)
+        {
+            cancel(id);
+            // The ID can be reused after our reply. The worker keeps its slot
+            // and byte reservation until it drops the interrupted snapshot.
+            state.active = Phase::Cancelled;
         }
-    }
-
-    pub(super) fn cancel_all(&self) {
-        let state = self.pending.lock().expect("command pending lock");
-        for (_, phase) in state.jobs.values() {
-            let mut phase = phase.lock().expect("command phase lock");
-            if *phase == Phase::Running {
-                *phase = Phase::Cancelled;
+        let Pending { jobs, bytes, .. } = &mut *state;
+        jobs.retain(|(id, snapshot)| {
+            if matches(id) {
+                cancel(id);
+                *bytes -= snapshot.bytes;
+                return false;
             }
-        }
+            true
+        });
+        replies
     }
 
     pub(super) fn stop(self) -> Result<(), std::io::Error> {
-        drop(self.sender);
+        drop(self.wake);
         self.thread
             .join()
             .map_err(|_| std::io::Error::other("PDF command worker panicked"))
@@ -316,32 +316,35 @@ fn source_changed() -> (i32, String) {
     )
 }
 
-fn begin_publication(phase: &Mutex<Phase>) -> Result<(), (i32, String)> {
-    let mut state = phase.lock().expect("command phase lock");
-    if *state == Phase::Cancelled {
-        return Err(cancelled());
+fn begin_publication(pending: &Mutex<Pending>) -> Result<(), (i32, String)> {
+    let mut state = pending.lock().expect("command pending lock");
+    match &state.active {
+        Phase::Running(id) => {
+            state.active = Phase::Publishing(id.clone());
+            Ok(())
+        }
+        Phase::Cancelled => Err(cancelled()),
+        Phase::Idle | Phase::Publishing(_) => unreachable!(),
     }
-    *state = Phase::Publishing;
-    Ok(())
 }
 
 fn execute(
     snapshot: &Snapshot,
     font: &Font<'_>,
-    phase: &Mutex<Phase>,
+    pending: &Mutex<Pending>,
     compiler: &CompileQueue,
     sources: &mut source_profile::Cache,
 ) -> CommandResult {
-    checkpoint(phase)?;
+    checkpoint(pending)?;
     let compiled = match &snapshot.target {
         Target::Article(input) => {
-            let compiled = compile_article(snapshot, input.as_deref(), font, phase)?;
-            begin_publication(phase)?;
+            let compiled = compile_article(snapshot, input.as_deref(), font, pending)?;
+            begin_publication(pending)?;
             compiled
         }
         Target::Source(profile) => {
             let check = || {
-                checkpoint(phase)?;
+                checkpoint(pending)?;
                 compiler
                     .with_current_source(profile, || ())
                     .ok_or_else(source_changed)
@@ -353,7 +356,7 @@ fn execute(
             compiler
                 .with_current_source(profile, || {
                     if compiled.is_ok() {
-                        begin_publication(phase)
+                        begin_publication(pending)
                     } else {
                         Ok(())
                     }
@@ -378,7 +381,7 @@ fn compile_article(
     snapshot: &Snapshot,
     input: Option<&Path>,
     font: &Font<'_>,
-    phase: &Mutex<Phase>,
+    pending: &Mutex<Pending>,
 ) -> Result<Compiled, (i32, String)> {
     let output = &snapshot.output;
     let name = input.map_or_else(
@@ -392,11 +395,11 @@ fn compile_article(
             .overlay(path, text.to_string())
             .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
     }
-    checkpoint(phase)?;
-    let interrupted = || checkpoint(phase).is_err();
+    checkpoint(pending)?;
+    let interrupted = || checkpoint(pending).is_err();
     let result =
         compile_with_cancellation(&snapshot.text, &name, font, &mut files, Some(&interrupted));
-    checkpoint(phase)?;
+    checkpoint(pending)?;
     let layout = result.map_err(|failure| {
         let at = failure
             .source_map
@@ -417,7 +420,7 @@ fn compile_article(
     })?;
     let outputs = latech_host::validate_outputs(&layout.source_map, Some(output))
         .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
-    checkpoint(phase)?;
+    checkpoint(pending)?;
     let pdf = latech_pdf::render(&layout, font)
         .map_err(|error| internal(format!("PDF rendering failed: {error}")))?;
     Ok(Compiled {

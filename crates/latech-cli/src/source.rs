@@ -371,7 +371,8 @@ impl Config {
 }
 
 struct Initialized {
-    format: latech_core::TexFormat,
+    // Prepared moves through the scoped tree loader on the main thread.
+    format: Box<latech_core::TexFormat>,
     map: SourceMap,
     diagnostics: usize,
     format_input: Option<(String, usize)>,
@@ -394,7 +395,7 @@ fn initialize(
             return Err("--input-mode conflicts with the native format's saved input mode".into());
         }
         return Ok(Some(Initialized {
-            format,
+            format: Box::new(format),
             map: SourceMap::default(),
             diagnostics: 0,
             format_input: Some((identity, byte_len)),
@@ -417,7 +418,7 @@ fn initialize(
         files.overlay(Path::new(&generated.path), generated.text.as_str())?;
     }
     Ok(Some(Initialized {
-        format: captured.format,
+        format: Box::new(captured.format),
         map: captured.map,
         diagnostics: captured.diagnostics,
         format_input: None,

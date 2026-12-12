@@ -82,6 +82,7 @@ fn same_identity(left: &Path, right: &Path) -> bool {
 /// UTC, avoiding platform FFI and process launches; source may assign date fields.
 pub struct LocalFiles {
     roots: Vec<PathBuf>,
+    lint_scope: Option<(PathBuf, u64)>,
     texmf_trees: Vec<Rc<TexLiveTree>>,
     cache: HashMap<PathBuf, SourceText>,
     overlays: HashMap<PathBuf, SourceText>,
@@ -119,6 +120,39 @@ fn null_device_name(requested: &str) -> bool {
     }
 }
 
+#[cfg(windows)]
+fn reserved_device(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "AUX" | "CON" | "NUL" | "PRN" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1"
+                    | "2"
+                    | "3"
+                    | "4"
+                    | "5"
+                    | "6"
+                    | "7"
+                    | "8"
+                    | "9"
+                    | "\u{b9}"
+                    | "\u{b2}"
+                    | "\u{b3}"
+            )
+        })
+}
+
 fn null_device_input(requested: &str) -> Result<Option<Vec<u8>>, String> {
     if null_device_name(requested) {
         fs::read("\\\\.\\NUL")
@@ -143,6 +177,7 @@ impl LocalFiles {
     pub fn new(root: &Path) -> Self {
         Self {
             roots: vec![root.to_owned()],
+            lint_scope: None,
             texmf_trees: Vec::new(),
             cache: HashMap::new(),
             overlays: HashMap::new(),
@@ -152,10 +187,18 @@ impl LocalFiles {
             intermediate_root: None,
         }
     }
+    /// Limit automatic lint lookups to text files below the canonical project root.
+    pub fn for_lint(root: &Path) -> Self {
+        Self {
+            lint_scope: Some((root.to_owned(), 8 * 1024 * 1024)),
+            ..Self::new(root)
+        }
+    }
     /// Start a local lookup with the same normalized text overlays.
     pub fn for_root_with_overlays(&self, root: &Path) -> Self {
         Self {
             overlays: self.overlays.clone(),
+            lint_scope: self.lint_scope.clone(),
             ..Self::new(root)
         }
     }
@@ -218,6 +261,7 @@ impl LocalFiles {
     pub fn for_pass(&self, outputs: &[latech_core::GeneratedFile]) -> Result<Self, String> {
         let mut files = Self {
             roots: self.roots.clone(),
+            lint_scope: self.lint_scope.clone(),
             texmf_trees: self.texmf_trees.clone(),
             overlays: self.overlays.clone(),
             managed_outputs: self.managed_outputs.clone(),
@@ -443,7 +487,18 @@ impl LocalFiles {
         candidate: &Path,
         allow_raw: bool,
     ) -> Result<Option<InputSnapshot>, String> {
-        let path = identity(candidate)?;
+        let path = if let Some((root, _)) = &self.lint_scope {
+            match fs::canonicalize(candidate) {
+                Ok(path) if path.starts_with(root) => path,
+                Ok(_) => return Err("lint input outside project root".into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => {
+                    return Err(format!("cannot resolve {}: {error}", candidate.display()));
+                }
+            }
+        } else {
+            identity(candidate)?
+        };
         if let Some((path, text)) = self.overlay_source(&path) {
             if !allow_raw && !text.is_utf8() {
                 return Err(format!(
@@ -470,7 +525,19 @@ impl LocalFiles {
             if metadata.len() > 16 * 1024 * 1024 {
                 return Err("input file exceeds 16 MiB".into());
             }
-            let text = if allow_raw {
+            let text = if let Some((_, remaining)) = &mut self.lint_scope {
+                if metadata.len() > *remaining {
+                    return Err("lint input exceeds remaining source budget".into());
+                }
+                let mut text = String::new();
+                let read = fs::File::open(&path)
+                    .and_then(|file| file.take(*remaining + 1).read_to_string(&mut text))
+                    .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+                *remaining = remaining
+                    .checked_sub(read as u64)
+                    .ok_or("lint input exceeds remaining source budget")?;
+                SourceText::utf8(text)
+            } else if allow_raw {
                 let mut bytes = Vec::new();
                 fs::File::open(&path)
                     .and_then(|file| {
@@ -506,6 +573,10 @@ impl LocalFiles {
         requested: &str,
         allow_raw: bool,
     ) -> Result<Option<InputSnapshot>, String> {
+        #[cfg(windows)]
+        if self.lint_scope.is_some() && requested.split(['/', '\\']).any(reserved_device) {
+            return Err("reserved device name in lint input".into());
+        }
         if let Some(data) = null_device_input(requested)? {
             return Ok(Some(InputSnapshot {
                 path: "latech:device/windows/null".into(),

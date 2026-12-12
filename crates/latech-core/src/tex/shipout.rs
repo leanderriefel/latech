@@ -3,7 +3,8 @@ use super::boxes::{BoxKind, BoxNode, GlueKind, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
 use super::pdf_graphics::{PdfColor, PdfGraphicsOperand, PdfGraphicsOperation};
-use super::{PdfStreamCompression, ShippedSpecial};
+use super::{PdfStreamCompression, ShippedSpecial, TexToken};
+use crate::pdf_objects::PdfEntries;
 use crate::{Origin, SourceImage};
 use std::fmt;
 use std::rc::Rc;
@@ -11,11 +12,23 @@ use std::rc::Rc;
 const MAX_ITEMS: usize = 2_000_000;
 pub(super) const MAX_FORM_DEPTH: usize = 32;
 
+// Form operands expand at registration, but printing control sequences
+// depends on the escape character and category codes at first shipout.
+pub(super) struct PendingForm {
+    pub(super) value: Rc<TexBox>,
+    pub(super) origin: Origin,
+    pub(super) attributes: Box<[TexToken]>,
+    pub(super) resources: Box<[TexToken]>,
+}
+
 /// One reusable PDF form, with coordinates relative to the captured box's top left.
 pub struct ShippedForm {
+    pub origin: Origin,
     pub width_sp: i64,
     pub height_sp: i64,
     pub pdf_stream_compression: PdfStreamCompression,
+    pub pdf_attributes: Option<PdfEntries>,
+    pub pdf_resources: Option<PdfEntries>,
     items: Box<[ShippedItem]>,
     nesting: usize,
 }
@@ -36,11 +49,14 @@ impl ShippedForm {
     }
 
     pub(super) fn from_box(
-        value: &TexBox,
+        form: &PendingForm,
         specials: &[ShippedSpecial],
         colors: &[PdfColor],
         pdf_stream_compression: PdfStreamCompression,
+        pdf_attributes: Option<PdfEntries>,
+        pdf_resources: Option<PdfEntries>,
     ) -> Result<Self, ShippedLayoutError> {
+        let value = &form.value;
         let items = Walker::layout(value, specials, colors, PdfColor::default())?;
         // A form can also refer to another form that has already shipped.
         let mut nesting = 1;
@@ -57,9 +73,12 @@ impl ShippedForm {
             return Err(fail(value.origin, "PDF form nesting limit exceeded"));
         }
         Ok(Self {
+            origin: form.origin,
             width_sp: value.width,
             height_sp: add(value.height, value.depth, value.origin)?,
             pdf_stream_compression,
+            pdf_attributes,
+            pdf_resources,
             items: items.into_boxed_slice(),
             nesting,
         })
@@ -509,9 +528,9 @@ impl Walker<'_> {
                                 "unfinished PDF graphics operand at shipout",
                             ));
                         }
-                        PdfGraphicsOperand::Direct(result) => {
-                            result.map_err(|error| fail(*origin, error.message()))?
-                        }
+                        PdfGraphicsOperand::Direct(result) => result
+                            .clone()
+                            .map_err(|error| fail(*origin, error.message()))?,
                         PdfGraphicsOperand::Color(_) => {
                             let color = self
                                 .colors
@@ -562,9 +581,10 @@ impl Walker<'_> {
                         *origin,
                     )?;
                 }
-                // Marks, PDF links and stream effects were resolved at shipout.
+                // Marks, PDF references, links and stream effects were resolved at shipout.
                 BoxNode::Penalty { .. }
                 | BoxNode::Mark { .. }
+                | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Adjustment { .. }
                 | BoxNode::Insertion { .. }

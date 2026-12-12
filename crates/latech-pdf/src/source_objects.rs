@@ -1,0 +1,302 @@
+//! pdfTeX numbers belong to the source job. Only typed indirect references
+//! address this namespace. Streams, strings and names are never searched.
+use crate::pdfmark::{PdfMark, SourcePdfMarks, structure::StructureMark};
+use crate::source::allocate_id;
+use crate::source_images::PageImages;
+use crate::{Pdf, pdf_name_bytes};
+use latech_core::pdf_objects::{LiteralResource, PdfEntries, PdfObject};
+use latech_core::{
+    CompileError, Origin, PdfObjectCompression, ShippedForm, ShippedItem, ShippedPage,
+    ShippedPdfObject, SourceImage, TexEngine,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub(super) struct SourceObjects {
+    bodies: Vec<ShippedPdfObject>,
+    pub graphics: BTreeMap<u32, SourceImage>,
+}
+
+impl SourceObjects {
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty() && self.graphics.is_empty()
+    }
+
+    pub fn first_object_origin(&self) -> Option<Origin> {
+        self.bodies.first().map(|object| object.origin)
+    }
+
+    pub fn take(engine: &mut TexEngine<'_>) -> Result<Self, CompileError> {
+        let bodies = engine.take_pdf_objects();
+        let map = engine.source_map();
+        let mut defined = BTreeSet::new();
+        for object in &bodies {
+            if object.id == 0 || !defined.insert(object.id) {
+                return Err(map.error(
+                    object.origin,
+                    format!("invalid or duplicate PDF object {}", object.id),
+                ));
+            }
+        }
+        let mut graphics = BTreeMap::new();
+        let mut available = None;
+        let mut reference = |id, origin| -> Result<(), CompileError> {
+            if defined.insert(id) {
+                let image = available
+                    .get_or_insert_with(|| {
+                        engine.shipped_pdf_graphics().collect::<BTreeMap<_, _>>()
+                    })
+                    .remove(&id)
+                    .ok_or_else(|| map.error(origin, unknown_reference(id)))?;
+                graphics.insert(id, image);
+            }
+            Ok(())
+        };
+        for object in &bodies {
+            for id in object.body.references() {
+                reference(id, object.origin)?;
+            }
+        }
+        let mut collect = |entries: Dictionaries<'_>| -> Result<(), CompileError> {
+            entries
+                .check_attributes()
+                .map_err(|error| map.error(entries.origin_for(entries.attributes), error))?;
+            for dictionary in [entries.resources, entries.attributes]
+                .into_iter()
+                .flatten()
+            {
+                for id in dictionary.references() {
+                    reference(id, entries.origin_for(Some(dictionary)))?;
+                }
+            }
+            Ok(())
+        };
+        for page in engine.shipped_pages() {
+            collect(Dictionaries::page(page))?;
+        }
+        for (_, graphic) in engine.shipped_pdf_graphics() {
+            if let SourceImage::Form(form) = graphic {
+                collect(Dictionaries::form(&form))?;
+            }
+        }
+        Ok(Self { bodies, graphics })
+    }
+
+    pub fn allocate(
+        &self,
+        next: &mut u32,
+        graphic_id: impl Fn(&SourceImage) -> Result<u32, String>,
+    ) -> Result<NumberedObjects<'_>, String> {
+        let mut ids = BTreeMap::new();
+        let mut mask_groups = BTreeMap::new();
+        let mut mask_members = BTreeSet::new();
+        for (&source, image) in &self.graphics {
+            ids.insert(source, graphic_id(image)?);
+            if let SourceImage::Form(form) = image
+                && let Some(attributes) = &form.pdf_attributes
+                && attributes.contains(b"Group")
+            {
+                mask_groups.insert(source, attributes);
+                collect_mask_members(form, &mut mask_members);
+            }
+        }
+        for object in &self.bodies {
+            ids.insert(object.id, allocate_id(next)?);
+        }
+        Ok(NumberedObjects {
+            ids,
+            bodies: &self.bodies,
+            mask_groups,
+            mask_members,
+            by_id: self
+                .bodies
+                .iter()
+                .map(|object| (object.id, &object.body))
+                .collect(),
+        })
+    }
+}
+
+fn unknown_reference(id: u32) -> String {
+    format!("PDF reference {id} 0 R has no emitted source object")
+}
+
+// PGF shares resource dictionaries between a page and its mask. Follow only
+// actual form placements, whose depth was bounded when the forms shipped.
+fn collect_mask_members(form: &ShippedForm, members: &mut BTreeSet<*const ShippedForm>) {
+    if !members.insert(std::ptr::from_ref(form)) {
+        return;
+    }
+    for item in form.items() {
+        if let ShippedItem::Image {
+            image: SourceImage::Form(child),
+            ..
+        } = item
+        {
+            collect_mask_members(child, members);
+        }
+    }
+}
+
+pub(super) struct NumberedObjects<'a> {
+    ids: BTreeMap<u32, u32>,
+    bodies: &'a [ShippedPdfObject],
+    mask_groups: BTreeMap<u32, &'a PdfEntries>,
+    mask_members: BTreeSet<*const ShippedForm>,
+    by_id: BTreeMap<u32, &'a PdfObject>,
+}
+
+impl NumberedObjects<'_> {
+    pub fn check_literal(
+        &self,
+        entries: &Dictionaries<'_>,
+        resource: LiteralResource<'_>,
+    ) -> Result<(), &'static str> {
+        let resources = entries.resources.ok_or("missing PDF literal resources")?;
+        resources.check_literal(
+            resource,
+            |id| self.by_id.get(&id).copied(),
+            |id| {
+                // Allow at most one soft mask along any chain of form placements.
+                if entries
+                    .form
+                    .is_some_and(|form| self.mask_members.contains(&std::ptr::from_ref(form)))
+                {
+                    return None;
+                }
+                self.mask_groups.get(&id).copied()
+            },
+        )
+    }
+
+    fn resolve(&self, id: u32) -> Result<u32, String> {
+        self.ids
+            .get(&id)
+            .copied()
+            .ok_or_else(|| unknown_reference(id))
+    }
+
+    pub fn append(&self, out: &mut Vec<u8>, entries: Option<&PdfEntries>) -> Result<(), String> {
+        if let Some(entries) = entries {
+            out.extend_from_slice(&entries.encode(|id| self.resolve(id))?);
+        }
+        Ok(())
+    }
+
+    pub fn write(&self, pdf: &mut Pdf) -> Result<(), String> {
+        for object in self.bodies {
+            let id = self.resolve(object.id)?;
+            let mut body = object.body.encode(|reference| self.resolve(reference))?;
+            body.push(b'\n');
+            if object.body.is_stream() {
+                // A stream object cannot itself be packed in an object stream.
+                pdf.direct_object(id, &body);
+            } else {
+                pdf.write_object(id, &body, PdfObjectCompression::Native, object.compression);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Dictionaries<'a> {
+    origin: Origin,
+    pub resources: Option<&'a PdfEntries>,
+    pub attributes: Option<&'a PdfEntries>,
+    form: Option<&'a ShippedForm>,
+}
+
+impl<'a> Dictionaries<'a> {
+    pub fn origin_for(&self, dictionary: Option<&PdfEntries>) -> Origin {
+        dictionary
+            .and_then(PdfEntries::origin)
+            .unwrap_or(self.origin)
+    }
+
+    pub fn page(page: &'a ShippedPage) -> Self {
+        Self {
+            origin: page.origin,
+            resources: page.pdf_resources.as_ref(),
+            attributes: page.pdf_attributes.as_ref(),
+            form: None,
+        }
+    }
+
+    pub fn form(form: &'a ShippedForm) -> Self {
+        Self {
+            origin: form.origin,
+            resources: form.pdf_resources.as_ref(),
+            attributes: form.pdf_attributes.as_ref(),
+            form: Some(form),
+        }
+    }
+
+    pub fn check_attributes(&self) -> Result<(), String> {
+        if let Some(attributes) = self.attributes {
+            for key in attributes.keys() {
+                let generated = match key {
+                    b"Type" | b"Resources" => true,
+                    b"Parent" | b"MediaBox" | b"Contents" => self.form.is_none(),
+                    b"Subtype" | b"FormType" | b"BBox" | b"Matrix" | b"Length" | b"Filter"
+                    | b"DecodeParms" | b"F" | b"FFilter" | b"FDecodeParms" | b"DL" => {
+                        self.form.is_some()
+                    }
+                    _ => false,
+                };
+                if generated {
+                    return Err(conflict(key));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_resources(&self, has_fonts: bool, images: &PageImages) -> Result<(), String> {
+        if let Some(resources) = self.resources {
+            if has_fonts && resources.contains(b"Font") {
+                return Err(conflict(b"Font"));
+            }
+            if images.has_xobjects() && resources.contains(b"XObject") {
+                return Err(conflict(b"XObject"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_page_marks(
+        &self,
+        images: &PageImages,
+        marks: &SourcePdfMarks,
+    ) -> Result<(), String> {
+        let Some(attributes) = self.attributes else {
+            return Ok(());
+        };
+        if images.has_group() && attributes.contains(b"Group") {
+            return Err(conflict(b"Group"));
+        }
+        for mark in &marks.marks {
+            match mark {
+                PdfMark::Link(_) if attributes.contains(b"Annots") => {
+                    return Err(conflict(b"Annots"));
+                }
+                PdfMark::Structure(StructureMark::Page { tabs, .. }) => {
+                    if attributes.contains(b"StructParents") {
+                        return Err(conflict(b"StructParents"));
+                    }
+                    if *tabs && attributes.contains(b"Tabs") {
+                        return Err(conflict(b"Tabs"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn conflict(key: &[u8]) -> String {
+    format!(
+        "source PDF entry /{} conflicts with a generated dictionary entry",
+        pdf_name_bytes(key)
+    )
+}

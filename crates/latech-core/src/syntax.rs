@@ -262,7 +262,10 @@ fn skip_raw_trivia(source: &str, mut offset: usize) -> usize {
 }
 
 /// Only literal, non-nested names are useful for raw environment recognition.
-fn literal_argument(source: &str, after_command: usize) -> Option<(String, Span, usize)> {
+pub(crate) fn literal_argument(
+    source: &str,
+    after_command: usize,
+) -> Option<(String, Span, usize)> {
     let bytes = source.as_bytes();
     let opening = skip_raw_trivia(source, after_command);
     if bytes.get(opening) != Some(&b'{') {
@@ -451,26 +454,29 @@ fn read_unexpanded<'a>(
         (token.kind == TokenKind::Command && !operands.contains_key(&token.span.start))
             .then(|| token_text(source, *token))
     };
+    previous.next().and_then(command).is_some_and(reads_token)
+        || previous.next().and_then(command) == Some("\\ifx")
+}
+
+pub(crate) fn reads_token(command: &str) -> bool {
     matches!(
-        previous.next().and_then(command),
-        Some(
-            "\\string"
-                | "\\meaning"
-                | "\\show"
-                | "\\noexpand"
-                | "\\futurelet"
-                | "\\ifdefined"
-                | "\\ifx"
-                | "\\afterassignment"
-                | "\\aftergroup"
-                | "\\expandafter"
-                | "\\let"
-                | "\\def"
-                | "\\gdef"
-                | "\\edef"
-                | "\\xdef"
-        )
-    ) || previous.next().and_then(command) == Some("\\ifx")
+        command,
+        "\\string"
+            | "\\meaning"
+            | "\\show"
+            | "\\noexpand"
+            | "\\futurelet"
+            | "\\ifdefined"
+            | "\\ifx"
+            | "\\afterassignment"
+            | "\\aftergroup"
+            | "\\expandafter"
+            | "\\let"
+            | "\\def"
+            | "\\gdef"
+            | "\\edef"
+            | "\\xdef"
+    )
 }
 
 fn control_target(

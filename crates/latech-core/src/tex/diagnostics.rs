@@ -22,6 +22,7 @@ pub(super) const ERROR_LINE: usize = 79;
 /// name. Keep only the visible suffix for each live input. The original
 /// source and byte positions are also used by the editor and remain intact.
 pub(super) type ControlContext = std::collections::VecDeque<(crate::Span, char)>;
+const TOKEN_SHOW_LIMIT: usize = 10_000_000;
 const RUNAWAY_WIDTH: usize = ERROR_LINE - 10;
 pub(super) const RUNAWAY_PREVIEW_TOKENS: usize = RUNAWAY_WIDTH + 1;
 const ERROR_LIMIT: u8 = 100;
@@ -285,6 +286,12 @@ pub(super) enum PatternError {
 pub(super) enum HyphenationExceptionError {
     BadToken,
     Nonletter,
+}
+
+pub(super) enum TokenListSource {
+    Parameter(u16),
+    Mark,
+    Write,
 }
 
 pub(super) enum PrefixError {
@@ -944,10 +951,78 @@ impl TexEngine<'_> {
         tokens: impl IntoIterator<Item = super::expansion::DisplayToken>,
         origin: Origin,
     ) -> Result<String, CompileError> {
-        let mut text = String::new();
+        self.diagnostic_token_list(String::new(), tokens, RUNAWAY_WIDTH, origin)
+    }
+
+    #[cold]
+    pub(super) fn trace_macro_call(
+        &mut self,
+        key: Key,
+        definition: &Macro,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let name = self.converted_write_token(key.token(), true, false);
+        let mut text = self.diagnostic_token_list(
+            name,
+            definition.display_tokens(),
+            TOKEN_SHOW_LIMIT,
+            origin,
+        )?;
+        // WEB starts a macro call with print_ln even at the start of a line.
+        text.insert(0, '\n');
+        self.report_traced_diagnostic(text, false, origin)
+    }
+
+    #[cold]
+    pub(super) fn trace_macro_argument(
+        &mut self,
+        definition: &Macro,
+        parameter: usize,
+        argument: &[TexToken],
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let marker = definition.parameter_chars[parameter];
+        let label = format!("{marker}{}<-", parameter + 1);
+        let tokens = argument
+            .iter()
+            .map(|token| super::expansion::DisplayToken::Token(token.kind));
+        let text = self.diagnostic_token_list(label, tokens, 1000, origin)?;
+        self.report_traced_diagnostic(text, false, origin)
+    }
+
+    pub(super) fn trace_token_list(
+        &mut self,
+        source: TokenListSource,
+        tokens: &[TexToken],
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.count_value(super::parameters::TRACING_MACROS) <= 1 {
+            return Ok(());
+        }
+        let escape = self.escape_prefix();
+        let mut label = match source {
+            TokenListSource::Parameter(index) => self.token_register_name(&escape, index),
+            TokenListSource::Mark => format!("{escape}mark"),
+            TokenListSource::Write => format!("{escape}write"),
+        };
+        label.push_str("->");
+        let tokens = tokens
+            .iter()
+            .map(|token| super::expansion::DisplayToken::Token(token.kind));
+        let text = self.diagnostic_token_list(label, tokens, TOKEN_SHOW_LIMIT, origin)?;
+        self.report_traced_diagnostic(text, false, origin)
+    }
+
+    fn diagnostic_token_list(
+        &self,
+        mut text: String,
+        tokens: impl IntoIterator<Item = super::expansion::DisplayToken>,
+        limit: usize,
+        origin: Origin,
+    ) -> Result<String, CompileError> {
         let mut width = 0;
         for token in tokens {
-            if width >= RUNAWAY_WIDTH {
+            if width >= limit {
                 text.push_str(&self.escape_prefix());
                 text.push_str("ETC.");
                 break;

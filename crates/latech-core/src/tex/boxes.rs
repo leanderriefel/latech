@@ -286,6 +286,10 @@ pub(crate) enum BoxNode {
     },
     DeferredOutput(super::streams::DeferredOutput),
     Special(super::specials::Special),
+    PdfObject {
+        id: u32,
+        origin: Origin,
+    },
     PdfLink {
         operation: super::pdf_links::Operation,
         origin: Origin,
@@ -1034,6 +1038,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::Image { .. } => nodes.push(node.clone()),
@@ -2041,6 +2046,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. }
                 | BoxNode::Image { .. } => leading_marks += 1,
@@ -2085,6 +2091,7 @@ impl TexEngine<'_> {
                                 | BoxNode::DeferredOutput(_)
                                 | BoxNode::Special(_)
                                 | BoxNode::PdfGraphics { .. }
+                                | BoxNode::PdfObject { .. }
                                 | BoxNode::PdfLink { .. }
                                 | BoxNode::Language { .. }
                                 | BoxNode::Image { .. }
@@ -2257,7 +2264,7 @@ impl TexEngine<'_> {
                 body_depth: boundary + 1,
                 packing_max_depth: MAX_DIMENSION,
             });
-            self.extra_replay_shared(self.tok_value(40031), false, origin)?;
+            self.replay_token_hook(40031, origin)?;
             self.read_box_body(BoxKind::Vertical, boundary, origin)?;
             let builder = self.boxes.active.pop().expect("vcenter body builder");
             // WEB vcenter uses vpack, whose depth is unconstrained. Explicit
@@ -2340,12 +2347,12 @@ impl TexEngine<'_> {
                 body_depth: boundary + 1,
                 packing_max_depth: self.measurement_value(RegisterKind::Dimen, 40013).width,
             });
-            let hook = self.tok_value(if kind == BoxKind::Horizontal {
+            let hook = if kind == BoxKind::Horizontal {
                 40030
             } else {
                 40031
-            });
-            self.extra_replay_shared(hook, false, origin)?;
+            };
+            self.replay_token_hook(hook, origin)?;
             if self.callbacks.box_assignment {
                 self.callbacks.box_assignment = false;
                 self.complete_assignment()?;
@@ -3234,6 +3241,7 @@ impl TexEngine<'_> {
                 | BoxNode::DeferredOutput(_)
                 | BoxNode::Special(_)
                 | BoxNode::PdfGraphics { .. }
+                | BoxNode::PdfObject { .. }
                 | BoxNode::PdfLink { .. }
                 | BoxNode::Language { .. } => {}
                 BoxNode::Mark { .. } => migrated_nodes += usize::from(builder.adjusted_marks),
@@ -4138,6 +4146,9 @@ mod format {
                 }
                 BoxNode::Image { .. } => {
                     return Err("images in saved format boxes are unsupported".into());
+                }
+                BoxNode::PdfObject { .. } => {
+                    return Err("PDF objects in saved format boxes are unsupported".into());
                 }
                 BoxNode::PdfLink { .. } => {
                     return Err("PDF links in saved format boxes are unsupported".into());

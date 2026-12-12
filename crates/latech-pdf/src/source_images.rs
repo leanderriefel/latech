@@ -120,6 +120,14 @@ pub(super) struct PageImages {
 }
 
 impl PageImages {
+    pub(super) fn has_xobjects(&self) -> bool {
+        !self.resources.is_empty() || !self.forms.is_empty()
+    }
+
+    pub(super) fn has_group(&self) -> bool {
+        self.group.is_some()
+    }
+
     pub(super) fn paint(
         &mut self,
         resource: ImageResource,
@@ -144,7 +152,7 @@ impl PageImages {
     }
 
     pub(super) fn write_resources(&self, body: &mut Vec<u8>) {
-        if self.resources.is_empty() && self.forms.is_empty() {
+        if !self.has_xobjects() {
             return;
         }
         body.extend_from_slice(b" /XObject <<");

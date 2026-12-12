@@ -830,7 +830,7 @@ fn integer(dictionary: &Dictionary<SourceRef>, key: &[u8]) -> PdfResult<usize> {
         .ok_or_else(|| format!("invalid or missing PDF /{}", String::from_utf8_lossy(key)))
 }
 
-fn stream_range(syntax: &mut Syntax<'_>, length: usize) -> PdfResult<Range<usize>> {
+pub(super) fn stream_range(syntax: &mut Syntax<'_>, length: usize) -> PdfResult<Range<usize>> {
     let remaining = &syntax.bytes[syntax.offset..];
     let newline_len = if remaining.starts_with(b"\r\n") {
         2

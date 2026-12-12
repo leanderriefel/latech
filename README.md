@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**58 of 85 milestones verified (68% overall).** Each item separated by `·`
+**59 of 85 milestones verified (69% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code. A completed row
@@ -16,7 +16,7 @@ remain open.
 | Project | Progress | Verified | Open |
 | --- | ---: | --- | --- |
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion, register and expression arithmetic, execution traces and error recovery · Paragraph and page building with last-line fitting, penalty lists, discard lists and [directional text and displays](docs/KERNEL.md#directional-paragraphs-and-displays) · TeX math lists, scoped missing-glyph diagnostics, text accents and TFM metrics · Versioned saved formats | [Full TRIP and e-TRIP passes](docs/CONFORMANCE.md) · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
-| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 56% (5/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Hyperref links and bookmarks · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) | Standard-class and required-package parity · TikZ and PGF compatibility · Publisher and third-party class coverage · BibLaTeX and Biber |
+| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 67% (6/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Hyperref links and bookmarks · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) · [TikZ and PGF compatibility on representative diagrams](docs/SOURCE-PDF.md#draw-with-tikz-and-pgf) | Standard-class and required-package parity · Publisher and third-party class coverage · BibLaTeX and Biber |
 | [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article PDFs and saved-format [PDF and DVI jobs](docs/SOURCE-PDF.md#classic-dvi-output) · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · [One-command LaTeX builds with automatic BibTeX](docs/SOURCE-PDF.md#build-a-paper) · Indexed resource discovery in TeX Live | Packaged cross-platform releases |
 | [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1 and Type 1 fonts with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, imported PDF pages and clipped figure forms · Unicode extraction for text, ligatures, Computer Modern, Latin Modern and AMS symbols · Native unhinted rasterization and PNG/PDF compression · Native magnification, grouped text, device color stacks, PDF links and bookmarks | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 86% (6/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules · Package placement, option clashes and documented conflicts | Full source syntax coverage |
@@ -26,6 +26,13 @@ remain open.
 | [Fast Math](packages/latech-fast-math/README.md) | 100% (7/7) | Synchronous MathML API with zero runtime dependencies · Common math, infix, generalized and continued fractions, matrices, fixed-column arrays and alignment · Browser playground · Local expression benchmark · Scoped macros, AMS operator declarations, 22 labeled arrow commands and 22 additional accents and brackets · Array rules, spanning cells, and matrix controls · [Matched-feature browser comparisons](docs/PERFORMANCE.md#fast-math-in-browsers) | — |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 57% (4/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) | Safe incremental TeX execution · Allocation and peak memory budgets · Cross-engine performance targets on the shared corpus |
+
+**TikZ and PGF.** Run `latech build examples/source-latex/tikz.tex` to draw
+a [velocity graph](examples/source-latex/tikz.tex). The graph matched
+pdfLaTeX at four resolutions. Another 18 graphics examples matched at
+144 dpi, including a PGFPlots graph, an electrical circuit, patterns and
+transparency groups. [Supported operations and limits](docs/SOURCE-PDF.md#draw-with-tikz-and-pgf)
+describe the scope of this milestone.
 
 **Native builds.** [Six projects](docs/PERFORMANCE.md#native-builds-against-pdflatex)
 with 23 pages matched pdfLaTeX on text, geometry, font embedding, links,
@@ -47,9 +54,9 @@ text and rendered pixels at 72 and 144 dpi. Its five link targets and
 rectangles and both bookmarks matched. An IEEEtran conference example
 retained both columns, a full-width table, a footnote and references.
 The IEEEtran, AMS and Latin Modern math examples now match at 72 and 144 dpi.
-Across a separate set of 19 documents, 24 of 25 pages matched at 144 dpi.
-One rotated, clipped figure differed by five pixels. Four documents still
-had differences in extracted text.
+Across a separate set of 19 documents, all 25 pages matched at 144 dpi,
+including a rotated and clipped figure. Three documents still differed in
+extracted text.
 
 The [bundled paper](examples/research-paper/main.tex) also compiled in
 Chrome and Node with a supplied [source format](docs/WEB.md#source-format-workbench-projects)
@@ -58,8 +65,9 @@ three bookmarks.
 
 **Browser coverage.** Workbench project checks covered Chrome, Firefox and
 Windows Playwright WebKit. WebKit produced the expected downloads but left
-the inline preview blank. Fast Math benchmarks cover 102 shared expressions
-with 58 exclusions. Warm layout timing ranges overlap in all three engines.
+the inline preview blank. Fast Math matched KaTeX’s normalized MathML for
+[all 160 expression and mode pairs](docs/PERFORMANCE.md#fast-math-in-browsers)
+in the same three browsers. The earlier timings covered 102 pairs.
 
 **Build a paper.** With TeX Live 2026 on your path, run `latech build paper.tex`.
 Latech prepares LaTeX from the installed sources once, then reuses a local

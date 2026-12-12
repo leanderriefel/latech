@@ -129,6 +129,11 @@ impl TexEngine<'_> {
                 .source_map
                 .error(call, "TeX token budget exceeded while inserting EOF tokens"));
         }
+        self.trace_token_list(
+            super::diagnostics::TokenListSource::Parameter(EVERY_EOF_INDEX),
+            &hook,
+            call,
+        )?;
         let name = self.intern("everyeof");
         // WEB supplies an empty line for the hook. A final line separator
         // already advances physical byte checkpoints to that line.

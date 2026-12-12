@@ -192,8 +192,12 @@ Unknown codes, fixed error codes, and invalid levels fail the command.
 latech check chapter.tex --lint L0011=off --lint L0010=error
 ```
 
-The CLI and Wasm analyze a single buffer. A label in another file can trigger
-`L0011`. The language server also checks connected files for the label.
+The CLI checks the named file. To resolve `L0011`, it follows literal braced
+`\input` and `\include` paths under the directory containing that file. It tries up to
+128 inputs, 32 levels deep and 8 MiB of included text. It follows source order
+and stops at uncertain bindings, conditional code or unavailable inputs.
+Labels found before that point still resolve references. Wasm
+analyzes a single buffer. The language server also checks connected files.
 To apply the same overrides to all open buffers, send this notification.
 
 ```json
@@ -370,20 +374,23 @@ the captured root revision. Cancel an unwanted request explicitly rather than
 assuming a later edit cancels it.
 
 Send `$/cancelRequest` with the original numeric or string `id` to cancel a
-queued or running explicit command. A detected cancellation returns error
-`-32800` and preserves the previous PDF and auxiliary files. Both workers
-check for interruption as TeX consumes tokens, including during macro
-expansion. The first token triggers a check. Subsequent checks run at
-1,024-token intervals. A stream read can count a whole batch of tokens
-before the next check. The command worker also checks
-between setup, compilation, validation, rendering and publication. A queued
-command waits for earlier commands before the worker replies. A file read,
-format load, layout or render already in progress can delay cancellation.
-The transition to publication is synchronized with cancellation. Once publication
-has begun, a late cancellation is ignored and the command returns its actual
-publication outcome. The protocol still receives a response for a cancelled
-request, following the
+queued or running explicit command. If the server accepts cancellation before
+publication, it replies once with `RequestCancelled` (`-32800`) and preserves
+the previous PDF and auxiliary files. The reply does not wait for the command
+worker or earlier jobs. Once publication begins, the server ignores a late
+cancellation and reports the publication outcome. See the
 [LSP cancellation contract](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md#cancellation-support-).
+
+Cancelling a queued command frees its slot and snapshot bytes immediately.
+A cancelled running command keeps its slot and bytes until the worker drops
+the snapshot. A file read, format load, layout or render already in progress
+can delay the next command.
+
+Both workers check for interruption as TeX consumes tokens, including during
+macro expansion. The first token triggers a check. Subsequent checks run at
+1,024-token intervals. A stream read can count a whole batch of tokens
+before the next check. The command worker also checks between setup,
+compilation, validation, rendering and publication.
 
 The command queue admits at most eight outstanding jobs. Each captured snapshot
 has a 16 MiB text quota; outstanding snapshots together have a 64 MiB quota,
@@ -393,9 +400,10 @@ arguments remain `InvalidParams`; one `{uri, output}` argument is required.
 Numeric and string request IDs remain distinct. An ID already assigned to an
 active command is rejected. Clients must wait for its response before reusing it.
 
-Shutdown stops command acceptance, cancels workspace searches and jobs which
-have not begun publication, and suppresses pending diagnostic results. Requests
-after the shutdown response receive `InvalidRequest`. On `exit`, the server waits
+Shutdown stops command acceptance and suppresses pending diagnostic results.
+The server cancels workspace searches and PDF commands that have yet to begin
+publication. It queues their cancellation replies before the shutdown response.
+Requests after the shutdown response receive `InvalidRequest`. On `exit`, the server waits
 up to 250 ms for a cancelled search worker. It drains any search reply already
 committed by a warning and joins the compiler and command workers.
 An exit without shutdown reports failure after the same cleanup. A current

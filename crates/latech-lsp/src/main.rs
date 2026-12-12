@@ -3113,11 +3113,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let Message::Request(request) = message else {
                         unreachable!()
                     };
-                    commands.cancel_all();
+                    let cancelled_commands = commands.cancel_all();
                     let cancelled_searches = workspace.cancel_all();
                     versions.lock().expect("version state lock").latest.clear();
                     compiler_queue.close();
-                    for response in cancelled_searches {
+                    for response in cancelled_commands.into_iter().chain(cancelled_searches) {
                         output.respond(response)?;
                     }
                     output.respond(Lifecycle::shutdown_result(request.id))?;
@@ -3158,7 +3158,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                     Message::Notification(message) => {
                         if message.method == "$/cancelRequest" {
-                            commands.cancel(&message.params);
+                            if let Some(response) = commands.cancel(&message.params) {
+                                output.respond(response)?;
+                            }
                             if let Some(response) = workspace.cancel(&message.params) {
                                 output.respond(response)?;
                             }
@@ -3190,7 +3192,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     })();
-    commands.cancel_all();
+    drop(commands.cancel_all());
     versions.lock().expect("version state lock").latest.clear();
     compiler_queue.close();
     if result.is_err() {

@@ -18,7 +18,7 @@ const INF_BAD: i64 = 10_000;
 const INF_PENALTY: i64 = 10_000;
 const EJECT_PENALTY: i64 = -10_000;
 const DEPLORABLE: i64 = 100_000;
-const AWFUL_BAD: i64 = 1_073_741_823;
+pub(super) const AWFUL_BAD: i64 = 1_073_741_823;
 const MAX_PAGE_NODES: usize = 131_072;
 const MAX_INSERTION_WORK: usize = 2_000_000;
 
@@ -52,7 +52,29 @@ pub(super) struct InsertionSettings {
     pub(super) initial_height: i64,
 }
 
+pub(super) enum PageTrace<'a> {
+    Specs {
+        goal: i64,
+        max_depth: i64,
+    },
+    Break {
+        so_far: &'a [i64; 8],
+        badness: i64,
+        penalty: i64,
+        cost: i64,
+        best: bool,
+    },
+    Split {
+        class: u8,
+        target: i64,
+        accepted: i64,
+        penalty: i64,
+    },
+}
+
 pub(super) trait PageContext {
+    fn trace_page(&mut self, event: PageTrace<'_>, origin: Origin) -> Result<(), CompileError>;
+
     fn insertion_settings(
         &mut self,
         class: u8,
@@ -78,6 +100,19 @@ pub(super) struct InsertionPlan {
     pub(super) class: u8,
     pub(super) last: usize,
     pub(super) split: Option<InsertionSplit>,
+}
+
+pub(super) struct PageActivity<'a> {
+    pub(super) page: &'a [BoxNode],
+    pub(super) pending: &'a VecDeque<BoxNode>,
+    pub(super) totals: Option<&'a [i64; 8]>,
+    pub(super) insertions: Vec<InsertionActivity>,
+}
+
+pub(super) struct InsertionActivity {
+    pub(super) class: u8,
+    pub(super) added: i64,
+    pub(super) split: Option<usize>,
 }
 
 struct InsertionClass {
@@ -258,9 +293,40 @@ impl State {
         self.insert_penalties
     }
 
-    pub(super) fn activity_lists(&self) -> (&[BoxNode], &VecDeque<BoxNode>) {
-        (&self.page, &self.pending)
+    pub(super) fn activity_lists(
+        &self,
+        factor: impl Fn(u8) -> i64,
+        origin: Origin,
+    ) -> Result<PageActivity<'_>, BreakError> {
+        let mut insertions = Vec::with_capacity(self.insertions.len());
+        let mut ordinals = [0usize; 256];
+        for (index, node) in self.page.iter().enumerate() {
+            if let BoxNode::Insertion { class, .. } = node
+                && self
+                    .insertions
+                    .get(class)
+                    .ok_or_else(|| failure(origin, "current page insertion has no class record"))?
+                    .split
+                    .is_some_and(|split| index <= split.node)
+            {
+                ordinals[usize::from(*class)] += 1;
+            }
+        }
+        for (&class, state) in &self.insertions {
+            insertions.push(InsertionActivity {
+                class,
+                added: weighted(state.height, factor(class), origin)?,
+                split: state.split.map(|_| ordinals[usize::from(class)]),
+            });
+        }
+        Ok(PageActivity {
+            page: &self.page,
+            pending: &self.pending,
+            totals: (self.contents != Contents::Empty).then_some(&self.so_far),
+            insertions,
+        })
     }
+
     pub(super) fn set_insert_penalties(&mut self, value: i64) {
         self.insert_penalties = value;
     }
@@ -303,11 +369,11 @@ impl State {
                     continue;
                 }
                 BoxNode::Box { value, .. } if self.contents != Contents::BoxThere => {
-                    self.begin_page(settings, value.height, node)?;
+                    self.begin_page(settings, value.height, node, context)?;
                     continue;
                 }
                 BoxNode::Rule { height, .. } if self.contents != Contents::BoxThere => {
-                    self.begin_page(settings, height.unwrap_or(0), node)?;
+                    self.begin_page(settings, height.unwrap_or(0), node, context)?;
                     continue;
                 }
                 BoxNode::Kern { .. } if self.pending.is_empty() => {
@@ -345,7 +411,18 @@ impl State {
                 if self.insert_penalties >= INF_PENALTY {
                     cost = AWFUL_BAD;
                 }
-                if cost <= self.least_cost {
+                let best = cost <= self.least_cost;
+                context.trace_page(
+                    PageTrace::Break {
+                        so_far: &self.so_far,
+                        badness,
+                        penalty,
+                        cost,
+                        best,
+                    },
+                    origin,
+                )?;
+                if best {
                     self.best = Some(self.page.len());
                     self.best_goal = self.so_far[0];
                     self.least_cost = cost;
@@ -385,10 +462,11 @@ impl State {
         settings: Settings,
         first_height: i64,
         node: BoxNode,
-    ) -> Result<(), BreakError> {
+        context: &mut impl PageContext,
+    ) -> Result<(), PumpError> {
         let origin = node_origin(&node);
         if self.contents == Contents::Empty {
-            self.freeze_page_specs(settings, Contents::BoxThere)?;
+            self.freeze_page_specs(settings, Contents::BoxThere, context, origin)?;
         } else {
             self.contents = Contents::BoxThere;
         }
@@ -414,14 +492,17 @@ impl State {
         &mut self,
         settings: Settings,
         contents: Contents,
-    ) -> Result<(), BreakError> {
+        context: &mut impl PageContext,
+        origin: Origin,
+    ) -> Result<(), PumpError> {
         if !(-MAX_DIMENSION..=MAX_DIMENSION).contains(&settings.goal)
             || !(-MAX_DIMENSION..=MAX_DIMENSION).contains(&settings.max_depth)
         {
             return Err(failure(
                 settings.origin,
                 "page specifications exceed TeX's dimension range",
-            ));
+            )
+            .into());
         }
         self.contents = contents;
         self.max_depth = settings.max_depth;
@@ -429,6 +510,13 @@ impl State {
         self.so_far[0] = settings.goal;
         self.best = None;
         self.least_cost = AWFUL_BAD;
+        context.trace_page(
+            PageTrace::Specs {
+                goal: settings.goal,
+                max_depth: settings.max_depth,
+            },
+            origin,
+        )?;
         Ok(())
     }
 
@@ -462,7 +550,7 @@ impl State {
         };
         let origin = *origin;
         if self.contents == Contents::Empty {
-            self.freeze_page_specs(settings, Contents::InsertsOnly)?;
+            self.freeze_page_specs(settings, Contents::InsertsOnly, context, origin)?;
         }
         if self
             .insertions
@@ -558,6 +646,15 @@ impl State {
             }
             let accepted = sum(selected.height, selected.depth, origin)?;
             state.height = sum(state.height, accepted, origin)?;
+            context.trace_page(
+                PageTrace::Split {
+                    class: *class,
+                    target,
+                    accepted,
+                    penalty: selected.penalty,
+                },
+                origin,
+            )?;
             self.so_far[0] = sum(
                 self.so_far[0],
                 -weighted(accepted, config.factor, origin)?,
@@ -639,6 +736,7 @@ impl State {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::PdfGraphics { .. }
+            | BoxNode::PdfObject { .. }
             | BoxNode::PdfLink { .. }
             | BoxNode::Language { .. } => {}
             BoxNode::Discretionary { .. } => {
@@ -787,6 +885,7 @@ pub(super) fn node_type(node: &BoxNode) -> i64 {
         BoxNode::DeferredOutput(_)
         | BoxNode::Special(_)
         | BoxNode::PdfGraphics { .. }
+        | BoxNode::PdfObject { .. }
         | BoxNode::PdfLink { .. }
         | BoxNode::Language { .. }
         | BoxNode::Image { .. } => 9,
@@ -806,6 +905,7 @@ fn precedes_break(node: &BoxNode) -> bool {
             | BoxNode::DeferredOutput(_)
             | BoxNode::Special(_)
             | BoxNode::PdfGraphics { .. }
+            | BoxNode::PdfObject { .. }
             | BoxNode::PdfLink { .. }
             | BoxNode::Language { .. }
             | BoxNode::Image { .. }
@@ -827,6 +927,7 @@ fn node_origin(node: &BoxNode) -> Origin {
         | BoxNode::Language { origin, .. }
         | BoxNode::Image { origin, .. }
         | BoxNode::PdfGraphics { origin, .. }
+        | BoxNode::PdfObject { origin, .. }
         | BoxNode::PdfLink { origin, .. }
         | BoxNode::MathBoundary { origin, .. } => *origin,
         BoxNode::DeferredOutput(value) => value.origin(),

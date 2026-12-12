@@ -145,15 +145,16 @@ pub fn paint_source<Files: InputProvider>(
         })
         .collect();
     let (rendered, origin) = match &options.backend {
-        SourceBackend::Native => (
-            job.pages.paint_with_specials(
+        SourceBackend::Native => {
+            let mut origin = None;
+            let rendered = job.pages.paint_with_specials(
                 &borrowed,
                 options.paper,
-                PageBackend::Native(&fonts),
+                PageBackend::Native(&fonts, &mut origin),
                 &packets,
-            ),
-            None,
-        ),
+            );
+            (rendered, origin)
+        }
         SourceBackend::Dvips { headers, eps } => {
             let mut backend = DvipsBackend::with_attachment_inputs(
                 NamedPostScript {

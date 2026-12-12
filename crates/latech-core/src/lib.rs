@@ -49,7 +49,7 @@ pub use glyph_names::{
     glyph_name_to_unicode_zapf_strict, parse_type1_encoding,
 };
 pub use lexer::{Lexer, Token, TokenKind};
-pub use lint::{Diagnostic, LintPolicy, Severity, lint};
+pub use lint::{Diagnostic, LintPolicy, Severity, lint, lint_with_provider};
 pub use math::RgbColor;
 pub use math_raster::{
     RasterMathOptions, RasterMathOutput, render_math_raster, render_math_raster_with_font,
@@ -57,6 +57,7 @@ pub use math_raster::{
 pub use math_render::{MathOptions, MathOutput, render_math, render_math_with_font};
 pub use pdf_input::catalog as pdf_catalog;
 pub use pdf_input::links::{PdfLink, PdfLinkTarget, PdfOutline};
+pub use pdf_input::objects as pdf_objects;
 pub use pdf_input::{
     EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PageGeometry, PdfInfo,
     PdfPageImage, SourceImage,
@@ -86,11 +87,11 @@ pub use tex::{
     CatCode, DEFAULT_PDF_ORIGIN_SP, HyphenationPoint, MAX_EXECUTION_TOKEN_BUDGET,
     MAX_EXPANSION_DEPTH, MAX_INITIALIZATION_TOKEN_BUDGET, MAX_NATIVE_FORMAT_BYTES,
     MAX_TOKEN_BUDGET, MAX_UNPRODUCTIVE_EXPANSIONS, Magnification, ParagraphStatistics, PdfColor,
-    PdfDestinationView, PdfDeviceColor, PdfGraphicsOperation, PdfObjectCompression,
-    PdfStreamCompression, PdfTransform, ShippedForm, ShippedGlyphComponent, ShippedItem,
-    ShippedLayoutError, ShippedPage, ShippedPdfMark, ShippedSpecial, TexEngine, TexFontSnapshot,
-    TexFontSource, TexFormat, TexInputMode, TexInteractionMode, TexOutputMode, TexToken,
-    TexTokenKind, builtin_input,
+    PdfDestinationView, PdfDeviceColor, PdfGraphicsOperation, PdfLiteral, PdfLiteralMode,
+    PdfLiteralOp, PdfObjectCompression, PdfStreamCompression, PdfTransform, ShippedForm,
+    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, ShippedPdfMark,
+    ShippedPdfObject, ShippedSpecial, TexEngine, TexFontSnapshot, TexFontSource, TexFormat,
+    TexInputMode, TexInteractionMode, TexOutputMode, TexToken, TexTokenKind, builtin_input,
 };
 pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,

@@ -297,7 +297,7 @@ impl TexEngine<'_> {
         if self.images.has_registrations() {
             return Err(self.source_map.error(
                 origin,
-                "cannot capture a format containing registered images or PDF forms",
+                "cannot capture a format containing registered images, PDF forms or PDF objects",
             ));
         }
         if !self.groups.is_empty() || !self.conditionals.is_empty() || !self.saves.is_empty() {
@@ -339,6 +339,11 @@ impl TexEngine<'_> {
             return Ok(());
         };
         let call = self.source_map.main_origin();
+        self.trace_token_list(
+            diagnostics::TokenListSource::Parameter(EVERY_JOB_INDEX),
+            &hook,
+            call,
+        )?;
         let name = self.intern("everyjob");
         let trace = self.record_expansion_trace(call, first.origin, name)?;
         let tokens = hook

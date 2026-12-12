@@ -185,8 +185,30 @@ five pairs. The string improvement did not establish a layout improvement.
 
 The [offline comparison](../packages/latech-fast-math/README.md#compare-mathml-in-local-browsers)
 checks Fast Math against KaTeX 0.19.1 with `output: "mathml"` and
-`throwOnError: true`. The warm layout ranges overlap in all three browsers.
-These measurements leave the layout ranking unresolved.
+`throwOnError: true`. Both renderers produced the same normalized MathML
+through `renderToString` and `render` on all 160 inputs in Chrome
+158.0.8127.109, Firefox 146.0.1 and WebKit 26.0.
+The [corpus](../packages/latech-fast-math/bench/browser.mjs) includes all
+144 Node benchmark inputs and 16 additional cases, including macros,
+matrices, an array and aligned equations. The run covered 92 inline and
+68 display cases with no exclusions.
+
+Fast Math emits the invisible function application character U+2061 after
+named operators and selects side or stacked scripts from the math style.
+KaTeX emits a thin space (U+2009) as a text node in the DOM and wraps it
+in `mtext` in the string output. The comparison treats the two forms as
+equal and checks the character's position. It compares MathML structure
+and token text. Pixel differences fall outside this check.
+
+All three reports had the same SHA-256 for the ordered input JSON,
+`7cfa98e9932a633dc850debd524c459806eb42b1572a1e1312a4dcf492817b07`,
+and for `JSON.stringify(normalizedMathML)`,
+`a0dbd5530a616ae3e3f84f1b975da711254b45901239844183459b8a493ef406`.
+
+### Earlier timings on 102 inputs
+
+The warm layout ranges overlap in all three browsers. These measurements
+leave the layout ranking unresolved.
 
 The run used the Fast Math source at `b42e1a5`, TypeScript 5.1.6 and Node
 24.19.0 on a shared Windows x64 Ryzen 9 3900X. Headless browsers ran one at
@@ -225,12 +247,10 @@ clearing the elements, output checks and paint. A separate Chrome profile
 recorded 2,730 layouts across the whole page run, including validation.
 The string and layout timings measure different calls and cannot be added.
 
-The [corpus selector](../packages/latech-fast-math/bench/browser.mjs) starts
-with 144 Node benchmark inputs and 16 additional cases, including macros,
-matrices, an array and aligned equations. It excludes 39 cases with named
-operators, one with a thin space and 18 with inline movable limits. The
-renderers encode those operations differently. The remaining 69 inline and
-33 display cases use the same source and mode on both sides.
+That run excluded 39 cases with named operators, one with a thin space
+and 18 with inline movable limits. The renderers then encoded those
+operations differently. The remaining 69 inline and 33 display cases
+used the same source and mode on both sides.
 
 Before timing, the page compares ordered MathML elements and token text for
 both APIs. It checks display mode, nonempty geometry and fraction stacking.
@@ -357,6 +377,84 @@ directory for each build. After one warmup pair, seven pairs alternated order.
 The four commands took 2.670–3.801 s and the combined command took 1.327–1.813 s.
 PDF, AUX, BBL and BLG bytes matched in every pair. This comparison covers
 one document. Single-pass execution and other compilers were outside its scope.
+
+## Native CLI memory budgets
+
+The [memory check](../scripts/check-memory.py) compares each process's peak
+memory with a limit after exit. It leaves the compiler and allocator unchanged.
+From the repository root on Windows, run the seven bundled examples with
+Python 3 and an optimized CLI.
+
+```powershell
+cargo build --release --locked -p latech-cli
+python scripts/check-memory.py
+```
+
+For the installed kernel, first [save a pdflatex format](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format).
+Supply its path and the same TeX Live installation to measure the one-page
+article and the 13-page book. Both run two passes. This check includes format
+loading and excludes format capture.
+
+```powershell
+python scripts/check-memory.py --format D:/formats/pdflatex.ltf --texlive-root D:/texlive/2026
+```
+
+Each example runs five times in fresh directories. The script checks the
+reported page counts, PDF headers and trailers, and two generated text streams.
+It compares each repeat's inputs and PDF bytes with the first run. A timeout,
+failed job, missing counter, output mismatch or budget overrun returns a nonzero
+exit code. Each invocation keeps its report, projects, logs and outputs under
+`target/memory` by default. Use `--binary` to select a frozen executable and
+`--timeout` to change the 30-second limit per process.
+
+### Windows measurements on 2026-12-12
+
+The stock release at `8c52896` passed all 45 jobs on Windows x64 with TeX Live
+2026. Windows reports peak working set and peak private commit separately.
+The table gives medians and ranges in bytes. Windows defaults allow 25% above
+the measured maxima, rounded up to whole MiB. Both restored-build limits use
+the larger peak.
+
+| Profile | Counter | Median bytes | Range in bytes | Limit |
+| --- | --- | ---: | ---: | ---: |
+| 35 bundled compilations | Working set | 7,606,272 | 7,532,544 to 7,684,096 | 10 MiB |
+| 35 bundled compilations | Private commit | 1,830,912 | 1,765,376 to 1,990,656 | 3 MiB |
+| 10 restored builds | Working set | 220,733,440 | 220,618,752 to 220,790,784 | 264 MiB |
+| 10 restored builds | Private commit | 219,758,592 | 219,529,216 to 219,824,128 | 264 MiB |
+
+The release executable's SHA-256 was
+`ee47c26788e918c1f7ce77d0a6081c616343cf000b0d12b206f69cbb70a3a9a2`.
+The saved format's SHA-256 was
+`7042c09a3f4c7a206af7250944f95886f34f9acdc390055044caa16e2890bd6b`.
+
+Set `--rss-mib` to override the resident limit and `--commit-mib` to override
+the Windows private commit limit. Linux requires GNU `/usr/bin/time`. macOS
+uses its system `/usr/bin/time`. Both require an explicit `--rss-mib` and
+report only peak resident memory. These platforms lack calibrated limits
+for this workload.
+
+### Local allocation experiment
+
+A separate private observer counted Rust allocation requests during the CLI
+main function across all threads. It counted each zeroed allocation once and
+charged each reallocation its full new size. The byte counts measure cumulative
+requests. They exclude allocations outside Rust's global allocator and do
+not measure live memory or elapsed time.
+
+After five calibration runs per example, a second set of 45 instrumented jobs
+matched the stock PDFs and generated streams byte for byte. All five repeats
+of each restored job gave the same counts. The local limits allow 5% above the
+calibration maxima, rounded up to 100 requests and 64 KiB.
+
+| Restored job | Requests | Request limit | Requested bytes | Byte limit |
+| --- | ---: | ---: | ---: | ---: |
+| Article | 1,482,443 | 1,556,600 | 395,189,984 | 414,973,952 |
+| Book | 1,832,671 | 1,924,400 | 482,744,093 | 506,920,960 |
+
+The observer detected a forced one-byte limit on the article and a one-request
+limit on the book. Its separate Rust library implements `GlobalAlloc`, which
+requires unsafe code. The library stays outside this repository. A fresh
+checkout can verify peak memory. Reproducible allocation checks remain open.
 
 ## Measurement and review
 

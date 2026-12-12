@@ -1,6 +1,8 @@
 //! Job metadata and an explicit, unformatted initialization profile.
 use super::{
-    CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, diagnostics::ErrorRecovery,
+    CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
+    diagnostics::ErrorRecovery,
+    parameters::{Command as ParameterCommand, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES},
 };
 use crate::{CompileError, Origin};
 
@@ -69,11 +71,11 @@ pub(super) const PDFTEX_IDENTITY: [(&str, Primitive); 3] = [
     ),
     ("pdftexbanner", Primitive::Runtime(Command::Pdftexbanner)),
 ];
-pub(super) const PDFTEX_COMPARISONS: [(&str, Primitive); 2] = [
+const PDFTEX_COMPARISONS: [(&str, Primitive); 2] = [
     ("ifpdfabsnum", Primitive::Ifpdfabsnum),
     ("ifpdfabsdim", Primitive::Ifpdfabsdim),
 ];
-pub(super) const PDFTEX_FORMS: [(&str, Primitive); 3] = [
+const PDFTEX_FORMS: [(&str, Primitive); 3] = [
     (
         "pdfxform",
         Primitive::Image(super::images::Command::RegisterForm),
@@ -89,6 +91,39 @@ pub(super) const PDFTEX_FORMS: [(&str, Primitive); 3] = [
         )),
     ),
 ];
+const PDFTEX_OBJECTS: [(&str, Primitive); 5] = [
+    (
+        "pdfobj",
+        Primitive::Image(super::images::Command::RegisterObject),
+    ),
+    (
+        "pdfrefobj",
+        Primitive::Image(super::images::Command::ReferenceObject),
+    ),
+    (
+        "pdflastobj",
+        Primitive::Image(super::images::Command::Integer(
+            super::images::ImageInteger::LastObject,
+        )),
+    ),
+    (
+        "pdfpageresources",
+        Primitive::Parameter(ParameterCommand::Tokens(PDF_PAGE_RESOURCES)),
+    ),
+    (
+        "pdfpageattr",
+        Primitive::Parameter(ParameterCommand::Tokens(PDF_PAGE_ATTR)),
+    ),
+];
+
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 3] =
+    [&PDFTEX_COMPARISONS, &PDFTEX_FORMS, &PDFTEX_OBJECTS];
+
+pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {
+    PDFTEX_IDENTITY
+        .into_iter()
+        .chain(PDFTEX_EXTENSIONS.into_iter().flatten().copied())
+}
 
 impl Command {
     pub(super) fn parameter(self) -> Option<u16> {
@@ -424,11 +459,7 @@ impl TexEngine<'_> {
             return Ok(());
         }
         self.input_mode_locked = true;
-        for (name, primitive) in PDFTEX_IDENTITY
-            .into_iter()
-            .chain(PDFTEX_COMPARISONS)
-            .chain(PDFTEX_FORMS)
-        {
+        for (name, primitive) in pdftex_primitives() {
             self.register_source_primitive(name, primitive);
         }
         Ok(())

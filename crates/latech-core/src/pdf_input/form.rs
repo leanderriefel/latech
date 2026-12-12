@@ -371,7 +371,7 @@ fn check_paint_dictionary(dictionary: &Dictionary<SourceRef>, stream: bool) -> P
     Ok(())
 }
 
-fn entries_size(dictionary: &Dictionary<ImportSlot>) -> usize {
+pub(super) fn entries_size<R>(dictionary: &Dictionary<R>) -> usize {
     dictionary
         .entries()
         .iter()
@@ -379,7 +379,7 @@ fn entries_size(dictionary: &Dictionary<ImportSlot>) -> usize {
         .sum()
 }
 
-fn value_size(value: &Value<ImportSlot>) -> usize {
+pub(super) fn value_size<R>(value: &Value<R>) -> usize {
     match value {
         Value::Null => 4,
         Value::Bool(_) => 5,

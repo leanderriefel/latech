@@ -326,6 +326,12 @@ impl Painter<'_, '_, '_> {
                         "PNG image placement requires source-profile shipout",
                     ));
                 }
+                BoxNode::PdfObject { origin, .. } => {
+                    return Err(self.engine.source_map().error(
+                        *origin,
+                        "pdfTeX object references require the native source PDF backend",
+                    ));
+                }
                 BoxNode::PdfLink { origin, .. } => {
                     return Err(self.engine.source_map().error(
                         *origin,

@@ -136,6 +136,11 @@ Several common symbols also work directly as Unicode, such as `π`, `∞` and `�
 
 ## Named operators
 
+Named operators such as `\sin` render as an upright identifier followed by
+the invisible function application character U+2061. Scripts apply to the
+pair. Operators with movable limits, such as `\lim` and `\sum`, use side
+scripts inline and stacked limits in display style.
+
 `\operatorname{rank}` puts scripts beside the name. As in AMS, it ignores
 an immediately following literal `\limits`. A macro that expands to `\limits`
 still stacks the scripts. The starred form `\operatorname*{arg\,max}`
@@ -279,7 +284,10 @@ both modules and runs offline. Keep the tab in front, use the same zoom and
 window size, and run one browser at a time. Select **Save measurements and
 sources** after each run. Keep each JSON file with its browser version.
 
-The page compares both public rendering methods on matching MathML structures.
+The page checks both public rendering methods on all 160 inputs.
+KaTeX emits a thin space (U+2009) as a text node in the DOM and wraps it
+in `mtext` in the string output. The comparison counts both forms as the
+same character in the same position.
 It reports first calls on fresh module imports separately from warm calls.
 The JSON includes the exact inputs, exclusions, module hashes, normalized
 MathML, sample order and raw times. A mismatch stops the comparison and

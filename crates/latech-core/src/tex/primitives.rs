@@ -274,6 +274,22 @@ impl TexEngine<'_> {
         }
     }
 
+    pub(super) fn replay_token_hook(
+        &mut self,
+        index: u16,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let tokens = self.tok_value(index);
+        if !tokens.is_empty() {
+            self.trace_token_list(
+                super::diagnostics::TokenListSource::Parameter(index),
+                &tokens,
+                origin,
+            )?;
+        }
+        self.extra_replay_shared(tokens, false, origin)
+    }
+
     pub(super) fn extra_replay_shared(
         &mut self,
         tokens: Rc<[TexToken]>,

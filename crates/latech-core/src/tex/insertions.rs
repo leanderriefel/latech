@@ -3,7 +3,7 @@
 use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
 use super::diagnostics::{BoxError, VsplitError};
 use super::dimensions::{Glue, RegisterKind};
-use super::page_break::{InsertionSettings, PageContext};
+use super::page_break::{InsertionSettings, PageContext, PageTrace};
 use super::{GroupEntry, Key, Meaning, MissingNumber, Primitive, TexEngine};
 use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
@@ -23,6 +23,13 @@ pub(super) struct GroupSettings {
 }
 
 impl PageContext for TexEngine<'_> {
+    fn trace_page(&mut self, event: PageTrace<'_>, origin: Origin) -> Result<(), CompileError> {
+        if self.count_value(super::parameters::TRACING_PAGES) > 0 {
+            self.report_traced_diagnostic(event.to_string(), false, origin)?;
+        }
+        Ok(())
+    }
+
     fn insertion_settings(
         &mut self,
         class: u8,

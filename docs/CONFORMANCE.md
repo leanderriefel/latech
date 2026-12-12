@@ -79,7 +79,13 @@ In nonstop and scroll modes, TRIP reaches the final `\end` and writes
 because TRIP deliberately provokes errors. Of 180 extracted diagnostic
 blocks per mode, 179 matched the log exactly. The `\showlists` response
 on line 441 matched TeX's terminal output, which refers to the transcript.
-This comparison checks selected blocks and leaves the full transcript open.
+All 267 selected replay events matched in order in both modes. They
+include 89 macro calls, 45 arguments, 22 token hooks, nine activity
+displays and 102 page-building traces. The displays include five
+current-page lists with held insertions. The full transcript remains
+open. For example, the capture still lacks two classic range errors at
+lines 26 and 29. Compact shipout notices and allocator statistics also
+differ.
 
 The serialized DVI matched TeX Live on the ten counters for each of 16 pages,
 four font definitions, magnification and maximum page extents. All 173 glyphs,
@@ -97,7 +103,10 @@ The intentional errors produce exit status 1. Both jobs wrote identical
 matching counters, magnification and maximum extents. This run exercises
 no drawing operations. The 192-byte and 220-byte DVI files differ in encoding.
 
-All 336 message and write payloads appeared in order. One long write needed
+All 338 observed message and write payloads appeared in reference order.
+An earlier check only looked for the 336 payloads Latech produced and missed
+two absent writes. A separate comparison now checks both directions for
+the protected alignment writes at lines 1115–1117. One long write needed
 TeX's 79-column wrapping for comparison. Full log and terminal comparisons,
 including tracing, resource statistics and interaction, remain open for
 both protocols. Neither run counts as a full conformance pass.

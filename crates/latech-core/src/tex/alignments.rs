@@ -9,8 +9,8 @@ use super::diagnostics::{AlignmentError, MathError};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{GlueParameter, TAB_SKIP};
 use super::{
-    CatCode, GroupEntry, GroupKind, InputFrame, Key, MAX_EXPANSION_DEPTH, Meaning, Primitive,
-    TexEngine, TexToken, TexTokenKind,
+    CatCode, ExpansionMode, GroupEntry, GroupKind, InputFrame, Key, MAX_EXPANSION_DEPTH, Meaning,
+    Primitive, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin, SourceMap};
 use std::collections::BTreeMap;
@@ -458,7 +458,7 @@ impl TexEngine<'_> {
             engine.scan_alignment_preamble(origin)
         })?;
         self.begin_group(GroupEntry::AlignRow, origin)?;
-        self.extra_replay_shared(self.tok_value(EVERY_CR), false, origin)?;
+        self.replay_token_hook(EVERY_CR, origin)?;
         self.peek_alignment(origin)
     }
 
@@ -637,8 +637,9 @@ impl TexEngine<'_> {
                 .last_mut()
                 .expect("alignment frame")
                 .phase = Phase::Peek;
+            // A protected macro belongs to the cell, even when it would expand to \omit.
             let token = self
-                .next_nonspace_expanded()?
+                .next_nonspace_expanded_in(ExpansionMode::StopAtProtected)?
                 .ok_or_else(|| self.source_map.error(origin, "unfinished TeX alignment"))?;
             match self.primitive_meaning(token.kind) {
                 Some(Primitive::Alignment(Command::Noalign)) => {
@@ -879,10 +880,12 @@ impl TexEngine<'_> {
             .last_mut()
             .expect("alignment frame")
             .column = column + 1;
-        let first = self.next_nonspace_expanded()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "unfinished TeX alignment row")
-        })?;
+        let first = self
+            .next_nonspace_expanded_in(ExpansionMode::StopAtProtected)?
+            .ok_or_else(|| {
+                self.source_map
+                    .error(origin, "unfinished TeX alignment row")
+            })?;
         self.start_alignment_column(first)
     }
 
@@ -948,7 +951,7 @@ impl TexEngine<'_> {
         for node in after {
             self.append_box_node_raw(node, origin)?;
         }
-        self.extra_replay_shared(self.tok_value(EVERY_CR), false, origin)?;
+        self.replay_token_hook(EVERY_CR, origin)?;
         self.peek_alignment(origin)
     }
 

@@ -6,7 +6,8 @@ use std::{
 use latech_core::{
     BUNDLED_FONT, CompileError, Font, Lexer, LineIndex, LintPolicy, MathOptions, RasterMathOptions,
     Severity, SourceMap, TexEngine, TexInteractionMode, TexTokenKind, compile_with_provider,
-    encode_png_rgba, lint, parse, render_math_raster_with_font, render_math_with_font,
+    encode_png_rgba, lint, lint_with_provider, parse, render_math_raster_with_font,
+    render_math_with_font,
 };
 use latech_host as files;
 mod bibtex;
@@ -985,7 +986,15 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         );
     } else {
         let index = LineIndex::new(&source);
-        let mut diagnostics = lint(&source);
+        let mut diagnostics = if lint_policy.enabled(LintPolicy::UNDEFINED_LABEL)
+            && let Ok(absolute) = fs::canonicalize(&path)
+            && let Some(root) = absolute.parent()
+            && let Some(name) = absolute.to_str()
+        {
+            lint_with_provider(name, &source, &mut files::LocalFiles::for_lint(root))
+        } else {
+            lint(&source)
+        };
         lint_policy.apply(&mut diagnostics);
         for diagnostic in &diagnostics {
             let position = index

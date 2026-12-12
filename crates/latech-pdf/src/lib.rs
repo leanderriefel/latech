@@ -29,6 +29,7 @@ mod raster;
 mod source;
 mod source_graphics;
 mod source_images;
+mod source_objects;
 mod truetype;
 pub use dvips::{DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources};
 pub use execution::{SourceExecution, SourcePasses, SourceRenderData, execute_source};
@@ -605,6 +606,7 @@ struct PdfSettings {
     catalog: Option<Box<latech_core::pdf_catalog::PdfCatalog>>,
     info: Option<Box<latech_core::PdfInfo>>,
     outlines: Vec<latech_core::PdfOutline>,
+    objects: source_objects::SourceObjects,
     version: Option<PdfVersion>,
     object_compression: PdfObjectCompression,
     final_compression: PdfStreamCompression,
@@ -689,6 +691,10 @@ impl Pdf {
             });
             return;
         }
+        self.direct_object(number, body);
+    }
+
+    fn direct_object(&mut self, number: u32, body: &[u8]) {
         self.register(number, Location::File(self.bytes.len()));
         put!(self.bytes, "{number} 0 obj\n");
         self.bytes.extend_from_slice(body);

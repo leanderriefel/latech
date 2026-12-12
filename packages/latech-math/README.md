@@ -106,6 +106,33 @@ For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), cop
 
 The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
+## Matrices and aligned equations
+
+Pass a bare expression to `renderMath`. For a compact matrix with parentheses,
+`psmallmatrix*` uses one alignment option for all columns. Here `[r]`
+aligns the numbers on the right, and `alignedat` keeps the equals signs in
+one column.
+
+```typescript
+import { createLatechMath } from "@latech/math";
+
+const engine = await createLatechMath();
+try {
+	const source = String.raw`\begin{alignedat}{1}
+A &= \begin{psmallmatrix*}[r]1&2\\100&30\end{psmallmatrix*} \\
+B &= A^2
+\end{alignedat}`;
+	const { svg, mathml } = engine.renderMath(source, { displayMode: true });
+	console.log(svg, mathml);
+} finally {
+	engine.dispose();
+}
+```
+
+The [math reference](../../docs/MATH.md#matrices-and-aligned-equations)
+lists matrix delimiters, right-braced cases, display-style arrays, and
+column limits. A row with too many cells raises a `ParseError`.
+
 ## Labeled arrows and accents
 
 Pass `A \xrightarrow[b]{f} B` to `renderMath` as a raw string for an arrow

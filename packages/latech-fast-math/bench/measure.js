@@ -36,11 +36,13 @@ async function load(name) {
 }
 
 function tree(node) {
+  // KaTeX emits a bare thin space in the DOM and an mtext in the string API.
+  if (node.nodeType === Node.TEXT_NODE) return [node.data === "\u2009" ? "mtext" : "#text", node.data];
   const tag = node.localName === "mstyle" ? "mrow" : node.localName;
   if (tag === "semantics") return tree(node.firstElementChild);
   if (!node.children.length) return [tag, node.textContent];
-  const children = Array.from(node.children)
-    .filter((child) => !(tag === "mtd" && child.matches('mspace[width="0"][aria-hidden="true"]')))
+  const children = Array.from(node.childNodes)
+    .filter((child) => !(tag === "mtd" && child.matches?.('mspace[width="0"][aria-hidden="true"]')))
     .map(tree);
   if (tag === "mrow" && children.length === 1) return children[0];
   if ((tag === "math" || tag === "mtd") && children.length === 1 && children[0][0] === "mrow") {

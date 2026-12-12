@@ -256,6 +256,7 @@ impl Visual<'_> {
                 BoxNode::Special(special) => (0, 0, 0, special.origin),
                 BoxNode::Language { origin, .. }
                 | BoxNode::PdfGraphics { origin, .. }
+                | BoxNode::PdfObject { origin, .. }
                 | BoxNode::PdfLink { origin, .. } => (0, 0, 0, *origin),
                 BoxNode::Glue { spec, kind, origin } => {
                     let advance = parent.glue_set.advance(*spec, &mut total, &mut rounded);

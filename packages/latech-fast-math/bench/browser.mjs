@@ -24,24 +24,12 @@ const extra = [
   "\\begin{aligned}ax+by&=c\\\\d&=e\\end{aligned}",
 ];
 
-function exclusion({ source, displayMode }) {
-  if (/\\(sin|cos|log|lim)(?![A-Za-z])/.test(source)) return "Named operator and invisible application";
-  if (source.includes("\\,")) return "Thin space as text or mspace";
-  if (!displayMode && /\\(sum|prod)(?![A-Za-z])/.test(source))
-    return "Inline movable limits or side scripts";
-}
-
 const corpus = [];
-const excluded = [];
 for (const [group, items] of Object.entries({
   ...workloads,
   extra: extra.flatMap((source) => [false, true].map((displayMode) => ({ source, displayMode }))),
 })) {
-  for (const item of items) {
-    const reason = exclusion(item);
-    if (reason) excluded.push({ group, ...item, reason });
-    else corpus.push({ group, ...item });
-  }
+  for (const item of items) corpus.push({ group, ...item });
 }
 
 const latech = await readFile(new URL("../dist/index.js", import.meta.url));
@@ -64,7 +52,7 @@ const inputs = {
   baselineVersion: pkg.version,
   startupSource,
   corpus,
-  excluded,
+  excluded: [],
   modules: { LaTech: latech.toString("base64"), KaTeX: katex.toString("base64") },
 };
 await writeFile(

@@ -20,6 +20,8 @@ const DIMENSION_BASE: u16 = 42000;
 const GLUE_BASE: u16 = 43000;
 const MUGLUE_BASE: u16 = 44000;
 pub(super) const OUTPUT_ROUTINE: u16 = 45007;
+pub(super) const PDF_PAGE_RESOURCES: u16 = 45008;
+pub(super) const PDF_PAGE_ATTR: u16 = 45009;
 pub(super) const SPLIT_MAX_DEPTH: u16 = DIMENSION_BASE + 5;
 pub(super) const SPLIT_TOP_SKIP: u16 = GlueParameter::SplitTop.index();
 pub(super) const MAG: u16 = INTEGER_BASE + 17;
@@ -142,7 +144,9 @@ const INTEGER_NAMES: &[&str] = &[
 ];
 
 pub(super) const TRACING_ONLINE: u16 = INTEGER_BASE + 21;
+pub(super) const TRACING_MACROS: u16 = INTEGER_BASE + 22;
 pub(super) const TRACING_PARAGRAPHS: u16 = INTEGER_BASE + 24;
+pub(super) const TRACING_PAGES: u16 = INTEGER_BASE + 25;
 pub(super) const TRACING_OUTPUT: u16 = INTEGER_BASE + 26;
 pub(super) const TRACING_LOST_CHARS: u16 = INTEGER_BASE + 27;
 pub(super) const SHOW_BOX_BREADTH: u16 = INTEGER_BASE + 41;

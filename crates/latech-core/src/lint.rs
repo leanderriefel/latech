@@ -1,4 +1,6 @@
-use crate::{Span, syntax};
+use std::collections::{HashMap, HashSet};
+
+use crate::{InputProvider, NodeKind, Span, SymbolKind, SyntaxTree, syntax};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -57,6 +59,11 @@ impl LintPolicy {
         Ok(())
     }
 
+    /// Skip optional analysis for disabled warning codes.
+    pub fn enabled(&self, code: &str) -> bool {
+        Self::index(code).is_none_or(|index| self.0[index].is_some())
+    }
+
     /// Resolve a warning without modifying the cached syntax tree.
     pub fn severity(&self, diagnostic: &Diagnostic) -> Option<Severity> {
         if diagnostic.severity == Severity::Warning
@@ -83,4 +90,140 @@ impl LintPolicy {
 /// category-changing commands, while noting that later structure is tentative.
 pub fn lint(source: &str) -> Vec<Diagnostic> {
     syntax::parse(source).diagnostics
+}
+
+/// Check the requested buffer, resolving only literal label references through
+/// local inputs. An unavailable or uncertain input leaves the warning in place.
+pub fn lint_with_provider(
+    path: &str,
+    source: &str,
+    files: &mut dyn InputProvider,
+) -> Vec<Diagnostic> {
+    let mut tree = syntax::parse(source);
+    if !tree
+        .diagnostics
+        .iter()
+        .any(|d| d.code == LintPolicy::UNDEFINED_LABEL)
+    {
+        return tree.diagnostics;
+    }
+
+    let mut search = LabelSearch {
+        missing: HashMap::new(),
+        resolved: HashSet::new(),
+        seen: HashSet::from([path.to_owned()]),
+        bytes: 8 * 1024 * 1024,
+        lookups: 128,
+    };
+    for symbol in &tree.symbols {
+        if symbol.kind == SymbolKind::LabelReference && symbol.target.is_none() {
+            search
+                .missing
+                .entry(&symbol.name)
+                .or_default()
+                .push(symbol.span);
+        }
+    }
+    // A gap stops the search, retaining only labels seen before it.
+    let _ = search.visit(path, source, &tree, files, 0);
+    tree.diagnostics
+        .retain(|d| d.code != LintPolicy::UNDEFINED_LABEL || !search.resolved.contains(&d.span));
+    tree.diagnostics
+}
+
+struct LabelSearch<'a> {
+    missing: HashMap<&'a str, Vec<Span>>,
+    resolved: HashSet<Span>,
+    seen: HashSet<String>,
+    bytes: usize,
+    lookups: usize,
+}
+
+impl LabelSearch<'_> {
+    fn visit(
+        &mut self,
+        path: &str,
+        text: &str,
+        syntax: &SyntaxTree,
+        files: &mut dyn InputProvider,
+        depth: usize,
+    ) -> Option<()> {
+        let mut visible = vec![false; syntax.nodes.len()];
+        for (i, node) in syntax.nodes.iter().enumerate() {
+            visible[i] = match node.kind {
+                NodeKind::Document => true,
+                NodeKind::Environment { .. } => node.parent.is_some_and(|id| visible[id]),
+                _ => false,
+            };
+        }
+        let shadow = syntax
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.kind == SymbolKind::MacroDefinition
+                    && matches!(s.name.as_str(), "\\input" | "\\include" | "\\label")
+            })
+            .map(|s| s.span.start)
+            .min()
+            .unwrap_or(text.len());
+        for symbol in &syntax.symbols {
+            if symbol.kind != SymbolKind::MacroReference || !visible[symbol.scope] {
+                continue;
+            }
+            let command = symbol.name.as_str();
+            if symbol.span.start >= shadow
+                || command.starts_with("\\if")
+                || syntax::reads_token(command)
+                || matches!(
+                    command,
+                    "\\includeonly" | "\\endinput" | "\\catcode" | "\\ExplSyntaxOn" | "\\csname"
+                )
+                || (command == "\\end"
+                    && syntax::literal_argument(text, symbol.span.end)
+                        .is_some_and(|(name, _, _)| name == "document"))
+            {
+                return None;
+            }
+            if !matches!(command, "\\input" | "\\include" | "\\label") {
+                continue;
+            }
+            if symbol.target.is_some() || &text[symbol.span.start..symbol.span.end] != command {
+                return None;
+            }
+            let (name, _, _) = syntax::literal_argument(text, symbol.span.end)?;
+            if command == "\\label" {
+                if let Some(spans) = self.missing.remove(name.as_str()) {
+                    self.resolved.extend(spans);
+                    if self.missing.is_empty() {
+                        return None;
+                    }
+                }
+                continue;
+            }
+            if depth >= 32
+                || name.is_empty()
+                || name.len() > 4096
+                || name.starts_with('/')
+                || !name
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || "._-/".contains(ch))
+                || name.split('/').any(|part| part == "..")
+            {
+                return None;
+            }
+            self.lookups = self.lookups.checked_sub(1)?;
+            let child = files.try_load(path, &name).ok()??;
+            if self.seen.insert(child.path.clone()) {
+                self.bytes = self.bytes.checked_sub(child.text.len())?;
+                self.visit(
+                    &child.path,
+                    &child.text,
+                    &syntax::parse(&child.text),
+                    files,
+                    depth + 1,
+                )?;
+            }
+        }
+        (shadow == text.len()).then_some(())
+    }
 }

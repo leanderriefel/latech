@@ -8,6 +8,7 @@ use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
 use crate::source_graphics::PdfGraphicsState;
 use crate::source_images::{FormImports, PageImages};
+use crate::source_objects::Dictionaries;
 use latech_core::{
     DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfObjectCompression, ScaledTfm, ShippedForm,
     ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font,
@@ -74,7 +75,7 @@ impl SourcePdfPages {
         fonts: &[SourceType1Font<'_>],
         options: SourcePdfOptions,
     ) -> Result<Vec<u8>, String> {
-        self.render_with_specials(fonts, options, &mut RejectSpecials)
+        self.render_with_specials(fonts, options, &mut NativeSpecials::default())
     }
 
     /// Paint with an explicit document, page and special interpreter.
@@ -295,7 +296,7 @@ pub struct SourcePaintImage<'a> {
 /// implemented the entire special. It may append PDF graphics operators in the
 /// current page's coordinate space, outside any text object. It must preserve
 /// balanced graphics/text/marked-content state and must not write PDF objects.
-/// No handler is installed by default; unsupported specials are errors.
+/// The default native handler rejects unsupported specials.
 pub trait SourceSpecialHandler {
     /// Resolve document-wide paper from shipped data before computing page
     /// coordinates or loading document resources.
@@ -371,24 +372,33 @@ pub trait SourceSpecialHandler {
     fn render(&mut self, special: SourceSpecial<'_>, content: &mut Vec<u8>) -> Result<(), String>;
 }
 
-/// Serialize executed pages with explicit Type 1 bindings. Empty specials paint
-/// nothing. Nonempty specials require a handler that implements their meaning.
+/// Serialize executed pages with explicit Type 1 bindings. Empty specials and
+/// valid dvips paper declarations paint nothing. Other specials require a handler.
 pub fn render_source(
     pages: &[ShippedPage],
     fonts: &[SourceType1Font<'_>],
     options: SourcePdfOptions,
 ) -> Result<Vec<u8>, String> {
-    render_source_with_specials(pages, fonts, options, &mut RejectSpecials)
+    render_source_with_specials(pages, fonts, options, &mut NativeSpecials::default())
 }
 
-struct RejectSpecials;
-impl SourceSpecialHandler for RejectSpecials {
+#[derive(Default)]
+struct NativeSpecials {
+    first_paper: Option<Origin>,
+}
+
+impl SourceSpecialHandler for NativeSpecials {
     fn preflight_pdf_graphics(&mut self, _origin: Origin) -> Result<(), String> {
         Ok(())
     }
 
     fn render(&mut self, special: SourceSpecial<'_>, _: &mut Vec<u8>) -> Result<(), String> {
         if special.payload.is_empty() {
+            return Ok(());
+        }
+        if let Some(size) = crate::dvips::paper_size(special.payload) {
+            size?;
+            self.first_paper.get_or_insert(special.origin);
             return Ok(());
         }
         let preview = special
@@ -458,7 +468,7 @@ pub fn render_source_with_specials(
 }
 
 pub(crate) enum PageBackend<'a> {
-    Native(&'a BTreeMap<u16, PaintFont>),
+    Native(&'a BTreeMap<u16, PaintFont>, &'a mut Option<Origin>),
     Specials(&'a mut dyn SourceSpecialHandler),
 }
 
@@ -529,13 +539,15 @@ fn render_cached(
     backend: PageBackend<'_>,
     packets: &Packets,
 ) -> Result<PaintedSourcePages, String> {
-    let mut reject_specials = RejectSpecials;
-    let (native, special_handler) = match backend {
-        PageBackend::Native(fonts) => (
+    let mut native_specials = NativeSpecials::default();
+    let mut fallback_origin = None;
+    let (native, special_handler, failure_origin) = match backend {
+        PageBackend::Native(fonts, origin) => (
             Some(fonts),
-            &mut reject_specials as &mut dyn SourceSpecialHandler,
+            &mut native_specials as &mut dyn SourceSpecialHandler,
+            origin,
         ),
-        PageBackend::Specials(handler) => (None, handler),
+        PageBackend::Specials(handler) => (None, handler, &mut fallback_origin),
     };
     Geometry::new(
         options.configured_size_sp().map(|sp| sp as f64 * SP_TO_BP),
@@ -555,6 +567,9 @@ fn render_cached(
     }
     let options = special_handler.resolve_document_paper(pages, options)?;
     let use_pdf_page_dimensions = special_handler.use_pdf_page_dimensions();
+    if !use_pdf_page_dimensions && !settings.objects.is_empty() {
+        return Err("pdfTeX objects require the native PDF backend".into());
+    }
     let page_geometry = pages
         .iter()
         .enumerate()
@@ -582,6 +597,24 @@ fn render_cached(
     let mut mapping_bytes = 0usize;
     let mut surfaces = (0..pages.len()).map(Surface::Page).collect::<Vec<_>>();
     let mut seen_forms = BTreeSet::new();
+    // A resource dictionary can use an XObject without a display-list image.
+    for image in settings.objects.graphics.values() {
+        match image {
+            SourceImage::Raster(image) => {
+                rasters.register(image, &mut next_id, settings.final_compression)?
+            }
+            SourceImage::Pdf(page) => forms.register(page),
+            SourceImage::Form(form) => {
+                if seen_forms.insert(Rc::as_ptr(form)) {
+                    special_handler.preflight_pdf_graphics(form.origin)?;
+                    surfaces.push(Surface::Form {
+                        first_page: 0,
+                        form: Rc::clone(form),
+                    });
+                }
+            }
+        }
+    }
     let mut next_surface = 0;
     while let Some(surface) = surfaces.get(next_surface).cloned() {
         next_surface += 1;
@@ -816,6 +849,16 @@ fn render_cached(
             form_ids.insert(Rc::as_ptr(form), allocate_id(&mut next_id)?);
         }
     }
+    let objects = settings
+        .objects
+        .allocate(&mut next_id, |image| match image {
+            SourceImage::Form(form) => form_ids
+                .get(&Rc::as_ptr(form))
+                .copied()
+                .ok_or_else(|| "missing PDF form resource".into()),
+            SourceImage::Raster(image) => Ok(rasters.resource(image)?.id),
+            SourceImage::Pdf(page) => Ok(forms.resource(page)?.id),
+        })?;
     let mut pdf = Pdf::new(settings);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut tree = Vec::new();
@@ -870,7 +913,11 @@ fn render_cached(
             width_bp: geometry.width,
             height_bp: geometry.height,
         };
-        let mut graphics = PdfGraphicsState::new();
+        let entries = match surface {
+            Surface::Page(index) => Dictionaries::page(&pages[*index]),
+            Surface::Form { form, .. } => Dictionaries::form(form),
+        };
+        let mut graphics = PdfGraphicsState::new(&objects, &entries);
         let mut text_run = TextRun::default();
         let grouped = native.is_some() && geometry.digits.is_some();
         let is_page = matches!(surface, Surface::Page(_));
@@ -899,6 +946,14 @@ fn render_cached(
             ) {
                 text_run.finish(&mut content);
                 text_run = TextRun::default();
+            }
+            match item {
+                ShippedItem::Glyph { .. } => graphics.native_paint(true, &mut content)?,
+                ShippedItem::Image { .. } => graphics.check_path_end()?,
+                ShippedItem::Rule { .. } | ShippedItem::Special { .. } => {
+                    graphics.native_paint(false, &mut content)?
+                }
+                _ => {}
             }
             match item {
                 ShippedItem::Glyph {
@@ -1064,6 +1119,7 @@ fn render_cached(
                         return Err("invalid source image dimensions".into());
                     }
                     native_pdf.clear();
+                    let [origin_x, origin_y] = graphics.origin();
                     match image {
                         SourceImage::Form(form) => {
                             let id = *form_ids
@@ -1071,8 +1127,8 @@ fn render_cached(
                                 .ok_or("missing PDF form resource")?;
                             page_images.paint_form(
                                 id,
-                                geometry.coordinate(x),
-                                geometry.coordinate(y),
+                                geometry.coordinate(x).relative_to(origin_x),
+                                geometry.coordinate(y).relative_to(origin_y),
                                 &mut native_pdf,
                             );
                         }
@@ -1081,8 +1137,8 @@ fn render_cached(
                             [
                                 geometry.size(width),
                                 geometry.size(height),
-                                geometry.coordinate(x),
-                                geometry.coordinate(y),
+                                geometry.coordinate(x).relative_to(origin_x),
+                                geometry.coordinate(y).relative_to(origin_y),
                             ],
                             &mut native_pdf,
                         ),
@@ -1104,8 +1160,8 @@ fn render_cached(
                                 [
                                     geometry.form_scale(a, *width_sp, w),
                                     geometry.form_scale(d, *height_sp, h),
-                                    geometry.coordinate(tx),
-                                    geometry.coordinate(ty),
+                                    geometry.coordinate(tx).relative_to(origin_x),
+                                    geometry.coordinate(ty).relative_to(origin_y),
                                 ],
                                 &mut native_pdf,
                             )
@@ -1128,14 +1184,18 @@ fn render_cached(
                     operation,
                     x_sp,
                     y_sp,
-                    ..
+                    origin,
                 } => {
                     let (x, y) = geometry.position(*x_sp, *y_sp)?;
                     let point = (
                         geometry.coordinate(x).value(),
                         geometry.coordinate(y).value(),
                     );
-                    graphics.write(*operation, point, &mut content)?;
+                    graphics
+                        .write(operation, point, &mut content)
+                        .inspect_err(|_| {
+                            *failure_origin = Some(*origin);
+                        })?;
                 }
                 ShippedItem::Special {
                     payload,
@@ -1161,6 +1221,7 @@ fn render_cached(
             }
         }
         text_run.finish(&mut content);
+        graphics.native_paint(false, &mut content)?;
         if is_page {
             special_handler.end_page(paint_page, &mut content)?;
         }
@@ -1188,12 +1249,34 @@ fn render_cached(
                 geometry.coordinate(geometry.height)
             ),
         }
-        body.extend_from_slice(b" /Resources << /Font <<");
-        for id in resources {
-            put!(body, " /F{id} {id} 0 R");
+        let mut at_source = |dictionary| {
+            *failure_origin = Some(entries.origin_for(dictionary));
+        };
+        if !use_pdf_page_dimensions && (entries.resources.is_some() || entries.attributes.is_some())
+        {
+            return Err("pdfTeX dictionaries require the native PDF backend".into());
         }
-        body.extend_from_slice(b" >>");
+        entries
+            .check_attributes()
+            .inspect_err(|_| at_source(entries.attributes))?;
+        entries
+            .check_resources(!resources.is_empty(), &page_images)
+            .inspect_err(|_| at_source(entries.resources))?;
+        objects
+            .append(&mut body, entries.attributes)
+            .inspect_err(|_| at_source(entries.attributes))?;
+        body.extend_from_slice(b" /Resources <<");
+        if !resources.is_empty() {
+            body.extend_from_slice(b" /Font <<");
+            for id in resources {
+                put!(body, " /F{id} {id} 0 R");
+            }
+            body.extend_from_slice(b" >>");
+        }
         page_images.write_resources(&mut body);
+        objects
+            .append(&mut body, entries.resources)
+            .inspect_err(|_| at_source(entries.resources))?;
         body.extend_from_slice(b" >>");
         if let Surface::Form { form, .. } = surface {
             let id = form_ids[&Rc::as_ptr(form)];
@@ -1211,6 +1294,9 @@ fn render_cached(
             }
             links::append(&mut page_marks, links, &geometry, page_index)?;
         }
+        entries
+            .check_page_marks(&page_images, &page_marks)
+            .inspect_err(|_| at_source(entries.attributes))?;
         if !page_marks.is_empty() {
             marks.get_or_insert_with(MarkWriter::default).collect(
                 page_marks,
@@ -1228,6 +1314,7 @@ fn render_cached(
         }
     }
     special_handler.end_document()?;
+    objects.write(&mut pdf)?;
     let last_marks = special_handler.take_pdf_marks();
     if !last_marks.is_empty() {
         marks
@@ -1241,6 +1328,12 @@ fn render_cached(
     } else {
         pdf.finish()
     }?;
+    if let Some(origin) = native_specials.first_paper {
+        warnings.notices.push((
+            origin,
+            "Native PDF uses its own page dimensions and ignores dvips papersize specials".into(),
+        ));
+    }
     Ok(PaintedSourcePages {
         warnings,
         pdf,
@@ -1730,6 +1823,14 @@ impl PdfNumber {
     fn value(self) -> f64 {
         match self {
             Self::Host(value) | Self::Decimal(value) => value,
+        }
+    }
+
+    // Subtract after rounding so an image at the matrix pivot has zero offset.
+    fn relative_to(self, origin: f64) -> Self {
+        match self {
+            Self::Host(value) => Self::Host(value - origin),
+            Self::Decimal(value) => Self::Decimal(value - origin),
         }
     }
 

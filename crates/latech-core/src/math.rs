@@ -783,6 +783,57 @@ fn spacing(left: Class, right: Class, style: MathStyle) -> f32 {
 }
 
 #[derive(Clone, Copy)]
+enum ColumnAlign {
+    Left,
+    Center,
+    Right,
+}
+
+impl ColumnAlign {
+    fn parse(c: char) -> Option<Self> {
+        match c {
+            'l' => Some(Self::Left),
+            'c' => Some(Self::Center),
+            'r' => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
+enum TableColumns {
+    Matrix(ColumnAlign),
+    Array(Vec<ColumnAlign>),
+    Aligned,
+    AlignedAt(usize),
+    Cases,
+    Single,
+}
+
+impl TableColumns {
+    fn alignment(&self, index: usize) -> ColumnAlign {
+        match self {
+            Self::Matrix(alignment) => *alignment,
+            Self::Array(columns) => columns[index],
+            Self::Aligned | Self::AlignedAt(_) => {
+                if index.is_multiple_of(2) {
+                    ColumnAlign::Right
+                } else {
+                    ColumnAlign::Left
+                }
+            }
+            Self::Cases => ColumnAlign::Left,
+            Self::Single => ColumnAlign::Center,
+        }
+    }
+}
+
+struct MathEnvironment {
+    columns: TableColumns,
+    style: MathStyle,
+    fences: (Option<char>, Option<char>),
+}
+
+#[derive(Clone, Copy)]
 enum Stop {
     Eof,
     Group(Origin),
@@ -2705,6 +2756,141 @@ impl Parser<'_, '_> {
         self.cursor += 1;
         self.symbol(negated, origin, Class::Rel)
     }
+    fn matrix_alignment(&mut self, origin: Origin) -> Result<ColumnAlign, CompileError> {
+        if !self.peek_char('[') {
+            return Ok(ColumnAlign::Center);
+        }
+        self.cursor += 1;
+        self.skip_spaces();
+        let token = self
+            .tokens
+            .get(self.cursor)
+            .copied()
+            .ok_or_else(|| self.error(origin, "missing matrix alignment"))?;
+        let alignment = match token.kind {
+            TexTokenKind::Character(c, CatCode::Letter | CatCode::Other) => ColumnAlign::parse(c),
+            _ => None,
+        }
+        .ok_or_else(|| self.error(token.origin, "matrix alignment requires [l], [c] or [r]"))?;
+        self.cursor += 1;
+        self.skip_spaces();
+        if !self.peek_char(']') {
+            return Err(self.error(token.origin, "matrix alignment requires [l], [c] or [r]"));
+        }
+        self.cursor += 1;
+        Ok(alignment)
+    }
+
+    fn math_environment(
+        &mut self,
+        name: &str,
+        origin: Origin,
+    ) -> Result<MathEnvironment, CompileError> {
+        use TableColumns::*;
+        self.skip_spaces();
+        if matches!(
+            name,
+            "aligned" | "alignedat" | "gathered" | "array" | "darray"
+        ) && self.peek_char('[')
+        {
+            return Err(self.error(
+                origin,
+                "optional math-environment vertical positioning is unsupported",
+            ));
+        }
+        let (columns, style) = match name {
+            "aligned" => (Aligned, MathStyle::Display),
+            "alignedat" => {
+                let count = self.plain_argument(origin)?;
+                let count = count.trim();
+                let pairs = count
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=64).contains(n) && count.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or_else(|| {
+                        self.error(origin, "alignedat expects a column pair count from 1 to 64")
+                    })?;
+                (AlignedAt(2 * pairs), MathStyle::Display)
+            }
+            "gathered" => (Single, MathStyle::Display),
+            "substack" => (Single, MathStyle::Script),
+            "cases" | "dcases" | "rcases" | "drcases" => {
+                let style = if name.starts_with('d') {
+                    MathStyle::Display
+                } else {
+                    MathStyle::Text
+                };
+                let fences = if name.ends_with("rcases") {
+                    (None, Some('}'))
+                } else {
+                    (Some('{'), None)
+                };
+                return Ok(MathEnvironment {
+                    columns: Cases,
+                    style,
+                    fences,
+                });
+            }
+            "array" | "darray" => {
+                let specification = self.plain_argument(origin)?;
+                let mut columns = Vec::new();
+                for c in specification.chars().filter(|c| !c.is_whitespace()) {
+                    columns.push(ColumnAlign::parse(c).ok_or_else(|| self.error(origin, "native math array columns support l, c and r; rules, inserts and paragraph columns are unsupported"))?);
+                    if columns.len() > 128 {
+                        return Err(self.error(origin, "math array column limit exceeded"));
+                    }
+                }
+                if columns.is_empty() {
+                    return Err(self.error(origin, "math array requires at least one column"));
+                }
+                let style = if name == "darray" {
+                    MathStyle::Display
+                } else {
+                    MathStyle::Text
+                };
+                (Array(columns), style)
+            }
+            _ => {
+                let unsupported = || {
+                    self.error(
+                        origin,
+                        format!("unsupported mathematical environment {name:?}"),
+                    )
+                };
+                let matrix = name.strip_suffix('*').unwrap_or(name);
+                let prefix = matrix.strip_suffix("matrix").ok_or_else(unsupported)?;
+                let (prefix, style) = match prefix.strip_suffix("small") {
+                    Some(prefix) => (prefix, MathStyle::Script),
+                    None => (prefix, MathStyle::Text),
+                };
+                let fences = match prefix {
+                    "" => (None, None),
+                    "p" => (Some('('), Some(')')),
+                    "b" => (Some('['), Some(']')),
+                    "B" => (Some('{'), Some('}')),
+                    "v" => (Some('|'), Some('|')),
+                    "V" => (Some('‖'), Some('‖')),
+                    _ => return Err(unsupported()),
+                };
+                let alignment = if name.ends_with('*') {
+                    self.matrix_alignment(origin)?
+                } else {
+                    ColumnAlign::Center
+                };
+                return Ok(MathEnvironment {
+                    columns: Matrix(alignment),
+                    style,
+                    fences,
+                });
+            }
+        };
+        Ok(MathEnvironment {
+            columns,
+            style,
+            fences: (None, None),
+        })
+    }
+
     fn environment(
         &mut self,
         name: &str,
@@ -2712,44 +2898,12 @@ impl Parser<'_, '_> {
         substack: bool,
     ) -> Result<MathBox, CompileError> {
         let surrounding_style = self.style;
-        self.style = match name {
-            "aligned" | "gathered" => MathStyle::Display,
-            "smallmatrix" | "substack" => MathStyle::Script,
-            "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" | "cases"
-            | "array" => MathStyle::Text,
-            _ => {
-                return Err(self.error(
-                    origin,
-                    format!("unsupported mathematical environment {name:?}"),
-                ));
-            }
-        };
-        self.skip_spaces();
-        if matches!(name, "aligned" | "gathered" | "array") && self.peek_char('[') {
-            return Err(self.error(
-                origin,
-                "optional math-environment vertical positioning is unsupported",
-            ));
-        }
-        let array_columns = if name == "array" {
-            let specification = self.plain_argument(origin)?;
-            let mut columns = Vec::new();
-            for c in specification.chars().filter(|c| !c.is_whitespace()) {
-                if !matches!(c, 'l' | 'c' | 'r') {
-                    return Err(self.error(origin, "native math array columns support l, c and r; rules, inserts and paragraph columns are unsupported"));
-                }
-                columns.push(c);
-                if columns.len() > 128 {
-                    return Err(self.error(origin, "math array column limit exceeded"));
-                }
-            }
-            if columns.is_empty() {
-                return Err(self.error(origin, "math array requires at least one column"));
-            }
-            Some(columns)
-        } else {
-            None
-        };
+        let MathEnvironment {
+            columns: layout,
+            style,
+            fences,
+        } = self.math_environment(name, origin)?;
+        self.style = style;
         let mut rows = Vec::new();
         let mut row = Vec::new();
         let mut row_gaps = Vec::new();
@@ -2767,15 +2921,6 @@ impl Parser<'_, '_> {
                 Stop::Cell(origin)
             };
             row.push(self.sequence(stop)?);
-            if array_columns
-                .as_ref()
-                .is_some_and(|columns| row.len() > columns.len())
-            {
-                return Err(self.error(
-                    token.origin,
-                    "math array row has more cells than declared columns",
-                ));
-            }
             cells += 1;
             if cells > 4096 || row.len() > 128 || rows.len() >= 256 {
                 return Err(self.error(origin, "mathematical table size limit exceeded"));
@@ -2789,10 +2934,21 @@ impl Parser<'_, '_> {
                 separator.kind,
                 TexTokenKind::Character(_, CatCode::AlignmentTab)
             ) {
-                if matches!(name, "gathered" | "substack") {
-                    return Err(
-                        self.error(separator.origin, "this math environment has one column")
-                    );
+                let error = match &layout {
+                    TableColumns::Single => Some("this math environment has one column"),
+                    TableColumns::Array(columns) if row.len() == columns.len() => {
+                        Some("math array row has more cells than declared columns")
+                    }
+                    TableColumns::AlignedAt(limit) if row.len() == *limit => {
+                        Some("alignedat row exceeds its declared column pair count")
+                    }
+                    TableColumns::Cases if row.len() == 2 => {
+                        Some("cases supports at most two columns")
+                    }
+                    _ => None,
+                };
+                if let Some(message) = error {
+                    return Err(self.error(separator.origin, message));
                 }
                 self.cursor += 1;
                 continue;
@@ -2875,24 +3031,21 @@ impl Parser<'_, '_> {
             };
             row_gaps.push(gap);
         }
-        let columns = array_columns
-            .as_ref()
-            .map_or_else(|| rows.iter().map(Vec::len).max().unwrap_or(1), Vec::len);
-        if name == "cases" && columns > 2 {
-            return Err(self.error(origin, "cases supports at most two columns"));
-        }
+        let columns = match &layout {
+            TableColumns::Array(columns) => columns.len(),
+            _ => rows.iter().map(Vec::len).max().unwrap_or(1),
+        };
         let em = self.style.em();
-        let compact = matches!(name, "smallmatrix" | "substack");
-        let gap = em
-            * if compact {
-                0.3
-            } else if name == "aligned" {
-                0.0
-            } else if name == "array" {
-                1.0
-            } else {
-                0.75
-            };
+        let compact = style == MathStyle::Script;
+        let array = matches!(layout, TableColumns::Array(_));
+        let spacing = |index: usize| match layout {
+            TableColumns::Aligned | TableColumns::AlignedAt(_) if index % 2 == 1 => 0.28,
+            TableColumns::Aligned => 1.5,
+            TableColumns::AlignedAt(_) => 0.0,
+            TableColumns::Array(_) => 1.0,
+            _ if compact => 0.3,
+            _ => 0.75,
+        };
         let mut widths = vec![0.0_f32; columns];
         for row in &rows {
             for (i, cell) in row.iter().enumerate() {
@@ -2900,15 +3053,11 @@ impl Parser<'_, '_> {
             }
         }
         let mut positions = Vec::with_capacity(columns);
-        let outer_padding = if name == "array" { em * 0.5 } else { 0.0 };
+        let outer_padding = if array { em * 0.5 } else { 0.0 };
         let mut width = outer_padding;
         for (i, col_width) in widths.iter().enumerate() {
             if i > 0 {
-                width += if name == "aligned" {
-                    if i % 2 == 1 { em * 0.28 } else { em * 1.5 }
-                } else {
-                    gap
-                };
+                width += em * spacing(i);
             }
             positions.push(width);
             width += col_width;
@@ -2937,33 +3086,29 @@ impl Parser<'_, '_> {
             depth: (top - baseline).max(0.0),
             ..MathBox::default()
         };
+        let gap = if matches!(layout, TableColumns::Aligned | TableColumns::AlignedAt(_)) {
+            (1..columns.max(2))
+                .map(|i| format!("{:.5}em", spacing(i)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            format!("{:.5}em", em * spacing(1))
+        };
         let mut mathml = format!(
-            "<mtable columnspacing=\"{gap:.5}em\" rowspacing=\"{}em\">",
+            "<mtable columnspacing=\"{gap}\" rowspacing=\"{}em\">",
             if compact { "0.12" } else { "0.3" }
         );
         for (i, row) in rows.into_iter().enumerate() {
             mathml.push_str("<mtr>");
             for (j, cell) in row.into_iter().enumerate() {
-                let alignment = if let Some(columns) = &array_columns {
-                    match columns[j] {
-                        'l' => "left",
-                        'r' => "right",
-                        _ => "center",
-                    }
-                } else if name == "cases" {
-                    "left"
-                } else if name == "aligned" {
-                    if j % 2 == 0 { "right" } else { "left" }
-                } else {
-                    "center"
-                };
-                let dx = match alignment {
-                    "right" => widths[j] - cell.width,
-                    "left" => 0.0,
-                    _ => (widths[j] - cell.width) / 2.0,
+                let remaining = widths[j] - cell.width;
+                let (alignment, dx) = match layout.alignment(j) {
+                    ColumnAlign::Right => ("right", remaining),
+                    ColumnAlign::Left => ("left", 0.0),
+                    ColumnAlign::Center => ("center", remaining / 2.0),
                 };
                 mathml.push_str(&format!(
-                    "<mtd columnalign=\"{alignment}\">{}</mtd>",
+                    "<mtd columnalign=\"{alignment}\" style=\"justify-items:{alignment}\">{}</mtd>",
                     cell.mathml
                 ));
                 value.place(cell, positions[j] + dx, baseline - offsets[i]);
@@ -2973,19 +3118,12 @@ impl Parser<'_, '_> {
         mathml.push_str("</mtable>");
         value.mathml = mathml;
         if self.style != surrounding_style
-            || matches!(name, "smallmatrix" | "substack" | "cases" | "array")
+            || compact
+            || array
+            || matches!(layout, TableColumns::Cases)
         {
             value.mathml = self.style.mathml(&value.mathml);
         }
-        let fences = match name {
-            "pmatrix" => (Some('('), Some(')')),
-            "bmatrix" => (Some('['), Some(']')),
-            "Bmatrix" => (Some('{'), Some('}')),
-            "vmatrix" => (Some('|'), Some('|')),
-            "Vmatrix" => (Some('‖'), Some('‖')),
-            "cases" => (Some('{'), None),
-            _ => (None, None),
-        };
         if fences.0.is_some() || fences.1.is_some() {
             value = self.fenced(
                 value,

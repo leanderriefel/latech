@@ -1,34 +1,137 @@
-use latech_core::{PdfDeviceColor, PdfGraphicsOperation};
+use crate::source_objects::{Dictionaries, NumberedObjects};
+use latech_core::{PdfDeviceColor, PdfGraphicsOperation, PdfLiteralMode, PdfLiteralOp};
 use std::io::Write;
 
 type Matrix = [f64; 6];
 const IDENTITY: Matrix = [1., 0., 0., 1., 0., 0.];
 
-pub(super) struct PdfGraphicsState {
+pub(super) struct PdfGraphicsState<'a> {
+    objects: &'a NumberedObjects<'a>,
+    entries: &'a Dictionaries<'a>,
     matrix: Matrix,
     saved: Vec<SavedGraphics>,
+    // Native paint uses absolute coordinates. pdfTeX literals retain the
+    // last position even while native rules temporarily use the page origin.
+    position: [f64; 2],
+    origin: [f64; 2],
+    path: Path,
+}
+
+#[derive(Default, PartialEq)]
+enum Path {
+    #[default]
+    Empty,
+    Open,
+    Clip,
 }
 
 struct SavedGraphics {
     matrix: Matrix,
+    origin: [f64; 2],
     point: [f64; 2],
 }
 
-impl PdfGraphicsState {
-    pub(super) fn new() -> Self {
+impl<'a> PdfGraphicsState<'a> {
+    pub(super) fn new(objects: &'a NumberedObjects<'a>, entries: &'a Dictionaries<'a>) -> Self {
         Self {
+            objects,
+            entries,
             matrix: IDENTITY,
             saved: Vec::new(),
+            position: [0.; 2],
+            origin: [0.; 2],
+            path: Path::Empty,
         }
+    }
+
+    fn move_origin(&mut self, to: [f64; 2], content: &mut Vec<u8>) -> Result<(), String> {
+        if self.origin != to {
+            self.check_path_end()?;
+            let [x, y] = self.origin;
+            self.concatenate([1., 0., 0., 1., to[0] - x, to[1] - y], content)?;
+            self.origin = to;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_path_end(&self) -> Result<(), &'static str> {
+        if self.path != Path::Empty {
+            return Err("unfinished path in \\pdfliteral");
+        }
+        Ok(())
+    }
+
+    pub(super) fn native_paint(&mut self, text: bool, content: &mut Vec<u8>) -> Result<(), String> {
+        self.check_path_end()?;
+        if text {
+            self.position = [0.; 2];
+        }
+        self.move_origin([0.; 2], content)
+    }
+
+    fn save(&mut self, point: [f64; 2]) -> Result<(), &'static str> {
+        self.saved
+            .try_reserve(1)
+            .map_err(|_| "could not allocate PDF graphics state")?;
+        self.saved.push(SavedGraphics {
+            matrix: self.matrix,
+            origin: self.origin,
+            point,
+        });
+        Ok(())
+    }
+
+    fn literal_op(&mut self, op: PdfLiteralOp<'_>) -> Result<(), &'static str> {
+        use PdfLiteralOp::*;
+        match op {
+            Paint => self.path = Path::Empty,
+            Move if self.path != Path::Clip => self.path = Path::Open,
+            Draw if self.path == Path::Open => {}
+            Clip if self.path == Path::Open => self.path = Path::Clip,
+            Move | Draw | Clip => return Err("invalid path in \\pdfliteral"),
+            _ if self.path != Path::Empty => return Err("unfinished path in \\pdfliteral"),
+            Save => self.save(self.origin)?,
+            Restore => {
+                // Q restores the PDF matrix. pdfTeX's logical origin still
+                // tracks the position at which it emitted the literal.
+                let saved = self.saved.pop().ok_or("unmatched Q in \\pdfliteral")?;
+                self.matrix = saved.matrix;
+            }
+            Matrix(operand) => self.update_matrix(operand)?,
+            Resource(resource) => self.objects.check_literal(self.entries, resource)?,
+            State => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn origin(&self) -> [f64; 2] {
+        self.origin
     }
 
     pub(super) fn write(
         &mut self,
-        operation: PdfGraphicsOperation,
+        operation: &PdfGraphicsOperation,
         (x, y): (f64, f64),
         content: &mut Vec<u8>,
     ) -> Result<(), String> {
+        if !matches!(operation, PdfGraphicsOperation::Literal(_)) {
+            self.check_path_end()?;
+            if !matches!(operation, PdfGraphicsOperation::Color(_)) {
+                self.position = [x, y];
+            }
+        }
         match operation {
+            PdfGraphicsOperation::Literal(literal) => {
+                if literal.mode() == PdfLiteralMode::Positioned {
+                    self.position = [x, y];
+                }
+                // Page and direct both preserve the current origin. The
+                // native writer already closed its text object before entry.
+                self.move_origin(self.position, content)?;
+                literal.visit(|op| self.literal_op(op))?;
+                content.extend_from_slice(literal.text().as_bytes());
+                content.push(b'\n');
+            }
             PdfGraphicsOperation::Color(color) => {
                 if let Some(fill) = color.fill {
                     write_color(content, fill, false);
@@ -38,26 +141,20 @@ impl PdfGraphicsState {
                 }
             }
             PdfGraphicsOperation::Save => {
-                self.saved
-                    .try_reserve(1)
-                    .map_err(|_| "could not allocate PDF graphics state")?;
-                self.saved.push(SavedGraphics {
-                    matrix: self.matrix,
-                    point: [x, y],
-                });
+                self.save([x, y])?;
                 content.extend_from_slice(b"q\n");
             }
             PdfGraphicsOperation::SetMatrix(matrix) => {
                 let [a, b, c, d] = matrix.coefficients();
-                // Native paint uses absolute PDF coordinates. Conjugate the
-                // linear transform so its TeX reference point stays fixed.
-                let e = (1. - a) * x - c * y;
-                let f = (1. - d) * y - b * x;
-                self.concatenate([a, b, c, d, e, f], content)?;
+                // Folding the pivot into the linear transform loses precision
+                // when PDF readers compose nested rotations and scales.
+                self.move_origin([x, y], content)?;
+                self.concatenate([a, b, c, d, 0., 0.], content)?;
             }
             PdfGraphicsOperation::Restore => {
                 let saved = self.saved.pop().ok_or("unmatched PDF graphics restore")?;
                 self.matrix = saved.matrix;
+                self.origin = saved.origin;
                 content.extend_from_slice(b"Q\n");
                 if saved.point != [x, y] {
                     // pdfTeX's position tracker stays at the restore point
@@ -70,18 +167,23 @@ impl PdfGraphicsState {
         Ok(())
     }
 
-    fn concatenate(&mut self, operand: Matrix, content: &mut Vec<u8>) -> Result<(), String> {
+    fn update_matrix(&mut self, operand: Matrix) -> Result<(), &'static str> {
         let combined = concatenate(self.matrix, operand);
         if !operand
             .iter()
             .chain(&combined)
             .all(|value| value.abs() <= f64::from(f32::MAX))
         {
-            return Err("PDF graphics transformation exceeds the supported PDF real range".into());
+            return Err("PDF graphics transformation exceeds the supported PDF real range");
         }
+        self.matrix = combined;
+        Ok(())
+    }
+
+    fn concatenate(&mut self, operand: Matrix, content: &mut Vec<u8>) -> Result<(), String> {
+        self.update_matrix(operand)?;
         let [a, b, c, d, e, f] = operand;
         put!(content, "{a} {b} {c} {d} {e} {f} cm\n");
-        self.matrix = combined;
         Ok(())
     }
 }

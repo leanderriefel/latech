@@ -11,6 +11,7 @@ use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::ListCoordinates;
 use super::specials::ShippedSpecial;
 use super::*;
+use crate::pdf_objects::PdfEntries;
 
 mod direction;
 
@@ -35,9 +36,31 @@ struct GraphicsSave {
     transformed: bool,
     origin: Origin,
     point: [i64; 2],
+    literal: bool,
 }
 
 impl ShipoutEffects {
+    fn save_graphics(
+        &mut self,
+        origin: Origin,
+        point: [i64; 2],
+        literal: bool,
+    ) -> Result<(), &'static str> {
+        if self.pdf_saves.len() >= MAX_PDF_GRAPHICS_SAVES {
+            return Err("PDF graphics save depth exceeds 64");
+        }
+        self.pdf_saves
+            .try_reserve(1)
+            .map_err(|_| "could not allocate PDF graphics saves")?;
+        self.pdf_saves.push(GraphicsSave {
+            transformed: self.links.transformed,
+            origin,
+            point,
+            literal,
+        });
+        Ok(())
+    }
+
     fn pdf_graphics(
         &mut self,
         operation: PdfGraphicsOperation,
@@ -45,23 +68,30 @@ impl ShipoutEffects {
         [x, y]: [i64; 2],
     ) -> Result<Option<[i64; 2]>, &'static str> {
         match operation {
-            PdfGraphicsOperation::Save => {
-                if self.pdf_saves.len() >= MAX_PDF_GRAPHICS_SAVES {
-                    return Err("PDF graphics save depth exceeds 64");
-                }
-                self.pdf_saves
-                    .try_reserve(1)
-                    .map_err(|_| "could not allocate PDF graphics saves")?;
-                self.pdf_saves.push(GraphicsSave {
-                    transformed: self.links.transformed,
-                    origin,
-                    point: [x, y],
-                });
+            PdfGraphicsOperation::Literal(literal) => {
+                literal.visit(|op| {
+                    match op {
+                        PdfLiteralOp::Save => self.save_graphics(origin, [x, y], true)?,
+                        PdfLiteralOp::Restore => {
+                            let saved = self
+                                .pdf_saves
+                                .pop()
+                                .filter(|save| save.literal)
+                                .ok_or("unmatched Q in \\pdfliteral")?;
+                            self.links.transformed = saved.transformed;
+                        }
+                        PdfLiteralOp::Matrix(_) => self.links.transformed = true,
+                        _ => {}
+                    }
+                    Ok(())
+                })?;
             }
+            PdfGraphicsOperation::Save => self.save_graphics(origin, [x, y], false)?,
             PdfGraphicsOperation::Restore => {
                 let saved = self
                     .pdf_saves
                     .pop()
+                    .filter(|save| !save.literal)
                     .ok_or("unmatched \\pdfrestore on the shipped page")?;
                 self.links.transformed = saved.transformed;
                 let [saved_x, saved_y] = saved.point;
@@ -110,6 +140,8 @@ pub struct ShippedPage {
     pub pdf_origins_sp: [Option<i64>; 2],
     /// The compression register can change between shipouts.
     pub pdf_stream_compression: PdfStreamCompression,
+    pub pdf_attributes: Option<PdfEntries>,
+    pub pdf_resources: Option<PdfEntries>,
     pdf_precision: PdfPrecision,
     pub origin: Origin,
     magnification: Magnification,
@@ -189,7 +221,7 @@ pub(super) struct State {
     pub(super) output_mode_entry: super::list_diagnostics::ModeEntry,
     suspended_math: Option<super::math_execution::SuspendedMath>,
     pub(super) output_nodes: Vec<BoxNode>,
-    held_insertions: Vec<BoxNode>,
+    pub(super) held_insertions: Vec<BoxNode>,
     build_requested: bool,
     pub(super) prevdepth: i64,
     pub(super) prev_graf: i64,
@@ -657,6 +689,11 @@ impl TexEngine<'_> {
         self.page.output_mode_entry = self.current_mode_entry();
         self.page.output_prevdepth = IGNORE_DEPTH;
         self.page.output_prev_graf = 0;
+        self.trace_token_list(
+            diagnostics::TokenListSource::Parameter(parameters::OUTPUT_ROUTINE),
+            &hook,
+            origin,
+        )?;
         self.begin_group(GroupEntry::Output, origin)?;
         // normal_paragraph uses local internal assignments, independent of globaldefs.
         self.normal_source_paragraph(origin)?;
@@ -864,6 +901,35 @@ impl TexEngine<'_> {
         })
     }
 
+    fn shipout_pdf_entries(
+        &mut self,
+        tokens: &[TexToken],
+        operand: &str,
+    ) -> Result<Option<PdfEntries>, CompileError> {
+        let Some(first) = tokens.first() else {
+            return Ok(None);
+        };
+        let bytes = self.whatsit_bytes(tokens, first.origin)?;
+        PdfEntries::parse_with_budget(&bytes, &mut self.pdf_input_budget, Some(first.origin))
+            .map(Some)
+            .map_err(|detail| {
+                self.source_map
+                    .error(first.origin, format!("{operand}: {detail}"))
+            })
+    }
+
+    fn pdf_page_entries(
+        &mut self,
+        index: u16,
+        operand: &str,
+    ) -> Result<Option<PdfEntries>, CompileError> {
+        // pdfTeX prints the stored token list without expanding it.
+        let Some(tokens) = self.toks.get(&index).cloned() else {
+            return Ok(None);
+        };
+        self.shipout_pdf_entries(&tokens, operand)
+    }
+
     fn ship_source_box(&mut self, value: Rc<TexBox>, origin: Origin) -> Result<(), CompileError> {
         let value = self.snapshot_alignment_box(value, origin)?;
         if self.page.shipped.len() >= MAX_SHIPOUTS {
@@ -907,14 +973,21 @@ impl TexEngine<'_> {
         } else {
             value
         };
-        let initial_color = if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
-            PdfColor::default()
-        } else {
-            self.page
-                .colors
-                .page_start()
-                .map_err(|msg| self.source_map.error(origin, msg))?
-        };
+        let (initial_color, pdf_attributes, pdf_resources) =
+            if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+                (PdfColor::default(), None, None)
+            } else {
+                let color = self
+                    .page
+                    .colors
+                    .page_start()
+                    .map_err(|msg| self.source_map.error(origin, msg))?;
+                (
+                    color,
+                    self.pdf_page_entries(parameters::PDF_PAGE_ATTR, r"\pdfpageattr")?,
+                    self.pdf_page_entries(parameters::PDF_PAGE_RESOURCES, r"\pdfpageresources")?,
+                )
+            };
         let margin = self
             .measurement_value(RegisterKind::Dimen, parameters::PDF_LINK_MARGIN)
             .width;
@@ -927,7 +1000,11 @@ impl TexEngine<'_> {
         if let Some(saved) = effects.pdf_saves.last() {
             return Err(self.source_map.error(
                 saved.origin,
-                "unmatched \\pdfsave at the end of the shipped page",
+                if saved.literal {
+                    "unmatched q in \\pdfliteral at the end of the shipped page"
+                } else {
+                    "unmatched \\pdfsave at the end of the shipped page"
+                },
             ));
         }
         for form in effects.forms {
@@ -944,6 +1021,8 @@ impl TexEngine<'_> {
             pdf_page_dimensions_sp,
             pdf_origins_sp,
             pdf_stream_compression,
+            pdf_attributes,
+            pdf_resources,
             pdf_precision,
             magnification,
             width_sp: value.width,
@@ -962,20 +1041,21 @@ impl TexEngine<'_> {
     // pdfTeX processes a form's deferred writes after the enclosing page's
     // list, once per form even when its reference is copied or repeated.
     pub(super) fn ship_pdf_form(&mut self, index: usize, depth: usize) -> Result<(), CompileError> {
-        let Some((image, value)) = self.images.take_form(index) else {
+        let Some((image, mut form)) = self.images.take_form(index) else {
             return Ok(());
         };
         if depth >= shipout::MAX_FORM_DEPTH {
             return Err(self
                 .source_map
-                .error(value.origin, "PDF form nesting limit exceeded"));
+                .error(form.origin, "PDF form nesting limit exceeded"));
         }
-        let value = if self.boxes.has_direction_nodes {
-            direction::visual_page(value, &mut self.page.direction_work)
-                .map_err(|(origin, message)| self.source_map.error(origin, message))?
-        } else {
-            value
-        };
+        if self.boxes.has_direction_nodes {
+            form.value = direction::visual_page(form.value, &mut self.page.direction_work)
+                .map_err(|(origin, message)| self.source_map.error(origin, message))?;
+        }
+        let value = &form.value;
+        let pdf_attributes = self.shipout_pdf_entries(&form.attributes, r"\pdfxform attr")?;
+        let pdf_resources = self.shipout_pdf_entries(&form.resources, r"\pdfxform resources")?;
         self.shipout_precision(true);
         let compression = self.pdf_stream_compression();
         compression
@@ -989,17 +1069,29 @@ impl TexEngine<'_> {
             .colors
             .begin_form()
             .map_err(|error| self.source_map.error(value.origin, error))?;
-        self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
+        self.execute_shipout_nodes(value, [0, value.height], 0, &mut effects, false)?;
         if let Some(saved) = effects.pdf_saves.last() {
-            return Err(self
-                .source_map
-                .error(saved.origin, "unmatched \\pdfsave at the end of a PDF form"));
+            return Err(self.source_map.error(
+                saved.origin,
+                if saved.literal {
+                    "unmatched q in \\pdfliteral at the end of a PDF form"
+                } else {
+                    "unmatched \\pdfsave at the end of a PDF form"
+                },
+            ));
         }
         for form in effects.forms {
             self.ship_pdf_form(form, depth + 1)?;
         }
-        let form = ShippedForm::from_box(&value, &effects.specials, &effects.colors, compression)
-            .map_err(|error| self.source_map.error(error.origin, error.message))?;
+        let form = ShippedForm::from_box(
+            &form,
+            &effects.specials,
+            &effects.colors,
+            compression,
+            pdf_attributes,
+            pdf_resources,
+        )
+        .map_err(|error| self.source_map.error(error.origin, error.message))?;
         image.finish_form(form);
         Ok(())
     }
@@ -1049,6 +1141,10 @@ impl TexEngine<'_> {
                             .error(value.origin, "could not allocate shipped special list")
                     })?;
                     effects.specials.push(special);
+                    0
+                }
+                BoxNode::PdfObject { id, origin } => {
+                    self.ship_pdf_object(*id, *origin)?;
                     0
                 }
                 BoxNode::PdfLink { origin, .. } if effects.is_form => {
@@ -1103,7 +1199,25 @@ impl TexEngine<'_> {
                                 .error(*origin, "unfinished PDF graphics operand at shipout"));
                         }
                         PdfGraphicsOperand::Direct(result) => {
-                            result.map_err(|err| self.source_map.error(*origin, err.message()))?
+                            if let Ok(PdfGraphicsOperation::Literal(literal)) = result {
+                                if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _)))
+                                {
+                                    return Err(self
+                                        .source_map
+                                        .error(*origin, "PDF literal reached DVI shipout"));
+                                }
+                                let len = literal.text().len();
+                                if len
+                                    > specials::MAX_JOB_SPECIAL_BYTES
+                                        .saturating_sub(self.page.special_bytes)
+                                {
+                                    return Err(self.source_map.error(*origin, "shipped special and PDF literal byte budget exceeded (16 MiB)"));
+                                }
+                                self.page.special_bytes += len;
+                            }
+                            result
+                                .clone()
+                                .map_err(|err| self.source_map.error(*origin, err.message()))?
                         }
                         PdfGraphicsOperand::Color(node) => {
                             if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {

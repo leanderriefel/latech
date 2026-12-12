@@ -5,7 +5,9 @@ use super::{Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 
 pub(super) mod color;
+mod literal;
 pub use color::{PdfColor, PdfDeviceColor};
+pub use literal::{PdfLiteral, PdfLiteralMode, PdfLiteralOp};
 
 const MAX_MATRIX_TOKENS: usize = 256;
 
@@ -31,12 +33,13 @@ impl PdfTransform {
 }
 
 /// A positioned native PDF graphics-state operation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PdfGraphicsOperation {
     Save,
     SetMatrix(PdfTransform),
     Restore,
     Color(PdfColor),
+    Literal(PdfLiteral),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,6 +48,7 @@ pub(super) enum Command {
     SetMatrix,
     Restore,
     ColorStack,
+    Literal,
 }
 
 impl Command {
@@ -54,6 +58,7 @@ impl Command {
             Self::SetMatrix => "pdfsetmatrix",
             Self::Restore => "pdfrestore",
             Self::ColorStack => "pdfcolorstack",
+            Self::Literal => "pdfliteral",
         }
     }
 }
@@ -89,6 +94,7 @@ impl TexEngine<'_> {
             Command::SetMatrix,
             Command::Restore,
             Command::ColorStack,
+            Command::Literal,
         ] {
             let id = self.intern(command.name());
             let primitive = Primitive::PdfGraphics(command);
@@ -113,6 +119,7 @@ impl TexEngine<'_> {
             Command::Save => PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Save)),
             Command::SetMatrix => PdfGraphicsOperand::Scanning,
             Command::Restore => PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Restore)),
+            Command::Literal => return self.execute_literal(origin),
             Command::ColorStack => return self.execute_color_stack(origin),
         };
         self.append_pdf_graphics(operation, origin)?;
@@ -212,6 +219,7 @@ pub(crate) fn encode(writer: &mut Encoder, operation: &PdfGraphicsOperand) -> Re
             Ok(())
         }
         Ok(PdfGraphicsOperation::Restore) => writer.u8(2),
+        Ok(PdfGraphicsOperation::Literal(literal)) => literal.encode(writer),
         Ok(PdfGraphicsOperation::Color(_)) => Err("unexpected resolved color in saved box".into()),
         Err(MatrixError::Syntax) => writer.u8(3),
         Err(MatrixError::Range) => writer.u8(4),
@@ -235,6 +243,7 @@ pub(crate) fn decode(reader: &mut Decoder<'_>) -> Result<PdfGraphicsOperand, Str
         3 => Err(MatrixError::Syntax),
         4 => Err(MatrixError::Range),
         5 => return color::Node::decode(reader).map(PdfGraphicsOperand::Color),
+        6 => Ok(PdfGraphicsOperation::Literal(PdfLiteral::decode(reader)?)),
         _ => return reader.fail("invalid PDF graphics operation"),
     }))
 }

@@ -380,6 +380,9 @@ impl TexEngine<'_> {
                     Some(Primitive::Image(super::images::Command::RegisterForm)) => {
                         self.register_pdf_form(next.origin, true)
                     }
+                    Some(Primitive::Image(super::images::Command::RegisterObject)) => {
+                        self.register_pdf_object(next.origin, true)
+                    }
                     _ => {
                         self.unread(next);
                         self.lookahead_frozen = frozen;
@@ -1094,6 +1097,11 @@ impl TexEngine<'_> {
                             .frames
                             .push(InputFrame::EndWrite(WriteEnd::Closing(origin)));
                         engine.prepare_replay(origin)?;
+                        engine.trace_token_list(
+                            super::diagnostics::TokenListSource::Write,
+                            tokens,
+                            origin,
+                        )?;
                         engine.frames.push(InputFrame::Write {
                             tokens: Rc::clone(tokens),
                             index: 0,

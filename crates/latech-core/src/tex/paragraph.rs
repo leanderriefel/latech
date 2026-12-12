@@ -527,23 +527,29 @@ impl TexEngine<'_> {
         if indent {
             self.append_paragraph_indent(origin)?;
         }
-        self.extra_replay_shared(self.tok_value(EVERY_PAR), false, origin)
+        self.replay_token_hook(EVERY_PAR, origin)
     }
 
-    pub(super) fn recover_restricted_vertical(
+    pub(super) fn head_for_vertical_mode(
         &mut self,
         token: TexToken,
-        rule: bool,
+        primitive: Primitive,
     ) -> Result<bool, CompileError> {
-        if let Some(recovery) = self.runtime.active_error_recovery()
-            && !self.in_source_math()
-            && self
-                .boxes
-                .active
-                .last()
-                .is_some_and(|b| b.kind == BoxKind::Horizontal && !b.paragraph)
+        let mode = self.semantic_mode();
+        if mode == boxes::SemanticMode::Horizontal {
+            // A redefined \par may even take the backed-up command as an argument.
+            self.back_input(token)?;
+            let par = TexToken {
+                kind: TexTokenKind::Control(self.intern("par")),
+                origin: token.origin,
+            };
+            self.push_replay(vec![par], false, token.origin)?;
+            return Ok(true);
+        }
+        if mode == boxes::SemanticMode::RestrictedHorizontal
+            && let Some(recovery) = self.runtime.active_error_recovery()
         {
-            if rule {
+            if primitive == Primitive::Box(Command::Hrule) {
                 self.report_restricted_hrule(recovery, token.origin)?;
                 return Ok(true);
             }
@@ -565,18 +571,11 @@ impl TexEngine<'_> {
             return Ok(false);
         }
         let primitive = self.primitive_meaning(token.kind);
-        if primitive.is_some_and(Primitive::requires_vertical_mode) {
-            if self.in_source_paragraph() {
-                self.back_input(token)?;
-                self.finish_source_paragraph(token.origin)?;
-                return Ok(true);
-            }
-            if self.recover_restricted_vertical(
-                token,
-                primitive == Some(Primitive::Box(Command::Hrule)),
-            )? {
-                return Ok(true);
-            }
+        if let Some(command) = primitive
+            && command.requires_vertical_mode()
+            && self.head_for_vertical_mode(token, command)?
+        {
+            return Ok(true);
         }
         if !typesets {
             return Ok(false);

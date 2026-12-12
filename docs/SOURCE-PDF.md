@@ -254,7 +254,8 @@ paper dimensions from the shipped box and driver offsets.
 ## Set the PDF version
 
 Assign `\pdfminorversion` a value from `4` through `7` to select the exact
-native PDF version. Set it before the first PDF shipout or `\pdfximage`.
+native PDF version. Set it before the first PDF shipout, `\pdfximage`,
+`\immediate\pdfobj`, or `\immediate\pdfxform`.
 Latech checks the value at later output operations and when it finishes the
 document. A saved format retains the assignment. With no assignment, the
 register reads as `4`. Unless the source requests object streams, the writer
@@ -290,7 +291,7 @@ remain unsupported.
 
 ## Compress PDF output
 
-Set both controls before the first shipout or `\pdfximage`. This example
+Set both controls before the first PDF output operation. This example
 writes a PDF 1.7 page with compressed page data, an object stream, and a
 cross-reference stream.
 
@@ -325,6 +326,84 @@ after 100 members and use the level of their last member. Final partial
 batches and the cross-reference stream use the end-of-job level. The
 number of objects emitted per page can differ from pdfTeX, so a change
 mid-document can affect a different batch.
+
+## Draw with TikZ and PGF
+
+With TeX Live 2026 on your path, try the [velocity graph](../examples/source-latex/tikz.tex).
+
+```powershell
+latech build examples/source-latex/tikz.tex -o trip.pdf
+```
+
+Latech executes the installed `standalone` class, TikZ and PGF. The example
+uses two shaded triangles to show how a round trip can have zero displacement
+and a distance of 16 metres. The PDF contains vector paths and selectable
+text. If you supply your own `.ltf`, [capture it again](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format)
+to include the new PDF primitives.
+
+The graph matched pdfLaTeX at 72, 144, 216 and 300 dpi. Another 18 examples
+using `article` and `standalone` matched at 144 dpi in page geometry,
+extracted text and pixels. They covered PGF paths, labeled nodes and arrows,
+scaled and rotated scopes, a PGFPlots graph, an electrical circuit, shading,
+patterns, opacity and transparency groups.
+
+The native writer accepts positioned, `direct` and `page` forms of
+`\pdfliteral` for paths, clipping, color, line styles, graphics state and
+coordinate transforms. It checks named graphics states, shadings and
+pattern selections against the page or form resources. Unsupported
+operators and missing resources produce errors. Use TeX for labels.
+Raw PDF text operators and arbitrary PDF programs are outside the literal
+grammar. A soft mask can paint on a page or within a form. Its target
+must be a transparency group. Luminosity masks need a device color space.
+A mask group and the forms it paints cannot activate another mask.
+Externalization through shell commands is unavailable.
+
+Classic DVI cannot encode shipped PDF forms, objects, page attributes or
+resources. The DVI command reports their source location and leaves the
+previous output intact.
+
+## Add PDF objects and page resources
+
+Use the native backend with `--pdftex-compat` or a format built with that
+option. This example registers an extended graphics state and rotates the
+page. Declaring the resource alone leaves the rule opaque.
+
+```tex
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfobj reserveobjnum
+\edef\state{\the\pdflastobj}
+\pdfobj useobjnum \state {<< /Type /ExtGState /ca .75 >>}
+\def\space{ }
+\edef\setup{\pdfpageresources={/ExtGState << /Fade \state\space 0 R >>}}
+\setup
+\pdfpageattr={/Rotate 90}
+\shipout\hbox{\pdfrefobj\state\vrule width20bp height10bp depth0pt}
+\end
+```
+
+`\pdfobj reserveobjnum` reserves a number. `\pdflastobj` returns the latest
+object number. Define the reserved object with `\pdfobj useobjnum`. A shipped
+`\pdfrefobj` writes a deferred object once. Use `\immediate\pdfobj` to write
+it at definition time. A dictionary reference alone cannot trigger a
+deferred object or form.
+
+`\pdfobj` takes one PDF value. Use `\pdfobj stream {data}` to generate a
+stream. Put `attr {...}` before the data to supply stream dictionary
+entries. Use `file {path}` in place of the value or data to read bytes
+from a file. Latech calculates `/Length` for generated streams. With Flate
+compression enabled, explicit `/Filter` or `/DecodeParms` entries cause
+an error. Latech does not interpret commands inside user-supplied streams.
+
+`\pdfpageattr` and `\pdfpageresources` supply dictionary entries without
+the outer `<< >>`. Shipout reads the stored tokens without expanding them.
+The example uses `\edef` to insert the number before assignment. Objects,
+images, and forms share a limit of 4,096 registrations per job. Latech maps
+`n 0 R` references to the final numbers of emitted objects, registered
+images, and shipped forms. It preserves strings and stream data. Unknown
+numbers, nonzero generations, duplicate keys, and conflicts with generated
+entries fail. For example, a custom `/XObject` dictionary cannot replace
+one the writer needs for an image on the same page.
 
 ## Place a PNG or JPEG image
 
@@ -451,8 +530,12 @@ precedence. With a fresh pdfTeX-compatible format, `viewport,clip` and
 identifies the resulting form and `\pdfrefxform` inserts a reference.
 Copies reuse the same stream with its own fonts, images, bounding box and
 color state. The handle is local to the job and can differ from the final
-PDF object number. Custom `attr` and `resources` operands and links inside
-forms remain unsupported.
+PDF object number. Use `\pdfxform attr {...} resources {...} 0` to add
+dictionary entries to the form and its local resources for box 0. Both
+operands are optional. The
+[object and resource rules](#add-pdf-objects-and-page-resources) also
+apply to forms. Use `\immediate\pdfxform` when a dictionary provides
+the only reference to the form. Links inside forms remain unsupported.
 
 Supply the font programs and grant the document's auxiliary outputs when
 running `source-pdf`.
@@ -526,8 +609,14 @@ Generated outputs remain bounded text/`^^` output, not arbitrary binary writes.
 ## Explicit dvips resources and native procedure transport
 
 LaTeX uses `\special{}` as an empty marker for link targets in vertical mode.
-The default PDF backend paints nothing for zero-byte specials and rejects
-nonempty specials. DVI retains the exact bytes in both cases.
+The native PDF backend paints nothing for empty specials. It validates dvips
+`papersize=width,height` declarations and warns once per document that they have
+no effect on native PDF dimensions. For example, `standalone` sets
+`\pdfpagewidth` and `\pdfpageheight` before emitting a matching special.
+Native PDF uses those registers even if the special gives a different size.
+Malformed declarations and other nonempty specials remain errors.
+DVI retains the original special bytes.
+
 Select `--backend dvips` to execute
 PostScript resources and transport supported graphics into the native PDF writer.
 The renderer resolves `tex.pro`, `special.pro`, `color.pro`, and headers requested
@@ -586,7 +675,7 @@ is rejected instead of being appended to that already submitted native page.
 The `ps::` positioning variants, `plotfile`, and shell-command specials are
 unsupported.
 
-When no paper dimensions are configured, the last shipped
+With `--backend dvips` and no configured dimensions, the last shipped
 `papersize=width,height` special sets the size of every page. This is the
 special emitted by the stock `geometry` package with its `dvips` driver.
 If either axis is configured, every declaration must match the configured pair,

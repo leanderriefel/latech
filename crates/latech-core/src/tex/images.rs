@@ -1,6 +1,8 @@
-use super::boxes::{BoxNode, TexBox};
+use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
 use super::parameters::PDF_IMAGE_RESOLUTION;
+use super::pdf_objects::{Object, ShippedPdfObject};
+use super::shipout::PendingForm;
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
 use crate::pdf_input::{PageAttributes, PageBox, PageRequest, PdfInput};
 use crate::{BinaryInputSource, BinarySource, CompileError, Origin, RasterImage, SourceImage};
@@ -9,7 +11,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-const MAX_IMAGES: usize = 4096;
+pub(super) const MAX_REGISTRATIONS: usize = 4096;
 const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_STRING_BYTES: usize = 4096;
 const SP_PER_100_INCH: i64 = 473_628_672;
@@ -22,6 +24,8 @@ pub(super) enum Command {
     Reference,
     RegisterForm,
     ReferenceForm,
+    RegisterObject,
+    ReferenceObject,
     Integer(ImageInteger),
 }
 
@@ -30,6 +34,7 @@ pub(super) enum ImageInteger {
     Last,
     Pages,
     LastForm,
+    LastObject,
 }
 
 impl ImageInteger {
@@ -38,6 +43,7 @@ impl ImageInteger {
             Self::Last => "pdflastximage",
             Self::Pages => "pdflastximagepages",
             Self::LastForm => "pdflastxform",
+            Self::LastObject => "pdflastobj",
         }
     }
 }
@@ -47,12 +53,21 @@ enum LoadedImage {
     Pdf(Box<PdfInput>),
 }
 
+// TeX numbers all three kinds of registration in the same one-based namespace.
+pub(super) enum Registration {
+    Graphic(Rc<RegisteredImage>),
+    Object(Object),
+}
+
 #[derive(Default)]
 pub(super) struct State {
-    registered: Vec<Rc<RegisteredImage>>,
+    pub(super) registered: Vec<Registration>,
+    pub(super) shipped_objects: Vec<ShippedPdfObject>,
+    pub(super) object_tokens: usize,
+    pub(super) last_object: u32,
     // Keep unshipped boxes outside reference nodes so a long chain of unused
     // forms cannot build a recursive ownership tree.
-    pending_forms: HashMap<usize, Rc<TexBox>>,
+    pending_forms: HashMap<usize, PendingForm>,
     loaded: HashMap<String, LoadedImage>,
     decoded_bytes: usize,
     last_pages: u32,
@@ -66,6 +81,7 @@ impl State {
             ImageInteger::Last => self.last_image as i64,
             ImageInteger::Pages => i64::from(self.last_pages),
             ImageInteger::LastForm => self.last_form as i64,
+            ImageInteger::LastObject => i64::from(self.last_object),
         }
     }
 
@@ -73,9 +89,12 @@ impl State {
         !self.registered.is_empty()
     }
 
-    pub(super) fn take_form(&mut self, index: usize) -> Option<(Rc<RegisteredImage>, Rc<TexBox>)> {
+    pub(super) fn take_form(&mut self, index: usize) -> Option<(Rc<RegisteredImage>, PendingForm)> {
+        let Registration::Graphic(image) = self.registered.get(index)? else {
+            return None;
+        };
         let value = self.pending_forms.remove(&index)?;
-        Some((Rc::clone(&self.registered[index]), value))
+        Some((Rc::clone(image), value))
     }
 }
 
@@ -128,6 +147,19 @@ impl RegisteredImage {
 }
 
 impl TexEngine<'_> {
+    pub fn shipped_pdf_graphics(&self) -> impl Iterator<Item = (u32, SourceImage)> {
+        self.images
+            .registered
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let Registration::Graphic(image) = entry else {
+                    return None;
+                };
+                Some((index as u32 + 1, image.shipped()?))
+            })
+    }
+
     pub(super) fn register_image_primitives(&mut self) {
         for (name, command) in [
             ("pdfximage", Command::Register),
@@ -161,6 +193,8 @@ impl TexEngine<'_> {
                 self.register_image(origin)
             }
             Command::RegisterForm => self.register_pdf_form(origin, false),
+            Command::RegisterObject => self.register_pdf_object(origin, false),
+            Command::ReferenceObject => self.reference_pdf_object(origin),
             Command::Reference | Command::ReferenceForm => {
                 let form = command == Command::ReferenceForm;
                 let (name, kind) = if form {
@@ -174,8 +208,12 @@ impl TexEngine<'_> {
                     .checked_sub(1)
                     .and_then(|index| usize::try_from(index).ok())
                     .and_then(|index| self.images.registered.get(index))
-                    .filter(|image| image.is_form() == form)
-                    .cloned()
+                    .and_then(|entry| match entry {
+                        Registration::Graphic(image) if image.is_form() == form => {
+                            Some(Rc::clone(image))
+                        }
+                        _ => None,
+                    })
                     .ok_or_else(|| {
                         self.source_map
                             .error(origin, format!("no {kind} registered for \\{name} {id}"))
@@ -200,13 +238,17 @@ impl TexEngine<'_> {
         immediate: bool,
     ) -> Result<(), CompileError> {
         self.check_pdf_output("pdfxform", origin)?;
-        if self.measurement_keyword("attr", origin)?
-            || self.measurement_keyword("resources", origin)?
-        {
-            return Err(self
-                .source_map
-                .error(origin, r"\pdfxform attr and resources are unsupported"));
-        }
+        self.retain_special_trace(origin, origin)?;
+        let attributes = if self.measurement_keyword("attr", origin)? {
+            self.scan_pdf_object_tokens(origin, r"\pdfxform attr")?
+        } else {
+            Vec::new()
+        };
+        let resources = if self.measurement_keyword("resources", origin)? {
+            self.scan_pdf_object_tokens(origin, r"\pdfxform resources")?
+        } else {
+            Vec::new()
+        };
         let register = self.read_box_index(origin)?;
         let value = self.extract_box(register, false).ok_or_else(|| {
             self.source_map
@@ -214,7 +256,7 @@ impl TexEngine<'_> {
         })?;
         let value = self.snapshot_alignment_box(value, origin)?;
         let index = self.images.registered.len();
-        if index >= MAX_IMAGES {
+        if index >= MAX_REGISTRATIONS {
             return Err(self
                 .source_map
                 .error(origin, "PDF image and form registration limit exceeded"));
@@ -227,16 +269,26 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "could not retain PDF form box")
         })?;
-        self.images.registered.push(Rc::new(RegisteredImage {
-            graphic: Graphic::Form {
-                index,
-                shipped: OnceCell::new(),
+        self.images
+            .registered
+            .push(Registration::Graphic(Rc::new(RegisteredImage {
+                graphic: Graphic::Form {
+                    index,
+                    shipped: OnceCell::new(),
+                },
+                width: value.width,
+                height: value.height,
+                depth: value.depth,
+            })));
+        self.images.pending_forms.insert(
+            index,
+            PendingForm {
+                value,
+                origin,
+                attributes: attributes.into_boxed_slice(),
+                resources: resources.into_boxed_slice(),
             },
-            width: value.width,
-            height: value.height,
-            depth: value.depth,
-        }));
-        self.images.pending_forms.insert(index, value);
+        );
         self.images.last_form = index + 1;
         if immediate {
             self.start_pdf_output(origin)?;
@@ -247,7 +299,7 @@ impl TexEngine<'_> {
     }
 
     fn register_image(&mut self, origin: Origin) -> Result<(), CompileError> {
-        if self.images.registered.len() == MAX_IMAGES {
+        if self.images.registered.len() >= MAX_REGISTRATIONS {
             return Err(self
                 .source_map
                 .error(origin, "image registration limit exceeded"));
@@ -371,12 +423,14 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "could not allocate image registration")
         })?;
-        self.images.registered.push(Rc::new(RegisteredImage {
-            graphic: Graphic::Image(graphic),
-            width,
-            height,
-            depth,
-        }));
+        self.images
+            .registered
+            .push(Registration::Graphic(Rc::new(RegisteredImage {
+                graphic: Graphic::Image(graphic),
+                width,
+                height,
+                depth,
+            })));
         self.images.last_image = self.images.registered.len();
         self.images.last_pages = pages;
         Ok(())
@@ -452,7 +506,7 @@ impl TexEngine<'_> {
         if self.images.loaded.contains_key(&loaded.path) {
             return Ok(loaded.path);
         }
-        self.record_image_input(&loaded, origin)?;
+        self.record_pdf_input(&loaded, "image", origin)?;
         let pdf = loaded.data.starts_with(b"%PDF-")
             || (requested
                 .rsplit_once('.')
@@ -485,9 +539,10 @@ impl TexEngine<'_> {
         Ok(loaded.path)
     }
 
-    fn record_image_input(
+    pub(super) fn record_pdf_input(
         &mut self,
         input: &BinaryInputSource,
+        kind: &str,
         origin: Origin,
     ) -> Result<(), CompileError> {
         let map = &mut self.source_map;
@@ -507,7 +562,7 @@ impl TexEngine<'_> {
             len
         };
         if charge > super::MAX_INPUT_BYTES.saturating_sub(self.input_bytes) {
-            return Err(map.error(origin, "image binary input byte budget exceeded"));
+            return Err(map.error(origin, format!("{kind} binary input byte budget exceeded")));
         }
         let source = BinarySource {
             path: input.path.clone(),
@@ -521,9 +576,12 @@ impl TexEngine<'_> {
             if map.binary_sources.len() >= super::MAX_BINARY_INPUT_FILES {
                 return Err(map.error(origin, "binary input file count exceeded"));
             }
-            map.binary_sources
-                .try_reserve(1)
-                .map_err(|_| map.error(origin, "could not allocate image input provenance"))?;
+            map.binary_sources.try_reserve(1).map_err(|_| {
+                map.error(
+                    origin,
+                    format!("could not allocate {kind} input provenance"),
+                )
+            })?;
             map.binary_sources.push(source);
         }
         self.input_bytes += charge;

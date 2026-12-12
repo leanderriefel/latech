@@ -3,6 +3,7 @@ mod filters;
 mod form;
 mod info;
 pub(crate) mod links;
+pub mod objects;
 mod page;
 mod syntax;
 mod xref;
@@ -36,12 +37,21 @@ pub enum SourceImage {
 
 #[derive(Default)]
 pub(crate) struct Budget {
+    object_input: usize,
     retained: usize,
     decoded: usize,
     expanded: usize,
 }
 
 impl Budget {
+    fn object_syntax<'a>(&mut self, bytes: &'a [u8]) -> PdfResult<Syntax<'a>> {
+        if bytes.len() > MAX_JOB_STRUCTURE_BYTES - self.object_input {
+            return Err("PDF object input byte budget exceeded".into());
+        }
+        self.object_input += bytes.len();
+        Ok(Syntax::new(bytes, 0))
+    }
+
     fn retain(&mut self, bytes: usize) -> PdfResult<()> {
         if bytes > MAX_JOB_STRUCTURE_BYTES - self.retained {
             return Err("PDF object and resource budget exceeded".into());
@@ -64,7 +74,7 @@ impl Budget {
 
     fn expand(&mut self, bytes: usize) -> PdfResult<()> {
         if bytes > MAX_JOB_EXPANDED_BYTES - self.expanded {
-            return Err("PDF imported object output budget exceeded".into());
+            return Err("PDF object output budget exceeded".into());
         }
         self.expanded += bytes;
         Ok(())

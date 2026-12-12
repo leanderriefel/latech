@@ -4,6 +4,7 @@ use super::boxes::{BoxKind, BoxNode, Builder, GlueKind, GlueSign, KernKind, Sema
 use super::diagnostics::MAX_DIAGNOSTIC_BYTES;
 use super::dimensions::{Glue, print_scaled};
 use super::leaders::{LeaderBody, LeaderKind};
+use super::page_break::{AWFUL_BAD, PageActivity, PageTrace};
 use super::paragraph::Language;
 use super::parameters::{SHOW_BOX_BREADTH, SHOW_BOX_DEPTH};
 use super::primitives::Command;
@@ -18,6 +19,68 @@ pub(super) mod paragraph;
 
 const MAX_DISPLAY_DEPTH: i64 = 64;
 const TOKEN_PREVIEW_BYTES: usize = 79;
+
+fn write_page_totals(out: &mut impl Write, dimension: impl Fn(usize) -> i64) -> fmt::Result {
+    out.write_str(&print_scaled(dimension(1)))?;
+    for (index, unit) in [(2, ""), (3, "fil"), (4, "fill"), (5, "filll"), (6, "")] {
+        let value = dimension(index);
+        if value != 0 {
+            let sign = if index == 6 { "minus" } else { "plus" };
+            write!(out, " {sign} {}{unit}", print_scaled(value))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_page_cost(out: &mut impl Write, value: i64) -> fmt::Result {
+    if value == AWFUL_BAD {
+        out.write_char('*')
+    } else {
+        write!(out, "{value}")
+    }
+}
+
+impl fmt::Display for PageTrace<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Specs { goal, max_depth } => write!(
+                out,
+                "%% goal height={}, max depth={}",
+                print_scaled(goal),
+                print_scaled(max_depth),
+            ),
+            Self::Break {
+                so_far,
+                badness,
+                penalty,
+                cost,
+                best,
+            } => {
+                out.write_str("% t=")?;
+                write_page_totals(out, |index| so_far[index])?;
+                write!(out, " g={} b=", print_scaled(so_far[0]))?;
+                write_page_cost(out, badness)?;
+                write!(out, " p={penalty} c=")?;
+                write_page_cost(out, cost)?;
+                if best {
+                    out.write_char('#')?;
+                }
+                Ok(())
+            }
+            Self::Split {
+                class,
+                target,
+                accepted,
+                penalty,
+            } => write!(
+                out,
+                "% split{class} to {},{} p={penalty}",
+                print_scaled(target),
+                print_scaled(accepted),
+            ),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum ModeEntry {
@@ -155,7 +218,12 @@ impl TexEngine<'_> {
         let result = if let Some(index) = index {
             display.register(index)
         } else {
-            display.activities()
+            let page = self
+                .page
+                .builder
+                .activity_lists(|class| self.count_value(u16::from(class)), origin)
+                .map_err(|error| self.source_map.error(error.origin, error.message))?;
+            display.activities(page)
         };
         result.map_err(|_| {
             self.source_map
@@ -287,7 +355,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         }
     }
 
-    fn activities(&mut self) -> fmt::Result {
+    fn activities(&mut self, activity: PageActivity<'_>) -> fmt::Result {
         for list in self.engine.math.activities() {
             self.math_activity(list)?;
         }
@@ -321,29 +389,39 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
             self.builder(builder, languages.next().copied())?;
         }
         self.mode(SemanticMode::Vertical, ModeEntry::Outer, None)?;
-        let (page, pending) = self.engine.page.builder.activity_lists();
+        let page = if in_output {
+            self.engine.page.held_insertions.as_slice()
+        } else {
+            activity.page
+        };
         if !page.is_empty() {
             self.write_str("\n### current page:")?;
+            if in_output {
+                self.write_str(" (held over for next output)")?;
+            }
             self.nodes(page)?;
-            let dimension = |index| {
-                self.engine
-                    .page
-                    .builder
-                    .dimension(index, self.engine.page.output_active)
-            };
-            write!(self, "\ntotal height {}", print_scaled(dimension(1)))?;
-            for (index, unit) in [(2, ""), (3, "fil"), (4, "fill"), (5, "filll"), (6, "")] {
-                let value = dimension(index);
-                if value != 0 {
-                    let sign = if index == 6 { "minus" } else { "plus" };
-                    write!(self, " {sign} {}{unit}", print_scaled(value))?;
+            if let Some(totals) = activity.totals {
+                self.write_str("\ntotal height ")?;
+                write_page_totals(self, |index| totals[index])?;
+                write!(self, "\n goal height {}", print_scaled(totals[0]))?;
+                for insertion in activity.insertions {
+                    self.write_char('\n')?;
+                    self.escaped("insert")?;
+                    write!(
+                        self,
+                        "{} adds {}",
+                        insertion.class,
+                        print_scaled(insertion.added)
+                    )?;
+                    if let Some(ordinal) = insertion.split {
+                        write!(self, ", #{ordinal} might split")?;
+                    }
                 }
             }
-            write!(self, "\n goal height {}", print_scaled(dimension(0)))?;
         }
-        if !pending.is_empty() {
+        if !activity.pending.is_empty() {
             self.write_str("\n### recent contributions:")?;
-            self.nodes(pending)?;
+            self.nodes(activity.pending)?;
         }
         self.vertical_aux(self.engine.page.prevdepth, self.engine.page.prev_graf)
     }
@@ -710,11 +788,41 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                     print_scaled(image.width)
                 )
             }
+            BoxNode::PdfObject { id, .. } => {
+                self.escaped("pdfrefobj")?;
+                let Some(body) = self.engine.pdf_object_tokens(*id) else {
+                    self.write_char('{')?;
+                    self.escaped("CLOBBERED.")?;
+                    return self.write_char('}');
+                };
+                if let Some(attrs) = &body.stream {
+                    if !attrs.is_empty() {
+                        self.write_str(" attr")?;
+                        self.tokens(attrs)?;
+                    }
+                    self.write_str(" stream")?;
+                }
+                if body.file {
+                    self.write_str(" file")?;
+                }
+                self.tokens(&body.tokens)
+            }
             BoxNode::PdfLink { operation, .. } => self.escaped(operation.command().name()),
             BoxNode::PdfGraphics { operation, .. } => {
                 use super::pdf_graphics::{PdfGraphicsOperand, color::Action};
                 match operation {
                     PdfGraphicsOperand::Scanning => self.escaped("pdfgraphics"),
+                    PdfGraphicsOperand::Direct(Ok(super::PdfGraphicsOperation::Literal(
+                        literal,
+                    ))) => {
+                        self.escaped("pdfliteral")?;
+                        self.write_str(match literal.mode() {
+                            super::PdfLiteralMode::Positioned => "",
+                            super::PdfLiteralMode::Page => " page",
+                            super::PdfLiteralMode::Direct => " direct",
+                        })?;
+                        write!(self, "{{{}}}", literal.text())
+                    }
                     PdfGraphicsOperand::Direct(operation) => {
                         self.escaped("pdfgraphics ")?;
                         write!(self, "{operation:?}")

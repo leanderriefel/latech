@@ -186,6 +186,14 @@ In that profile the worker
 executes the saved kernel and paints its shipouts with the Rust PDF backend.
 Its build details identify the format and the chosen renderer.
 
+For [TikZ and PGF](SOURCE-PDF.md#draw-with-tikz-and-pgf), use a fresh
+pdfTeX-compatible format and include the package sources, drivers, font
+metrics and font programs in the bundle. Browsers cannot search your TeX
+Live installation. In a local check, Chrome and Node produced the same
+PDF bytes for two labeled nodes joined by an arrow. The labels remained
+selectable and the paths remained vector graphics. Ten Node examples
+matched pdfLaTeX at 144 dpi, including patterns and transparency groups.
+
 By default, the bundle lasts until you reload or close the page. To keep a
 copy, choose **Change bundle** and **Save current bundle**. Workbench copies
 the manifest, format, and referenced resources into IndexedDB. Other files in

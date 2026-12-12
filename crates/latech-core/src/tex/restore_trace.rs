@@ -42,12 +42,7 @@ impl TexEngine<'_> {
                 format!("{name}={}", self.count_value(index))
             }
             SavedKey::Toks(index) => {
-                let name =
-                    self.equivalent_name(&escape, "toks", index, |primitive| match primitive {
-                        Primitive::Parameter(command) => command.token_index() == Some(index),
-                        Primitive::Box(command) => command.token_parameter() == Some(index),
-                        _ => false,
-                    });
+                let name = self.token_register_name(&escape, index);
                 let mut text = format!("{name}=");
                 let value = self.tok_value(index);
                 self.append_abbreviated_tokens(
@@ -133,6 +128,14 @@ impl TexEngine<'_> {
         };
         let equivalent = diagnostic_literal_lf(equivalent, self.integer_parameters[5]);
         self.report_traced_diagnostic(format!("{{{action} {equivalent}}}"), false, origin)
+    }
+
+    pub(super) fn token_register_name(&self, escape: &str, index: u16) -> String {
+        self.equivalent_name(escape, "toks", index, |primitive| match primitive {
+            Primitive::Parameter(command) => command.token_index() == Some(index),
+            Primitive::Box(command) => command.token_parameter() == Some(index),
+            _ => false,
+        })
     }
 
     fn equivalent_name(

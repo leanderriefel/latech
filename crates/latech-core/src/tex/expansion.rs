@@ -55,7 +55,7 @@ pub(super) enum DisplayToken {
 }
 
 impl Macro {
-    fn display_tokens(&self) -> impl Iterator<Item = DisplayToken> + '_ {
+    pub(super) fn display_tokens(&self) -> impl Iterator<Item = DisplayToken> + '_ {
         let prefix = self.prefix.iter().copied().map(DisplayToken::Token);
         let parameters = self
             .delimiters

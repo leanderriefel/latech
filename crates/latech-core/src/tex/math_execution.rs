@@ -721,13 +721,13 @@ impl TexEngine<'_> {
             self.begin_math_shift(GroupEntry::DisplayMath, origin)?;
             self.math.display = true;
             self.initialize_display_dimensions(previous, origin)?;
-            self.extra_replay_shared(self.tok_value(45005), false, origin)?;
+            self.replay_token_hook(45005, origin)?;
             self.request_page_build();
             return Ok(());
         }
         self.begin_math_shift(GroupEntry::InlineMath, origin)?;
         self.unread(next);
-        self.extra_replay_shared(self.tok_value(45004), false, origin)
+        self.replay_token_hook(45004, origin)
     }
 
     fn begin_math_shift(&mut self, entry: GroupEntry, origin: Origin) -> Result<(), CompileError> {
@@ -863,7 +863,7 @@ impl TexEngine<'_> {
         let frame = self.math.frames.pop().expect("display frame");
         self.math.equation = Some((frame, left));
         self.begin_math_shift(GroupEntry::Equation { left }, origin)?;
-        self.extra_replay_shared(self.tok_value(45004), false, origin)
+        self.replay_token_hook(45004, origin)
     }
 
     fn finish_display_math(

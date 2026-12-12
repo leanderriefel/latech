@@ -4,7 +4,7 @@
 use super::{
     BodyItem, CatCode, Key, Macro, Meaning, Origin, Primitive, SourceMap, Span, TexToken,
     TexTokenKind,
-    runtime::{PDFTEX_COMPARISONS, PDFTEX_FORMS, PDFTEX_IDENTITY},
+    runtime::{PDFTEX_EXTENSIONS, PDFTEX_IDENTITY, pdftex_primitives},
 };
 use std::{cell::Cell, collections::HashMap, hash::Hash, mem::size_of, rc::Rc};
 
@@ -685,11 +685,7 @@ impl<'a> Decoder<'a> {
             return self.fail("frozen alignment template has a public primitive label");
         }
         let name = self.name_id()?;
-        if let Some(&(canonical, _)) = PDFTEX_IDENTITY
-            .iter()
-            .chain(&PDFTEX_COMPARISONS)
-            .chain(&PDFTEX_FORMS)
-            .find(|&&(_, item)| item == primitive)
+        if let Some((canonical, _)) = pdftex_primitives().find(|&(_, item)| item == primitive)
             && (self.source_map.names[name as usize] != canonical
                 || self.primitives[index] == PrimitiveUse::Labelled)
         {
@@ -703,8 +699,7 @@ impl<'a> Decoder<'a> {
     // and active aliases follow it. Validate their union once all are decoded.
     pub(super) fn validate_primitive_labels(&self, mode: super::TexInputMode) -> Result<()> {
         let mut identity = 0;
-        let mut comparisons = 0;
-        let mut forms = 0;
+        let mut extensions = [0; PDFTEX_EXTENSIONS.len()];
         for &(opcode, primitive) in opcodes::CATALOGUE {
             let usage = self.primitives[opcode as usize];
             if (opcode <= opcodes::LAST_REQUIRED_OPCODE || usage == PrimitiveUse::Referenced)
@@ -722,23 +717,21 @@ impl<'a> Decoder<'a> {
                 if PDFTEX_IDENTITY.iter().any(|&(_, item)| item == primitive) {
                     identity += 1;
                 }
-                if PDFTEX_COMPARISONS
-                    .iter()
-                    .any(|&(_, item)| item == primitive)
-                {
-                    comparisons += 1;
-                }
-                if PDFTEX_FORMS.iter().any(|&(_, item)| item == primitive) {
-                    forms += 1;
+                for (count, group) in extensions.iter_mut().zip(PDFTEX_EXTENSIONS) {
+                    if group.iter().any(|&(_, item)| item == primitive) {
+                        *count += 1;
+                    }
                 }
             }
         }
         // Each extension group is absent from captures made before its introduction.
-        if (identity != 0 || comparisons != 0 || forms != 0)
+        if (identity != 0 || extensions.iter().any(|&count| count != 0))
             && (identity != PDFTEX_IDENTITY.len()
-                || (comparisons != 0 && comparisons != PDFTEX_COMPARISONS.len())
-                || (forms != 0 && forms != PDFTEX_FORMS.len())
-                || mode != super::TexInputMode::ClassicBytes)
+                || mode != super::TexInputMode::ClassicBytes
+                || extensions
+                    .into_iter()
+                    .zip(PDFTEX_EXTENSIONS)
+                    .any(|(count, group)| count != 0 && count != group.len()))
         {
             return self.fail("inconsistent pdfTeX compatibility metadata");
         }

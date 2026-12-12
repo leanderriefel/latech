@@ -2,6 +2,7 @@
 //! publication, visual font bindings and backend selection.
 use crate::SourcePdfPages;
 use crate::pdfmark::structure::AttachmentInputs;
+use crate::source_objects::SourceObjects;
 use latech_core::{
     CatCode, CompileError, GeneratedFile, Origin, ParagraphStatistics, ProjectError, ShippedForm,
     ShippedItem, SourceImage, SourceMap, TexEngine, TexFontSnapshot, TexOutputMode, TexTokenKind,
@@ -102,6 +103,26 @@ impl SourceExecution {
                 "source execution produced no shipped pages",
             ));
         }
+        if let Some(origin) = self.pages.settings.objects.first_object_origin() {
+            return Err(self
+                .map
+                .error(origin, "classic DVI cannot encode PDF objects"));
+        }
+        for page in pages {
+            if let Some(entries) = page.pdf_attributes.as_ref().or(page.pdf_resources.as_ref()) {
+                return Err(self.map.error(
+                    entries.origin().unwrap_or(page.origin),
+                    "classic DVI cannot encode PDF page attributes or resources",
+                ));
+            }
+        }
+        for (_, graphic) in engine.shipped_pdf_graphics() {
+            if let SourceImage::Form(form) = graphic {
+                return Err(self
+                    .map
+                    .error(form.origin, "classic DVI cannot encode shipped PDF forms"));
+            }
+        }
         latech_core::serialize_dvi(pages, |id| engine.font_snapshot(id))
             .map_err(|error| self.map.error(error.origin, error.message))
     }
@@ -149,6 +170,13 @@ impl SourceExecution {
                 .map_err(|error| self.map.error(error.origin, error.message))?;
             collect(&items, &mut needed, &mut seen);
         }
+        for image in self.pages.settings.objects.graphics.values() {
+            if let SourceImage::Form(form) = image
+                && seen.insert(Rc::as_ptr(form))
+            {
+                collect(form.items(), &mut needed, &mut seen);
+            }
+        }
         let mut fonts = BTreeMap::new();
         for &id in needed.keys() {
             let font = engine.font_snapshot(id).ok_or_else(|| {
@@ -186,15 +214,16 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
                 ));
             }
         }
-        Ok(())
+        SourceObjects::take(engine)
     })();
     match result {
-        Ok(()) => {
+        Ok(objects) => {
             let mut pages = SourcePdfPages::new(engine.take_shipped_pages());
             pages.settings = crate::PdfSettings {
                 catalog: engine.take_pdf_catalog(),
                 info: engine.take_pdf_info(),
                 outlines: engine.take_pdf_outlines(),
+                objects,
                 version: engine.fixed_pdf_version(),
                 object_compression: engine.fixed_pdf_object_compression(),
                 final_compression: engine.pdf_stream_compression(),

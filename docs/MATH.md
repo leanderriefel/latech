@@ -33,7 +33,7 @@ for SVG, MathML, or PNG output with a local static TrueType or CFF1 face.
 | Delimiters | `left`/`right`, `middle`, invisible dot, `big`/`Big`/`bigg`/`Bigg` and l/r/m variants, with OpenType MATH stretch when available |
 | Operators | Named functions, `operatorname` and starred form; sum/product/integral and other symbols, `limits`/`nolimits`/`displaylimits` |
 | Accents | Hats/tildes, bars, vectors, dots, breve/check/acute/grave, over/underlines, arrows, braces, `overset`/`underset`/`stackrel` |
-| Tables | `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `gathered`, `substack`; `array` with literal l/c/r column alignment |
+| [Tables](#matrices-and-aligned-equations) | Matrices and their starred forms, cases with a left or right brace, `aligned`, `alignedat`, `gathered`, `substack`, `array`, and `darray` |
 | Layout helpers | Explicit math spacing, bounded dimensions in `hspace`/`kern`/`mkern`/`mskip`, `phantom`/`hphantom`/`vphantom`, `smash` with optional t/b selection, `boxed`/`fbox`, negation and atom-class overrides |
 | Styles and text | Display/text/script/scriptscript styles and `mathchoice`; `mathrm`, `mathit`, `mathbf`, `boldsymbol`, `mathnormal`; literal `text`/`mbox` |
 | Color | `textcolor` and scoped `color` in math. Built-in xcolor names, opaque hexadecimal colors, and `named`, `HTML`, `rgb`, `RGB`, and `gray` models. |
@@ -67,9 +67,8 @@ Duplicate scripts, unmatched delimiters/environments, missing arguments, invalid
 dimensions, unsupported commands/glyphs, and resource limits return source errors.
 `\mathchoice{display}{text}{script}{scriptscript}` parses all four branches and
 renders the branch for the current math style. Fractions, scripts, and explicit
-style declarations can change which branch applies. Ordinary matrix cells use text
-style, `smallmatrix` cells use script style, and `aligned` and `gathered` cells use
-display style. The bodies of `\boxed`, `\overbrace`, and `\underbrace` also use
+style declarations can change which branch applies.
+The bodies of `\boxed`, `\overbrace`, and `\underbrace` also use
 display style.
 MathML/SVG text is XML-escaped. Macro errors retain invocation and definition notes. Native composed symbols
 extract as constituent glyphs/rules in PDF; semantic MathML retains the intended
@@ -85,10 +84,6 @@ outside the native math profile.
 Parsing permits 32 atom frames; matrices permit up to 256 rows, 128 columns,
 and 4096 cells. Resource work is bounded, and article layout rejects boxes
 that exceed the printable line width or page height.
-Math `array` reserves declared columns and aligns each cell. Extra cells, empty
-column specifications, optional vertical positioning, rule/insertion syntax and
-paragraph columns fail explicitly. Its cell spacing/struts use the native profile,
-rather than upstream `arraycolsep`/box machinery.
 
 Use `\textcolor{red}{x}` to color one argument and `{\color{red}x+y}` to color
 the rest of a group. In math, `\begingroup` and `\endgroup` restore the previous
@@ -148,3 +143,40 @@ The PNG encoder currently limits output to 4096 per side/four million pixels;
 larger raw images require a host encoder. WASM binary outputs additionally have
 the bridge's 32 MiB limit. Options and limits fail explicitly. These are stability
 bounds, not claims of full typography or compatibility.
+
+## Matrices and aligned equations
+
+The native renderer accepts these environments directly in a math expression.
+Separate cells with `&` and rows with `\\`.
+
+| Environment | Cell style | Alignment and delimiters |
+| --- | --- | --- |
+| `matrix`, `smallmatrix` | Text, script | Centered by default. A prefix selects the delimiters. |
+| `cases`, `dcases` | Text, display | Up to two left-aligned columns with a left brace. |
+| `rcases`, `drcases` | Text, display | Up to two left-aligned columns with a right brace. |
+| `aligned`, `alignedat` | Display | Each pair has a right-aligned column followed by a left-aligned column. |
+| `gathered`, `\substack{...}` | Display, script | One centered column. |
+| `array`, `darray` | Text, display | The required column specification sets the alignment of each column. |
+
+For both matrix sizes, `p` adds parentheses, `b` adds square brackets, and
+`B` adds braces. The prefixes `v` and `V` add single and double vertical bars.
+A starred matrix accepts `[l]`, `[c]`, or `[r]` for all columns. For example,
+`\begin{psmallmatrix*}[r]1&2\\100&30\end{psmallmatrix*}` right-aligns the
+entries in a compact matrix. In an unstarred matrix, the brackets belong
+to the first cell.
+
+`alignedat` takes a braced pair count from 1 to 64. Each row can contain at
+most twice that many cells. `alignedat` adds no space between pairs. The `\quad` in this example separates the two equations.
+
+```tex
+\begin{alignedat}{2}
+x &= a+b & \quad y &= b+c \\
+z &= d   & \quad t &= e
+\end{alignedat}
+```
+
+`array` and `darray` reserve all declared columns, including empty ones.
+A specification such as `{rl}` aligns the first column to the right and the
+second to the left. Only `l`, `c`, and `r` are supported. Extra cells, empty
+specifications, vertical positioning options, rules, inserts, and paragraph
+columns produce errors. The renderer uses its own cell spacing and struts.

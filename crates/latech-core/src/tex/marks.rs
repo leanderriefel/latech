@@ -217,6 +217,9 @@ impl TexEngine<'_> {
                 })
             }
         };
+        if let Some(tokens) = &tokens {
+            self.trace_token_list(super::diagnostics::TokenListSource::Mark, tokens, origin)?;
+        }
         // begin_token_list(mark_text) does not freeze the list: commands left
         // literal during capture resolve normally when the mark is retrieved.
         self.extra_replay_shared(tokens.unwrap_or_else(|| Rc::from([])), false, origin)

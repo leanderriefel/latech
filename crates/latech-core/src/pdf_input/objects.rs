@@ -1,0 +1,472 @@
+//! PDF values supplied by TeX, with references in the job's object namespace.
+use super::syntax::{Dictionary, Entry, SourceRef, Value};
+use super::{Budget, PdfResult, form, xref};
+use crate::{Origin, PdfStreamCompression};
+use std::rc::Rc;
+
+/// A complete object body, without the indirect object header or endobj.
+#[derive(Clone, Debug)]
+pub struct PdfObject {
+    body: Body,
+    encoding: Encoding,
+}
+
+#[derive(Clone, Debug)]
+enum Body {
+    Plain(Value),
+    Stream {
+        dictionary: Dictionary<SourceRef>,
+        bytes: Rc<[u8]>,
+    },
+}
+
+/// A named operation in a source content stream. Names omit the leading slash.
+#[derive(Clone, Copy, Debug)]
+pub enum LiteralResource<'a> {
+    ExtGState(&'a [u8]),
+    Shading(&'a [u8]),
+    Pattern {
+        space: &'a [u8],
+        components: usize,
+        pattern: &'a [u8],
+    },
+}
+
+/// Dictionary fields without the enclosing PDF dictionary delimiters.
+#[derive(Clone, Debug)]
+pub struct PdfEntries {
+    dictionary: Dictionary<SourceRef>,
+    encoding: Encoding,
+    origin: Option<Origin>,
+}
+
+#[derive(Clone, Debug)]
+struct Encoding {
+    references: Rc<[u32]>,
+    size_bound: usize,
+}
+
+impl PdfObject {
+    /// Parse one value or a stream with a direct, byte-exact /Length.
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse_with_budget(bytes, &mut Budget::default())
+    }
+
+    pub(crate) fn parse_with_budget(bytes: &[u8], budget: &mut Budget) -> PdfResult<Self> {
+        let mut syntax = budget.object_syntax(bytes)?;
+        let value = syntax.value(budget)?;
+        if syntax.at_end() {
+            if matches!(value, Value::Ref(_)) {
+                return Err(
+                    syntax.error("an indirect reference cannot be the entire PDF object body")
+                );
+            }
+            let encoding = Encoding::new([&value], form::value_size(&value), budget)?;
+            return Ok(Self {
+                body: Body::Plain(value),
+                encoding,
+            });
+        }
+        if !syntax.exact_keyword(b"stream") {
+            return Err(syntax.error("unexpected data after PDF value"));
+        }
+        let Value::Dict(dictionary) = value else {
+            return Err(syntax.error("PDF stream requires a dictionary"));
+        };
+        let length = dictionary
+            .get(b"Length")
+            .and_then(Value::integer)
+            .and_then(|length| usize::try_from(length).ok())
+            .ok_or_else(|| syntax.error("PDF stream requires a direct nonnegative /Length"))?;
+        let data = &bytes[xref::stream_range(&mut syntax, length)?];
+        if !syntax.at_end() {
+            return Err(syntax.error("unexpected data after PDF stream"));
+        }
+        Self::from_stream(dictionary, data, budget)
+    }
+
+    /// Keep the payload verbatim and derive /Length from its bytes.
+    pub fn stream(attributes: &[u8], data: &[u8]) -> Result<Self, String> {
+        Self::stream_with_budget(
+            attributes,
+            data,
+            PdfStreamCompression::default(),
+            &mut Budget::default(),
+        )
+    }
+
+    pub(crate) fn stream_with_budget(
+        attributes: &[u8],
+        data: &[u8],
+        compression: PdfStreamCompression,
+        budget: &mut Budget,
+    ) -> PdfResult<Self> {
+        let dictionary = budget
+            .object_syntax(attributes)?
+            .attribute_entries(budget)?;
+        if dictionary.get(b"Length").is_some() {
+            return Err("PDF stream /Length is generated automatically".into());
+        }
+        budget.decoded(data.len())?;
+        let compressed = compression.encode(data)?;
+        let mut entries = dictionary.entries().to_vec();
+        if compressed.is_some() {
+            if dictionary.get(b"Filter").is_some() || dictionary.get(b"DecodeParms").is_some() {
+                return Err(
+                    "PDF stream compression conflicts with explicit /Filter or /DecodeParms".into(),
+                );
+            }
+            budget
+                .retain(size_of::<Entry<SourceRef>>() + b"Filter".len() + b"FlateDecode".len())?;
+            entries.push((
+                Rc::from(b"Filter".as_slice()),
+                Value::Name(Rc::from(b"FlateDecode".as_slice())),
+            ));
+        }
+        let bytes = compressed.as_deref().unwrap_or(data);
+        budget.retain(size_of::<Entry<SourceRef>>() + b"Length".len())?;
+        entries.push((
+            Rc::from(b"Length".as_slice()),
+            Value::Integer(bytes.len() as i64),
+        ));
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Self::from_stream(Dictionary::from_ordered(entries), bytes, budget)
+    }
+
+    fn from_stream(
+        dictionary: Dictionary<SourceRef>,
+        bytes: &[u8],
+        budget: &mut Budget,
+    ) -> PdfResult<Self> {
+        budget.retain(bytes.len())?;
+        let size =
+            form::entries_size(&dictionary) + bytes.len() + b"<< >>\nstream\n\nendstream".len();
+        let encoding = Encoding::new(dictionary.entries().iter().map(|(_, v)| v), size, budget)?;
+        Ok(Self {
+            body: Body::Stream {
+                dictionary,
+                bytes: Rc::from(bytes),
+            },
+            encoding,
+        })
+    }
+
+    pub fn is_stream(&self) -> bool {
+        matches!(self.body, Body::Stream { .. })
+    }
+
+    pub fn references(&self) -> impl Iterator<Item = u32> + '_ {
+        self.encoding.references.iter().copied()
+    }
+
+    /// Relocate logical references, leaving string contents and stream data opaque.
+    pub fn encode(&self, resolve: impl Fn(u32) -> Result<u32, String>) -> Result<Vec<u8>, String> {
+        let mut out = self.encoding.buffer()?;
+        let relocate = |reference: &SourceRef| destination(reference, &resolve);
+        match &self.body {
+            Body::Plain(value) => form::encode_value(value, relocate, &mut out)?,
+            Body::Stream { dictionary, bytes } => {
+                out.extend_from_slice(b"<<");
+                form::encode_entries(dictionary, relocate, &mut out)?;
+                out.extend_from_slice(b" >>\nstream\n");
+                out.extend_from_slice(bytes);
+                out.extend_from_slice(b"\nendstream");
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl PdfEntries {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse_with_budget(bytes, &mut Budget::default(), None)
+    }
+
+    pub(crate) fn parse_with_budget(
+        bytes: &[u8],
+        budget: &mut Budget,
+        origin: Option<Origin>,
+    ) -> PdfResult<Self> {
+        let dictionary = budget.object_syntax(bytes)?.attribute_entries(budget)?;
+        let encoding = Encoding::new(
+            dictionary.entries().iter().map(|(_, v)| v),
+            form::entries_size(&dictionary),
+            budget,
+        )?;
+        Ok(Self {
+            dictionary,
+            encoding,
+            origin,
+        })
+    }
+
+    /// First source token of a TeX operand, absent for standalone byte input.
+    pub fn origin(&self) -> Option<Origin> {
+        self.origin
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
+        self.dictionary
+            .entries()
+            .iter()
+            .map(|(key, _)| key.as_ref())
+    }
+
+    pub fn contains(&self, key: &[u8]) -> bool {
+        self.dictionary.get(key).is_some()
+    }
+
+    pub fn references(&self) -> impl Iterator<Item = u32> + '_ {
+        self.encoding.references.iter().copied()
+    }
+
+    /// PGF populates reserved dictionaries after shipout. Resolve only the
+    /// category, its named entry, and the directly referenced object bodies.
+    pub fn check_literal<'a>(
+        &'a self,
+        resource: LiteralResource<'_>,
+        resolve: impl Fn(u32) -> Option<&'a PdfObject>,
+        form_attributes: impl Fn(u32) -> Option<&'a PdfEntries>,
+    ) -> Result<(), &'static str> {
+        fn plain<'a>(
+            value: &'a Value,
+            resolve: &impl Fn(u32) -> Option<&'a PdfObject>,
+        ) -> Option<&'a Value> {
+            let Value::Ref(id) = value else {
+                return Some(value);
+            };
+            match &resolve(id.number)?.body {
+                Body::Plain(value) => Some(value),
+                Body::Stream { .. } => None,
+            }
+        }
+        let entry = |category: &[u8], name: &[u8]| {
+            let group = plain(self.dictionary.get(category)?, &resolve)?;
+            group.dictionary()?.get(name)
+        };
+        match resource {
+            LiteralResource::ExtGState(name) => {
+                let state = entry(b"ExtGState", name)
+                    .and_then(|v| plain(v, &resolve))
+                    .and_then(Value::dictionary)
+                    .ok_or("missing or invalid PDF literal /ExtGState resource")?;
+                if !valid_graphics_state(state, &form_attributes) {
+                    return Err("unsupported or invalid PDF literal /ExtGState resource");
+                }
+            }
+            LiteralResource::Shading(name) => {
+                let shading = entry(b"Shading", name)
+                    .and_then(|v| plain(v, &resolve))
+                    .and_then(Value::dictionary)
+                    .ok_or("missing or invalid PDF literal /Shading resource")?;
+                let count = match shading.get(b"ShadingType").and_then(Value::integer) {
+                    Some(2) => 4,
+                    Some(3) => 6,
+                    _ => return Err("unsupported PDF literal shading type"),
+                };
+                if !numeric_array(shading.get(b"Coords"), count)
+                    || !matches!(shading.get(b"ColorSpace"), Some(Value::Name(_)))
+                    || !matches!(
+                        shading.get(b"Function"),
+                        Some(Value::Dict(_) | Value::Ref(_) | Value::Array(_))
+                    )
+                {
+                    return Err("invalid PDF literal shading parameters");
+                }
+            }
+            LiteralResource::Pattern {
+                space,
+                components,
+                pattern,
+            } => {
+                let paint = if space == b"Pattern" && components == 0 {
+                    1
+                } else {
+                    let colors = entry(b"ColorSpace", space).and_then(|v| plain(v, &resolve));
+                    if !pattern_space(colors, components) {
+                        return Err("missing or incompatible PDF literal pattern color space");
+                    }
+                    2
+                };
+                let Some(Value::Ref(id)) = entry(b"Pattern", pattern) else {
+                    return Err("missing PDF literal /Pattern resource");
+                };
+                let Some(Body::Stream { dictionary, .. }) =
+                    resolve(id.number).map(|object| &object.body)
+                else {
+                    return Err("PDF literal tiling pattern must be a stream");
+                };
+                if !dictionary.is_name(b"Type", b"Pattern")
+                    || dictionary.get(b"PatternType").and_then(Value::integer) != Some(1)
+                    || dictionary.get(b"PaintType").and_then(Value::integer) != Some(paint)
+                    || !matches!(
+                        dictionary.get(b"TilingType").and_then(Value::integer),
+                        Some(1..=3)
+                    )
+                    || !numeric_array(dictionary.get(b"BBox"), 4)
+                    || ![b"XStep", b"YStep"].iter().all(|key| {
+                        dictionary
+                            .get(*key)
+                            .and_then(Value::numeric)
+                            .is_some_and(|n| n.is_finite() && n != 0.)
+                    })
+                    || dictionary
+                        .get(b"Resources")
+                        .and_then(|v| plain(v, &resolve))
+                        .and_then(Value::dictionary)
+                        .is_none()
+                    || dictionary
+                        .get(b"Matrix")
+                        .is_some_and(|m| !numeric_array(Some(m), 6))
+                {
+                    return Err("unsupported or incompatible PDF literal tiling pattern");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each encoded field begins with one space.
+    pub fn encode(&self, resolve: impl Fn(u32) -> Result<u32, String>) -> Result<Vec<u8>, String> {
+        let mut out = self.encoding.buffer()?;
+        form::encode_entries(
+            &self.dictionary,
+            |reference| destination(reference, &resolve),
+            &mut out,
+        )?;
+        Ok(out)
+    }
+}
+
+fn numeric_array(value: Option<&Value>, count: usize) -> bool {
+    matches!(value, Some(Value::Array(items)) if items.len() == count &&
+        items.iter().all(|v| v.numeric().is_some_and(|n| n.abs() <= f64::from(f32::MAX))))
+}
+
+fn pattern_space(value: Option<&Value>, components: usize) -> bool {
+    let Some(Value::Array(array)) = value else {
+        return false;
+    };
+    let [Value::Name(pattern), Value::Name(base)] = array.as_ref() else {
+        return false;
+    };
+    pattern.as_ref() == b"Pattern"
+        && matches!(
+            (base.as_ref(), components),
+            (b"DeviceGray", 1) | (b"DeviceRGB", 3) | (b"DeviceCMYK", 4)
+        )
+}
+
+fn valid_mask_group(group: &Dictionary<SourceRef>, luminosity: bool) -> bool {
+    group.is_name(b"S", b"Transparency")
+        && matches!(group.get(b"I"), None | Some(Value::Bool(_)))
+        && matches!(group.get(b"K"), None | Some(Value::Bool(_)))
+        && match group.get(b"CS") {
+            None => !luminosity,
+            Some(Value::Name(space)) => {
+                matches!(space.as_ref(), b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK")
+            }
+            _ => false,
+        }
+}
+
+fn valid_graphics_state<'a>(
+    state: &Dictionary<SourceRef>,
+    form_attributes: &impl Fn(u32) -> Option<&'a PdfEntries>,
+) -> bool {
+    state
+        .entries()
+        .iter()
+        .all(|(key, value)| match key.as_ref() {
+            b"Type" => state.is_name(key, b"ExtGState"),
+            b"CA" | b"ca" => value.numeric().is_some_and(|n| (0.0..=1.0).contains(&n)),
+            b"SMask" => {
+                let Some(mask) = value.dictionary() else {
+                    return false;
+                };
+                let Some(Value::Ref(group)) = mask.get(b"G") else {
+                    return false;
+                };
+                let luminosity = mask.is_name(b"S", b"Luminosity");
+                mask.entries().len() == 2
+                    && (luminosity || mask.is_name(b"S", b"Alpha"))
+                    && form_attributes(group.number)
+                        .and_then(|attributes| attributes.dictionary.get(b"Group"))
+                        .and_then(Value::dictionary)
+                        .is_some_and(|group| valid_mask_group(group, luminosity))
+            }
+            b"BM" => matches!(value, Value::Name(name) if matches!(name.as_ref(),
+            b"Normal" | b"Multiply" | b"Screen" | b"Overlay" | b"Darken" | b"Lighten"
+            | b"ColorDodge" | b"ColorBurn" | b"HardLight" | b"SoftLight" | b"Difference"
+            | b"Exclusion" | b"Hue" | b"Saturation" | b"Color" | b"Luminosity")),
+            _ => false,
+        })
+}
+
+impl Encoding {
+    fn new<'a>(
+        values: impl IntoIterator<Item = &'a Value>,
+        size_bound: usize,
+        budget: &mut Budget,
+    ) -> PdfResult<Self> {
+        budget.expand(size_bound)?;
+        let mut references = Vec::new();
+        for value in values {
+            collect_references(value, &mut references, budget)?;
+        }
+        Ok(Self {
+            references: references.into(),
+            size_bound,
+        })
+    }
+
+    fn buffer(&self) -> PdfResult<Vec<u8>> {
+        let mut out = Vec::new();
+        out.try_reserve(self.size_bound)
+            .map_err(|_| "could not allocate encoded PDF object")?;
+        Ok(out)
+    }
+}
+
+fn collect_references(value: &Value, out: &mut Vec<u32>, budget: &mut Budget) -> PdfResult<()> {
+    match value {
+        Value::Ref(reference) => {
+            if reference.generation != 0 {
+                return Err(format!(
+                    "PDF object reference {} {} R requires generation zero",
+                    reference.number, reference.generation
+                ));
+            }
+            budget.retain(size_of::<u32>())?;
+            out.push(reference.number);
+        }
+        Value::Array(values) => {
+            for item in values.iter() {
+                collect_references(item, out, budget)?;
+            }
+        }
+        Value::Dict(dictionary) => {
+            for (_, field) in dictionary.entries() {
+                collect_references(field, out, budget)?;
+            }
+        }
+        Value::Null
+        | Value::Bool(_)
+        | Value::Integer(_)
+        | Value::Real(_)
+        | Value::Name(_)
+        | Value::String(_) => {}
+    }
+    Ok(())
+}
+
+fn destination(reference: &SourceRef, resolve: &impl Fn(u32) -> PdfResult<u32>) -> PdfResult<u32> {
+    let number = resolve(reference.number)?;
+    if number == 0 {
+        return Err(format!(
+            "invalid destination for PDF object {}",
+            reference.number
+        ));
+    }
+    Ok(number)
+}

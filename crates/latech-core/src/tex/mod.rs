@@ -55,7 +55,10 @@ mod page_break;
 mod pdf_catalog;
 mod pdf_graphics;
 mod pdf_links;
-pub use pdf_graphics::{PdfColor, PdfDeviceColor, PdfGraphicsOperation, PdfTransform};
+pub use pdf_graphics::{
+    PdfColor, PdfDeviceColor, PdfGraphicsOperation, PdfLiteral, PdfLiteralMode, PdfLiteralOp,
+    PdfTransform,
+};
 pub use pdf_links::{PdfDestinationView, ShippedPdfMark};
 mod paragraph;
 mod paragraph_hyphenation;
@@ -63,6 +66,8 @@ pub use page::ShippedPage;
 pub use paragraph::ParagraphStatistics;
 pub use specials::ShippedSpecial;
 mod parameters;
+mod pdf_objects;
+pub use pdf_objects::ShippedPdfObject;
 mod pdf_output;
 pub use pdf_output::{PdfObjectCompression, PdfStreamCompression, TexOutputMode};
 mod primitives;
@@ -89,6 +94,12 @@ mod vertical_break;
 enum MissingNumber {
     Fatal,
     Recover,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpansionMode {
+    Normal,
+    StopAtProtected,
 }
 
 /// Maximum nested replacement/argument frames. Tail expansion is separately
@@ -1472,18 +1483,9 @@ impl<'a> TexEngine<'a> {
                 && let Some(Primitive::Alignment(command)) = self.primitive_meaning(token.kind)
             {
                 if command == alignments::Command::Halign
-                    && self.recover_display_alignment_group(token)?
+                    && (self.recover_display_alignment_group(token)?
+                        || self.head_for_vertical_mode(token, Primitive::Alignment(command))?)
                 {
-                    continue;
-                }
-                if command == alignments::Command::Halign
-                    && self.recover_restricted_vertical(token, false)?
-                {
-                    continue;
-                }
-                if command == alignments::Command::Halign && self.in_source_paragraph() {
-                    self.back_input(token)?;
-                    self.execute_paragraph_command(boxes::Command::Par, token.origin, false)?;
                     continue;
                 }
                 if command == alignments::Command::Valign
@@ -2432,6 +2434,13 @@ impl<'a> TexEngine<'a> {
             && self.expand_after_depth == 0
     }
     fn next_expanded_token(&mut self) -> Result<Option<(TexToken, bool)>, CompileError> {
+        self.next_expanded_token_in(ExpansionMode::Normal)
+    }
+
+    fn next_expanded_token_in(
+        &mut self,
+        mode: ExpansionMode,
+    ) -> Result<Option<(TexToken, bool)>, CompileError> {
         if self.expanded_token_depth >= MAX_EXPANSION_DEPTH {
             let at = self.source_base + self.cursor;
             return Err(self.source_map.error(
@@ -2443,7 +2452,7 @@ impl<'a> TexEngine<'a> {
             ));
         }
         self.expanded_token_depth += 1;
-        let result = self.next_expanded_token_inner();
+        let result = self.next_expanded_token_inner(mode);
         self.expanded_token_depth -= 1;
         if matches!(result, Ok(Some(_))) {
             // An assignment or internal-value scanner consumes these tokens
@@ -2455,7 +2464,10 @@ impl<'a> TexEngine<'a> {
         result
     }
 
-    fn next_expanded_token_inner(&mut self) -> Result<Option<(TexToken, bool)>, CompileError> {
+    fn next_expanded_token_inner(
+        &mut self,
+        mode: ExpansionMode,
+    ) -> Result<Option<(TexToken, bool)>, CompileError> {
         loop {
             let Some(token) = self.next_raw()? else {
                 return Ok(None);
@@ -2478,7 +2490,10 @@ impl<'a> TexEngine<'a> {
                 None | Some(Meaning::Undefined)
                     if self.recover_undefined_control(token.origin)? => {}
                 Some(Meaning::Macro(definition)) => {
-                    if definition.protected && self.collecting_definition_tokens() {
+                    if definition.protected
+                        && (mode == ExpansionMode::StopAtProtected
+                            || self.collecting_definition_tokens())
+                    {
                         return Ok(Some((token, true)));
                     }
                     self.expand(key, token.origin, definition)?;
@@ -3196,8 +3211,15 @@ impl<'a> TexEngine<'a> {
     }
 
     fn next_nonspace_expanded(&mut self) -> Result<Option<TexToken>, CompileError> {
+        self.next_nonspace_expanded_in(ExpansionMode::Normal)
+    }
+
+    fn next_nonspace_expanded_in(
+        &mut self,
+        mode: ExpansionMode,
+    ) -> Result<Option<TexToken>, CompileError> {
         loop {
-            match self.next_expanded_token()? {
+            match self.next_expanded_token_in(mode)? {
                 Some((
                     TexToken {
                         kind: TexTokenKind::Space,
@@ -4462,6 +4484,10 @@ impl<'a> TexEngine<'a> {
             Key::Control(id) => id,
             Key::Active(ch) => self.intern(&ch.to_string()),
         };
+        let trace_macros = self.count_value(parameters::TRACING_MACROS) > 0;
+        if trace_macros {
+            self.trace_macro_call(key, &definition, call)?;
+        }
         let scan = |engine: &mut Self| -> Result<_, ArgumentError> {
             for expected in definition.prefix.iter() {
                 let actual = engine
@@ -4475,8 +4501,7 @@ impl<'a> TexEngine<'a> {
                     return Err(ArgumentError::Prefix(actual.origin));
                 }
             }
-            // A body without parameter references cannot observe saved arguments.
-            // Keep scanning every operand; omit only its retained token storage.
+            // Tracing observes each scanned argument before unused storage is dropped.
             let discard_all =
                 definition.used_parameters == 0 && definition.optional_default.is_none();
             let mut args = Vec::with_capacity(if discard_all {
@@ -4503,10 +4528,16 @@ impl<'a> TexEngine<'a> {
                         args.push(Rc::clone(default));
                     }
                 }
+                if trace_macros {
+                    engine.trace_macro_argument(&definition, 0, &args[0], call)?;
+                }
             }
             for (parameter, delimiter) in definition.delimiters.iter().enumerate().skip(args.len())
             {
-                if delimiter.is_empty() && definition.used_parameters & (1 << parameter) == 0 {
+                if !trace_macros
+                    && delimiter.is_empty()
+                    && definition.used_parameters & (1 << parameter) == 0
+                {
                     engine.scan_argument_inner::<false>(call, definition.long)?;
                     if !discard_all {
                         args.push(Rc::clone(&engine.empty_argument));
@@ -4520,6 +4551,9 @@ impl<'a> TexEngine<'a> {
                         // Delimiter matching retains its existing lookbehind storage.
                         engine.collect_delimited_argument(call, delimiter, definition.long)?
                     };
+                    if trace_macros {
+                        engine.trace_macro_argument(&definition, parameter, &argument, call)?;
+                    }
                     if !discard_all {
                         args.push(argument);
                     }

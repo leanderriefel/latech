@@ -343,12 +343,11 @@ impl<R: SourceBackendResources> SourceSpecialHandler for DvipsBackend<R> {
             ));
         }
         for special in pages.iter().flat_map(ShippedPage::specials) {
-            let Some(arguments) = paper_arguments(&special.payload) else {
+            let Some(size) = paper_size(&special.payload) else {
                 continue;
             };
             self.failure_origin = Some(special.origin);
-            validate_special_bytes(&special.payload)?;
-            let [width, height] = parse_paper(arguments)?;
+            let [width, height] = size?;
             if let Some(size) = configured {
                 if size != [width, height] {
                     return Err(format!(
@@ -727,6 +726,11 @@ pub(crate) fn paper_arguments(payload: &[u8]) -> Option<&[u8]> {
     rest.first()
         .is_none_or(|b| *b == b'=' || b.is_ascii_whitespace())
         .then_some(rest)
+}
+
+pub(crate) fn paper_size(payload: &[u8]) -> Option<Result<[i64; 2], String>> {
+    let arguments = paper_arguments(payload)?;
+    Some(validate_special_bytes(payload).and_then(|()| parse_paper(arguments)))
 }
 
 fn parse_paper(arguments: &[u8]) -> Result<[i64; 2], String> {

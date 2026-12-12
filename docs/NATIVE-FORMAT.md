@@ -200,6 +200,14 @@ Optional profile 3 opcodes 489–502 cover the two absolute comparisons,
 `\pdfxform`, `\pdfrefxform` and `\pdflastxform`. A saved box may include
 color operations. Capturing boxes with positioned links is unsupported.
 
+With `--pdftex-compat`, profile 3 opcodes 503–507 encode `\pdfobj`,
+`\pdfrefobj`, `\pdflastobj`, `\pdfpageresources`, and `\pdfpageattr` in
+that order. The reader accepts older snapshots without this group. If any
+label is present, all five must have their canonical names. Aliases and
+redefinitions survive replay, as do the two page token lists. Object
+numbers belong to the current job. A reserved or defined PDF object
+prevents `\dump`. Opcode 508 encodes `\pdfliteral` independently of the group.
+
 New captures also retain the PDF version, origin, object packing, stream
 compression, coordinate precision, and PK resolution primitives and their
 assignments. Older snapshots keep their original command set after an

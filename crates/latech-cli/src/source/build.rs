@@ -273,7 +273,7 @@ impl Stock {
             return None;
         }
         Some(Initialized {
-            format,
+            format: Box::new(format),
             map: SourceMap::default(),
             diagnostics: 0,
             format_input: Some((path.to_str()?.to_owned(), bytes.len())),
@@ -326,7 +326,7 @@ impl Stock {
             None
         });
         Ok(Initialized {
-            format: captured.format,
+            format: Box::new(captured.format),
             map: SourceMap::default(),
             diagnostics: 0,
             format_input,

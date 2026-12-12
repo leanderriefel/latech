@@ -126,8 +126,9 @@ const rulePointsPerUnit = new Map([
 type LimitPlacement = "side" | "movable" | "fixed";
 
 type Operator = { markup: string } & (
-  | { defaultLimits: "fixed"; mark: "brace" | "overbracket" | "underbracket" }
-  | { defaultLimits: "side" | "movable"; fixedLimitsMarkup: string }
+  | { defaultLimits: "fixed"; kind: "mark"; mark: "brace" | "overbracket" | "underbracket" }
+  | { defaultLimits: "side" | "movable"; kind: "symbol" }
+  | { defaultLimits: "side" | "movable"; kind: "function"; base: string }
 );
 
 type Atom = string | Operator;
@@ -421,31 +422,32 @@ function horizontalMark(body: string, name: keyof typeof horizontalMarks): Opera
   const markup = above
     ? '<mover accent="true">' + displayBody + symbol + "</mover>"
     : '<munder accentunder="true">' + displayBody + symbol + "</munder>";
-  return { markup, defaultLimits: "fixed", mark };
+  return { kind: "mark", markup, defaultLimits: "fixed", mark };
 }
 
-function operator(text: string, movableLimits: boolean, large = false): Operator {
-  const attributes = large
-    ? ' form="prefix" largeop="true"'
-    : ' form="prefix" lspace="0.166667em" rspace="0.166667em"';
-  return {
-    markup: token("mo", text, attributes + (movableLimits ? ' movablelimits="true"' : "")),
-    fixedLimitsMarkup: token("mo", text, attributes + ' movablelimits="false"'),
-    defaultLimits: movableLimits ? "movable" : "side",
-  };
+function namedOperator(text: string, defaultLimits: "side" | "movable"): Operator {
+  const markup = token("mi", text, ' mathvariant="normal" style="margin-inline-start:0.166667em"') +
+    '<mo lspace="0" rspace="0.166667em">\u2061</mo>';
+  const base = row(token("mi", text, ' mathvariant="normal"') + '<mo lspace="0" rspace="0">\u2061</mo>');
+  return { kind: "function", markup, base, defaultLimits };
+}
+
+function largeOperator(symbol: string, defaultLimits: "side" | "movable"): Operator {
+  const markup = token("mo", symbol, ' form="prefix" largeop="true" movablelimits="false"');
+  return { kind: "symbol", markup, defaultLimits };
 }
 
 for (const [command, character] of Object.entries({
   sum: "∑", prod: "∏", coprod: "∐", bigcup: "⋃", bigcap: "⋂", bigvee: "⋁",
   bigwedge: "⋀", bigoplus: "⨁", bigotimes: "⨂", bigodot: "⨀",
 })) {
-  const atom = operator(character, true, true);
+  const atom = largeOperator(character, "movable");
   commands.set(command, atom);
   unicode[character] = atom;
 }
 
 for (const [command, character] of Object.entries({ int: "∫", iint: "∬", iiint: "∭", oint: "∮" })) {
-  const atom = operator(character, false, true);
+  const atom = largeOperator(character, "side");
   commands.set(command, atom);
   unicode[character] = atom;
 }
@@ -455,19 +457,22 @@ for (const name of [
   "sinh", "cosh", "tanh", "coth", "exp", "log", "ln", "lg", "arg", "deg", "dim",
   "hom", "ker",
 ]) {
-  commands.set(name, operator(name, false));
+  commands.set(name, namedOperator(name, "side"));
 }
 
 for (const name of ["lim", "sup", "inf", "max", "min", "det", "gcd", "Pr"]) {
-  commands.set(name, operator(name, true));
+  commands.set(name, namedOperator(name, "movable"));
 }
-commands.set("liminf", operator("lim inf", true));
-commands.set("limsup", operator("lim sup", true));
+commands.set("liminf", namedOperator("lim\u2009inf", "movable"));
+commands.set("limsup", namedOperator("lim\u2009sup", "movable"));
 
+const thinSpace = '<mtext style="width:0.166667em">\u2009</mtext>';
+commands.set(",", thinSpace);
+commands.set("thinspace", thinSpace);
 for (const [name, width] of Object.entries({
-  ",": "0.166667em", ":": "0.222222em", ";": "0.277778em", "!": "-0.166667em",
+  ":": "0.222222em", ";": "0.277778em", "!": "-0.166667em",
   ">": "0.222222em", " ": "0.333333em", quad: "1em", qquad: "2em",
-  enspace: "0.5em", thinspace: "0.166667em", medspace: "0.222222em",
+  enspace: "0.5em", medspace: "0.222222em",
   thickspace: "0.277778em", negthinspace: "-0.166667em",
 })) {
   commands.set(name, width.startsWith("-")
@@ -526,6 +531,11 @@ const operatorControls: typeof textControls = Object.assign(Object.create(null),
 
 function markup(atom: Atom): string {
   return typeof atom === "string" ? atom : atom.markup;
+}
+
+function argumentMarkup(atom: Atom): string {
+  if (typeof atom === "string") return atom;
+  return atom.kind === "function" ? atom.base : atom.markup;
 }
 
 type MacroToken = { text: string; position: number };
@@ -1131,7 +1141,7 @@ class Parser {
     if (typeof atom !== "string" && "infix" in atom) {
       throw new ParseError("Expected a grouped argument for an infix fraction", atom.position);
     }
-    return markup(atom);
+    return argumentMarkup(atom);
   }
 
   private readScripts(
@@ -1168,7 +1178,7 @@ class Parser {
           sup = count === 1 ? PRIME : row(primes);
         }
       } else if (op && code === Code.Backslash) {
-        if (op.defaultLimits === "fixed" && op.mark !== "brace") break;
+        if (op.kind === "mark" && op.mark !== "brace") break;
         if (this.atControl("limits")) {
           placement = "fixed";
           this.position += 7;
@@ -1187,36 +1197,29 @@ class Parser {
       code = this.skipSpace();
     }
 
-    const fixedMark = op?.defaultLimits === "fixed";
-    let base = markup(atom);
-    if (fixedMark) {
-      if ((op.mark === "overbracket" && sub !== undefined) ||
-        (op.mark === "underbracket" && sup !== undefined)) {
-        placement = "side";
-      } else if (placement === "movable") {
-        this.lastStyleChoice = this.position;
-        placement = style === MathStyle.Display ? "fixed" : "side";
-      }
-    } else if (op) {
-      if (placement === "fixed") {
-        base = op.fixedLimitsMarkup;
-      } else if (placement === "movable" && op.defaultLimits === "side") {
-        base = base.replace(' form="prefix"', ' form="prefix" movablelimits="true"');
-      }
+    if (sub === undefined && sup === undefined) return markup(atom);
+    const fixedMark = op?.kind === "mark";
+    if (fixedMark && ((op.mark === "overbracket" && sub !== undefined) ||
+      (op.mark === "underbracket" && sup !== undefined))) {
+      placement = "side";
+    } else if (placement === "movable") {
+      this.lastStyleChoice = this.position;
+      placement = style === MathStyle.Display ? "fixed" : "side";
     }
-    if (sub === undefined && sup === undefined) return base;
+    const base = argumentMarkup(atom);
+    const spacing = op?.kind === "function" ? ' style="margin-inline:0.166667em"' : "";
     if (placement === "side") {
-      if (sub === undefined) return "<msup>" + base + sup + "</msup>";
-      if (sup === undefined) return "<msub>" + base + sub + "</msub>";
-      return "<msubsup>" + base + sub + sup + "</msubsup>";
+      if (sub === undefined) return "<msup" + spacing + ">" + base + sup + "</msup>";
+      if (sup === undefined) return "<msub" + spacing + ">" + base + sub + "</msub>";
+      return "<msubsup" + spacing + ">" + base + sub + sup + "</msubsup>";
     }
     if (sub === undefined) {
-      return (fixedMark ? '<mover accent="false">' : "<mover>") + base + sup + "</mover>";
+      return (fixedMark ? '<mover accent="false">' : "<mover" + spacing + ">") + base + sup + "</mover>";
     }
     if (sup === undefined) {
-      return (fixedMark ? '<munder accentunder="false">' : "<munder>") + base + sub + "</munder>";
+      return (fixedMark ? '<munder accentunder="false">' : "<munder" + spacing + ">") + base + sub + "</munder>";
     }
-    const opening = fixedMark ? '<munderover accent="false" accentunder="false">' : "<munderover>";
+    const opening = fixedMark ? '<munderover accent="false" accentunder="false">' : "<munderover" + spacing + ">";
     return opening + base + sub + sup + "</munderover>";
   }
 
@@ -1326,7 +1329,7 @@ class Parser {
         if (!movable && !this.expansion && this.skipSpace() === Code.Backslash && this.atControl("limits")) {
           this.position += 7;
         }
-        return operator(label, movable);
+        return namedOperator(label, movable ? "movable" : "side");
       }
       case "overbrace":
       case "underbrace":
