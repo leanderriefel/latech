@@ -323,7 +323,8 @@ Headless execution stops on explicit errors by default. Rust hosts can call
 `TexEngine::enable_error_recovery` before execution. The corresponding
 `--interaction=nonstopmode` and `--interaction=scrollmode` options apply to
 `expand`, `initex`, `run-format` jobs and `source-pdf` jobs. Format construction
-uses the default error policy.
+uses the default error policy. See [source job recovery](SOURCE-PDF.md#geometry-publication-and-limits)
+for math shifts, box and page operations, and the paragraph error limit.
 
 `\creationdate` and `\pdfcreationdate` are aliases of one expandable primitive.
 They return a frozen per-job PDF date string with Other-category characters.

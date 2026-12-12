@@ -213,12 +213,7 @@ impl TexEngine<'_> {
             {
                 skip
             }
-            _ => {
-                return Err(self.source_map.error(
-                    token.origin,
-                    "leaders not followed by proper glue for the active TeX mode",
-                ));
-            }
+            _ => return self.recover_improper_leaders(token),
         };
         let spec = match skip.fixed_glue() {
             Some(spec) => spec,

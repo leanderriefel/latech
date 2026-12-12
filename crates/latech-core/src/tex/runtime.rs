@@ -211,7 +211,13 @@ impl TexEngine<'_> {
     /// paragraph ending that interrupts a non-long macro argument.
     /// It saturates oversized integer literals and leaves registers unchanged
     /// on multiplication overflow or division by zero.
-    /// It makes infinite paragraph glue shrinkage finite.
+    /// It inserts missing math shifts during typesetting, closes restricted
+    /// horizontal boxes before vertical commands, and discards misplaced
+    /// horizontal rules or leaders without a suitable skip. It recovers a
+    /// missing `to` after `\vsplit` and leaves a horizontal operand intact.
+    /// It makes infinite paragraph and page glue shrinkage finite.
+    /// The 100-error limit resets on paragraph completion. Diagnostic counts
+    /// and the output byte budget span the whole job.
     /// It uses nullfont when a TeX metric is missing or malformed and uses 10pt
     /// after an invalid font at-size.
     /// During initialization, this also recovers

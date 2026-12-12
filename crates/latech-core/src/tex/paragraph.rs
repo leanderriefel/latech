@@ -456,35 +456,56 @@ impl TexEngine<'_> {
         self.extra_replay_shared(self.tok_value(EVERY_PAR), false, origin)
     }
 
+    pub(super) fn recover_restricted_vertical(
+        &mut self,
+        token: TexToken,
+        rule: bool,
+    ) -> Result<bool, CompileError> {
+        if let Some(recovery) = self.runtime.active_error_recovery()
+            && !self.in_source_math()
+            && self
+                .boxes
+                .active
+                .last()
+                .is_some_and(|b| b.kind == BoxKind::Horizontal && !b.paragraph)
+        {
+            if rule {
+                self.report_restricted_hrule(recovery, token.origin)?;
+                return Ok(true);
+            }
+            return self.recover_group_close(token, None);
+        }
+        Ok(false)
+    }
+
     pub(super) fn prepare_source_paragraph_token(
         &mut self,
         token: TexToken,
         frozen: bool,
     ) -> Result<bool, CompileError> {
-        if frozen || !self.typesets_paragraphs_here() {
+        if frozen {
+            return Ok(false);
+        }
+        let typesets = self.typesets_paragraphs_here();
+        if !typesets && !self.in_box_builder() {
             return Ok(false);
         }
         let primitive = self.primitive_meaning(token.kind);
-        if self.in_source_paragraph()
-            && matches!(
-                primitive,
-                Some(Primitive::Runtime(
-                    super::runtime::Command::End | super::runtime::Command::Dump
-                )) | Some(Primitive::Box(
-                    Command::Vskip
-                        | Command::Vfil
-                        | Command::Vfill
-                        | Command::Vss
-                        | Command::Vfilneg
-                        | Command::Hrule
-                        | Command::Unvbox
-                        | Command::Unvcopy
-                ))
-            )
-        {
-            self.back_replay(vec![token], false, token.origin)?;
-            self.finish_source_paragraph(token.origin)?;
-            return Ok(true);
+        if primitive.is_some_and(Primitive::requires_vertical_mode) {
+            if self.in_source_paragraph() {
+                self.back_replay(vec![token], false, token.origin)?;
+                self.finish_source_paragraph(token.origin)?;
+                return Ok(true);
+            }
+            if self.recover_restricted_vertical(
+                token,
+                primitive == Some(Primitive::Box(Command::Hrule)),
+            )? {
+                return Ok(true);
+            }
+        }
+        if !typesets {
+            return Ok(false);
         }
         // A display's active math nest has no horizontal paragraph builder,
         // but is not vertical mode. In particular, void unhbox/unhcopy must
@@ -626,6 +647,7 @@ impl TexEngine<'_> {
             self.break_source_paragraph(builder.nodes, language, false, origin)?;
         }
         self.normal_source_paragraph();
+        self.reset_paragraph_errors();
         self.request_page_build();
         Ok(())
     }

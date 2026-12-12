@@ -53,8 +53,8 @@ pub(super) struct InsertionSettings {
     pub(super) split_infinite_shrink: InfiniteShrink,
 }
 
-pub(super) trait InsertionContext {
-    fn settings(
+pub(super) trait PageContext {
+    fn insertion_settings(
         &mut self,
         class: u8,
         first: bool,
@@ -62,6 +62,8 @@ pub(super) trait InsertionContext {
     ) -> Result<InsertionSettings, CompileError>;
 
     fn infinite_skip_shrink(&mut self, class: u8, origin: Origin) -> Result<(), CompileError>;
+
+    fn infinite_page_shrink(&mut self, origin: Origin) -> Result<(), CompileError>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,7 +102,7 @@ pub(super) struct BreakError {
 
 pub(super) enum PumpError {
     Break(BreakError),
-    Insertion(CompileError),
+    Execution(CompileError),
 }
 
 impl From<BreakError> for PumpError {
@@ -111,7 +113,7 @@ impl From<BreakError> for PumpError {
 
 impl From<CompileError> for PumpError {
     fn from(error: CompileError) -> Self {
-        Self::Insertion(error)
+        Self::Execution(error)
     }
 }
 
@@ -266,7 +268,7 @@ impl State {
     pub(super) fn pump(
         &mut self,
         settings: Settings,
-        insertion_context: &mut impl InsertionContext,
+        context: &mut impl PageContext,
     ) -> Result<Option<PageBreak>, PumpError> {
         while let Some(mut node) = self.pending.pop_front() {
             let origin = node_origin(&node);
@@ -304,7 +306,7 @@ impl State {
                     return Ok(None);
                 }
                 BoxNode::Insertion { .. } => {
-                    self.plan_insertion(&mut node, settings, insertion_context)?;
+                    self.plan_insertion(&mut node, settings, context)?;
                 }
                 _ => {}
             }
@@ -350,6 +352,15 @@ impl State {
                 if cost == AWFUL_BAD || penalty <= EJECT_PENALTY {
                     return Ok(Some(self.fire(node)?));
                 }
+            }
+            // Only glue retained on this page is made finite. A discarded
+            // node or a breakpoint moved to the next page must not report.
+            if let BoxNode::Glue { spec, .. } = &mut node
+                && spec.shrink.order != 0
+                && spec.shrink.amount != 0
+            {
+                context.infinite_page_shrink(origin)?;
+                spec.shrink.order = 0;
             }
             self.account(&node)?;
             self.page
@@ -427,7 +438,7 @@ impl State {
         &mut self,
         node: &mut BoxNode,
         settings: Settings,
-        insertion_context: &mut impl InsertionContext,
+        context: &mut impl PageContext,
     ) -> Result<(), PumpError> {
         let BoxNode::Insertion {
             class,
@@ -453,7 +464,7 @@ impl State {
             return Ok(());
         }
         let first = !self.insertions.contains_key(class);
-        let config = insertion_context.settings(*class, first, origin)?;
+        let config = context.insertion_settings(*class, first, origin)?;
         if first {
             let initial = weighted(config.initial_height, config.factor, origin)?;
             self.so_far[0] = sum(
@@ -470,7 +481,7 @@ impl State {
             *slot = sum(*slot, config.skip.stretch.amount, origin)?;
             self.so_far[6] = sum(self.so_far[6], config.skip.shrink.amount, origin)?;
             if config.skip.shrink.order != 0 && config.skip.shrink.amount != 0 {
-                insertion_context.infinite_skip_shrink(*class, origin)?;
+                context.infinite_skip_shrink(*class, origin)?;
             }
             self.insertions.insert(
                 *class,
@@ -595,12 +606,6 @@ impl State {
                 self.so_far[7] = depth.unwrap_or(0);
             }
             BoxNode::Glue { spec, .. } => {
-                if spec.shrink.order != 0 && spec.shrink.amount != 0 {
-                    return Err(failure(
-                        origin,
-                        "infinite glue shrinkage found on current page",
-                    ));
-                }
                 let index = 2 + usize::from(spec.stretch.order);
                 let slot = self
                     .so_far

@@ -527,7 +527,7 @@ impl TexEngine<'_> {
                 super::page_break::PumpError::Break(error) => {
                     self.source_map.error(error.origin, error.message)
                 }
-                super::page_break::PumpError::Insertion(error) => error,
+                super::page_break::PumpError::Execution(error) => error,
             })?
             else {
                 return Ok(());
@@ -679,7 +679,9 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "missing original stop token for page completion")
         })?;
-        self.push_replay(vec![token], false, origin)?;
+        self.push_backed_token(token)?;
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
         let empty = TexBox::empty(
             BoxKind::Horizontal,
             self.measurement_value(RegisterKind::Dimen, 42002).width,

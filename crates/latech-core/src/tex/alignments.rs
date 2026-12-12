@@ -279,6 +279,12 @@ impl TexEngine<'_> {
         target: TexToken,
     ) -> Result<(), CompileError> {
         let origin = target.origin;
+        if matches!(command, Command::Valign | Command::EndTemplate)
+            && self.in_source_math()
+            && let Some(recovery) = self.runtime.active_error_recovery()
+        {
+            return self.insert_math_shift(target, recovery).map(|_| ());
+        }
         match command {
             Command::Halign => self.start_source_alignment(Orientation::Halign, target),
             Command::Valign => self.start_source_alignment(Orientation::Valign, target),

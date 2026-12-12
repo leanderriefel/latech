@@ -3,7 +3,7 @@
 use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
 use super::diagnostics::BoxError;
 use super::dimensions::{Glue, RegisterKind};
-use super::page_break::{InsertionContext, InsertionSettings};
+use super::page_break::{InsertionSettings, PageContext};
 use super::{GroupKind, Key, Meaning, MissingNumber, Primitive, TexEngine};
 use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
@@ -22,8 +22,8 @@ pub(super) struct GroupSettings {
     float_cost: i64,
 }
 
-impl InsertionContext for TexEngine<'_> {
-    fn settings(
+impl PageContext for TexEngine<'_> {
+    fn insertion_settings(
         &mut self,
         class: u8,
         first: bool,
@@ -46,6 +46,10 @@ impl InsertionContext for TexEngine<'_> {
             initial_height,
             split_infinite_shrink: self.split_infinite_shrink(),
         })
+    }
+
+    fn infinite_page_shrink(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.report_infinite_page_shrink(origin)
     }
 
     fn infinite_skip_shrink(&mut self, class: u8, origin: Origin) -> Result<(), CompileError> {

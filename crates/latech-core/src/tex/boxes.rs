@@ -4,7 +4,7 @@
 //! by `\copy`; each copy retains an independent, mutable box header. Register
 //! saves and destructive extraction follow TeX's assignment levels.
 
-use super::diagnostics::{IntegerRangeError, MathError};
+use super::diagnostics::{IntegerRangeError, MathError, VsplitError};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::GlueParameter;
 use super::{
@@ -1727,9 +1727,7 @@ impl TexEngine<'_> {
     fn split_box(&mut self, origin: Origin) -> Result<Option<Rc<TexBox>>, CompileError> {
         let index = self.read_box_index(origin)?;
         if !self.measurement_keyword("to", origin)? {
-            return Err(self
-                .source_map
-                .error(origin, "vsplit requires the keyword to"));
+            self.recover_vsplit_error(VsplitError::MissingTo, origin)?;
         }
         let target = self.read_dimension(origin)?;
         self.reset_split_marks();
@@ -1737,9 +1735,8 @@ impl TexEngine<'_> {
             return Ok(None);
         };
         if source.kind == BoxKind::Horizontal {
-            return Err(self
-                .source_map
-                .error(origin, "vsplit needs a vertical TeX box"));
+            self.recover_vsplit_error(VsplitError::HorizontalBox, origin)?;
+            return Ok(None);
         }
         let max_depth = self
             .measurement_value(RegisterKind::Dimen, super::parameters::SPLIT_MAX_DEPTH)

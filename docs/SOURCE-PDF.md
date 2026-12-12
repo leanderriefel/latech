@@ -1588,6 +1588,25 @@ a page. The `\skip` register keeps its original value. The page builder discards
 any old box 255 before storing the selected page there. When an output routine
 leaves box 255 occupied, the page builder discards that box and resumes with held
 insertions and the output routine's contributions.
+
+During source typesetting, recovery can insert a missing math shift before a
+script or a math-only command. A paragraph ending or a vertical skip inside
+math can close the formula. The original token runs again after the shift,
+so a definition changed by `\everymath` or `\aftergroup` still takes effect.
+
+A vertical skip inside an `\hbox` can close the box early. A misplaced
+`\hrule` instead produces an error and leaves the box open. If a leader box
+or rule lacks the required skip, the engine discards the leader and puts
+the unexpected token back. An omitted `to` in `\vsplit` allows the dimension
+scan to continue. Splitting a horizontal box leaves its register intact.
+
+The page builder makes infinite shrink finite on the glue it accepts.
+Discarded glue at the top of a page and the original skip register stay
+untouched. TeX stops at 100 errors since the last completed paragraph.
+A display interruption or a stray `\par` in vertical mode does not reset
+the count. The job still reports all earlier errors, and the token and
+diagnostic byte limits apply across paragraphs.
+
 A completed opt-in job can publish PDF and auxiliary files and returns a nonzero
 status when it issued an error. Format initialization uses the default
 fail-fast policy. A fatal execution error preserves existing outputs.

@@ -1,6 +1,6 @@
 //! Source math-mode execution. Native article Unicode math remains independent.
 use super::boxes::{BoxKind, BoxNode, KernKind, TexBox};
-use super::diagnostics::MathError;
+use super::diagnostics::{ErrorRecovery, MathError};
 use super::dimensions::{Glue, RegisterKind};
 use super::fonts::MathFontSize;
 use super::math_list::{
@@ -191,7 +191,7 @@ impl TexEngine<'_> {
         {
             return Ok(false);
         }
-        self.recover_group_close(token, GroupKind::MathShift)
+        self.recover_group_close(token, Some(GroupKind::MathShift))
     }
 
     pub(super) fn suspend_alignment_display(
@@ -379,17 +379,40 @@ impl TexEngine<'_> {
         token: TexToken,
         frozen: bool,
     ) -> Result<bool, CompileError> {
+        use super::boxes::Command as BoxCommand;
+        use super::characters::Command as CharacterCommand;
+
         if !self.in_source_math() {
-            if !frozen
-                && let Some(recovery) = self.runtime.active_error_recovery()
-                && matches!(
-                    self.primitive_meaning(token.kind),
-                    Some(Primitive::Math(Command::Eqno(_)))
-                )
-            {
-                self.box_execution_boundary(token.origin)?;
-                self.report_illegal_mode(token, recovery)?;
-                return Ok(true);
+            if let Some(recovery) = self.runtime.active_error_recovery() {
+                let primitive = (!frozen)
+                    .then(|| self.primitive_meaning(token.kind))
+                    .flatten();
+                if matches!(primitive, Some(Primitive::Math(Command::Eqno(_)))) {
+                    self.box_execution_boundary(token.origin)?;
+                    self.report_illegal_mode(token, recovery)?;
+                    return Ok(true);
+                }
+                // Outside source typesetting, tokens belong to the caller
+                // (e.g. expansion or article math), not to a TeX paragraph.
+                if (self.typesets_paragraphs_here() || self.in_box_builder())
+                    && (matches!(
+                        token.kind,
+                        TexTokenKind::Character(_, CatCode::Superscript | CatCode::Subscript)
+                    ) || matches!(
+                        primitive,
+                        Some(
+                            Primitive::Math(_)
+                                | Primitive::Character(
+                                    CharacterCommand::Mathchar
+                                        | CharacterCommand::Mathaccent
+                                        | CharacterCommand::Delimiter
+                                        | CharacterCommand::Radical
+                                )
+                        )
+                    ) || self.math_character_meaning(token.kind).is_some())
+                {
+                    return self.insert_math_shift(token, recovery);
+                }
             }
             if matches!(token.kind, TexTokenKind::Character(_, CatCode::MathShift))
                 && self
@@ -415,7 +438,7 @@ impl TexEngine<'_> {
                 return Ok(true);
             }
             TexTokenKind::Character(_, CatCode::MathShift) => {
-                if !self.recover_group_close(token, GroupKind::MathShift)? {
+                if !self.recover_group_close(token, Some(GroupKind::MathShift))? {
                     self.finish_source_math(token.origin)?;
                 }
                 return Ok(true);
@@ -464,8 +487,14 @@ impl TexEngine<'_> {
             ));
         }
         let primitive = self.primitive_meaning(token.kind);
+        if let Some(recovery) = self.runtime.active_error_recovery()
+            && (primitive == Some(Primitive::Box(BoxCommand::Par))
+                || primitive.is_some_and(Primitive::requires_vertical_mode))
+        {
+            return self.insert_math_shift(token, recovery);
+        }
         match primitive {
-            Some(Primitive::Endgroup) => self.recover_group_close(token, GroupKind::Explicit),
+            Some(Primitive::Endgroup) => self.recover_group_close(token, Some(GroupKind::Explicit)),
             Some(Primitive::ExplicitSpace) => {
                 // WEB mmode+ex_space uses current-font/spaceskip normal
                 // interword glue, without mu scaling or spacefactor changes.
@@ -501,7 +530,7 @@ impl TexEngine<'_> {
                 if matches!(
                     command,
                     Command::Fence(MathFenceSide::Right | MathFenceSide::Middle)
-                ) && self.recover_group_close(token, GroupKind::MathLeft)?
+                ) && self.recover_group_close(token, Some(GroupKind::MathLeft))?
                 {
                     return Ok(true);
                 }
@@ -848,7 +877,7 @@ impl TexEngine<'_> {
         &mut self,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let (token, frozen) = self.next_expanded_token()?.ok_or_else(|| {
+        let (token, _) = self.next_expanded_token()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "display math must end with two math shifts")
         })?;
@@ -858,7 +887,8 @@ impl TexEngine<'_> {
             return Ok(());
         }
         if let Some(recovery) = self.runtime.active_error_recovery() {
-            self.back_replay(vec![token], frozen && !self.raw_noexpand, token.origin)?;
+            self.unread(token);
+            self.diagnostic_frame = None;
             return self.report_math_error(MathError::MissingDisplayShift, recovery, token.origin);
         }
         Err(self
@@ -1184,17 +1214,59 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    /// Re-enter the normal math shift path so everypar, everymath and
+    /// aftergroup can run (and even redefine the backed-up control).
+    pub(super) fn insert_math_shift(
+        &mut self,
+        token: TexToken,
+        recovery: ErrorRecovery,
+    ) -> Result<bool, CompileError> {
+        self.insert_math_recovery(
+            token,
+            TexTokenKind::Character('$', CatCode::MathShift),
+            MathError::MissingMathShift,
+            recovery,
+        )?;
+        Ok(true)
+    }
+
+    fn insert_math_recovery(
+        &mut self,
+        token: TexToken,
+        insert: TexTokenKind,
+        error: MathError,
+        recovery: ErrorRecovery,
+    ) -> Result<(), CompileError> {
+        let origin = token.origin;
+        let backed = self.alignment_back_token(token);
+        self.push_backed_token(backed)?;
+        let mut inserted = vec![TexToken {
+            kind: insert,
+            origin,
+        }];
+        if matches!(error, MathError::MissingRight) {
+            inserted.push(TexToken {
+                kind: TexTokenKind::Character('.', CatCode::Other),
+                origin,
+            });
+        }
+        self.push_replay(inserted, false, origin)?;
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
+        self.report_math_error(error, recovery, origin)
+    }
+
     /// TeX's off_save backs up the *original* token. Unsave and aftergroup
     /// can change its meaning before it is read again.
     pub(super) fn recover_group_close(
         &mut self,
         token: TexToken,
-        expected: GroupKind,
+        expected: Option<GroupKind>,
     ) -> Result<bool, CompileError> {
         let Some(group) = self.groups.last().map(|g| g.kind) else {
             return Ok(false);
         };
-        if group == expected {
+        if Some(group) == expected {
             return Ok(false);
         }
         let Some(recovery) = self.runtime.active_error_recovery() else {
@@ -1214,30 +1286,15 @@ impl TexEngine<'_> {
                 MathError::MissingEndGroup,
                 TexTokenKind::Control(self.intern("endgroup")),
             ),
-            GroupKind::MathShift if expected == GroupKind::Explicit => (
-                MathError::MissingMathShift,
+            GroupKind::MathShift if expected == Some(GroupKind::Explicit) => (
+                MathError::MissingGroupShift,
                 TexTokenKind::Character('$', CatCode::MathShift),
             ),
             // An unmatched right delimiter at the outer shift must still
             // scan its operand, then report an extra delimiter.
             _ => return Ok(false),
         };
-        let backed = self.alignment_back_token(token);
-        self.push_backed_token(backed)?;
-        let mut inserted = vec![TexToken {
-            kind: insert,
-            origin,
-        }];
-        if group == GroupKind::MathLeft {
-            inserted.push(TexToken {
-                kind: TexTokenKind::Character('.', CatCode::Other),
-                origin,
-            });
-        }
-        self.push_replay(inserted, false, origin)?;
-        self.diagnostic_frame = None;
-        self.diagnostic_backup = None;
-        self.report_math_error(error, recovery, origin)?;
+        self.insert_math_recovery(token, insert, error, recovery)?;
         // These control sequences are frozen in TeX. Execute the primitive
         // even if its public name was redefined. The dot still uses delcode.
         match group {

@@ -317,6 +317,24 @@ enum Primitive {
 }
 
 impl Primitive {
+    fn requires_vertical_mode(self) -> bool {
+        use boxes::Command;
+        matches!(
+            self,
+            Self::Runtime(runtime::Command::End | runtime::Command::Dump)
+                | Self::Box(
+                    Command::Vskip
+                        | Command::Vfil
+                        | Command::Vfill
+                        | Command::Vss
+                        | Command::Vfilneg
+                        | Command::Hrule
+                        | Command::Unvbox
+                        | Command::Unvcopy
+                )
+        )
+    }
+
     fn is_last_item_query(self) -> bool {
         matches!(
             self,
@@ -1381,6 +1399,11 @@ impl<'a> TexEngine<'a> {
                 {
                     continue;
                 }
+                if command == alignments::Command::Halign
+                    && self.recover_restricted_vertical(token, false)?
+                {
+                    continue;
+                }
                 if command == alignments::Command::Halign && self.in_source_paragraph() {
                     self.back_replay(vec![token], false, token.origin)?;
                     self.execute_paragraph_command(boxes::Command::Par, token.origin, false)?;
@@ -1833,7 +1856,7 @@ impl<'a> TexEngine<'a> {
                     && let Some(recovery) = self.runtime.active_error_recovery()
                 {
                     self.report_extra_group_close(GroupKind::Explicit, recovery, origin)
-                } else if self.recover_group_close(target, GroupKind::Explicit)? {
+                } else if self.recover_group_close(target, Some(GroupKind::Explicit))? {
                     Ok(())
                 } else {
                     self.end_group(GroupKind::Explicit, origin)

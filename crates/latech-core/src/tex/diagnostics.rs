@@ -220,6 +220,11 @@ pub(super) enum BoxError {
     UnusedOutput,
 }
 
+pub(super) enum VsplitError {
+    MissingTo,
+    HorizontalBox,
+}
+
 pub(super) enum FontMetricError {
     Missing,
     Malformed,
@@ -238,6 +243,7 @@ pub(super) enum MathError {
         fence: bool,
     },
     MissingRight,
+    MissingGroupShift,
     MissingMathShift,
     MissingEndGroup,
     MissingRightBrace,
@@ -274,7 +280,7 @@ enum RecoverableError {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ErrorRecovery {
-    errors: u8,
+    errors_since_paragraph: u8,
     long_help_seen: bool,
 }
 
@@ -310,10 +316,12 @@ impl TexEngine<'_> {
     /// through the diagnostic handler. A completed job can still have errors.
     pub fn diagnostic_count(&self) -> usize {
         self.diagnostic_reports
-            + self
-                .runtime
-                .error_recovery
-                .map_or(0, |state| usize::from(state.errors))
+    }
+
+    pub(super) fn reset_paragraph_errors(&mut self) {
+        if let Some(state) = self.runtime.error_recovery.as_mut() {
+            state.errors_since_paragraph = 0;
+        }
     }
 
     pub(super) fn execute_errmessage(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -1040,6 +1048,21 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn report_restricted_hrule(
+        &mut self,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("You can't use `{}hrule' here except with leaders", self.escape_prefix()),
+                help: "To put a horizontal rule in an hbox or an alignment,\nyou should use \\leaders or \\hrulefill (see The TeXbook).",
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_box_error(
         &mut self,
         error: BoxError,
@@ -1077,6 +1100,43 @@ impl TexEngine<'_> {
         )?;
         let text = self.deleted_box_diagnostic(value, origin)?;
         self.report_traced_diagnostic(text, false, origin)
+    }
+
+    pub(super) fn recover_vsplit_error(
+        &mut self,
+        error: VsplitError,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let (message, fail_fast, help) = match error {
+            VsplitError::MissingTo => (
+                "Missing `to' inserted".into(),
+                "vsplit requires the keyword to",
+                concat!(
+                    "I'm working on `\\vsplit<box number> to <dimen>';\n",
+                    "will look for the <dimen> next.",
+                ),
+            ),
+            VsplitError::HorizontalBox => {
+                let escape = self.escape_prefix();
+                (
+                    format!("{escape}vsplit needs a {escape}vbox"),
+                    "vsplit needs a vertical TeX box",
+                    concat!(
+                        "The box you are trying to split is an \\hbox.\n",
+                        "I can't split such a box, so I'll leave it alone.",
+                    ),
+                )
+            }
+        };
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, fail_fast))?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn { message, help },
+            recovery,
+            origin,
+        )
     }
 
     pub(super) fn recover_page_removal(
@@ -1128,6 +1188,28 @@ impl TexEngine<'_> {
             },
             recovery,
             origin,
+        )
+    }
+
+    pub(super) fn recover_improper_leaders(&mut self, token: TexToken) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map.error(
+                token.origin,
+                "leaders not followed by proper glue for the active TeX mode",
+            )
+        })?;
+        self.unread(token);
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Leaders not followed by proper glue".into(),
+                help: concat!(
+                    "You should say `\\leaders <box or rule><hskip or vskip>'.\n",
+                    "I found the <box or rule>, but there's no suitable\n",
+                    "<hskip or vskip>, so I'm ignoring these leaders.",
+                ),
+            },
+            recovery,
+            token.origin,
         )
     }
 
@@ -1253,6 +1335,29 @@ impl TexEngine<'_> {
             RecoverableError::BuiltIn {
                 message: "Dimension too large".into(),
                 help: DIMENSION_RANGE_HELP,
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_infinite_page_shrink(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map
+                .error(origin, "infinite glue shrinkage found on current page")
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Infinite glue shrinkage found on current page".into(),
+                help: concat!(
+                    "The page about to be output contains some infinitely\n",
+                    "shrinkable glue, e.g., `\\vss' or `\\vskip 0pt minus 1fil'.\n",
+                    "Such glue doesn't belong there; but you can safely proceed,\n",
+                    "since the offensive shrinkability has been made finite.",
+                ),
             },
             recovery,
             origin,
@@ -1448,7 +1553,11 @@ impl TexEngine<'_> {
                 format!("Missing {}right. inserted", self.escape_prefix()),
                 INSERTED_CLOSE_HELP,
             ),
-            MathError::MissingMathShift => ("Missing $ inserted".into(), INSERTED_CLOSE_HELP),
+            MathError::MissingGroupShift => ("Missing $ inserted".into(), INSERTED_CLOSE_HELP),
+            MathError::MissingMathShift => (
+                "Missing $ inserted".into(),
+                "I've inserted a begin-math/end-math symbol since I think\nyou left one out. Proceed, with fingers crossed.",
+            ),
             MathError::MissingRightBrace => ("Missing } inserted".into(), INSERTED_CLOSE_HELP),
             MathError::DoubleSubscript => (
                 "Double subscript".into(),
@@ -1671,8 +1780,8 @@ impl TexEngine<'_> {
         mut recovery: ErrorRecovery,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        recovery.errors += 1;
-        let limit_reached = recovery.errors == ERROR_LIMIT;
+        recovery.errors_since_paragraph += 1;
+        let limit_reached = recovery.errors_since_paragraph == ERROR_LIMIT;
         let newlinechar = self.integer_parameters[5];
         let byte_print = self.diagnostic_byte_print();
         let (message, builtin_help) = match error {
@@ -1737,6 +1846,7 @@ impl TexEngine<'_> {
             diagnostic,
             after_notices: self.latex.notice_count(),
         });
+        self.diagnostic_reports += 1;
         self.runtime.error_recovery = Some(recovery);
 
         if limit_reached {

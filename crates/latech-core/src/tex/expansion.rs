@@ -186,7 +186,11 @@ impl TexEngine<'_> {
                 text.push_str(&format!("mathchar\"{code:X}"));
             }
             TexTokenKind::Control(id) => {
-                let name = self.name(id);
+                let name = if self.alignments.frozen.end_template == Some(id) {
+                    "endtemplate"
+                } else {
+                    self.name(id)
+                };
                 text.extend(escape);
                 if name.is_empty() {
                     text.push_str("csname");
