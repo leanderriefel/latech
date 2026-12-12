@@ -3,3 +3,5 @@
 /assets/latex/*.ltx -text
 /assets/latex/*.cls -text
 /conformance/fixtures/** -text
+/docs/showcase/**/*.pdf binary
+/docs/showcase/**/*.png binary

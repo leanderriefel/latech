@@ -6,6 +6,14 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Graphics builds across four engines
+
+The [public gallery](showcase/README.md#build-times) measures the PGFPlots
+paper and Beamer slides with Latech, pdfLaTeX, XeLaTeX and LuaLaTeX.
+It includes clean-directory timings, the one-time Latech format cost,
+all measured samples and full PDFs. These graphics workloads take a
+different path through the engine from the smaller examples below.
+
 ## Native builds against pdfLaTeX
 
 On 2026-12-12, Latech finished the five two-pass projects sooner than

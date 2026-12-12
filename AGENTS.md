@@ -46,6 +46,8 @@ private inputs, credentials and transient process details out of Git.
   reference comparisons and measured build times. Refresh it occasionally
   after meaningful engine or corpus changes, locally and without a timer.
   Label the measured revision, engines, machine, method and differences.
+  Use the [local refresh instructions](docs/showcase/README.md#refresh-locally).
+  Keep previous measurements dated until an actual refresh completes.
 
 ## Engineering
 

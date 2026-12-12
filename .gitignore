@@ -1,4 +1,5 @@
 /target/
 /output/
 *.pdf
+!/docs/showcase/*/*.pdf
 __pycache__/
