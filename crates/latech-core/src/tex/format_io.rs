@@ -5,7 +5,7 @@ use super::{
     BodyItem, CatCode, Key, Macro, Meaning, Origin, Primitive, SourceMap, Span, TexToken,
     TexTokenKind,
 };
-use std::{collections::HashMap, hash::Hash, mem::size_of, rc::Rc};
+use std::{cell::Cell, collections::HashMap, hash::Hash, mem::size_of, rc::Rc};
 
 mod opcodes;
 
@@ -346,6 +346,7 @@ pub(crate) struct Decoder<'a> {
     allocation_limit: usize,
     shared_objects: usize,
     pub(crate) source_map: SourceMap,
+    recent_sources: Cell<[usize; 2]>,
     font_count: usize,
     tokens: Vec<Option<Rc<[TexToken]>>>,
     token_kinds: Vec<Option<Rc<[TexTokenKind]>>>,
@@ -366,6 +367,7 @@ impl<'a> Decoder<'a> {
             allocation_limit: MAX_DECODE_ALLOCATION,
             shared_objects: 0,
             source_map: SourceMap::default(),
+            recent_sources: Cell::new([0; 2]),
             font_count: 0,
             tokens: Vec::new(),
             token_kinds: Vec::new(),
@@ -523,23 +525,32 @@ impl<'a> Decoder<'a> {
         Ok(Origin { span, expansion })
     }
     pub(crate) fn validate_origin(&self, value: Origin) -> Result<()> {
-        let index = self
-            .source_map
-            .sources
-            .partition_point(|source| source.span.start <= value.span.start);
-        let source = index
-            .checked_sub(1)
-            .and_then(|index| self.source_map.sources.get(index));
         if value.span.start > value.span.end
-            || !source.is_some_and(|source| {
-                source.span.start <= value.span.start && value.span.end <= source.span.end
-            })
             || value
                 .expansion
                 .is_some_and(|id| id as usize >= self.source_map.expansions.len())
         {
             return self.fail("invalid source origin");
         }
+        let sources = &self.source_map.sources;
+        let contains = |index: usize| {
+            sources.get(index).is_some_and(|source| {
+                source.span.start <= value.span.start && value.span.end <= source.span.end
+            })
+        };
+        // Expansion traces alternate between call and definition sources.
+        let [first, second] = self.recent_sources.get();
+        if contains(first) || contains(second) {
+            return Ok(());
+        }
+        let Some(index) = sources
+            .partition_point(|source| source.span.start <= value.span.start)
+            .checked_sub(1)
+            .filter(|&index| contains(index))
+        else {
+            return self.fail("invalid source origin");
+        };
+        self.recent_sources.set([index, first]);
         Ok(())
     }
     pub(crate) fn origin(&mut self) -> Result<Origin> {

@@ -463,19 +463,28 @@ impl Cache {
             .map_err(String::as_str)
     }
 
-    pub(super) fn diagnose(&mut self, job: &CompileJob, profile: &Profile) -> Report {
+    pub(super) fn diagnose(
+        &mut self,
+        job: &CompileJob,
+        profile: &Profile,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<Report> {
         let context = match self.context(profile) {
             Ok(context) => context,
-            Err(error) => return Report::configuration(profile, error),
+            Err(error) => return Some(Report::configuration(profile, error)),
         };
-        match run(job, profile, context) {
+        Some(match run(job, profile, context, stale) {
             Ok((map, error, pages, reports)) => {
-                let mut diagnostics: Vec<_> = map
-                    .warnings
-                    .iter()
-                    .take(MAX_NOTICES)
-                    .map(|warning| diagnostic(&job.uri, &map, warning, true, true).1)
-                    .collect();
+                let mut diagnostics = Vec::new();
+                for warning in map.warnings.iter().take(MAX_NOTICES) {
+                    if stale() {
+                        return None;
+                    }
+                    diagnostics.push(diagnostic(&job.uri, &map, warning, true, true).1);
+                }
+                if stale() {
+                    return None;
+                }
                 let omitted = map.warnings.len().saturating_sub(MAX_NOTICES);
                 if omitted != 0 {
                     diagnostics.push(notice(format!(
@@ -500,7 +509,7 @@ impl Cache {
                 }
             }
             Err(error) => Report::configuration(profile, &error),
-        }
+        })
     }
 }
 
@@ -525,9 +534,11 @@ fn run(
     job: &CompileJob,
     profile: &Profile,
     context: &Context,
+    stale: &dyn Fn() -> bool,
 ) -> Result<ExecutedDiagnostics, String> {
     let mut files = context.files(profile, &job.overlays)?;
     let mut engine = context.start_job(profile, &job.text, &mut files)?;
+    engine.set_cancellation_check(stale);
     match latech_pdf::execute_source(&mut engine) {
         Ok(execution) => Ok((
             execution.map,

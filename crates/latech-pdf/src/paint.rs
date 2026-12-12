@@ -252,8 +252,33 @@ where
 pub(crate) struct PaintFont {
     pub(crate) width_group: u16,
     pub(crate) metrics: Tfm,
+    pdftex_unicode: bool,
     program: Rc<Type1Font>,
     glyphs: BTreeMap<char, SourceGlyphMapping>,
+}
+
+fn latin_ligature(name: &str) -> bool {
+    matches!(name, "ff" | "fi" | "fl" | "ffi" | "ffl")
+}
+
+impl PaintFont {
+    pub(crate) fn use_ligature_mapping(&self, name: &str, components: &str) -> bool {
+        if !self.pdftex_unicode {
+            return false;
+        }
+        match name {
+            "endash" | "hyphen" => components == "--",
+            "emdash" => components == "---",
+            "quotedblleft" => components == "‘‘",
+            "quotedblright" => components == "’’",
+            "quotedblbase" => components == ",,",
+            "guillemotleft" => components == "<<",
+            "guillemotright" => components == ">>",
+            "exclamdown" => components == "!‘",
+            "questiondown" => components == "?‘",
+            _ => latin_ligature(name) && components == name,
+        }
+    }
 }
 
 fn binding<'a>(map: &'a BTreeMap<String, String>, font: &TexFontSnapshot) -> Option<&'a str> {
@@ -399,6 +424,7 @@ fn paint_fonts(
         } else {
             BTreeMap::new()
         };
+        let pdftex_unicode = mapped.is_some() && matches!(options.backend, SourceBackend::Native);
         let mut glyphs = BTreeMap::new();
         for &character in needed {
             let code = u8::try_from(character as u32)
@@ -413,7 +439,10 @@ fn paint_fonts(
                 .get(name)
                 .cloned()
                 .or_else(|| {
-                    if font.postscript_name() == "ZapfDingbats" {
+                    // TeX's glyph list expands these names even for direct slots.
+                    if pdftex_unicode && latin_ligature(name) {
+                        Some(name.to_owned())
+                    } else if font.postscript_name() == "ZapfDingbats" {
                         glyph_name_to_unicode_zapf_strict(name)
                     } else {
                         glyph_name_to_unicode_strict(name)
@@ -447,6 +476,7 @@ fn paint_fonts(
             id,
             PaintFont {
                 width_group,
+                pdftex_unicode,
                 metrics: metrics.clone(),
                 program: font,
                 glyphs,

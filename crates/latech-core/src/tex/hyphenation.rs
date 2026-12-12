@@ -52,7 +52,8 @@ struct Exception {
 
 #[derive(Clone)]
 pub(super) struct State {
-    nodes: Vec<Node>,
+    // Pattern construction ends at dump. Jobs can still redefine exceptions.
+    nodes: Rc<Vec<Node>>,
     exceptions: HashMap<(u8, Vec<char>), Exception>,
     saved_codes: BTreeMap<u8, Rc<LowercaseSnapshot>>,
     patterns: usize,
@@ -62,7 +63,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            nodes: vec![Node::default()],
+            nodes: Rc::new(vec![Node::default()]),
             exceptions: HashMap::new(),
             saved_codes: BTreeMap::new(),
             patterns: 0,
@@ -78,7 +79,7 @@ impl State {
 
     pub(super) fn encode_format(&self, e: &mut Encoder) -> super::format_io::Result<()> {
         e.usize(self.nodes.len())?;
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             e.usize(node.edges.len())?;
             for &(character, child) in &node.edges {
                 e.char(character)?;
@@ -243,7 +244,7 @@ impl State {
         }
         let saved_codes = Self::decode_saved_codes(d)?;
         Ok(Self {
-            nodes,
+            nodes: Rc::new(nodes),
             exceptions,
             saved_codes,
             patterns,
@@ -290,16 +291,17 @@ impl State {
         if self.nodes.len() >= MAX_TRIE_NODES {
             return Err("hyphenation trie node limit exceeded (1000000 nodes)");
         }
-        self.nodes
+        let nodes = Rc::make_mut(&mut self.nodes);
+        nodes
             .try_reserve(1)
             .map_err(|_| "unable to allocate hyphenation trie node")?;
-        self.nodes[parent]
+        nodes[parent]
             .edges
             .try_reserve(1)
             .map_err(|_| "unable to allocate hyphenation trie edge")?;
-        let child = self.nodes.len();
-        self.nodes.push(Node::default());
-        self.nodes[parent].edges.insert(slot, (character, child));
+        let child = nodes.len();
+        nodes.push(Node::default());
+        nodes[parent].edges.insert(slot, (character, child));
         Ok(child)
     }
 }
@@ -669,7 +671,7 @@ impl TexEngine<'_> {
             (Some(_), None) => self.hyphenation.patterns -= 1,
             _ => {}
         }
-        self.hyphenation.nodes[node].weights = weights;
+        Rc::make_mut(&mut self.hyphenation.nodes)[node].weights = weights;
         Ok(())
     }
 }

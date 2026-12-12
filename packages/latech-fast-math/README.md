@@ -51,6 +51,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Stacked limits | `\sum_{\substack{i=1\\i\neq 3}} x_i` |
 | Greek, constants and relations | `\alpha`, `\Gamma`, `\infty`, `\partial`, `\subseteq`, `\in`, `\to` |
 | Arrows and relations | `\longrightarrow`, `\hookrightarrow`, `\rightleftharpoons`, `\ll`, `\models` |
+| Labeled arrows | `A\xrightarrow[g]{f}B`, `\xleftarrow{n+1}`, `\xRightarrow{\text{by induction}}`, `\xmapsto{f}` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
@@ -65,6 +66,13 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 surrounding math style. All four branches must be braced and valid. To attach a
 script to the entire selected list, group the choice as in
 `{\mathchoice{D}{T}{S}{SS}}^2`.
+
+In `\xrightarrow[g]{f}`, the upper label is `f` and the optional lower label
+is `g`. Both use script style. Write `\xrightarrow[g]{}` for a lower label
+alone. Scripts after the upper label attach to the side of the arrow.
+The browser stretches the arrow to fit the wider label when the math font
+provides a stretchy glyph. Some fonts keep harpoons, two-headed arrows, and
+`\xlongequal` at their original width.
 
 Brace accents render their bodies in display style. Add an annotation with
 `^` or `_`. Annotations stack by default. Use `\nolimits` for side placement

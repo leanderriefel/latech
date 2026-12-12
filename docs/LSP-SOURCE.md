@@ -68,9 +68,10 @@ There is one profile per LSP process. Sending `sourceDiagnostics: null` disables
 it and releases the cached contexts after active jobs return. Rejected
 settings leave the previous profile active and send `window/logMessage`.
 Superseded document generations cannot publish diagnostics or completion events.
-An active execution is not cooperatively interrupted; its token budget bounds
-execution, and its stale result is discarded. The default budget is 2,000,000
-tokens; `maxTokens` may be an integer from 1 through 16,000,000. Profiles permit
+The worker checks for superseded generations during TeX execution and stops
+stale jobs at [token checkpoints](EDITOR.md#compiler-diagnostics).
+The default budget is 2,000,000 tokens. Set `maxTokens` to an integer from 1
+through 16,000,000. Profiles permit
 at most 64 include directories, 16 search trees, 256 output grants, and 64 KiB of
 path and binding strings. Each string has a 4096-byte limit. Native decode, source, expansion, page and
 provider limits remain in force. Reports retain at most 64 compiler notices and

@@ -87,6 +87,7 @@ pub const MAX_EXPANSION_DEPTH: usize = 128;
 const MAX_REUSABLE_ARGUMENT_TOKENS: usize = 256;
 /// Maximum raw tokens consumed during one engine run.
 pub const MAX_TOKEN_BUDGET: usize = 2_000_000;
+const CANCELLATION_INTERVAL: usize = 1024;
 /// Initialization constructs a format through millions of ordinary macro
 /// expansions before any document token can be delivered. Keep that work
 /// bounded independently of the interactive document execution profile.
@@ -376,6 +377,31 @@ enum BodyItem {
     Parameter(u8),
 }
 
+enum ArgumentError {
+    Fatal(CompileError),
+    Paragraph {
+        token: TexToken,
+        preview: Vec<TexToken>,
+    },
+}
+
+impl From<CompileError> for ArgumentError {
+    fn from(error: CompileError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+impl ArgumentError {
+    fn strict(self, engine: &TexEngine<'_>) -> CompileError {
+        match self {
+            Self::Fatal(error) => error,
+            Self::Paragraph { token, .. } => engine
+                .source_map
+                .error(token.origin, "paragraph token in a non-long macro argument"),
+        }
+    }
+}
+
 enum InputFrame {
     LatexReturn {
         resource: usize,
@@ -591,6 +617,8 @@ pub struct TexEngine<'a> {
     saves: scoping::SaveStack,
     raw_tokens: usize,
     token_budget: usize,
+    next_token_check: usize,
+    cancellation: Option<&'a dyn Fn() -> bool>,
     unproductive_expansions: usize,
 }
 
@@ -682,6 +710,8 @@ impl<'a> TexEngine<'a> {
             saves: scoping::SaveStack::default(),
             raw_tokens: 0,
             token_budget: MAX_TOKEN_BUDGET,
+            next_token_check: MAX_TOKEN_BUDGET,
+            cancellation: None,
             unproductive_expansions: 0,
         };
         for (name, primitive) in [
@@ -1103,6 +1133,30 @@ impl<'a> TexEngine<'a> {
             return Err("execution token budget is below already consumed work");
         }
         self.token_budget = tokens;
+        self.next_token_check = if self.cancellation.is_some() {
+            self.next_token_check.min(tokens)
+        } else {
+            tokens
+        };
+        Ok(())
+    }
+
+    /// Poll the host during token execution. A cancelled job must be discarded.
+    pub fn set_cancellation_check(&mut self, cancelled: &'a dyn Fn() -> bool) {
+        self.cancellation = Some(cancelled);
+        self.next_token_check = self.raw_tokens;
+    }
+
+    fn check_execution(&mut self, origin: Origin) -> Result<(), CompileError> {
+        if self.raw_tokens > self.token_budget {
+            return Err(self.source_map.error(origin, "TeX token budget exceeded"));
+        }
+        if self.cancellation.is_some_and(|cancelled| cancelled()) {
+            return Err(self.source_map.error(origin, "TeX execution cancelled"));
+        }
+        self.next_token_check = self
+            .token_budget
+            .min(self.raw_tokens + CANCELLATION_INTERVAL - 1);
         Ok(())
     }
 
@@ -1235,13 +1289,7 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(origin, "macro expansion depth exceeded"));
         }
-        if let Some(pending) = self.lookahead.take() {
-            self.frames.push(InputFrame::Replay {
-                tokens: Rc::from([pending]),
-                index: 0,
-                frozen: self.lookahead_frozen,
-            });
-        }
+        self.back_up_lookahead();
         self.frames.push(InputFrame::CloseFrontendGroup {
             origin,
             expected_depth,
@@ -1387,7 +1435,7 @@ impl<'a> TexEngine<'a> {
                 }
                 if let Some(Primitive::Parameter(command)) = self.primitive_meaning(token.kind) {
                     self.box_execution_boundary(token.origin)?;
-                    self.execute_parameter(command, token.origin, false)?;
+                    self.execute_parameter(command, token, false)?;
                     self.complete_primitive_assignment(Primitive::Parameter(command))?;
                     continue;
                 }
@@ -1455,7 +1503,7 @@ impl<'a> TexEngine<'a> {
                     && command.executable()
                     && self.execute_paragraph_primitive_here(command)
                 {
-                    self.execute_box(command, token.origin, false)?;
+                    self.execute_box(command, token, false)?;
                     self.complete_primitive_assignment(Primitive::Box(command))?;
                     continue;
                 }
@@ -1504,7 +1552,7 @@ impl<'a> TexEngine<'a> {
                     if command != primitives::Command::Char {
                         self.box_execution_boundary(token.origin)?;
                     }
-                    self.execute_extra(command, token.origin, false)?;
+                    self.execute_extra(command, token, false)?;
                     self.complete_primitive_assignment(Primitive::Extra(command))?;
                     continue;
                 }
@@ -1553,7 +1601,7 @@ impl<'a> TexEngine<'a> {
                     let primitive = self
                         .primitive_meaning(token.kind)
                         .expect("matched primitive");
-                    self.execute_primitive(primitive, token.origin, false)?;
+                    self.execute_primitive(primitive, token, false)?;
                     if keep_groups {
                         let group = match primitive {
                             Primitive::Begingroup => Some("begingroup"),
@@ -1577,7 +1625,7 @@ impl<'a> TexEngine<'a> {
                 }
                 if let Some(index) = self.tok_meaning(token.kind) {
                     self.box_execution_boundary(token.origin)?;
-                    self.assign_toks(index, false, token.origin)?;
+                    self.assign_toks(index, false, token)?;
                     self.complete_assignment()?;
                     continue;
                 }
@@ -1677,6 +1725,12 @@ impl<'a> TexEngine<'a> {
                 } else {
                     GroupKind::Brace
                 };
+                if self.groups.is_empty()
+                    && let Some(recovery) = self.runtime.active_error_recovery()
+                {
+                    self.report_extra_group_close(GroupKind::Brace, recovery, token.origin)?;
+                    return Ok(None);
+                }
                 self.end_group(kind, token.origin)?;
             }
             _ => {}
@@ -1700,19 +1754,20 @@ impl<'a> TexEngine<'a> {
     fn execute_primitive(
         &mut self,
         primitive: Primitive,
-        origin: Origin,
+        target: TexToken,
         global: bool,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         self.check_native_primitive_callback(primitive, origin)?;
         self.box_execution_boundary(origin)?;
         let result = match primitive {
             Primitive::Callback(command) => self.execute_callback(command, origin),
-            Primitive::Parameter(command) => self.execute_parameter(command, origin, global),
+            Primitive::Parameter(command) => self.execute_parameter(command, target, global),
             Primitive::Runtime(command) => self.execute_runtime(command, origin, global),
             Primitive::Character(command) => self.execute_character(command, origin, global),
             Primitive::Stream(command) => self.execute_stream(command, origin, global),
             Primitive::Font(command) => self.execute_font(command, origin, global),
-            Primitive::Box(command) => self.execute_box(command, origin, global),
+            Primitive::Box(command) => self.execute_box(command, target, global),
             Primitive::Page(command) => self.execute_page(command, origin),
             Primitive::PdfGraphics(command) => self.execute_pdf_graphics(command, origin),
             Primitive::Mark(command) => self.execute_mark(command, origin),
@@ -1735,7 +1790,7 @@ impl<'a> TexEngine<'a> {
                 }
                 self.execute_latex(command, origin)
             }
-            Primitive::Extra(command) => self.execute_extra(command, origin, global),
+            Primitive::Extra(command) => self.execute_extra(command, target, global),
             Primitive::Def | Primitive::Gdef | Primitive::Edef | Primitive::Xdef => self.define(
                 global || matches!(primitive, Primitive::Gdef | Primitive::Xdef),
                 matches!(primitive, Primitive::Edef | Primitive::Xdef),
@@ -1767,7 +1822,17 @@ impl<'a> TexEngine<'a> {
                 self.begin_group(GroupKind::Explicit, origin);
                 Ok(())
             }
-            Primitive::Endgroup => self.end_group(GroupKind::Explicit, origin),
+            Primitive::Endgroup => {
+                if self.groups.is_empty()
+                    && let Some(recovery) = self.runtime.active_error_recovery()
+                {
+                    self.report_extra_group_close(GroupKind::Explicit, recovery, origin)
+                } else if self.recover_group_close(target, GroupKind::Explicit)? {
+                    Ok(())
+                } else {
+                    self.end_group(GroupKind::Explicit, origin)
+                }
+            }
             Primitive::Relax | Primitive::NoexpandRelax => Ok(()),
             Primitive::Include => self.execute_input(origin, true),
             Primitive::Makeatletter | Primitive::Makeatother => {
@@ -2057,13 +2122,7 @@ impl<'a> TexEngine<'a> {
         }
         // A pending parent token must remain behind the file frame, including
         // when a filename terminator was scanned from a macro replacement.
-        if let Some(pending) = self.lookahead.take() {
-            self.frames.push(InputFrame::Replay {
-                tokens: Rc::from([pending]),
-                index: 0,
-                frozen: self.lookahead_frozen,
-            });
-        }
+        self.back_up_lookahead();
         if let Some(token) = page_break {
             self.push_replay(vec![token], false, origin)?;
         }
@@ -2205,7 +2264,7 @@ impl<'a> TexEngine<'a> {
             )?;
         }
         if let Some(primitive) = primitive {
-            return self.execute_primitive(primitive, next.origin, global);
+            return self.execute_primitive(primitive, next, global);
         }
         if let Some(id) = self.font_meaning(next.kind) {
             self.select_font(id, global, next.origin)?;
@@ -2216,7 +2275,7 @@ impl<'a> TexEngine<'a> {
         } else if let Some(index) = self.count_meaning(next.kind) {
             self.assign_count(index, global, next.origin)?;
         } else if let Some(index) = self.tok_meaning(next.kind) {
-            self.assign_toks(index, global, next.origin)?;
+            self.assign_toks(index, global, next)?;
         } else {
             return Err(self
                 .source_map
@@ -2254,17 +2313,6 @@ impl<'a> TexEngine<'a> {
         result
     }
 
-    // A name restored to undefined is a TeX error on expansion. A name with
-    // no binding history can still be an unsupported primitive or frontend command.
-    fn expansion_meaning(&self, key: Key) -> Option<Meaning> {
-        self.bindings.get(&key).cloned().or_else(|| {
-            self.runtime
-                .restored_undefined
-                .contains(&key)
-                .then_some(Meaning::Undefined)
-        })
-    }
-
     fn next_expanded_token_inner(&mut self) -> Result<Option<(TexToken, bool)>, CompileError> {
         loop {
             let Some(token) = self.next_raw()? else {
@@ -2281,8 +2329,9 @@ impl<'a> TexEngine<'a> {
             let Some(key) = key else {
                 return Ok(Some((token, false)));
             };
-            match self.expansion_meaning(key) {
-                Some(Meaning::Undefined) if self.recover_undefined_control(token.origin)? => {}
+            match self.bindings.get(&key).cloned() {
+                None | Some(Meaning::Undefined)
+                    if self.recover_undefined_control(token.origin)? => {}
                 Some(Meaning::Macro(definition)) => {
                     if definition.protected && self.collecting_definition_tokens() {
                         return Ok(Some((token, true)));
@@ -2416,6 +2465,15 @@ impl<'a> TexEngine<'a> {
         Ok(())
     }
 
+    fn back_up_lookahead(&mut self) {
+        if let Some(token) = self.lookahead.take() {
+            self.frames.push(InputFrame::BackedUp {
+                token,
+                frozen: self.lookahead_frozen,
+            });
+        }
+    }
+
     fn prepare_replay(&mut self, origin: Origin) -> Result<(), CompileError> {
         let needed = 1 + usize::from(self.lookahead.is_some());
         if self.frames.len() + needed > MAX_EXPANSION_DEPTH {
@@ -2423,13 +2481,7 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(origin, "macro expansion depth exceeded"));
         }
-        if let Some(pending) = self.lookahead.take() {
-            self.frames.push(InputFrame::Replay {
-                tokens: Rc::from([pending]),
-                index: 0,
-                frozen: self.lookahead_frozen,
-            });
-        }
+        self.back_up_lookahead();
         Ok(())
     }
 
@@ -2465,7 +2517,16 @@ impl<'a> TexEngine<'a> {
             TexTokenKind::Active(ch) => Some(Key::Active(ch)),
             _ => None,
         };
-        match key.and_then(|key| self.expansion_meaning(key).map(|meaning| (key, meaning))) {
+        // An unbound control expands as undefined. An ordinary character
+        // has no key and must stay in the input after the first token.
+        match key.map(|key| {
+            let meaning = self
+                .bindings
+                .get(&key)
+                .cloned()
+                .unwrap_or(Meaning::Undefined);
+            (key, meaning)
+        }) {
             Some((_, Meaning::Undefined)) if self.recover_undefined_control(second.origin)? => {}
             Some((key, Meaning::Macro(definition))) => {
                 self.expand(key, second.origin, definition)?
@@ -3583,6 +3644,20 @@ impl<'a> TexEngine<'a> {
         })
     }
 
+    fn parameter_marker(&self, kind: TexTokenKind) -> Option<char> {
+        let key = match kind {
+            TexTokenKind::Character(ch, CatCode::Parameter) => return Some(ch),
+            // A frozen list copies control sequences verbatim, even aliases of #.
+            TexTokenKind::Control(id) if !self.raw_frozen => Key::Control(id),
+            TexTokenKind::Active(ch) if !self.raw_frozen => Key::Active(ch),
+            _ => return None,
+        };
+        match self.bindings.get(&key) {
+            Some(Meaning::Token(TexTokenKind::Character(ch, CatCode::Parameter))) => Some(*ch),
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn define_replacement(
         &mut self,
@@ -3595,79 +3670,93 @@ impl<'a> TexEngine<'a> {
         outer: bool,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        use diagnostics::DefinitionError;
+
         let mut params = 0_u8;
         let mut parameter_chars = ['#'; 9];
+        let mut delimiters = Vec::new();
         let mut prefix = Vec::new();
         let mut delimiter = Vec::new();
-        let mut delimiters = Vec::new();
         let mut brace_delimiter = None;
-        loop {
+        let has_body = loop {
             let token = self.next_raw()?.ok_or_else(|| {
                 self.source_map
                     .error(origin, "missing replacement body for \\def")
             })?;
             match token.kind {
-                TexTokenKind::Character(_, CatCode::BeginGroup) => {
-                    if params > 0 {
-                        delimiters.push(Rc::from(delimiter));
-                    }
-                    break;
-                }
-                TexTokenKind::Character(parameter_char, CatCode::Parameter) => {
-                    let digit = self.next_raw()?.ok_or_else(|| {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => break true,
+                TexTokenKind::Character(_, CatCode::EndGroup) => {
+                    let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
                         self.source_map
-                            .error(token.origin, "expected sequential parameter number")
+                            .error(token.origin, "missing replacement body for \\def")
                     })?;
-                    match digit.kind {
-                        TexTokenKind::Character(_, CatCode::BeginGroup) => {
-                            // A final # followed by the body's opening brace
-                            // makes that brace a parameter delimiter. TeX
-                            // restores it at the end of the replacement text.
-                            if params == 0 {
-                                prefix.push(digit.kind);
-                            } else {
-                                delimiter.push(digit.kind);
-                                delimiters.push(Rc::from(delimiter));
-                            }
-                            brace_delimiter = Some(digit);
-                            break;
-                        }
-                        TexTokenKind::Character(ch @ '1'..='9', CatCode::Other)
-                            if ch as u8 - b'0' == params + 1 =>
-                        {
-                            if params > 0 {
-                                delimiters.push(Rc::from(std::mem::take(&mut delimiter)));
-                            }
-                            parameter_chars[usize::from(params)] = parameter_char;
-                            params += 1;
-                        }
-                        _ => {
-                            return Err(self.source_map.error(
-                                digit.origin,
-                                "macro parameters must be sequential #1..#9",
-                            ));
-                        }
-                    }
+                    self.alignment_increment_brace_depth();
+                    self.report_definition_error(
+                        DefinitionError::MissingBrace,
+                        recovery,
+                        token.origin,
+                    )?;
+                    break false;
                 }
-                _ => {
-                    let destination = if params == 0 {
-                        &mut prefix
-                    } else {
-                        &mut delimiter
-                    };
-                    destination.push(token.kind);
-                }
+                _ => {}
             }
-        }
-        let mut raw_body = if expanded {
-            self.collect_live_expanded_list(origin, false, "expanded definition")?
+            let Some(parameter_char) = self.parameter_marker(token.kind) else {
+                delimiter.push(token.kind);
+                continue;
+            };
+            let digit = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(token.origin, "expected sequential parameter number")
+            })?;
+            if matches!(digit.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+                // TeX uses the opening brace as a delimiter and restores it after expansion.
+                delimiter.push(digit.kind);
+                brace_delimiter = Some(digit);
+                break true;
+            }
+            if params == 9
+                || digit.kind != TexTokenKind::Character(char::from(b'1' + params), CatCode::Other)
+            {
+                let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                    self.source_map
+                        .error(digit.origin, "macro parameters must be sequential #1..#9")
+                })?;
+                if params == 9 {
+                    self.report_definition_error(
+                        DefinitionError::TooManyParameters,
+                        recovery,
+                        digit.origin,
+                    )?;
+                    continue;
+                }
+                self.unread(digit);
+                self.report_definition_error(
+                    DefinitionError::Nonconsecutive,
+                    recovery,
+                    digit.origin,
+                )?;
+            }
+            if params == 0 {
+                prefix = std::mem::take(&mut delimiter);
+            } else {
+                delimiters.push(Rc::from(std::mem::take(&mut delimiter)));
+            }
+            parameter_chars[usize::from(params)] = parameter_char;
+            params += 1;
+        };
+        if params == 0 {
+            prefix = delimiter;
         } else {
-            self.read_body(origin)?
+            delimiters.push(Rc::from(delimiter));
+        }
+        let mut body = if has_body {
+            self.read_replacement(origin, params, Some(key), expanded)?
+        } else {
+            Vec::new()
         };
         if let Some(brace) = brace_delimiter {
-            raw_body.push(brace);
+            body.push(BodyItem::Token(brace));
         }
-        let body = self.parse_body(raw_body, params)?;
         self.assign_meaning(
             key,
             Meaning::Macro(Rc::new(Macro {
@@ -3716,49 +3805,102 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
         mut visit: impl FnMut(&Self, TexToken) -> Result<(), CompileError>,
     ) -> Result<TexToken, CompileError> {
-        let mut depth = 0_usize;
-        loop {
-            let token = self
-                .next_raw()?
-                .ok_or_else(|| self.source_map.error(origin, "unclosed replacement body"))?;
-            match token.kind {
-                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
-                    return Ok(token);
-                }
-                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
-                _ => {}
-            }
-            visit(self, token)?;
+        self.scan_body_tokens(origin, false, |engine, token, _| visit(engine, token))
+    }
+
+    fn next_body_token(
+        &mut self,
+        origin: Origin,
+        expanded: bool,
+    ) -> Result<TexToken, CompileError> {
+        if expanded {
+            self.next_expanded_list_token("expanded definition")?
+                .ok_or_else(|| {
+                    self.source_map
+                        .error(origin, "unclosed group in expanded definition")
+                })
+        } else {
+            self.next_raw()?
+                .ok_or_else(|| self.source_map.error(origin, "unclosed replacement body"))
         }
     }
 
-    fn parse_body(&self, raw: Vec<TexToken>, params: u8) -> Result<Vec<BodyItem>, CompileError> {
-        let mut body = Vec::new();
-        let mut tokens = raw.into_iter();
-        while let Some(token) = tokens.next() {
-            if !matches!(token.kind, TexTokenKind::Character(_, CatCode::Parameter)) {
-                body.push(BodyItem::Token(token));
-                continue;
+    fn scan_body_tokens(
+        &mut self,
+        origin: Origin,
+        expanded: bool,
+        mut visit: impl FnMut(&mut Self, TexToken, usize) -> Result<(), CompileError>,
+    ) -> Result<TexToken, CompileError> {
+        let mut depth = 0_usize;
+        loop {
+            let token = self.next_body_token(origin, expanded)?;
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => return Ok(token),
+                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                _ => {}
             }
-            let following = tokens.next().ok_or_else(|| {
-                self.source_map
-                    .error(token.origin, "incomplete parameter in replacement body")
-            })?;
+            visit(self, token, depth)?;
+        }
+    }
+
+    fn read_replacement(
+        &mut self,
+        origin: Origin,
+        params: u8,
+        key: Option<Key>,
+        expanded: bool,
+    ) -> Result<Vec<BodyItem>, CompileError> {
+        let mut body = Vec::new();
+        let visit = |engine: &mut Self, token: TexToken, depth| {
+            if engine.parameter_marker(token.kind).is_none() {
+                body.push(BodyItem::Token(token));
+                return Ok(());
+            }
+            let following = engine.next_body_token(origin, expanded)?;
             match following.kind {
-                TexTokenKind::Character(_, CatCode::Parameter) => body.push(BodyItem::Token(token)),
+                kind if engine.parameter_marker(kind).is_some() => {
+                    body.push(BodyItem::Token(following))
+                }
                 TexTokenKind::Character(ch @ '1'..='9', CatCode::Other)
                     if ch as u8 - b'0' <= params =>
                 {
                     body.push(BodyItem::Parameter(ch as u8 - b'1'))
                 }
                 _ => {
-                    return Err(self.source_map.error(
+                    let Some((key, recovery)) = key.zip(engine.runtime.active_error_recovery())
+                    else {
+                        if depth == 0
+                            && matches!(
+                                following.kind,
+                                TexTokenKind::Character(_, CatCode::EndGroup)
+                            )
+                        {
+                            return Err(engine
+                                .source_map
+                                .error(token.origin, "incomplete parameter in replacement body"));
+                        }
+                        return Err(engine.source_map.error(
+                            following.origin,
+                            "invalid or out-of-range replacement parameter",
+                        ));
+                    };
+                    engine.unread(following);
+                    engine.report_definition_error(
+                        diagnostics::DefinitionError::IllegalParameter(key),
+                        recovery,
                         following.origin,
-                        "invalid or out-of-range replacement parameter",
-                    ));
+                    )?;
+                    body.push(BodyItem::Token(token));
                 }
             }
+            Ok(())
+        };
+        let scan = |engine: &mut Self| engine.scan_body_tokens(origin, expanded, visit);
+        if expanded {
+            self.with_expanded_list(origin, false, scan)?;
+        } else {
+            self.scan_balanced(origin, scan)?;
         }
         Ok(body)
     }
@@ -3932,8 +4074,7 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(next.origin, "expected braced replacement body"));
         }
-        let raw = self.read_body(origin)?;
-        let body = self.parse_body(raw, count)?;
+        let body = self.read_replacement(origin, count, None, false)?;
         let defined = self.bindings.get(&key).is_some_and(|meaning| {
             !matches!(
                 meaning,
@@ -4085,8 +4226,7 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(next.origin, "expected braced environment opening body"));
         }
-        let opening_raw = self.read_body(origin)?;
-        let opening = self.parse_body(opening_raw, count)?;
+        let opening = self.read_replacement(origin, count, None, false)?;
         let end_start = self.next_nonspace_raw()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "missing environment closing body")
@@ -4099,8 +4239,7 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(end_start.origin, "expected braced environment closing body"));
         }
-        let closing_raw = self.read_body(origin)?;
-        let closing = self.parse_body(closing_raw, 0)?;
+        let closing = self.read_replacement(origin, 0, None, false)?;
         let start_id = self.intern(&name);
         let end_name = format!("end{name}");
         let end_id = self.intern(&end_name);
@@ -4239,7 +4378,7 @@ impl<'a> TexEngine<'a> {
             Key::Control(id) => id,
             Key::Active(ch) => self.intern(&ch.to_string()),
         };
-        let args = self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
+        let scan = |engine: &mut Self| -> Result<_, ArgumentError> {
             for expected in definition.prefix.iter() {
                 let actual = engine.next_raw()?.ok_or_else(|| {
                     engine
@@ -4249,7 +4388,8 @@ impl<'a> TexEngine<'a> {
                 if actual.kind != *expected {
                     return Err(engine
                         .source_map
-                        .error(actual.origin, "macro parameter-text prefix does not match"));
+                        .error(actual.origin, "macro parameter-text prefix does not match")
+                        .into());
                 }
             }
             // A body without parameter references cannot observe saved arguments.
@@ -4267,7 +4407,7 @@ impl<'a> TexEngine<'a> {
                         kind: TexTokenKind::Character('[', CatCode::Other),
                         ..
                     }) => {
-                        args.push(engine.scan_delimited_argument(
+                        args.push(engine.collect_delimited_argument(
                             call,
                             &[TexTokenKind::Character(']', CatCode::Other)],
                             definition.long,
@@ -4284,18 +4424,18 @@ impl<'a> TexEngine<'a> {
             for (parameter, delimiter) in definition.delimiters.iter().enumerate().skip(args.len())
             {
                 if delimiter.is_empty() && definition.used_parameters & (1 << parameter) == 0 {
-                    engine.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
-                        engine.scan_argument_inner::<false>(call, definition.long)
-                    })?;
+                    engine.scan_argument_inner::<false>(call, definition.long)?;
                     if !discard_all {
                         args.push(Rc::clone(&engine.empty_argument));
                     }
                 } else {
                     let argument = if delimiter.is_empty() {
-                        engine.scan_argument(call, definition.long)?
+                        engine
+                            .scan_argument_inner::<true>(call, definition.long)?
+                            .expect("captured macro argument")
                     } else {
                         // Delimiter matching retains its existing lookbehind storage.
-                        engine.scan_delimited_argument(call, delimiter, definition.long)?
+                        engine.collect_delimited_argument(call, delimiter, definition.long)?
                     };
                     if !discard_all {
                         args.push(argument);
@@ -4303,7 +4443,22 @@ impl<'a> TexEngine<'a> {
                 }
             }
             Ok(args)
+        };
+        let args = self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
+            match (scan(engine), engine.runtime.active_error_recovery()) {
+                (Ok(args), _) => Ok(Some(args)),
+                (Err(ArgumentError::Paragraph { token, preview }), Some(recovery)) => {
+                    engine.unread(token);
+                    engine.diagnostic_frame = None;
+                    engine.report_runaway_argument(key, &preview, recovery, token.origin)?;
+                    Ok(None)
+                }
+                (Err(error), _) => Err(error.strict(engine)),
+            }
         })?;
+        let Some(args) = args else {
+            return Ok(());
+        };
         let trace = self.macro_expansion_trace(call, definition.definition, name)?;
         // Optional-argument probing can leave the first following token unread.
         // Resume it after the replacement, never before the macro body.
@@ -4312,13 +4467,7 @@ impl<'a> TexEngine<'a> {
                 .source_map
                 .error(call, "macro expansion depth exceeded"));
         }
-        if let Some(pending) = self.lookahead.take() {
-            self.frames.push(InputFrame::Replay {
-                tokens: Rc::from([pending]),
-                index: 0,
-                frozen: self.lookahead_frozen,
-            });
-        }
+        self.back_up_lookahead();
         self.frames.push(InputFrame::Body {
             key,
             definition,
@@ -4331,8 +4480,8 @@ impl<'a> TexEngine<'a> {
 
     fn collect_argument(
         &mut self,
-        scan: impl FnOnce(&mut Self, &mut Vec<TexToken>) -> Result<(), CompileError>,
-    ) -> Result<Rc<[TexToken]>, CompileError> {
+        scan: impl FnOnce(&mut Self, &mut Vec<TexToken>) -> Result<(), ArgumentError>,
+    ) -> Result<Rc<[TexToken]>, ArgumentError> {
         // Own the buffer across raw reads so a nested scan can use its own.
         let mut tokens = std::mem::take(&mut self.argument_buffer);
         let result = scan(self, &mut tokens).map(|()| Rc::from(tokens.as_slice()));
@@ -4350,6 +4499,7 @@ impl<'a> TexEngine<'a> {
             engine
                 .scan_argument_inner::<true>(call, long)
                 .map(|tokens| tokens.expect("captured macro argument"))
+                .map_err(|error| error.strict(engine))
         })
     }
 
@@ -4357,43 +4507,46 @@ impl<'a> TexEngine<'a> {
         &mut self,
         call: Origin,
         long: bool,
-    ) -> Result<Option<Rc<[TexToken]>>, CompileError> {
+    ) -> Result<Option<Rc<[TexToken]>>, ArgumentError> {
         let first = self.next_nonspace_raw()?.ok_or_else(|| {
             self.source_map
                 .error(call, "missing undelimited macro argument")
         })?;
-        self.check_argument_token(first, long)?;
+        self.check_argument_token(first, long, None, &[])?;
         if !matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
             if matches!(first.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
                 return Err(self
                     .source_map
-                    .error(first.origin, "unexpected closing group in macro argument"));
+                    .error(first.origin, "unexpected closing group in macro argument")
+                    .into());
             }
             return Ok(CAPTURE.then(|| Rc::from([first])));
         }
         if CAPTURE {
             return self
                 .collect_argument(|engine, tokens| {
-                    engine.scan_grouped_argument::<true>(first.origin, long, tokens)
+                    engine.scan_grouped_argument::<true>(first, long, tokens)
                 })
                 .map(Some);
         }
-        self.scan_grouped_argument::<false>(first.origin, long, &mut Vec::new())?;
+        self.scan_grouped_argument::<false>(first, long, &mut Vec::new())?;
         Ok(None)
     }
 
     fn scan_grouped_argument<const CAPTURE: bool>(
         &mut self,
-        opening: Origin,
+        opening: TexToken,
         long: bool,
         tokens: &mut Vec<TexToken>,
-    ) -> Result<(), CompileError> {
+    ) -> Result<(), ArgumentError> {
+        let preview = !CAPTURE && !long && self.runtime.active_error_recovery().is_some();
         let mut depth = 0_usize;
         loop {
-            let token = self
-                .next_raw()?
-                .ok_or_else(|| self.source_map.error(opening, "unclosed macro argument"))?;
-            self.check_argument_token(token, long)?;
+            let token = self.next_raw()?.ok_or_else(|| {
+                self.source_map
+                    .error(opening.origin, "unclosed macro argument")
+            })?;
+            self.check_argument_token(token, long, Some((opening, depth + 1)), tokens)?;
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => {
                     depth += 1;
@@ -4406,7 +4559,7 @@ impl<'a> TexEngine<'a> {
                 }
                 _ => {}
             }
-            if CAPTURE {
+            if CAPTURE || (preview && tokens.len() < diagnostics::RUNAWAY_PREVIEW_TOKENS) {
                 tokens.push(token);
             }
         }
@@ -4420,9 +4573,20 @@ impl<'a> TexEngine<'a> {
         long: bool,
     ) -> Result<Rc<[TexToken]>, CompileError> {
         self.scan_restricted(outer::ScannerStatus::Matching, call, |engine| {
-            engine.collect_argument(|engine, tokens| {
-                engine.scan_delimited_argument_inner(call, delimiter, long, tokens)
-            })
+            engine
+                .collect_delimited_argument(call, delimiter, long)
+                .map_err(|error| error.strict(engine))
+        })
+    }
+
+    fn collect_delimited_argument(
+        &mut self,
+        call: Origin,
+        delimiter: &[TexTokenKind],
+        long: bool,
+    ) -> Result<Rc<[TexToken]>, ArgumentError> {
+        self.collect_argument(|engine, tokens| {
+            engine.scan_delimited_argument_inner(call, delimiter, long, tokens)
         })
     }
 
@@ -4432,7 +4596,7 @@ impl<'a> TexEngine<'a> {
         delimiter: &[TexTokenKind],
         long: bool,
         tokens: &mut Vec<TexToken>,
-    ) -> Result<(), CompileError> {
+    ) -> Result<(), ArgumentError> {
         // Only unmatched input belongs to the argument. In particular, TeX
         // permits \par in a non-long macro's delimiter, and it also permits
         // a formerly matched \par when a partial delimiter is abandoned.
@@ -4475,12 +4639,15 @@ impl<'a> TexEngine<'a> {
                     continue;
                 }
             }
-            self.check_argument_token(token, long)?;
+            self.check_argument_token(token, long, None, tokens)?;
             if depth == 0 && matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
-                return Err(self.source_map.error(
-                    token.origin,
-                    "unexpected closing group in delimited macro argument",
-                ));
+                return Err(self
+                    .source_map
+                    .error(
+                        token.origin,
+                        "unexpected closing group in delimited macro argument",
+                    )
+                    .into());
             }
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
@@ -4520,14 +4687,35 @@ impl<'a> TexEngine<'a> {
         Ok(())
     }
 
-    fn check_argument_token(&self, token: TexToken, long: bool) -> Result<(), CompileError> {
+    fn check_argument_token(
+        &mut self,
+        token: TexToken,
+        long: bool,
+        group: Option<(TexToken, usize)>,
+        tokens: &[TexToken],
+    ) -> Result<(), ArgumentError> {
         // TeX's runaway check compares par_token itself, not its meaning.
         // An alias to \par is legal here; a redefined \par still is not.
         let is_par = matches!(token.kind, TexTokenKind::Control(id) if self.name(id) == "par");
         if !long && is_par {
-            return Err(self
-                .source_map
-                .error(token.origin, "paragraph token in a non-long macro argument"));
+            if self.alignment_active() {
+                if let Some((opening, depth)) = group {
+                    for _ in 0..depth {
+                        self.alignment_back_token(opening);
+                    }
+                } else {
+                    for &item in tokens {
+                        self.alignment_back_token(item);
+                    }
+                }
+            }
+            let preview = group
+                .into_iter()
+                .map(|(opening, _)| opening)
+                .chain(tokens.iter().copied())
+                .take(diagnostics::RUNAWAY_PREVIEW_TOKENS)
+                .collect();
+            return Err(ArgumentError::Paragraph { token, preview });
         }
         Ok(())
     }
@@ -5006,10 +5194,8 @@ impl<'a> TexEngine<'a> {
         if let Some(token) = token {
             self.check_outer_validity(token)?;
             self.raw_tokens += 1;
-            if self.raw_tokens > self.execution_token_budget() {
-                return Err(self
-                    .source_map
-                    .error(token.origin, "TeX token budget exceeded"));
+            if self.raw_tokens > self.next_token_check {
+                self.check_execution(token.origin)?;
             }
         }
         Ok(token)
@@ -5053,7 +5239,10 @@ impl<'a> TexEngine<'a> {
                     }
                 }
                 CatCode::Invalid => {
-                    return Err(self.source_map.error(origin, "invalid TeX character"));
+                    self.recover_invalid_input_character(origin)?;
+                    if physical_endline {
+                        self.line_state = LineState::NewLine;
+                    }
                 }
                 CatCode::Comment => {
                     if !physical_endline {

@@ -169,6 +169,31 @@ timings overlapped. These measurements establish a saving on the small
 plain document and leave larger workloads and comparisons with other
 engines open.
 
+## Starting jobs from a saved format
+
+A restored job shares the frozen hyphenation patterns with its format. A
+change to those patterns copies the shared data first. Exceptions remain
+local to the job. The snapshot decoder caches recent source indices when
+validating expansion origins. It still checks every span and the checksum.
+
+On Windows, release builds ran one warmup per variant and alternated order
+within each set of measurements. The table gives elapsed medians. The
+first and last rows use `7c96fcb` as the baseline. The middle row isolates
+the decoder change with pattern sharing already enabled.
+
+| Workload | Pairs | Before | After | Faster runs |
+| --- | ---: | ---: | ---: | ---: |
+| Start one job from a format already in memory | 7 | 103.7 ms | 14.4 ms | 7 |
+| Decode and validate 81 MB of in-memory format bytes | 13 | 409.0 ms | 375.9 ms | 12 |
+| Build the 13-page book in two passes | 7 | 1.576 s | 1.356 s | 7 |
+
+The book measurement includes CLI startup, format and TeX Live index loading,
+both passes and publication. Each run started with the same AUX and TOC.
+The PDF, AUX and TOC matched byte for byte. Times ranged from 1.500 to
+1.783 seconds before and 1.261 to 1.426 seconds after. The 14% drop applies
+to this book and these two optimizations. Format creation and unrelated
+documents need separate measurements.
+
 ## One-command bibliography build
 
 The [one-citation article](../examples/source-bibliography) used a saved

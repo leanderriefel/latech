@@ -245,12 +245,25 @@ inspect the active conditional stack. Type codes follow e-TeX's one-based
 numbering and use a negative sign for `\unless`. The selected then and `\or`
 branches report 1, the selected `\else` branch reports -1, and an unfinished
 test operand scan reports 0. Outside a conditional all three values are 0.
-With source error recovery enabled, expanding an explicitly undefined
-alias or a control sequence that a scope restored to undefined reports
-`Undefined control sequence`. TeX discards the offending control and resumes
-expansion. This also applies to the second token of `\expandafter`. Names
-with no binding history still reach frontend dispatch or an unsupported
-command error. The restoration history is local to the job.
+
+With source error recovery enabled, TeX reports `Undefined control sequence`
+when it expands an unbound name, including a name used for the first time.
+It discards the offending control and resumes expansion. This also applies
+to the second token of `\expandafter`. The built-in article frontend retains
+its own command dispatch. A character with category 15 produces a separate
+diagnostic and the scanner skips it.
+
+The scanner repairs nonconsecutive macro parameter numbers, rejects a tenth
+parameter and recognizes aliases of the parameter marker. When a paragraph
+ends a non-long argument, TeX shows the argument collected so far, abandons
+the call and reads the paragraph token again. A forbidden outer macro in a
+token register assignment also produces a runaway preview. Recovery inserts
+a space and a closing brace, then reads the outer token again. These repairs
+require an explicit recovery mode. Strict jobs still stop at the error.
+
+Recovery discards a top-level extra `}` or `\endgroup`. When a brace group
+is still open at `\endgroup`, TeX supplies the missing `}` first and
+retries the pending control.
 
 When `\begingroup` is the innermost open group, recovery reports and
 discards a stray closing brace. Local assignments stay in effect. The

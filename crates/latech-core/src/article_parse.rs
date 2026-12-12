@@ -1413,17 +1413,12 @@ fn parser<'a, 'f>(source: &'a str, font: &'f Font<'f>, engine: TexEngine<'a>) ->
     }
 }
 
-pub(crate) fn parse_with_provider<'a, 'font>(
+pub(crate) fn parse_with_engine<'a, 'font>(
     source: &'a str,
-    path: &str,
     font: &'font Font<'font>,
-    provider: &'a mut dyn crate::InputProvider,
+    engine: TexEngine<'a>,
 ) -> Result<(Vec<Block>, Document<'font>), crate::ProjectError> {
-    let mut parser = parser(
-        source,
-        font,
-        TexEngine::with_provider(source, path, provider),
-    );
+    let mut parser = parser(source, font, engine);
     parser.parse_inner().map_err(|error| crate::ProjectError {
         error,
         source_map: Box::new(parser.engine.take_source_map()),

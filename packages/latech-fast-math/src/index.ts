@@ -423,6 +423,22 @@ for (const [name, width] of Object.entries({
     : '<mspace width="' + width + '"></mspace>';
 }
 
+const extensibleArrows: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  xleftarrow: "←", xrightarrow: "→", xleftrightarrow: "↔",
+  xLeftarrow: "⇐", xRightarrow: "⇒", xLeftrightarrow: "⇔",
+  xhookleftarrow: "↩", xhookrightarrow: "↪", xmapsto: "↦",
+  xleftharpoonup: "↼", xleftharpoondown: "↽", xrightharpoonup: "⇀", xrightharpoondown: "⇁",
+  xrightleftharpoons: "⇌", xleftrightharpoons: "⇋", xlongequal: "=",
+  xtwoheadleftarrow: "↞", xtwoheadrightarrow: "↠", xtofrom: "⇄",
+  xrightleftarrows: "⇄", xrightequilibrium: "⇌", xleftequilibrium: "⇋",
+});
+
+function arrowLabel(body: string): string {
+  // Chromium treats a relative mpadded width as an absolute width.
+  const style = "display:inline-flex;justify-content:center;min-width:2em;padding-inline:.3em";
+  return token("mpadded", body, ' style="' + style + '"');
+}
+
 const accents: Record<string, string | undefined> = Object.assign(Object.create(null), {
   hat: '<mo stretchy="false">^</mo>',
   widehat: '<mo stretchy="true">^</mo>',
@@ -460,7 +476,7 @@ const startsWithExpansion = new RegExp(
 const twoArguments = new Set(["frac", "dfrac", "tfrac", "binom", "dbinom", "tbinom"]);
 const oneArgument = new Set([
   "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
-  "operatorname", "overbrace", "underbrace", "underline",
+  "operatorname", "overbrace", "underbrace", "underline", ...Object.keys(extensibleArrows),
 ]);
 const syntaxNames = new Set([
   ...twoArguments, ...oneArgument,
@@ -687,14 +703,20 @@ class MacroExpander {
     }
   }
 
-  private copyGroup(tokens: MacroToken[], end: "]" | "}"): void {
-    tokens.push(this.take());
+  private copyGroup(tokens: MacroToken[], end: "]" | "}", scoped = false): void {
+    const opening = this.take();
+    tokens.push(opening);
+    if (scoped) tokens.push({ text: "{", position: opening.position });
     let depth = 0;
     for (;;) {
       const token = this.take();
       this.charge(token.text.length, token.position);
+      if (!depth && token.text === end) {
+        if (scoped) tokens.push({ text: "}", position: token.position });
+        tokens.push(token);
+        return;
+      }
       tokens.push(token);
-      if (!depth && token.text === end) return;
       if (token.text === "{") depth++;
       if (token.text === "}" && --depth < 0) throw new ParseError("Expected " + end, token.position);
     }
@@ -703,11 +725,12 @@ class MacroExpander {
   private protectArguments(name: string, count: 1 | 2): void {
     // LaTeX collects arguments before expansion. An unindexed radical scans a math field instead.
     const tokens: MacroToken[] = [];
+    const arrow = extensibleArrows[name] !== undefined;
     this.skipSpaces();
     if (name === "operatorname" && this.peek() === "*") {
       tokens.push(this.take());
-    } else if ((name === "sqrt" || name === "smash") && this.peek() === "[") {
-      this.copyGroup(tokens, "]");
+    } else if ((name === "sqrt" || name === "smash" || arrow) && this.peek() === "[") {
+      this.copyGroup(tokens, "]", arrow);
     } else if (name === "sqrt") {
       return;
     }
@@ -1157,6 +1180,22 @@ class Parser {
       case "underline":
         return '<munder accentunder="true">' + this.readArgument(depth + 1, roman, style) +
           '<mo stretchy="true">‾</mo></munder>';
+    }
+
+    const arrow = extensibleArrows[name];
+    if (arrow !== undefined) {
+      if (context !== AtomContext.List) {
+        throw new ParseError("Expected a grouped argument for \\" + name, start);
+      }
+      const labelStyle = scriptStyle(style);
+      let below = "";
+      if (this.skipSpace() === Code.OpenBracket) {
+        this.position++;
+        below = arrowLabel(row(this.readList(End.Index, depth + 1, roman, labelStyle)));
+      }
+      const above = arrowLabel(this.readArgument(depth + 1, roman, labelStyle, AtomContext.SimpleArgument));
+      const base = token("mo", arrow, ' stretchy="true" minsize="3.0em"');
+      return token(below ? "munderover" : "mover", base + below + above);
     }
 
     const accent = accents[name];

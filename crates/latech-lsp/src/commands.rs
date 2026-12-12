@@ -215,7 +215,6 @@ impl Worker {
     }
 
     pub(super) fn stop(self) -> Result<(), std::io::Error> {
-        self.cancel_all();
         drop(self.sender);
         self.thread
             .join()
@@ -341,10 +340,14 @@ fn execute(
             compiled
         }
         Target::Source(profile) => {
-            compiler
-                .with_current_source(profile, || ())
-                .ok_or_else(source_changed)?;
-            let compiled = compile_source(snapshot, profile, sources, phase);
+            let check = || {
+                checkpoint(phase)?;
+                compiler
+                    .with_current_source(profile, || ())
+                    .ok_or_else(source_changed)
+            };
+            check()?;
+            let compiled = compile_source(snapshot, profile, sources, check);
             // Profile revocation and cancellation both race against the start
             // of publication. Neither lock covers filesystem operations.
             compiler
@@ -390,26 +393,28 @@ fn compile_article(
             .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
     }
     checkpoint(phase)?;
-    let layout =
-        compile_with_provider(&snapshot.text, &name, font, &mut files).map_err(|failure| {
-            let at = failure
-                .source_map
-                .locate_display(failure.error.span)
-                .and_then(|(file, span)| {
-                    Some((
-                        file.path.as_str(),
-                        LineIndex::new(&file.text).position(span.start)?,
-                    ))
-                })
-                .map_or(String::new(), |(path, pos)| {
-                    format!(" at {path}:{}:{}", pos.line + 1, pos.character + 1)
-                });
-            (
-                ErrorCode::InternalError as i32,
-                format!("compile failed{at}: {}", failure.error.message),
-            )
-        })?;
+    let interrupted = || checkpoint(phase).is_err();
+    let result =
+        compile_with_cancellation(&snapshot.text, &name, font, &mut files, Some(&interrupted));
     checkpoint(phase)?;
+    let layout = result.map_err(|failure| {
+        let at = failure
+            .source_map
+            .locate_display(failure.error.span)
+            .and_then(|(file, span)| {
+                Some((
+                    file.path.as_str(),
+                    LineIndex::new(&file.text).position(span.start)?,
+                ))
+            })
+            .map_or(String::new(), |(path, pos)| {
+                format!(" at {path}:{}:{}", pos.line + 1, pos.character + 1)
+            });
+        (
+            ErrorCode::InternalError as i32,
+            format!("compile failed{at}: {}", failure.error.message),
+        )
+    })?;
     let outputs = latech_host::validate_outputs(&layout.source_map, Some(output))
         .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
     checkpoint(phase)?;
@@ -442,21 +447,25 @@ fn compile_source(
     snapshot: &Snapshot,
     profile: &source_profile::Profile,
     sources: &mut source_profile::Cache,
-    phase: &Mutex<Phase>,
+    check: impl Fn() -> Result<(), (i32, String)>,
 ) -> Result<Compiled, (i32, String)> {
     let context = sources
         .context(profile)
         .map_err(|error| internal(format!("loading source profile failed: {error}")))?;
-    checkpoint(phase)?;
+    check()?;
     let mut files = context
         .files(profile, &snapshot.overlays)
         .map_err(|error| (ErrorCode::InvalidParams as i32, error))?;
-    checkpoint(phase)?;
+    check()?;
     let (mut job, data) = {
+        let interrupted = || check().is_err();
         let mut engine = context
             .start_job(profile, &snapshot.text, &mut files)
             .map_err(|error| internal(format!("starting source compilation failed: {error}")))?;
-        let mut job = execute_source(&mut engine)
+        engine.set_cancellation_check(&interrupted);
+        let execution = execute_source(&mut engine);
+        check()?;
+        let mut job = execution
             .map_err(|failure| source_error(&snapshot.uri, &failure.source_map, &failure.error))?;
         if job.diagnostics != 0 {
             return Err(internal(format!(
@@ -464,13 +473,12 @@ fn compile_source(
                 job.diagnostics
             )));
         }
-        checkpoint(phase)?;
         let data = job
             .prepare_render_data(&engine)
             .map_err(|error| source_error(&snapshot.uri, &job.map, &error))?;
         (job, data)
     };
-    checkpoint(phase)?;
+    check()?;
     let painted = files
         .paint(&mut job, &data, &profile.paint)
         .map_err(|error| match error {
@@ -484,7 +492,7 @@ fn compile_source(
                 origin: None,
             } => internal(format!("PDF rendering failed: {message}")),
         })?;
-    checkpoint(phase)?;
+    check()?;
     context.record_format(&mut job.map);
     let outputs = files
         .validate_outputs(&job.map, &snapshot.output)

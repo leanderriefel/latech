@@ -64,6 +64,17 @@ impl TexEngine<'_> {
         context: &str,
         limit: usize,
     ) -> Result<Vec<TexToken>, CompileError> {
+        self.with_expanded_list(origin, literal, |engine| {
+            engine.scan_expanded_list_tokens_limited(origin, context, limit)
+        })
+    }
+
+    pub(super) fn with_expanded_list<T>(
+        &mut self,
+        origin: Origin,
+        literal: bool,
+        scan: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
         let previous_scanner = self.definition_scanner_depth;
         let previous_literal = self.literal_collection;
         let previous_after = self.expand_after_depth;
@@ -71,14 +82,40 @@ impl TexEngine<'_> {
         self.definition_scanner_depth = self.expanded_token_depth + 1;
         self.literal_collection = literal;
         self.expand_after_depth = 0;
-        let result = self.scan_balanced(origin, |engine| {
-            engine.scan_expanded_list_tokens_limited(origin, context, limit)
-        });
+        let result = self.scan_balanced(origin, scan);
         self.definition_scanner_depth = previous_scanner;
         self.literal_collection = previous_literal;
         self.expand_after_depth = previous_after;
         self.definition_depth -= 1;
         result
+    }
+
+    pub(super) fn next_expanded_list_token(
+        &mut self,
+        context: &str,
+    ) -> Result<Option<TexToken>, CompileError> {
+        let Some((token, frozen)) = self.next_expanded_token()? else {
+            return Ok(None);
+        };
+        let key = match token.kind {
+            TexTokenKind::Control(id) => Some(Key::Control(id)),
+            TexTokenKind::Active(ch) => Some(Key::Active(ch)),
+            _ => None,
+        };
+        if !frozen
+            && key.is_some_and(|key| {
+                matches!(self.bindings.get(&key), None | Some(Meaning::Undefined))
+            })
+        {
+            return Err(self.source_map.error(
+                token.origin,
+                format!(
+                    "undefined control sequence in {context}: {}",
+                    self.converted_token(token.kind, false, false)
+                ),
+            ));
+        }
+        Ok(Some(token))
     }
 
     /// Also used for already captured macro arguments replayed by a caller.
@@ -98,7 +135,7 @@ impl TexEngine<'_> {
     ) -> Result<Vec<TexToken>, CompileError> {
         let mut output = Vec::new();
         let mut depth = 1_usize;
-        while let Some((token, frozen)) = self.next_expanded_token()? {
+        while let Some(token) = self.next_expanded_list_token(context)? {
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
                 TexTokenKind::Character(_, CatCode::EndGroup) => {
@@ -108,24 +145,6 @@ impl TexEngine<'_> {
                     }
                 }
                 _ => {}
-            }
-            let key = match token.kind {
-                TexTokenKind::Control(id) => Some(Key::Control(id)),
-                TexTokenKind::Active(ch) => Some(Key::Active(ch)),
-                _ => None,
-            };
-            if !frozen
-                && key.is_some_and(|key| {
-                    matches!(self.bindings.get(&key), None | Some(Meaning::Undefined))
-                })
-            {
-                return Err(self.source_map.error(
-                    token.origin,
-                    format!(
-                        "undefined control sequence in {context}: {}",
-                        self.converted_token(token.kind, false, false)
-                    ),
-                ));
             }
             if output.len() >= limit {
                 return Err(self.source_map.error(

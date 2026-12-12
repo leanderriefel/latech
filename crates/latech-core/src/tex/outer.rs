@@ -13,7 +13,20 @@ pub(super) enum ScannerStatus {
     Matching,
     Skipping,
     Absorbing,
+    Storing { interrupted: bool },
     Aligning,
+}
+
+impl ScannerStatus {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Defining => "a macro definition",
+            Self::Matching => "macro arguments",
+            Self::Skipping => "skipped conditional text",
+            Self::Absorbing | Self::Storing { .. } => "a balanced token list",
+            Self::Aligning => "an alignment preamble",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +84,18 @@ impl TexEngine<'_> {
         self.scan_normal(|engine| engine.next_raw())
     }
 
-    pub(super) fn check_outer_validity(&self, token: TexToken) -> Result<(), CompileError> {
+    pub(super) fn take_text_interruption(&mut self) -> bool {
+        if let Some(ScannerContext {
+            status: ScannerStatus::Storing { interrupted },
+            ..
+        }) = &mut self.scanner_context
+        {
+            return std::mem::take(interrupted);
+        }
+        false
+    }
+
+    pub(super) fn check_outer_validity(&mut self, token: TexToken) -> Result<(), CompileError> {
         let Some(context) = self.scanner_context else {
             return Ok(());
         };
@@ -101,13 +125,18 @@ impl TexEngine<'_> {
         {
             return Ok(());
         }
-        let context_name = match context.status {
-            ScannerStatus::Defining => "a macro definition",
-            ScannerStatus::Matching => "macro arguments",
-            ScannerStatus::Skipping => "skipped conditional text",
-            ScannerStatus::Absorbing => "a balanced token list",
-            ScannerStatus::Aligning => "an alignment preamble",
-        };
+        // The register scanner owns the partially collected list shown by
+        // runaway(). Let it back up the outer token and finish one group.
+        if matches!(context.status, ScannerStatus::Storing { .. })
+            && self.runtime.active_error_recovery().is_some()
+        {
+            self.scanner_context = Some(ScannerContext {
+                status: ScannerStatus::Storing { interrupted: true },
+                ..context
+            });
+            return Ok(());
+        }
+        let context_name = context.status.description();
         let mut error = self.source_map.error(
             token.origin,
             format!(
@@ -128,13 +157,7 @@ impl TexEngine<'_> {
         let Some(context) = self.scanner_context else {
             return Ok(());
         };
-        let context_name = match context.status {
-            ScannerStatus::Defining => "a macro definition",
-            ScannerStatus::Matching => "macro arguments",
-            ScannerStatus::Skipping => "skipped conditional text",
-            ScannerStatus::Absorbing => "a balanced token list",
-            ScannerStatus::Aligning => "an alignment preamble",
-        };
+        let context_name = context.status.description();
         let end = self.source_base + self.source_limit;
         let mut error = self.source_map.error(
             Origin {

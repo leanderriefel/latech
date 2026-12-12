@@ -1274,9 +1274,10 @@ impl TexEngine<'_> {
     pub(super) fn execute_box(
         &mut self,
         command: Command,
-        origin: Origin,
+        target: TexToken,
         global: bool,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         if matches!(
             command,
             Command::Par
@@ -1320,7 +1321,7 @@ impl TexEngine<'_> {
             Command::Everyhbox | Command::Everyvbox => self.assign_toks(
                 command.token_parameter().expect("everybox register"),
                 global,
-                origin,
+                target,
             ),
             Command::Newbox => {
                 let token = self.next_nonspace_raw()?.ok_or_else(|| {

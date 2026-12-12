@@ -12,8 +12,8 @@
 //! Reference: https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/tex.web
 
 use super::dimensions::RegisterKind;
-use super::{Key, Meaning, Primitive, TexEngine};
-use crate::{CompileError, Origin};
+use super::{Key, Meaning, Primitive, TexEngine, TexToken};
+use crate::CompileError;
 
 const INTEGER_BASE: u16 = 41000;
 const DIMENSION_BASE: u16 = 42000;
@@ -346,15 +346,16 @@ impl TexEngine<'_> {
     pub(super) fn execute_parameter(
         &mut self,
         command: Command,
-        origin: Origin,
+        target: TexToken,
         global: bool,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         match command {
             Command::Integer(index) => self.assign_count(index, global, origin),
             Command::Measurement(kind, index) => {
                 self.assign_measurement(kind, index, global, origin)
             }
-            Command::Tokens(index) => self.assign_toks(index, global, origin),
+            Command::Tokens(index) => self.assign_toks(index, global, target),
         }
     }
 }

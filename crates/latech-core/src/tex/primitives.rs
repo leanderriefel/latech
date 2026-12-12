@@ -118,8 +118,9 @@ impl TexEngine<'_> {
         &mut self,
         index: u16,
         global: bool,
-        origin: Origin,
+        target: TexToken,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         self.consume_optional_equals()?;
         let first = loop {
             let token = self.next_nonspace_expanded()?.ok_or_else(|| {
@@ -143,7 +144,26 @@ impl TexEngine<'_> {
         } else if matches!(first.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
             // TeX expands while seeking the opening group, then stores the
             // balanced body exactly as tokenized, including parameter tokens.
-            let (mut body, closing) = self.read_body_with_close(origin)?;
+            let (mut body, closing) = self.scan_restricted(
+                super::outer::ScannerStatus::Storing { interrupted: false },
+                origin,
+                |engine| {
+                    let mut body = Vec::new();
+                    let closing = engine.scan_body_tokens(origin, false, |engine, token, _| {
+                        if engine.take_text_interruption() {
+                            engine.recover_forbidden_text(target.kind, token, &body)?;
+                            body.push(TexToken {
+                                kind: TexTokenKind::Space,
+                                origin: token.origin,
+                            });
+                        } else {
+                            body.push(token);
+                        }
+                        Ok(())
+                    })?;
+                    Ok((body, closing))
+                },
+            )?;
             // TeX wraps a nonempty freshly scanned output routine in literal
             // brace tokens. Copying an existing internal list does not wrap
             // again, and an empty output list remains empty.
@@ -325,9 +345,10 @@ impl TexEngine<'_> {
     pub(super) fn execute_extra(
         &mut self,
         command: Command,
-        origin: Origin,
+        target: TexToken,
         global: bool,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         if global && !command.assignment() {
             return Err(self.source_map.error(
                 origin,
@@ -392,7 +413,7 @@ impl TexEngine<'_> {
             Command::Futurelet => self.extra_futurelet(origin, global),
             Command::Toks => {
                 let index = self.read_token_index(origin, MissingNumber::Fatal)?;
-                self.assign_toks(index, global, origin)
+                self.assign_toks(index, global, target)
             }
             Command::Newtoks => {
                 let token = self.extra_target_token("\\newtoks", origin)?;

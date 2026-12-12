@@ -3,7 +3,6 @@ use super::{
     CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind, diagnostics::ErrorRecovery,
 };
 use crate::{CompileError, Origin};
-use std::collections::HashSet;
 
 mod random;
 
@@ -114,7 +113,6 @@ pub(super) struct State {
     // TeX keeps the mode outside eqtb, so neither groups nor globaldefs restore it.
     interaction_mode: TexInteractionMode,
     pub(super) error_recovery: Option<ErrorRecovery>,
-    pub(super) restored_undefined: HashSet<Key>,
     // This timestamp is job metadata, independent from mutable TeX registers.
     // A provider supplies civil minute precision without a known time zone.
     creation_date: String,
@@ -141,7 +139,6 @@ impl Default for State {
             stop_token: None,
             interaction_mode: TexInteractionMode::default(),
             error_recovery: None,
-            restored_undefined: HashSet::new(),
             creation_date,
             clock_values,
             random: random::JobRandom::with_seed(seed),
@@ -204,8 +201,12 @@ impl TexEngine<'_> {
     /// unmatched `\right` or `\middle` in the outer math list.
     /// It inserts missing math group terminators, repairs malformed alignment
     /// templates, and treats an extra alignment tab as a row ending.
-    /// It recovers malformed definition targets, invalid assignment prefixes,
-    /// missing font identifiers, and invalid removals from the outer page.
+    /// It recovers malformed definition targets and macro parameter numbers,
+    /// invalid assignment prefixes, missing font identifiers, and invalid
+    /// removals from the outer page. It handles invalid input characters,
+    /// undefined source controls and extra group closers. It backs up a
+    /// forbidden outer token in a token register assignment or a paragraph
+    /// ending that interrupts a non-long macro argument.
     /// It saturates oversized integer literals and leaves registers unchanged
     /// on multiplication overflow or division by zero.
     /// It makes infinite paragraph glue shrinkage finite.
@@ -278,7 +279,8 @@ impl TexEngine<'_> {
     pub(super) fn configure_initialization(&mut self) {
         self.runtime.initialization = true;
         self.runtime.native_bootstrap = false;
-        self.token_budget = super::MAX_INITIALIZATION_TOKEN_BUDGET;
+        self.set_execution_token_budget(super::MAX_INITIALIZATION_TOKEN_BUDGET)
+            .expect("valid initialization budget");
         self.ascii_catcodes = [CatCode::Other; 128];
         for c in b'A'..=b'Z' {
             self.ascii_catcodes[c as usize] = CatCode::Letter;

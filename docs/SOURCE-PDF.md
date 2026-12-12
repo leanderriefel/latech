@@ -1407,11 +1407,17 @@ the helpers use `def`. The reader rejects unknown binary procedures. It
 does not run a PostScript interpreter to discover their behavior.
 
 The PDF embeds the original Type1 bytes. It preserves TFM glyph positions,
-sizes, kerning and glue independently of the program's PDF widths. ToUnicode
-maps retain logical ligature components: a composed `fi` extracts as `fi`, while
-a direct font slot may map to U+FB01. Different logical texts for one outline
-receive distinct PDF codes. More than 256 such keys use additional font banks
-sharing the program. Reused program bindings share decoding and embedding.
+sizes, kerning and glue independently of the program's PDF widths. Different
+logical texts for one outline receive distinct PDF codes. More than 256 such
+keys use additional font banks sharing the program. Reused program bindings
+share decoding and embedding.
+
+For map-selected fonts the native driver expands the standard Latin ligatures
+`ff`, `fi`, `fl`, `ffi` and `ffl` to letters even for direct slots. It uses
+the glyph's Unicode mapping for recognized punctuation ligatures, including
+dashes and quotation marks, when the glyph owns the matching text. Explicit
+Unicode overrides take priority. For an explicit PFB binding a composed
+`fi` retains its source letters and a direct slot can still map to U+FB01.
 
 The shipped glyph API preserves `None` for a direct slot and an explicit optional
 component list for ligature ownership, including every original character's
@@ -1471,8 +1477,9 @@ supply an outline or Unicode text for the missing character.
 
 Other specials follow the selected backend's policy. A packet cannot select
 the document paper size. Direct composites can extract as separate physical
-accent and base characters. Ligature components preserve source text, so
-two hyphens can extract as two hyphens even when they paint an en dash.
+accent and base characters. A virtual packet assigns text to the individual
+physical glyphs it paints. Two hyphens that become a single mapped en dash
+extract as that dash. A glyph inserted without text contributes no characters.
 
 The driver accepts simple local font names with an empty area field.
 It limits each file to 4,096 local definitions, each packet stack to

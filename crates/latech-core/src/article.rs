@@ -642,7 +642,22 @@ pub fn compile_with_provider<'a, 'font>(
     font: &'font Font<'font>,
     provider: &'a mut dyn crate::InputProvider,
 ) -> Result<Document<'font>, crate::ProjectError> {
-    let (blocks, doc) = crate::article_parse::parse_with_provider(source, path, font, provider)?;
+    compile_with_cancellation(source, path, font, provider, None)
+}
+
+/// Compile an article with an optional host cancellation check during TeX execution.
+pub fn compile_with_cancellation<'a, 'font>(
+    source: &'a str,
+    path: &str,
+    font: &'font Font<'font>,
+    provider: &'a mut dyn crate::InputProvider,
+    cancelled: Option<&'a dyn Fn() -> bool>,
+) -> Result<Document<'font>, crate::ProjectError> {
+    let mut engine = crate::TexEngine::with_provider(source, path, provider);
+    if let Some(cancelled) = cancelled {
+        engine.set_cancellation_check(cancelled);
+    }
+    let (blocks, doc) = crate::article_parse::parse_with_engine(source, font, engine)?;
     layout(blocks, doc, font)
 }
 

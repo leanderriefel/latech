@@ -30,7 +30,9 @@ mod tex_box_render;
 mod tfm;
 mod type1;
 
-pub use article::{Document, Line, Page, Rule, TextRun, compile, compile_with_provider};
+pub use article::{
+    Document, Line, Page, Rule, TextRun, compile, compile_with_cancellation, compile_with_provider,
+};
 pub use font::{Cff1Charset, Cff1FontInfo, Font, FontOutlineFormat, Glyph};
 pub use font_math::{
     MathConstant, MathConstants, MathDirection, MathGlyphAssembly, MathGlyphConstruction,

@@ -225,25 +225,28 @@ pub(super) fn run(
             }
             Work::Compile(job) => job,
         };
-        let key = job.uri.as_str().to_owned();
-        if versions
-            .lock()
-            .expect("version state lock")
-            .latest
-            .get(&key)
-            != Some(&job.generation)
-        {
+        let stale = || {
+            versions
+                .lock()
+                .expect("version state lock")
+                .latest
+                .get(job.uri.as_str())
+                != Some(&job.generation)
+        };
+        if stale() {
             continue;
         }
-        let mut source_report = job
-            .source_profile
-            .as_ref()
-            .map(|profile| sources.diagnose(&job, profile));
-        let diagnostics = match &mut source_report {
-            Some(report) => std::mem::take(&mut report.diagnostics),
-            None => compiler_diagnostics(&job, &font),
+        let (diagnostics, source_report) = if let Some(profile) = &job.source_profile {
+            let Some(mut report) = sources.diagnose(&job, profile, &stale) else {
+                continue;
+            };
+            (std::mem::take(&mut report.diagnostics), Some(report))
+        } else {
+            (compiler_diagnostics(&job, &font, &stale), None)
         };
-        publish_result(job, diagnostics, source_report, &versions, &output);
+        if !stale() {
+            publish_result(job, diagnostics, source_report, &versions, &output);
+        }
     }
 }
 

@@ -191,7 +191,7 @@ impl TexEngine<'_> {
         {
             return Ok(false);
         }
-        self.recover_math_close(token, GroupKind::MathShift)
+        self.recover_group_close(token, GroupKind::MathShift)
     }
 
     pub(super) fn suspend_alignment_display(
@@ -415,7 +415,7 @@ impl TexEngine<'_> {
                 return Ok(true);
             }
             TexTokenKind::Character(_, CatCode::MathShift) => {
-                if !self.recover_math_close(token, GroupKind::MathShift)? {
+                if !self.recover_group_close(token, GroupKind::MathShift)? {
                     self.finish_source_math(token.origin)?;
                 }
                 return Ok(true);
@@ -465,7 +465,7 @@ impl TexEngine<'_> {
         }
         let primitive = self.primitive_meaning(token.kind);
         match primitive {
-            Some(Primitive::Endgroup) => self.recover_math_close(token, GroupKind::Explicit),
+            Some(Primitive::Endgroup) => self.recover_group_close(token, GroupKind::Explicit),
             Some(Primitive::ExplicitSpace) => {
                 // WEB mmode+ex_space uses current-font/spaceskip normal
                 // interword glue, without mu scaling or spacefactor changes.
@@ -501,7 +501,7 @@ impl TexEngine<'_> {
                 if matches!(
                     command,
                     Command::Fence(MathFenceSide::Right | MathFenceSide::Middle)
-                ) && self.recover_math_close(token, GroupKind::MathLeft)?
+                ) && self.recover_group_close(token, GroupKind::MathLeft)?
                 {
                     return Ok(true);
                 }
@@ -1186,7 +1186,7 @@ impl TexEngine<'_> {
 
     /// TeX's off_save backs up the *original* token. Unsave and aftergroup
     /// can change its meaning before it is read again.
-    fn recover_math_close(
+    pub(super) fn recover_group_close(
         &mut self,
         token: TexToken,
         expected: GroupKind,
@@ -1202,7 +1202,7 @@ impl TexEngine<'_> {
         };
         let origin = token.origin;
         let (error, insert) = match group {
-            GroupKind::MathGroup | GroupKind::MathChoice => (
+            GroupKind::Brace | GroupKind::MathGroup | GroupKind::MathChoice => (
                 MathError::MissingRightBrace,
                 TexTokenKind::Character('}', CatCode::EndGroup),
             ),
@@ -1247,7 +1247,14 @@ impl TexEngine<'_> {
             }
             GroupKind::Explicit => {
                 self.next_raw()?;
-                self.execute_primitive(Primitive::Endgroup, origin, false)?;
+                self.execute_primitive(
+                    Primitive::Endgroup,
+                    TexToken {
+                        kind: insert,
+                        origin,
+                    },
+                    false,
+                )?;
             }
             _ => {}
         }

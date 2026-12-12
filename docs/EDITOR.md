@@ -270,11 +270,11 @@ UTF-16 range for each filename in a package list. They also cover literal
 Embedded resources, dynamic filenames, and unresolved paths are omitted.
 
 Edits, closes, and watched-file notifications refresh connected article roots.
-The diagnostic worker is single-threaded and cannot interrupt a compile already
-running; it discards stale results before publication. Explicit PDF commands
-use a separate single worker, so their compilation and rendering leave the
-request loop available for editing and navigation. Publication follows command
-acceptance order.
+The diagnostic worker checks the document generation during TeX execution.
+When an edit supersedes a check or the document closes, the worker stops at
+the next token checkpoint and discards the result. A separate worker runs
+explicit PDF commands in acceptance order. Both workers leave the request
+loop available for editing and navigation.
 
 To build a PDF from the editor's current in-memory text, first open the source
 document in the LSP session, then send this exact JSON-RPC request (the output
@@ -328,12 +328,16 @@ the captured root revision. Cancel an unwanted request explicitly rather than
 assuming a later edit cancels it.
 
 Send `$/cancelRequest` with the original numeric or string `id` to cancel a
-queued or running explicit command. Cancellation checks run between setup,
-compilation, validation, rendering and publication. A detected cancellation
-returns error `-32800` and preserves the previous PDF and staged auxiliary files.
-The executing compiler/render phase retains its finite limits and must return
-before the worker can reply; cancellation does not interrupt it mid-phase. The
-transition to publication is synchronized with cancellation. Once publication
+queued or running explicit command. A detected cancellation returns error
+`-32800` and preserves the previous PDF and auxiliary files. Both workers
+check for interruption as TeX consumes tokens, including during macro
+expansion. The first token triggers a check. Subsequent checks run at
+1,024-token intervals. A stream read can count a whole batch of tokens
+before the next check. The command worker also checks
+between setup, compilation, validation, rendering and publication. A queued
+command waits for earlier commands before the worker replies. A file read,
+format load, layout or render already in progress can delay cancellation.
+The transition to publication is synchronized with cancellation. Once publication
 has begun, a late cancellation is ignored and the command returns its actual
 publication outcome. The protocol still receives a response for a cancelled
 request, following the
@@ -353,7 +357,7 @@ after the shutdown response receive `InvalidRequest`. On `exit`, the server wait
 up to 250 ms for a cancelled search worker. It drains any search reply already
 committed by a warning and joins the compiler and command workers.
 An exit without shutdown reports failure after the same cleanup. A current
-compiler/render phase can delay final process exit until its bounded work returns.
+operation between cancellation checks can delay final process exit.
 Both `shutdown` and `exit` accept absent or null parameters. A malformed shutdown
 does not stop the server, and an exit notification with other parameters is
 ignored. A normal handshake completes while the client keeps stdin open. On

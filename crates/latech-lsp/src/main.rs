@@ -14,7 +14,7 @@ use std::{
 
 use latech_core::{
     BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, LintPolicy, Node, NodeKind,
-    Severity, SourceMap, Span, SymbolKind, SyntaxTree, TokenKind, compile_with_provider, parse,
+    Severity, SourceMap, Span, SymbolKind, SyntaxTree, TokenKind, compile_with_cancellation, parse,
 };
 use latech_json::{Object as Map, Value};
 use latech_lsp_wire::{
@@ -1716,7 +1716,11 @@ fn execution_diagnostic(
     )
 }
 
-fn compiler_diagnostics(job: &CompileJob, font: &Font<'_>) -> Vec<Diagnostic> {
+fn compiler_diagnostics(
+    job: &CompileJob,
+    font: &Font<'_>,
+    stale: &dyn Fn() -> bool,
+) -> Vec<Diagnostic> {
     let path = file_uri_path(job.uri.as_str()).ok();
     let name = path.as_ref().map_or_else(
         || job.uri.as_str().to_owned(),
@@ -1730,7 +1734,11 @@ fn compiler_diagnostics(job: &CompileJob, font: &Font<'_>) -> Vec<Diagnostic> {
     for (path, text) in &job.overlays {
         let _ = files.overlay(path, text.to_string());
     }
-    let (map, error) = match compile_with_provider(&job.text, &name, font, &mut files) {
+    let result = compile_with_cancellation(&job.text, &name, font, &mut files, Some(stale));
+    if stale() {
+        return Vec::new();
+    }
+    let (map, error) = match result {
         Ok(document) => (document.source_map, None),
         Err(failure) => (*failure.source_map, Some(failure.error)),
     };
@@ -2806,6 +2814,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     })();
+    commands.cancel_all();
     versions.lock().expect("version state lock").latest.clear();
     compiler_queue.close();
     if result.is_err() {

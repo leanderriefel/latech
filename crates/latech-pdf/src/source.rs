@@ -583,6 +583,7 @@ fn render_cached(
                     *character,
                     components.as_deref(),
                     logical,
+                    native,
                     (native.is_some() && geometry.digits.is_some()).then_some(*character as u8),
                 )?;
                 if !keys.contains(&key) {
@@ -822,6 +823,7 @@ fn render_cached(
                         *character,
                         components.as_deref(),
                         logical,
+                        native,
                         grouped.then_some(*character as u8),
                     )?;
                     let index = face.lookup[&key];
@@ -1124,6 +1126,7 @@ fn glyph_key<'a>(
     character: char,
     components: Option<&[ShippedGlyphComponent]>,
     logical: Option<String>,
+    native: Option<&BTreeMap<u16, PaintFont>>,
     tex_slot: Option<u8>,
 ) -> Result<GlyphKey<'a>, String> {
     let mapping = font.glyphs.get(&character).ok_or_else(|| {
@@ -1138,8 +1141,19 @@ fn glyph_key<'a>(
             font.id, character as u32
         ));
     }
+    let ligature = |text: String| {
+        // A virtual packet has already divided its text among physical glyphs.
+        // Match only the components this glyph owns, never an empty insertion.
+        if native
+            .is_some_and(|fonts| fonts[&font.id].use_ligature_mapping(&mapping.glyph_name, &text))
+        {
+            Cow::Borrowed(mapping.unicode.as_str())
+        } else {
+            Cow::Owned(text)
+        }
+    };
     let unicode = if let Some(text) = logical {
-        Cow::Owned(text)
+        ligature(text)
     } else if let Some(parts) = components {
         let mut text = String::new();
         let mut units = 0usize;
@@ -1159,7 +1173,7 @@ fn glyph_key<'a>(
             }
             text.push_str(&part.unicode);
         }
-        Cow::Owned(text)
+        ligature(text)
     } else {
         if unicode_units(&mapping.unicode).is_none() {
             return Err(format!(
