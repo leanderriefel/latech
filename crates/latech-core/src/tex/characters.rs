@@ -1,9 +1,8 @@
 //! Scoped character tables and category-preserving case conversion.
 //!
 //! The dense byte tables begin with TeX's INITEX values. A format source can
-//! change them through ordinary assignments. Case tables also accept explicit
-//! Unicode scalar mappings, consistent with this engine's input character
-//! model; they do not silently apply Rust's Unicode case-folding tables.
+//! change them through ordinary assignments. Native code limits also allow
+//! explicit Unicode scalar mappings in the case tables.
 
 use super::diagnostics::IntegerRangeError;
 use super::{
@@ -23,6 +22,29 @@ pub(super) enum Table {
     Uppercase,
     Math,
     Delimiter,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CodeTable {
+    Category,
+    SpaceFactor,
+    Character(Table),
+}
+
+impl CodeTable {
+    pub(super) fn tex_maximum(self) -> i64 {
+        match self {
+            Self::Category => 15,
+            Self::SpaceFactor => 32_767,
+            Self::Character(Table::Math) => MAX_MATH_CODE,
+            Self::Character(Table::Delimiter) => MAX_DELIMITER_CODE,
+            Self::Character(Table::Lowercase | Table::Uppercase) => 255,
+        }
+    }
+
+    pub(super) fn allows_negative(self) -> bool {
+        matches!(self, Self::Character(Table::Delimiter))
+    }
 }
 
 impl Table {
@@ -135,9 +157,9 @@ impl LowercaseSnapshot {
     ) -> super::format_io::Result<Self> {
         let mut bytes = ['\0'; 256];
         for code in &mut bytes {
-            *code = d.char()?;
+            *code = d.character_code()?;
         }
-        let count = d.count(MAX_UNICODE_CASE_ENTRIES, 8)?;
+        let count = unicode_case_count(d, 8)?;
         let mut unicode = d.vector(count)?;
         let mut previous = '\u{ff}';
         for _ in 0..count {
@@ -151,6 +173,17 @@ impl LowercaseSnapshot {
         }
         Ok(Self { bytes, unicode })
     }
+}
+
+fn unicode_case_count(
+    d: &mut super::format_io::Decoder<'_>,
+    entry_size: usize,
+) -> super::format_io::Result<usize> {
+    let count = d.count(MAX_UNICODE_CASE_ENTRIES, entry_size)?;
+    if count != 0 && d.code_limits().byte_character_codes() {
+        return d.fail("Unicode case table exceeds the saved format limit");
+    }
+    Ok(count)
 }
 
 impl Default for State {
@@ -458,7 +491,14 @@ impl State {
     pub(super) fn decode_format(
         d: &mut super::format_io::Decoder<'_>,
     ) -> super::format_io::Result<Self> {
-        let valid_case = |value| u32::try_from(value).ok().and_then(char::from_u32).is_some();
+        let byte_codes = d.code_limits().byte_character_codes();
+        let valid_case = |value: i64| {
+            if byte_codes {
+                u8::try_from(value).is_ok()
+            } else {
+                u32::try_from(value).ok().and_then(char::from_u32).is_some()
+            }
+        };
         let mut bytes = [[0; 256]; 4];
         for (index, table) in bytes.iter_mut().enumerate() {
             for value in table {
@@ -475,7 +515,7 @@ impl State {
         }
         let mut tables = [HashMap::new(), HashMap::new()];
         for values in &mut tables {
-            let count = d.count(MAX_UNICODE_CASE_ENTRIES, 12)?;
+            let count = unicode_case_count(d, 12)?;
             // Account for 7/8 load, power-of-two bucket capacity, control
             // bytes, and the mirrored control group, including tiny maps.
             let buckets = if count == 0 {
@@ -597,10 +637,11 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         if let Some(table) = command.table() {
             let index = self.read_integer(origin)?;
-            let character = self.character_table_index(table, index, origin)?;
+            let character =
+                self.character_table_index(CodeTable::Character(table), index, origin)?;
             self.consume_character_equals()?;
             let value = self.read_integer(origin)?;
-            self.validate_character_table_value(table, value, origin)?;
+            let value = self.checked_code_value(CodeTable::Character(table), value, origin)?;
             self.assign_character_table(table, character, value, global, origin)?;
             return Ok(());
         }
@@ -743,55 +784,84 @@ impl TexEngine<'_> {
         ((character as u32) <= 255).then(|| self.characters.value(Table::Delimiter, character))
     }
 
-    pub(super) fn character_table_index(
-        &self,
-        table: Table,
+    pub(super) fn checked_byte_character(
+        &mut self,
         value: i64,
         origin: Origin,
     ) -> Result<char, CompileError> {
-        let scalar = u32::try_from(value).ok().and_then(char::from_u32);
-        match scalar {
-            Some(character) if table.case_table() || value <= 255 => Ok(character),
-            _ => Err(self.source_map.error(
-                origin,
-                if table.case_table() {
-                    format!(
-                        "\\{} character index must be a Unicode scalar",
-                        table.name()
-                    )
-                } else {
-                    format!("\\{} character index must be 0..255", table.name())
-                },
-            )),
+        if let Ok(code) = u8::try_from(value) {
+            return Ok(char::from(code));
         }
+        self.recover_integer_range_error(IntegerRangeError::Character(value), origin)?;
+        Ok('\0')
     }
 
-    fn validate_character_table_value(
-        &self,
-        table: Table,
+    pub(super) fn character_table_index(
+        &mut self,
+        table: CodeTable,
         value: i64,
         origin: Origin,
-    ) -> Result<(), CompileError> {
-        let valid = match table {
-            Table::Lowercase | Table::Uppercase => {
-                u32::try_from(value).ok().and_then(char::from_u32).is_some()
-            }
-            Table::Math => (0..=MAX_MATH_CODE).contains(&value),
-            Table::Delimiter => value <= MAX_DELIMITER_CODE,
-        };
-        if valid {
-            return Ok(());
+    ) -> Result<char, CompileError> {
+        if self.byte_character_codes() {
+            return self.checked_byte_character(value, origin);
         }
-        Err(self.source_map.error(
-            origin,
-            match table {
-                Table::Lowercase | Table::Uppercase => {
-                    format!("\\{} value must be zero or a Unicode scalar", table.name())
+        if let CodeTable::Character(table) = table
+            && !table.case_table()
+            && u8::try_from(value).is_err()
+        {
+            return Err(self.source_map.error(
+                origin,
+                format!("\\{} character index must be 0..255", table.name()),
+            ));
+        }
+        u32::try_from(value)
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(|| {
+                self.source_map.error(
+                    origin,
+                    match table {
+                        CodeTable::Category => "invalid category-code character".into(),
+                        CodeTable::SpaceFactor => "invalid sfcode character".into(),
+                        CodeTable::Character(table) => {
+                            format!(
+                                "\\{} character index must be a Unicode scalar",
+                                table.name()
+                            )
+                        }
+                    },
+                )
+            })
+    }
+
+    pub(super) fn checked_code_value(
+        &mut self,
+        table: CodeTable,
+        value: i64,
+        origin: Origin,
+    ) -> Result<i64, CompileError> {
+        if value <= table.tex_maximum() && (table.allows_negative() || value >= 0) {
+            return Ok(value);
+        }
+        if self.byte_character_codes() {
+            self.recover_invalid_code(table, value, origin)?;
+            return Ok(0);
+        }
+        let message = match table {
+            CodeTable::Category => "category number must be 0..15".into(),
+            CodeTable::SpaceFactor => "sfcode must be 0..32767".into(),
+            CodeTable::Character(Table::Math) => "\\mathcode value must be 0..32768".into(),
+            CodeTable::Character(Table::Delimiter) => {
+                "\\delcode value must be at most 16777215".into()
+            }
+            CodeTable::Character(table) => {
+                if u32::try_from(value).ok().and_then(char::from_u32).is_some() {
+                    return Ok(value);
                 }
-                Table::Math => "\\mathcode value must be 0..32768".into(),
-                Table::Delimiter => "\\delcode value must be at most 16777215".into(),
-            },
-        ))
+                format!("\\{} value must be zero or a Unicode scalar", table.name())
+            }
+        };
+        Err(self.source_map.error(origin, message))
     }
 
     fn assign_character_table(

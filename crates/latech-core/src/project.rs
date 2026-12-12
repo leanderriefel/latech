@@ -131,6 +131,14 @@ pub trait InputProvider {
         self.try_load(parent, requested)
             .map(|source| source.map(Into::into))
     }
+    /// A classic-byte numbered read can open files that are not TeX sources.
+    fn try_load_read_stream(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<InputSnapshot>, String> {
+        self.try_load_source(parent, requested)
+    }
     fn load_binary(&mut self, _parent: &str, requested: &str) -> Result<BinaryInputSource, String> {
         Err(format!(
             "binary input {requested:?} is not available from this provider"

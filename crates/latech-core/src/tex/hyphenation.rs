@@ -144,7 +144,7 @@ impl State {
             let mut edges = d.vector(edge_count)?;
             let mut previous = None;
             for _ in 0..edge_count {
-                let character = d.char()?;
+                let character = d.character_code()?;
                 let child = d.usize()?;
                 if previous.is_some_and(|previous| character <= previous)
                     || (index == 0 && character as u32 > 255)
@@ -211,7 +211,7 @@ impl State {
             }
             let mut word = d.vector(word_count)?;
             for _ in 0..word_count {
-                let character = d.char()?;
+                let character = d.character_code()?;
                 if character == '\0' {
                     return d.fail("zero lowercase character in hyphenation exception");
                 }

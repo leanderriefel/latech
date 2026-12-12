@@ -87,7 +87,11 @@ uses its height and depth metrics for text selection, including math symbols.
 `\pdfdest` defines named destinations. `\pdfstartlink` and `\pdfendlink`
 place clickable rectangles across lines and pages, with the current
 `\pdflinkmargin`. Supported actions include named jumps and HTTP, HTTPS
-and mail links. Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH
+and mail links. Beamer's navigation bar uses four named viewer commands.
+Latech writes `GoToPage`, `GoBack`, `Find` and `GoForward` as `/Named` actions.
+Their behavior depends on the viewer. Other viewer commands and chained
+actions are rejected.
+Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH
 and FitBV. Numeric targets, transformed link rectangles, FitR destinations
 and arbitrary actions remain open. `\pdfcatalog` validates supported
 dictionary entries and opening actions before the writer emits them.
@@ -347,6 +351,38 @@ extracted text and pixels. They covered PGF paths, labeled nodes and arrows,
 scaled and rotated scopes, a PGFPlots graph, an electrical circuit, shading,
 patterns, opacity and transparency groups.
 
+For a graph with a legend, build the [charging curve](../examples/charging-curve/main.tex).
+PGFPlots reads two series from [charging.csv](../examples/charging-curve/charging.csv).
+Change the samples and rebuild the folder to update both curves.
+
+```powershell
+latech build examples/charging-curve -o charging-curve.pdf
+```
+
+The document includes a numbered figure and a clickable reference.
+The builder repeats the run to resolve the figure number.
+
+## Build a Beamer presentation
+
+Run `latech build examples/charging-slides -o slides.pdf` to compile
+[three frames](../examples/charging-slides/main.tex) into five pages.
+Advance from page 2 to page 3 to reveal the first time constant. On the
+last page, the return button links back to the annotated graph.
+
+The native PDF matched pdfLaTeX in extracted text and pixels on all five
+pages at 144 dpi. The 104 annotation rectangles and actions matched,
+including 20 viewer commands, as did all 14 named destinations. This
+comparison checked the files. Each PDF viewer decides which commands it
+implements.
+
+Latech tracks translations in PDF literals across graphics saves and
+restores. Links can follow a translation and its inverse, as in Beamer
+overlays. Coordinates use double precision. A translation that is still
+active, scaling and rotation can prevent link placement. This example
+exceeds the WASM engine's storage budget for macro expansion traces.
+
+## PDF drawing operations
+
 The native writer accepts positioned, `direct` and `page` forms of
 `\pdfliteral` for paths, clipping, color, line styles, graphics state and
 coordinate transforms. It checks named graphics states, shadings and
@@ -433,7 +469,16 @@ The PDF backend preserves PNG grayscale, RGB, indexed color, and transparency.
 It embeds the original bytes of 8-bit baseline, extended sequential, and
 progressive JPEGs with grayscale, RGB, or CMYK color. For Workbench or the WASM
 API, include the image in `binaryFiles`. The compiler reports a diagnostic for
-unsupported color profiles and `\pdfximage attr` on raster images.
+unsupported color profiles.
+
+Use `\pdfximage attr {/Interpolate true}{figure.png}` to request
+interpolation when a PDF viewer scales the image. An explicit `false`
+disables the request. An omitted setting leaves the entry out of the
+PDF. The writer preserves these settings for PNG, JPEG and imported PDF
+pages. It keeps generated soft masks separate. Other raster attributes
+produce a diagnostic. In Rust, handle `SourceImage::RasterWithInterpolation`
+for images that specify the flag. Images without it still use
+`SourceImage::Raster`.
 
 ## Include a page from a PDF
 
@@ -590,6 +635,11 @@ initialization and its restored job: each physical byte is a character
 continues to read Unicode scalar values for existing native and extended uses.
 Already scanned macro tokens retain their values and categories in both modes.
 Formats retain their selected mode and reject a conflicting override.
+
+For `source-pdf` and `source-dvi`, `--code-limits native|tex82|etex` selects
+[numeric character and register bounds](NATIVE-FORMAT.md#numeric-code-limits)
+separately. Fresh jobs and `--init` default to `native`. Jobs using `--format`
+inherit the saved limits and reject conflicting values.
 
 Classic mode also accepts non-UTF-8 main files, includes and numbered read
 streams through the physical-source provider API. `MemoryFiles::insert_bytes`

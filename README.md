@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**59 of 85 milestones verified (69% overall).** Each item separated by `·`
+**60 of 85 milestones verified (71% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code. A completed row
@@ -21,7 +21,7 @@ remain open.
 | [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1 and Type 1 fonts with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, imported PDF pages and clipped figure forms · Unicode extraction for text, ligatures, Computer Modern, Latin Modern and AMS symbols · Native unhinted rasterization and PNG/PDF compression · Native magnification, grouped text, device color stacks, PDF links and bookmarks | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 86% (6/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules · Package placement, option clashes and documented conflicts | Full source syntax coverage |
 | [Language server](docs/EDITOR.md) | 75% (6/8) | Incremental UTF-16 edits · Cancelable diagnostics and PDF commands with shared source indexes · Definitions, references and rename for literal declarations, plus [local navigation for aliases and static names](docs/EDITOR.md#local-aliases-and-constructed-names) · Cross-file label completion and hover with local definition priority, syntax and package placement fixes, and semantic token deltas · Citation navigation and bibliography previews · Cancelable workspace symbol searches across open and closed files | Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
-| [Full browser and Node library](packages/latech-math/README.md) | 56% (5/9) | PDF and [DVI builds](packages/latech-math/README.md#source-format-dvi) from virtual projects and [local folders](docs/WEB.md#open-an-existing-paper) · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output with [labeled arrows and accents](packages/latech-math/README.md#labeled-arrows-and-accents) · Typed errors and source maps · In-browser kernel initialization | Native driver and resource parity · Full KaTeX math feature coverage · Cross-browser qualification · Public package release |
+| [Full browser and Node library](packages/latech-math/README.md) | 67% (6/9) | PDF and [DVI builds](packages/latech-math/README.md#source-format-dvi) from virtual projects and [local folders](docs/WEB.md#open-an-existing-paper) · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output with [labeled arrows and accents](packages/latech-math/README.md#labeled-arrows-and-accents) · Typed errors and source maps · In-browser kernel initialization · [Cross-browser qualification](packages/latech-math/README.md#cross-browser-qualification) | Native driver and resource parity · Full KaTeX math feature coverage · Public package release |
 | [Browser Workbench](docs/WEB.md) | 100% (6/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Format creation and persistent bundles · Automatic reference and bibliography reruns · Cross-browser project checks | — |
 | [Fast Math](packages/latech-fast-math/README.md) | 100% (7/7) | Synchronous MathML API with zero runtime dependencies · Common math, infix, generalized and continued fractions, matrices, fixed-column arrays and alignment · Browser playground · Local expression benchmark · Scoped macros, AMS operator declarations, 22 labeled arrow commands and 22 additional accents and brackets · Array rules, spanning cells, and matrix controls · [Matched-feature browser comparisons](docs/PERFORMANCE.md#fast-math-in-browsers) | — |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
@@ -32,7 +32,11 @@ a [velocity graph](examples/source-latex/tikz.tex). The graph matched
 pdfLaTeX at four resolutions. Another 18 graphics examples matched at
 144 dpi, including a PGFPlots graph, an electrical circuit, patterns and
 transparency groups. [Supported operations and limits](docs/SOURCE-PDF.md#draw-with-tikz-and-pgf)
-describe the scope of this milestone.
+describe the scope of this milestone. Try `latech build examples/charging-curve`
+for a [paper with a two-series PGFPlots graph](examples/charging-curve/main.tex)
+that reads its data from a CSV file. For the same experiment in slides, run
+`latech build examples/charging-slides`. The [Beamer deck](examples/charging-slides/main.tex)
+uses overlays and a clickable return button.
 
 **Native builds.** [Six projects](docs/PERFORMANCE.md#native-builds-against-pdflatex)
 with 23 pages matched pdfLaTeX on text, geometry, font embedding, links,
@@ -40,7 +44,10 @@ bookmarks and pixels at two resolutions. On one Windows desktop, Latech
 finished the five two-pass projects sooner. Timings overlapped for the
 research paper with BibTeX. Full-corpus speed targets remain open.
 
-**TeX compatibility.** TRIP reaches final cleanup in both recovery modes.
+**TeX compatibility.** [Numeric limits](docs/NATIVE-FORMAT.md#numeric-code-limits)
+can follow TeX82 or e-TeX independently of source decoding. With TeX82
+limits, TRIP reports both range errors during initialization and reaches
+final cleanup in both recovery modes.
 The [classic DVI writer](docs/SOURCE-PDF.md#classic-dvi-output) matches the
 reference on 16 pages, all 160 page counters and 197 drawing operations.
 Unmodified e-TRIP now runs through format creation and replay in both
@@ -55,8 +62,9 @@ rectangles and both bookmarks matched. An IEEEtran conference example
 retained both columns, a full-width table, a footnote and references.
 The IEEEtran, AMS and Latin Modern math examples now match at 72 and 144 dpi.
 Across a separate set of 19 documents, all 25 pages matched at 144 dpi,
-including a rotated and clipped figure. Three documents still differed in
-extracted text.
+including a rotated and clipped figure. Two text extractors found differences
+in three documents. Latech preserved five `∑` signs that copied as `X` or `P`
+from the reference PDFs and returned one opening brace for a cases expression.
 
 The [bundled paper](examples/research-paper/main.tex) also compiled in
 Chrome and Node with a supplied [source format](docs/WEB.md#source-format-workbench-projects)

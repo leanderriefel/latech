@@ -1,5 +1,6 @@
 //! Explicit native format files. The engine owns the codec; this host owns
 //! bounded reads, input capabilities, initialization and atomic publication.
+use super::ExecutionLimits;
 use latech_core::{
     BinarySource, InputSnapshot, MAX_NATIVE_FORMAT_BYTES, SourceMap, SourceText, TexEngine,
     TexFormat, TexInputMode, TexInteractionMode,
@@ -18,7 +19,7 @@ use std::{
 mod replay;
 pub(super) use replay::replay;
 
-pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-dvi <job.tex> --format saved.ltf [source-dvi options]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--typeset] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
+pub(super) const HELP: &str = "\nNative format snapshots:\n  latech make-format <init.tex> [--pdftex-compat] [-o output.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [--max-tokens count] [--interaction=nonstopmode|scrollmode]\n  latech migrate-format <saved.ltf> -o <snapshot.ltf>\n  latech upgrade-format <saved.ltf> -o <snapshot.ltf>\n  latech source-dvi <job.tex> --format saved.ltf [source-dvi options]\n  latech source-pdf <job.tex> --format saved.ltf [source-pdf options]\n  latech run-format --format <saved.ltf> <job.tex> [--code-limits native|tex82|etex] [--typeset] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--max-tokens count]\n  --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R.\n  --pdftex-compat selects classic-byte input and pdfTeX 1.40.29 compatibility metadata during initialization.\n  --code-limits selects numeric character table and register bounds independently of input mode. Native is the default. tex82 limits both to 255. etex permits registers through 32767 and character codes through 255. Saved formats inherit their limits and reject conflicting overrides.\n  upgrade-format reuses eligible profile 2 state with profile 3 replay behavior.\n  --typeset executes paragraph layout and shipout without painting a PDF.\n  Explicit native snapshots with bounded loading and versioned execution profiles. Rebuild the snapshot when its initialization dependencies change. Saved input mode is inherited; conflicting overrides fail. File providers, search roots and output grants must be supplied again for each job. See docs/NATIVE-FORMAT.md.\n";
 
 pub(super) struct Captured {
     pub format: TexFormat,
@@ -74,7 +75,7 @@ pub(super) fn capture(
     init: &Path,
     roots: &[PathBuf],
     trees: &[Rc<TexLiveTree>],
-    budget: Option<usize>,
+    limits: ExecutionLimits,
     mode: TexInputMode,
     interaction: Option<TexInteractionMode>,
     pdftex_compat: bool,
@@ -88,6 +89,7 @@ pub(super) fn capture(
         files.add_texmf_tree(Rc::clone(tree));
     }
     let mut engine = TexEngine::initialization_with_source(source, mode, &mut files)?;
+    limits.set_initial_codes(&mut engine)?;
     if pdftex_compat {
         engine.enable_pdftex_compatibility()?;
     }
@@ -95,9 +97,7 @@ pub(super) fn capture(
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;
     }
-    if let Some(budget) = budget {
-        engine.set_execution_token_budget(budget)?;
-    }
+    limits.set_token_budget(&mut engine)?;
     if let Err(error) = engine.run_format_initialization() {
         super::report_project_diagnostics(engine.source_map(), Some(&error));
         return Err("source format initialization failed".into());
@@ -261,7 +261,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     let mut output_seen = false;
     let mut roots = Vec::new();
     let mut tree_paths = crate::texmf::TreePaths::default();
-    let mut budget = None;
+    let mut limits = ExecutionLimits::default();
     let mut mode = None;
     let mut interaction = None;
     let mut pdftex_compat = false;
@@ -280,9 +280,10 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
             }
             Some("--texmf-tree") => tree_paths.add_tree(args.next())?,
             Some("--texlive-root") => tree_paths.add_installation(args.next())?,
-            Some("--max-tokens") if budget.is_none() => {
+            Some("--code-limits") => limits.parse_codes(args.next())?,
+            Some("--max-tokens") if limits.tokens.is_none() => {
                 let value = args.next().ok_or("--max-tokens requires a count")?;
-                budget = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
+                limits.tokens = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
             }
             Some("--pdftex-compat") if !pdftex_compat => pdftex_compat = true,
             Some("--input-mode") if mode.is_none() => {
@@ -312,7 +313,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         &input,
         &roots,
         &trees,
-        budget,
+        limits,
         mode,
         interaction,
         pdftex_compat,

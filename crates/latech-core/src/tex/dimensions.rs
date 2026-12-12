@@ -412,11 +412,12 @@ impl State {
     pub(super) fn decode_format(
         d: &mut super::format_io::Decoder<'_>,
     ) -> super::format_io::Result<Self> {
+        let max_register = d.code_limits().max_register_index();
         let count = d.count(usize::from(MAX_REGISTER) + 24, 10)?;
         let mut dimen = format_map(d, count)?;
         for _ in 0..count {
             let index = d.u16()?;
-            if !valid_format_register(RegisterKind::Dimen, index) {
+            if !valid_format_register(RegisterKind::Dimen, index, max_register) {
                 return d.fail("invalid dimension register index");
             }
             if dimen.insert(index, decode_format_dimension(d)?).is_some() {
@@ -436,7 +437,7 @@ impl State {
             *table = format_map(d, count)?;
             for _ in 0..count {
                 let index = d.u16()?;
-                if !valid_format_register(kind, index) {
+                if !valid_format_register(kind, index, max_register) {
                     return d.fail("invalid glue register index");
                 }
                 let (id, new) = d.shared_header()?;
@@ -472,7 +473,7 @@ impl State {
         let mut next = [0; 3];
         for value in &mut next {
             *value = d.u16()?;
-            if !(10..=MAX_REGISTER + 1).contains(value) {
+            if !(10..=max_register + 1).contains(value) {
                 return d.fail("invalid measurement allocation cursor");
             }
         }
@@ -524,8 +525,8 @@ pub(super) fn decode_format_dimension(
     d.i64()
 }
 
-fn valid_format_register(kind: RegisterKind, index: u16) -> bool {
-    index <= MAX_REGISTER
+fn valid_format_register(kind: RegisterKind, index: u16, max_register: u16) -> bool {
+    index <= max_register
         || match kind {
             RegisterKind::Dimen => matches!(
                 index,
@@ -933,11 +934,7 @@ impl TexEngine<'_> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        self.scan_register_index(
-            origin,
-            missing_number,
-            super::indexed::MEASUREMENT_INDEX_ERROR,
-        )
+        self.scan_register_index(origin, missing_number, super::indexed::MEASUREMENT_INDEX)
     }
 
     pub(super) fn measurement_reference(
@@ -1134,7 +1131,7 @@ impl TexEngine<'_> {
                     RegisterKind::Muskip => 2,
                 };
                 let index = self.measurements.next[slot];
-                if index > MAX_REGISTER {
+                if index > self.max_register_index() {
                     return Err(self
                         .source_map
                         .error(origin, "measurement register allocation exhausted"));

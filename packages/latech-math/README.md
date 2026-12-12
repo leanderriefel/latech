@@ -106,6 +106,24 @@ For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), cop
 
 The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
+## Cross-browser qualification
+
+The same package and WASM binary ran on Windows in Node 24.19.0 and in
+pages and workers in Chromium 145.0.7632.6, Firefox 146.0.1 and WebKit 26.0.
+All seven runs returned identical serialized results, including the bytes
+of PDFs, DVI files, raster images and a captured format.
+
+The projects exercised an article, a two-page virtual project, inline and
+retained formats, and automatic BibTeX passes. The comparison also covered
+a supplied font, MathML and SVG, Unicode diagnostic positions and nine
+error cases. The page checks included inserting math into the DOM and
+escaping the fallback text.
+
+For the Firefox worker, the offline runner bundled the module with its
+caller and passed WASM bytes directly. The Firefox page used the default
+module and WASM URLs. These checks cover desktop engines on Windows.
+Safari, mobile devices and the built-in PDF viewers remain untested here.
+
 ## Matrices and aligned equations
 
 Pass a bare expression to `renderMath`. For a compact matrix with parentheses,
@@ -290,6 +308,8 @@ Both inline and retained source formats run one TeX pass by default. Set
 `rerun: true` to repeat passes until the generated files stabilize. Setting
 `maxPasses` also enables reruns. The limit defaults to 6 and accepts integers
 from 2 to 16. Automatic builds return the number of TeX passes in `passCount`.
+A clean project can reuse files created during the request, such as
+`main.aux` and `main.out`, without listing them in `managedOutputs`.
 
 Set `bibtex: true` to run BibTeX and enable automatic passes. Supply the
 `.bib` database and `.bst` style in `files` or `binaryFiles`. Include their
@@ -318,10 +338,11 @@ separate 64 MiB budget for source and resources. Release the handle before
 loading another format or compiling an inline format. Run large workloads in a
 dedicated worker and terminate it when finished to release its WASM memory.
 
-The token budget defaults to 2,000,000 and can be set up to 32,000,000 with
-`maxTokens`. `clock` defaults to one local Date snapshot, and optional `paper`
-fields use TeX scaled points. Each supplied paper dimension overrides that
-axis. Native shipouts use their active `\pdfpagewidth` and `\pdfpageheight`
+The token budget defaults to 2,000,000 per TeX pass. For larger projects,
+set `maxTokens` up to 160,000,000 to match the native `latech build` budget.
+This does not change the memory limits. `clock` defaults to one local Date
+snapshot. Optional `paper` fields use TeX scaled points. Each supplied paper
+dimension overrides that axis. Native shipouts use their active `\pdfpagewidth` and `\pdfpageheight`
 parameters. Positive `\pdfoutput` derives unset paper dimensions from the
 shipout and offsets. A native job with no source paper settings or explicit
 output mode uses A4.

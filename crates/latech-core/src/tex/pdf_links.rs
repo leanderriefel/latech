@@ -288,7 +288,7 @@ impl TexEngine<'_> {
         } else {
             return Err(self.source_map.error(
                 origin,
-                "unsupported \\pdfstartlink action (expected goto name or user URI)",
+                "unsupported \\pdfstartlink action (expected goto name or user)",
             ));
         };
         let link = links::link(&attributes, target, flags, &mut self.pdf_input_budget)

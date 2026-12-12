@@ -36,7 +36,7 @@ impl ParagraphTrace {
         parameters: &Parameters,
     ) -> Result<ParagraphBreaks, LineBreakError> {
         let Some(text) = &mut self.text else {
-            return line_break::solve(widths, breaks, parameters);
+            return line_break::solve(widths, breaks, parameters, engine.cancellation);
         };
         let mut display = ListDisplay {
             text: std::mem::take(text),
@@ -53,11 +53,17 @@ impl ParagraphTrace {
         .map_err(limit)?;
         let mut printed = 0;
         let mut font = 0;
-        let result = line_break::solve_with_trace(widths, breaks, parameters, |event| {
-            display
-                .trace_break(event, nodes, &mut printed, &mut font)
-                .map_err(limit)
-        });
+        let result = line_break::solve_with_trace(
+            widths,
+            breaks,
+            parameters,
+            engine.cancellation,
+            |event| {
+                display
+                    .trace_break(event, nodes, &mut printed, &mut font)
+                    .map_err(limit)
+            },
+        );
         *text = display.text;
         result
     }

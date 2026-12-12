@@ -27,19 +27,57 @@ struct ShipoutEffects {
     specials: Vec<ShippedSpecial>,
     links: pdf_links::Page,
     pdf_saves: Vec<GraphicsSave>,
+    link_transform: LinkTransform,
     colors: Vec<PdfColor>,
     forms: Vec<usize>,
     is_form: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+enum LinkTransform {
+    #[default]
+    Identity,
+    Translated([f64; 2]),
+    Other,
+}
+
+impl LinkTransform {
+    fn concat(self, matrix: [f64; 6]) -> Self {
+        let [1.0, 0.0, 0.0, 1.0, dx, dy] = matrix else {
+            return Self::Other;
+        };
+        let [x, y] = match self {
+            Self::Identity => [0.0; 2],
+            Self::Translated(offset) => offset,
+            Self::Other => return Self::Other,
+        };
+        // A rounded-away displacement must not make a later inverse look exact.
+        let exact_sum = |a: f64, b: f64| {
+            let (large, small) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+            let sum = large + small;
+            (sum - large == small).then_some(sum)
+        };
+        match (exact_sum(x, dx), exact_sum(y, dy)) {
+            (Some(0.0), Some(0.0)) => Self::Identity,
+            (Some(x), Some(y)) => Self::Translated([x, y]),
+            _ => Self::Other,
+        }
+    }
+}
+
 struct GraphicsSave {
-    transformed: bool,
+    link_transform: LinkTransform,
     origin: Origin,
     point: [i64; 2],
     literal: bool,
 }
 
 impl ShipoutEffects {
+    fn set_link_transform(&mut self, transform: LinkTransform) {
+        self.link_transform = transform;
+        self.links.transformed = !matches!(transform, LinkTransform::Identity);
+    }
+
     fn save_graphics(
         &mut self,
         origin: Origin,
@@ -53,7 +91,7 @@ impl ShipoutEffects {
             .try_reserve(1)
             .map_err(|_| "could not allocate PDF graphics saves")?;
         self.pdf_saves.push(GraphicsSave {
-            transformed: self.links.transformed,
+            link_transform: self.link_transform,
             origin,
             point,
             literal,
@@ -78,9 +116,11 @@ impl ShipoutEffects {
                                 .pop()
                                 .filter(|save| save.literal)
                                 .ok_or("unmatched Q in \\pdfliteral")?;
-                            self.links.transformed = saved.transformed;
+                            self.set_link_transform(saved.link_transform);
                         }
-                        PdfLiteralOp::Matrix(_) => self.links.transformed = true,
+                        PdfLiteralOp::Matrix(matrix) => {
+                            self.set_link_transform(self.link_transform.concat(matrix));
+                        }
                         _ => {}
                     }
                     Ok(())
@@ -93,7 +133,7 @@ impl ShipoutEffects {
                     .pop()
                     .filter(|save| !save.literal)
                     .ok_or("unmatched \\pdfrestore on the shipped page")?;
-                self.links.transformed = saved.transformed;
+                self.set_link_transform(saved.link_transform);
                 let [saved_x, saved_y] = saved.point;
                 let [dx, dy] = [
                     x.checked_sub(saved_x)
@@ -103,7 +143,7 @@ impl ShipoutEffects {
                 ];
                 return Ok(([dx, dy] != [0, 0]).then_some([dx, dy]));
             }
-            PdfGraphicsOperation::SetMatrix(_) => self.links.transformed = true,
+            PdfGraphicsOperation::SetMatrix(_) => self.set_link_transform(LinkTransform::Other),
             PdfGraphicsOperation::Color(paint) => {
                 self.colors
                     .try_reserve(1)

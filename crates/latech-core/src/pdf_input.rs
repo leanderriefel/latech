@@ -31,8 +31,21 @@ const MAX_JOB_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub enum SourceImage {
     Raster(RasterImage),
+    RasterWithInterpolation {
+        image: RasterImage,
+        interpolate: bool,
+    },
     Pdf(Rc<PdfPageImage>),
     Form(Rc<crate::ShippedForm>),
+}
+
+impl SourceImage {
+    pub fn raster_interpolation(&self) -> Option<bool> {
+        match self {
+            Self::RasterWithInterpolation { interpolate, .. } => Some(*interpolate),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -94,40 +107,58 @@ pub(crate) fn destination_name(bytes: &[u8], budget: &mut Budget) -> PdfResult<R
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum PageAttributes {
-    #[default]
-    None,
-    Transparency,
+pub(crate) struct ImageAttributes {
+    pub(crate) interpolate: Option<bool>,
+    pub(crate) transparency: bool,
 }
 
-impl PageAttributes {
+impl ImageAttributes {
     pub(crate) fn parse(text: &str, budget: &mut Budget) -> Result<Self, InputError> {
-        Self::parse_group(text, budget).map_err(InputError::Attributes)
+        Self::parse_entries(text, budget).map_err(InputError::Attributes)
     }
 
-    fn parse_group(text: &str, budget: &mut Budget) -> PdfResult<Self> {
-        let entries = Syntax::new(text.as_bytes(), 0).attribute_entries(budget)?;
-        let group = match entries.entries() {
-            [] => return Ok(Self::None),
-            [(key, Value::Dict(group))] if key.as_ref() == b"Group" => group,
-            _ => return Err(r"expected only a transparency /Group in \pdfximage attr".into()),
-        };
-        if !group.is_name(b"S", b"Transparency")
-            || group
+    fn parse_entries(text: &str, budget: &mut Budget) -> PdfResult<Self> {
+        let entries = budget
+            .object_syntax(text.as_bytes())?
+            .attribute_entries(budget)?;
+        let mut attributes = Self::default();
+        for (key, value) in entries.entries() {
+            match (key.as_ref(), value) {
+                (b"Interpolate", Value::Bool(flag)) => attributes.interpolate = Some(*flag),
+                (b"Interpolate", _) => {
+                    return Err(r"\pdfximage attr /Interpolate requires true or false".into());
+                }
+                (b"Group", Value::Dict(group)) if Self::valid_group(group) => {
+                    attributes.transparency = true
+                }
+                (b"Group", _) => {
+                    return Err(
+                        r"unsupported \pdfximage attr /Group, expected non-isolated transparency"
+                            .into(),
+                    );
+                }
+                _ => {
+                    return Err(
+                        r"expected only /Interpolate or a transparency /Group in \pdfximage attr"
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok(attributes)
+    }
+
+    fn valid_group(group: &syntax::Dictionary<syntax::SourceRef>) -> bool {
+        group.is_name(b"S", b"Transparency")
+            && group
                 .entries()
                 .iter()
-                .any(|(name, value)| match name.as_ref() {
-                    b"S" => false,
-                    b"Type" => !group.is_name(b"Type", b"Group"),
-                    b"I" | b"K" => !matches!(value, Value::Bool(false)),
-                    _ => true,
+                .all(|(name, value)| match name.as_ref() {
+                    b"S" => true,
+                    b"Type" => group.is_name(b"Type", b"Group"),
+                    b"I" | b"K" => matches!(value, Value::Bool(false)),
+                    _ => false,
                 })
-        {
-            return Err(
-                r"unsupported \pdfximage attr /Group, expected non-isolated transparency".into(),
-            );
-        }
-        Ok(Self::Transparency)
     }
 }
 
@@ -135,7 +166,7 @@ impl PageAttributes {
 pub(crate) struct PageRequest {
     pub(crate) number: NonZeroU32,
     pub(crate) page_box: PageBox,
-    pub(crate) attributes: PageAttributes,
+    pub(crate) attributes: ImageAttributes,
 }
 
 #[derive(Debug)]

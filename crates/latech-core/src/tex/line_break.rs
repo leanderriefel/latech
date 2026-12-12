@@ -6,6 +6,7 @@
 //! happens here. Background metrics contain left/right skips and, on an
 //! emergency pass, the additional finite stretch.
 
+use super::CANCELLATION_INTERVAL;
 use std::fmt;
 
 const INFINITE_BADNESS: u16 = 10_000;
@@ -29,6 +30,7 @@ impl Widths {
         shrink: 0,
     };
 
+    #[inline(always)]
     pub fn checked_add(self, other: Self) -> Result<Self, LineBreakError> {
         let mut result = Self {
             width: add(self.width, other.width)?,
@@ -45,6 +47,7 @@ impl Widths {
         Ok(result)
     }
 
+    #[inline(always)]
     pub fn checked_sub(self, other: Self) -> Result<Self, LineBreakError> {
         let mut result = Self {
             width: subtract(self.width, other.width)?,
@@ -104,6 +107,7 @@ pub enum LineShape {
 }
 
 impl LineShape {
+    #[inline(always)]
     pub fn at(&self, line_number: usize) -> Result<LineGeometry, LineBreakError> {
         if line_number == 0 {
             return Err(LineBreakError::InvalidInput("line numbers start at one"));
@@ -275,6 +279,7 @@ pub struct ParagraphBreaks {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineBreakError {
+    Cancelled,
     InvalidInput(&'static str),
     ArithmeticOverflow(&'static str),
     LimitExceeded(&'static str),
@@ -286,6 +291,7 @@ pub enum LineBreakError {
 impl fmt::Display for LineBreakError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => formatter.write_str("TeX execution cancelled"),
             Self::InvalidInput(message) => {
                 write!(formatter, "invalid paragraph metrics: {message}")
             }
@@ -478,22 +484,34 @@ pub fn solve(
     nodes: &[Widths],
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
-    solve_with_trace(nodes, breakpoints, parameters, |_| Ok(()))
+    solve_with_trace(nodes, breakpoints, parameters, cancelled, |_| Ok(()))
 }
 
 pub(super) fn solve_with_trace(
     nodes: &[Widths],
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
+    cancelled: Option<&dyn Fn() -> bool>,
     mut trace: impl FnMut(BreakTrace<'_>) -> Result<(), LineBreakError>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
     validate(nodes, breakpoints, parameters)?;
+    let poll = || {
+        if cancelled.is_some_and(|check| check()) {
+            Err(LineBreakError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
     let mut prefix = Vec::new();
     reserve(&mut prefix, nodes.len() + 1)?;
     prefix.push(Widths::ZERO);
-    for &node in nodes {
-        prefix.push(prefix.last().copied().unwrap().checked_add(node)?);
+    for chunk in nodes.chunks(CANCELLATION_INTERVAL) {
+        poll()?;
+        for &node in chunk {
+            prefix.push(prefix.last().copied().unwrap().checked_add(node)?);
+        }
     }
     let last_special = parameters.shape.last_special_line()?;
     let last_line_fit = LastLineFit::new(parameters, nodes);
@@ -511,6 +529,8 @@ pub(super) fn solve_with_trace(
         demerits: 0,
         passive: None,
     });
+    let limit = parameters.limits.max_evaluations;
+    let mut next_check = if cancelled.is_some() { 0 } else { limit };
     let mut statistics = Statistics {
         peak_active: 1,
         ..Statistics::default()
@@ -529,12 +549,16 @@ pub(super) fn solve_with_trace(
             while cursor < active.len()
                 && line_class(active[cursor].line, last_special, parameters.looseness) == class
             {
-                let state = active[cursor];
-                cursor += 1;
-                if statistics.evaluations == parameters.limits.max_evaluations {
-                    return Err(LineBreakError::LimitExceeded("candidate evaluations"));
+                if statistics.evaluations == next_check {
+                    if next_check == limit {
+                        return Err(LineBreakError::LimitExceeded("candidate evaluations"));
+                    }
+                    poll()?;
+                    next_check = limit.min(next_check.saturating_add(CANCELLATION_INTERVAL));
                 }
                 statistics.evaluations += 1;
+                let state = active[cursor];
+                cursor += 1;
                 let geometry = parameters.shape.at(state.line)?;
                 let widths = prefix[breakpoint.at]
                     .checked_sub(prefix[state.next])?
@@ -715,6 +739,7 @@ fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), LineBreakError> {
         .map_err(|_| LineBreakError::AllocationFailed)
 }
 
+#[inline(always)]
 fn push_active(
     values: &mut Vec<Active>,
     state: Active,
@@ -760,12 +785,14 @@ pub fn badness(t: i64, s: i64) -> Result<u16, LineBreakError> {
     if s <= 0 {
         return Ok(INFINITE_BADNESS);
     }
+    // TeX's thresholds keep t * 297 below 2^31. The cube below is
+    // evaluated only for ratios in 0..=1290, even for i64::MAX input.
     let ratio = if t <= 7_230_584 {
-        i128::from(t) * 297 / i128::from(s)
+        t * 297 / s
     } else if s >= 1_663_497 {
-        i128::from(t) / i128::from(s / 297)
+        t / (s / 297)
     } else {
-        i128::from(t)
+        t
     };
     if ratio > 1290 {
         Ok(INFINITE_BADNESS)
@@ -774,6 +801,7 @@ pub fn badness(t: i64, s: i64) -> Result<u16, LineBreakError> {
     }
 }
 
+#[inline(always)]
 fn classify(shortfall: i64, widths: Widths) -> Result<(u16, Fitness), LineBreakError> {
     if shortfall > 0 {
         if widths.stretch[1..].iter().any(|&amount| amount != 0) {
@@ -810,6 +838,7 @@ fn classify(shortfall: i64, widths: Widths) -> Result<(u16, Fitness), LineBreakE
     }
 }
 
+#[inline(always)]
 fn line_demerits(
     badness: u16,
     fitness: Fitness,

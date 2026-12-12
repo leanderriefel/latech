@@ -7,6 +7,11 @@ use crate::{
     source::{DefinitionIndex, MAX_FORMAT_TRACE_ENTRIES},
 };
 
+// Native snapshots start directly with the input mode (0 or 1). Profile 3
+// prefixes that byte only when capture selected narrower numeric bounds.
+const TEX82_LIMITS_TAG: u8 = 2;
+const ETEX_LIMITS_TAG: u8 = 3;
+
 impl TexFormat {
     /// Identifies the current kernel producer for host-managed format caches.
     /// Explicit snapshots can still be read from older compatible producers.
@@ -71,6 +76,14 @@ impl TexFormat {
     }
 
     fn encode_payload(&self, writer: &mut Encoder) -> Result<(), String> {
+        match (self.metadata.capture_profile(), self.code_limits()) {
+            (_, TexCodeLimits::Native) => {}
+            (CaptureProfile::Profile3, TexCodeLimits::Tex82) => writer.u8(TEX82_LIMITS_TAG)?,
+            (CaptureProfile::Profile3, TexCodeLimits::Etex) => writer.u8(ETEX_LIMITS_TAG)?,
+            (CaptureProfile::Profile2, _) => {
+                return Err("profile 2 requires native code limits".into());
+            }
+        }
         writer.u8(match self.input_mode {
             TexInputMode::Unicode => 0,
             TexInputMode::ClassicBytes => 1,
@@ -156,16 +169,22 @@ impl TexFormat {
         reader: &mut Decoder<'_>,
         metadata: envelope::Metadata,
     ) -> Result<Self, String> {
-        let input_mode = match reader.u8()? {
+        let capture = metadata.capture_profile();
+        let (limits, input_tag) = match (capture, reader.u8()?) {
+            (CaptureProfile::Profile3, TEX82_LIMITS_TAG) => (TexCodeLimits::Tex82, reader.u8()?),
+            (CaptureProfile::Profile3, ETEX_LIMITS_TAG) => (TexCodeLimits::Etex, reader.u8()?),
+            (_, tag) => (TexCodeLimits::Native, tag),
+        };
+        let input_mode = match input_tag {
             0 => TexInputMode::Unicode,
             1 => TexInputMode::ClassicBytes,
             _ => return reader.fail("unknown stored input character mode"),
         };
+        reader.set_code_limits(limits);
         read_source_map(reader)?;
         if input_mode == TexInputMode::Unicode && !reader.source_map.raw_sources.is_empty() {
             return reader.fail("Unicode format contains a raw source snapshot");
         }
-        let capture = metadata.capture_profile();
         let fonts = fonts::State::decode_format(reader, capture)?;
         let characters = characters::State::decode_format(reader)?;
         let measurements = dimensions::State::decode_format(reader)?;
@@ -189,7 +208,7 @@ impl TexFormat {
         let mut unicode_catcodes = reader.map(count)?;
         let mut previous = None;
         for _ in 0..count {
-            let ch = reader.char()?;
+            let ch = reader.character_code()?;
             if ch.is_ascii() || previous.is_some_and(|previous| ch <= previous) {
                 return reader.fail("unordered, duplicate or ASCII Unicode category entry");
             }
@@ -217,6 +236,16 @@ impl TexFormat {
         let mut previous = None;
         for _ in 0..count {
             let index = reader.u16()?;
+            // Only registered parameters may use the private slots above user
+            // registers. Native payloads retain their original map encoding.
+            if limits != TexCodeLimits::Native
+                && index > limits.max_register_index()
+                && !primitive_labels.iter().any(|&(primitive, _)| {
+                    matches!(primitive, Primitive::Parameter(command) if command.integer_index() == Some(index))
+                })
+            {
+                return reader.fail("invalid count register index");
+            }
             if (40020..=40023).contains(&index)
                 || previous.is_some_and(|previous| index <= previous)
             {
@@ -231,6 +260,18 @@ impl TexFormat {
         let mut previous = None;
         for _ in 0..count {
             let index = reader.u16()?;
+            if limits != TexCodeLimits::Native
+                && index > limits.max_register_index()
+                && !primitive_labels
+                    .iter()
+                    .any(|&(primitive, _)| match primitive {
+                        Primitive::Parameter(command) => command.token_index() == Some(index),
+                        Primitive::Box(command) => command.token_parameter() == Some(index),
+                        _ => false,
+                    })
+            {
+                return reader.fail("invalid token register index");
+            }
             if previous.is_some_and(|previous| index <= previous) {
                 return reader.fail("unordered or duplicate token register");
             }
@@ -314,7 +355,7 @@ impl TexFormat {
             } else {
                 None
             };
-        let runtime = runtime::State::from_format_interaction_mode(reader.u8()?)
+        let runtime = runtime::State::from_format(reader.u8()?, limits)
             .ok_or("native format has an invalid interaction mode")?;
         let dump_origin = reader.origin()?;
         let initialization_tokens = reader.usize()?;
@@ -387,7 +428,7 @@ fn read_integer(reader: &mut Decoder<'_>) -> Result<i64, String> {
 
 fn read_allocator(reader: &mut Decoder<'_>) -> Result<u16, String> {
     let value = reader.u16()?;
-    if !(10..=32768).contains(&value) {
+    if !(10..=reader.code_limits().max_register_index() + 1).contains(&value) {
         return reader.fail("invalid register allocator cursor");
     }
     Ok(value)

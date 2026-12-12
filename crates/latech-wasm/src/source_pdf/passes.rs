@@ -100,7 +100,7 @@ impl Passes {
         base: &ProjectFiles,
         map: &mut SourceMap,
     ) -> Result<ProjectFiles, BridgeError> {
-        let mut next = base.clone();
+        let mut next = base.for_pass(map)?;
         // A later pass may no longer load an input used on an earlier one.
         // Grants only cover text or file queries, never ordinary byte loads.
         for (i, source) in map.sources.iter().enumerate().skip(map.main_source + 1) {
@@ -122,11 +122,6 @@ impl Passes {
                 self.protected.insert(source.path.clone());
             }
         }
-        next.stage(
-            map.generated_files
-                .iter()
-                .map(|f| (f.path.as_str(), f.text.as_str())),
-        )?;
         if let Some(bib) = &mut self.bibtex {
             bib.validate(&mut next, map)?;
             bib.prepare(&mut next, &map.generated_files)?;

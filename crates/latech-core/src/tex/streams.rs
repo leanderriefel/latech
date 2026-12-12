@@ -496,7 +496,7 @@ impl TexEngine<'_> {
             let root = &self.source_map.sources[self.source_map.main_source].path;
             match self.provider.as_mut() {
                 Some(provider) => match self.input_mode {
-                    super::TexInputMode::ClassicBytes => provider.try_load_source(root, name),
+                    super::TexInputMode::ClassicBytes => provider.try_load_read_stream(root, name),
                     super::TexInputMode::Unicode => provider
                         .try_load(root, name)
                         .map(|source| source.map(Into::into)),

@@ -2,15 +2,14 @@
 //! any nested lookups, before using it. Pending lookups share the integer
 //! depth limit without consuming a Rust call stack frame per register.
 use super::boxes::Command as BoxCommand;
+use super::characters::CodeTable;
 use super::dimensions::{Command as DimensionCommand, RegisterKind};
 use super::fonts::{Command as FontCommand, FontReference, MathFontSize};
-use super::{
-    CompileError, MissingNumber, Origin, Primitive, TexEngine, TexToken, characters, paragraph,
-};
+use super::{CompileError, MissingNumber, Origin, Primitive, TexEngine, TexToken, paragraph};
 
-pub(super) const COUNT_INDEX_ERROR: &str = "\\count register index must be 0..32767";
-pub(super) const MEASUREMENT_INDEX_ERROR: &str = "measurement register index must be 0..32767";
-pub(super) const BOX_INDEX_ERROR: &str = "box register index must be 0..32767";
+pub(super) const COUNT_INDEX: &str = "\\count register index";
+pub(super) const MEASUREMENT_INDEX: &str = "measurement register index";
+pub(super) const BOX_INDEX: &str = "box register index";
 
 enum BoxDimension {
     Width,
@@ -38,9 +37,7 @@ enum Query {
     Box(BoxDimension),
     Shape(paragraph::ShapeQuery),
     Penalty(paragraph::PenaltyKind),
-    Category,
-    SpaceFactorCode,
-    Character(characters::Table),
+    Code(CodeTable),
     FontParameter,
     FontCharacter(u16, FontMetric),
     MathFamily(MathFontSize, FontQuery, Origin),
@@ -82,13 +79,13 @@ impl TexEngine<'_> {
     ) -> Result<Option<Step>, CompileError> {
         let query = match primitive {
             Primitive::Count => Query::Count,
-            Primitive::Catcode => Query::Category,
-            Primitive::Box(BoxCommand::Sfcode) => Query::SpaceFactorCode,
+            Primitive::Catcode => Query::Code(CodeTable::Category),
+            Primitive::Box(BoxCommand::Sfcode) => Query::Code(CodeTable::SpaceFactor),
             Primitive::Box(BoxCommand::Penalties(kind)) => Query::Penalty(kind),
             Primitive::Character(command) => {
                 return Ok(command
                     .table()
-                    .map(|table| Step::Index(Query::Character(table), origin)));
+                    .map(|table| Step::Index(Query::Code(CodeTable::Character(table)), origin)));
             }
             Primitive::Font(FontCommand::Hyphenchar) => {
                 return self.font_query(FontQuery::HyphenChar, origin).map(Some);
@@ -199,16 +196,16 @@ impl TexEngine<'_> {
     ) -> Result<Step, CompileError> {
         let value = match query {
             Query::Count => {
-                let index = self.checked_register_index(index, origin, COUNT_INDEX_ERROR)?;
+                let index = self.checked_register_index(index, origin, COUNT_INDEX)?;
                 self.count_value(index)
             }
             Query::Measurement(kind) => {
-                let index = self.checked_register_index(index, origin, MEASUREMENT_INDEX_ERROR)?;
+                let index = self.checked_register_index(index, origin, MEASUREMENT_INDEX)?;
                 let value = self.measurement_value(kind, index);
                 self.measurement_as_integer(kind, value, origin)?
             }
             Query::Box(dimension) => {
-                let index = self.checked_register_index(index, origin, BOX_INDEX_ERROR)?;
+                let index = self.checked_register_index(index, origin, BOX_INDEX)?;
                 self.boxes
                     .registers
                     .get(&index)
@@ -220,20 +217,13 @@ impl TexEngine<'_> {
             }
             Query::Shape(query) => self.boxes.paragraphs.shape_dimension(query, index),
             Query::Penalty(kind) => self.boxes.paragraphs.penalty_query(kind, index),
-            Query::Category => {
-                let character = u32::try_from(index)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .ok_or_else(|| {
-                        self.source_map
-                            .error(origin, "invalid category-code character")
-                    })?;
-                self.catcode(character) as i64
-            }
-            Query::SpaceFactorCode => self.sfcode(self.sfcode_character(index, origin)?),
-            Query::Character(table) => {
+            Query::Code(table) => {
                 let character = self.character_table_index(table, index, origin)?;
-                self.characters.value(table, character)
+                match table {
+                    CodeTable::Category => self.catcode(character) as i64,
+                    CodeTable::SpaceFactor => self.sfcode(character),
+                    CodeTable::Character(table) => self.characters.value(table, character),
+                }
             }
             Query::FontParameter => return self.font_query(FontQuery::Parameter(index), origin),
             Query::FontCharacter(id, metric) => {

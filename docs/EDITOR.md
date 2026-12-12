@@ -389,8 +389,11 @@ can delay the next command.
 Both workers check for interruption as TeX consumes tokens, including during
 macro expansion. The first token triggers a check. Subsequent checks run at
 1,024-token intervals. A stream read can count a whole batch of tokens
-before the next check. The command worker also checks between setup,
-compilation, validation, rendering and publication.
+before the next check. During native source paragraph layout, the solver
+also checks each batch of 1,024 prefix widths and up to 1,024 candidate
+line breaks. It stops before attempting another layout pass on cancellation.
+The command worker also checks between setup, compilation, validation,
+rendering and publication.
 
 The command queue admits at most eight outstanding jobs. Each captured snapshot
 has a 16 MiB text quota; outstanding snapshots together have a 64 MiB quota,

@@ -275,7 +275,12 @@ impl TexEngine<'_> {
                 let text = if self.raw_noexpand {
                     format!("{}relax", self.escape_prefix())
                 } else {
-                    self.token_meaning(token.kind)?
+                    let mut text = self.token_meaning(token.kind)?;
+                    if let Some(mark) = self.mark_meaning(token.kind, origin)? {
+                        text.push(':');
+                        text.push_str(&mark);
+                    }
+                    text
                 };
                 self.conversion_text(&text, origin)
             }

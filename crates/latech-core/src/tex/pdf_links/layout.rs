@@ -123,6 +123,7 @@ impl State {
     fn target_len(link: &PdfLink) -> usize {
         match &link.target {
             PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
+            PdfLinkTarget::Viewer(action) => action.name().len(),
         }
     }
 

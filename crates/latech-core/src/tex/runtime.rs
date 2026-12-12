@@ -8,6 +8,31 @@ use crate::{CompileError, Origin};
 
 mod random;
 
+/// Numeric character and register bounds, independent of source decoding.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TexCodeLimits {
+    /// Unicode where supported and registers 0 through 32767.
+    #[default]
+    Native,
+    /// TeX82 character and register codes 0 through 255.
+    Tex82,
+    /// e-TeX character codes 0 through 255 and registers 0 through 32767.
+    Etex,
+}
+
+impl TexCodeLimits {
+    pub(super) const fn max_register_index(self) -> u16 {
+        match self {
+            Self::Tex82 => 255,
+            Self::Native | Self::Etex => 32_767,
+        }
+    }
+
+    pub(super) const fn byte_character_codes(self) -> bool {
+        matches!(self, Self::Tex82 | Self::Etex)
+    }
+}
+
 /// Global TeX interaction state. The host chooses whether to recover errors.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -172,6 +197,7 @@ pub(super) struct State {
     pub(super) stop_token: Option<TexToken>,
     // TeX keeps the mode outside eqtb, so neither groups nor globaldefs restore it.
     interaction_mode: TexInteractionMode,
+    pub(super) code_limits: TexCodeLimits,
     pub(super) error_recovery: Option<ErrorRecovery>,
     // This timestamp is job metadata, independent from mutable TeX registers.
     // A provider supplies civil minute precision without a known time zone.
@@ -198,6 +224,7 @@ impl Default for State {
             dump_origin: None,
             stop_token: None,
             interaction_mode: TexInteractionMode::default(),
+            code_limits: TexCodeLimits::default(),
             error_recovery: None,
             creation_date,
             clock_values,
@@ -210,10 +237,11 @@ impl State {
         self.interaction_mode as u8
     }
 
-    pub(super) fn from_format_interaction_mode(interaction_mode: u8) -> Option<Self> {
+    pub(super) fn from_format(interaction_mode: u8, code_limits: TexCodeLimits) -> Option<Self> {
         Some(Self {
             native_bootstrap: false,
             interaction_mode: TexInteractionMode::from_tex_value(i64::from(interaction_mode))?,
+            code_limits,
             ..Self::default()
         })
     }
@@ -231,11 +259,34 @@ impl State {
         Self {
             native_bootstrap: false,
             interaction_mode: self.interaction_mode,
+            code_limits: self.code_limits,
             ..Self::default()
         }
     }
 }
 impl TexEngine<'_> {
+    /// Select numeric code bounds before initialization starts. Jobs restored
+    /// from a format inherit the limits chosen at capture.
+    pub fn set_code_limits(&mut self, limits: TexCodeLimits) -> Result<(), &'static str> {
+        if !self.runtime.initialization || self.raw_tokens != 0 || self.runtime.finished {
+            return Err("select TeX code limits before executing initialization source");
+        }
+        self.runtime.code_limits = limits;
+        Ok(())
+    }
+
+    pub fn code_limits(&self) -> TexCodeLimits {
+        self.runtime.code_limits
+    }
+
+    pub(super) fn max_register_index(&self) -> u16 {
+        self.code_limits().max_register_index()
+    }
+
+    pub(super) fn byte_character_codes(&self) -> bool {
+        self.code_limits().byte_character_codes()
+    }
+
     /// Opt in before execution to continue in a live noninteractive mode
     /// after a well-formed `\errmessage`, an out-of-range value for
     /// `\mathchar`, `\mathchardef`, or `\font ... scaled`, a missing register

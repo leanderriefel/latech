@@ -5,9 +5,9 @@ use std::{
 
 use latech_core::{
     BUNDLED_FONT, CompileError, Font, Lexer, LineIndex, LintPolicy, MathOptions, RasterMathOptions,
-    Severity, SourceMap, TexEngine, TexInteractionMode, TexTokenKind, compile_with_provider,
-    encode_png_rgba, lint, lint_with_provider, parse, render_math_raster_with_font,
-    render_math_with_font,
+    Severity, SourceMap, TexCodeLimits, TexEngine, TexInteractionMode, TexTokenKind,
+    compile_with_provider, encode_png_rgba, lint, lint_with_provider, parse,
+    render_math_raster_with_font, render_math_with_font,
 };
 use latech_host as files;
 mod bibtex;
@@ -19,8 +19,53 @@ mod texmf;
 mod type1_glyph;
 
 const TYPE1_HELP: &str = "\nType 1 font inspection:\n  latech type1-glyph <font.pfb> <glyph-name> [-o output.png|output.svg] [--size pixels-per-em]\n  Native unhinted outlines/rasterization; names are font-local PostScript names.\n";
-const SOURCE_HELP: &str = "\nExecuted source pages:\n  latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory]\n  Classic DVI with TeX font references and raw specials. See latech source-dvi --help.\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts from explicit bindings or indexed TeX Live resources.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
+const SOURCE_HELP: &str = "\nExecuted source pages:\n  latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory]\n  Classic DVI with TeX font references and raw specials. See latech source-dvi --help.\n  latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb]\n  Real TeX box shipouts with embedded Type1 fonts from explicit bindings or indexed TeX Live resources.\n  See latech source-pdf --help and docs/SOURCE-PDF.md for options and limits.\n";
 const INTERACTION_HELP: &str = "\n--interaction=nonstopmode|scrollmode enables TeX error recovery. It can continue after a well-formed \\errmessage, an out-of-range value for \\mathchar, \\mathchardef, or \\font ... scaled, a missing register index in a shorthand definition or \\setbox, a missing integer in an assignment or after \\penalty, \\number, or \\romannumeral, an improper alphabetic constant, an invalid operand for \\the or \\showthe, a glue order above filll, a standalone last-item query, a missing or out-of-range stream number, a missing `to` after \\read, an outer command or unbalanced EOF in a numbered read, unbalanced braces in a write expansion, an invalid arithmetic target, an unbalanced output routine, an output loop, an oversized page at shipout, a stray parameter character, an extra closing brace in a macro argument, an invalid insertion class, a missing opening brace after \\insert or \\vadjust, a horizontal box assigned to an insertion class, infinite shrink on an insertion skip, an occupied box 255 before page output or after an output routine, an out-of-range scanned dimension, a missing dimension number, an invalid dimension or glue unit, mixed normal and math glue, an ambiguous math fraction, insufficient math fonts, an invalid math font family number, a character with an undefined math font family, an extra closing brace at the outer level of a formula, an improper outer display alignment, an improper \\setbox or missing $$ after a display alignment, a missing math shift during typesetting or after a display, leaders without a suitable skip, vertical commands in restricted horizontal boxes, a missing to or horizontal box in \\vsplit, infinite shrink on current-page glue, \\eqno or \\leqno outside math, a missing math delimiter or group terminator, a malformed alignment template, an extra alignment tab, an invalid assignment prefix or definition target, an oversized integer literal, a multiplication or division error in register arithmetic, a missing font identifier, an invalid removal from the outer page, an out-of-range \\spacefactor, an undefined source control, an invalid input character, incorrect macro parameter numbering, a paragraph ending in a non-long argument, a forbidden outer token in a macro definition, argument, skipped branch, alignment preamble or token register assignment, a missing comparison operator, an extra conditional delimiter, a missing or extra \\endcsname, an invalid \\fontdimen index, a negative \\prevgraf, a missing box or message opening brace, a misplaced alignment token, an extra group closer, a missing math field brace, a double script, an improper discretionary list, an illegal math discretionary, an unmatched outer \\right or \\middle, infinite paragraph glue shrinkage, an invalid TeX font at-size, or a missing or malformed TeX font metric. During initex it can also continue after a bad token, nonletter, duplicate, or late load for \\patterns. The 100-error limit resets after each completed paragraph. A job that reports an error exits nonzero. Applies to expand, initex, make-format, run-format, source-pdf, and source-dvi jobs.\n";
+
+#[derive(Clone, Copy, Default)]
+struct ExecutionLimits {
+    tokens: Option<usize>,
+    codes: Option<TexCodeLimits>,
+}
+
+impl ExecutionLimits {
+    fn parse_codes(&mut self, value: Option<OsString>) -> Result<(), &'static str> {
+        if self.codes.is_some() {
+            return Err("--code-limits may be given once");
+        }
+        self.codes = Some(match value.as_deref().and_then(|value| value.to_str()) {
+            Some("native") => TexCodeLimits::Native,
+            Some("tex82") => TexCodeLimits::Tex82,
+            Some("etex") => TexCodeLimits::Etex,
+            _ => return Err("--code-limits requires native, tex82 or etex"),
+        });
+        Ok(())
+    }
+
+    fn set_initial_codes(self, engine: &mut TexEngine<'_>) -> Result<(), &'static str> {
+        if let Some(limits) = self.codes {
+            engine.set_code_limits(limits)?;
+        }
+        Ok(())
+    }
+
+    fn check_format(self, format: &latech_core::TexFormat) -> Result<(), &'static str> {
+        if self
+            .codes
+            .is_some_and(|limits| limits != format.code_limits())
+        {
+            return Err("--code-limits conflicts with the native format's saved code limits");
+        }
+        Ok(())
+    }
+
+    fn set_token_budget(self, engine: &mut TexEngine<'_>) -> Result<(), &'static str> {
+        if let Some(budget) = self.tokens {
+            engine.set_execution_token_budget(budget)?;
+        }
+        Ok(())
+    }
+}
 
 fn parse_interaction_option(
     option: &str,
@@ -198,7 +243,7 @@ fn run_source_format(
     job_path: &std::path::Path,
     include_directories: &[PathBuf],
     managed_outputs: &[PathBuf],
-    token_budget: Option<usize>,
+    limits: ExecutionLimits,
     interaction: Option<TexInteractionMode>,
 ) -> Result<ExitCode, Box<dyn Error>> {
     if fs::metadata(job_path)?.len() > 16 * 1024 * 1024 {
@@ -220,10 +265,9 @@ fn run_source_format(
         &initialization_path.to_string_lossy(),
         &mut initialization_files,
     );
+    limits.set_initial_codes(&mut engine)?;
     engine.enable_format_capture()?;
-    if let Some(budget) = token_budget {
-        engine.set_execution_token_budget(budget)?;
-    }
+    limits.set_token_budget(&mut engine)?;
     loop {
         let error = match engine.next() {
             Ok(Some(token)) if engine.initialization_output_allowed(token.kind) => continue,
@@ -294,9 +338,7 @@ fn run_source_format(
             return Ok(ExitCode::FAILURE);
         }
     };
-    if let Some(budget) = token_budget {
-        engine.set_execution_token_budget(budget)?;
-    }
+    limits.set_token_budget(&mut engine)?;
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;
     }
@@ -383,7 +425,7 @@ fn run_source_format(
     })
 }
 
-const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
+const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [--code-limits native|tex82|etex] [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [--code-limits native|tex82|etex] [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
@@ -401,6 +443,14 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     };
     if command == "type1-glyph" {
         return type1_glyph::run(args);
+    }
+    if (command == "initex" || command == "run-format")
+        && args
+            .peek()
+            .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        print!("{HELP}{}{INTERACTION_HELP}", native_format::HELP);
+        return Ok(ExitCode::SUCCESS);
     }
     if command == "make-format" {
         return native_format::run(args);
@@ -479,7 +529,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut raster_size = None;
     let mut include_directories = Vec::new();
     let mut latex_expansion = false;
-    let mut token_budget = None;
+    let mut limits = ExecutionLimits::default();
     let mut interaction = None;
     let mut font_path = None;
     let mut lint_policy = LintPolicy::default();
@@ -551,11 +601,14 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 Some("--latex") if command == "expand" && !latex_expansion => {
                     latex_expansion = true
                 }
+                Some("--code-limits") if command == "initex" || command == "run-format" => {
+                    limits.parse_codes(args.next())?;
+                }
                 Some("--max-tokens")
                     if matches!(command.to_str(), Some("initex" | "expand" | "run-format"))
-                        && token_budget.is_none() =>
+                        && limits.tokens.is_none() =>
                 {
-                    token_budget = Some(args.next().ok_or("missing count after --max-tokens")?
+                    limits.tokens = Some(args.next().ok_or("missing count after --max-tokens")?
                         .to_str().ok_or("token budget is not UTF-8")?.parse::<usize>()?);
                 }
                 Some(option)
@@ -565,7 +618,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                     parse_interaction_option(option, &mut args, &mut interaction)?;
                 }
                 _ => return Err(
-                    "expected -I <directory>, -o <output.pdf> or --font <font.ttf|font.otf> for compile, --latex for expand, --managed-output <path> for run-format, or --max-tokens <count> or --interaction=<mode> for initex/expand/run-format"
+                    "expected -I <directory>, -o <output.pdf> or --font <font.ttf|font.otf> for compile, --latex for expand, --managed-output <path> for run-format, --code-limits native|tex82|etex for initex/run-format, or --max-tokens <count> or --interaction=<mode> for initex/expand/run-format"
                         .into(),
                 ),
             }
@@ -604,7 +657,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             &job_path,
             &include_directories,
             &managed_outputs,
-            token_budget,
+            limits,
             interaction,
         );
     }
@@ -756,9 +809,8 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         } else {
             TexEngine::with_provider(&source, &absolute.to_string_lossy(), &mut files)
         };
-        if let Some(budget) = token_budget {
-            engine.set_execution_token_budget(budget)?;
-        }
+        limits.set_initial_codes(&mut engine)?;
+        limits.set_token_budget(&mut engine)?;
         if let Some(mode) = interaction {
             engine.enable_error_recovery(mode)?;
         }

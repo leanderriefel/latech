@@ -76,7 +76,7 @@ mod pseudo_input;
 mod reconstitution;
 mod restore_trace;
 mod runtime;
-pub use runtime::TexInteractionMode;
+pub use runtime::{TexCodeLimits, TexInteractionMode};
 mod scoping;
 use scoping::{SavedKey, SavedValue};
 mod shipout;
@@ -3515,30 +3515,30 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        self.scan_register_index(origin, missing_number, indexed::COUNT_INDEX_ERROR)
+        self.scan_register_index(origin, missing_number, indexed::COUNT_INDEX)
     }
 
     fn scan_register_index(
         &mut self,
         origin: Origin,
         missing_number: MissingNumber,
-        fail_fast: &'static str,
+        label: &'static str,
     ) -> Result<u16, CompileError> {
         let value = self.scan_integer(origin, missing_number)?;
-        self.checked_register_index(value, origin, fail_fast)
+        self.checked_register_index(value, origin, label)
     }
 
     fn checked_register_index(
         &mut self,
         value: i64,
         origin: Origin,
-        fail_fast: &'static str,
+        label: &'static str,
     ) -> Result<u16, CompileError> {
-        if (0..=32_767).contains(&value) {
+        if (0..=i64::from(self.max_register_index())).contains(&value) {
             return Ok(value as u16);
         }
         self.recover_integer_range_error(
-            diagnostics::IntegerRangeError::Register(value, fail_fast),
+            diagnostics::IntegerRangeError::Register(value, label),
             origin,
         )?;
         Ok(0)
@@ -3611,7 +3611,7 @@ impl<'a> TexEngine<'a> {
                 .error(origin, "missing target after \\newcount")
         })?;
         let key = self.target_key(target, "\\newcount")?;
-        if self.next_count > 32767 {
+        if self.next_count > self.max_register_index() {
             return Err(self
                 .source_map
                 .error(origin, "count register allocation exhausted"));
@@ -4432,22 +4432,11 @@ impl<'a> TexEngine<'a> {
 
     fn assign_catcode(&mut self, global: bool, origin: Origin) -> Result<(), CompileError> {
         let code = self.read_integer(origin)?;
-        let character = u32::try_from(code)
-            .ok()
-            .and_then(char::from_u32)
-            .ok_or_else(|| {
-                self.source_map
-                    .error(origin, "character code is outside Unicode scalar range")
-            })?;
+        let character = self.extra_character(code, origin)?;
         self.consume_optional_equals()?;
         let value = self.read_integer(origin)?;
-        let catcode = u32::try_from(value)
-            .ok()
-            .and_then(CatCode::from_number)
-            .ok_or_else(|| {
-                self.source_map
-                    .error(origin, "category number must be 0..15")
-            })?;
+        let value = self.checked_code_value(characters::CodeTable::Category, value, origin)?;
+        let catcode = CatCode::from_number(value as u32).expect("validated category number");
         self.assign_catcode_value(character, catcode, global, origin)
     }
 
@@ -4499,6 +4488,10 @@ impl<'a> TexEngine<'a> {
                     })?;
                 if actual.kind != *expected {
                     return Err(ArgumentError::Prefix(actual.origin));
+                }
+                if matches!(actual.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+                    // A final #{ is read again at the end of the replacement.
+                    engine.alignment_back_token(actual);
                 }
             }
             // Tracing observes each scanned argument before unused storage is dropped.
@@ -4789,6 +4782,9 @@ impl<'a> TexEngine<'a> {
                     tokens.push(token);
                     matched += 1;
                     if matched == delimiter.len() {
+                        if matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
+                            self.alignment_back_token(token);
+                        }
                         tokens.truncate(tokens.len() - delimiter.len());
                         break;
                     }

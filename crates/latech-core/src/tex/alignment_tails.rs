@@ -270,7 +270,7 @@ impl TexEngine<'_> {
                 })?);
             }
         }
-        if header.nesting > 32 {
+        if header.nesting > super::boxes::MAX_PACKED_BOX_DEPTH {
             return Err(self
                 .source_map
                 .error(origin, "linked alignment box tree nesting limit exceeded"));

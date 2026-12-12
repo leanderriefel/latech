@@ -78,6 +78,29 @@ and any other outputs the job needs.
 \input{original.tex}
 ```
 
+## Numeric code limits
+
+`--code-limits native|tex82|etex` selects numeric bounds independently of
+source decoding and `--pdftex-compat`. It leaves the primitive set unchanged.
+
+| Choice | Character table indexes | User register indexes |
+| --- | --- | --- |
+| `native` (default) | Native Unicode rules | 0 through 32767 |
+| `tex82` | 0 through 255 | 0 through 255 |
+| `etex` | 0 through 255 | 0 through 32767 |
+
+`initex`, `make-format`, `run-format`, `source-pdf` and `source-dvi` accept
+this option. For example, the following command combines classic-byte input
+with 8-bit numeric bounds.
+
+```sh
+latech make-format init.tex --input-mode classic-bytes --code-limits tex82 -o plain.ltf
+```
+
+A format retains its limits for every job, including reruns. With `--format`,
+omit `--code-limits` or pass the saved choice. A conflicting value stops the
+job before execution. The automatic `build` command does not accept this option.
+
 ## Capture with TeX error recovery
 
 `make-format` stops on the first error by default. Pass
@@ -173,6 +196,12 @@ from recovered font assignments. Profile 3 also changes job diagnostics and
 error recovery. When a change affects saved state or replay, the reader must
 keep the older contract or require a new profile. Primitive registration order
 has no effect on existing wire opcodes.
+
+For native code limits, the payload still starts with the input-mode byte
+(0 or 1). In profile 3, a leading 2 or 3 selects TeX82 or e-TeX numeric
+limits and the next byte gives the input mode. The decoder validates
+stored aliases and register and character tables under the saved bounds.
+A reader that only accepts 0 or 1 rejects the prefixed formats.
 
 An alignment template ends with a private expandable token. Its expansion
 has a different identity and can pass through a macro argument. A format

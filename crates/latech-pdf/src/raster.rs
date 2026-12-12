@@ -50,6 +50,22 @@ struct CalibratedColor {
     intent: &'static str,
 }
 
+#[derive(Clone, Copy)]
+struct ImageObject {
+    id: u32,
+    interpolate: Option<bool>,
+}
+
+impl ImageObject {
+    fn entries(self, dimensions: [u32; 2], bits: u8) -> Vec<u8> {
+        let mut entries = image_entries(dimensions, bits);
+        if let Some(flag) = self.interpolate {
+            put!(entries, " /Interpolate {flag}");
+        }
+        entries
+    }
+}
+
 enum RasterObject {
     Profile {
         id: u32,
@@ -57,7 +73,7 @@ enum RasterObject {
         compression: PdfStreamCompression,
     },
     Png {
-        id: u32,
+        object: ImageObject,
         image: Rc<PngImage>,
         mask_id: Option<u32>,
         model: ColorModel,
@@ -65,14 +81,14 @@ enum RasterObject {
         compression: PdfStreamCompression,
     },
     Jpeg {
-        id: u32,
+        object: ImageObject,
         image: Rc<JpegImage>,
     },
 }
 
 #[derive(Default)]
 pub(super) struct RasterImages {
-    by_image: BTreeMap<*const (), ImageResource>,
+    by_image: BTreeMap<(*const (), Option<bool>), ImageResource>,
     objects: Vec<RasterObject>,
     profiles: [Option<u32>; 2],
     embedded_bytes: usize,
@@ -82,10 +98,11 @@ impl RasterImages {
     pub(super) fn register(
         &mut self,
         image: &RasterImage,
+        interpolate: Option<bool>,
         next_id: &mut u32,
         compression: PdfStreamCompression,
     ) -> Result<(), String> {
-        let identity = image_identity(image);
+        let identity = (image_identity(image), interpolate);
         if self.by_image.contains_key(&identity) {
             return Ok(());
         }
@@ -94,13 +111,15 @@ impl RasterImages {
         }
 
         let (resource, bytes) = match image {
-            RasterImage::Png(image) => self.register_png(image, next_id, compression)?,
+            RasterImage::Png(image) => {
+                self.register_png(image, interpolate, next_id, compression)?
+            }
             RasterImage::Jpeg(image) => {
                 let bytes = image.bytes().len();
                 self.check_budget(bytes)?;
                 let id = allocate_id(next_id)?;
                 self.objects.push(RasterObject::Jpeg {
-                    id,
+                    object: ImageObject { id, interpolate },
                     image: Rc::clone(image),
                 });
                 (ImageResource { id, group: None }, bytes)
@@ -114,6 +133,7 @@ impl RasterImages {
     fn register_png(
         &mut self,
         image: &Rc<PngImage>,
+        interpolate: Option<bool>,
         next_id: &mut u32,
         compression: PdfStreamCompression,
     ) -> Result<(ImageResource, usize), String> {
@@ -161,7 +181,10 @@ impl RasterImages {
             group: has_soft_mask.then_some(ImageGroup::RasterSoftMask),
         };
         self.objects.push(RasterObject::Png {
-            id: resource.id,
+            object: ImageObject {
+                id: resource.id,
+                interpolate,
+            },
             image: Rc::clone(image),
             mask_id,
             model,
@@ -178,9 +201,13 @@ impl RasterImages {
         Ok(())
     }
 
-    pub(super) fn resource(&self, image: &RasterImage) -> Result<ImageResource, String> {
+    pub(super) fn resource(
+        &self,
+        image: &RasterImage,
+        interpolate: Option<bool>,
+    ) -> Result<ImageResource, String> {
         self.by_image
-            .get(&image_identity(image))
+            .get(&(image_identity(image), interpolate))
             .copied()
             .ok_or_else(|| "source PDF image was not registered".into())
     }
@@ -207,7 +234,7 @@ impl RasterImages {
                     )?;
                 }
                 RasterObject::Png {
-                    id,
+                    object,
                     image,
                     mask_id,
                     model,
@@ -217,9 +244,9 @@ impl RasterImages {
                     if image.bits_per_component == 16 {
                         pdf.require_version(PdfVersion::V1_5, "embedding 16-bit PNG samples")?;
                     }
-                    write_png(pdf, *id, image, *mask_id, *model, *color, *compression)?;
+                    write_png(pdf, *object, image, *mask_id, *model, *color, *compression)?;
                 }
-                RasterObject::Jpeg { id, image } => write_jpeg(pdf, *id, image),
+                RasterObject::Jpeg { object, image } => write_jpeg(pdf, *object, image),
             }
         }
         Ok(())
@@ -233,8 +260,8 @@ fn image_identity(image: &RasterImage) -> *const () {
     }
 }
 
-fn write_jpeg(pdf: &mut Pdf, id: u32, image: &JpegImage) {
-    let mut entries = image_entries(image.dimensions(), 8);
+fn write_jpeg(pdf: &mut Pdf, object: ImageObject, image: &JpegImage) {
+    let mut entries = object.entries(image.dimensions(), 8);
     entries.extend_from_slice(b" /Filter /DCTDecode");
     entries.extend_from_slice(match image.color() {
         JpegColor::Gray => b" /ColorSpace /DeviceGray",
@@ -242,19 +269,19 @@ fn write_jpeg(pdf: &mut Pdf, id: u32, image: &JpegImage) {
         // pdfTeX uses inverted CMYK samples for four-component JPEGs.
         JpegColor::Cmyk => b" /ColorSpace /DeviceCMYK /Decode [1 0 1 0 1 0 1 0]",
     });
-    pdf.stream_with_entries(id, image.bytes(), None, &entries);
+    pdf.stream_with_entries(object.id, image.bytes(), None, &entries);
 }
 
 fn write_png(
     pdf: &mut Pdf,
-    id: u32,
+    object: ImageObject,
     image: &PngImage,
     mask_id: Option<u32>,
     model: ColorModel,
     color: Option<CalibratedColor>,
     compression: PdfStreamCompression,
 ) -> Result<(), String> {
-    let mut entries = image_entries([image.width, image.height], image.bits_per_component);
+    let mut entries = object.entries([image.width, image.height], image.bits_per_component);
     entries.extend_from_slice(b" /ColorSpace ");
     if matches!(image.color, PngColor::Indexed { .. }) {
         entries.extend_from_slice(b"[/Indexed ");
@@ -304,7 +331,7 @@ fn write_png(
         }
         _ => unreachable!("mask IDs follow the registered raster transparency"),
     }
-    pdf.generated_stream(id, &image.samples, None, &entries, compression)
+    pdf.generated_stream(object.id, &image.samples, None, &entries, compression)
 }
 
 fn stencil_mask(image: &PngImage, key: &[u16]) -> Result<Vec<u8>, String> {

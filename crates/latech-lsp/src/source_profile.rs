@@ -710,6 +710,13 @@ impl InputProvider for SourceFiles<'_> {
     ) -> Result<Option<latech_core::InputSnapshot>, String> {
         self.inner.try_load_source(parent, requested)
     }
+    fn try_load_read_stream(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<latech_core::InputSnapshot>, String> {
+        self.inner.try_load_read_stream(parent, requested)
+    }
     fn load_binary(
         &mut self,
         parent: &str,

@@ -1,0 +1,35 @@
+\documentclass[aspectratio=169]{beamer}
+\usepackage{tikz}
+\title{How a capacitor charges}
+\author{Circuits seminar}
+\date{}
+\begin{document}
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}[label=charging]{One time constant}
+  \centering
+  \begin{tikzpicture}[x=1.6cm,y=3cm]
+    \draw[->] (0,0) -- (5.5,0) node[right] {$t/\tau$};
+    \draw[->] (0,0) -- (0,1.15) node[above] {$V/V_0$};
+    \draw[gray,dashed] (0,1) node[left] {$1$} -- (5,1);
+    \draw[blue,very thick,domain=0:5,samples=60] plot (\x,{1-exp(-\x)});
+    \only<2->{
+      \draw[orange,thick,dashed] (0,0.632) node[left] {$0.632$} -- (1,0.632) -- (1,0) node[below] {$1$};
+      \fill[orange] (1,0.632) circle (2pt);
+    }
+  \end{tikzpicture}
+  \par
+  \uncover<2->{At $t=\tau=RC$, the capacitor reaches about 63 percent of its final voltage.}
+\end{frame}
+
+\begin{frame}{What sets the timescale?}
+  \begin{itemize}
+    \item Doubling $R$ doubles the charging time.
+    \item<2-> Doubling $C$ has the same effect.
+  \end{itemize}
+  \hyperlink{charging<2>}{\beamergotobutton{Revisit the curve}}
+  \href{https://ctan.org/pkg/pgf}{TikZ documentation}
+\end{frame}
+\end{document}

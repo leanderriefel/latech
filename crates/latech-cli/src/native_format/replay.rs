@@ -14,7 +14,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
     let mut files = LocalFiles::new(directory);
     let mut roots = 0;
     let mut tree_paths = crate::texmf::TreePaths::default();
-    let mut budget = None;
+    let mut limits = crate::ExecutionLimits::default();
     let mut interaction = None;
     let mut typeset = false;
     while let Some(option) = args.next() {
@@ -33,9 +33,10 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
                 let path = PathBuf::from(args.next().ok_or("--managed-output requires a path")?);
                 files.manage_output(&directory.join(path))?;
             }
-            Some("--max-tokens") if budget.is_none() => {
+            Some("--code-limits") => limits.parse_codes(args.next())?,
+            Some("--max-tokens") if limits.tokens.is_none() => {
                 let value = args.next().ok_or("--max-tokens requires a count")?;
-                budget = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
+                limits.tokens = Some(value.to_str().ok_or("token count must be UTF-8")?.parse()?);
             }
             Some(option) if option == "--interaction" || option.starts_with("--interaction=") => {
                 crate::parse_interaction_option(option, &mut args, &mut interaction)?;
@@ -56,6 +57,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
     }
     let snapshot = fs::canonicalize(snapshot)?;
     let (format, byte_len) = load(&snapshot)?;
+    limits.check_format(&format)?;
     let source = read_source_snapshot(&input, format.input_mode())?;
     let mut engine = match format.start_job_with_source(source, &mut files) {
         Ok(engine) => engine,
@@ -64,9 +66,7 @@ pub(crate) fn replay(mut args: impl Iterator<Item = OsString>) -> Result<ExitCod
             return Ok(ExitCode::FAILURE);
         }
     };
-    if let Some(budget) = budget {
-        engine.set_execution_token_budget(budget)?;
-    }
+    limits.set_token_budget(&mut engine)?;
     if let Some(mode) = interaction {
         engine.enable_error_recovery(mode)?;
     }

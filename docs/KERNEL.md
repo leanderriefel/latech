@@ -413,6 +413,10 @@ and new calls. The source format retains unformatted Unicode category defaults
 and explicit byte-printing behavior; missing class/input files never use bundled
 native fallbacks.
 
+`initex` and `run-format` accept `--code-limits native|tex82|etex` to select
+[numeric character and register bounds](NATIVE-FORMAT.md#numeric-code-limits).
+A saved format supplies its own limits on replay.
+
 CLI `run-format <init.tex> <job.tex> [-I directory] [--max-tokens count]`
 initializes, captures and restores within one process, then prints the executed
 job tokens and semantic shipout metadata. Token lines retain their original
@@ -1043,9 +1047,14 @@ diagnostics remain open.
 Font faces/instances are capped at 1,024, parameters at 2,097,152 per font, and
 parameter slots at 4,194,304 across a job. This permits actual expl3 font-backed
 integer arrays while rejecting excessive storage with source locations. Selected font
-sizes are positive and below 2,048pt. Box execution and packed trees are limited
-to 32 levels to avoid the Windows debug stack overflow found during manual
-verification. Restricted lists allow 131,072 nodes and two million accumulated
+sizes are positive and below 2,048pt. Active box construction and serialized
+format graphs each allow 32 levels. Repacking existing boxes can produce
+trees up to 40 levels deep at runtime. A PGFPlots legend inside a floating
+figure can require 34 levels. The MSVC CLI reserves 8 MiB of stack so
+unoptimized builds can report depth errors before exhausting the default
+Windows stack. A library caller sets its own thread stack size.
+
+Restricted lists allow 131,072 nodes and two million accumulated
 node insertions. Painting additionally caps each box at 262,144 visited nodes
 and each document at two million, including repeated visits to shared children.
 These guards reject recursive/copy expansion explicitly rather than exhausting

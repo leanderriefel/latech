@@ -1,4 +1,5 @@
 //! Host policy and publication for executed source pages.
+use super::ExecutionLimits;
 use latech_core::{BinarySource, SourceMap, TexEngine, TexInputMode, TexInteractionMode};
 use latech_host::{LocalFiles, TexLiveTree};
 use latech_pdf::{
@@ -18,17 +19,19 @@ mod build;
 mod passes;
 use passes::Passes;
 
-const PDF_HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
+const PDF_HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
 --rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex (native BibTeX on the job AUX) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n\
 --format restores a compatible native snapshot and inherits its input mode. Use either --format or --init. Input defaults to Unicode scalars. --pdftex-compat selects classic-byte input and pdfTeX compatibility metadata for fresh source jobs and --init. classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. Supply search roots and output grants for each job.\n\
+--code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n\
 --texlive-root adds texmf-var then texmf-dist in option order. Both must contain ls-R. Use at most 16 distinct trees across both options.\n\
 --texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. Equal-tier collisions require disambiguation.\n\
 Font bindings use --font-map first, then matching --dvips-map records, then the indexed pdftex.map (native) or psfonts.map (dvips). Supply both the tree with the generated map (usually texmf-var) and the tree with the fonts and encodings (usually texmf-dist). Supported map records specify PFB programs and literal ReEncodeFont vectors. Unmapped metric fonts can use .vf files from local roots or indexed fonts/vf directories. Bind their physical fonts by name.\n\
 The optional dvips backend loads exact --ps-header grants before looking up .pro files under the indexed dvips subtree. --eps grants a named ASCII vector EPS file to a dvips PSfile special. A bare PSfile can include the final staged contents of a file granted with --managed-output. Unimplemented operations fail before PDF or AUX publication. See docs/SOURCE-PDF.md.\n";
 
-const DVI_HELP: &str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count]\n\
+const DVI_HELP: &str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count]\n\
 Write classic DVI beside the input by default. DVI retains TeX font references and raw specials. Supply the font metrics through local directories or indexed trees. Positive \\pdfoutput requires source-pdf.\n\
 --format inherits the saved input mode. Fresh jobs and --init default to Unicode. --pdftex-compat selects classic bytes and pdfTeX compatibility metadata.\n\
+--code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n\
 --texlive-root adds texmf-var then texmf-dist. Each --texmf-tree needs an ls-R index. Local and -I directories take precedence.\n\
 --managed-output grants permission to replace a job auxiliary input. --rerun repeats TeX until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex imply --rerun. Reruns publish only after an error-free, stable pass.\n";
 
@@ -67,7 +70,7 @@ struct Config {
     trees: Vec<Rc<TexLiveTree>>,
     target: Target,
     managed: Vec<PathBuf>,
-    budget: Option<usize>,
+    limits: ExecutionLimits,
     interaction: Option<TexInteractionMode>,
     passes: passes::Options,
 }
@@ -108,7 +111,7 @@ impl Config {
             trees: Vec::new(),
             target,
             managed: Vec::new(),
-            budget: None,
+            limits: ExecutionLimits::default(),
             interaction: None,
             passes: passes::Options::default(),
         };
@@ -211,9 +214,11 @@ impl Config {
                         .passes
                         .set_limit(count.to_str().ok_or("pass count must be UTF-8")?)?;
                 }
-                (Some("--max-tokens"), _) if value.budget.is_none() => {
+                (Some("--code-limits"), _) if !build => value.limits.parse_codes(args.next())?,
+                (Some("--max-tokens"), _) if value.limits.tokens.is_none() => {
                     let text = args.next().ok_or("--max-tokens requires a count")?;
-                    value.budget = Some(text.to_str().ok_or("token count must be UTF-8")?.parse()?);
+                    value.limits.tokens =
+                        Some(text.to_str().ok_or("token count must be UTF-8")?.parse()?);
                 }
                 (Some(option), _)
                     if option == "--interaction" || option.starts_with("--interaction=") =>
@@ -388,6 +393,7 @@ fn initialize(
             .ok_or("native format path must be UTF-8")?
             .to_owned();
         let (format, byte_len) = super::native_format::load(path)?;
+        config.limits.check_format(&format)?;
         if config
             .input_mode
             .is_some_and(|mode| mode != format.input_mode())
@@ -408,7 +414,7 @@ fn initialize(
         init,
         &config.roots,
         &config.trees,
-        config.budget,
+        config.limits,
         config.input_mode.unwrap_or_default(),
         None,
         config.pdftex_compat,
@@ -610,6 +616,7 @@ fn run_job(
             }
         } else {
             let mut engine = TexEngine::initialization_with_source(source.clone(), mode, provider)?;
+            config.limits.set_initial_codes(&mut engine)?;
             if config.pdftex_compat {
                 engine.enable_pdftex_compatibility()?;
             }
@@ -618,9 +625,7 @@ fn run_job(
         if let Some(mode) = config.input_mode {
             engine.set_input_mode(mode)?;
         }
-        if let Some(budget) = config.budget {
-            engine.set_execution_token_budget(budget)?;
-        }
+        config.limits.set_token_budget(&mut engine)?;
         if let Some(mode) = config.interaction {
             engine.enable_error_recovery(mode)?;
         }

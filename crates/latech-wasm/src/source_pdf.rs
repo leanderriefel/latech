@@ -26,7 +26,7 @@ use crate::{
 const MAX_SOURCE_INPUT: usize = 64 * 1024 * 1024;
 pub(super) const MAX_FORMAT_INPUT: usize = 96 * 1024 * 1024;
 const MAX_FORMAT_DECODE_ALLOCATION: usize = 128 * 1024 * 1024;
-const MAX_SOURCE_TOKENS: usize = 32_000_000;
+const MAX_SOURCE_TOKENS: usize = 160_000_000;
 const MAX_SEARCH_ROOTS: usize = 64;
 
 #[allow(unsafe_code)]

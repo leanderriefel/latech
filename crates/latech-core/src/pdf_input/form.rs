@@ -1,7 +1,7 @@
 use super::page::{PageGeometry, PageRecord, SourceGroup};
 use super::syntax::{Dictionary, Entry, SourceRef, Value, separator};
 use super::xref::{Blob, Objects, object_error};
-use super::{Budget, PageAttributes, PageRequest, PdfResult};
+use super::{Budget, PageRequest, PdfResult};
 use crate::PdfVersion;
 use std::collections::{HashMap, hash_map::Entry as MapEntry};
 use std::io::Write;
@@ -184,9 +184,12 @@ pub(super) fn freeze(
             entries.push(entry(key, import.value(&value)?));
         }
     }
+    if let Some(interpolate) = request.attributes.interpolate {
+        entries.push(entry(b"Interpolate", Value::Bool(interpolate)));
+    }
     if let Some(slot) = source_group {
         entries.push(entry(b"Group", Value::Ref(slot)));
-    } else if request.attributes == PageAttributes::Transparency {
+    } else if request.attributes.transparency {
         entries.push(entry(
             b"Group",
             Value::Dict(Dictionary::from_ordered(vec![

@@ -8,6 +8,34 @@ use std::rc::Rc;
 pub enum PdfLinkTarget {
     GoTo(Rc<[u8]>),
     Uri(Rc<[u8]>),
+    Viewer(PdfViewerAction),
+}
+
+/// A PDF /Named action asks the viewer to run a command. It does not
+/// refer to a destination in the document's name tree.
+#[derive(Clone, Copy, Debug)]
+pub enum PdfViewerAction {
+    GoToPage,
+    GoBack,
+    Find,
+    GoForward,
+}
+
+impl PdfViewerAction {
+    fn from_name(name: &[u8]) -> Option<Self> {
+        [Self::GoToPage, Self::GoBack, Self::Find, Self::GoForward]
+            .into_iter()
+            .find(|action| action.name().as_bytes() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GoToPage => "GoToPage",
+            Self::GoBack => "GoBack",
+            Self::Find => "Find",
+            Self::GoForward => "GoForward",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -147,10 +175,19 @@ pub(crate) fn user_action(
         .get(b"A")
         .and_then(Value::dictionary)
         .ok_or("missing /A dictionary in PDF user action")?;
-    if action.entries().len() != 2 + usize::from(action.is_name(b"Type", b"Action"))
-        || !action.is_name(b"S", b"URI")
-    {
-        return Err("unsupported PDF link action (expected a URI)".into());
+    if action.entries().len() != 2 + usize::from(action.is_name(b"Type", b"Action")) {
+        return Err("unsupported PDF link action dictionary".into());
+    }
+    if action.is_name(b"S", b"Named") {
+        let Some(Value::Name(name)) = action.get(b"N") else {
+            return Err("expected /N name in named PDF link action".into());
+        };
+        let viewer =
+            PdfViewerAction::from_name(name).ok_or("unsupported named PDF viewer action")?;
+        return Ok((PdfLinkTarget::Viewer(viewer), flags));
+    }
+    if !action.is_name(b"S", b"URI") {
+        return Err("unsupported PDF link action (expected /URI or /Named)".into());
     }
     let Some(Value::String(uri)) = action.get(b"URI") else {
         return Err("missing /URI string in PDF link action".into());

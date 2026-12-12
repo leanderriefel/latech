@@ -124,6 +124,7 @@ pub(super) enum LinkTarget {
     Named(Vec<u8>),
     Uri(Vec<u8>),
     GoTo(Vec<u8>),
+    Viewer(latech_core::PdfViewerAction),
 }
 
 impl LinkTarget {
@@ -141,6 +142,9 @@ impl LinkTarget {
                 body.extend_from_slice(b" /A << /S /URI /URI ");
                 string(body, uri);
                 body.extend_from_slice(b" >>");
+            }
+            LinkTarget::Viewer(action) => {
+                put!(body, " /A << /S /Named /N /{} >>", action.name());
             }
             LinkTarget::GoTo(name) => {
                 if !destinations.contains_key(name) {

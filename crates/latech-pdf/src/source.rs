@@ -600,9 +600,13 @@ fn render_cached(
     // A resource dictionary can use an XObject without a display-list image.
     for image in settings.objects.graphics.values() {
         match image {
-            SourceImage::Raster(image) => {
-                rasters.register(image, &mut next_id, settings.final_compression)?
-            }
+            SourceImage::Raster(raster)
+            | SourceImage::RasterWithInterpolation { image: raster, .. } => rasters.register(
+                raster,
+                image.raster_interpolation(),
+                &mut next_id,
+                settings.final_compression,
+            )?,
             SourceImage::Pdf(page) => forms.register(page),
             SourceImage::Form(form) => {
                 if seen_forms.insert(Rc::as_ptr(form)) {
@@ -693,11 +697,14 @@ fn render_cached(
                 }
             } else if let ShippedItem::Image { image, origin, .. } = item {
                 match image {
-                    SourceImage::Raster(image) => rasters.register(
-                        image,
-                        &mut next_id,
-                        pages[page_index].pdf_stream_compression,
-                    )?,
+                    SourceImage::Raster(raster)
+                    | SourceImage::RasterWithInterpolation { image: raster, .. } => rasters
+                        .register(
+                            raster,
+                            image.raster_interpolation(),
+                            &mut next_id,
+                            pages[page_index].pdf_stream_compression,
+                        )?,
                     SourceImage::Pdf(page) => forms.register(page),
                     SourceImage::Form(form) => {
                         if seen_forms.insert(Rc::as_ptr(form)) {
@@ -856,7 +863,10 @@ fn render_cached(
                 .get(&Rc::as_ptr(form))
                 .copied()
                 .ok_or_else(|| "missing PDF form resource".into()),
-            SourceImage::Raster(image) => Ok(rasters.resource(image)?.id),
+            SourceImage::Raster(raster)
+            | SourceImage::RasterWithInterpolation { image: raster, .. } => {
+                Ok(rasters.resource(raster, image.raster_interpolation())?.id)
+            }
             SourceImage::Pdf(page) => Ok(forms.resource(page)?.id),
         })?;
     let mut pdf = Pdf::new(settings);
@@ -938,14 +948,16 @@ fn render_cached(
             {
                 continue;
             }
-            if !matches!(
-                item,
+            match item {
                 ShippedItem::Glyph { .. }
-                    | ShippedItem::Language { .. }
-                    | ShippedItem::MathBoundary { .. }
-            ) {
-                text_run.finish(&mut content);
-                text_run = TextRun::default();
+                | ShippedItem::Language { .. }
+                | ShippedItem::MathBoundary { .. } => {}
+                // Device colors may interrupt TJ without changing either text matrix.
+                ShippedItem::PdfGraphics {
+                    operation: latech_core::PdfGraphicsOperation::Color(_),
+                    ..
+                } if grouped => text_run.end_string(&mut content),
+                _ => text_run.finish(&mut content),
             }
             match item {
                 ShippedItem::Glyph { .. } => graphics.native_paint(true, &mut content)?,
@@ -1132,16 +1144,18 @@ fn render_cached(
                                 &mut native_pdf,
                             );
                         }
-                        SourceImage::Raster(image) => page_images.paint(
-                            rasters.resource(image)?,
-                            [
-                                geometry.size(width),
-                                geometry.size(height),
-                                geometry.coordinate(x).relative_to(origin_x),
-                                geometry.coordinate(y).relative_to(origin_y),
-                            ],
-                            &mut native_pdf,
-                        ),
+                        SourceImage::Raster(raster)
+                        | SourceImage::RasterWithInterpolation { image: raster, .. } => page_images
+                            .paint(
+                                rasters.resource(raster, image.raster_interpolation())?,
+                                [
+                                    geometry.size(width),
+                                    geometry.size(height),
+                                    geometry.coordinate(x).relative_to(origin_x),
+                                    geometry.coordinate(y).relative_to(origin_y),
+                                ],
+                                &mut native_pdf,
+                            ),
                         SourceImage::Pdf(page) => {
                             let [a, _, _, d, tx, ty] =
                                 page.geometry().placement([x, y], [width, height]);
@@ -1677,6 +1691,7 @@ struct TextRun {
     anchor: i64,
     next_sp: i64,
     offset: i64,
+    object_open: bool,
     string: Option<TextString>,
 }
 
@@ -1691,10 +1706,11 @@ impl TextRun {
     }
 
     fn finish(&mut self, out: &mut Vec<u8>) {
-        if self.string.is_some() {
+        if self.object_open {
             self.end_string(out);
             out.extend_from_slice(b"ET\n");
         }
+        *self = Self::default();
     }
 
     fn show(
@@ -1707,10 +1723,11 @@ impl TextRun {
     ) {
         let adjust = match movement {
             TextMove::Line(x, y) => {
-                if self.string.is_some() {
+                if self.object_open {
                     self.end_string(out);
                 } else {
                     out.extend_from_slice(b"BT ");
+                    self.object_open = true;
                 }
                 put!(out, "{x} {y} Td\n");
                 0
@@ -1748,7 +1765,7 @@ impl TextRun {
         let dy = y - self.line_y_sp;
         let scale = 10_i64.pow(u32::from(digits));
         let min_step = (HUNDRED_BP + 50 * scale) / (100 * scale);
-        let movement = if self.string.is_none() || dy.abs() >= min_step || adjust.abs() >= 32_768 {
+        let movement = if !self.object_open || dy.abs() >= min_step || adjust.abs() >= 32_768 {
             let (dx, horizontal) = scaled_ratio(x - self.line_x_sp, HUNDRED_BP, 100 * scale);
             let (dy, vertical) = if dy.abs() >= min_step {
                 scaled_ratio(dy, HUNDRED_BP, 100 * scale)

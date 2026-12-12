@@ -44,6 +44,7 @@ pub(super) fn append(
                 let target = match &link.target {
                     PdfLinkTarget::GoTo(name) => LinkTarget::GoTo(name.to_vec()),
                     PdfLinkTarget::Uri(uri) => LinkTarget::Uri(uri.to_vec()),
+                    PdfLinkTarget::Viewer(action) => LinkTarget::Viewer(*action),
                 };
                 PdfMark::Link(Link {
                     rect: [left, bottom, right, top],

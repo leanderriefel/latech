@@ -796,6 +796,31 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_invalid_code(
+        &mut self,
+        table: super::characters::CodeTable,
+        value: i64,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let max = table.tex_maximum();
+        let message = if table.allows_negative() {
+            format!("Invalid code ({value}), should be at most {max}")
+        } else {
+            format!("Invalid code ({value}), should be in the range 0..{max}")
+        };
+        let Some(recovery) = self.runtime.active_error_recovery() else {
+            return Err(self.source_map.error(origin, message));
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message,
+                help: "I'm going to use 0 instead of that illegal code value.",
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_invalid_input_character(
         &mut self,
         origin: Origin,
@@ -848,12 +873,16 @@ impl TexEngine<'_> {
         error: IntegerRangeError,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let (value, message, fail_fast, help): (_, &str, _, _) = match error {
-            IntegerRangeError::Register(value, fail_fast) => (
+        let (value, message, fail_fast, help): (_, &str, &str, _) = match error {
+            IntegerRangeError::Register(value, label) => (
                 value,
                 "Bad register code",
-                fail_fast,
-                "A register number must be between 0 and 32767.\nI changed this one to zero.",
+                &format!("{label} must be 0..{}", self.max_register_index()),
+                if self.max_register_index() == 255 {
+                    REGISTER_CODE_HELP
+                } else {
+                    "A register number must be between 0 and 32767.\nI changed this one to zero."
+                },
             ),
             IntegerRangeError::InteractionMode(value) => (
                 value,
@@ -2655,6 +2684,8 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let mut text = String::from("> ");
+        let mut meaning_break = None;
+        let mut meaning_end = 0;
         match command {
             Command::Show => {
                 let token = self
@@ -2664,35 +2695,45 @@ impl TexEngine<'_> {
                     token.kind,
                     TexTokenKind::Control(_) | TexTokenKind::Active(_)
                 ) {
-                    text.push_str(&diagnostic_literal_lf(
-                        self.converted_token(token.kind, false, false),
-                        self.integer_parameters[5],
-                    ));
+                    text.push_str(&self.converted_write_token(token.kind, false, false));
                     text.push('=');
                 }
-                let meaning = if self.raw_noexpand {
-                    let relax = self.intern("relax");
-                    self.token_meaning(TexTokenKind::Control(relax))?
+                let mut meaning = if self.raw_noexpand {
+                    format!("{}relax", self.escape_prefix())
                 } else {
                     self.token_meaning(token.kind)?
                 };
-                let mut meaning = diagnostic_literal_lf(meaning, self.integer_parameters[5]);
                 let key = match token.kind {
                     TexTokenKind::Control(id) => Some(Key::Control(id)),
                     TexTokenKind::Active(ch) => Some(Key::Active(ch)),
                     _ => None,
                 };
-                if key.is_some_and(|key| matches!(self.bindings.get(&key), Some(Meaning::Macro(_))))
+                let split = if key
+                    .is_some_and(|key| matches!(self.bindings.get(&key), Some(Meaning::Macro(_))))
                     && !self.raw_noexpand
                     && let Some(colon) = meaning.find("macro:")
                 {
-                    meaning.insert(colon + "macro:".len(), '\n');
+                    Some(colon + "macro:".len())
                 } else if !self.raw_noexpand
                     && self.primitive_meaning(token.kind) == Some(super::alignments::END_TEMPLATE)
                 {
-                    meaning.push('\n');
+                    Some(meaning.len())
+                } else if !self.raw_noexpand
+                    && let Some(mark) = self.mark_meaning(token.kind, origin)?
+                {
+                    meaning.push(':');
+                    let offset = meaning.len();
+                    meaning.push_str(&mark);
+                    Some(offset)
+                } else {
+                    None
+                };
+                if let Some(offset) = split {
+                    meaning_break = Some(text.len() + offset);
+                    meaning.insert(offset, '\n');
                 }
                 text.push_str(&meaning);
+                meaning_end = text.len();
             }
             Command::Showtokens => {
                 self.scan_restricted(super::outer::ScannerStatus::Absorbing, origin, |engine| {
@@ -2710,10 +2751,13 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "TeX diagnostic exceeds 1 MiB"));
         }
-        let text = print_diagnostic(
+        // A literal LF must reach the printer as a single byte. Pre-encoding
+        // it as ^^J would let newlinechar match the generated ^ or J.
+        let text = print_diagnostic_with_breaks(
             &text,
             self.integer_parameters[5],
             self.diagnostic_byte_print(),
+            |offset| offset >= meaning_end || Some(offset) == meaning_break,
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
         self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))?;
@@ -3400,10 +3444,19 @@ fn append_context_lines(
 }
 
 fn print_diagnostic(text: &str, newlinechar: i64, byte_print: bool) -> String {
+    print_diagnostic_with_breaks(text, newlinechar, byte_print, |_| true)
+}
+
+fn print_diagnostic_with_breaks(
+    text: &str,
+    newlinechar: i64,
+    byte_print: bool,
+    structural_break: impl Fn(usize) -> bool,
+) -> String {
     let mut out = String::new();
     let mut column = 0;
-    for ch in text.chars() {
-        if ch == '\n' || i64::from(ch as u32) == newlinechar {
+    for (offset, ch) in text.char_indices() {
+        if (ch == '\n' && structural_break(offset)) || i64::from(ch as u32) == newlinechar {
             out.push('\n');
             column = 0;
             continue;

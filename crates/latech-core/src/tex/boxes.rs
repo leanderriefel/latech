@@ -4,6 +4,7 @@
 //! by `\copy`; each copy retains an independent, mutable box header. Register
 //! saves and destructive extraction follow TeX's assignment levels.
 
+use super::characters::CodeTable;
 use super::diagnostics::{IntegerRangeError, MathError, VsplitError};
 use super::dimensions::{Flex, Glue, MAX_DIMENSION, RegisterKind};
 use super::list_diagnostics::{PackingLocation, PackingProblem};
@@ -37,6 +38,9 @@ const MAX_REGISTER: u16 = 32_767;
 // Recursive restricted-list execution must also remain safe on Windows' default
 // 1 MiB main-thread stack, including unoptimized binaries and nested scanners.
 const MAX_BOX_DEPTH: usize = 32;
+// Repacking existing registers can produce deeper trees without nesting scanners.
+// Keep native format graphs at 32 because their decoder recurses through each node.
+pub(super) const MAX_PACKED_BOX_DEPTH: usize = 40;
 const MAX_LIST_NODES: usize = 131_072;
 const MAX_NODE_WORK: usize = 2_000_000;
 const IGNORE_DEPTH: i64 = -1_000 * UNITY;
@@ -1274,17 +1278,6 @@ impl TexEngine<'_> {
         }
     }
 
-    pub(super) fn sfcode_character(
-        &self,
-        value: i64,
-        origin: Origin,
-    ) -> Result<char, CompileError> {
-        u32::try_from(value)
-            .ok()
-            .and_then(char::from_u32)
-            .ok_or_else(|| self.source_map.error(origin, "invalid sfcode character"))
-    }
-
     pub(super) fn box_internal_integer(
         &mut self,
         command: Command,
@@ -1393,7 +1386,7 @@ impl TexEngine<'_> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        self.scan_register_index(origin, missing_number, super::indexed::BOX_INDEX_ERROR)
+        self.scan_register_index(origin, missing_number, super::indexed::BOX_INDEX)
     }
 
     pub(super) fn semantic_mode(&self) -> SemanticMode {
@@ -1558,7 +1551,7 @@ impl TexEngine<'_> {
                 })?;
                 let target = self.target_key(token, "box allocation")?;
                 let index = self.boxes.next;
-                if index > MAX_REGISTER {
+                if index > self.max_register_index() {
                     return Err(self
                         .source_map
                         .error(origin, "box register allocation exhausted"));
@@ -1664,12 +1657,11 @@ impl TexEngine<'_> {
             }
             Command::Sfcode => {
                 let index = self.read_integer(origin)?;
-                let character = self.sfcode_character(index, origin)?;
+                let character =
+                    self.character_table_index(CodeTable::SpaceFactor, index, origin)?;
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
-                if !(0..=32_767).contains(&value) {
-                    return Err(self.source_map.error(origin, "sfcode must be 0..32767"));
-                }
+                let value = self.checked_code_value(CodeTable::SpaceFactor, value, origin)?;
                 let global = self.effective_global(global);
                 self.assign_equivalent(
                     SavedKey::Sfcode(character),
@@ -3134,7 +3126,7 @@ impl TexEngine<'_> {
                 }
                 BoxNode::Box { value, shift, .. } => {
                     nesting = nesting.max(value.nesting + 1);
-                    if nesting > MAX_BOX_DEPTH {
+                    if nesting > MAX_PACKED_BOX_DEPTH {
                         return Err(self
                             .source_map
                             .error(origin, "packed box tree nesting depth exceeded"));
@@ -3184,7 +3176,7 @@ impl TexEngine<'_> {
                         let (leader_width, leader_height, leader_depth) = leaders.body.dimensions();
                         if let super::leaders::LeaderBody::Box(value) = &leaders.body {
                             nesting = nesting.max(value.nesting + 1);
-                            if nesting > MAX_BOX_DEPTH {
+                            if nesting > MAX_PACKED_BOX_DEPTH {
                                 return Err(self
                                     .source_map
                                     .error(origin, "packed leader tree nesting depth exceeded"));
@@ -3248,7 +3240,7 @@ impl TexEngine<'_> {
                 BoxNode::Adjustment { value, .. } | BoxNode::Insertion { value, .. } => {
                     migrated_nodes += usize::from(builder.adjusted_marks);
                     nesting = nesting.max(value.nesting + 1);
-                    if nesting > MAX_BOX_DEPTH {
+                    if nesting > MAX_PACKED_BOX_DEPTH {
                         return Err(self
                             .source_map
                             .error(origin, "adjustment tree nesting depth exceeded"));
@@ -4546,7 +4538,7 @@ mod format {
                 },
                 7 => {
                     let class = decoder.u16()?;
-                    if class > MAX_REGISTER {
+                    if class > decoder.code_limits().max_register_index() {
                         return decoder.fail("invalid mark class");
                     }
                     BoxNode::Mark {
@@ -4699,10 +4691,11 @@ mod format {
             capture: CaptureProfile,
         ) -> Result<Self> {
             let next = decoder.u16()?;
-            if !(10..=MAX_REGISTER + 1).contains(&next) {
+            let max_register = decoder.code_limits().max_register_index();
+            if !(10..=max_register + 1).contains(&next) {
                 return decoder.fail("invalid next box register");
             }
-            let count = decoder.count(usize::from(MAX_REGISTER) + 1, 6)?;
+            let count = decoder.count(usize::from(max_register) + 1, 6)?;
             claim_map::<u16, Rc<TexBox>>(decoder, count)?;
             let mut registers = HashMap::new();
             registers
@@ -4719,7 +4712,7 @@ mod format {
             let mut previous = None;
             for _ in 0..count {
                 let index = decoder.u16()?;
-                if index > MAX_REGISTER || previous.is_some_and(|previous| previous >= index) {
+                if index > max_register || previous.is_some_and(|previous| previous >= index) {
                     return decoder.fail("invalid or duplicate box register index");
                 }
                 previous = Some(index);
@@ -4735,7 +4728,7 @@ mod format {
                 .map_err(|_| "could not allocate native format spacefactor codes")?;
             let mut previous = None;
             for _ in 0..count {
-                let character = decoder.char()?;
+                let character = decoder.character_code()?;
                 let value = decoder.i64()?;
                 if previous.is_some_and(|previous| previous >= character)
                     || !(0..=32_767).contains(&value)

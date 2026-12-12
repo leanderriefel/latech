@@ -115,7 +115,7 @@ pub(super) fn configure(
     }
     config.passes.rerun = true;
     config.passes.auto_bibtex = !config.passes.bibtex;
-    config.budget.get_or_insert(160_000_000);
+    config.limits.tokens.get_or_insert(160_000_000);
     discover(paths)?;
     if config.format.is_some() {
         if config.fresh {
@@ -310,7 +310,10 @@ impl Stock {
             &self.driver,
             &[],
             &config.trees,
-            Some(INIT_TOKENS),
+            crate::ExecutionLimits {
+                tokens: Some(INIT_TOKENS),
+                ..Default::default()
+            },
             TexInputMode::ClassicBytes,
             None,
             true,

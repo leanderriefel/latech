@@ -578,7 +578,8 @@ SHA-256 `3c6d3b2e0407cd023540feef6aa4e71f56faf9936360a8fd62beef32b7609a1c`.
   retain included-file/macro input origins. Evidence: `target/manual-boxes` and
   `target/manual-font-primitives`.
 - Manual stress checks found a Windows debug stack overflow at excessive nested
-  box execution. The engine now rejects beyond 32 execution/tree levels.
+  box execution. Active box construction still stops at 32 levels. Packed
+  trees can reach 40 levels without raising that limit.
   Recursive hooks, oversized lists, repeated unpacking, shared-child painting
   expansion and dimension overflow reject cleanly. Compilation failures preserve
   existing sentinel outputs. Metrics-only TFM painting produces an explicit error

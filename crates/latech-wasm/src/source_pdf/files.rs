@@ -168,6 +168,24 @@ impl ProjectFiles {
         Ok(None)
     }
 
+    pub(super) fn for_pass(&self, map: &SourceMap) -> Result<Self, BridgeError> {
+        let mut next = self.clone();
+        next.stage(
+            map.generated_files
+                .iter()
+                .map(|f| (f.path.as_str(), f.text.as_str())),
+        )?;
+        // Only validated TeX outputs created by this request are replaceable.
+        for file in &map.generated_files {
+            if !self.supplied.contains_key(&file.path) {
+                next.files
+                    .manage_output(&file.path)
+                    .map_err(|e| failure("files", e))?;
+            }
+        }
+        Ok(next)
+    }
+
     /// Keep the original file and byte limits across passes. Replacing an
     /// existing managed file charges only the change in its size.
     pub(super) fn stage<'a>(

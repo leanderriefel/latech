@@ -1,6 +1,6 @@
 //! Immutable expanded TeX marks in restricted lists and genuine split results.
 //!
-//! Classes use e-TeX's 0..32767 register range. Class zero is shared by the
+//! Classes use the engine's register range. Class zero is shared by the
 //! singular and plural operations, whose primitive command identities remain
 //! distinct. Mark insertion does not assign a register or complete a pending
 //! afterassignment token. Source-profile page marks are updated at fire_up;
@@ -135,11 +135,7 @@ impl TexEngine<'_> {
         if !command.plural() {
             return Ok(0);
         }
-        self.scan_register_index(
-            origin,
-            super::MissingNumber::Recover,
-            "mark class must be 0..32767",
-        )
+        self.scan_register_index(origin, super::MissingNumber::Recover, "mark class")
     }
 
     pub(super) fn execute_mark(
@@ -183,13 +179,13 @@ impl TexEngine<'_> {
         self.append_mark_node(class, tokens.into(), origin)
     }
 
-    pub(super) fn expand_mark(
-        &mut self,
+    fn mark_tokens(
+        &self,
         command: Command,
+        class: u16,
         origin: Origin,
-    ) -> Result<(), CompileError> {
-        let class = self.read_mark_class(command, origin)?;
-        let tokens = match command {
+    ) -> Result<Option<Rc<[TexToken]>>, CompileError> {
+        Ok(match command {
             Command::Splitfirstmark | Command::Splitfirstmarks => self
                 .marks
                 .split
@@ -216,7 +212,40 @@ impl TexEngine<'_> {
                     _ => None,
                 })
             }
+        })
+    }
+
+    pub(super) fn mark_meaning(
+        &self,
+        kind: TexTokenKind,
+        origin: Origin,
+    ) -> Result<Option<String>, CompileError> {
+        let Some(Primitive::Mark(command)) = self.primitive_meaning(kind) else {
+            return Ok(None);
         };
+        if !command.expandable() || command.plural() {
+            return Ok(None);
+        }
+        // WEB print_meaning includes even an empty class-zero mark.
+        let mut text = String::new();
+        if let Some(tokens) = self.mark_tokens(command, 0, origin)? {
+            for token in tokens.iter() {
+                self.append_write_token(&mut text, token.kind, true, true);
+                if text.len() > super::diagnostics::MAX_DIAGNOSTIC_BYTES {
+                    return Err(self.source_map.error(origin, "mark meaning exceeds 1 MiB"));
+                }
+            }
+        }
+        Ok(Some(text))
+    }
+
+    pub(super) fn expand_mark(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let class = self.read_mark_class(command, origin)?;
+        let tokens = self.mark_tokens(command, class, origin)?;
         if let Some(tokens) = &tokens {
             self.trace_token_list(super::diagnostics::TokenListSource::Mark, tokens, origin)?;
         }

@@ -340,6 +340,7 @@ enum PrimitiveUse {
 
 pub(crate) struct Decoder<'a> {
     opcode_order: OpcodeOrder,
+    code_limits: super::TexCodeLimits,
     primitives: [PrimitiveUse; opcodes::CATALOGUE.len()],
     bytes: &'a [u8],
     cursor: usize,
@@ -361,6 +362,7 @@ impl<'a> Decoder<'a> {
     pub(super) fn new(bytes: &'a [u8], opcode_order: OpcodeOrder) -> Self {
         Self {
             opcode_order,
+            code_limits: super::TexCodeLimits::Native,
             primitives: [PrimitiveUse::Absent; opcodes::CATALOGUE.len()],
             bytes,
             cursor: 0,
@@ -377,6 +379,12 @@ impl<'a> Decoder<'a> {
             texts: Vec::new(),
             source_texts: Vec::new(),
         }
+    }
+    pub(super) fn set_code_limits(&mut self, limits: super::TexCodeLimits) {
+        self.code_limits = limits;
+    }
+    pub(super) fn code_limits(&self) -> super::TexCodeLimits {
+        self.code_limits
     }
     pub(super) fn with_allocation_limit(mut self, bytes: usize) -> Self {
         self.allocation_limit = bytes.min(MAX_DECODE_ALLOCATION);
@@ -442,6 +450,14 @@ impl<'a> Decoder<'a> {
     pub(crate) fn char(&mut self) -> Result<char> {
         char::from_u32(self.u32()?)
             .ok_or_else(|| "native format contains an invalid Unicode scalar".into())
+    }
+    // A numeric character code can be narrower than a source text scalar.
+    pub(super) fn character_code(&mut self) -> Result<char> {
+        let value = self.char()?;
+        if self.code_limits.byte_character_codes() && value > '\u{ff}' {
+            return self.fail("character code exceeds the saved format limit");
+        }
+        Ok(value)
     }
     pub(crate) fn count(&mut self, max: usize, minimum_encoded_size: usize) -> Result<usize> {
         let count = self.usize()?;
@@ -606,7 +622,7 @@ impl<'a> Decoder<'a> {
             }
             1 => TexTokenKind::Space,
             2 => TexTokenKind::Control(self.name_id()?),
-            3 => TexTokenKind::Active(self.char()?),
+            3 => TexTokenKind::Active(self.character_code()?),
             4 => TexTokenKind::Font(self.font_id()?),
             5 => {
                 let value = self.u16()?;
@@ -659,7 +675,7 @@ impl<'a> Decoder<'a> {
     pub(super) fn key(&mut self) -> Result<Key> {
         match self.u8()? {
             0 => Ok(Key::Control(self.name_id()?)),
-            1 => Ok(Key::Active(self.char()?)),
+            1 => Ok(Key::Active(self.character_code()?)),
             _ => self.fail("invalid meaning key"),
         }
     }
@@ -760,7 +776,9 @@ impl<'a> Decoder<'a> {
             5 => Meaning::CountRegister(self.register_id()?),
             6 => {
                 let value = self.u32()?;
-                if char::from_u32(value).is_none() {
+                if char::from_u32(value).is_none()
+                    || (self.code_limits.byte_character_codes() && value > 255)
+                {
                     return self.fail("invalid character-code meaning");
                 }
                 Meaning::CharacterCode(value)
@@ -782,7 +800,7 @@ impl<'a> Decoder<'a> {
 
     fn register_id(&mut self) -> Result<u16> {
         let value = self.u16()?;
-        if value > 32_767 {
+        if value > self.code_limits.max_register_index() {
             return self.fail("invalid user register ID");
         }
         Ok(value)

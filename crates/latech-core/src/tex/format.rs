@@ -55,6 +55,10 @@ impl TexFormat {
         self.input_mode
     }
 
+    pub fn code_limits(&self) -> TexCodeLimits {
+        self.runtime.code_limits
+    }
+
     pub fn source_map(&self) -> &SourceMap {
         &self.source_map
     }

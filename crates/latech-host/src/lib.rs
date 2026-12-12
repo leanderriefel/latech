@@ -572,6 +572,7 @@ impl LocalFiles {
         parent: &str,
         requested: &str,
         allow_raw: bool,
+        kind: TreeInputKind,
     ) -> Result<Option<InputSnapshot>, String> {
         #[cfg(windows)]
         if self.lint_scope.is_some() && requested.split(['/', '\\']).any(reserved_device) {
@@ -602,8 +603,7 @@ impl LocalFiles {
             }
         }
         for index in 0..self.texmf_trees.len() {
-            if let Some(path) =
-                self.texmf_trees[index].resolve(requested_name, TreeInputKind::Text)?
+            if let Some(path) = self.texmf_trees[index].resolve(requested_name, kind)?
                 && let Some(source) = self.text_at(&path, allow_raw)?
             {
                 return Ok(Some(source));
@@ -758,7 +758,7 @@ impl InputProvider for LocalFiles {
     }
     fn try_load(&mut self, parent: &str, requested: &str) -> Result<Option<InputSource>, String> {
         Ok(self
-            .lookup_source(parent, requested, false)?
+            .lookup_source(parent, requested, false, TreeInputKind::Text)?
             .map(|source| InputSource {
                 path: source.path,
                 text: Rc::clone(source.text.display_text()),
@@ -769,7 +769,18 @@ impl InputProvider for LocalFiles {
         parent: &str,
         requested: &str,
     ) -> Result<Option<InputSnapshot>, String> {
-        self.lookup_source(parent, requested, true)
+        self.lookup_source(parent, requested, true, TreeInputKind::Text)
+    }
+    fn try_load_read_stream(
+        &mut self,
+        parent: &str,
+        requested: &str,
+    ) -> Result<Option<InputSnapshot>, String> {
+        let kind = match texmf::metadata_kind(requested) {
+            Some(TreeInputKind::Image) => TreeInputKind::Image,
+            _ => TreeInputKind::Text,
+        };
+        self.lookup_source(parent, requested, true, kind)
     }
 }
 

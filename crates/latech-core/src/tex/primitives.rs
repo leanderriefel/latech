@@ -108,11 +108,7 @@ impl TexEngine<'_> {
         origin: Origin,
         missing_number: MissingNumber,
     ) -> Result<u16, CompileError> {
-        self.scan_register_index(
-            origin,
-            missing_number,
-            "\\toks register index must be 0..32767",
-        )
+        self.scan_register_index(origin, missing_number, "\\toks register index")
     }
 
     pub(super) fn assign_toks(
@@ -425,7 +421,7 @@ impl TexEngine<'_> {
             Command::Newtoks => {
                 let token = self.extra_target_token("\\newtoks", origin)?;
                 let target = self.target_key(token, "\\newtoks")?;
-                if self.next_toks > 32767 {
+                if self.next_toks > self.max_register_index() {
                     return Err(self
                         .source_map
                         .error(origin, "token register allocation exhausted"));
@@ -659,7 +655,14 @@ impl TexEngine<'_> {
         })
     }
 
-    pub(super) fn extra_character(&self, value: i64, origin: Origin) -> Result<char, CompileError> {
+    pub(super) fn extra_character(
+        &mut self,
+        value: i64,
+        origin: Origin,
+    ) -> Result<char, CompileError> {
+        if self.byte_character_codes() {
+            return self.checked_byte_character(value, origin);
+        }
         u32::try_from(value)
             .ok()
             .and_then(char::from_u32)
@@ -810,7 +813,7 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, format!("counter '{name}' is already defined")));
         }
-        if self.next_count > 32767 {
+        if self.next_count > self.max_register_index() {
             return Err(self
                 .source_map
                 .error(origin, "count register allocation exhausted"));

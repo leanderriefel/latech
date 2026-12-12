@@ -1,0 +1,27 @@
+\documentclass{article}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[colorlinks=true,linkcolor=blue,urlcolor=blue]{hyperref}
+\begin{document}
+\section{Charging an RC circuit}
+The voltage across a capacitor follows $V(t)=V_0(1-e^{-t/\tau})$.
+Figure~\ref{fig:charging} compares two time constants using samples taken every second.
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      width=10cm,height=6cm,xlabel={Time (s)},ylabel={$V/V_0$},
+      grid=major,xmin=0,xmax=6,ymin=0,ymax=1.05,legend pos=south east]
+      \addplot[blue,thick,mark=*] table[x=time,y=fast,col sep=comma] {charging.csv};
+      \addlegendentry{$\tau=1$ s}
+      \addplot[red,thick,dashed,mark=square*] table[x=time,y=slow,col sep=comma] {charging.csv};
+      \addlegendentry{$\tau=2$ s}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Normalized voltage at one-second intervals.}
+  \label{fig:charging}
+\end{figure}
+
+Both curves reach about 63 percent after one time constant.
+The graph uses \href{https://ctan.org/pkg/pgfplots}{PGFPlots}.
+\end{document}

@@ -74,17 +74,26 @@ input is not a TRIP pass. The primary protocols are documented by
 [Web2c](https://www.tug.org/texinfohtml/web2c.html#Triptrap) and the
 [LaTeX regression framework](https://github.com/latex3/l3build).
 
+For classic TRIP, capture with `--input-mode classic-bytes --code-limits tex82`.
+The saved format enforces 8-bit register and character bounds. The two
+out-of-range assignments on lines 26 and 29 now produce the expected errors.
 In nonstop and scroll modes, TRIP reaches the final `\end` and writes
-`tripos.tex` and `8terminal.tex` byte for byte. The job reports failure
-because TRIP deliberately provokes errors. Of 180 extracted diagnostic
-blocks per mode, 179 matched the log exactly. The `\showlists` response
-on line 441 matched TeX's terminal output, which refers to the transcript.
+`tripos.tex` and `8terminal.tex` byte for byte. The deliberate errors give
+exit status 1.
+
+In each mode, 11 of 13 initialization blocks and 181 of 182 replay blocks
+beginning with `!` matched the TeX log exactly. The three `! OK` responses
+on lines 78, 79 and 441 match the terminal wording. This count includes
+an empty error message and a heading split by `\newlinechar` on lines 328
+and 345. The earlier comparison missed both.
 All 267 selected replay events matched in order in both modes. They
 include 89 macro calls, 45 arguments, 22 token hooks, nine activity
 displays and 102 page-building traces. The displays include five
 current-page lists with held insertions. The full transcript remains
-open. For example, the capture still lacks two classic range errors at
-lines 26 and 29. Compact shipout notices and allocator statistics also
+open. All five initialization displays and 61 of 67 replay displays
+starting with `>` matched without separator lines. This includes the value
+of `\botmark` on line 320. The six other displays identify `\everypar` tokens
+as inserted text. Compact shipout notices and allocator statistics also
 differ.
 
 The serialized DVI matched TeX Live on the ten counters for each of 16 pages,
@@ -94,8 +103,8 @@ positions. Pages 5, 6 and 16 were empty in both files. Movement instructions
 and stack usage differ. A two-page stock LaTeX article with cross-references
 and display math also matched on all 194 glyphs, one rule and one special.
 
-The pinned, unmodified `etrip.tex` now reaches `\dump` with `make-format`
-in classic byte mode. Both `run-format --typeset` and `source-dvi` restored
+The pinned, unmodified `etrip.tex` reaches `\dump` with `make-format`
+using `--input-mode classic-bytes --code-limits etex`. Both `run-format --typeset` and `source-dvi` restored
 that format in nonstop and scroll modes. In each mode the initialization
 error and all 180 replay blocks beginning with `!` matched TeX Live 2026.
 The intentional errors produce exit status 1. Both jobs wrote identical

@@ -283,6 +283,27 @@ checksum over the generated MathML. All 70 outputs matched. These results
 cover string generation on the shared subset. Chrome layout samples
 overlapped, so the browser speed difference remains unresolved.
 
+## Interrupting paragraph layout
+
+A Windows release run compared the language server from `0f5e29a` with
+the version that checks for cancellation during paragraph layout. The
+stress case gives one paragraph 5,200 possible breakpoints. After a
+warmup, eight pairs alternated which build ran first. The client
+cancelled after 140.625 ms of server CPU time and immediately requested a
+small PDF.
+
+| Median on the stress case | `0f5e29a` | With layout cancellation |
+| --- | ---: | ---: |
+| Time to the next PDF after cancellation | 234.5 ms | 6.2 ms |
+| Uninterrupted language server CPU time | 359.4 ms | 359.4 ms |
+| Uninterrupted CLI elapsed time | 433.4 ms | 466.0 ms |
+
+The CLI took 7.5% longer in this synthetic case. Neither 9,600-word prose
+sample showed a clear change in eight pairs. One produced 26 pages from
+48 paragraphs and the other 25 pages from eight paragraphs. Both builds
+produced identical PDF bytes for each input. All 16 cancellation runs
+preserved the previous file and returned the expected next PDF.
+
 ## Editor reports with many diagnostics
 
 The language server reuses the line index for each source snapshot while

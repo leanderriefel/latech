@@ -4,7 +4,7 @@ use super::parameters::PDF_IMAGE_RESOLUTION;
 use super::pdf_objects::{Object, ShippedPdfObject};
 use super::shipout::PendingForm;
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
-use crate::pdf_input::{PageAttributes, PageBox, PageRequest, PdfInput};
+use crate::pdf_input::{ImageAttributes, PageBox, PageRequest, PdfInput};
 use crate::{BinaryInputSource, BinarySource, CompileError, Origin, RasterImage, SourceImage};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -342,6 +342,12 @@ impl TexEngine<'_> {
         let requested = self.host_filename(requested, origin)?;
         let path = self.load_image(&requested, origin)?;
         let error = |message| self.source_map.error(origin, message);
+        let attributes = attributes
+            .as_deref()
+            .map(|text| ImageAttributes::parse(text, &mut self.pdf_input_budget))
+            .transpose()
+            .map_err(|detail| error(format!("image {requested:?}: {detail}")))?
+            .unwrap_or_default();
         let (graphic, format, pages, natural, aspect) =
             match self.images.loaded.get_mut(&path).expect("loaded image") {
                 LoadedImage::Pdf(document) => {
@@ -354,12 +360,6 @@ impl TexEngine<'_> {
                             ))
                         })?;
                     let budget = &mut self.pdf_input_budget;
-                    let attributes = attributes
-                        .as_deref()
-                        .map(|text| PageAttributes::parse(text, budget))
-                        .transpose()
-                        .map_err(|detail| error(format!("PDF image {requested:?}: {detail}")))?
-                        .unwrap_or_default();
                     let request = PageRequest {
                         number,
                         page_box: page_box.map(|(selection, _)| selection).unwrap_or_default(),
@@ -378,9 +378,9 @@ impl TexEngine<'_> {
                     )
                 }
                 LoadedImage::Raster(raster) => {
-                    if attributes.is_some() {
+                    if attributes.transparency {
                         return Err(error(
-                            r"\pdfximage attr is unsupported for raster images".into(),
+                            r"\pdfximage attr /Group is unsupported for raster images".into(),
                         ));
                     }
                     if page != 1 {
@@ -399,7 +399,14 @@ impl TexEngine<'_> {
                         scale(SP_PER_100_INCH, x, 100 * x_dpi),
                         scale(SP_PER_100_INCH, y, 100 * y_dpi),
                     ];
-                    (SourceImage::Raster(raster), format, 1, natural, [x, y])
+                    let image = match attributes.interpolate {
+                        Some(interpolate) => SourceImage::RasterWithInterpolation {
+                            image: raster,
+                            interpolate,
+                        },
+                        None => SourceImage::Raster(raster),
+                    };
+                    (image, format, 1, natural, [x, y])
                 }
             };
         let [width, height, depth] = sizes.fit(natural, aspect);

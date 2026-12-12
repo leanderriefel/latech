@@ -85,7 +85,7 @@ impl Bindings {
         bindings.active = decoder.map(count)?;
         let mut previous = None;
         for _ in 0..count {
-            let character = decoder.char()?;
+            let character = decoder.character_code()?;
             if previous.is_some_and(|previous| character <= previous) {
                 return decoder.fail("unordered or duplicate active meanings");
             }
