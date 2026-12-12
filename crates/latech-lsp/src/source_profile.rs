@@ -475,12 +475,13 @@ impl Cache {
         };
         Some(match run(job, profile, context, stale) {
             Ok((map, error, pages, reports)) => {
+                let mut locations = ExecutionLocations::new(&job.uri, &map);
                 let mut diagnostics = Vec::new();
                 for warning in map.warnings.iter().take(MAX_NOTICES) {
                     if stale() {
                         return None;
                     }
-                    diagnostics.push(diagnostic(&job.uri, &map, warning, true, true).1);
+                    diagnostics.push(diagnostic(&mut locations, warning, true, true).1);
                 }
                 if stale() {
                     return None;
@@ -492,7 +493,7 @@ impl Cache {
                     )));
                 }
                 if let Some(error) = &error {
-                    diagnostics.push(diagnostic(&job.uri, &map, error, false, true).1);
+                    diagnostics.push(diagnostic(&mut locations, error, false, true).1);
                 }
                 Report {
                     diagnostics,
@@ -772,12 +773,12 @@ fn notice(message: String) -> Diagnostic {
 }
 
 pub(super) fn diagnostic(
-    root: &Uri,
-    map: &SourceMap,
+    locations: &mut ExecutionLocations<'_>,
     error: &CompileError,
     warning: bool,
     anchor_root: bool,
 ) -> (Uri, Diagnostic) {
+    let map = locations.map;
     let main = map.main_source().map_or(0, |source| source.span.start);
     let mut notes = Vec::new();
     let mut frozen = 0;
@@ -815,7 +816,7 @@ pub(super) fn diagnostic(
         message,
         notes,
     };
-    let (uri, mut diagnostic) = execution_diagnostic(root, map, &error, warning, anchor_root);
+    let (uri, mut diagnostic) = execution_diagnostic(locations, &error, warning, anchor_root);
     diagnostic.source = Some("latech source kernel".into());
     (uri, diagnostic)
 }

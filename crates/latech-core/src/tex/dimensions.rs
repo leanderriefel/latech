@@ -1547,15 +1547,15 @@ impl TexEngine<'_> {
     }
 
     fn check_measurement_units(
-        &self,
+        &mut self,
         requested: RegisterKind,
         source: RegisterKind,
         origin: Origin,
     ) -> Result<(), CompileError> {
         if (requested == RegisterKind::Muskip) != (source == RegisterKind::Muskip) {
-            return Err(self
-                .source_map
-                .error(origin, "incompatible normal and math glue units"));
+            // The numeric components already have identical fixed-point units.
+            // TeX resumes with the unmodified value, including any glue orders.
+            return self.recover_incompatible_glue(origin);
         }
         Ok(())
     }

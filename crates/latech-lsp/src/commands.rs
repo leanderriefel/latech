@@ -433,7 +433,8 @@ fn internal(message: String) -> (i32, String) {
 }
 
 fn source_error(root: &Uri, map: &SourceMap, error: &CompileError) -> (i32, String) {
-    let (uri, diagnostic) = source_profile::diagnostic(root, map, error, false, false);
+    let mut locations = ExecutionLocations::new(root, map);
+    let (uri, diagnostic) = source_profile::diagnostic(&mut locations, error, false, false);
     internal(format!(
         "source compile failed at {}:{}:{}: {}",
         uri.as_str(),
@@ -513,9 +514,10 @@ fn result(
     publication_warnings: Vec<String>,
 ) -> CommandResult {
     let root = &snapshot.uri;
-    let locate_notice = |notice: &CompileError| match &snapshot.target {
-        Target::Article(_) => execution_diagnostic(root, map, notice, true, false),
-        Target::Source(_) => source_profile::diagnostic(root, map, notice, true, false),
+    let mut locations = ExecutionLocations::new(root, map);
+    let mut locate_notice = |notice: &CompileError| match &snapshot.target {
+        Target::Article(_) => execution_diagnostic(&mut locations, notice, true, false),
+        Target::Source(_) => source_profile::diagnostic(&mut locations, notice, true, false),
     };
     let warnings: Vec<_> = map
         .warnings
@@ -555,7 +557,7 @@ fn result(
         .iter()
         .enumerate()
         .map(|(index, file)| {
-            let location = execution_location(root, map, file.loaded_from.span);
+            let location = locations.location(file.loaded_from.span);
             json!({"path": file.path, "uri": output_uri(Path::new(&file.path)),
             "byteLength": file.byte_len, "loadedFrom": location,
             "expansion": file.loaded_from.expansion,
@@ -568,7 +570,7 @@ fn result(
         .iter()
         .map(|file| {
             json!({"path": file.path, "uri": output_uri(Path::new(&file.path)), "text": file.text,
-            "origin": execution_location(root, map, file.origin.span),
+            "origin": locations.location(file.origin.span),
             "expansion": file.origin.expansion})
         })
         .collect();

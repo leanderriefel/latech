@@ -208,6 +208,7 @@ pub(super) enum DefinitionError {
 }
 
 pub(super) enum AlignmentError {
+    Misplaced(super::alignments::Command),
     MissingParameter,
     ExtraParameter,
     ExtraTab,
@@ -334,38 +335,134 @@ impl TexEngine<'_> {
         token: TexToken,
         partial: &[TexToken],
     ) -> Result<(), CompileError> {
+        let preview = self.runaway_preview(partial, token.origin)?;
+        self.recover_forbidden_list("text", owner, token, preview)
+    }
+
+    pub(super) fn recover_forbidden_definition(
+        &mut self,
+        owner: Key,
+        token: TexToken,
+        preview_start: usize,
+    ) -> Result<(), CompileError> {
+        let preview = self.runaway_display_preview(
+            self.definition_preview[preview_start..].iter().copied(),
+            token.origin,
+        )?;
+        self.recover_forbidden_list("definition", owner.token(), token, preview)
+    }
+
+    fn recover_forbidden_list(
+        &mut self,
+        kind: &str,
+        owner: TexTokenKind,
+        token: TexToken,
+        preview: String,
+    ) -> Result<(), CompileError> {
+        let text = if preview.is_empty() {
+            format!("Runaway {kind}?")
+        } else {
+            format!("Runaway {kind}?\n{preview}")
+        };
+        self.queue_execution_diagnostic_trace(text, token.origin)?;
+        let name = self.converted_token(owner, false, false);
+        self.report_forbidden_outer(
+            token,
+            &format!("{kind} of {name}"),
+            vec![TexToken {
+                kind: TexTokenKind::Character('}', CatCode::EndGroup),
+                origin: token.origin,
+            }],
+        )
+    }
+
+    fn insert_before_outer(
+        &mut self,
+        token: TexToken,
+        inserted: Vec<TexToken>,
+        frozen: bool,
+    ) -> Result<(), CompileError> {
+        // Preserve the exhausted macro or argument below the recovery
+        // tokens. A backed-up token, by contrast, must never execute twice.
+        if let Some(
+            frame @ (InputFrame::Body { .. }
+            | InputFrame::Argument { .. }
+            | InputFrame::Replay { .. }),
+        ) = self.diagnostic_frame.take()
+        {
+            self.frames.push(frame);
+        }
+        self.push_backed_token(token)?;
+        self.push_replay(inserted, frozen, token.origin)?;
+        self.diagnostic_backup = None;
+        Ok(())
+    }
+
+    pub(super) fn report_forbidden_outer(
+        &mut self,
+        token: TexToken,
+        context: &str,
+        inserted: Vec<TexToken>,
+    ) -> Result<(), CompileError> {
         let recovery = self
             .runtime
             .active_error_recovery()
-            .expect("interrupted register scan");
+            .expect("outer recovery");
         let origin = token.origin;
-        let preview = self.runaway_preview(partial, origin)?;
-        let text = if preview.is_empty() {
-            "Runaway text?".to_owned()
-        } else {
-            format!("Runaway text?\n{preview}")
-        };
-        self.queue_execution_diagnostic_trace(text, origin)?;
-        self.push_backed_token(token)?;
-        self.push_replay(
-            vec![TexToken {
-                kind: TexTokenKind::Character('}', CatCode::EndGroup),
-                origin,
-            }],
-            false,
-            origin,
-        )?;
-        self.diagnostic_frame = None;
-        self.diagnostic_backup = None;
-        let name = self.converted_token(owner, false, false);
+        self.insert_before_outer(token, inserted, self.scanning_preamble())?;
         self.report_recovered_error(
             RecoverableError::BuiltIn {
-                message: format!("Forbidden control sequence found while scanning text of {name}"),
+                message: format!("Forbidden control sequence found while scanning {context}"),
                 help: concat!(
                     "I suspect you have forgotten a `}', causing me\n",
                     "to read past where you wanted me to stop.\n",
                     "I'll try to recover; but if the error is serious,\n",
                     "you'd better type `E' or `X' now and fix your file.",
+                ),
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn recover_incomplete_conditional(
+        &mut self,
+        token: TexToken,
+        start: super::streams::InputLineCheckpoint,
+    ) -> Result<(), CompileError> {
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .expect("skipped text recovery");
+        let origin = token.origin;
+        let test = self.conditionals.last().expect("skipping conditional");
+        let label = self
+            .primitive_labels
+            .iter()
+            .find(|(primitive, _)| *primitive == test.test)
+            .map(|&(_, id)| self.name(id))
+            .ok_or_else(|| self.source_map.error(origin, "missing conditional name"))?;
+        let escape = self.escape_prefix();
+        let unless = if test.type_code < 0 {
+            format!("{escape}unless")
+        } else {
+            String::new()
+        };
+        let line = self.line_at_checkpoint(start);
+        let message =
+            format!("Incomplete {unless}{escape}{label}; all text was ignored after line {line}");
+        let fi = TexToken {
+            kind: TexTokenKind::Control(self.intern("fi")),
+            origin,
+        };
+        self.insert_before_outer(token, vec![fi], true)?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message,
+                help: concat!(
+                    "A forbidden control sequence occurred in skipped text.\n",
+                    "This kind of error happens when you say `\\if...' and forget\n",
+                    "the matching `\\fi'. I've inserted a `\\fi'; this might work.",
                 ),
             },
             recovery,
@@ -494,6 +591,19 @@ impl TexEngine<'_> {
         tokens: &[TexToken],
         origin: Origin,
     ) -> Result<String, CompileError> {
+        self.runaway_display_preview(
+            tokens
+                .iter()
+                .map(|token| super::expansion::DisplayToken::Token(token.kind)),
+            origin,
+        )
+    }
+
+    fn runaway_display_preview(
+        &self,
+        tokens: impl IntoIterator<Item = super::expansion::DisplayToken>,
+        origin: Origin,
+    ) -> Result<String, CompileError> {
         let mut text = String::new();
         let mut width = 0;
         for token in tokens {
@@ -503,10 +613,74 @@ impl TexEngine<'_> {
                 break;
             }
             let start = text.len();
-            self.append_diagnostic_output_token(&mut text, token.kind, origin)?;
+            self.append_display_token(&mut text, token);
+            if text.len() > MAX_DIAGNOSTIC_BYTES {
+                return Err(self
+                    .source_map
+                    .error(origin, "TeX diagnostic exceeds 1 MiB"));
+            }
             width += self.diagnostic_print_width(&text[start..]);
         }
-        Ok(text)
+        Ok(diagnostic_literal_lf(text, self.integer_parameters[5]))
+    }
+
+    fn trace_runaway_argument(
+        &mut self,
+        tokens: &[TexToken],
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let preview = self.runaway_preview(tokens, origin)?;
+        let trace = if preview.is_empty() {
+            "Runaway argument?".to_owned()
+        } else {
+            format!("Runaway argument?\n{preview}")
+        };
+        self.queue_execution_diagnostic_trace(trace, origin)
+    }
+
+    #[cold]
+    pub(super) fn recover_forbidden_argument(
+        &mut self,
+        key: Key,
+        outer: TexToken,
+        opening: Option<TexToken>,
+        partial: &[TexToken],
+    ) -> Result<(), CompileError> {
+        let origin = outer.origin;
+        let preview = argument_preview(opening, partial);
+        self.trace_runaway_argument(&preview, origin)?;
+        let name = self.converted_token(key.token(), false, false);
+        let par = self.intern("par");
+        self.report_forbidden_outer(
+            outer,
+            &format!("use of {name}"),
+            vec![TexToken {
+                kind: TexTokenKind::Control(par),
+                origin,
+            }],
+        )
+    }
+
+    pub(super) fn report_macro_prefix_mismatch(
+        &mut self,
+        key: Key,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let name = self.converted_token(key.token(), false, false);
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Use of {name} doesn't match its definition"),
+                help: concat!(
+                    "If you say, e.g., `\\def\\a1{...}', then you must always\n",
+                    "put `1' after `\\a', since control sequence names are\n",
+                    "made up of letters only. The macro here has not been\n",
+                    "followed by the required stuff, so I'm ignoring it.",
+                ),
+            },
+            recovery,
+            origin,
+        )
     }
 
     pub(super) fn report_runaway_argument(
@@ -516,13 +690,7 @@ impl TexEngine<'_> {
         recovery: ErrorRecovery,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let preview = self.runaway_preview(tokens, origin)?;
-        let trace = if preview.is_empty() {
-            "Runaway argument?".to_owned()
-        } else {
-            format!("Runaway argument?\n{preview}")
-        };
-        self.queue_execution_diagnostic_trace(trace, origin)?;
+        self.trace_runaway_argument(tokens, origin)?;
         self.report_recovered_error(
             RecoverableError::BuiltIn {
                 message: format!(
@@ -608,10 +776,29 @@ impl TexEngine<'_> {
                     "multiple parameter marks in TeX alignment template"
                 }
                 AlignmentError::ExtraTab => "extra tab or span in TeX alignment row",
+                AlignmentError::Misplaced(_) => "misplaced TeX alignment command",
             };
             self.source_map.error(origin, message)
         })?;
         let (message, help) = match error {
+            AlignmentError::Misplaced(command) => {
+                let name = match command {
+                    super::alignments::Command::Cr => "cr",
+                    super::alignments::Command::Crcr => "crcr",
+                    super::alignments::Command::Span => "span",
+                    _ => unreachable!("not a delimiter"),
+                };
+                (
+                    format!("Misplaced {}{name}", self.escape_prefix()),
+                    concat!(
+                        "I can't figure out why you would want to use a tab mark\n",
+                        "or \\cr or \\span just now. If something like a right brace\n",
+                        "up above has ended a previous alignment prematurely,\n",
+                        "you're probably due for more error messages, and you\n",
+                        "might try typing `S' now just to see what is salvageable.",
+                    ),
+                )
+            }
             AlignmentError::MissingParameter => (
                 "Missing # inserted in alignment preamble".into(),
                 concat!(
@@ -1348,6 +1535,21 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_incompatible_glue(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map
+                .error(origin, "incompatible normal and math glue units")
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Incompatible glue units".into(),
+                help: "I'm going to assume that 1mu=1pt when they're mixed.",
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_excess_glue_order(&mut self, origin: Origin) -> Result<(), CompileError> {
         let recovery = self
             .runtime
@@ -2067,6 +2269,14 @@ impl TexEngine<'_> {
             after,
         ))
     }
+}
+
+pub(super) fn argument_preview(opening: Option<TexToken>, tokens: &[TexToken]) -> Vec<TexToken> {
+    opening
+        .into_iter()
+        .chain(tokens.iter().copied())
+        .take(RUNAWAY_PREVIEW_TOKENS)
+        .collect()
 }
 
 fn append_context_lines(

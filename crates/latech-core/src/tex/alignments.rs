@@ -4,7 +4,7 @@
 //! starts its closing template even when a nested box or operand scanner is
 //! reading; final widths are resolved only after every row has executed.
 
-use super::boxes::{BoxKind, BoxNode, Builder, Packing, TexBox};
+use super::boxes::{BoxKind, BoxNode, Builder, Packing, PackingContext, TexBox};
 use super::diagnostics::{AlignmentError, MathError};
 use super::dimensions::{Glue, MAX_DIMENSION, RegisterKind};
 use super::parameters::{GlueParameter, TAB_SKIP};
@@ -143,6 +143,8 @@ struct Frame {
     saved_state: i64,
     list_builder: usize,
     initial_skip: Glue,
+    owner: TexTokenKind,
+    preamble: Vec<TexToken>,
     columns: Vec<Column>,
     repeat_from: Option<usize>,
     original_columns: usize,
@@ -274,12 +276,16 @@ impl TexEngine<'_> {
     pub(super) fn execute_alignment_command(
         &mut self,
         command: Command,
-        origin: Origin,
+        target: TexToken,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         match command {
-            Command::Halign => self.start_source_alignment(Orientation::Halign, origin),
-            Command::Valign => self.start_source_alignment(Orientation::Valign, origin),
+            Command::Halign => self.start_source_alignment(Orientation::Halign, target),
+            Command::Valign => self.start_source_alignment(Orientation::Valign, target),
             Command::EndTemplate => self.finish_alignment_column(origin),
+            Command::Cr | Command::Crcr | Command::Span if !self.alignment_active() => {
+                self.recover_alignment_error(AlignmentError::Misplaced(command), origin)
+            }
             _ => Err(self
                 .source_map
                 .error(origin, "misplaced TeX alignment command")),
@@ -289,8 +295,9 @@ impl TexEngine<'_> {
     fn start_source_alignment(
         &mut self,
         orientation: Orientation,
-        origin: Origin,
+        target: TexToken,
     ) -> Result<(), CompileError> {
+        let origin = target.origin;
         if orientation == Orientation::Valign && self.in_source_math() {
             return Err(self
                 .source_map
@@ -353,6 +360,8 @@ impl TexEngine<'_> {
             saved_state,
             list_builder,
             initial_skip: self.measurement_value(RegisterKind::Skip, TAB_SKIP),
+            owner: target.kind,
+            preamble: Vec::new(),
             columns: Vec::new(),
             repeat_from: None,
             original_columns: 0,
@@ -396,12 +405,42 @@ impl TexEngine<'_> {
         self.peek_alignment(origin)
     }
 
+    pub(super) fn interrupt_alignment_preamble(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        let frame = self.alignments.frames.last().expect("preamble frame");
+        let name = self.converted_token(frame.owner, false, false);
+        let origin = token.origin;
+        let preview = self.runaway_preview(&frame.preamble, origin)?;
+        let text = if preview.is_empty() {
+            "Runaway preamble?".to_owned()
+        } else {
+            format!("Runaway preamble?\n{preview}")
+        };
+        self.queue_execution_diagnostic_trace(text, origin)?;
+        // The inserted row ending must terminate even an unbalanced template.
+        self.alignments.raw_state = -1_000_000;
+        let cr = TexToken {
+            kind: TexTokenKind::Control(self.intern("cr")),
+            origin,
+        };
+        let close = TexToken {
+            kind: TexTokenKind::Character('}', CatCode::EndGroup),
+            origin,
+        };
+        self.report_forbidden_outer(token, &format!("preamble of {name}"), vec![cr, close])
+    }
+
     fn preamble_token(&mut self, origin: Origin) -> Result<TexToken, CompileError> {
         loop {
             let mut token = self.next_raw()?.ok_or_else(|| {
                 self.source_map
                     .error(origin, "unfinished TeX alignment preamble")
             })?;
+            if self.is_recovery_control(token.kind, "cr") {
+                return Ok(token);
+            }
             while self.primitive_meaning(token.kind) == Some(Primitive::Alignment(Command::Span))
                 && !self.raw_noexpand
             {
@@ -452,9 +491,17 @@ impl TexEngine<'_> {
         }
     }
 
+    fn pending_template(&mut self) -> &mut Vec<TexToken> {
+        &mut self
+            .alignments
+            .frames
+            .last_mut()
+            .expect("preamble frame")
+            .preamble
+    }
+
     fn scan_alignment_preamble(&mut self, origin: Origin) -> Result<(), CompileError> {
         loop {
-            let mut prefix = Vec::new();
             let parameter = loop {
                 let token = self.preamble_token(origin)?;
                 if self.alignment_category(token.kind, CatCode::Parameter) {
@@ -465,7 +512,7 @@ impl TexEngine<'_> {
                 {
                     let tab = self.alignment_category(token.kind, CatCode::AlignmentTab);
                     let frame = self.alignments.frames.last_mut().expect("alignment frame");
-                    if tab && prefix.is_empty() && frame.repeat_from.is_none() {
+                    if tab && frame.preamble.is_empty() && frame.repeat_from.is_none() {
                         frame.repeat_from = Some(frame.columns.len());
                         continue;
                     }
@@ -474,12 +521,12 @@ impl TexEngine<'_> {
                     self.recover_alignment_error(AlignmentError::MissingParameter, token.origin)?;
                     break token.origin;
                 }
-                if token.kind != TexTokenKind::Space || !prefix.is_empty() {
+                if token.kind != TexTokenKind::Space || !self.pending_template().is_empty() {
                     self.count_source_node(token.origin)?;
-                    prefix.push(token);
+                    self.pending_template().push(token);
                 }
             };
-            let mut suffix = Vec::new();
+            let prefix = std::mem::take(self.pending_template());
             let delimiter = loop {
                 let token = self.preamble_token(origin)?;
                 if self.alignments.raw_state == -1_000_000
@@ -492,7 +539,7 @@ impl TexEngine<'_> {
                     continue;
                 }
                 self.count_source_node(token.origin)?;
-                suffix.push(token);
+                self.pending_template().push(token);
             };
             let after = self.measurement_value(RegisterKind::Skip, TAB_SKIP);
             let frame = self.alignments.frames.last_mut().expect("alignment frame");
@@ -507,7 +554,7 @@ impl TexEngine<'_> {
             })?;
             frame.columns.push(Column {
                 prefix: prefix.into(),
-                suffix: suffix.into(),
+                suffix: std::mem::take(&mut frame.preamble).into(),
                 parameter,
                 after,
                 after_origin: delimiter.1,
@@ -917,7 +964,14 @@ impl TexEngine<'_> {
                 .nodes
                 .push(tabskip_node(column.after, column.after_origin));
         }
-        let prototype = self.pack_box(prototype, frame.packing, MAX_DIMENSION, origin)?;
+        // WEB suppresses the overfull rule while measuring the preamble.
+        let prototype = self.layout_box(
+            prototype,
+            frame.packing,
+            MAX_DIMENSION,
+            PackingContext::AlignmentPreamble,
+            origin,
+        )?;
         let mut replacements = BTreeMap::new();
         for row in frame.rows {
             let mut nodes = vec![tabskip_node(frame.initial_skip, row.provisional.origin)];
@@ -956,10 +1010,11 @@ impl TexEngine<'_> {
                     alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
                 builder.nodes = cell.value.nodes.to_vec();
                 // WEB sets the glue in the unset cell without another pack.
-                let (mut value, _) = self.layout_box(
+                let mut value = self.layout_box(
                     builder,
                     Packing::To(target),
                     orientation.entry_max_depth(),
+                    PackingContext::UnsetCell,
                     cell.origin,
                 )?;
                 orientation.set_extent(&mut value, first_width);
@@ -1206,6 +1261,9 @@ impl TexEngine<'_> {
     }
 
     fn alignment_category(&self, kind: TexTokenKind, category: CatCode) -> bool {
+        if self.is_recovery_control(kind, "cr") && self.scanning_preamble() {
+            return false;
+        }
         if matches!(kind, TexTokenKind::Character(_, cat) if cat == category) {
             return true;
         }
@@ -1218,6 +1276,9 @@ impl TexEngine<'_> {
     }
 
     fn alignment_delimiter(&self, kind: TexTokenKind) -> Option<Delimiter> {
+        if self.is_recovery_control(kind, "cr") && self.scanning_preamble() {
+            return Some(Delimiter::Row);
+        }
         if self.alignment_category(kind, CatCode::AlignmentTab) {
             return Some(Delimiter::Tab);
         }

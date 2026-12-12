@@ -47,6 +47,7 @@ impl Command {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum DisplayToken {
     Token(TexTokenKind),
     Parameter(char, u8),
@@ -325,7 +326,7 @@ impl TexEngine<'_> {
         }
     }
 
-    fn append_display_token(&self, text: &mut String, token: DisplayToken) {
+    pub(super) fn append_display_token(&self, text: &mut String, token: DisplayToken) {
         match token {
             DisplayToken::Token(kind) => {
                 text.push_str(&self.converted_write_token(kind, true, true));

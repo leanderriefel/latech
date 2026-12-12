@@ -76,6 +76,10 @@ at most 64 include directories, 16 search trees, 256 output grants, and 64 KiB o
 path and binding strings. Each string has a 4096-byte limit. Native decode, source, expansion, page and
 provider limits remain in force. Reports retain at most 64 compiler notices and
 eight related locations per diagnostic, with explicit omission notices.
+Each report reuses line offsets for the same source snapshot. Two reads of
+a generated file can have different contents and receive separate indexes.
+The report retains up to 8 MiB of line offsets. Larger indexes can be
+rebuilt when needed.
 
 After the full diagnostic publication, including a result with zero compiler
 diagnostics, the server sends `latech/sourceDiagnosticsComplete`:

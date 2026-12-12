@@ -633,6 +633,13 @@ pub(super) enum Packing {
     Spread(i64),
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PackingContext {
+    Box,
+    AlignmentPreamble,
+    UnsetCell,
+}
+
 impl TexEngine<'_> {
     pub(super) fn append_special_node(
         &mut self,
@@ -2784,18 +2791,17 @@ impl TexEngine<'_> {
         boxmaxdepth: i64,
         origin: Origin,
     ) -> Result<TexBox, CompileError> {
-        let (value, badness) = self.layout_box(builder, packing, boxmaxdepth, origin)?;
-        self.boxes.last_badness = badness;
-        Ok(value)
+        self.layout_box(builder, packing, boxmaxdepth, PackingContext::Box, origin)
     }
 
     pub(super) fn layout_box(
-        &self,
-        builder: Builder,
+        &mut self,
+        mut builder: Builder,
         packing: Packing,
         boxmaxdepth: i64,
+        context: PackingContext,
         origin: Origin,
-    ) -> Result<(TexBox, i64), CompileError> {
+    ) -> Result<TexBox, CompileError> {
         let freeze_tail = self.alignment_builder_owns_tail(&builder);
         let horizontal = builder.kind == BoxKind::Horizontal;
         let mut width = 0;
@@ -2958,6 +2964,9 @@ impl TexEngine<'_> {
             let overfull = delta < 0 && order == 0 && requested > total;
             if order == 0 && builder.nodes.len() > migrated_nodes {
                 badness = if overfull {
+                    if horizontal && context == PackingContext::Box {
+                        self.append_overfull_rule(&mut builder.nodes, requested - total, origin)?;
+                    }
                     1_000_000
                 } else {
                     i64::from(
@@ -3011,7 +3020,38 @@ impl TexEngine<'_> {
         if freeze_tail {
             value = (*self.snapshot_alignment_box(Rc::new(value), origin)?).clone();
         }
-        Ok((value, badness))
+        if context != PackingContext::UnsetCell {
+            self.boxes.last_badness = badness;
+        }
+        Ok(value)
+    }
+
+    fn append_overfull_rule(
+        &mut self,
+        nodes: &mut Vec<BoxNode>,
+        excess: i64,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let width = self.measurement_value(RegisterKind::Dimen, 40002).width;
+        let hfuzz = self.measurement_value(RegisterKind::Dimen, 40001).width;
+        if width <= 0 || excess <= hfuzz {
+            return Ok(());
+        }
+        if nodes.len() >= MAX_LIST_NODES {
+            return Err(self
+                .source_map
+                .error(origin, "box list node budget exceeded"));
+        }
+        self.count_source_node(origin)?;
+        // WEB appends the rule after measuring the box. Its running dimensions
+        // follow the packed height and depth, including later changes to either.
+        nodes.push(BoxNode::Rule {
+            width: Some(width),
+            height: None,
+            depth: None,
+            origin,
+        });
+        Ok(())
     }
 
     fn box_sum(&self, left: i64, right: i64, origin: Origin) -> Result<i64, CompileError> {

@@ -1624,42 +1624,74 @@ fn indexed_range(index: &LineIndex<'_>, span: Span) -> Option<Range> {
     ))
 }
 
-fn execution_location(root: &Uri, map: &SourceMap, span: Span) -> Option<Location> {
-    let (file, local) = map.locate_display(span)?;
-    let uri = if map.is_main_source(file) {
-        root.clone()
-    } else if file.path.starts_with("latech:") {
-        // Embedded kernel sources have virtual URIs, not filesystem paths.
-        file.path.parse().ok()?
-    } else {
-        output_uri(Path::new(&file.path)).parse().ok()?
-    };
-    Some(Location::new(
-        uri,
-        indexed_range(&LineIndex::new(&file.text), local)?,
-    ))
+struct ExecutionLocations<'a> {
+    root: &'a Uri,
+    map: &'a SourceMap,
+    indexes: HashMap<usize, LineIndex<'a>>,
+    index_bytes: usize,
+}
+
+impl<'a> ExecutionLocations<'a> {
+    fn new(root: &'a Uri, map: &'a SourceMap) -> Self {
+        Self {
+            root,
+            map,
+            indexes: HashMap::new(),
+            index_bytes: 0,
+        }
+    }
+
+    fn location(&mut self, span: Span) -> Option<Location> {
+        const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
+        let (file, local) = self.map.locate_display(span)?;
+        let uri = if self.map.is_main_source(file) {
+            self.root.clone()
+        } else if file.path.starts_with("latech:") {
+            file.path.parse().ok()?
+        } else {
+            output_uri(Path::new(&file.path)).parse().ok()?
+        };
+        // A job can read several snapshots of the same generated path.
+        let key = file.span.start;
+        let range = if let Some(index) = self.indexes.get(&key) {
+            indexed_range(index, local)?
+        } else {
+            let index = LineIndex::new(&file.text);
+            let range = indexed_range(&index, local)?;
+            if index.storage_bytes() <= MAX_INDEX_BYTES - self.index_bytes {
+                self.index_bytes += index.storage_bytes();
+                self.indexes.insert(key, index);
+            }
+            range
+        };
+        Some(Location::new(uri, range))
+    }
 }
 
 fn execution_diagnostic(
-    root: &Uri,
-    map: &SourceMap,
+    locations: &mut ExecutionLocations<'_>,
     error: &CompileError,
     warning: bool,
     anchor_root: bool,
 ) -> (Uri, Diagnostic) {
+    let root = locations.root;
+    let map = locations.map;
     let mut related: Vec<_> = error
         .notes
         .iter()
         .filter_map(|note| {
             Some(DiagnosticRelatedInformation {
-                location: execution_location(root, map, note.span)?,
+                location: locations.location(note.span)?,
                 message: note.message.clone(),
             })
         })
         .collect();
     let mut primary = error.span;
     if anchor_root {
-        if let Some(location) = execution_location(root, map, primary)
+        if map
+            .locate(primary)
+            .is_some_and(|(file, _)| !map.is_main_source(file))
+            && let Some(location) = locations.location(primary)
             && &location.uri != root
         {
             related.insert(
@@ -1687,7 +1719,8 @@ fn execution_diagnostic(
             primary = map.error(origin, "").span;
         }
     }
-    let location = execution_location(root, map, primary)
+    let location = locations
+        .location(primary)
         .filter(|location| !anchor_root || &location.uri == root)
         .unwrap_or_else(|| {
             Location::new(
@@ -1742,13 +1775,18 @@ fn compiler_diagnostics(
         Ok(document) => (document.source_map, None),
         Err(failure) => (*failure.source_map, Some(failure.error)),
     };
-    let mut diagnostics: Vec<_> = map
-        .warnings
-        .iter()
-        .map(|warning| execution_diagnostic(&job.uri, &map, warning, true, true).1)
-        .collect();
-    if let Some(error) = error {
-        diagnostics.push(execution_diagnostic(&job.uri, &map, &error, false, true).1);
+    let mut locations = ExecutionLocations::new(&job.uri, &map);
+    let mut diagnostics = Vec::new();
+    for warning in &map.warnings {
+        if stale() {
+            return Vec::new();
+        }
+        diagnostics.push(execution_diagnostic(&mut locations, warning, true, true).1);
+    }
+    if let Some(error) = error
+        && !stale()
+    {
+        diagnostics.push(execution_diagnostic(&mut locations, &error, false, true).1);
     }
     diagnostics
 }

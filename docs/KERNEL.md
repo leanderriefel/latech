@@ -256,10 +256,23 @@ diagnostic and the scanner skips it.
 The scanner repairs nonconsecutive macro parameter numbers, rejects a tenth
 parameter and recognizes aliases of the parameter marker. When a paragraph
 ends a non-long argument, TeX shows the argument collected so far, abandons
-the call and reads the paragraph token again. A forbidden outer macro in a
-token register assignment also produces a runaway preview. Recovery inserts
-a space and a closing brace, then reads the outer token again. These repairs
-require an explicit recovery mode. Strict jobs still stop at the error.
+the call and reads the paragraph token again. These repairs require an
+explicit recovery mode. Strict jobs still stop at the error.
+
+When an outer macro interrupts a restricted scan, TeX saves the offending
+token for later. The response depends on what the scanner was reading.
+
+| Interrupted scan | Recovery |
+| --- | --- |
+| Skipped conditional branch | Report where skipping began and insert a frozen `\fi`. |
+| Alignment preamble | Show the current template fragment and end the preamble with `\cr }`. |
+| Macro definition or token register assignment | Show the partial list, substitute a space and insert a closing brace. |
+| Macro argument | Substitute a space and insert `\par`. This can match a delimiter or abort the call. A mismatched literal prefix produces its own diagnostic. |
+
+A misplaced `\cr`, `\crcr` or `\span` outside an alignment produces a
+diagnostic and is discarded. When an assignment mixes math and normal
+glue, recovery reports the incompatible units and treats one mu as one
+point. Stretch and shrink orders survive the conversion.
 
 Recovery discards a top-level extra `}` or `\endgroup`. When a brace group
 is still open at `\endgroup`, TeX supplies the missing `}` first and
@@ -923,9 +936,14 @@ The article/math frontends supply resident font metrics for `em`/`ex`; font
 measurements restore through TeX group undo. A font lacking usable x-height
 reports an error when `ex` is requested. Raw expansion uses default CMR10
 measurement values until the host configures them; it does not run the document
-renderer’s font-selection operations. `\vfuzz`, `\hfuzz`, and `\overfullrule`
-have scoped dimension parameter identities/values; full box overflow diagnostics
-and marker rendering remain unimplemented.
+renderer’s font-selection operations.
+
+Horizontal packing appends an `\overfullrule` marker when finite shrink
+cannot absorb the excess width, the remainder exceeds `\hfuzz` and the
+marker width is positive. Its height and depth follow the packed box.
+Unboxing retains the marker. Measuring an alignment preamble and assigning
+widths to unset cells do not create markers. Full overflow warning
+diagnostics remain open.
 
 Font faces/instances are capped at 1,024, parameters at 2,097,152 per font, and
 parameter slots at 4,194,304 across a job. This permits actual expl3 font-backed

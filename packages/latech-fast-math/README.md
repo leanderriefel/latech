@@ -46,6 +46,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Local macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Fractions and roots | `\frac{a}{b}`, `\dfrac{a}{b}`, `\tfrac{a}{b}`, `\sqrt{x}`, `\sqrt[3]{x}` |
+| Infix fractions | `{a+b\over c}`, `{n\choose k}`, `{a\atop b}`, `{n\brace k}`, `{n\brack k}`, `{a\above1pt b}` |
 | Binomial coefficients | `\binom{n}{k}`, `\dbinom{n}{k}`, `\tbinom{n}{k}` |
 | Large operators and limits | `\sum_{k=1}^n`, `\int_0^1`, `\prod`, `\lim_{x\to 0}`, `\limits`, `\nolimits`, `\displaylimits` |
 | Stacked limits | `\sum_{\substack{i=1\\i\neq 3}} x_i` |
@@ -61,6 +62,19 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Arrays and spanning cells | `array`, `darray`, `\multicolumn{2}{c}{x+y}` |
 | Horizontal rules | `\hline`, `\hdashline`, `\cline{2-3}` |
 | Piecewise functions and aligned equations | `cases`, `aligned`, `alignedat`, `gathered` |
+
+An infix fraction splits the current math list at the command. For example,
+`1+{a\over b}` adds a fraction to 1, while `1+a\over b` puts `1+a` in the
+numerator. A group, a `\left` and `\right` pair, or a table cell starts a
+new list. Use braces to nest fractions, as in `{a\over b}\over c`.
+A second infix command in the same list raises a `ParseError`.
+
+`\atop` omits the fraction bar. The barless forms `\choose`, `\brace`, and
+`\brack` add parentheses, braces, and square brackets, respectively.
+`\above` takes a signed decimal length, optionally in braces. It accepts
+`pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`, `cc`, `nd`,
+and `nc`. The magnitude must fit within 16,383 TeX points. A zero or negative
+length omits the bar.
 
 `\mathchoice` selects its display, text, script, or scriptscript branch from the
 surrounding math style. All four branches must be braced and valid. To attach a

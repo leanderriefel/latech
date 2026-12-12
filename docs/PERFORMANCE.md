@@ -148,6 +148,23 @@ checksum over the generated MathML. All 70 outputs matched. These results
 cover string generation on the shared subset. Chrome layout samples
 overlapped, so the browser speed difference remains unresolved.
 
+## Editor reports with many diagnostics
+
+The language server reuses the line index for each source snapshot while
+formatting a report. On Windows, seven alternating release pairs compared
+this change against `3333ca1`. The 2 MiB input executed 64 long macro
+definitions, issued 64 notices and shipped one page. Both versions returned
+the same framed results, including UTF-16 locations.
+
+| Operation | Baseline median and range | Reused indexes |
+| --- | ---: | ---: |
+| Open to final diagnostics, including debounce | 794 ms (726–896) | 533 ms (513–576) |
+| Explicit PDF command | 355 ms (340–395) | 222 ms (210–237) |
+
+With one notice the timing ranges overlapped on both 8 KiB and 2 MiB
+documents. This comparison measures editor work, including report
+formatting. It does not establish a general compiler speedup.
+
 ## TeX Live lookup in a fresh process
 
 The native host builds one index while reading `ls-R`. For the TeX Live

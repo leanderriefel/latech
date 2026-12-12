@@ -187,7 +187,8 @@ impl TexEngine<'_> {
     /// in an insertion class, infinite shrink on an insertion skip, or an occupied
     /// box 255 before page output or after an output routine. It reports and
     /// saturates an out-of-range scanned dimension. It uses zero for a missing
-    /// dimension number and assumes `pt` or `mu` for an invalid unit. It scans
+    /// dimension number and assumes `pt` or `mu` for an invalid unit. It
+    /// assumes one mu equals one point when glue units are mixed. It scans
     /// and ignores a second infix fraction in the same math list.
     /// It deletes a math list
     /// with insufficient math fonts and recovers a missing second math shift
@@ -205,8 +206,9 @@ impl TexEngine<'_> {
     /// invalid assignment prefixes, missing font identifiers, and invalid
     /// removals from the outer page. It handles invalid input characters,
     /// undefined source controls and extra group closers. It backs up a
-    /// forbidden outer token in a token register assignment or a paragraph
-    /// ending that interrupts a non-long macro argument.
+    /// forbidden outer token in a register assignment, a skipped branch,
+    /// an alignment preamble, a definition or an argument. It backs up a
+    /// paragraph ending that interrupts a non-long macro argument.
     /// It saturates oversized integer literals and leaves registers unchanged
     /// on multiplication overflow or division by zero.
     /// It makes infinite paragraph glue shrinkage finite.

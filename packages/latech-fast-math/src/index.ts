@@ -117,6 +117,11 @@ const pointsPerUnit = new Map([
   ["pt", 1], ["bp", 72.27 / 72], ["pc", 12], ["mm", 72.27 / 25.4],
   ["cm", 72.27 / 2.54], ["in", 72.27], ["em", 10], ["ex", 4.3],
 ]);
+const rulePointsPerUnit = new Map([
+  ...pointsPerUnit,
+  ["ex", 4.31], ["mu", 10 / 18], ["px", 72.27 / 72], ["sp", 1 / 65536],
+  ["dd", 1238 / 1157], ["cc", 14856 / 1157], ["nd", 685 / 642], ["nc", 1370 / 107],
+]);
 
 type LimitPlacement = "side" | "movable" | "fixed";
 
@@ -126,6 +131,12 @@ type Operator = { markup: string } & (
 );
 
 type Atom = string | Operator;
+type InfixFraction = "over" | "atop" | "above" | readonly [opening: string, closing: string];
+type ListItem = Atom | { infix: InfixFraction; position: number };
+const infixFractions = new Map<string, InfixFraction>([
+  ["over", "over"], ["atop", "atop"], ["above", "above"],
+  ["choose", ["(", ")"]], ["brace", ["{", "}"]], ["brack", ["[", "]"]],
+]);
 
 const ascii: (string | undefined)[] = new Array(128).fill(undefined);
 const upright: string[] = new Array(128).fill("");
@@ -171,6 +182,11 @@ function fence(delimiter: string, form: "prefix" | "postfix"): string {
   if (!delimiter) return "";
   return token("mo", delimiter,
     ' fence="true" stretchy="true" symmetric="true" form="' + form + '" lspace="0" rspace="0"');
+}
+
+function delimitedFraction(numerator: string, denominator: string, opening: string, closing: string): string {
+  const fraction = '<mfrac linethickness="0">' + numerator + denominator + "</mfrac>";
+  return row(fence(opening, "prefix") + fraction + fence(closing, "postfix"));
 }
 
 function rowStrut(stretch: number): string {
@@ -480,6 +496,7 @@ const oneArgument = new Set([
 ]);
 const syntaxNames = new Set([
   ...twoArguments, ...oneArgument,
+  ...infixFractions.keys(),
   "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
   "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
 ]);
@@ -836,6 +853,8 @@ class MacroExpander {
 class Parser {
   private position = 0;
   private remainingTableSlots = MAX_TABLE_SLOTS;
+  private lastStyleChoice = -1;
+  private fractionStarts?: Set<number>;
 
   constructor(private readonly source: string, private readonly tableStretches?: Map<number, number>) {}
 
@@ -844,7 +863,7 @@ class Parser {
       return this.parseExpanded(style);
     }
     try {
-      return this.readList(End.Source, 0, false, style);
+      return this.readExpression(style);
     } catch (error) {
       if (error !== NEEDS_EXPANSION) throw error;
       return this.parseExpanded(style);
@@ -854,11 +873,22 @@ class Parser {
   private parseExpanded(style: MathStyle): string {
     const { text, positions, tableStretches } = new MacroExpander(this.source).resolve();
     try {
-      return new Parser(text, tableStretches).readList(End.Source, 0, false, style);
+      return new Parser(text, tableStretches).readExpression(style);
     } catch (error) {
       if (error instanceof ParseError) throw new ParseError(error.message, positions[error.position]!);
       throw error;
     }
+  }
+
+  private readExpression(style: MathStyle): string {
+    const body = this.readList(End.Source, 0, false, style);
+    // An infix operator changes the style of its already parsed numerator.
+    // Replay once if a numerator chose markup based on the original style.
+    if (!this.fractionStarts) return body;
+    this.position = 0;
+    this.lastStyleChoice = -1;
+    this.remainingTableSlots = MAX_TABLE_SLOTS;
+    return this.readList(End.Source, 0, false, style);
   }
 
   private skipComment(): void {
@@ -910,9 +940,10 @@ class Parser {
     }
   }
 
-  private readList(end: End, depth: number, roman: boolean, style: MathStyle): string {
+  private readList(end: End, depth: number, roman: boolean, outerStyle: MathStyle, part?: "denominator"): string {
     this.checkDepth(depth);
-    const { source } = this;
+    const { source, position: start } = this;
+    const style = this.fractionStarts?.has(start) ? fractionStyle(outerStyle) : outerStyle;
     const closing = end === End.Stack ? Code.CloseBrace : end;
     const stopAtControl = end <= End.Cell;
     let body = "";
@@ -934,13 +965,20 @@ class Parser {
         }
       }
 
-      let atom: Atom;
+      let atom: ListItem;
       if (isDigit(code) || (code === Code.Dot && isDigit(source.charCodeAt(this.position + 1)))) {
         atom = this.readNumber(code);
       } else if (isScript(code)) {
         atom = EMPTY_ROW;
       } else {
         atom = this.readAtom(code, depth, roman, style, AtomContext.List);
+        if (typeof atom !== "string" && "infix" in atom) {
+          if (part === "denominator") {
+            throw new ParseError("Only one infix fraction is allowed per list", atom.position);
+          }
+          if (this.lastStyleChoice >= start) (this.fractionStarts ??= new Set()).add(start);
+          return this.readInfixFraction(atom.infix, row(body), end, depth, roman, outerStyle);
+        }
       }
 
       code = this.skipSpace();
@@ -955,6 +993,16 @@ class Parser {
     if (end === End.Source || end === End.Cell) return body;
     const token = closing === Code.CloseBrace ? "}" : end === End.Index ? "]" : "\\right";
     throw new ParseError("Expected " + token, this.position);
+  }
+
+  private readInfixFraction(
+    infix: InfixFraction, numerator: string, end: End, depth: number, roman: boolean, style: MathStyle,
+  ): string {
+    const thickness = infix === "above" ? this.readRuleThickness() : "0";
+    if (isScript(this.skipSpace())) throw new ParseError("Expected a denominator before the script", this.position);
+    const denominator = row(this.readList(end, depth, roman, fractionStyle(style), "denominator"));
+    if (typeof infix !== "string") return delimitedFraction(numerator, denominator, infix[0], infix[1]);
+    return token("mfrac", numerator + denominator, infix === "over" ? "" : ' linethickness="' + thickness + '"');
   }
 
   private readNumber(code: number): string {
@@ -972,7 +1020,7 @@ class Parser {
 
   private readAtom(
     code: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
-  ): Atom {
+  ): ListItem {
     const { source, position: start } = this;
     this.position++;
     const asciiMarkup = ascii[code];
@@ -1003,7 +1051,11 @@ class Parser {
     if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
       throw new ParseError("Expected a math argument", this.position);
     }
-    return markup(this.readAtom(code, depth, roman, style, context));
+    const atom = this.readAtom(code, depth, roman, style, context);
+    if (typeof atom !== "string" && "infix" in atom) {
+      throw new ParseError("Expected a grouped argument for an infix fraction", atom.position);
+    }
+    return markup(atom);
   }
 
   private readScripts(
@@ -1057,7 +1109,10 @@ class Parser {
     const braceOperator = op?.defaultLimits === "fixed";
     let base = markup(atom);
     if (braceOperator) {
-      if (placement === "movable") placement = style === MathStyle.Display ? "fixed" : "side";
+      if (placement === "movable") {
+        this.lastStyleChoice = this.position;
+        placement = style === MathStyle.Display ? "fixed" : "side";
+      }
     } else if (op) {
       if (placement === "fixed") {
         base = op.fixedLimitsMarkup;
@@ -1083,7 +1138,7 @@ class Parser {
 
   private readCommand(
     name: string, start: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
-  ): Atom {
+  ): ListItem {
     const registered = commands[name];
     if (registered !== undefined) return registered;
 
@@ -1102,8 +1157,7 @@ class Parser {
         const numerator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
         const denominator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
         if (name.endsWith("binom")) {
-          const fraction = '<mfrac linethickness="0">' + numerator + denominator + "</mfrac>";
-          const binomial = row(fence("(", "prefix") + fraction + fence(")", "postfix"));
+          const binomial = delimitedFraction(numerator, denominator, "(", ")");
           return name === "binom" ? binomial :
             token("mstyle", binomial, ' scriptlevel="0" displaystyle="' + (name === "dbinom") + '"');
         }
@@ -1182,6 +1236,8 @@ class Parser {
           '<mo stretchy="true">‾</mo></munder>';
     }
 
+    const infix = infixFractions.get(name);
+    if (infix !== undefined) return { infix, position: start };
     const arrow = extensibleArrows[name];
     if (arrow !== undefined) {
       if (context !== AtomContext.List) {
@@ -1206,7 +1262,39 @@ class Parser {
     throw new ParseError("Unsupported command \\" + shortName(name), start);
   }
 
+  private readRuleThickness(): string {
+    const grouped = this.skipSpace() === Code.OpenBrace;
+    if (grouped) {
+      this.position++;
+      if (this.skipSpace() === Code.CloseBrace) {
+        this.position++;
+        return "0";
+      }
+    }
+    const start = this.position;
+    const sign = this.source.charCodeAt(start);
+    if (sign === Code.Plus || sign === Code.Minus) {
+      this.position++;
+      this.skipSpace();
+    }
+    const length = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(this.source.slice(this.position));
+    if (!length) throw new ParseError("Expected a rule thickness", start);
+    this.position += length[0].length;
+    this.skipSpace();
+    const scale = rulePointsPerUnit.get(this.source.slice(this.position, this.position + 2));
+    if (!scale) throw new ParseError("Expected a rule thickness with a unit", start);
+    const points = Number(length[0]) * scale;
+    if (points > 16_383) throw new ParseError("Rule thickness exceeds TeX's dimension limit", start);
+    this.position += 2;
+    if (grouped) {
+      if (this.skipSpace() !== Code.CloseBrace) throw new ParseError("Expected }", this.position);
+      this.position++;
+    }
+    return sign === Code.Minus || points === 0 ? "0" : Number((points / 10).toFixed(4)) + "em";
+  }
+
   private readMathChoice(depth: number, roman: boolean, style: MathStyle): string {
+    this.lastStyleChoice = this.position;
     let selected = "";
     for (let branch = MathStyle.Display; branch <= MathStyle.ScriptScript; branch++) {
       if (this.skipSpace() !== Code.OpenBrace) {

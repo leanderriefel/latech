@@ -5,8 +5,8 @@
 //! `\number` and `\the` turn its value into character tokens.
 
 use super::{
-    BodyItem, CatCode, InputFrame, Key, MAX_EXPANSION_DEPTH, MAX_TEX_INTEGER, Macro, Meaning,
-    MissingNumber, Primitive, SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
+    BodyItem, CatCode, InputFrame, Key, MAX_TEX_INTEGER, Macro, Meaning, MissingNumber, Primitive,
+    SavedKey, SavedValue, TexEngine, TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -276,19 +276,7 @@ impl TexEngine<'_> {
         if tokens.is_empty() {
             return Ok(());
         }
-        let needed = 1 + usize::from(self.lookahead.is_some());
-        if self.frames.len() + needed > MAX_EXPANSION_DEPTH {
-            return Err(self
-                .source_map
-                .error(origin, "macro expansion depth exceeded"));
-        }
-        if let Some(pending) = self.lookahead.take() {
-            self.frames.push(InputFrame::Replay {
-                tokens: Rc::from([pending]),
-                index: 0,
-                frozen: self.lookahead_frozen,
-            });
-        }
+        self.prepare_replay(origin)?;
         self.frames.push(InputFrame::Replay {
             tokens,
             index: 0,

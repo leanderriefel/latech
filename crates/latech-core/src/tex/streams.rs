@@ -105,6 +105,14 @@ pub(super) struct State {
     output_expansion_depth: usize,
 }
 
+/// Record the beginning of a skipped branch without counting all preceding
+/// lines unless a diagnostic actually needs the line number.
+#[derive(Clone, Copy)]
+pub(super) enum InputLineCheckpoint {
+    Physical(usize),
+    Pseudo(i64),
+}
+
 impl TexEngine<'_> {
     /// Physical byte positions of open numbered reads, for job diagnostics.
     /// Positions identify immutable snapshots and do not perform more input.
@@ -205,14 +213,18 @@ impl TexEngine<'_> {
         }
     }
 
-    pub(super) fn stream_internal_integer(&self, command: Command) -> Option<i64> {
-        match command {
-            Command::Newlinechar => Some(self.integer_parameters[5]),
-            Command::Inputlineno => {
-                if let Some(input) = &self.pseudo_input {
-                    return Some(input.line as i64);
-                }
-                let end = self.input_line.map_or(self.cursor, |line| line.raw_end);
+    pub(super) fn input_line_checkpoint(&self) -> InputLineCheckpoint {
+        if let Some(input) = &self.pseudo_input {
+            InputLineCheckpoint::Pseudo(input.line as i64)
+        } else {
+            InputLineCheckpoint::Physical(self.input_line.map_or(self.cursor, |line| line.raw_end))
+        }
+    }
+
+    pub(super) fn line_at_checkpoint(&self, checkpoint: InputLineCheckpoint) -> i64 {
+        match checkpoint {
+            InputLineCheckpoint::Pseudo(number) => number,
+            InputLineCheckpoint::Physical(end) => {
                 let bytes = &self.source.as_bytes()[..end.min(self.source.len())];
                 let mut count = 1_i64;
                 let mut previous_cr = false;
@@ -222,8 +234,15 @@ impl TexEngine<'_> {
                     }
                     previous_cr = byte == b'\r';
                 }
-                Some(count)
+                count
             }
+        }
+    }
+
+    pub(super) fn stream_internal_integer(&self, command: Command) -> Option<i64> {
+        match command {
+            Command::Newlinechar => Some(self.integer_parameters[5]),
+            Command::Inputlineno => Some(self.line_at_checkpoint(self.input_line_checkpoint())),
             _ => None,
         }
     }
