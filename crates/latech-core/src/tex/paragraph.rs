@@ -63,12 +63,13 @@ pub(super) enum ShapeQuery {
 
 /// A display ends the current language run but preserves the paragraph's
 /// directional spans, even across consecutive displays with no intervening text.
+#[derive(Clone)]
 struct ActiveParagraph {
     language: Option<Language>,
     directions: DirectionStack,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct State {
     pub(super) enabled: bool,
     pub(super) token_name: Option<Key>,

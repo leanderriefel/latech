@@ -109,6 +109,22 @@ Rename refuses `Renew` declarations and repeated definitions in one scope.
 It also checks for name collisions with known commands, including the control
 sequences associated with an environment, such as `\notice` and `\endnotice`.
 
+## Cancelling document requests
+
+Document symbols, folding ranges, selection ranges and full or delta semantic
+tokens share a worker with room for eight requests, including the running
+request. The server replies with `RequestFailed` (`-32803`) when all slots
+are in use. Send `$/cancelRequest` with the original ID to release a slot.
+Wait for `RequestCancelled` (`-32800`) or the original reply before reusing
+the ID.
+
+An edit, close or reload invalidates the document revision. A pending
+result for that revision returns `ContentModified` (`-32801`), even if
+the client reopened the file with the same version number. The worker
+rechecks the revision and request at each attempt to queue a reply.
+Cancellation cannot retract an admitted reply. The main thread still
+applies edits and can refresh the project index before queuing a request.
+
 ## Workspace symbols
 
 `workspace/symbol` searches open buffers and the local folders supplied in

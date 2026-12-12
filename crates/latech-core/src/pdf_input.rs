@@ -48,7 +48,7 @@ impl SourceImage {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Budget {
     object_input: usize,
     retained: usize,

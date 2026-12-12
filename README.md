@@ -29,6 +29,14 @@ remain open.
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 57% (4/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) | Safe incremental TeX execution · Allocation and peak memory budgets · Cross-engine performance targets on the shared corpus |
 
+**Build and editor latency.** [Paired release runs](docs/PERFORMANCE.md#build-and-editor-latency-on-2026-12-12)
+reduced median build time for Rain Gauge from 2.56 to 1.59 seconds and
+the PGFPlots paper from 6.01 to 4.12 seconds. On a 91 kB file, folding
+fell from 46.1 to 1.46 ms and 160 selections from 29.4 to 1.75 ms.
+These compare two Latech releases. The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
+can resume a checked preamble within a multi-pass job. Use
+`LATECH_TIMINGS=1` to see where time goes.
+
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
 At [e93ebab](https://github.com/leanderriefel/latech/commit/e93ebab), Latech
 matched pdfLaTeX on all nine rendered pages at 144 dpi. The REVTeX

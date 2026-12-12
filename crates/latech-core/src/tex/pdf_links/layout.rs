@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::tex) struct State {
     active: Vec<Active>,
     suppress_running: bool,
@@ -16,7 +16,7 @@ pub(in crate::tex) struct State {
     budget: JobBudget,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct JobBudget {
     payload_bytes: usize,
     annotations: usize,
@@ -46,6 +46,7 @@ impl JobBudget {
     }
 }
 
+#[derive(Clone)]
 struct Active {
     level: usize,
     dimensions: [Option<i64>; 3],

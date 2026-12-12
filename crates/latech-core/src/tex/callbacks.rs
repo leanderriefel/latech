@@ -16,7 +16,7 @@ pub(super) enum Command {
     Aftergroup,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct State {
     after_assignment: Option<TexToken>,
     after_group_tokens: usize,

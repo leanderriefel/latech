@@ -61,6 +61,30 @@ The default location is `%LOCALAPPDATA%/Latech/Cache` on Windows,
 `~/.cache/latech` elsewhere. Set `LATECH_CACHE_DIR` to an absolute path
 to move it. An empty value disables disk caching. Keep this location private.
 
+### Preamble reuse and timings
+
+On a multi-pass `latech build`, Latech can resume the TeX interpreter
+near `\begin{document}`. The literal text suggests where to take the
+snapshot. TeX still processes every token under the active category codes.
+All passes share a single UTC job clock. No project state is saved to disk
+or shared with another build.
+
+Before each resume, Latech checks earlier input requests in order against
+the new pass. These include unsuccessful lookups, file contents or sizes
+as requested, and output permissions. If a file appears or changes, Latech
+starts that pass from the format and can take a new snapshot. It also
+runs the full pass if the interpreter cannot stop safely or the input
+record exceeds 16,384 requests or 32 MiB. The token budget includes work
+done before the snapshot. `source-pdf --rerun` runs each pass in full.
+
+Set `LATECH_TIMINGS=1` to see setup, pass, rendering and publication
+times on stderr. A "validated preamble inputs" line means the pass reused
+a snapshot. The preamble and validation times are part of the pass time.
+The total includes intermediate work such as BibTeX and excludes process
+startup and shutdown.
+
+### References and bibliography
+
 The default build reruns until generated files stabilize. It follows
 bibliography instructions in generated AUX files and runs native classic
 BibTeX in memory when the BBL is absent. A supplied BBL takes precedence,

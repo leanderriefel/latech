@@ -30,6 +30,7 @@ pub(super) enum Command {
     RightMarginKern,
 }
 
+#[derive(Clone)]
 pub(super) struct PdfMatch {
     subject: Vec<u8>,
     captures: Vec<Option<(usize, usize)>>,

@@ -3,6 +3,7 @@
 use super::{MAX_INPUT_BYTES, MAX_PSEUDO_INPUTS, TexEngine, TexInputMode, outer, parameters};
 use crate::{CompileError, InputSnapshot, Origin, SourceText, source::SCANTOKENS_SOURCE_PREFIX};
 
+#[derive(Clone)]
 pub(super) struct Input {
     newline: Option<char>,
     pub(super) physical_source: usize,

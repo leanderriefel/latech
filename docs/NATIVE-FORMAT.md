@@ -189,11 +189,18 @@ permission to overwrite them in a later job.
 
 ## Wire format and compatibility
 
-Version 5 uses fixed-width little-endian fields and explicit primitive
+Versions 5 and 6 use fixed-width little-endian fields and explicit primitive
 opcodes. The 76-byte header contains the native signature, wire version
 (`u32`), capture and replay profiles (two `u32` values), producer fingerprint
 (32 lowercase hexadecimal bytes), payload length (`u64`), and a 16-byte
 checksum over the preceding header fields and payload.
+
+New snapshots use version 6. The checksum uses
+[MurmurHash3_x64_128](https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp)
+with seed zero. Its input is the first 60 header bytes followed immediately
+by the payload. Both 64-bit words use little-endian byte order on all targets,
+including WebAssembly. Version 5 retains its original bytewise checksum.
+The decoder verifies the checksum before it reads the saved state.
 
 The capture profile identifies the contract for state saved at `\dump`.
 The replay profile identifies how the engine executes jobs from that state.
@@ -278,9 +285,25 @@ available.
 
 The producer fingerprint records the original core source, workspace and
 core manifests, and embedded assets. It stays with the snapshot when
-rewritten. The current reader uses the capture and replay profiles to check
-version 5 compatibility. The fingerprint and checksum provide provenance and
-integrity.
+rewritten. For versions 5 and 6, the reader checks compatibility using
+the capture and replay profiles.
+
+### Migrate a version 5 snapshot
+
+You can still open a version 5 snapshot with replay profile 3. To use the
+faster checksum without repeating initialization, write a separate copy.
+
+```sh
+latech migrate-format saved.ltf -o migrated.ltf
+```
+
+The new file uses version 6 and keeps the original producer and both profiles.
+Keep the original file for readers that only support version 5. Migration
+changes the stored identity and adds no new primitives.
+
+The automatic `latech build` cache has a separate freshness check. Latech
+rebuilds that cache when the engine fingerprint changes. Use `migrate-format`
+only for explicit `.ltf` files.
 
 ### Reuse a profile 2 snapshot
 
@@ -292,8 +315,9 @@ original snapshot and a profile 2 engine.
 ./target/release/latech upgrade-format saved.ltf -o upgraded.ltf
 ```
 
-The command accepts version 5 snapshots with capture and replay profile 2 and
-version 4 snapshots from commit `8a7faa0c52baf68303808871cbd14e0027b9b788`
+The command accepts version 5 and 6 snapshots with capture profile 2 and
+replay profile 2 or 3. It also accepts version 4 snapshots from
+commit `8a7faa0c52baf68303808871cbd14e0027b9b788`
 with producer fingerprint `4164d810463daf2ac36b919b7fc6d630`. That version 4
 build uses profile 2 state and behavior. Upgrading it also translates its
 registration-order primitive IDs to stable wire opcodes. Other version 4
@@ -301,7 +325,7 @@ builds require a fresh capture.
 
 The upgrade preserves the original state, producer fingerprint, object sharing
 and document-local IDs. It runs without executing initialization or TeX jobs.
-The resulting version 5 file records capture profile 2 and replay profile 3.
+The resulting version 6 file records capture profile 2 and replay profile 3.
 It keeps historical horizontal boxes unmarked in diagnostics. Profile 2 used
 one glyph tag for both text ligatures and math provenance, so the upgrade
 rejects snapshots with that tag, including empty component arrays. Use
@@ -309,9 +333,9 @@ rejects snapshots with that tag, including empty component arrays. Use
 be upgraded or if you need it to reflect profile 3 initialization behavior.
 
 The CLI, LSP and WASM check upgrade eligibility each time a profile 2 capture is
-opened for profile 3 replay. `migrate-format` rewrites supported files with their
-existing profiles. Both CLI commands require an explicit output and protect the
-original snapshot and retained input paths from replacement.
+opened for profile 3 replay. Both `upgrade-format` and `migrate-format` require
+an explicit output. They protect the original snapshot and retained input
+paths from replacement.
 
 ## Decoder bounds
 

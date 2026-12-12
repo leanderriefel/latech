@@ -3,8 +3,8 @@
 use crate::{missing_input, same_identity};
 use latech_pdf::IndexedPdfResource;
 use std::{
-    collections::{HashMap, hash_map::Entry},
     fs,
+    hash::{BuildHasher, RandomState},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
@@ -85,24 +85,94 @@ struct Directory {
     namespace: Namespace,
 }
 
-enum Candidates {
-    One(u32),
-    Many(Vec<u32>),
+// Store indexed basenames together. Hash chains use one-based entry numbers
+// so zero denotes the end. The ls-R limits keep both indices and offsets in u32.
+struct FileIndex {
+    hash: RandomState,
+    buckets: Vec<u32>,
+    entries: Vec<FileEntry>,
+    names: String,
+    distinct: usize,
 }
 
-impl Candidates {
-    fn ids(&self) -> &[u32] {
-        match self {
-            Self::One(id) => std::slice::from_ref(id),
-            Self::Many(ids) => ids,
+struct FileEntry {
+    start: u32,
+    end: u32,
+    directory: u32,
+    next: u32,
+}
+
+impl FileIndex {
+    fn new(database_bytes: usize) -> Self {
+        // Size the bucket array once. One bucket per 32 database bytes gives
+        // close to one bucket per indexed name in a full TeX Live tree.
+        let count = (database_bytes / 32).min(MAX_ENTRIES).next_power_of_two();
+        Self {
+            hash: RandomState::new(),
+            buckets: vec![0; count],
+            entries: Vec::new(),
+            names: String::new(),
+            distinct: 0,
         }
     }
 
-    fn push(&mut self, id: u32) {
-        match self {
-            Self::One(first) => *self = Self::Many(vec![*first, id]),
-            Self::Many(ids) => ids.push(id),
+    fn bucket(&self, name: &str) -> usize {
+        self.hash.hash_one(name) as usize & (self.buckets.len() - 1)
+    }
+
+    fn candidates(&self, bucket: usize, name: &str) -> impl Iterator<Item = u32> {
+        let mut current = self.buckets[bucket];
+        std::iter::from_fn(move || {
+            while current != 0 {
+                let entry = &self.entries[current as usize - 1];
+                current = entry.next;
+                if &self.names[entry.start as usize..entry.end as usize] == name {
+                    return Some(entry.directory);
+                }
+            }
+            None
+        })
+    }
+
+    fn insert(
+        &mut self,
+        name: &str,
+        id: u32,
+        directories: &[Directory],
+    ) -> Result<(), &'static str> {
+        let bucket = self.bucket(name);
+        let mut count = 0;
+        for old in self.candidates(bucket, name) {
+            if directories[old as usize].path == directories[id as usize].path {
+                return Ok(());
+            }
+            count += 1;
         }
+        if count == MAX_NAME_CANDIDATES {
+            return Err("indexed basename exceeds 64 directory candidates");
+        }
+        self.distinct += usize::from(count == 0);
+        let start = self.names.len() as u32;
+        self.names.push_str(name);
+        self.entries.push(FileEntry {
+            start,
+            end: self.names.len() as u32,
+            directory: id,
+            next: self.buckets[bucket],
+        });
+        self.buckets[bucket] = self.entries.len() as u32;
+        Ok(())
+    }
+
+    fn directories(&self, name: &str) -> impl Iterator<Item = u32> {
+        // Reverse the chain to recover ls-R order for installation trees.
+        let mut ids = [0; MAX_NAME_CANDIDATES];
+        let mut count = 0;
+        for id in self.candidates(self.bucket(name), name) {
+            ids[count] = id;
+            count += 1;
+        }
+        ids.into_iter().take(count).rev()
     }
 }
 
@@ -119,7 +189,7 @@ impl Candidates {
 pub struct TexLiveTree {
     root: PathBuf,
     directories: Box<[Directory]>,
-    files: HashMap<Box<str>, Candidates>,
+    files: FileIndex,
     statistics: TexLiveTreeStatistics,
     ordered_tex_inputs: bool,
 }
@@ -184,19 +254,24 @@ impl TexLiveTree {
             return Err("TeX tree ls-R has no supported filename-database header".into());
         }
         let mut directories = Vec::new();
-        let mut files = HashMap::<Box<str>, Candidates>::new();
+        let mut files = FileIndex::new(bytes.len());
         let mut current: Option<(&str, Option<u32>)> = None;
         let mut sections = 0;
         let mut entries = 0;
-        let mut indexed = 0;
         for (index, line) in lines.enumerate() {
             let line_number = index + 2;
             let fail = |message| format!("TeX tree ls-R line {line_number}: {message}");
-            if line.len() > MAX_PATH_BYTES || line.chars().any(char::is_control) {
-                return Err(fail("line is too long or contains a control character"));
-            }
             if line.is_empty() {
                 continue;
+            }
+            // Most rows are simple ASCII filenames. Validate those in one pass.
+            let plain = line.len() <= MAX_PATH_BYTES
+                && !matches!(line, "." | "..")
+                && line
+                    .bytes()
+                    .all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'/' | b'\\' | b':'));
+            if line.len() > MAX_PATH_BYTES || (!plain && line.chars().any(char::is_control)) {
+                return Err(fail("line is too long or contains a control character"));
             }
             if let Some(path) = line
                 .strip_prefix("./")
@@ -221,7 +296,7 @@ impl TexLiveTree {
                 current = Some((path, id));
                 continue;
             }
-            if !component(line) {
+            if !plain && !component(line) {
                 return Err(fail("filename must be a single relative path component"));
             }
             let Some((directory, id)) = current else {
@@ -238,27 +313,7 @@ impl TexLiveTree {
             if !directories[id as usize].namespace.indexes(line) {
                 continue;
             }
-            match files.entry(line.into()) {
-                Entry::Vacant(slot) => {
-                    slot.insert(Candidates::One(id));
-                }
-                Entry::Occupied(mut slot) => {
-                    // Repeated directory sections use separate IDs for the same path.
-                    let candidates = slot.get_mut();
-                    let ids = candidates.ids();
-                    if ids
-                        .iter()
-                        .any(|&old| directories[old as usize].path == directory)
-                    {
-                        continue;
-                    }
-                    if ids.len() == MAX_NAME_CANDIDATES {
-                        return Err(fail("indexed basename exceeds 64 directory candidates"));
-                    }
-                    candidates.push(id);
-                }
-            }
-            indexed += 1;
+            files.insert(line, id, &directories).map_err(fail)?;
         }
         if sections == 0 {
             return Err("TeX tree ls-R contains no directory sections".into());
@@ -267,8 +322,8 @@ impl TexLiveTree {
             database_bytes: bytes.len(),
             directory_sections: sections,
             listed_entries: entries,
-            indexed_entries: indexed,
-            indexed_names: files.len(),
+            indexed_entries: files.entries.len(),
+            indexed_names: files.distinct,
         };
         Ok(Self {
             root,
@@ -333,11 +388,8 @@ impl TexLiveTree {
         for &namespace in namespaces {
             for name in std::iter::once(requested).chain(alternative.as_deref()) {
                 let basename = name.rsplit('/').next().unwrap_or(name);
-                let Some(candidates) = self.files.get(basename) else {
-                    continue;
-                };
                 let mut matches = Vec::<PathBuf>::new();
-                for &id in candidates.ids() {
+                for id in self.files.directories(basename) {
                     let directory = &self.directories[id as usize];
                     if directory.namespace != namespace {
                         continue;

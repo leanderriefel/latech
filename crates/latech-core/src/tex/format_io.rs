@@ -348,7 +348,7 @@ pub(crate) struct Decoder<'a> {
     allocation_limit: usize,
     shared_objects: usize,
     pub(crate) source_map: SourceMap,
-    recent_sources: Cell<[usize; 2]>,
+    recent_sources: Cell<Option<[Span; 2]>>,
     font_count: usize,
     tokens: Vec<Option<Rc<[TexToken]>>>,
     token_kinds: Vec<Option<Rc<[TexTokenKind]>>>,
@@ -370,7 +370,7 @@ impl<'a> Decoder<'a> {
             allocation_limit: MAX_DECODE_ALLOCATION,
             shared_objects: 0,
             source_map: SourceMap::default(),
-            recent_sources: Cell::new([0; 2]),
+            recent_sources: Cell::new(None),
             font_count: 0,
             tokens: Vec::new(),
             token_kinds: Vec::new(),
@@ -396,9 +396,11 @@ impl<'a> Decoder<'a> {
         }
         Ok(())
     }
+    #[cold]
     pub(crate) fn fail<T>(&self, message: &str) -> Result<T> {
         Err(format!("native format at byte {}: {message}", self.cursor))
     }
+    #[inline(always)]
     pub(crate) fn raw(&mut self, count: usize) -> Result<&'a [u8]> {
         let end = self
             .cursor
@@ -518,10 +520,12 @@ impl<'a> Decoder<'a> {
         let count = self.count(max, 1)?;
         self.raw(count)
     }
-    pub(crate) fn string(&mut self) -> Result<String> {
+    pub(super) fn string_slice(&mut self) -> Result<&'a str> {
         let bytes = self.bytes(MAX_NATIVE_FORMAT_BYTES)?;
-        let value =
-            std::str::from_utf8(bytes).map_err(|_| "native format contains invalid UTF-8")?;
+        std::str::from_utf8(bytes).map_err(|_| "native format contains invalid UTF-8".into())
+    }
+    pub(crate) fn string(&mut self) -> Result<String> {
+        let value = self.string_slice()?;
         self.claim(value.len())?;
         let mut string = String::new();
         string
@@ -530,6 +534,7 @@ impl<'a> Decoder<'a> {
         string.push_str(value);
         Ok(string)
     }
+    #[inline]
     pub(crate) fn raw_origin(&mut self) -> Result<Origin> {
         let span = Span {
             start: self.usize()?,
@@ -551,29 +556,28 @@ impl<'a> Decoder<'a> {
         }
         Ok(())
     }
+    #[inline]
     pub(crate) fn valid_source_span(&self, span: Span) -> bool {
         if span.start > span.end {
             return false;
         }
         let sources = &self.source_map.sources;
-        let contains = |index: usize| {
-            sources.get(index).is_some_and(|source| {
-                source.span.start <= span.start && span.end <= source.span.end
-            })
-        };
+        let contains = |source: Span| source.start <= span.start && span.end <= source.end;
         // Expansion traces alternate between call and definition sources.
-        let [first, second] = self.recent_sources.get();
-        if contains(first) || contains(second) {
+        let recent = self.recent_sources.get();
+        if recent.is_some_and(|[first, second]| contains(first) || contains(second)) {
             return true;
         }
         let Some(index) = sources
             .partition_point(|source| source.span.start <= span.start)
             .checked_sub(1)
-            .filter(|&index| contains(index))
+            .filter(|&index| contains(sources[index].span))
         else {
             return false;
         };
-        self.recent_sources.set([index, first]);
+        let found = sources[index].span;
+        self.recent_sources
+            .set(Some([found, recent.map_or(found, |[first, _]| first)]));
         true
     }
     pub(crate) fn origin(&mut self) -> Result<Origin> {
@@ -581,6 +585,7 @@ impl<'a> Decoder<'a> {
         self.validate_origin(value)?;
         Ok(value)
     }
+    #[inline]
     pub(crate) fn name_id(&mut self) -> Result<u32> {
         let value = self.u32()?;
         if value as usize >= self.source_map.names.len() {

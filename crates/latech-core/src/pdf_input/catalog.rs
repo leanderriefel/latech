@@ -42,7 +42,7 @@ impl PageMode {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PdfCatalog {
     pub page_mode: Option<PageMode>,
     pub language: Option<Rc<[u8]>>,
@@ -59,6 +59,7 @@ pub struct MetadataRef {
     pub(crate) origin: Origin,
 }
 
+#[derive(Clone)]
 pub struct PageLabel {
     pub index: u32,
     pub has_type: bool,
@@ -67,6 +68,7 @@ pub struct PageLabel {
     pub start: Option<NonZeroU32>,
 }
 
+#[derive(Clone)]
 pub enum OpenAction {
     Page { index: usize, view: StartView },
     Named(Rc<[u8]>),

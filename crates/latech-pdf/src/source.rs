@@ -694,6 +694,9 @@ fn render_cached(
             }
         }
     }
+    // A byte slot without ligature components or virtual text has a fixed
+    // mapping for this font. Remember only the most recent font per slot.
+    let mut collected_slots = [None; 256];
     let mut next_surface = 0;
     while let Some(surface) = surfaces.get(next_surface).cloned() {
         next_surface += 1;
@@ -742,6 +745,18 @@ fn render_cached(
                         page_index + 1
                     )
                 })?;
+                let slot = tex_slot(
+                    *font,
+                    *character,
+                    native.is_some() && geometry.digits.is_some(),
+                );
+                if let Some(slot) = slot
+                    && components.is_none()
+                    && logical.is_none()
+                    && collected_slots[usize::from(slot)].replace(*font) == Some(*font)
+                {
+                    continue;
+                }
                 let keys = used.entry(*font).or_default();
                 if keys.is_empty() {
                     // Sizes of the same physical font share the first width table
@@ -767,11 +782,7 @@ fn render_cached(
                     components.as_deref(),
                     logical,
                     native,
-                    tex_slot(
-                        *font,
-                        *character,
-                        native.is_some() && geometry.digits.is_some(),
-                    ),
+                    slot,
                 )?;
                 if !keys.contains(&key) {
                     mapping_bytes = mapping_bytes
@@ -954,6 +965,7 @@ fn render_cached(
     let mut content_bytes = 0usize;
     let mut content = Vec::new();
     let mut native_pdf = Vec::new();
+    let mut painted_slots = [None; 256];
     let mut text_font = None;
     let mut text_prefix = Vec::new();
     let mut text_baseline = None;
@@ -1036,17 +1048,30 @@ fn render_cached(
                     origin,
                 } => {
                     let face = &prepared[font];
-                    let key = glyph_key(
-                        bindings[font],
-                        *character,
-                        components.as_deref(),
-                        logical,
-                        native,
-                        tex_slot(*font, *character, grouped),
-                    )?;
-                    let suppress_text =
-                        key.unicode.is_empty() && !matches!(face.program, FontProgram::Bitmap(_));
-                    let index = face.lookup[&key];
+                    let slot = tex_slot(*font, *character, grouped);
+                    let ordinary = slot.filter(|_| components.is_none() && logical.is_none());
+                    let (index, suppress_text) = if let Some((id, glyph)) =
+                        ordinary.and_then(|slot| painted_slots[usize::from(slot)])
+                        && id == *font
+                    {
+                        glyph
+                    } else {
+                        let key = glyph_key(
+                            bindings[font],
+                            *character,
+                            components.as_deref(),
+                            logical,
+                            native,
+                            slot,
+                        )?;
+                        let suppress_text = key.unicode.is_empty()
+                            && !matches!(face.program, FontProgram::Bitmap(_));
+                        let glyph = (face.lookup[&key], suppress_text);
+                        if let Some(slot) = ordinary {
+                            painted_slots[usize::from(slot)] = Some((*font, glyph));
+                        }
+                        glyph
+                    };
                     let (bank, code) = (index / 256, face.code(index));
                     let font_id = face.banks[bank].0;
                     resources.insert(font_id);

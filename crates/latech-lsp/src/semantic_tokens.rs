@@ -1,12 +1,12 @@
 use std::{
     collections::VecDeque,
-    rc::{Rc, Weak},
+    sync::{Arc, Weak},
 };
 
 use latech_core::TokenKind;
 use latech_json::Value;
 
-use crate::{Document, json::ToJson};
+use crate::{Revision, json::ToJson};
 
 pub(super) const DELTA_METHOD: &str = "textDocument/semanticTokens/full/delta";
 
@@ -20,6 +20,7 @@ pub(super) struct Cache {
     snapshots: VecDeque<Snapshot>,
     value_count: usize,
     max_result_values: usize,
+    max_output_nodes: usize,
     next_result_id: u64,
 }
 
@@ -35,6 +36,7 @@ impl Cache {
         Self {
             snapshots: VecDeque::new(),
             value_count: 0,
+            max_output_nodes,
             max_result_values: max_output_nodes
                 .saturating_sub(DELTA_METADATA_NODES)
                 .min(MAX_CACHED_VALUES),
@@ -44,11 +46,12 @@ impl Cache {
 
     pub(super) fn result(
         &mut self,
-        document: &Document,
+        document: &Revision,
         previous_result_id: Option<&str>,
-    ) -> Value {
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Value, &'static str> {
         // The instance changes on reopen or disk reload even when the version matches.
-        let identity = Rc::downgrade(&document.semantic_token_identity);
+        let identity = Arc::downgrade(&document.semantic_token_identity);
         let previous = previous_result_id.and_then(|id| {
             self.snapshots
                 .iter()
@@ -57,12 +60,12 @@ impl Cache {
         if let Some(current) = self.snapshots.iter().rev().find(|snapshot| {
             snapshot.document.ptr_eq(&identity) && snapshot.version == document.version
         }) {
-            return current.reply(previous);
+            return Ok(current.reply(previous));
         }
 
-        let data = encode(document);
+        let data = encode(document, cancelled, self.max_output_nodes)?;
         if data.len() > self.max_result_values {
-            return json!({"data": data});
+            return Ok(json!({"data": data}));
         }
         let current = Snapshot {
             document: identity,
@@ -73,7 +76,7 @@ impl Cache {
         self.next_result_id += 1;
         let reply = current.reply(previous);
         self.insert(current);
-        reply
+        Ok(reply)
     }
 
     fn insert(&mut self, snapshot: Snapshot) {
@@ -152,10 +155,18 @@ impl ToJson for Edit<'_> {
     }
 }
 
-fn encode(document: &Document) -> Vec<u32> {
+fn encode(
+    document: &Revision,
+    cancelled: &impl Fn() -> bool,
+    max_nodes: usize,
+) -> Result<Vec<u32>, &'static str> {
     let mut data = Vec::<u32>::new();
-    let (mut prior_line, mut prior_start) = (0, 0);
+    let mut prior_line = 0;
+    let (mut line, mut cursor, mut previous_length) = (0, 0, 0);
     for token in &document.syntax.tokens {
+        if cancelled() {
+            return Err("Document request cancelled");
+        }
         let kind = match token.kind {
             TokenKind::Command => 0,
             TokenKind::Comment => 1,
@@ -169,30 +180,42 @@ fn encode(document: &Document) -> Vec<u32> {
             TokenKind::Parameter => 3,
             TokenKind::Text | TokenKind::Whitespace => continue,
         };
-        let (Some(start), Some(end)) = (
-            document.position(token.span.start),
-            document.position(token.span.end),
-        ) else {
-            continue;
-        };
-        if start.line != end.line || start.character == end.character {
+        // Raw tokens are contiguous and ordered. Count each UTF-16 span once,
+        // even on long generated lines with many math delimiters.
+        while document
+            .line_starts
+            .get(line + 1)
+            .is_some_and(|&offset| offset <= token.span.start)
+        {
+            line += 1;
+            cursor = document.line_starts[line];
+            previous_length = 0;
+        }
+        if document
+            .line_starts
+            .get(line + 1)
+            .is_some_and(|&offset| offset <= token.span.end)
+        {
             continue;
         }
-        let line_delta = start.line - prior_line;
-        let start_delta = if line_delta == 0 {
-            start.character - prior_start
-        } else {
-            start.character
-        };
-        data.extend([
-            line_delta,
-            start_delta,
-            end.character - start.character,
-            kind,
-            0,
-        ]);
-        prior_line = start.line;
-        prior_start = start.character;
+        let length = document.text[token.span.start..token.span.end]
+            .encode_utf16()
+            .count() as u32;
+        if length == 0 {
+            continue;
+        }
+        if data.len() + 5 > max_nodes {
+            return Err("Semantic tokens exceed the LSP output limit");
+        }
+        let line_delta = line as u32 - prior_line;
+        let start_delta = previous_length
+            + document.text[cursor..token.span.start]
+                .encode_utf16()
+                .count() as u32;
+        data.extend([line_delta, start_delta, length, kind, 0]);
+        cursor = token.span.end;
+        previous_length = length;
+        prior_line = line as u32;
     }
-    data
+    Ok(data)
 }

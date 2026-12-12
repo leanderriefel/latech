@@ -20,10 +20,38 @@ struct Identity {
     name: u32,
 }
 
-#[derive(Default)]
+const RECENT_SLOTS: usize = 2048;
+
+#[derive(Clone, Default)]
 pub(super) struct State {
     identities: HashMap<Identity, u32>,
+    recent: Vec<Option<(Identity, u32)>>,
     definitions: DefinitionIndex,
+}
+
+impl State {
+    fn lookup(&mut self, identity: Identity) -> Option<u32> {
+        let parent = identity.call.expansion.unwrap_or(u32::MAX);
+        let key = identity.call.span.start as u32
+            ^ parent.rotate_left(11)
+            ^ identity.name.rotate_left(21);
+        let slot = (key.wrapping_mul(0x9e37_79b1) >> (u32::BITS - RECENT_SLOTS.ilog2())) as usize;
+        if let Some(Some((stored, trace))) = self.recent.get(slot)
+            && *stored == identity
+        {
+            return Some(*trace);
+        }
+
+        // Promote only exact hits. Self tail calls must repeat the liveness check.
+        let &trace = self.identities.get(&identity)?;
+        if self.recent.is_empty() && self.recent.try_reserve_exact(RECENT_SLOTS).is_ok() {
+            self.recent.resize(RECENT_SLOTS, None);
+        }
+        if let Some(entry) = self.recent.get_mut(slot) {
+            *entry = Some((identity, trace));
+        }
+        Some(trace)
+    }
 }
 
 impl TexEngine<'_> {
@@ -62,40 +90,33 @@ impl TexEngine<'_> {
         definition: Origin,
         name: u32,
     ) -> Result<u32, CompileError> {
+        if !self.runtime.initialization {
+            return self.record_expansion_trace(call, definition, name);
+        }
         let identity = Identity {
             call,
             definition,
             name,
         };
-        if self.runtime.initialization {
-            if let Some(&trace) = self.provenance.identities.get(&identity) {
-                return Ok(trace);
-            }
-            if let Some(trace) = call.expansion
-                && self
-                    .source_map
-                    .expansions
-                    .get(trace as usize)
-                    .is_some_and(|entry| entry.name == name && entry.definition == definition)
-                && !self.trace_has_pending_execution(trace)
-            {
-                // Do not cache this different call as an alias of the old
-                // node: a later alias hit could bypass the liveness check.
-                return Ok(trace);
-            }
+        if let Some(trace) = self.provenance.lookup(identity) {
+            return Ok(trace);
         }
-        if self.runtime.initialization {
-            // Only newly allocated nodes enter this map, so its identity
-            // count cannot exceed the bounded arena entry count.
-            self.provenance.identities.try_reserve(1).map_err(|_| {
-                self.source_map
-                    .error(call, "could not allocate initialization provenance cache")
-            })?;
+        if let Some(trace) = call.expansion
+            && self
+                .source_map
+                .expansions
+                .get(trace as usize)
+                .is_some_and(|entry| entry.name == name && entry.definition == definition)
+            && !self.trace_has_pending_execution(trace)
+        {
+            return Ok(trace);
         }
+        self.provenance.identities.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(call, "could not allocate initialization provenance cache")
+        })?;
         let trace = self.record_expansion_trace(call, definition, name)?;
-        if self.runtime.initialization {
-            self.provenance.identities.insert(identity, trace);
-        }
+        self.provenance.identities.insert(identity, trace);
         Ok(trace)
     }
 

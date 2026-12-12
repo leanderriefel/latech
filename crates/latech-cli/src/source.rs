@@ -1,7 +1,7 @@
 //! Host policy and publication for executed source pages.
 use super::ExecutionLimits;
 use latech_core::{BinarySource, SourceMap, TexEngine, TexInputMode, TexInteractionMode};
-use latech_host::{LocalFiles, TexLiveTree};
+use latech_host::{InputJournal, LocalFiles, PrefixInputs, TexLiveTree};
 use latech_pdf::{
     SourceBackend, SourcePaintError, SourcePaintOptions, execute_source, paint_source,
 };
@@ -563,6 +563,8 @@ fn run_job(
         print!("{help}{}", if build { "" } else { super::INTERACTION_HELP });
         return Ok(ExitCode::SUCCESS);
     }
+    let timings = build && std::env::var_os("LATECH_TIMINGS").is_some_and(|v| v == "1");
+    let build_started = timings.then(std::time::Instant::now);
     let (mut config, mut paths) = Config::parse(target, build, input, args)?;
     let stock = if build {
         build::configure(&mut config, &mut paths)?
@@ -606,36 +608,110 @@ fn run_job(
         Some(source) => source,
         None => super::native_format::read_source_snapshot(&config.input, mode)?,
     };
+    let job_clock = build
+        .then(|| {
+            latech_core::JobClock::from_unix_seconds(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            )
+        })
+        .transpose()?;
     let mut passes = Passes::new(&config, &files)?;
     let mut next_pass = None;
     let mut number = 0;
+    // This literal only schedules a checkpoint. Its category codes and meaning
+    // are still decided by TeX, including when it occurs in a comment or macro.
+    const BEGIN: &[u8] = br"\begin{document}";
+    let capture_at = (config.build && initialized.is_some() && config.interaction.is_none())
+        .then(|| {
+            source
+                .text
+                .as_bytes()
+                .windows(BEGIN.len())
+                .position(|w| w == BEGIN)
+        })
+        .flatten();
+    let mut preamble: Option<(latech_core::TexPreamble, PrefixInputs)> = None;
+    if let Some(started) = build_started {
+        eprintln!(
+            "Build setup in {:.2} ms",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+    }
     loop {
         number += 1;
         let provider = next_pass.as_mut().unwrap_or(&mut files);
-        let mut engine = if let Some(init) = &initialized {
-            match init.format.start_job_with_source(source.clone(), provider) {
-                Ok(engine) => engine,
-                Err(error) => {
-                    super::report_project_error(init.format.source_map(), &error);
-                    return Ok(ExitCode::FAILURE);
-                }
+        let started = timings.then(std::time::Instant::now);
+        let journal = InputJournal::default();
+        // An auxiliary input can first appear on pass two. On a mismatch,
+        // record the fresh execution so the next pass can use its state.
+        let checkpoint = capture_at.filter(|_| number == 1 || preamble.is_some());
+        let mut recording;
+        let mut engine = if let Some((state, inputs)) = &preamble
+            && inputs.matches(provider)
+        {
+            if let Some(started) = started {
+                eprintln!(
+                    "Pass {number} validated preamble inputs in {:.2} ms",
+                    started.elapsed().as_secs_f64() * 1000.
+                );
             }
+            state.resume(provider)
         } else {
-            let mut engine = TexEngine::initialization_with_source(source.clone(), mode, provider)?;
-            config.limits.set_initial_codes(&mut engine)?;
-            if config.pdftex_compat {
-                engine.enable_pdftex_compatibility()?;
+            drop(preamble.take());
+            let input: &mut dyn latech_core::InputProvider = if checkpoint.is_some() {
+                recording = journal.record(provider);
+                &mut recording
+            } else {
+                provider
+            };
+            let mut engine = if let Some(init) = &initialized {
+                match init.format.start_job_with_source(source.clone(), input) {
+                    Ok(engine) => engine,
+                    Err(error) => {
+                        super::report_project_error(init.format.source_map(), &error);
+                        return Ok(ExitCode::FAILURE);
+                    }
+                }
+            } else {
+                let mut engine =
+                    TexEngine::initialization_with_source(source.clone(), mode, input)?;
+                config.limits.set_initial_codes(&mut engine)?;
+                if config.pdftex_compat {
+                    engine.enable_pdftex_compatibility()?;
+                }
+                engine
+            };
+            if let Some(mode) = config.input_mode {
+                engine.set_input_mode(mode)?;
+            }
+            config.limits.set_token_budget(&mut engine)?;
+            if let Some(mode) = config.interaction {
+                engine.enable_error_recovery(mode)?;
+            }
+            if let Some(clock) = job_clock {
+                engine.set_job_clock(clock);
+            }
+            engine.enable_source_typesetting()?;
+            if let Some(offset) = checkpoint {
+                engine.capture_preamble_at(offset, |point| {
+                    let inputs = journal.finish();
+                    let state = inputs.as_ref().and_then(|_| point.capture());
+                    if let Some(started) = started {
+                        eprintln!(
+                            "Pass {number} preamble after {:.2} ms (state {}, inputs {})",
+                            started.elapsed().as_secs_f64() * 1000.,
+                            state.is_some(),
+                            inputs.is_some()
+                        );
+                    }
+                    preamble = state.zip(inputs);
+                });
             }
             engine
         };
-        if let Some(mode) = config.input_mode {
-            engine.set_input_mode(mode)?;
-        }
-        config.limits.set_token_budget(&mut engine)?;
-        if let Some(mode) = config.interaction {
-            engine.enable_error_recovery(mode)?;
-        }
-        engine.enable_source_typesetting()?;
         let mut job = match execute_source(&mut engine) {
             Ok(value) => value,
             Err(error) => {
@@ -644,6 +720,12 @@ fn run_job(
                 return Ok(ExitCode::FAILURE);
             }
         };
+        if let Some(started) = started {
+            eprintln!(
+                "Pass {number} execution in {:.2} ms",
+                started.elapsed().as_secs_f64() * 1000.
+            );
+        }
         if let Some(init) = &initialized {
             job.diagnostics += init.diagnostics;
             if number == 1 {
@@ -667,6 +749,7 @@ fn run_job(
                 continue;
             }
         }
+        let render_started = timings.then(std::time::Instant::now);
         let (bytes, font_summary) = match &config.target {
             Target::Dvi => {
                 let dvi = match job.render_dvi(&engine) {
@@ -691,6 +774,7 @@ fn run_job(
                     }
                 };
                 drop(engine);
+                drop(preamble);
                 let painted = paint_source(
                     &mut job,
                     &render_data,
@@ -740,6 +824,13 @@ fn run_job(
             &job.map,
             Some(latech_host::PrimaryOutput::Last(&bytes)),
         )?;
+        if let (Some(render), Some(build)) = (render_started, build_started) {
+            eprintln!(
+                "Render and publish in {:.2} ms, build total {:.2} ms",
+                render.elapsed().as_secs_f64() * 1000.,
+                build.elapsed().as_secs_f64() * 1000.
+            );
+        }
         if config.build && !config.verbose {
             let pages = job.pages.pages().len();
             println!(

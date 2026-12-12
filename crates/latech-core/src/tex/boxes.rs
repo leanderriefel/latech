@@ -159,7 +159,7 @@ impl Direction {
 
 /// Each open span expects its own end marker. A mismatched end leaves
 /// the stack intact for both line continuation and hbox repair.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct DirectionStack(Vec<Direction>);
 
 impl DirectionStack {
@@ -566,6 +566,7 @@ pub(super) struct MigratedBox {
     pub(super) after: Vec<BoxNode>,
 }
 
+#[derive(Clone)]
 pub(super) struct Builder {
     pub(super) mode_entry: super::list_diagnostics::ModeEntry,
     pub(super) kind: BoxKind,
@@ -582,6 +583,7 @@ pub(super) struct Builder {
     pub(super) packing_max_depth: i64,
 }
 
+#[derive(Clone)]
 pub(super) struct State {
     pub(super) registers: HashMap<u16, Rc<TexBox>>,
     next: u16,

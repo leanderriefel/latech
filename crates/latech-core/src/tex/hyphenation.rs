@@ -65,10 +65,59 @@ struct Weights {
     origin: Origin,
 }
 
+type Edge = (char, u32);
+
 #[derive(Clone, Default)]
-struct Node {
-    edges: Vec<(char, usize)>,
+struct Node<E = Vec<Edge>> {
+    edges: E,
     weights: Option<Weights>,
+}
+
+#[derive(Clone)]
+enum Trie {
+    Building(Vec<Node>),
+    // A decoded trie is immutable. Each node stores its exclusive edge end.
+    Decoded {
+        nodes: Vec<Node<u32>>,
+        edges: Vec<Edge>,
+    },
+}
+
+impl Trie {
+    fn len(&self) -> usize {
+        match self {
+            Self::Building(nodes) => nodes.len(),
+            Self::Decoded { nodes, .. } => nodes.len(),
+        }
+    }
+
+    fn edges(&self, index: usize) -> &[Edge] {
+        match self {
+            Self::Building(nodes) => &nodes[index].edges,
+            Self::Decoded { nodes, edges } => {
+                let start = if index == 0 {
+                    0
+                } else {
+                    nodes[index - 1].edges
+                };
+                &edges[start as usize..nodes[index].edges as usize]
+            }
+        }
+    }
+
+    fn weights(&self, index: usize) -> Option<&Weights> {
+        match self {
+            Self::Building(nodes) => nodes[index].weights.as_ref(),
+            Self::Decoded { nodes, .. } => nodes[index].weights.as_ref(),
+        }
+    }
+
+    fn building(&mut self) -> &mut Vec<Node> {
+        match self {
+            Self::Building(nodes) => nodes,
+            Self::Decoded { .. } => unreachable!("patterns are frozen after decoding"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -80,7 +129,7 @@ struct Exception {
 #[derive(Clone)]
 pub(super) struct State {
     // Pattern construction ends at dump. Jobs can still redefine exceptions.
-    nodes: Rc<Vec<Node>>,
+    trie: Rc<Trie>,
     exceptions: HashMap<(u8, Vec<char>), Exception>,
     saved_codes: BTreeMap<u8, Rc<LowercaseSnapshot>>,
     patterns: usize,
@@ -90,7 +139,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            nodes: Rc::new(vec![Node::default()]),
+            trie: Rc::new(Trie::Building(vec![Node::default()])),
             exceptions: HashMap::new(),
             saved_codes: BTreeMap::new(),
             patterns: 0,
@@ -105,15 +154,17 @@ impl State {
     }
 
     pub(super) fn encode_format(&self, e: &mut Encoder) -> super::format_io::Result<()> {
-        e.usize(self.nodes.len())?;
-        for node in self.nodes.iter() {
-            e.usize(node.edges.len())?;
-            for &(character, child) in &node.edges {
+        e.usize(self.trie.len())?;
+        for index in 0..self.trie.len() {
+            let edges = self.trie.edges(index);
+            e.usize(edges.len())?;
+            for &(character, child) in edges {
                 e.char(character)?;
-                e.usize(child)?;
+                e.usize(child as usize)?;
             }
-            e.bool(node.weights.is_some())?;
-            if let Some(weights) = &node.weights {
+            let weights = self.trie.weights(index);
+            e.bool(weights.is_some())?;
+            if let Some(weights) = weights {
                 e.bytes(weights.values.as_slice())?;
                 e.origin(weights.origin)?;
             }
@@ -151,7 +202,12 @@ impl State {
         if count == 0 {
             return d.fail("hyphenation trie has no root");
         }
+        // There are exactly count - 1 edges. The old node budget covers
+        // both arrays. Keep charging the original per-node and per-edge sizes.
+        const SPARE: usize = size_of::<Node>() - size_of::<Node<u32>>() - size_of::<Edge>();
         let mut nodes = d.vector(count)?;
+        let mut edges = d.vector(count - 1)?;
+        d.claim(count * SPARE + size_of::<Edge>())?;
         // Appended children always follow their parent. Retain that invariant
         // and one incoming edge per node, proving acyclicity without recursion.
         // Low seven bits hold depth; the other two flags retain leading and
@@ -168,7 +224,7 @@ impl State {
             if (depth > MAX_WORD && edge_count != 0) || edge_count > count - index - 1 {
                 return d.fail("hyphenation trie exceeds its word bound");
             }
-            let mut edges = d.vector(edge_count)?;
+            d.claim(edge_count * size_of::<(char, usize)>())?;
             let mut previous = None;
             for _ in 0..edge_count {
                 let character = d.character_code()?;
@@ -188,7 +244,7 @@ impl State {
                         0
                     }
                     | if character == '\0' { 256 } else { 0 };
-                edges.push((character, child));
+                edges.push((character, child as u32));
                 previous = Some(character);
             }
             let weights = if d.bool()? {
@@ -220,7 +276,10 @@ impl State {
             } else {
                 None
             };
-            nodes.push(Node { edges, weights });
+            nodes.push(Node {
+                edges: edges.len() as u32,
+                weights,
+            });
         }
         let count = d.count(MAX_EXCEPTIONS, 37)?;
         let buckets = if count == 0 {
@@ -278,7 +337,7 @@ impl State {
         }
         let saved_codes = Self::decode_saved_codes(d)?;
         Ok(Self {
-            nodes: Rc::new(nodes),
+            trie: Rc::new(Trie::Decoded { nodes, edges }),
             exceptions,
             saved_codes,
             patterns,
@@ -307,25 +366,23 @@ impl State {
     }
 
     fn child(&self, parent: usize, character: char) -> Option<usize> {
-        let edges = &self.nodes[parent].edges;
+        let edges = self.trie.edges(parent);
         edges
             .binary_search_by_key(&character, |&(character, _)| character)
             .ok()
-            .map(|index| edges[index].1)
+            .map(|index| edges[index].1 as usize)
     }
 
     fn insert_edge(&mut self, parent: usize, character: char) -> Result<usize, &'static str> {
-        let slot = match self.nodes[parent]
-            .edges
-            .binary_search_by_key(&character, |&(character, _)| character)
-        {
-            Ok(index) => return Ok(self.nodes[parent].edges[index].1),
+        let edges = self.trie.edges(parent);
+        let slot = match edges.binary_search_by_key(&character, |&(character, _)| character) {
+            Ok(index) => return Ok(edges[index].1 as usize),
             Err(index) => index,
         };
-        if self.nodes.len() >= MAX_TRIE_NODES {
+        if self.trie.len() >= MAX_TRIE_NODES {
             return Err("hyphenation trie node limit exceeded (1000000 nodes)");
         }
-        let nodes = Rc::make_mut(&mut self.nodes);
+        let nodes = Rc::make_mut(&mut self.trie).building();
         nodes
             .try_reserve(1)
             .map_err(|_| "unable to allocate hyphenation trie node")?;
@@ -335,7 +392,7 @@ impl State {
             .map_err(|_| "unable to allocate hyphenation trie edge")?;
         let child = nodes.len();
         nodes.push(Node::default());
-        nodes[parent].edges.insert(slot, (character, child));
+        nodes[parent].edges.insert(slot, (character, child as u32));
         Ok(child)
     }
 }
@@ -366,7 +423,7 @@ impl TexEngine<'_> {
     pub fn hyphenation_statistics(&self) -> (usize, usize, usize) {
         (
             self.hyphenation.patterns,
-            self.hyphenation.nodes.len(),
+            self.hyphenation.trie.len(),
             self.hyphenation.exceptions.len(),
         )
     }
@@ -462,7 +519,7 @@ impl TexEngine<'_> {
                     break;
                 };
                 node = child;
-                if let Some(weights) = &self.hyphenation.nodes[node].weights {
+                if let Some(weights) = self.hyphenation.trie.weights(node) {
                     for (offset, &weight) in weights.values.as_slice().iter().enumerate() {
                         if weight > scores[start + offset] {
                             scores[start + offset] = weight;
@@ -686,9 +743,10 @@ impl TexEngine<'_> {
                 .insert_edge(node, character)
                 .map_err(|message| self.source_map.error(origin, message))?;
         }
-        let previous = self.hyphenation.nodes[node]
-            .weights
-            .as_ref()
+        let previous = self
+            .hyphenation
+            .trie
+            .weights(node)
             .map(|weights| weights.origin);
         if let Some(previous) = previous {
             self.recover_pattern_error(PatternError::Duplicate { origin, previous }, delimiter)?;
@@ -703,7 +761,7 @@ impl TexEngine<'_> {
             (Some(_), None) => self.hyphenation.patterns -= 1,
             _ => {}
         }
-        Rc::make_mut(&mut self.hyphenation.nodes)[node].weights = weights;
+        Rc::make_mut(&mut self.hyphenation.trie).building()[node].weights = weights;
         Ok(())
     }
 }

@@ -176,6 +176,7 @@ impl Node {
     }
 }
 
+#[derive(Clone)]
 struct Stack {
     page_start: bool,
     initial: Value,
@@ -183,12 +184,13 @@ struct Stack {
     form: ColorState,
 }
 
+#[derive(Clone)]
 struct ColorState {
     current: Value,
     saved: Vec<Value>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::tex) struct Stacks {
     stacks: Vec<Stack>,
     work: usize,

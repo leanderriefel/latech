@@ -210,7 +210,12 @@ current session keeps its loaded bundle.
 Keep the originals. Browsers can evict site data or limit storage in private
 windows. If storage fills up, forget an older copy or keep using local files.
 
-To reuse a profile 2 bundle, upgrade its snapshot with `latech upgrade-format`
+The current WASM reader accepts version 5 and 6 snapshots with replay
+profile 3. To use the faster checksum,
+[migrate the snapshot](NATIVE-FORMAT.md#migrate-a-version-5-snapshot)
+and load the updated bundle. Save it again to keep a copy in IndexedDB.
+
+To reuse a replay profile 2 bundle, upgrade its snapshot with `latech upgrade-format`
 and replace the `.ltf` file before selecting the bundle in Workbench. See
 [the saved-format upgrade instructions](NATIVE-FORMAT.md#reuse-a-profile-2-snapshot).
 

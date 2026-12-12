@@ -38,6 +38,10 @@ impl ExpansionTraces {
         self.0.iter()
     }
 
+    pub(crate) fn freeze_format(&mut self) {
+        self.0.freeze_format();
+    }
+
     pub(crate) fn decode_budget(count: usize) -> usize {
         interned::Arena::decode_budget(count)
     }

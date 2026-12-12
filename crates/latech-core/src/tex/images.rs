@@ -2,11 +2,10 @@ use super::boxes::BoxNode;
 use super::dimensions::MAX_DIMENSION;
 use super::parameters::PDF_IMAGE_RESOLUTION;
 use super::pdf_objects::{Object, ShippedPdfObject};
-use super::shipout::PendingForm;
+use super::shipout::{PendingForm, ShippedForms};
 use super::{CatCode, Key, Meaning, Primitive, TexEngine, TexTokenKind};
 use crate::pdf_input::{ImageAttributes, PageBox, PageRequest, PdfInput};
 use crate::{BinaryInputSource, BinarySource, CompileError, Origin, RasterImage, SourceImage};
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -55,6 +54,7 @@ enum LoadedImage {
     Pdf(Box<PdfInput>),
 }
 
+#[derive(Clone)]
 pub(super) enum Registration {
     Graphic(Rc<RegisteredImage>),
     Object(Object),
@@ -73,6 +73,7 @@ pub(super) struct State {
     // Keep unshipped boxes outside reference nodes so a long chain of unused
     // forms cannot build a recursive ownership tree.
     pending_forms: HashMap<usize, PendingForm>,
+    pub(super) shipped_forms: ShippedForms,
     loaded: HashMap<String, LoadedImage>,
     decoded_bytes: usize,
     last_pages: u32,
@@ -81,6 +82,32 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn clone_for_preamble(&self) -> Option<Self> {
+        let mut loaded = HashMap::with_capacity(self.loaded.len());
+        for (path, image) in &self.loaded {
+            let LoadedImage::Raster(image) = image else {
+                return None;
+            };
+            loaded.insert(path.clone(), LoadedImage::Raster(image.clone()));
+        }
+        Some(Self {
+            last_id: self.last_id,
+            registered: self.registered.clone(),
+            last_link: self.last_link,
+            shipped_objects: self.shipped_objects.clone(),
+            font_attributes: self.font_attributes.clone(),
+            object_tokens: self.object_tokens,
+            last_object: self.last_object,
+            pending_forms: self.pending_forms.clone(),
+            shipped_forms: self.shipped_forms.clone(),
+            loaded,
+            decoded_bytes: self.decoded_bytes,
+            last_pages: self.last_pages,
+            last_image: self.last_image,
+            last_form: self.last_form,
+        })
+    }
+
     pub(super) fn integer(&self, integer: ImageInteger) -> i64 {
         match integer {
             ImageInteger::Last => self.last_image as i64,
@@ -111,22 +138,17 @@ impl State {
             .ok()
     }
 
-    pub(super) fn take_form(&mut self, index: usize) -> Option<(Rc<RegisteredImage>, PendingForm)> {
-        let (_, Registration::Graphic(image)) = self.registered.get(index)? else {
-            return None;
-        };
-        let value = self.pending_forms.remove(&index)?;
-        Some((Rc::clone(image), value))
+    pub(super) fn take_form(&mut self, index: usize) -> Option<PendingForm> {
+        self.pending_forms.remove(&index)
     }
 }
 
 #[derive(Debug)]
 enum Graphic {
     Image(SourceImage),
-    Form {
-        index: usize,
-        shipped: OnceCell<Rc<super::ShippedForm>>,
-    },
+    // A reference can live in a box shared across passes. Its first shipout
+    // and all deferred effects belong to the executing pass.
+    Form(usize),
 }
 
 #[derive(Debug)]
@@ -139,27 +161,20 @@ pub(crate) struct RegisteredImage {
 
 impl RegisteredImage {
     pub(super) fn is_form(&self) -> bool {
-        matches!(self.graphic, Graphic::Form { .. })
+        matches!(self.graphic, Graphic::Form(_))
     }
 
-    pub(super) fn pending_form(&self) -> Option<usize> {
-        match &self.graphic {
-            Graphic::Form { index, shipped } if shipped.get().is_none() => Some(*index),
-            _ => None,
+    pub(super) fn form_index(&self) -> Option<usize> {
+        match self.graphic {
+            Graphic::Form(index) => Some(index),
+            Graphic::Image(_) => None,
         }
     }
 
-    pub(super) fn finish_form(&self, form: super::ShippedForm) {
-        let Graphic::Form { shipped, .. } = &self.graphic else {
-            unreachable!("only a pending PDF form can ship")
-        };
-        shipped.set(Rc::new(form)).expect("PDF form shipped twice");
-    }
-
-    pub(super) fn shipped(&self) -> Option<SourceImage> {
+    pub(super) fn shipped(&self, forms: &ShippedForms) -> Option<SourceImage> {
         match &self.graphic {
             Graphic::Image(image) => Some(image.clone()),
-            Graphic::Form { shipped, .. } => shipped.get().cloned().map(SourceImage::Form),
+            Graphic::Form(index) => forms.get(index).cloned().map(SourceImage::Form),
         }
     }
 
@@ -174,7 +189,7 @@ impl TexEngine<'_> {
             let Registration::Graphic(image) = entry else {
                 return None;
             };
-            Some((*id, image.shipped()?))
+            Some((*id, image.shipped(&self.images.shipped_forms)?))
         })
     }
 
@@ -290,10 +305,7 @@ impl TexEngine<'_> {
         self.images.registered.push((
             id,
             Registration::Graphic(Rc::new(RegisteredImage {
-                graphic: Graphic::Form {
-                    index,
-                    shipped: OnceCell::new(),
-                },
+                graphic: Graphic::Form(index),
                 width: value.width,
                 height: value.height,
                 depth: value.depth,
@@ -304,8 +316,8 @@ impl TexEngine<'_> {
             PendingForm {
                 value,
                 origin,
-                attributes: attributes.into_boxed_slice(),
-                resources: resources.into_boxed_slice(),
+                attributes: attributes.into(),
+                resources: resources.into(),
             },
         );
         self.images.last_form = id;

@@ -104,6 +104,8 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn finish_input_scope(&mut self) -> Result<(), CompileError> {
         let file = self.input_nesting.files.pop().expect("file input scope");
         if let Some(parent) = self.input_nesting.files.last_mut() {

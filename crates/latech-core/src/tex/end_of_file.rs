@@ -29,7 +29,7 @@ enum FileEnd {
     SyntheticLine,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct State {
     files: Vec<FileEnd>,
     disabled: bool,

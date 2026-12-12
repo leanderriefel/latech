@@ -7,7 +7,7 @@ use super::CaptureProfile;
 
 const MAGIC: &[u8; 8] = b"LTFMT\0\r\n";
 const LEGACY_WIRE_VERSION: u32 = 4;
-const WIRE_VERSION: u32 = 5;
+const WIRE_VERSION: u32 = 6;
 
 // All ready snapshots replay with the current runtime. The capture profile
 // still determines the decoder's state invariants and records its history.
@@ -112,7 +112,7 @@ pub(super) fn read(
             LEGACY_REPLAY_PROFILE,
             OpcodeOrder::LegacyV4,
         ),
-        WIRE_VERSION => (header.u32()?, header.u32()?, OpcodeOrder::Durable),
+        5 | WIRE_VERSION => (header.u32()?, header.u32()?, OpcodeOrder::Durable),
         _ => return header.fail("unsupported native format version"),
     };
     let producer: [u8; 32] = header.raw(32)?.try_into().expect("fixed length");
@@ -134,12 +134,12 @@ pub(super) fn read(
         return header.fail("native format payload length mismatch");
     }
     let payload = header.raw(length)?;
-    let prefix = if version == LEGACY_WIRE_VERSION {
-        &[]
-    } else {
-        &bytes[..CHECKSUM_OFFSET]
+    let actual = match version {
+        LEGACY_WIRE_VERSION => legacy_checksum(&[], payload),
+        5 => legacy_checksum(&bytes[..CHECKSUM_OFFSET], payload),
+        _ => checksum(&bytes[..CHECKSUM_OFFSET], payload),
     };
-    if checksum(prefix, payload) != expected {
+    if actual != expected {
         return header.fail("native format checksum mismatch");
     }
     let capture = match capture {
@@ -182,8 +182,71 @@ pub(super) fn read(
     ))
 }
 
-/// Detect accidental corruption of the envelope and payload.
+/// MurmurHash3_x64_128 with seed zero, in little-endian lane order.
 fn checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
+    fn lanes(block: &[u8; 16]) -> (u64, u64) {
+        const C1: u64 = 0x87c37b91114253d5;
+        const C2: u64 = 0x4cf5ad432745937f;
+        let lo = u64::from_le_bytes(block[..8].try_into().expect("low lane"));
+        let hi = u64::from_le_bytes(block[8..].try_into().expect("high lane"));
+        (
+            lo.wrapping_mul(C1).rotate_left(31).wrapping_mul(C2),
+            hi.wrapping_mul(C2).rotate_left(33).wrapping_mul(C1),
+        )
+    }
+
+    fn finish(mut word: u64) -> u64 {
+        word = (word ^ (word >> 33)).wrapping_mul(0xff51afd7ed558ccd);
+        word = (word ^ (word >> 33)).wrapping_mul(0xc4ceb9fe1a85ec53);
+        word ^ (word >> 33)
+    }
+
+    // Complete the block crossing the checksum field without copying the payload.
+    let mut start = [0; CHECKSUM_OFFSET.next_multiple_of(16)];
+    let (head, rest) = payload.split_at(payload.len().min(start.len() - CHECKSUM_OFFSET));
+    start[..CHECKSUM_OFFSET].copy_from_slice(prefix);
+    start[CHECKSUM_OFFSET..][..head.len()].copy_from_slice(head);
+    let mut a = 0u64;
+    let mut b = 0u64;
+    for bytes in [&start[..CHECKSUM_OFFSET + head.len()], rest] {
+        let (blocks, tail) = bytes.as_chunks::<16>();
+        for block in blocks {
+            let (lo, hi) = lanes(block);
+            a = (a ^ lo)
+                .rotate_left(27)
+                .wrapping_add(b)
+                .wrapping_mul(5)
+                .wrapping_add(0x52dce729);
+            b = (b ^ hi)
+                .rotate_left(31)
+                .wrapping_add(a)
+                .wrapping_mul(5)
+                .wrapping_add(0x38495ab5);
+        }
+        if !tail.is_empty() {
+            let mut last = [0; 16];
+            last[..tail.len()].copy_from_slice(tail);
+            let (lo, hi) = lanes(&last);
+            a ^= lo;
+            b ^= hi;
+        }
+    }
+    let length = (prefix.len() + payload.len()) as u64;
+    a ^= length;
+    b ^= length;
+    a = a.wrapping_add(b);
+    b = b.wrapping_add(a);
+    a = finish(a);
+    b = finish(b);
+    a = a.wrapping_add(b);
+    b = b.wrapping_add(a);
+    let mut output = [0; 16];
+    output[..8].copy_from_slice(&a.to_le_bytes());
+    output[8..].copy_from_slice(&b.to_le_bytes());
+    output
+}
+
+fn legacy_checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
     let mut a = 0xcbf29ce484222325u64;
     let mut b = 0x84222325cbf29ce4u64;
     for bytes in [prefix, payload] {

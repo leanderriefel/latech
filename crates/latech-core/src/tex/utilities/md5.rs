@@ -9,9 +9,10 @@ use crate::{BinaryInputSource, BinarySource, CompileError, Origin};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in super::super) struct FileDigests(HashMap<String, FileDigest>);
 
+#[derive(Clone)]
 struct FileDigest {
     input: Rc<[u8]>,
     sum: [u8; 16],

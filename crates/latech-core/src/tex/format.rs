@@ -36,7 +36,7 @@ pub struct TexFormat {
     ascii_catcodes: [CatCode; 128],
     unicode_catcodes: HashMap<char, CatCode>,
     source_map: SourceMap,
-    name_ids: HashMap<String, u32>,
+    name_ids: HashMap<Rc<str>, u32>,
     bindings: bindings::Bindings,
     counts: HashMap<u16, i64>,
     next_count: u16,
@@ -119,12 +119,9 @@ impl TexFormat {
                 self.source_map
                     .error(self.dump_origin, "format source address space overflow")
             })?;
-        // Construction refreshes the clock and gives every transient subsystem
-        // its normal empty state. No bootstrap source is executed here.
-        let mut engine = TexEngine::from_source_text(source.text);
+        let mut engine = TexEngine::empty_job(source.text, self.runtime.format_job());
         engine.input_mode = self.input_mode;
         engine.input_mode_locked = true;
-        engine.runtime = self.runtime.format_job();
         let clock = engine.runtime.job_clock_values();
         engine.characters = self.characters.clone();
         engine.fonts = self.fonts.clone_for_format();
@@ -259,6 +256,7 @@ impl TexEngine<'_> {
         })?;
         self.check_format_boundary(origin)?;
         let mut source_map = self.source_map.clone();
+        source_map.expansions.freeze_format();
         source_map.checksum_sources.clear();
         source_map.generated_files.clear();
         source_map.warnings.clear();

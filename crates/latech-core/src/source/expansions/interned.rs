@@ -4,6 +4,7 @@ use super::{
 };
 use std::hash::{BuildHasher, RandomState};
 use std::mem::size_of;
+use std::sync::Arc;
 
 const BLOCK_LEN: usize = u64::BITS as usize;
 // Keep snapshot decoding and small jobs on the original two-row layout.
@@ -31,6 +32,7 @@ const _: () = assert!(MAX_TRACE_BYTES / size_of::<PackedDefinition>() < 1 << 24)
 
 #[derive(Default, Clone)]
 pub(super) struct Arena {
+    format_compact: Option<Arc<Vec<CompactTrace>>>,
     compact: Vec<CompactTrace>,
     full: Vec<FullTrace>,
     blocks: Vec<TraceBlock>,
@@ -42,8 +44,20 @@ pub(super) struct Arena {
 }
 
 impl Arena {
+    pub(super) fn freeze_format(&mut self) {
+        debug_assert!(self.format_compact.is_none() && self.repeated.is_empty());
+        if !self.compact.is_empty() {
+            self.compact.shrink_to_fit();
+            self.format_compact = Some(Arc::new(std::mem::take(&mut self.compact)));
+        }
+    }
+
+    fn format_rows(&self) -> &[CompactTrace] {
+        self.format_compact.as_deref().map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn len(&self) -> usize {
-        self.compact.len() + self.full.len() + self.repeated.len()
+        self.format_rows().len() + self.compact.len() + self.full.len() + self.repeated.len()
     }
 
     pub(super) fn get(&self, index: usize) -> Option<ExpansionTrace> {
@@ -67,6 +81,11 @@ impl Arena {
             DefinitionIndex::slots_for(count),
             0,
         ])
+        .saturating_add(if count == 0 {
+            0
+        } else {
+            size_of::<Vec<CompactTrace>>() + 2 * size_of::<usize>()
+        })
         .min(MAX_TRACE_BYTES)
     }
 
@@ -225,7 +244,10 @@ impl Arena {
         {
             return Ok(());
         }
-        let desired = capacity_plan(current, needed, budget)?;
+        let available = budget
+            .checked_sub(std::mem::size_of_val(self.format_rows()))
+            .ok_or_else(|| limit_error(budget))?;
+        let desired = capacity_plan(current, needed, available).map_err(|_| limit_error(budget))?;
         let [
             compact,
             full,
@@ -247,7 +269,7 @@ impl Arena {
         self.repeated.shrink_to(repeated);
         self.repeat_masks.shrink_to(repeat_masks);
         let retained = self.capacities(lookup);
-        if storage_bytes(std::array::from_fn(|i| desired[i].max(retained[i]))) > budget {
+        if storage_bytes(std::array::from_fn(|i| desired[i].max(retained[i]))) > available {
             return Err(limit_error(budget));
         }
         grow(&mut self.compact, compact)?;
@@ -284,10 +306,14 @@ impl Arena {
             let repeated_before =
                 block.repeated_before as usize + (mask & (bit - 1)).count_ones() as usize;
             let compact_before = index - full_before - repeated_before;
-            let entry = if mask & bit == 0 {
-                self.compact[compact_before]
+            let saved = self.format_rows();
+            let entry = if let Some(&entry) = saved.get(compact_before) {
+                entry
+            } else if mask & bit == 0 {
+                self.compact[compact_before - saved.len()]
             } else {
-                self.repeated[repeated_before].unpack(&self.compact[..compact_before])
+                // Repeated calls start beyond the format limit and only anchor to job rows.
+                self.repeated[repeated_before].unpack(&self.compact[..compact_before - saved.len()])
             };
             entry.unpack(index as u32)
         } else {
@@ -354,11 +380,12 @@ fn capacity_plan(
     Ok(next)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct DefinitionIndex {
     slots: Vec<u32>,
     sites: Vec<u32>,
     hash: RandomState,
+    recent: [u32; 32],
 }
 
 fn site_slot(call: PackedOrigin, name: u32) -> usize {
@@ -397,11 +424,19 @@ impl DefinitionIndex {
         }
     }
 
-    fn find(&self, traces: &Arena, key: DefinitionKey) -> Option<u32> {
+    fn find(&mut self, traces: &Arena, key: DefinitionKey) -> Option<u32> {
         if self.slots.is_empty() {
             return None;
         }
-        self.slots[self.slot(traces, key)].checked_sub(1)
+        let slot = key.definition.name as usize % self.recent.len();
+        if let Some(id) = self.recent[slot].checked_sub(1)
+            && traces.definition_key(id) == key
+        {
+            return Some(id);
+        }
+        let stored = self.slots[self.slot(traces, key)];
+        self.recent[slot] = stored;
+        stored.checked_sub(1)
     }
 
     fn insert(&mut self, traces: &Arena, key: DefinitionKey, id: u32) {

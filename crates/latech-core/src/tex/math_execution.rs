@@ -137,6 +137,18 @@ fn math_activities<'a>(
 }
 
 impl State {
+    pub(super) fn clone_for_preamble(&self) -> Option<Self> {
+        if !self.frames.is_empty() || self.equation.is_some() || !self.suspended.is_empty() {
+            return None;
+        }
+        Some(Self {
+            nodes: self.nodes,
+            display: self.display,
+            display_line: self.display_line.clone(),
+            ..Self::default()
+        })
+    }
+
     pub(super) fn activities(&self) -> impl Iterator<Item = Activity<'_>> {
         math_activities(&self.frames, self.display, self.equation.as_ref())
     }
@@ -156,6 +168,7 @@ impl State {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct SuspendedMath(usize);
 
 /// A suspended math nest retains its lists and node budget while its child

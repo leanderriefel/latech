@@ -43,6 +43,7 @@ impl PdfStreamCompression {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct OutputLock {
     // An unset register reads as zero while retaining the legacy host choice.
     selected: Option<i64>,

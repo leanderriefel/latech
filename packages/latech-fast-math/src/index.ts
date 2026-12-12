@@ -652,7 +652,7 @@ class MacroExpander {
       this.charge(next.text.length, next.position);
       if (next.text !== delimiter[i]!.text) return false;
     }
-    this.pending.length -= delimiter.length;
+    for (let i = 0; i < delimiter.length; i++) this.pending.pop();
     return true;
   }
 

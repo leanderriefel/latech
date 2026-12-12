@@ -1,6 +1,6 @@
 use std::{
-    collections::HashMap, env, error::Error, ffi::OsString, fs, hint::black_box, path::PathBuf,
-    process::ExitCode, time::Instant,
+    env, error::Error, ffi::OsString, fs, hint::black_box, path::PathBuf, process::ExitCode,
+    time::Instant,
 };
 
 use latech_core::{
@@ -141,7 +141,7 @@ fn report_messages<'a>(
     // SourceFile addresses stable; paths can name multiple generated snapshots.
     const MAX_INDEX_BYTES: usize = 4 * 1024 * 1024;
     const MAX_INDEX_FILES: usize = 64;
-    let mut indexes: HashMap<_, LineIndex<'_>> = HashMap::new();
+    let mut indexes: Vec<(_, LineIndex<'_>)> = Vec::new();
     let mut index_bytes = 0;
     for (error, kind) in messages {
         for (span, label, message) in std::iter::once((error.span, kind, error.message.as_str()))
@@ -155,16 +155,22 @@ fn report_messages<'a>(
         {
             let location = map.locate_display(span).and_then(|(file, span)| {
                 let key = std::ptr::from_ref(file);
-                let position = if let Some(index) = indexes.get(&key) {
-                    index.position(span.start)
+                let position = if let Some(slot) = indexes.iter().position(|(id, _)| *id == key) {
+                    indexes[..=slot].rotate_right(1);
+                    indexes[0].1.position(span.start)
                 } else {
                     let index = LineIndex::new(&file.text);
                     let position = index.position(span.start);
                     let bytes = index.storage_bytes();
-                    // Oversized or excess snapshots remain transient, as before.
-                    if indexes.len() < MAX_INDEX_FILES && bytes <= MAX_INDEX_BYTES - index_bytes {
+                    if bytes <= MAX_INDEX_BYTES {
+                        while indexes.len() == MAX_INDEX_FILES
+                            || bytes > MAX_INDEX_BYTES - index_bytes
+                        {
+                            let (_, oldest) = indexes.pop().expect("a full cache has entries");
+                            index_bytes -= oldest.storage_bytes();
+                        }
                         index_bytes += bytes;
-                        indexes.insert(key, index);
+                        indexes.insert(0, (key, index));
                     }
                     position
                 };

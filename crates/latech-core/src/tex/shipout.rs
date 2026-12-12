@@ -1,7 +1,7 @@
 //! Positioned source-page contents, without font substitution or special interpretation.
 use super::boxes::{BoxKind, BoxNode, GlueKind, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
-use super::page::ShippedPage;
+use super::page::{ShipoutEffects, ShippedPage};
 use super::pdf_graphics::{PdfColor, PdfGraphicsOperand, PdfGraphicsOperation, PdfLiteral};
 use super::{PdfStreamCompression, ShippedSpecial, TexToken};
 use crate::pdf_objects::PdfEntries;
@@ -14,12 +14,15 @@ pub(super) const MAX_FORM_DEPTH: usize = 32;
 
 // Form operands expand at registration, but printing control sequences
 // depends on the escape character and category codes at first shipout.
+#[derive(Clone)]
 pub(super) struct PendingForm {
     pub(super) value: Rc<TexBox>,
     pub(super) origin: Origin,
-    pub(super) attributes: Box<[TexToken]>,
-    pub(super) resources: Box<[TexToken]>,
+    pub(super) attributes: Rc<[TexToken]>,
+    pub(super) resources: Rc<[TexToken]>,
 }
+
+pub(super) type ShippedForms = std::collections::HashMap<usize, Rc<ShippedForm>>;
 
 /// One reusable PDF form, with coordinates relative to the captured box's top left.
 pub struct ShippedForm {
@@ -50,9 +53,8 @@ impl ShippedForm {
 
     pub(super) fn from_box(
         form: &PendingForm,
-        specials: &[ShippedSpecial],
-        colors: &[PdfColor],
-        deferred_literals: &[PdfLiteral],
+        effects: &ShipoutEffects,
+        forms: &ShippedForms,
         pdf_stream_compression: PdfStreamCompression,
         pdf_attributes: Option<PdfEntries>,
         pdf_resources: Option<PdfEntries>,
@@ -60,9 +62,10 @@ impl ShippedForm {
         let value = &form.value;
         let items = Walker::layout(
             value,
-            specials,
-            colors,
-            deferred_literals,
+            &effects.specials,
+            &effects.colors,
+            &effects.deferred_literals,
+            forms,
             PdfColor::default(),
         )?;
         // A form can also refer to another form that has already shipped.
@@ -190,6 +193,7 @@ impl ShippedPage {
             self.specials(),
             &self.colors,
             &self.deferred_literals,
+            &self.forms,
             self.initial_color.clone(),
         )
     }
@@ -253,6 +257,7 @@ impl ListCoordinates {
 }
 
 struct Walker<'a> {
+    forms: &'a ShippedForms,
     specials: &'a [ShippedSpecial],
     items: Vec<ShippedItem>,
     special: usize,
@@ -266,9 +271,11 @@ impl Walker<'_> {
         specials: &[ShippedSpecial],
         colors: &[PdfColor],
         deferred_literals: &[PdfLiteral],
+        forms: &ShippedForms,
         initial_color: PdfColor,
     ) -> Result<Vec<ShippedItem>, ShippedLayoutError> {
         let mut walker = Walker {
+            forms,
             specials,
             items: Vec::new(),
             special: 0,
@@ -391,7 +398,7 @@ impl Walker<'_> {
                         self.push(
                             ShippedItem::Image {
                                 image: image
-                                    .shipped()
+                                    .shipped(self.forms)
                                     .ok_or_else(|| fail(*origin, "PDF form has not shipped"))?,
                                 x_sp: if horizontal { pen } else { x },
                                 y_sp: if horizontal {

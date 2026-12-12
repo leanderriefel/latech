@@ -37,6 +37,12 @@ pub(super) struct State {
     tails: Vec<Tail>,
 }
 
+impl State {
+    pub(super) fn is_empty(&self) -> bool {
+        self.tails.is_empty()
+    }
+}
+
 impl TexEngine<'_> {
     fn alignment_tail_owner(&self) -> Owner {
         let anchor = |nodes: &[BoxNode]| match nodes.last() {

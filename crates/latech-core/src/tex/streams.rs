@@ -15,6 +15,7 @@ const MAX_READ_TOKENS: usize = 262_144;
 const MAX_OUTPUT_FILES: usize = 256;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(Clone)]
 pub(super) enum WriteEnd {
     Closing(Origin),
     Marker,
@@ -93,6 +94,7 @@ impl Command {
     }
 }
 
+#[derive(Clone)]
 struct ReadStream {
     source: usize,
     cursor: usize,
@@ -100,6 +102,7 @@ struct ReadStream {
     staged_file: Option<usize>,
 }
 
+#[derive(Clone)]
 pub(super) struct ReadContext {
     pub(super) index: usize,
     pub(super) start: usize,
@@ -111,13 +114,14 @@ pub(super) struct ReadContext {
     pub(super) pseudo_input: Option<Box<super::pseudo_input::Input>>,
 }
 
+#[derive(Clone)]
 struct OutputFile {
     path: String,
     text: String,
     origin: Origin,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct State {
     inputs: [Option<ReadStream>; 16],
     pub(super) read_context: Option<ReadContext>,

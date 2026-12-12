@@ -146,13 +146,14 @@ pub(super) enum NoticeKind {
     Input(u8),
 }
 
+#[derive(Clone)]
 pub(super) struct QueuedNotice {
     pub(super) kind: NoticeKind,
     pub(super) origin: Origin,
     pub(super) diagnostic: CompileError,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ExecutionNotices {
     pending: Vec<QueuedNotice>,
     drained: usize,
@@ -284,6 +285,27 @@ impl ExecutionNotices {
 }
 
 impl State {
+    pub(super) fn clone_for_preamble(&self) -> Self {
+        let mut state = self.clone_for_format();
+        state.notices = self.notices.clone();
+        // push_input joins file names while there is space on the last log line.
+        if let Some(last) = state.notices.pending.last_mut()
+            && matches!(last.kind, NoticeKind::Input(_))
+        {
+            let capacity = self
+                .notices
+                .pending
+                .last()
+                .unwrap()
+                .diagnostic
+                .message
+                .capacity();
+            let text = &mut last.diagnostic.message;
+            text.reserve_exact(capacity - text.len());
+        }
+        state
+    }
+
     pub(super) fn notice_count(&self) -> usize {
         self.notices.drained + self.notices.pending.len()
     }
@@ -1245,6 +1267,8 @@ impl TexEngine<'_> {
             .collect()
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn finish_latex(
         &mut self,
         resource: usize,

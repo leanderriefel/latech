@@ -115,6 +115,7 @@ pub(super) struct InsertionActivity {
     pub(super) split: Option<usize>,
 }
 
+#[derive(Clone)]
 struct InsertionClass {
     height: i64,
     last: Option<usize>,
@@ -153,6 +154,7 @@ impl From<CompileError> for PumpError {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct State {
     page: Vec<BoxNode>,
     pending: VecDeque<BoxNode>,

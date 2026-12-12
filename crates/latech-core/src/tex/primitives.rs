@@ -813,7 +813,7 @@ impl TexEngine<'_> {
 
     fn extra_counter_index(&self, name: &str, origin: Origin) -> Result<u16, CompileError> {
         self.name_ids
-            .get(&format!("c@{name}"))
+            .get(format!("c@{name}").as_str())
             .and_then(|id| self.count_meaning(TexTokenKind::Control(*id)))
             .ok_or_else(|| {
                 self.source_map

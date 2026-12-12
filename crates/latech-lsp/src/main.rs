@@ -24,6 +24,7 @@ use latech_lsp_wire::{
 #[macro_use]
 mod json;
 mod compiler;
+mod interactive;
 mod protocol;
 mod semantic_tokens;
 mod server_transport;
@@ -1619,25 +1620,49 @@ impl SyntaxRegions {
     }
 }
 
-struct Document {
+struct Revision {
+    current: Mutex<bool>,
     text: Arc<str>,
     version: i32,
     syntax: SyntaxTree,
-    regions: SyntaxRegions,
     line_starts: Vec<usize>,
+    semantic_token_identity: Arc<()>,
+}
+
+struct Document {
+    revision: Arc<Revision>,
+    regions: SyntaxRegions,
     compiler_candidate: bool,
-    semantic_token_identity: Rc<()>,
     bibliography_overlay: Option<Rc<str>>,
     citation_syntax: OnceCell<CitationSyntax>,
     workspace_declarations: OnceCell<Arc<workspace::Declarations>>,
 }
 
+impl Drop for Document {
+    fn drop(&mut self) {
+        *self.revision.current.lock().expect("document revision") = false;
+    }
+}
+
+impl std::ops::Deref for Document {
+    type Target = Revision;
+
+    fn deref(&self) -> &Revision {
+        &self.revision
+    }
+}
+
 impl Document {
     fn new(text: String, version: i32) -> Self {
-        Self::with_language(text, version, false)
+        Self::with_language(text, version, false, Arc::new(()))
     }
 
-    fn with_language(text: String, version: i32, bibliography: bool) -> Self {
+    fn with_language(
+        text: String,
+        version: i32,
+        bibliography: bool,
+        semantic_token_identity: Arc<()>,
+    ) -> Self {
         let text: Arc<str> = text.into();
         let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
         let syntax = parse(if bibliography { "" } else { &text });
@@ -1645,13 +1670,16 @@ impl Document {
         let line_starts = line_starts(&text);
         let compiler_candidate = project::literal_article_candidate(&text, &syntax);
         Self {
-            text,
-            version,
-            syntax,
+            revision: Arc::new(Revision {
+                current: Mutex::new(true),
+                text,
+                version,
+                syntax,
+                line_starts,
+                semantic_token_identity,
+            }),
             regions,
-            line_starts,
             compiler_candidate,
-            semantic_token_identity: Rc::new(()),
             bibliography_overlay,
             citation_syntax: OnceCell::new(),
             workspace_declarations: OnceCell::new(),
@@ -1672,7 +1700,9 @@ impl Document {
         self.citation_syntax
             .get_or_init(|| self.syntax.citation_syntax(&self.text))
     }
+}
 
+impl Revision {
     /// Strict UTF-16 position conversion, including CRLF, lone CR and surrogate pairs.
     fn offset(&self, position: Position) -> Option<usize> {
         let start = *self.line_starts.get(usize::try_from(position.line).ok()?)?;
@@ -1792,6 +1822,7 @@ fn position_param(params: &Value) -> Option<Position> {
 
 fn apply_changes(
     document: &mut Document,
+    version: i32,
     changes: &[TextDocumentContentChangeEvent],
     max_bytes: usize,
 ) -> bool {
@@ -1824,18 +1855,12 @@ fn apply_changes(
             candidate = change.text.clone();
         }
     }
-    document.text = candidate.into();
-    document.workspace_declarations.take();
-    document.line_starts = line_starts(&document.text);
-    if let Some(overlay) = &mut document.bibliography_overlay {
-        *overlay = Rc::from(document.text.as_ref());
-    } else {
-        document.syntax = parse(&document.text);
-        document.regions = SyntaxRegions::new(&document.syntax);
-        document.citation_syntax = OnceCell::new();
-        document.compiler_candidate =
-            project::literal_article_candidate(&document.text, &document.syntax);
-    }
+    *document = Document::with_language(
+        candidate,
+        version,
+        document.is_bibliography(),
+        Arc::clone(&document.semantic_token_identity),
+    );
     true
 }
 
@@ -2216,7 +2241,7 @@ fn notification(
             let bibliography = project::is_bibliography(&uri, &doc.language_id);
             documents.insert(
                 uri.as_str().into(),
-                Document::with_language(doc.text, doc.version, bibliography),
+                Document::with_language(doc.text, doc.version, bibliography, Arc::new(())),
             );
             project.refresh(documents);
             project.refresh_citations(documents);
@@ -2244,11 +2269,15 @@ fn notification(
                 return Ok(());
             }
             let max_bytes = MAX_DOCUMENT_BYTES.min(MAX_OPEN_BYTES - (bytes - doc.text.len()));
-            if !apply_changes(doc, &params.content_changes, max_bytes) {
+            if !apply_changes(
+                doc,
+                params.text_document.version,
+                &params.content_changes,
+                max_bytes,
+            ) {
                 eprintln!("latech-lsp: rejected invalid edit batch for {uri:?}");
                 return Ok(());
             }
-            doc.version = params.text_document.version;
             project.refresh(documents);
             project.refresh_citations(documents);
             if let Some(document) = documents.get(uri.as_str()) {
@@ -2621,34 +2650,49 @@ fn workspace_edit(uri: &str, edits: Value) -> Value {
     json!({"changes": changes})
 }
 
-fn document_symbols(document: &Document) -> Value {
-    let symbols: Vec<_> = workspace::tex_declarations(&document.text, &document.syntax)
-        .filter_map(|(kind, span)| {
-            let range = document.range(span)?;
-            let name = &document.text[span.start..span.end];
-            Some(json!({"name": name, "kind": kind, "range": range, "selectionRange": range}))
-        })
-        .collect();
-    json!(symbols)
+fn document_symbols(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
+    Value::Array(
+        workspace::tex_declarations(&document.text, &document.syntax)
+            .take_while(|_| !cancelled())
+            .filter_map(|(kind, span)| {
+                let range = document.range(span)?;
+                let name = &document.text[span.start..span.end];
+                Some(json!({"name": name, "kind": kind, "range": range, "selectionRange": range}))
+            })
+            .collect(),
+    )
 }
 
-fn selection_ranges(document: &Document, positions: &[Position]) -> Option<Value> {
+fn selection_ranges(
+    document: &Revision,
+    positions: &[Position],
+    cancelled: &impl Fn() -> bool,
+) -> Option<Value> {
     const MAX_SELECTION_RANGES: usize = 64;
-    let mut selections = Vec::new();
+    let mut selections = Vec::with_capacity(positions.len());
+    let nodes = &document.syntax.nodes;
+    let root = document.range(nodes[document.syntax.root].span)?;
     for &position in positions {
+        if cancelled() {
+            return None;
+        }
         let offset = document.offset(position)?;
-        let node = document
-            .syntax
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.span.start <= offset && offset < node.span.end)
-            .min_by_key(|(_, node)| node.span.end - node.span.start)
-            .map(|(index, _)| index)
-            .unwrap_or(document.syntax.root);
+        let mut node = document.syntax.root;
+        loop {
+            let children = &nodes[node].children;
+            let index = children.partition_point(|&child| nodes[child].span.end <= offset);
+            let Some(&next) = children.get(index) else {
+                break;
+            };
+            if nodes[next].span.start > offset {
+                break;
+            }
+            node = next;
+        }
         let mut ranges = Vec::new();
         let mut current = Some(node);
         while let Some(index) = current
+            && index != document.syntax.root
             && ranges.len() < MAX_SELECTION_RANGES
         {
             let node = document.syntax.nodes.get(index)?;
@@ -2661,25 +2705,36 @@ fn selection_ranges(document: &Document, positions: &[Position]) -> Option<Value
         // Keep the root as the final parent even when the CST is much deeper.
         // Very deep recursive JSON values can exceed the native codec's limits
         // or the stack used when dropping the response.
-        let root = document.range(document.syntax.nodes.get(document.syntax.root)?.span)?;
         if ranges.last() != Some(&root) {
             ranges.push(root);
         }
         let mut parent: Option<Value> = None;
         for range in ranges.into_iter().rev() {
             parent = Some(match parent {
-                Some(parent) => json!({"range": range, "parent": parent}),
+                Some(parent) => {
+                    Value::object([("range".into(), range.to_json()), ("parent".into(), parent)])
+                        .expect("selection range object")
+                }
                 None => json!({"range": range}),
             });
         }
         selections.push(parent?);
     }
-    Some(json!(selections))
+    Some(Value::Array(selections))
 }
 
-fn folding_ranges(document: &Document) -> Value {
+fn folding_ranges(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
+    let line_at = |offset| {
+        document
+            .line_starts
+            .partition_point(|&start| start <= offset)
+            - 1
+    };
     let mut folds = Vec::<(u32, u32, Option<&str>)>::new();
     for node in &document.syntax.nodes {
+        if cancelled() {
+            return Value::Null;
+        }
         let kind = match node.kind {
             NodeKind::Group
             | NodeKind::MacroBody
@@ -2690,57 +2745,47 @@ fn folding_ranges(document: &Document) -> Value {
             NodeKind::Comment => Some("comment"),
             _ => continue,
         };
-        let (Some(start), Some(end)) = (
-            document.position(node.span.start),
-            document.position(node.span.end),
-        ) else {
-            continue;
-        };
-        let last = if end.character == 0 {
-            end.line.saturating_sub(1)
-        } else {
-            end.line
-        };
-        if last > start.line {
-            folds.push((start.line, last, kind));
+        let start = line_at(node.span.start);
+        let last = line_at(node.span.end.saturating_sub(1));
+        if last > start {
+            folds.push((start as u32, last as u32, kind));
         }
     }
-    let sections: Vec<_> = document
+    let sections = document
         .syntax
         .symbols
         .iter()
-        .filter(|symbol| symbol.kind == SymbolKind::Section)
-        .collect();
+        .rev()
+        .filter(|symbol| symbol.kind == SymbolKind::Section);
     let mut next_heading = Vec::new();
-    for section in sections.into_iter().rev() {
+    for section in sections {
+        if cancelled() {
+            return Value::Null;
+        }
         while next_heading
             .last()
             .is_some_and(|later: &&latech_core::SymbolOccurrence| later.level > section.level)
         {
             next_heading.pop();
         }
-        let Some(start) = document.position(section.span.start) else {
-            continue;
-        };
+        let start = line_at(section.span.start);
         let end = next_heading
             .last()
-            .and_then(|later| document.position(later.span.start))
-            .map(|p| p.line.saturating_sub(1))
-            .unwrap_or_else(|| {
-                document
-                    .position(document.text.len())
-                    .map_or(start.line, |p| p.line.saturating_sub(1))
-            });
-        if end > start.line {
-            folds.push((start.line, end, Some("region")));
+            .map_or(document.line_starts.len() - 1, |later| {
+                line_at(later.span.start)
+            })
+            .saturating_sub(1);
+        if end > start {
+            folds.push((start as u32, end as u32, Some("region")));
         }
         next_heading.push(section);
     }
     folds.sort_unstable();
     folds.dedup();
-    json!(
+    Value::Array(
         folds
             .into_iter()
+            .take_while(|_| !cancelled())
             .map(|(start, end, kind)| {
                 let mut value = json!({"startLine": start, "endLine": end});
                 if let Some(kind) = kind {
@@ -2752,7 +2797,7 @@ fn folding_ranges(document: &Document) -> Value {
                 }
                 value
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>(),
     )
 }
 
@@ -3005,7 +3050,6 @@ fn environment_argument(document: &Document, command: Span) -> Option<(&str, Spa
 fn handle_request(
     documents: &HashMap<String, Document>,
     project: &Project,
-    semantic_tokens: &mut semantic_tokens::Cache,
     versions: &VersionMap,
     request: Request,
 ) -> Response {
@@ -3026,18 +3070,6 @@ fn handle_request(
             Err(message) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, message),
         };
     }
-    let previous_result_id = if request.method == semantic_tokens::DELTA_METHOD {
-        let Some(result_id) = params.get("previousResultId").and_then(Value::as_str) else {
-            return Response::new_err(
-                request.id,
-                ErrorCode::InvalidParams as i32,
-                "missing or invalid previousResultId".into(),
-            );
-        };
-        Some(result_id)
-    } else {
-        None
-    };
     let Some(document) = project.document(documents, uri) else {
         return Response::new_ok(request.id, Value::Null);
     };
@@ -3075,21 +3107,6 @@ fn handle_request(
             position_param(params).map(|pos| project.prepare_rename(documents, uri, pos))
         }
         "textDocument/documentLink" => Some(project.document_links(document, uri)),
-        "textDocument/documentSymbol" => Some(document_symbols(document)),
-        "textDocument/selectionRange" => params
-            .get("positions")
-            .and_then(Value::as_array)
-            .and_then(|positions| {
-                positions
-                    .iter()
-                    .map(Position::decode)
-                    .collect::<Option<Vec<_>>>()
-            })
-            .and_then(|positions| selection_ranges(document, &positions)),
-        "textDocument/foldingRange" => Some(folding_ranges(document)),
-        "textDocument/semanticTokens/full" | semantic_tokens::DELTA_METHOD => {
-            Some(semantic_tokens.result(document, previous_result_id))
-        }
         "textDocument/codeAction" => params
             .get("range")
             .and_then(Range::decode)
@@ -3146,7 +3163,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut documents = HashMap::new();
     let mut project = Project::default();
     let mut workspace = workspace::Worker::new(output.clone());
-    let mut semantic_tokens = semantic_tokens::Cache::new(options.output.max_nodes);
+    let interactive = interactive::Worker::new(output.clone(), options.output.max_nodes);
     let versions: VersionMap = Arc::new(Mutex::new(VersionState::default()));
     let compiler_queue = CompileQueue::default();
     let compiler_versions = Arc::clone(&versions);
@@ -3204,9 +3221,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                     };
                     let cancelled_commands = commands.cancel_all();
                     let cancelled_searches = workspace.cancel_all();
+                    let cancelled_queries = interactive.cancel_all();
                     versions.lock().expect("version state lock").latest.clear();
                     compiler_queue.close();
-                    for response in cancelled_commands.into_iter().chain(cancelled_searches) {
+                    for response in cancelled_commands
+                        .into_iter()
+                        .chain(cancelled_searches)
+                        .chain(cancelled_queries)
+                    {
                         output.respond(response)?;
                     }
                     output.respond(Lifecycle::shutdown_result(request.id))?;
@@ -3228,6 +3250,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                             if let Err(response) = workspace.submit(&documents, request) {
                                 output.respond(response)?;
                             }
+                        } else if let Some(query) = interactive::Query::decode(&request) {
+                            if let Err(response) =
+                                interactive.submit(&documents, &mut project, request, query)
+                            {
+                                output.respond(response)?;
+                            }
                         } else {
                             project.refresh(&documents);
                             if project.citation_request_needs_refresh(
@@ -3238,17 +3266,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 project.refresh_citations(&documents);
                             }
                             output.respond(handle_request(
-                                &documents,
-                                &project,
-                                &mut semantic_tokens,
-                                &versions,
-                                request,
+                                &documents, &project, &versions, request,
                             ))?;
                         }
                     }
                     Message::Notification(message) => {
                         if message.method == "$/cancelRequest" {
                             if let Some(response) = commands.cancel(&message.params) {
+                                output.respond(response)?;
+                            }
+                            if let Some(response) = interactive.cancel(&message.params) {
                                 output.respond(response)?;
                             }
                             if let Some(response) = workspace.cancel(&message.params) {
@@ -3290,6 +3317,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // threads are detached on error because blocking peer IO is uncancellable.
         output.abort();
     }
+    interactive.stop();
     workspace.stop();
     let command_result = commands.stop();
     let compiler_result = compiler_thread

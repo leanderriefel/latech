@@ -5,6 +5,7 @@
 use super::{Key, Meaning};
 use std::collections::HashMap;
 use std::ops::Index;
+use std::rc::Rc;
 
 const PAGE_BITS: usize = 5;
 const PAGE_LEN: usize = 1 << PAGE_BITS;
@@ -15,7 +16,7 @@ pub(super) struct Bindings {
     // Only internal, source-map-allocated IDs can create entries. File/token
     // limits bound their names; an unbound name costs only a directory slot
     // per PAGE_LEN IDs, rather than a complete Meaning slot per ID.
-    controls: Vec<Option<Box<Page>>>,
+    controls: Vec<Option<Rc<Page>>>,
     active: HashMap<char, Meaning>,
 }
 
@@ -67,7 +68,7 @@ impl Bindings {
             let page = id as usize >> PAGE_BITS;
             if page >= bindings.controls.len() {
                 decoder.claim(
-                    (page + 1 - bindings.controls.len()) * std::mem::size_of::<Option<Box<Page>>>(),
+                    (page + 1 - bindings.controls.len()) * std::mem::size_of::<Option<Rc<Page>>>(),
                 )?;
                 bindings
                     .controls
@@ -76,7 +77,7 @@ impl Bindings {
                 bindings.controls.resize_with(page + 1, || None);
             }
             if bindings.controls[page].is_none() {
-                decoder.claim(std::mem::size_of::<Page>())?;
+                decoder.claim(std::mem::size_of::<Page>() + 2 * std::mem::size_of::<usize>())?;
             }
             let meaning = decoder.meaning()?;
             bindings.insert(Key::Control(id), meaning);
@@ -96,14 +97,20 @@ impl Bindings {
         Ok(bindings)
     }
 
+    #[inline]
     pub(super) fn get(&self, key: &Key) -> Option<&Meaning> {
         match *key {
             Key::Control(id) => {
                 let index = id as usize;
                 self.controls.get(index >> PAGE_BITS)?.as_deref()?[index & (PAGE_LEN - 1)].as_ref()
             }
-            Key::Active(character) => self.active.get(&character),
+            Key::Active(character) => self.active_meaning(character),
         }
+    }
+
+    #[inline(never)]
+    fn active_meaning(&self, character: char) -> Option<&Meaning> {
+        self.active.get(&character)
     }
 
     pub(super) fn insert(&mut self, key: Key, meaning: Meaning) -> Option<Meaning> {
@@ -115,8 +122,8 @@ impl Bindings {
                     self.controls.resize_with(page + 1, || None);
                 }
                 let entries = self.controls[page]
-                    .get_or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
-                entries[index & (PAGE_LEN - 1)].replace(meaning)
+                    .get_or_insert_with(|| Rc::new(std::array::from_fn(|_| None)));
+                Rc::make_mut(entries)[index & (PAGE_LEN - 1)].replace(meaning)
             }
             Key::Active(character) => self.active.insert(character, meaning),
         }
@@ -127,7 +134,7 @@ impl Bindings {
             Key::Control(id) => {
                 let index = id as usize;
                 let page = self.controls.get_mut(index >> PAGE_BITS)?;
-                let entries = page.as_mut()?;
+                let entries = Rc::make_mut(page.as_mut()?);
                 let previous = entries[index & (PAGE_LEN - 1)].take();
                 if previous.is_some() && entries.iter().all(Option::is_none) {
                     *page = None;
@@ -144,7 +151,7 @@ impl Bindings {
             let Some(entries) = page else {
                 continue;
             };
-            for (slot, entry) in entries.iter_mut().enumerate() {
+            for (slot, entry) in Rc::make_mut(entries).iter_mut().enumerate() {
                 let id = ((page_index << PAGE_BITS) | slot) as u32;
                 if entry
                     .as_mut()

@@ -65,6 +65,10 @@ private inputs, credentials and transient process details out of Git.
   competing heavy jobs, preserve foreground responsiveness and keep portable
   fallbacks. Compare release builds with identical outputs and record limits.
   Never infer engine speedups from scanner timing or a smaller feature set.
+- Target millisecond response times and 10–100× lower latency than competing
+  engines on equivalent work. Measure cold setup, warm builds and edits
+  separately. Profile the largest costs first. Keep hardware-specific code
+  only when measurements justify it and portable output remains identical.
 - Do not silently ignore unsupported compiler features. Clearly distinguish raw
   editor scanning from TeX's category-aware execution tokenizer.
 - Maintain the local conformance suite requested by the user. Add meaningful

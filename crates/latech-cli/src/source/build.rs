@@ -26,6 +26,7 @@ in memory. Existing intermediate files stay on disk unchanged.
 An existing BBL is used as supplied. --bibtex explicitly rebuilds and writes it.
 --fresh rebuilds the private format. --verbose includes engine messages.
 --max-tokens changes the per-pass document budget (default 160000000).
+Set LATECH_TIMINGS=1 to print setup, pass and output timings to stderr.
 Set LATECH_TEXLIVE_ROOT for an installation outside PATH. Use source-pdf
 for explicit initialization and publication of all generated files.
 ";

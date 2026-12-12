@@ -5,8 +5,17 @@ const TABLE_SIZE: usize = 55;
 const TABLE_LAG: usize = 31;
 const SEED_STRIDE: usize = 21;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SeedSource {
+    Automatic,
+    Explicit,
+    // A later assignment cannot undo effects of an earlier read.
+    AutomaticRead,
+}
+
 pub(super) struct JobRandom {
     seed: i64,
+    source: std::cell::Cell<SeedSource>,
     fractions: Option<Box<Fractions>>,
 }
 
@@ -14,15 +23,34 @@ impl JobRandom {
     pub(super) fn with_seed(seed: i64) -> Self {
         Self {
             seed,
+            source: std::cell::Cell::new(SeedSource::Automatic),
             fractions: None,
         }
     }
 
+    pub(super) fn clone_for_preamble(&self, fresh: impl FnOnce() -> Self) -> Option<Self> {
+        match self.source.get() {
+            SeedSource::Automatic => Some(fresh()),
+            SeedSource::Explicit => Some(Self {
+                seed: self.seed,
+                source: self.source.clone(),
+                fractions: self.fractions.clone(),
+            }),
+            SeedSource::AutomaticRead => None,
+        }
+    }
+
     pub(super) fn seed(&self) -> i64 {
+        if self.source.get() == SeedSource::Automatic {
+            self.source.set(SeedSource::AutomaticRead);
+        }
         self.seed
     }
 
     pub(super) fn reseed(&mut self, seed: i64) {
+        if self.source.get() == SeedSource::Automatic {
+            self.source.set(SeedSource::Explicit);
+        }
         self.seed = seed.abs();
         if let Some(fractions) = &mut self.fractions {
             **fractions = Fractions::from_seed(self.seed);
@@ -30,9 +58,10 @@ impl JobRandom {
     }
 
     pub(super) fn uniform(&mut self, bound: i64) -> i64 {
+        let seed = self.seed();
         let fraction = self
             .fractions
-            .get_or_insert_with(|| Box::new(Fractions::from_seed(self.seed)))
+            .get_or_insert_with(|| Box::new(Fractions::from_seed(seed)))
             .draw();
         let limit = bound.abs();
         let rounded = (fraction * limit + FRACTION_ONE / 2) / FRACTION_ONE;
@@ -45,6 +74,7 @@ impl JobRandom {
     }
 }
 
+#[derive(Clone)]
 struct Fractions {
     values: [i64; TABLE_SIZE],
     remaining: usize,

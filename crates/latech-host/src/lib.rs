@@ -13,8 +13,10 @@ use std::{
 };
 
 pub mod bibtex;
+mod input_journal;
 mod publication;
 mod texmf;
+pub use input_journal::{InputJournal, PrefixInputs, Recording};
 pub use publication::{
     BuildInputs, PrimaryOutput, PublicationError, ValidatedOutputs, validate_outputs,
     validate_outputs_with_initialization, write_output,
@@ -80,6 +82,7 @@ fn same_identity(left: &Path, right: &Path) -> bool {
 
 /// Local inputs and job-root output paths. The engine's native job clock uses
 /// UTC, avoiding platform FFI and process launches; source may assign date fields.
+#[derive(Clone)]
 pub struct LocalFiles {
     roots: Vec<PathBuf>,
     lint_scope: Option<(PathBuf, u64)>,
@@ -406,14 +409,6 @@ impl LocalFiles {
             .iter()
             .find(|(candidate, _)| same_identity(candidate, &path))
     }
-    fn binary_at(
-        &mut self,
-        candidate: &Path,
-        lookup: BinaryLookup,
-    ) -> Result<Option<BinaryInputSource>, String> {
-        self.binary_at_path(identity(candidate)?, lookup, None)
-    }
-
     fn binary_at_path(
         &mut self,
         path: PathBuf,
@@ -478,8 +473,7 @@ impl LocalFiles {
             data,
         }))
     }
-    fn size_at(&self, candidate: &Path) -> Result<Option<BinaryFileInfo>, String> {
-        let path = identity(candidate)?;
+    fn size_at_path(&self, path: PathBuf) -> Result<Option<BinaryFileInfo>, String> {
         if let Some((path, text)) = self.overlay_source(&path) {
             return Ok(Some(BinaryFileInfo {
                 path: path.to_string_lossy().into_owned(),
@@ -509,10 +503,9 @@ impl LocalFiles {
         candidate: &Path,
         allow_raw: bool,
     ) -> Result<Option<InputSnapshot>, String> {
-        let path = if let Some((root, _)) = &self.lint_scope {
+        let path = if self.lint_scope.is_some() {
             match fs::canonicalize(candidate) {
-                Ok(path) if path.starts_with(root) => path,
-                Ok(_) => return Err("lint input outside project root".into()),
+                Ok(path) => path,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(error) => {
                     return Err(format!("cannot resolve {}: {error}", candidate.display()));
@@ -521,6 +514,19 @@ impl LocalFiles {
         } else {
             identity(candidate)?
         };
+        self.text_at_path(path, allow_raw)
+    }
+
+    fn text_at_path(
+        &mut self,
+        path: PathBuf,
+        allow_raw: bool,
+    ) -> Result<Option<InputSnapshot>, String> {
+        if let Some((root, _)) = &self.lint_scope
+            && !path.starts_with(root)
+        {
+            return Err("lint input outside project root".into());
+        }
         if let Some((path, text)) = self.overlay_source(&path) {
             if !allow_raw && !text.is_utf8() {
                 return Err(format!(
@@ -633,7 +639,7 @@ impl LocalFiles {
         }
         for index in 0..self.texmf_trees.len() {
             if let Some(path) = self.texmf_trees[index].resolve(requested_name, kind)?
-                && let Some(source) = self.text_at(&path, allow_raw)?
+                && let Some(source) = self.text_at_path(path, allow_raw)?
             {
                 return Ok(Some(source));
             }
@@ -656,7 +662,7 @@ impl LocalFiles {
         let requested_name = requested;
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
-            if let Some(source) = self.binary_at(&candidate, lookup)? {
+            if let Some(source) = self.binary_at_path(identity(&candidate)?, lookup, None)? {
                 return Ok(Some(source));
             }
         }
@@ -669,7 +675,7 @@ impl LocalFiles {
         if let Some(kind) = kind {
             for index in 0..self.texmf_trees.len() {
                 if let Some(path) = self.texmf_trees[index].resolve(requested_name, kind)?
-                    && let Some(source) = self.binary_at(&path, lookup)?
+                    && let Some(source) = self.binary_at_path(path, lookup, None)?
                 {
                     return Ok(Some(source));
                 }
@@ -757,14 +763,14 @@ impl InputProvider for LocalFiles {
         let requested_name = requested;
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
-            if let Some(info) = self.size_at(&candidate)? {
+            if let Some(info) = self.size_at_path(identity(&candidate)?)? {
                 return Ok(Some(info));
             }
         }
         if let Some(kind) = texmf::metadata_kind(requested_name) {
             for tree in &self.texmf_trees {
                 if let Some(path) = tree.resolve(requested_name, kind)?
-                    && let Some(info) = self.size_at(&path)?
+                    && let Some(info) = self.size_at_path(path)?
                 {
                     return Ok(Some(info));
                 }

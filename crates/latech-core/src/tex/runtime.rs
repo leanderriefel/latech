@@ -337,6 +337,26 @@ impl State {
         std::array::from_fn(|offset| (40020 + offset as u16, self.clock_values[offset]))
     }
 
+    pub(super) fn clone_for_preamble(&self) -> Option<Self> {
+        if self.initialization || self.native_bootstrap || self.finished {
+            return None;
+        }
+        Some(Self {
+            initialization: self.initialization,
+            finished: self.finished,
+            native_bootstrap: self.native_bootstrap,
+            capture_format: self.capture_format,
+            dump_origin: self.dump_origin,
+            stop_token: self.stop_token,
+            interaction_mode: self.interaction_mode,
+            code_limits: self.code_limits,
+            error_recovery: self.error_recovery,
+            creation_date: self.creation_date.clone(),
+            clock_values: self.clock_values,
+            random: self.random.clone_for_preamble(|| Self::default().random)?,
+        })
+    }
+
     pub(super) fn format_job(&self) -> Self {
         Self {
             native_bootstrap: false,
@@ -790,7 +810,15 @@ impl TexEngine<'_> {
     }
 }
 
-fn job_time(seconds: u64) -> ([i64; 4], String) {
+impl crate::JobClock {
+    /// One UTC timestamp for all passes of a multi-pass job.
+    pub fn from_unix_seconds(seconds: u64) -> Result<Self, String> {
+        let [year, month, day, time] = civil_time(seconds);
+        Self::new(year, month, day, time)?.with_seconds_and_offset((seconds % 60) as i64, 0)
+    }
+}
+
+fn civil_time(seconds: u64) -> [i64; 4] {
     let days = (seconds / 86400) as i64 + 719468;
     let era = days.div_euclid(146097);
     let doe = days - era * 146097;
@@ -802,6 +830,11 @@ fn job_time(seconds: u64) -> ([i64; 4], String) {
     let month = mp + if mp < 10 { 3 } else { -9 };
     year += i64::from(month <= 2);
     let time = (seconds % 86400 / 60) as i64;
+    [year, month, day, time]
+}
+
+fn job_time(seconds: u64) -> ([i64; 4], String) {
+    let [year, month, day, time] = civil_time(seconds);
     let creation_date = format!(
         "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
         time / 60,

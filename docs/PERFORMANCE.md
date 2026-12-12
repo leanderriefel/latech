@@ -6,6 +6,82 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Build and editor latency on 2026-12-12
+
+The target is millisecond latency and ultimately 10–100× lower latency
+than other engines for equivalent work. Full PDF builds still take seconds.
+The paired results here compare Latech with [its previous release](https://github.com/leanderriefel/latech/commit/30b06f374a83864cd9e6c6a7888fdcf27ec264e7).
+See the [gallery](showcase/README.md#build-times) for a separate, earlier
+comparison with three other engines.
+
+### End-to-end PDF builds
+
+| Project | Previous median ms (range) | New median ms (range) | Median paired time saved | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| [Rain Gauge](../examples/rain-gauge/main.tex) | 2564 (2332–2784) | 1586 (1436–1737) | 38.4% | 5/5 |
+| [PGFPlots paper](../examples/charging-curve/main.tex) | 6010 (5826–6266) | 4119 (3909–4361) | 29.4% | 5/5 |
+| [Beamer slides](../examples/charging-slides/main.tex) | 9473 (8196–10002) | 8538 (6937–8791) | 10.8% | 5/5 |
+
+Both release binaries ran `latech build main.tex` in fresh directories
+with their own warmed automatic LaTeX formats. The timer covered process
+launch through exit, including two passes and writing the PDF. Each
+project had a warmup pair and five measured pairs in alternating order.
+The PDF, stdout and stderr matched byte for byte on every run. Checks
+outside the timer also verified the page count, extracted text and
+absence of PDF repairs.
+
+The runs used one logical CPU (14) at below-normal priority on a Ryzen 9
+3900X desktop running Windows with TeX Live 2026. Other local work ran
+concurrently. The first automatic format capture is a separate cost.
+One first-use run on the sample article took
+49.9 seconds including initialization, both passes and output.
+
+The compiler can [resume a checked preamble](SOURCE-PDF.md#preamble-reuse-and-timings)
+on later passes of the same job. The paper and the plot reused their
+preambles. The slides read external PDFs during setup and ran two full
+passes in this comparison. The compiler also reuses short argument
+allocations once no expansion or diagnostic references them, shares
+saved hyphenation data, and avoids repeated span and font lookups.
+
+### Interactive requests
+
+Median elapsed milliseconds for an already open document, from sending
+the request through reading the complete response frame. These times
+exclude server startup, client JSON decoding and editor rendering.
+
+| Request | 91 kB mixed source, before → after | [Thermal Ring](../examples/thermal-ring/main.tex), before → after |
+| --- | ---: | ---: |
+| Single selection | 1.102 → 0.173 | 0.714 → 0.170 |
+| Batch of 160 or 16 selections, respectively | 29.404 → 1.750 | 0.922 → 0.324 |
+| Folding ranges | 46.105 → 1.458 | 0.633 → 0.128 |
+| Document symbols | 0.449 → 0.113 | 0.648 → 0.125 |
+| Full semantic tokens | 110.094 → 19.266 | 0.890 → 0.384 |
+| Cached semantic token delta | 0.636 → 0.237 | 0.550 → 0.078 |
+
+On the same desktop, both processes used logical CPU 18. The runner
+alternated order over ten pairs per document. Other
+builds ran concurrently. All 120 timed response pairs matched byte for
+byte. The larger file produced a 384,145-byte full token reply. A separate
+check covered 55 documents and 4,201 positions with 336 matching frames.
+[Cancellation](EDITOR.md#cancelling-document-requests) also worked with
+a full output queue and a file reopened at the same version.
+
+### Format loading and Fast Math
+
+- On an 81 MB stock snapshot, median `TexFormat::from_bytes` time fell
+  from 259.7 to 172.6 ms over 15 alternating pairs. This isolates the
+  [version 6 checksum](NATIVE-FORMAT.md#migrate-a-version-5-snapshot)
+  using the same reader and identical payloads. Version 5 took 249–316 ms
+  and version 6 took 161–214 ms. The result on a 61 kB snapshot was
+  inconclusive. The reader rejected 416 truncated or damaged snapshots.
+- Fast Math now pops matched delimiters from its macro stack. On Node
+  24.19.0 the median warm `renderToString` time for 12 macro formulas in
+  two modes fell from 6.716 to 6.212 µs per render. The change won 41 of
+  45 pairs across three processes after five warmup pairs each. The 144
+  ordinary formulas showed no clear improvement (2.424 to 2.486 µs).
+  All 1,538 successful renders and 2,458 expected errors matched. These
+  numbers exclude browser layout and measure only the TypeScript subset.
+
 ## Graphics builds across four engines
 
 The [public gallery](showcase/README.md#build-times) measures the PGFPlots

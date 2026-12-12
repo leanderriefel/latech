@@ -7,12 +7,14 @@ use crate::{CompileError, Origin};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+#[derive(Clone)]
 pub(super) enum Object {
     Reserved,
     Pending(ObjectBody),
     Shipped,
 }
 
+#[derive(Clone)]
 pub(super) struct ObjectBody {
     pub(super) tokens: Vec<TexToken>,
     pub(super) stream: Option<Vec<TexToken>>,

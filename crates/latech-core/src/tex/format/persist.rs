@@ -70,8 +70,9 @@ impl TexFormat {
         allocation_limit: usize,
     ) -> Result<Self, String> {
         let (metadata, mut reader) = envelope::read(bytes, intent, allocation_limit)?;
-        let format = Self::decode_payload(&mut reader, metadata)?;
+        let mut format = Self::decode_payload(&mut reader, metadata)?;
         reader.finish()?;
+        format.source_map.expansions.freeze_format();
         Ok(format)
     }
 
@@ -233,11 +234,12 @@ impl TexFormat {
         let mut name_ids = reader.map(count)?;
         let mut previous = None;
         for _ in 0..count {
-            let name = reader.string()?;
+            let name = reader.string_slice()?;
+            reader.claim(name.len() + 2 * std::mem::size_of::<usize>())?;
             let id = reader.name_id()?;
             if previous.is_some_and(|previous| id <= previous)
                 || reader.source_map.names[id as usize] != name
-                || name_ids.insert(name, id).is_some()
+                || name_ids.insert(Rc::<str>::from(name), id).is_some()
             {
                 return reader.fail("inconsistent control-sequence interner");
             }
@@ -246,7 +248,7 @@ impl TexFormat {
         if has_par_token_name(&primitive_labels) && reader.bool()? {
             let key = reader.key()?;
             if let Key::Control(id) = key
-                && name_ids.get(&reader.source_map.names[id as usize]) != Some(&id)
+                && name_ids.get(reader.source_map.names[id as usize].as_str()) != Some(&id)
             {
                 return reader.fail("invalid paragraph control sequence");
             }

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// Expanded document information for this job, independent of the catalog.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PdfInfo {
     strings: BTreeMap<Rc<[u8]>, Rc<[u8]>>,
     trapped: Option<&'static str>,

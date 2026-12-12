@@ -42,6 +42,7 @@ impl SavedKey {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum SavedValue {
     Character(Table, char, i64),
     Sfcode(char, i64),
@@ -128,11 +129,13 @@ impl SavedValue {
     }
 }
 
+#[derive(Clone)]
 struct EquivalentSave {
     previous_level: Option<usize>,
     previous: SavedValue,
 }
 
+#[derive(Clone)]
 enum SaveEntry {
     Equivalent(EquivalentSave),
     SparseBoundary,
@@ -144,7 +147,7 @@ pub(super) struct GroupBoundary {
     sparse: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct SaveStack {
     local_levels: HashMap<SavedKey, usize>,
     dense: Vec<SaveEntry>,

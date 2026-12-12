@@ -245,6 +245,7 @@ impl RegisterValue {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct SavedMeasurement {
     index: u16,
     value: RegisterValue,
@@ -260,6 +261,7 @@ impl SavedMeasurement {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct State {
     dimen: HashMap<u16, i64>,
     skip: HashMap<u16, RegisterGlue>,

@@ -186,6 +186,22 @@ pub(super) struct State {
     display: Option<Display>,
 }
 
+impl State {
+    pub(super) fn clone_for_preamble(&self) -> Option<Self> {
+        if !self.frames.is_empty() || self.display.is_some() {
+            return None;
+        }
+        Some(Self {
+            frames: Vec::new(),
+            raw_state: self.raw_state,
+            next_id: self.next_id,
+            frozen: self.frozen,
+            work: self.work,
+            display: None,
+        })
+    }
+}
+
 fn alignment_work(
     work: &mut usize,
     source_map: &SourceMap,

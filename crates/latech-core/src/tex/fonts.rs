@@ -189,6 +189,7 @@ struct Instance {
     microtype: Microtype,
     frontend: bool,
 }
+#[derive(Clone)]
 pub(super) struct State {
     faces: Vec<Face>,
     face_paths: Vec<Option<String>>,

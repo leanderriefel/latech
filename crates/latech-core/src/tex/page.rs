@@ -8,7 +8,7 @@ use super::parameters::{
     PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_V_ORIGIN, V_OFFSET,
 };
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
-use super::shipout::ListCoordinates;
+use super::shipout::{ListCoordinates, ShippedForms};
 use super::specials::ShippedSpecial;
 use super::*;
 use crate::pdf_objects::PdfEntries;
@@ -23,15 +23,15 @@ const MAX_SHIPOUT_NODE_WORK: usize = 2_000_000;
 const MAX_PDF_GRAPHICS_SAVES: usize = 64;
 
 #[derive(Default)]
-struct ShipoutEffects {
-    specials: Vec<ShippedSpecial>,
+pub(super) struct ShipoutEffects {
+    pub(super) specials: Vec<ShippedSpecial>,
     links: pdf_links::Page,
     pdf_saves: Vec<GraphicsSave>,
     marked_content: Vec<Origin>,
     mcids: std::collections::BTreeSet<u32>,
     link_transform: LinkTransform,
-    colors: Vec<PdfColor>,
-    deferred_literals: Vec<PdfLiteral>,
+    pub(super) colors: Vec<PdfColor>,
+    pub(super) deferred_literals: Vec<PdfLiteral>,
     forms: Vec<usize>,
     is_form: bool,
 }
@@ -209,6 +209,7 @@ pub struct ShippedPage {
     pub(super) initial_color: PdfColor,
     pub(super) colors: Vec<PdfColor>,
     pub(super) deferred_literals: Vec<PdfLiteral>,
+    pub(super) forms: ShippedForms,
     pdf_marks: Vec<ShippedPdfMark>,
 }
 impl ShippedPage {
@@ -275,6 +276,7 @@ impl Command {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct State {
     pub(super) builder: super::page_break::State,
     pub(super) output_active: bool,
@@ -1115,8 +1117,23 @@ impl TexEngine<'_> {
                 },
             ));
         }
-        for form in effects.forms {
-            self.ship_pdf_form(form, 0)?;
+        // Pages outlive the engine. Retain only the forms this page references.
+        let mut forms = ShippedForms::new();
+        for index in effects.forms {
+            if forms.contains_key(&index) {
+                continue;
+            }
+            self.ship_pdf_form(index, 0)?;
+            let form = self
+                .images
+                .shipped_forms
+                .get(&index)
+                .ok_or_else(|| self.source_map.error(origin, "PDF form has not shipped"))?;
+            forms.try_reserve(1).map_err(|_| {
+                self.source_map
+                    .error(origin, "could not retain shipped PDF form")
+            })?;
+            forms.insert(index, Rc::clone(form));
         }
         self.page.shipped.try_reserve(1).map_err(|_| {
             self.source_map
@@ -1142,6 +1159,7 @@ impl TexEngine<'_> {
             initial_color,
             colors: effects.colors,
             deferred_literals: effects.deferred_literals,
+            forms,
             pdf_marks: effects.links.marks,
         });
         self.finish_shipout_trace(progress, origin)?;
@@ -1151,7 +1169,7 @@ impl TexEngine<'_> {
     // pdfTeX processes a form's deferred writes after the enclosing page's
     // list, once per form even when its reference is copied or repeated.
     pub(super) fn ship_pdf_form(&mut self, index: usize, depth: usize) -> Result<(), CompileError> {
-        let Some((image, mut form)) = self.images.take_form(index) else {
+        let Some(mut form) = self.images.take_form(index) else {
             return Ok(());
         };
         if depth >= shipout::MAX_FORM_DEPTH {
@@ -1195,20 +1213,23 @@ impl TexEngine<'_> {
                 },
             ));
         }
-        for form in effects.forms {
+        for &form in &effects.forms {
             self.ship_pdf_form(form, depth + 1)?;
         }
         let form = ShippedForm::from_box(
             &form,
-            &effects.specials,
-            &effects.colors,
-            &effects.deferred_literals,
+            &effects,
+            &self.images.shipped_forms,
             compression,
             pdf_attributes,
             pdf_resources,
         )
         .map_err(|error| self.source_map.error(error.origin, error.message))?;
-        image.finish_form(form);
+        self.images.shipped_forms.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(form.origin, "could not retain shipped PDF form")
+        })?;
+        self.images.shipped_forms.insert(index, Rc::new(form));
         Ok(())
     }
 
@@ -1453,7 +1474,7 @@ impl TexEngine<'_> {
                             .source_map
                             .error(*origin, "PDF form reference reached DVI shipout"));
                     }
-                    if let Some(index) = image.pending_form()
+                    if let Some(index) = image.form_index()
                         && effects.forms.last() != Some(&index)
                     {
                         effects.forms.try_reserve(1).map_err(|_| {
