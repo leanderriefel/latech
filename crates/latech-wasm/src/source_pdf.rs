@@ -718,8 +718,10 @@ fn paint_pdf(
         |files, map, resource, limit| match resource {
             PdfResource::Indexed(_) => Ok(None),
             PdfResource::LocalOrIndexed(
-                IndexedPdfResource::VirtualFont(name) | IndexedPdfResource::FontMetric(name),
-            ) => files.virtual_font_resource(map, name),
+                IndexedPdfResource::VirtualFont(name)
+                | IndexedPdfResource::BitmapFont(name)
+                | IndexedPdfResource::FontMetric(name),
+            ) => files.local_font_resource(map, name),
             _ => files
                 .read_resource(map, resource.filename(), limit.unwrap_or(MAX_SOURCE_INPUT))
                 .map(Some),

@@ -1,8 +1,10 @@
 //! Native pdfTeX graphics whatsits carry operands through ordinary TeX lists.
 use super::boxes::BoxNode;
 use super::format_io::{Decoder, Encoder};
+use super::token_lists::MAX_WHATSIT_TOKENS;
 use super::{Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
+use std::rc::Rc;
 
 pub(super) mod color;
 mod literal;
@@ -85,6 +87,10 @@ pub(crate) enum PdfGraphicsOperand {
     Scanning,
     Direct(Result<PdfGraphicsOperation, MatrixError>),
     Color(color::Node),
+    ShipoutLiteral {
+        mode: PdfLiteralMode,
+        tokens: Rc<[TexToken]>,
+    },
 }
 
 impl TexEngine<'_> {
@@ -207,6 +213,14 @@ pub(crate) fn encode(writer: &mut Encoder, operation: &PdfGraphicsOperand) -> Re
             return Err("unfinished PDF graphics operand in saved box".into());
         }
         PdfGraphicsOperand::Color(node) => return node.encode(writer),
+        PdfGraphicsOperand::ShipoutLiteral { mode, tokens } => {
+            if tokens.len() > MAX_WHATSIT_TOKENS {
+                return Err("saved PDF literal exceeds token limit".into());
+            }
+            writer.u8(7)?;
+            mode.encode(writer)?;
+            return writer.tokens(tokens);
+        }
         PdfGraphicsOperand::Direct(direct) => direct,
     };
     match direct {
@@ -244,6 +258,14 @@ pub(crate) fn decode(reader: &mut Decoder<'_>) -> Result<PdfGraphicsOperand, Str
         4 => Err(MatrixError::Range),
         5 => return color::Node::decode(reader).map(PdfGraphicsOperand::Color),
         6 => Ok(PdfGraphicsOperation::Literal(PdfLiteral::decode(reader)?)),
+        7 => {
+            let mode = PdfLiteralMode::decode(reader)?;
+            let tokens = reader.tokens()?;
+            if tokens.len() > MAX_WHATSIT_TOKENS {
+                return reader.fail("saved PDF literal exceeds token limit");
+            }
+            return Ok(PdfGraphicsOperand::ShipoutLiteral { mode, tokens });
+        }
         _ => return reader.fail("invalid PDF graphics operation"),
     }))
 }

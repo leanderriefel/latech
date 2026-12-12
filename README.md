@@ -20,7 +20,7 @@ remain open.
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion, register and expression arithmetic, execution traces and error recovery · Paragraph and page building with [font expansion and protrusion](docs/SOURCE-PDF.md#use-microtype), last-line fitting, penalty lists, discard lists and [directional text and displays](docs/KERNEL.md#directional-paragraphs-and-displays) · TeX math lists, scoped missing-glyph diagnostics, text accents and TFM metrics · Versioned saved formats | [Full TRIP and e-TRIP passes](docs/CONFORMANCE.md) · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
 | [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 78% (7/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Hyperref links and bookmarks · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) · [TikZ and PGF compatibility on representative diagrams](docs/SOURCE-PDF.md#draw-with-tikz-and-pgf) · [Publisher and third-party class coverage](docs/SOURCE-PDF.md#build-a-journal-article) | Standard-class and required-package parity · BibLaTeX and Biber |
 | [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article PDFs and saved-format [PDF and DVI jobs](docs/SOURCE-PDF.md#classic-dvi-output) · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · [One-command LaTeX builds with automatic BibTeX](docs/SOURCE-PDF.md#build-a-paper) · Indexed resource discovery in TeX Live | Packaged cross-platform releases |
-| [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1 and Type 1 fonts with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, imported PDF pages and clipped figure forms · [Unicode extraction and custom font maps](docs/SOURCE-PDF.md#map-pdf-glyphs-to-text) for text, ligatures, Computer Modern, Latin Modern and AMS symbols · Native unhinted rasterization and PNG/PDF compression · Native magnification, grouped text, device color stacks, PDF links and bookmarks | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
+| [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1, Type 1 and [PK bitmap fonts](docs/SOURCE-PDF.md#pk-bitmap-fonts) with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, imported PDF pages and clipped figure forms · [Unicode extraction and custom font maps](docs/SOURCE-PDF.md#map-pdf-glyphs-to-text) for text, ligatures, Computer Modern, Latin Modern and AMS symbols · Native unhinted rasterization and PNG/PDF compression · Native magnification, grouped text, device color stacks, PDF links and bookmarks | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 86% (6/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules · Package placement, option clashes and documented conflicts | Full source syntax coverage |
 | [Language server](docs/EDITOR.md) | 88% (7/8) | Incremental UTF-16 edits · Cancelable diagnostics and PDF commands with shared source indexes · Definitions, references and rename for literal declarations, plus [local navigation for aliases and static names](docs/EDITOR.md#local-aliases-and-constructed-names) · Cross-file label lists, ranges, completion and hover with local definition priority, syntax and package placement fixes, and semantic token deltas · Citation navigation and bibliography previews · Cancelable workspace symbol searches across open and closed files · [Go to Definition through dynamic macro expansion in the root](docs/EDITOR.md#local-aliases-and-constructed-names) | Preemptive cancellation and incremental execution |
 | [Full browser and Node library](packages/latech-math/README.md) | 67% (6/9) | PDF and [DVI builds](packages/latech-math/README.md#source-format-dvi) from virtual projects and [local folders](docs/WEB.md#open-an-existing-paper) · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output with [labeled arrows and accents](packages/latech-math/README.md#labeled-arrows-and-accents) · Typed errors and source maps · In-browser kernel initialization · [Cross-browser qualification](packages/latech-math/README.md#cross-browser-qualification) | Native driver and resource parity · Full KaTeX math feature coverage · Public package release |
@@ -30,7 +30,8 @@ remain open.
 | [Performance](docs/PERFORMANCE.md) | 57% (4/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) | Safe incremental TeX execution · Allocation and peak memory budgets · Cross-engine performance targets on the shared corpus |
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).
-Latech matched pdfLaTeX on all nine rendered pages at 144 dpi. The REVTeX
+At [e93ebab](https://github.com/leanderriefel/latech/commit/e93ebab), Latech
+matched pdfLaTeX on all nine rendered pages at 144 dpi. The REVTeX
 paper differed in text extraction. On this desktop pdfLaTeX finished the
 PGFPlots and Beamer builds fastest. [See the measured ranges and first-use cost](docs/showcase/README.md#build-times).
 
@@ -40,9 +41,11 @@ If the same token selects different definitions, the editor declines to
 guess. In a [119 kB cross-file editing session](docs/PERFORMANCE.md#cross-file-label-diagnostics)
 the median diagnostic latency fell from 82.9 to 12.8 ms.
 
-**Class coverage.** Examples for all 11 installed LaTeX base classes
-matched pdfLaTeX across 25 pages. The [package checks](docs/CONFORMANCE.md#base-classes-and-required-packages)
-also show which documents still fail and where extracted text differs.
+**Class and package coverage.** Examples for all 11 installed LaTeX base
+classes and [36 required-package cases](docs/CONFORMANCE.md#base-classes-and-required-packages)
+matched pdfLaTeX visually across 69 pages at 72 and 144 dpi. Six package
+cases still differ in extracted text. Two additional metadata documents
+remain blocked.
 
 **ACM papers.** Run `latech build examples/lost-sample` for a
 [two-column conference paper](examples/lost-sample/main.tex) with equations,

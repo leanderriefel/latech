@@ -822,12 +822,13 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                         literal,
                     ))) => {
                         self.escaped("pdfliteral")?;
-                        self.write_str(match literal.mode() {
-                            super::PdfLiteralMode::Positioned => "",
-                            super::PdfLiteralMode::Page => " page",
-                            super::PdfLiteralMode::Direct => " direct",
-                        })?;
+                        self.write_str(literal.mode().suffix())?;
                         write!(self, "{{{}}}", literal.text())
+                    }
+                    PdfGraphicsOperand::ShipoutLiteral { mode, tokens } => {
+                        self.escaped("pdfliteral shipout")?;
+                        self.write_str(mode.suffix())?;
+                        self.tokens(tokens)
                     }
                     PdfGraphicsOperand::Direct(operation) => {
                         self.escaped("pdfgraphics ")?;

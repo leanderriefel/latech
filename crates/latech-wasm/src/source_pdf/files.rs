@@ -261,8 +261,8 @@ impl ProjectFiles {
         Ok(())
     }
 
-    /// Names in a VF packet share TeX's job-relative metric search.
-    pub(super) fn virtual_font_resource(
+    /// Virtual and bitmap fonts share TeX's job-relative metric search.
+    pub(super) fn local_font_resource(
         &mut self,
         map: &mut SourceMap,
         name: &str,

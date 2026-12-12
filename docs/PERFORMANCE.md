@@ -359,6 +359,23 @@ sample showed a clear change in eight pairs. One produced 26 pages from
 produced identical PDF bytes for each input. All 16 cancellation runs
 preserved the previous file and returned the expected next PDF.
 
+## Loading hyphenation patterns
+
+The reader stores short digit sequences directly in the hyphenation trie.
+Longer sequences still use a separate allocation. On a stock 81,274,688-byte
+pdfLaTeX format, all 440,575 weighted patterns fit inline on x86-64.
+The encoded file round-tripped byte for byte.
+
+In 15 alternating pairs of fresh processes, median `TexFormat::from_bytes`
+time fell from 312.8 to 286.8 ms. The candidate won 14 pairs and the median
+paired reduction was 6.2%. Peak committed memory fell from 203.0 to 195.1 MB.
+The timing excludes reading the file and running a document. The observed
+ranges were 302.7–343.2 ms and 279.7–411.0 ms, including the slowest sample.
+
+Both builds used Rust 1.92.0, optimization level 3, thin LTO and one codegen
+unit on Windows x86-64. Each process ran on the same logical CPU at idle
+priority after one warm-up pair. Other desktop work continued during the run.
+
 ## Cross-file label diagnostics
 
 The server resolves labels for the connected documents once per diagnostic

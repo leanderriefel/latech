@@ -32,9 +32,36 @@ pub struct HyphenationPoint {
     pub origin: Origin,
 }
 
+// Keep short pattern digits in the space of the original Vec header.
+const INLINE_DIGITS: usize = size_of::<Vec<u8>>() - 2;
+
+#[derive(Clone)]
+enum PatternDigits {
+    Inline { len: u8, bytes: [u8; INLINE_DIGITS] },
+    Long(Box<[u8]>),
+}
+
+impl PatternDigits {
+    fn inline(values: &[u8]) -> Option<Self> {
+        let mut bytes = [0; INLINE_DIGITS];
+        bytes.get_mut(..values.len())?.copy_from_slice(values);
+        Some(Self::Inline {
+            len: values.len() as u8,
+            bytes,
+        })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, bytes } => &bytes[..usize::from(*len)],
+            Self::Long(bytes) => bytes,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Weights {
-    values: Vec<u8>,
+    values: PatternDigits,
     origin: Origin,
 }
 
@@ -87,7 +114,7 @@ impl State {
             }
             e.bool(node.weights.is_some())?;
             if let Some(weights) = &node.weights {
-                e.bytes(&weights.values)?;
+                e.bytes(weights.values.as_slice())?;
                 e.origin(weights.origin)?;
             }
         }
@@ -175,8 +202,15 @@ impl State {
                 {
                     return d.fail("invalid hyphenation pattern weights");
                 }
-                let mut retained = d.vector(values.len())?;
-                retained.extend_from_slice(values);
+                let retained = if let Some(inline) = PatternDigits::inline(values) {
+                    // Preserve the decoded byte budget for every pattern.
+                    d.claim(values.len())?;
+                    inline
+                } else {
+                    let mut digits = d.vector(values.len())?;
+                    digits.extend_from_slice(values);
+                    PatternDigits::Long(digits.into_boxed_slice())
+                };
                 let origin = d.origin()?;
                 patterns += 1;
                 Some(Weights {
@@ -429,7 +463,7 @@ impl TexEngine<'_> {
                 };
                 node = child;
                 if let Some(weights) = &self.hyphenation.nodes[node].weights {
-                    for (offset, &weight) in weights.values.iter().enumerate() {
+                    for (offset, &weight) in weights.values.as_slice().iter().enumerate() {
                         if weight > scores[start + offset] {
                             scores[start + offset] = weight;
                             origins[start + offset] = Some(weights.origin);
@@ -660,7 +694,8 @@ impl TexEngine<'_> {
             self.recover_pattern_error(PatternError::Duplicate { origin, previous }, delimiter)?;
         }
         let weights = values.iter().any(|&weight| weight != 0).then(|| Weights {
-            values: values.to_vec(),
+            values: PatternDigits::inline(values)
+                .unwrap_or_else(|| PatternDigits::Long(values.into())),
             origin,
         });
         match (previous, weights.as_ref()) {

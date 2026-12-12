@@ -52,7 +52,7 @@ column counts documents with identical extracted text.
 | Documents | Rendered | Matching pages | Matching text |
 | --- | ---: | ---: | ---: |
 | All installed `latex/base` classes | 11 of 11 | 25 | 11 of 11 |
-| Required package families | 34 of 36 | 42 | 29 of 36 |
+| Required package families | 36 of 36 | 44 | 30 of 36 |
 | First aid and metadata examples | 1 of 3 | 1 | 1 of 3 |
 
 The class examples cover `article`, `book`, `report`, `letter`, `proc`,
@@ -64,10 +64,20 @@ an external document reference, rotated pages, tables spanning pages and
 a bilingual field report. The T2C and X2 jobs used locally generated
 metrics supplied to both engines.
 
-Five successful documents differed in extracted symbols from arrays,
-cases, diagrams or large operators. Fixed-font selection and an LCY
-bitmap font blocked two package jobs. The metadata examples reached
-running-link controls and deferred PDF literals that still need support.
+The fixed-font sample uses `\DeclareFixedFont`, which saves the current
+font with `\let` and `\the\font`. Both `\let` and `\futurelet` now retain
+the selected font when they encounter the resulting selector.
+The sample's tie character extracts as U+2040 in Latech and U+001A in the reference.
+Five other documents have extraction differences in arrays, cases,
+diagrams or large operators. The LCY example uses a supplied
+[PK bitmap font](SOURCE-PDF.md#pk-bitmap-fonts). Both engines preserve
+local character codes in that example. Matching those codes does not
+establish Cyrillic Unicode extraction.
+
+The two remaining failures are separate metadata examples. The default
+`\DocumentMetadata` example asks for PDF 2.0 through version registers.
+The phase-III tagging example needs `\pdfpageref` to identify a page object.
+
 Four additional diagnostic variants and the obsolete `amstex` package,
 which both engines rejected, are outside the 50. These checks cover
 selected workflows within each family. Exhaustive package parity is open.

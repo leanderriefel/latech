@@ -9,6 +9,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Default)]
 pub(in crate::tex) struct State {
     active: Vec<Active>,
+    suppress_running: bool,
     pub(in crate::tex) outlines: Vec<crate::PdfOutline>,
     destinations: HashSet<Rc<[u8]>>,
     unresolved: BTreeMap<Rc<[u8]>, Origin>,
@@ -133,6 +134,10 @@ impl State {
         }
     }
 
+    pub(in crate::tex) fn set_running(&mut self, enabled: bool) {
+        self.suppress_running = !enabled;
+    }
+
     pub(in crate::tex) fn begin_line(
         &mut self,
         page: &mut Page,
@@ -140,8 +145,11 @@ impl State {
         parent: &TexBox,
         point: [i64; 2],
     ) -> Result<()> {
+        if self.suppress_running {
+            return Ok(());
+        }
         for active in &mut self.active {
-            if active.level == level && active.dimensions[0].is_none() {
+            if active.level == level {
                 Self::charge(&mut self.payload_bytes, Self::target_len(&active.link))?;
                 page.append_segment(active, parent, point, point[0])?;
             }
@@ -185,11 +193,14 @@ impl State {
         if active.level != level {
             return Err("\\pdfendlink at a different box nesting level than \\pdfstartlink");
         }
-        if active.dimensions[0].is_none() {
+        // If every continuation on this page was suppressed, there is no
+        // rectangle to close. A previous page's rectangles are already final.
+        if active.dimensions[0].is_none()
+            && let Some(index) = active.segment
+        {
             if page.transformed {
                 return Err("PDF links inside a transformed graphics state are unsupported");
             }
-            let index = active.segment.ok_or("missing running PDF link segment")?;
             let ShippedPdfMark::Link { rect_sp, .. } = &mut page.marks[index] else {
                 unreachable!()
             };

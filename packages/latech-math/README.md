@@ -295,8 +295,16 @@ directly, including non-UTF-8 bytes in the main file and included sources.
 `format.bytes` and `binaryFiles` values are `Uint8Array` views. TeX searches
 relative to the requesting file and then through up to 64 ordered `searchRoots`.
 The targets in `fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`
-name exact resources relative to the virtual project root. Provide a PFB binding
-for each physical font and an encoding file where its slots require one.
+name exact resources relative to the virtual project root. For Type 1 fonts,
+supply a PFB binding and an encoding file where the slots require one.
+
+The native PDF backend also accepts [PK bitmap fonts](../../docs/SOURCE-PDF.md#pk-bitmap-fonts).
+For example, include `lhr10.tfm` and `lhr10.600pk` in `binaryFiles`.
+If there is no program binding, the driver looks for `lhr10.600pk` at 600 dpi
+and then `lhr10.pk`. To specify a different path, use
+`fontMap: { lhr10: "bitmap/test.600pk" }`. A missing explicit binding
+or malformed bitmap fails the build.
+
 For [virtual fonts](../../docs/SOURCE-PDF.md#tex-virtual-fonts), supply the
 outer TFM, VF and local TFM bytes in `binaryFiles`. For example, `ptmr8t`
 uses `ptmr8t.tfm`, `ptmr8t.vf` and `ptmr8r.tfm`. The driver searches the

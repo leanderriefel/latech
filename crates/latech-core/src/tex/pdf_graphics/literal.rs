@@ -1,6 +1,10 @@
 //! A literal contains drawing operators, never arbitrary PDF object syntax.
-use super::{Decoder, Encoder, PdfGraphicsOperand, PdfGraphicsOperation, TexEngine, TexTokenKind};
+use super::{
+    Decoder, Encoder, PdfGraphicsOperand, PdfGraphicsOperation, TexEngine, TexToken, TexTokenKind,
+};
 use crate::pdf_objects::LiteralResource;
+use crate::tex::outer::ScannerStatus;
+use crate::tex::streams::OutputExpansion;
 use crate::tex::token_lists::MAX_WHATSIT_TOKENS;
 use crate::{CompileError, Origin};
 use std::rc::Rc;
@@ -22,6 +26,8 @@ pub struct PdfLiteral {
 #[derive(Clone, Copy, Debug)]
 pub enum PdfLiteralOp<'a> {
     Resource(LiteralResource<'a>),
+    BeginMarkedContent(Option<u32>),
+    EndMarkedContent,
     Save,
     Restore,
     Matrix([f64; 6]),
@@ -35,6 +41,7 @@ pub enum PdfLiteralOp<'a> {
 impl TexEngine<'_> {
     pub(super) fn execute_literal(&mut self, origin: Origin) -> Result<(), CompileError> {
         self.append_pdf_graphics(PdfGraphicsOperand::Scanning, origin)?;
+        let deferred = self.measurement_keyword("shipout", origin)?;
         let mode = if self.measurement_keyword("direct", origin)? {
             PdfLiteralMode::Direct
         } else if self.measurement_keyword("page", origin)? {
@@ -42,7 +49,43 @@ impl TexEngine<'_> {
         } else {
             PdfLiteralMode::Positioned
         };
-        let tokens = self.scan_braced_whatsit_tokens(origin, "\\pdfliteral", MAX_WHATSIT_TOKENS)?;
+        let operand = if deferred {
+            let tokens = self.scan_restricted(ScannerStatus::Absorbing, origin, |engine| {
+                engine.scan_braced_whatsit_opening(origin, "\\pdfliteral")?;
+                engine.collect_raw_whatsit_tokens(origin, "\\pdfliteral text")
+            })?;
+            for token in tokens.iter() {
+                self.retain_special_trace(token.origin, origin)?;
+            }
+            PdfGraphicsOperand::ShipoutLiteral { mode, tokens }
+        } else {
+            let tokens =
+                self.scan_braced_whatsit_tokens(origin, "\\pdfliteral", MAX_WHATSIT_TOKENS)?;
+            let literal = self.literal_from_tokens(mode, &tokens, origin)?;
+            PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Literal(literal)))
+        };
+        self.seal_pdf_graphics(origin, operand)
+    }
+
+    pub(in crate::tex) fn expand_shipout_literal(
+        &mut self,
+        mode: PdfLiteralMode,
+        tokens: &[TexToken],
+        origin: Origin,
+    ) -> Result<PdfLiteral, CompileError> {
+        let tokens = self.expand_output_tokens(
+            OutputExpansion::Whatsit(tokens, "\\pdfliteral shipout expansion"),
+            origin,
+        )?;
+        self.literal_from_tokens(mode, &tokens, origin)
+    }
+
+    fn literal_from_tokens(
+        &self,
+        mode: PdfLiteralMode,
+        tokens: &[TexToken],
+        origin: Origin,
+    ) -> Result<PdfLiteral, CompileError> {
         let mut text = String::new();
         text.try_reserve(tokens.len()).map_err(|_| {
             self.source_map
@@ -59,14 +102,37 @@ impl TexEngine<'_> {
                 }
             });
         }
-        let literal = PdfLiteral {
+        Ok(PdfLiteral {
             mode,
             text: text.into(),
-        };
-        self.seal_pdf_graphics(
-            origin,
-            PdfGraphicsOperand::Direct(Ok(PdfGraphicsOperation::Literal(literal))),
-        )
+        })
+    }
+}
+
+impl PdfLiteralMode {
+    pub(in crate::tex) fn suffix(self) -> &'static str {
+        match self {
+            Self::Positioned => "",
+            Self::Page => " page",
+            Self::Direct => " direct",
+        }
+    }
+
+    pub(super) fn encode(self, writer: &mut Encoder) -> Result<(), String> {
+        writer.u8(match self {
+            Self::Positioned => 0,
+            Self::Direct => 1,
+            Self::Page => 2,
+        })
+    }
+
+    pub(super) fn decode(reader: &mut Decoder<'_>) -> Result<Self, String> {
+        match reader.u8()? {
+            0 => Ok(Self::Positioned),
+            1 => Ok(Self::Direct),
+            2 => Ok(Self::Page),
+            _ => reader.fail("invalid saved PDF literal mode"),
+        }
     }
 }
 
@@ -81,21 +147,12 @@ impl PdfLiteral {
 
     pub(super) fn encode(&self, writer: &mut Encoder) -> Result<(), String> {
         writer.u8(6)?;
-        writer.u8(match self.mode {
-            PdfLiteralMode::Positioned => 0,
-            PdfLiteralMode::Direct => 1,
-            PdfLiteralMode::Page => 2,
-        })?;
+        self.mode.encode(writer)?;
         writer.string(&self.text)
     }
 
     pub(super) fn decode(reader: &mut Decoder<'_>) -> Result<Self, String> {
-        let mode = match reader.u8()? {
-            0 => PdfLiteralMode::Positioned,
-            1 => PdfLiteralMode::Direct,
-            2 => PdfLiteralMode::Page,
-            _ => return reader.fail("invalid saved PDF literal mode"),
-        };
+        let mode = PdfLiteralMode::decode(reader)?;
         let bytes = reader.bytes(MAX_WHATSIT_TOKENS)?;
         if !bytes.is_ascii() {
             return reader.fail("non-ASCII saved PDF literal");
@@ -119,8 +176,12 @@ impl PdfLiteral {
         let mut dash = false;
         while !input.is_empty() {
             if count == 0 && !dash && input.starts_with('/') {
-                let resource = named_operator(&mut input)?;
-                apply(PdfLiteralOp::Resource(resource))?;
+                if let Some((id, tail)) = marked_content(input)? {
+                    apply(PdfLiteralOp::BeginMarkedContent(id))?;
+                    input = tail;
+                } else {
+                    apply(PdfLiteralOp::Resource(named_operator(&mut input)?))?;
+                }
                 continue;
             }
             if count == 0
@@ -160,6 +221,7 @@ impl PdfLiteral {
             }
             use PdfLiteralOp::*;
             let op = match (word, count) {
+                ("EMC", 0) => EndMarkedContent,
                 ("q", 0) => Save,
                 ("Q", 0) => Restore,
                 ("cm", 6) => Matrix(operands),
@@ -183,6 +245,48 @@ impl PdfLiteral {
         }
         Ok(())
     }
+}
+
+// Accept inline MCIDs, never an arbitrary dictionary or indirect reference.
+type MarkedStart<'a> = (Option<u32>, &'a str);
+fn marked_content(input: &str) -> Result<Option<MarkedStart<'_>>, &'static str> {
+    const INVALID: &str = "invalid marked content in \\pdfliteral";
+    let Some(end) = input.find(|ch: char| ch == '<' || ch.is_ascii_whitespace()) else {
+        return Ok(None);
+    };
+    let tail = input[end..].trim_ascii_start();
+    let (id, rest) = if let Some(dict) = tail.strip_prefix("<<") {
+        let (body, after) = dict.split_once(">>").ok_or(INVALID)?;
+        let mut words = body.split_ascii_whitespace();
+        if words.next() != Some("/MCID") {
+            return Err(INVALID);
+        }
+        let number = words.next().ok_or(INVALID)?;
+        if number.len() > 10
+            || !number.bytes().all(|b| b.is_ascii_digit())
+            || words.next().is_some()
+        {
+            return Err(INVALID);
+        }
+        let id = number.parse::<i32>().map_err(|_| INVALID)?;
+        (
+            Some(id as u32),
+            after
+                .trim_ascii_start()
+                .strip_prefix("BDC")
+                .ok_or(INVALID)?,
+        )
+    } else if let Some(after) = tail.strip_prefix("BMC") {
+        (None, after)
+    } else {
+        return Ok(None);
+    };
+    if resource_name(&input[..end]).is_none()
+        || (!rest.is_empty() && !rest.starts_with(|ch: char| ch.is_ascii_whitespace()))
+    {
+        return Err(INVALID);
+    }
+    Ok(Some((id, rest.trim_ascii_start())))
 }
 
 pub(super) fn resource_name(word: &str) -> Option<&[u8]> {

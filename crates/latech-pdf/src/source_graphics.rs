@@ -100,7 +100,7 @@ impl<'a> PdfGraphicsState<'a> {
             }
             Matrix(operand) => self.update_matrix(operand)?,
             Resource(resource) => self.objects.check_literal(self.entries, resource)?,
-            State => {}
+            State | BeginMarkedContent(_) | EndMarkedContent => {}
         }
         Ok(())
     }

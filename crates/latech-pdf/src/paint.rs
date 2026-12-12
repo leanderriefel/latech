@@ -1,7 +1,7 @@
-use crate::source::PageBackend;
+use crate::source::{FontBinding, FontProgram, PageBackend};
 use crate::{
     DvipsBackend, MAX_DVIPS_RESOURCE_BYTES, SourceBackendResources, SourceExecution,
-    SourceGlyphMapping, SourcePdfOptions, SourceRenderData, SourceType1Font,
+    SourceGlyphMapping, SourcePdfOptions, SourceRenderData,
 };
 use latech_core::{
     BinaryInputSource, InputProvider, Origin, SourceMap, TexFontSnapshot, TexFontSource,
@@ -14,8 +14,10 @@ use std::{
 };
 
 mod ams;
+pub(crate) mod bitmap;
 mod computer_modern;
 mod font_map;
+pub(crate) mod pk;
 pub(crate) mod virtual_fonts;
 
 /// A paint resource that can be resolved through an explicitly indexed tree.
@@ -26,6 +28,7 @@ pub enum IndexedPdfResource<'a> {
     VirtualFont(&'a str),
     FontMetric(&'a str),
     FontProgram(&'a str),
+    BitmapFont(&'a str),
     Encoding(&'a str),
     DvipsHeader(&'a str),
 }
@@ -38,6 +41,7 @@ impl<'a> IndexedPdfResource<'a> {
             Self::VirtualFont(name)
             | Self::FontMetric(name)
             | Self::FontProgram(name)
+            | Self::BitmapFont(name)
             | Self::Encoding(name)
             | Self::DvipsHeader(name) => name,
         }
@@ -141,9 +145,12 @@ pub fn paint_source<Files: InputProvider>(
     .map_err(SourcePaintError::Font)?;
     let borrowed: Vec<_> = fonts
         .iter()
-        .map(|(&id, font)| SourceType1Font {
+        .map(|(&id, font)| FontBinding {
             id,
-            font: &font.program,
+            program: match &font.program {
+                FontProgram::Type1(face) => FontProgram::Type1(face),
+                FontProgram::Bitmap(face) => FontProgram::Bitmap(face),
+            },
             glyphs: &font.glyphs,
         })
         .collect();
@@ -319,7 +326,7 @@ pub(crate) struct PaintFont {
     unicode_map: UnicodeMapSource,
     pub(crate) no_builtin_to_unicode: bool,
     mapped_slots: BTreeSet<char>,
-    program: Rc<Type1Font>,
+    program: FontProgram<Rc<Type1Font>, bitmap::BitmapFont>,
     glyphs: BTreeMap<char, SourceGlyphMapping>,
 }
 
@@ -393,6 +400,18 @@ impl PaintFont {
     }
 }
 
+// Implicit companions must be simple filenames, never source-controlled paths.
+fn font_basename(font: &TexFontSnapshot) -> Option<&str> {
+    let name = font.name.strip_suffix(".tfm").unwrap_or(&font.name);
+    (!name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'_' | b'.')))
+    .then_some(name)
+}
+
 fn binding<'a>(map: &'a BTreeMap<String, String>, font: &TexFontSnapshot) -> Option<&'a str> {
     map.get(&format!("@{}", font.id))
         .or_else(|| match &font.source {
@@ -461,11 +480,12 @@ fn paint_fonts(
     let mut programs = BTreeMap::<String, Rc<Type1Font>>::new();
     let mut fonts = BTreeMap::new();
     let mut width_groups = BTreeMap::new();
+    let mut bitmaps = bitmap::Fonts::default();
     for (&id, needed) in &data.needed {
         let snapshot = &data.fonts[&id];
         let TexFontSource::Metric { path, metrics } = &snapshot.source else {
             return Err(format!(
-                "source PDF font {id} ({:?}) requires a supported explicit TFM/Type1 binding",
+                "source PDF font {id} ({:?}) requires supported TFM metrics",
                 snapshot.name
             ));
         };
@@ -477,6 +497,23 @@ fn paint_fonts(
         } else {
             indexed.select(&snapshot.name)?
         };
+        if mapped.is_none() && explicit.is_none_or(bitmap::is_pk_path) {
+            if matches!(options.backend, SourceBackend::Native) {
+                if let Some(font) = bitmaps.bind(
+                    snapshot,
+                    metrics,
+                    needed,
+                    options,
+                    settings.pk_resolution,
+                    &mut load,
+                )? {
+                    fonts.insert(id, font);
+                    continue;
+                }
+            } else if explicit.is_some() {
+                return Err("PK bitmap fonts require the native PDF backend".into());
+            }
+        }
         let resource = explicit
             .map(PdfResource::Explicit)
             .or_else(|| {
@@ -627,7 +664,7 @@ fn paint_fonts(
                     && roots.contains_key(&id),
                 mapped_slots,
                 metrics: metrics.clone(),
-                program: font,
+                program: FontProgram::Type1(font),
                 glyphs,
             },
         );

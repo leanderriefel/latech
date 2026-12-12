@@ -5,7 +5,7 @@ use super::{
     IndexedPdfResource, PdfResource, SourcePaintOptions, SourceRenderData, binding,
     font_map::FontMaps, require_resource,
 };
-use crate::SourceType1Font;
+use crate::source::FontBinding;
 use latech_core::{
     BinaryInputSource, Origin, ScaledTfm, ShippedGlyphComponent, ShippedItem, TexFontSnapshot,
     TexFontSource, Tfm,
@@ -204,17 +204,9 @@ where
         if mapped(font, self.options, self.maps, self.indexed) {
             return Ok(None);
         }
-        let name = font.name.strip_suffix(".tfm").unwrap_or(&font.name);
-        // Never derive an arbitrary filesystem path from a control sequence.
-        if name.is_empty()
-            || name.len() > 255
-            || name.starts_with('.')
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'_' | b'.'))
-        {
+        let Some(name) = super::font_basename(font) else {
             return Ok(None);
-        }
+        };
         if !self.programs.contains_key(name) {
             if self.programs.len() >= MAX_FONTS {
                 return Err("too many virtual font resources".into());
@@ -501,14 +493,14 @@ pub(crate) struct Cursor<'a> {
     pending: Option<Pending<'a>>,
     placed: Option<ShippedItem>,
     warnings: Option<&'a mut FontWarnings>,
-    bindings: &'a BTreeMap<u16, &'a SourceType1Font<'a>>,
+    bindings: &'a BTreeMap<u16, &'a FontBinding<'a>>,
 }
 
 impl Packets {
     pub(crate) fn cursor<'a>(
         &'a self,
         items: &'a [ShippedItem],
-        bindings: &'a BTreeMap<u16, &'a SourceType1Font<'a>>,
+        bindings: &'a BTreeMap<u16, &'a FontBinding<'a>>,
         warnings: Option<&'a mut FontWarnings>,
     ) -> Cursor<'a> {
         Cursor {

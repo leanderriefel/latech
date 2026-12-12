@@ -14,15 +14,27 @@ pub(super) use layout::{Page, State};
 pub(crate) enum Command {
     Start,
     End,
+    Running(bool),
     Destination,
     Outline,
 }
 
+pub(super) const PDFTEX_RUNNING_LINKS: [(&str, Primitive); 2] = [
+    Command::Running(false).binding(),
+    Command::Running(true).binding(),
+];
+
 impl Command {
-    pub(super) fn name(self) -> &'static str {
+    const fn binding(self) -> (&'static str, Primitive) {
+        (self.name(), Primitive::PdfLink(self))
+    }
+
+    pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Start => "pdfstartlink",
             Self::End => "pdfendlink",
+            Self::Running(false) => "pdfrunninglinkoff",
+            Self::Running(true) => "pdfrunninglinkon",
             Self::Destination => "pdfdest",
             Self::Outline => "pdfoutline",
         }
@@ -69,6 +81,7 @@ pub(crate) enum Operation {
     Pending(Command),
     Start(LinkSpec),
     End,
+    Running(bool),
     Destination {
         name: Rc<[u8]>,
         view: PdfDestinationView,
@@ -81,6 +94,7 @@ impl Operation {
             Self::Pending(command) => *command,
             Self::Start(_) => Command::Start,
             Self::End => Command::End,
+            Self::Running(enabled) => Command::Running(*enabled),
             Self::Destination { .. } => Command::Destination,
         }
     }
@@ -94,8 +108,8 @@ impl TexEngine<'_> {
             Command::Destination,
             Command::Outline,
         ] {
-            let id = self.intern(command.name());
-            let primitive = Primitive::PdfLink(command);
+            let (name, primitive) = command.binding();
+            let id = self.intern(name);
             self.bindings
                 .insert(Key::Control(id), Meaning::Primitive(primitive));
             self.primitive_labels.push((primitive, id));
@@ -111,7 +125,7 @@ impl TexEngine<'_> {
         if command == Command::Outline {
             return self.execute_pdf_outline(origin);
         }
-        if command != Command::Destination
+        if matches!(command, Command::Start | Command::End)
             && matches!(
                 self.semantic_mode(),
                 SemanticMode::Vertical | SemanticMode::InternalVertical
@@ -124,10 +138,10 @@ impl TexEngine<'_> {
         }
         // Expansion of the operands (including \lastnodetype) sees the whatsit.
         let node = BoxNode::PdfLink {
-            operation: if command == Command::End {
-                Operation::End
-            } else {
-                Operation::Pending(command)
+            operation: match command {
+                Command::End => Operation::End,
+                Command::Running(enabled) => Operation::Running(enabled),
+                _ => Operation::Pending(command),
             },
             origin,
         };
@@ -139,7 +153,7 @@ impl TexEngine<'_> {
         }
         let operation = match command {
             Command::Outline => unreachable!("outlines do not produce list nodes"),
-            Command::End => return Ok(()),
+            Command::End | Command::Running(_) => return Ok(()),
             Command::Start => self.scan_pdf_startlink(origin)?,
             Command::Destination => {
                 let name = self.scan_pdf_link_name(origin)?;

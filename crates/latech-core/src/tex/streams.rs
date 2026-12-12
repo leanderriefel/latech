@@ -24,7 +24,7 @@ pub(super) enum WriteEnd {
 
 pub(super) enum OutputExpansion<'a> {
     Write(&'a Rc<[TexToken]>),
-    Special(&'a [TexToken]),
+    Whatsit(&'a [TexToken], &'static str),
 }
 
 /// A contentless whatsit. Operands are scanned when the node is built; saved
@@ -1108,13 +1108,13 @@ impl TexEngine<'_> {
                         });
                         "write expansion"
                     }
-                    OutputExpansion::Special(tokens) => {
+                    OutputExpansion::Whatsit(tokens, context) => {
                         engine.lookahead = None;
                         let mut raw = Vec::new();
                         raw.try_reserve_exact(tokens.len() + 1).map_err(|_| {
                             engine
                                 .source_map
-                                .error(origin, "could not allocate special shipout expansion")
+                                .error(origin, format!("could not allocate {context}"))
                         })?;
                         raw.extend_from_slice(tokens);
                         raw.push(TexToken {
@@ -1123,7 +1123,7 @@ impl TexEngine<'_> {
                         });
                         engine.frames.push(InputFrame::Boundary);
                         engine.push_replay(raw, false, origin)?;
-                        "special shipout expansion"
+                        context
                     }
                 };
                 let output = engine.collect_live_expanded_list_limited(

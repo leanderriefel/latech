@@ -1,4 +1,4 @@
-//! Text for Computer Modern and Latin Modern math glyphs missing from the Adobe Glyph List.
+//! Text for Computer Modern, CM-Super and Latin Modern glyphs missing from the Adobe Glyph List.
 //! Match the embedded program, never the filename, TeX control or slot.
 //! The math list already assigns one text owner to a multipart delimiter.
 
@@ -49,6 +49,14 @@ pub(super) fn lookup(font: &str, name: &str) -> Option<String> {
         | "LMMathItalic5-Bold"
         | "LMMathItalic7-Bold"
         | "LMMathItalic10-Bold" => italic(name)?,
+        // TeX4ht's tcrm.htf distinguishes the TS1 spacing tie from the combining accent.
+        "SFRM0500" | "SFRM0600" | "SFRM0700" | "SFRM0800" | "SFRM0900" | "SFRM1000"
+        | "SFRM1095" | "SFRM1200" | "SFRM1440" | "SFRM1728" | "SFRM2074" | "SFRM2488"
+        | "SFRM2986" | "SFRM3583" => match name {
+            "tieaccentlowercase" | "tieaccentlowercase.new" => '⁀',
+            "tieaccentcapital" | "tieaccentcapital.new" => '\u{0361}',
+            _ => return None,
+        },
         _ => return None,
     };
     Some(scalar.to_string())

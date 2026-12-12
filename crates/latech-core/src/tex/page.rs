@@ -27,8 +27,11 @@ struct ShipoutEffects {
     specials: Vec<ShippedSpecial>,
     links: pdf_links::Page,
     pdf_saves: Vec<GraphicsSave>,
+    marked_content: Vec<Origin>,
+    mcids: std::collections::BTreeSet<u32>,
     link_transform: LinkTransform,
     colors: Vec<PdfColor>,
+    deferred_literals: Vec<PdfLiteral>,
     forms: Vec<usize>,
     is_form: bool,
 }
@@ -109,6 +112,22 @@ impl ShipoutEffects {
             PdfGraphicsOperation::Literal(literal) => {
                 literal.visit(|op| {
                     match op {
+                        PdfLiteralOp::BeginMarkedContent(id) => {
+                            if self.marked_content.len() >= 256 {
+                                return Err("PDF marked content nesting exceeds 256 levels");
+                            }
+                            if let Some(id) = id
+                                && !self.mcids.insert(id)
+                            {
+                                return Err("duplicate /MCID in PDF content stream");
+                            }
+                            self.marked_content.push(origin);
+                        }
+                        PdfLiteralOp::EndMarkedContent => {
+                            self.marked_content
+                                .pop()
+                                .ok_or("unmatched EMC in \\pdfliteral")?;
+                        }
                         PdfLiteralOp::Save => self.save_graphics(origin, [x, y], true)?,
                         PdfLiteralOp::Restore => {
                             let saved = self
@@ -189,6 +208,7 @@ pub struct ShippedPage {
     specials: Vec<ShippedSpecial>,
     pub(super) initial_color: PdfColor,
     pub(super) colors: Vec<PdfColor>,
+    pub(super) deferred_literals: Vec<PdfLiteral>,
     pdf_marks: Vec<ShippedPdfMark>,
 }
 impl ShippedPage {
@@ -271,6 +291,7 @@ pub(super) struct State {
     shipped: Vec<ShippedPage>,
     pub(super) pdf_links: pdf_links::State,
     pdf_precision: Option<PdfPrecision>,
+    pdf_pk_resolution: u16,
     dvi_magnification: Option<Magnification>,
     shipout_work: usize,
     direction_work: usize,
@@ -296,6 +317,7 @@ impl Default for State {
             shipped: Vec::new(),
             pdf_links: Default::default(),
             pdf_precision: None,
+            pdf_pk_resolution: DEFAULT_PK_DPI as u16,
             dvi_magnification: None,
             shipout_work: 0,
             direction_work: 0,
@@ -917,15 +939,22 @@ impl TexEngine<'_> {
         Ok(magnification)
     }
 
+    /// Effective bitmap resolution fixed by the first PDF page or immediate form.
+    pub fn fixed_pdf_pk_resolution(&self) -> u16 {
+        self.page.pdf_pk_resolution
+    }
+
     // The first page or immediate form fixes the precision. An earlier image
     // registration may already have fixed the version without shipping either.
     fn shipout_precision(&mut self, pdf_mode: bool) -> PdfPrecision {
         *self.page.pdf_precision.get_or_insert_with(|| {
             // pdfTeX writes the fallback directly at the current assignment level.
-            // Only bitmap embedding would clamp the effective resolution.
-            if pdf_mode && self.counts.get(&PDF_PK_RESOLUTION).copied().unwrap_or(0) == 0 {
-                self.counts.insert(PDF_PK_RESOLUTION, DEFAULT_PK_DPI);
+            let mut dpi = self.counts.get(&PDF_PK_RESOLUTION).copied().unwrap_or(0);
+            if pdf_mode && dpi == 0 {
+                dpi = DEFAULT_PK_DPI;
+                self.counts.insert(PDF_PK_RESOLUTION, dpi);
             }
+            self.page.pdf_pk_resolution = dpi.clamp(72, 8000) as u16;
             match self.counts.get(&PDF_DECIMAL_DIGITS) {
                 Some(&value) => PdfPrecision::Digits(value.clamp(0, 4) as u8),
                 None => PdfPrecision::Host,
@@ -1028,6 +1057,11 @@ impl TexEngine<'_> {
             ..Default::default()
         };
         self.execute_shipout_nodes(&value, [0, value.height], 0, &mut effects, false)?;
+        if let Some(&origin) = effects.marked_content.last() {
+            return Err(self
+                .source_map
+                .error(origin, "unclosed marked content in \\pdfliteral"));
+        }
         if let Some(saved) = effects.pdf_saves.last() {
             return Err(self.source_map.error(
                 saved.origin,
@@ -1064,6 +1098,7 @@ impl TexEngine<'_> {
             specials: effects.specials,
             initial_color,
             colors: effects.colors,
+            deferred_literals: effects.deferred_literals,
             pdf_marks: effects.links.marks,
         });
         self.finish_shipout_trace(progress, origin)?;
@@ -1102,6 +1137,11 @@ impl TexEngine<'_> {
             .begin_form()
             .map_err(|error| self.source_map.error(value.origin, error))?;
         self.execute_shipout_nodes(value, [0, value.height], 0, &mut effects, false)?;
+        if let Some(&origin) = effects.marked_content.last() {
+            return Err(self
+                .source_map
+                .error(origin, "unclosed marked content in \\pdfliteral"));
+        }
         if let Some(saved) = effects.pdf_saves.last() {
             return Err(self.source_map.error(
                 saved.origin,
@@ -1119,6 +1159,7 @@ impl TexEngine<'_> {
             &form,
             &effects.specials,
             &effects.colors,
+            &effects.deferred_literals,
             compression,
             pdf_attributes,
             pdf_resources,
@@ -1144,7 +1185,7 @@ impl TexEngine<'_> {
         let horizontal = value.kind == super::boxes::BoxKind::Horizontal;
         let coordinates = ListCoordinates::new(value, point)
             .map_err(|error| self.source_map.error(error.origin, error.message))?;
-        if horizontal && !doing_leaders && !effects.is_form {
+        if horizontal && !effects.is_form {
             self.page
                 .pdf_links
                 .begin_line(&mut effects.links, depth, value, point)
@@ -1177,6 +1218,13 @@ impl TexEngine<'_> {
                 }
                 BoxNode::PdfObject { id, origin } => {
                     self.ship_pdf_object(*id, *origin)?;
+                    0
+                }
+                BoxNode::PdfLink {
+                    operation: pdf_links::Operation::Running(enabled),
+                    ..
+                } => {
+                    self.page.pdf_links.set_running(*enabled);
                     0
                 }
                 BoxNode::PdfLink { origin, .. } if effects.is_form => {
@@ -1230,26 +1278,17 @@ impl TexEngine<'_> {
                                 .source_map
                                 .error(*origin, "unfinished PDF graphics operand at shipout"));
                         }
-                        PdfGraphicsOperand::Direct(result) => {
-                            if let Ok(PdfGraphicsOperation::Literal(literal)) = result {
-                                if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _)))
-                                {
-                                    return Err(self
-                                        .source_map
-                                        .error(*origin, "PDF literal reached DVI shipout"));
-                                }
-                                let len = literal.text().len();
-                                if len
-                                    > specials::MAX_JOB_SPECIAL_BYTES
-                                        .saturating_sub(self.page.special_bytes)
-                                {
-                                    return Err(self.source_map.error(*origin, "shipped special and PDF literal byte budget exceeded (16 MiB)"));
-                                }
-                                self.page.special_bytes += len;
-                            }
-                            result
-                                .clone()
-                                .map_err(|err| self.source_map.error(*origin, err.message()))?
+                        PdfGraphicsOperand::Direct(result) => result
+                            .clone()
+                            .map_err(|err| self.source_map.error(*origin, err.message()))?,
+                        PdfGraphicsOperand::ShipoutLiteral { mode, tokens } => {
+                            let literal = self.expand_shipout_literal(*mode, tokens, *origin)?;
+                            effects.deferred_literals.try_reserve(1).map_err(|_| {
+                                self.source_map
+                                    .error(*origin, "could not allocate shipped PDF literals")
+                            })?;
+                            effects.deferred_literals.push(literal.clone());
+                            PdfGraphicsOperation::Literal(literal)
                         }
                         PdfGraphicsOperand::Color(node) => {
                             if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
@@ -1264,6 +1303,24 @@ impl TexEngine<'_> {
                             )?)
                         }
                     };
+                    if let PdfGraphicsOperation::Literal(literal) = &operation {
+                        if matches!(self.fixed_output_mode(), Some((TexOutputMode::Dvi, _))) {
+                            return Err(self
+                                .source_map
+                                .error(*origin, "PDF literal reached DVI shipout"));
+                        }
+                        let len = literal.text().len();
+                        if len
+                            > specials::MAX_JOB_SPECIAL_BYTES
+                                .saturating_sub(self.page.special_bytes)
+                        {
+                            return Err(self.source_map.error(
+                                *origin,
+                                "shipped special and PDF literal byte budget exceeded (16 MiB)",
+                            ));
+                        }
+                        self.page.special_bytes += len;
+                    }
                     if let Some([dx, dy]) = effects
                         .pdf_graphics(operation, *origin, coordinates.at(pen))
                         .map_err(|error| self.source_map.error(*origin, error))?
@@ -1287,7 +1344,16 @@ impl TexEngine<'_> {
                     let point = coordinates
                         .child(pen, value, *shift, *origin)
                         .map_err(|error| self.source_map.error(error.origin, error.message))?;
-                    self.execute_shipout_nodes(value, point, depth + 1, effects, doing_leaders)?;
+                    // Empty child boxes advance the pen without entering a new list.
+                    if !value.nodes.is_empty() {
+                        self.execute_shipout_nodes(
+                            value,
+                            point,
+                            depth + 1,
+                            effects,
+                            doing_leaders,
+                        )?;
+                    }
                     if horizontal {
                         value.width
                     } else {

@@ -241,6 +241,7 @@ pub fn execute_source(engine: &mut TexEngine<'_>) -> Result<SourceExecution, Pro
                     }
                     _ => crate::paint::ToUnicode::Disabled,
                 },
+                pk_resolution: engine.fixed_pdf_pk_resolution(),
                 version: engine.fixed_pdf_version(),
                 object_compression: engine.fixed_pdf_object_compression(),
                 final_compression: engine.pdf_stream_compression(),

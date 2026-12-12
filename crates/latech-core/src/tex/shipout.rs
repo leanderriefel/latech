@@ -2,7 +2,7 @@
 use super::boxes::{BoxKind, BoxNode, GlueKind, NoBreakNodes, TexBox};
 use super::leaders::{LeaderBody, positions};
 use super::page::ShippedPage;
-use super::pdf_graphics::{PdfColor, PdfGraphicsOperand, PdfGraphicsOperation};
+use super::pdf_graphics::{PdfColor, PdfGraphicsOperand, PdfGraphicsOperation, PdfLiteral};
 use super::{PdfStreamCompression, ShippedSpecial, TexToken};
 use crate::pdf_objects::PdfEntries;
 use crate::{Origin, SourceImage};
@@ -52,12 +52,19 @@ impl ShippedForm {
         form: &PendingForm,
         specials: &[ShippedSpecial],
         colors: &[PdfColor],
+        deferred_literals: &[PdfLiteral],
         pdf_stream_compression: PdfStreamCompression,
         pdf_attributes: Option<PdfEntries>,
         pdf_resources: Option<PdfEntries>,
     ) -> Result<Self, ShippedLayoutError> {
         let value = &form.value;
-        let items = Walker::layout(value, specials, colors, PdfColor::default())?;
+        let items = Walker::layout(
+            value,
+            specials,
+            colors,
+            deferred_literals,
+            PdfColor::default(),
+        )?;
         // A form can also refer to another form that has already shipped.
         let mut nesting = 1;
         for item in &items {
@@ -182,6 +189,7 @@ impl ShippedPage {
             &self.value,
             self.specials(),
             &self.colors,
+            &self.deferred_literals,
             self.initial_color.clone(),
         )
     }
@@ -249,6 +257,7 @@ struct Walker<'a> {
     items: Vec<ShippedItem>,
     special: usize,
     colors: std::slice::Iter<'a, PdfColor>,
+    deferred_literals: std::slice::Iter<'a, PdfLiteral>,
     work: usize,
 }
 impl Walker<'_> {
@@ -256,6 +265,7 @@ impl Walker<'_> {
         value: &TexBox,
         specials: &[ShippedSpecial],
         colors: &[PdfColor],
+        deferred_literals: &[PdfLiteral],
         initial_color: PdfColor,
     ) -> Result<Vec<ShippedItem>, ShippedLayoutError> {
         let mut walker = Walker {
@@ -263,6 +273,7 @@ impl Walker<'_> {
             items: Vec::new(),
             special: 0,
             colors: colors.iter(),
+            deferred_literals: deferred_literals.iter(),
             work: 0,
         };
         if initial_color != PdfColor::default() {
@@ -281,6 +292,12 @@ impl Walker<'_> {
             return Err(fail(
                 value.origin,
                 "shipped PDF color list does not match box contents",
+            ));
+        }
+        if walker.deferred_literals.len() != 0 {
+            return Err(fail(
+                value.origin,
+                "shipped PDF literal list does not match box contents",
             ));
         }
         if walker.special != specials.len() {
@@ -535,6 +552,13 @@ impl Walker<'_> {
                         PdfGraphicsOperand::Direct(result) => result
                             .clone()
                             .map_err(|error| fail(*origin, error.message()))?,
+                        PdfGraphicsOperand::ShipoutLiteral { .. } => {
+                            let literal = self
+                                .deferred_literals
+                                .next()
+                                .ok_or_else(|| fail(*origin, "shipped PDF literal is missing"))?;
+                            PdfGraphicsOperation::Literal(literal.clone())
+                        }
                         PdfGraphicsOperand::Color(_) => {
                             let color = self
                                 .colors

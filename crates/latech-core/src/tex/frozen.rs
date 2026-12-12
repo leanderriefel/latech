@@ -101,6 +101,7 @@ impl TexEngine<'_> {
                 .get(&Key::Active(character))
                 .cloned()
                 .unwrap_or(Meaning::Undefined),
+            TexTokenKind::Font(id) => Meaning::Font(id),
             kind => Meaning::Token(kind),
         }
     }

@@ -4175,6 +4175,14 @@ mod format {
                 BoxNode::PdfObject { .. } => {
                     return Err("PDF objects in saved format boxes are unsupported".into());
                 }
+                BoxNode::PdfLink {
+                    operation: super::super::pdf_links::Operation::Running(enabled),
+                    origin,
+                } => {
+                    encoder.u8(19)?;
+                    encoder.bool(*enabled)?;
+                    encoder.origin(*origin)?;
+                }
                 BoxNode::PdfLink { .. } => {
                     return Err("PDF links in saved format boxes are unsupported".into());
                 }
@@ -4669,6 +4677,10 @@ mod format {
                     };
                     BoxNode::parameter_glue(parameter, decode_glue(decoder)?, decoder.origin()?)
                 }
+                19 => BoxNode::PdfLink {
+                    operation: super::super::pdf_links::Operation::Running(decoder.bool()?),
+                    origin: decoder.origin()?,
+                },
                 _ => return decoder.fail("invalid box node kind"),
             };
             Ok((node, summary.at_depth(depth)?))

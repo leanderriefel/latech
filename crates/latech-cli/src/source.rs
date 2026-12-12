@@ -26,6 +26,7 @@ const PDF_HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--in
 --texlive-root adds texmf-var then texmf-dist in option order. Both need ls-R. For text and images, the first file in ls-R wins within tex/latex or tex/generic. Use at most 16 distinct trees across both options.\n\
 --texmf-tree parses directory/ls-R once for init and job. Local and -I roots precede ordered trees for TeX source and metrics. Database names match exactly. For --texmf-tree, equal-tier collisions require disambiguation.\n\
 Font bindings use --font-map first, then matching --dvips-map records, then the indexed pdftex.map (native) or psfonts.map (dvips). Supply both the tree with the generated map (usually texmf-var) and the tree with the fonts and encodings (usually texmf-dist). Supported map records specify PFB programs and literal ReEncodeFont vectors. Unmapped metric fonts can use .vf files from local roots or indexed fonts/vf directories. Bind their physical fonts by name.\n\
+The native backend also accepts --font-map tex-name=font.600pk. For unmapped fonts it looks for name.<dpi>pk or name.pk in local roots and indexed fonts/pk directories. It uses \\pdfpkresolution from the first PDF page or immediate form, clamped to 72..8000 dpi, scaled by the font size divided by its design size. Latech never generates missing bitmaps.\n\
 The optional dvips backend loads exact --ps-header grants before looking up .pro files under the indexed dvips subtree. --eps grants a named ASCII vector EPS file to a dvips PSfile special. A bare PSfile can include the final staged contents of a file granted with --managed-output. Unimplemented operations fail before PDF or AUX publication. See docs/SOURCE-PDF.md.\n";
 
 const DVI_HELP: &str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count]\n\
@@ -719,7 +720,7 @@ fn run_job(
                 };
                 (
                     painted.pdf,
-                    format!("{} mapped Type1 font instance(s), ", painted.mapped_fonts),
+                    format!("{} mapped font instance(s), ", painted.mapped_fonts),
                 )
             }
         };

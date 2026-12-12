@@ -314,6 +314,12 @@ impl LocalFiles {
                 Some(self.load_binary(&main.path, path)?)
             }
             PdfResource::LocalOrIndexed(resource) => {
+                #[cfg(windows)]
+                if let IndexedPdfResource::BitmapFont(name) = resource
+                    && reserved_device(name)
+                {
+                    return Ok(None);
+                }
                 match self.lookup_binary(
                     &main.path,
                     resource.filename(),

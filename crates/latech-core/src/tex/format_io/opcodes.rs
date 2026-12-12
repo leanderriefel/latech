@@ -856,4 +856,6 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
         525,
         Primitive::Image(ImageCommand::Integer(ImageInteger::LastLink)),
     ),
+    (526, Primitive::PdfLink(PdfLinkCommand::Running(false))),
+    (527, Primitive::PdfLink(PdfLinkCommand::Running(true))),
 ];

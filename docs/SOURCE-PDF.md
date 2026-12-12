@@ -390,10 +390,11 @@ handlers still receive individual glyphs. At low precision, thin rules can
 become device hairlines. The writer rejects a page dimension that rounds
 to zero.
 
-`\pdfpkresolution` is a scoped integer. On the first shipout in explicit
-PDF mode, a zero value becomes 72. This setting does not affect vector
-fonts. Custom `texmf.cnf` resolution overrides and bitmap PK embedding
-remain unsupported.
+`\pdfpkresolution` is a scoped integer. The first PDF page or immediate
+form fixes the [bitmap resolution](#pk-bitmap-fonts). In explicit PDF mode
+a zero value becomes 72. The effective value is clamped to 72–8000 dpi.
+Vector fonts are unaffected. Latech does not read custom `texmf.cnf`
+resolution overrides.
 
 ## Compress PDF output
 
@@ -502,6 +503,24 @@ Externalization through shell commands is unavailable.
 Classic DVI cannot encode shipped PDF forms, objects, page attributes or
 resources. The DVI command reports their source location and leaves the
 previous output intact.
+
+### Deferred PDF literals and links
+
+`\pdfliteral shipout` stores the tokens for expansion when the box ships.
+Use `shipout direct` or `shipout page` to select the corresponding coordinate
+mode. Each shipped copy expands its own tokens. This also applies to
+leaders and to content shipped into a form.
+
+The native writer accepts `/Artifact BMC`, tagged runs such as
+`/P << /MCID 0 >> BDC` and their closing `EMC`. Each page or form must
+balance its own marks, with at most 256 nested levels. An MCID must be
+a nonnegative integer unique within that stream. These operators alone
+do not create a structure tree or establish accessible PDF conformance.
+
+`\pdfrunninglinkoff` suspends automatic continuation of an active link onto
+subsequent lines. `\pdfrunninglinkon` resumes it. A three-line paragraph
+with the middle line disabled matched both pdfTeX link rectangles.
+Explicit links inside repeated leaders still lack annotations.
 
 ## Add PDF objects and page resources
 
@@ -1829,6 +1848,29 @@ Poppler's extractor honors this override. The installed pypdf extractor ignores
 empty ActualText and still falls back to inserted glyph names; empty ownership
 therefore depends on reader support for replacement text. Nonempty original
 ligature sequences remain ordinary ToUnicode mappings.
+
+### PK bitmap fonts
+
+The native PDF backend embeds the used glyphs of a supplied PK file as
+Type 3 image masks. Supply the TFM as usual. A document using `lhr10`
+at its design size with `\pdfpkresolution=600` can use `lhr10.600pk` next
+to the source or in an `-I` directory. To bind another path explicitly,
+pass `--font-map lhr10=fonts/lhr10.600pk`.
+
+For an unmapped physical font, Latech looks for `name.<dpi>pk` and then
+`name.pk` in local roots and indexed `fonts/pk` directories. The target dpi
+is the fixed resolution multiplied by the requested size divided by the
+design size, rounded to the nearest integer. A selected file must match
+the requested resolution, design size, nonzero checksums and used TFM widths.
+A bad or missing explicit binding fails the build. Latech never invokes
+Metafont to create a missing file.
+
+PK slots carry font-local bytes. To give slot 130 a Unicode value, put
+`a130;0412` in a UTF-8 glyph list and pass `--unicode-map lhr10=glyphs.txt`.
+A Type 1 encoding override cannot be used with a bitmap font. The decoder
+accepts packed runs and raw bitmaps with horizontal escapement. Each file
+and its decoded masks have separate 16 MiB limits. The job allows 64 MiB
+of decoded PK resources.
 
 ### TeX virtual fonts
 

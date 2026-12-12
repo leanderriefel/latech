@@ -199,7 +199,7 @@ const PDFTEX_PARAGRAPH_COMMANDS: [(&str, Primitive); 2] = [
     ("partokenname", Primitive::Runtime(Command::ParTokenName)),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 11] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 12] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -219,6 +219,7 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 11] = [
             super::images::ImageInteger::LastLink,
         )),
     )],
+    &super::pdf_links::PDFTEX_RUNNING_LINKS,
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {

@@ -3,6 +3,7 @@
 
 use super::{MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name};
 use crate::paint::PaintFont;
+use crate::paint::bitmap::BitmapFont;
 use crate::paint::virtual_fonts::{FontWarnings, Packets};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
@@ -21,6 +22,7 @@ use std::fmt;
 use std::io::Write;
 use std::rc::Rc;
 
+mod bitmap;
 mod links;
 
 const SP_TO_BP: f64 = 7200.0 / (7227.0 * 65_536.0);
@@ -87,7 +89,7 @@ impl SourcePdfPages {
         special_handler: &mut dyn SourceSpecialHandler,
     ) -> Result<Vec<u8>, String> {
         self.paint_with_specials(
-            fonts,
+            &type1_bindings(fonts),
             options,
             PageBackend::Specials(special_handler),
             &Packets::default(),
@@ -97,7 +99,7 @@ impl SourcePdfPages {
 
     pub(crate) fn paint_with_specials(
         &mut self,
-        fonts: &[SourceType1Font<'_>],
+        fonts: &[FontBinding<'_>],
         options: SourcePdfOptions,
         backend: PageBackend<'_>,
         packets: &Packets,
@@ -205,6 +207,28 @@ pub struct SourceType1Font<'a> {
     pub id: u16,
     pub font: &'a Type1Font,
     pub glyphs: &'a BTreeMap<char, SourceGlyphMapping>,
+}
+
+pub(crate) enum FontProgram<Outline, Bitmap> {
+    Type1(Outline),
+    Bitmap(Bitmap),
+}
+
+pub(crate) struct FontBinding<'a> {
+    pub id: u16,
+    pub program: FontProgram<&'a Type1Font, &'a BitmapFont>,
+    pub glyphs: &'a BTreeMap<char, SourceGlyphMapping>,
+}
+
+fn type1_bindings<'a>(fonts: &[SourceType1Font<'a>]) -> Vec<FontBinding<'a>> {
+    fonts
+        .iter()
+        .map(|font| FontBinding {
+            id: font.id,
+            program: FontProgram::Type1(font.font),
+            glyphs: font.glyphs,
+        })
+        .collect()
 }
 
 /// Physical paper and logical driver offsets, in TeX scaled points (72.27 pt per inch).
@@ -432,9 +456,14 @@ struct FontGroup<'a> {
 struct PreparedFont<'a> {
     attributes: Option<&'a PdfEntries>,
     source_codes: bool,
-    binding: &'a SourceType1Font<'a>,
     keys: Vec<GlyphKey<'a>>,
     lookup: BTreeMap<GlyphKey<'a>, usize>,
+    banks: Vec<(u32, Option<u32>)>,
+    program: FontProgram<PreparedType1<'a>, bitmap::PreparedBitmap<'a>>,
+}
+
+struct PreparedType1<'a> {
+    face: &'a Type1Font,
     widths: Vec<f64>,
     vertical_advances: Vec<f64>,
     bbox: [f64; 4],
@@ -442,10 +471,19 @@ struct PreparedFont<'a> {
     file_id: u32,
     descriptor_id: u32,
     write_program: bool,
-    banks: Vec<(u32, Option<u32>)>,
 }
 
 impl PreparedFont<'_> {
+    fn advance(&self, index: usize, size: f64) -> [f64; 2] {
+        match &self.program {
+            FontProgram::Type1(face) => [
+                face.widths[index] * size / 1000.,
+                face.vertical_advances[index] * size / 1000.,
+            ],
+            FontProgram::Bitmap(face) => [face.advance(index) * size, 0.],
+        }
+    }
+
     fn code(&self, index: usize) -> usize {
         if self.source_codes {
             usize::from(self.keys[index].tex_slot.expect("checked source CMap slot"))
@@ -478,7 +516,7 @@ pub fn render_source_with_specials(
         pages,
         &mut DisplayLists::default(),
         &PdfSettings::default(),
-        fonts,
+        &type1_bindings(fonts),
         options,
         PageBackend::Specials(special_handler),
         &Packets::default(),
@@ -553,7 +591,7 @@ fn render_cached(
     pages: &[ShippedPage],
     cache: &mut DisplayLists,
     settings: &PdfSettings,
-    fonts: &[SourceType1Font<'_>],
+    fonts: &[FontBinding<'_>],
     options: SourcePdfOptions,
     backend: PageBackend<'_>,
     packets: &Packets,
@@ -613,7 +651,10 @@ fn render_cached(
         }
     }
     let tex_slot = |id, character: char, grouped| {
-        if grouped || !cmap_groups.is_empty() && cmap_groups.contains(&group_id(id)) {
+        if grouped
+            || matches!(bindings[&id].program, FontProgram::Bitmap(_))
+            || !cmap_groups.is_empty() && cmap_groups.contains(&group_id(id))
+        {
             u8::try_from(character).ok()
         } else {
             None
@@ -777,67 +818,10 @@ fn render_cached(
     let mut programs = BTreeMap::new();
     for (id, keys) in used {
         let binding = bindings[&id];
-        let matrix = binding.font.font_matrix();
-        // Identity is the immutable font object, never its PostScript name.
-        // One PFB can serve many TeX sizes and reencodings without decrypting
-        // or embedding its program repeatedly. Equal separate objects remain
-        // valid separate resources; callers may intern their font objects.
-        let identity = std::ptr::from_ref(binding.font) as usize;
-        let write_program = !programs.contains_key(&identity);
-        if write_program {
-            font_bytes = font_bytes
-                .checked_add(binding.font.program_bytes().len())
-                .ok_or("source PDF embedded font size overflow")?;
-            if font_bytes > MAX_FONT_BYTES {
-                return Err("source PDF embedded font programs exceed 256 MiB".into());
-            }
-            if binding.font.paint_type() != 0 {
-                return Err(format!(
-                    "Type 1 PaintType {} font {} requires a stroke backend",
-                    binding.font.paint_type(),
-                    binding.font.postscript_name()
-                ));
-            }
-            let program = binding.font.decode_program().map_err(|error| {
-                format!(
-                    "source font {id} ({}): {error}",
-                    binding.font.postscript_name()
-                )
-            })?;
-            if matrix.iter().any(|value| !value.is_finite())
-                || matrix[0] * matrix[3] - matrix[1] * matrix[2] == 0.0
-            {
-                return Err(format!("source font {id} has an invalid FontMatrix"));
-            }
-            if matrix[3] == 0.0 {
-                return Err(format!(
-                    "source font {id} has unsupported zero vertical FontMatrix scale; a native outline PDF backend is required"
-                ));
-            }
-            let bbox = transformed_bbox(binding.font.font_bbox(), matrix)?;
-            // A cap-height bound is optional for symbolic fonts. Observe /H's
-            // enclosing control bounds; never substitute an unrelated glyph.
-            let cap_height = program.outline("H").ok().and_then(|outline| {
-                transformed_bbox(outline.bounds, matrix)
-                    .ok()
-                    .map(|bounds| bounds[3])
-            });
-            programs.insert(
-                identity,
-                CachedProgram {
-                    program,
-                    widths: BTreeMap::new(),
-                    bbox,
-                    cap_height,
-                    file_id: allocate_id(&mut next_id)?,
-                    descriptor_id: allocate_id(&mut next_id)?,
-                },
-            );
-        }
-        let cached = programs.get_mut(&identity).expect("inserted font identity");
         let group = &groups[&group_id(id)];
         let attributes = group.attributes;
-        let source_codes = attributes.is_some_and(|fields| fields.contains(b"ToUnicode"));
+        let external_cmap = attributes.is_some_and(|fields| fields.contains(b"ToUnicode"));
+        let source_codes = external_cmap || matches!(binding.program, FontProgram::Bitmap(_));
         let mut keys = keys.into_iter().collect::<Vec<_>>();
         let lookup = if source_codes {
             if keys.iter().any(|key| key.tex_slot.is_none()) {
@@ -860,37 +844,31 @@ fn render_cached(
                 .map(|(index, key)| (key, index))
                 .collect()
         };
-        let mut widths = Vec::with_capacity(keys.len());
-        let mut vertical_advances = Vec::with_capacity(keys.len());
-        for key in &keys {
-            let width = if let Some(width) = cached.widths.get(key.name) {
-                *width
-            } else {
-                let glyph = cached
-                    .program
-                    .outline(key.name)
-                    .map_err(|error| format!("source font {id} glyph /{}: {error}", key.name))?;
-                let width = [
-                    (matrix[0] * glyph.advance[0] + matrix[2] * glyph.advance[1]) * 1000.0,
-                    (matrix[1] * glyph.advance[0] + matrix[3] * glyph.advance[1]) * 1000.0,
-                ];
-                if width
-                    .iter()
-                    .any(|v| !v.is_finite() || v.abs() > 1_000_000_000.0)
-                {
-                    return Err(format!(
-                        "source font {id} glyph /{} has invalid width",
-                        key.name
-                    ));
-                }
-                cached.widths.insert(key.name.to_owned(), width);
-                width
-            };
-            widths.push(width[0]);
-            vertical_advances.push(width[1]);
-        }
+        let program = match binding.program {
+            FontProgram::Type1(face) => FontProgram::Type1(prepare_type1(
+                id,
+                face,
+                &keys,
+                &mut programs,
+                &mut next_id,
+                &mut font_bytes,
+            )?),
+            FontProgram::Bitmap(face) => {
+                let metrics = native.ok_or("PK fonts require native metrics")?[&id]
+                    .metrics
+                    .scaled(group.size_sp)?;
+                FontProgram::Bitmap(bitmap::prepare(
+                    face,
+                    &metrics,
+                    &keys,
+                    pages[0].pdf_decimal_digits().unwrap_or(3),
+                    &mut next_id,
+                    &mut font_bytes,
+                )?)
+            }
+        };
         let mut banks = Vec::new();
-        let emit_to_unicode = !source_codes
+        let emit_to_unicode = !external_cmap
             && native.is_none_or(|fonts| {
                 fonts[&id].emit_to_unicode(fonts[&group.first].no_builtin_to_unicode)
             });
@@ -912,16 +890,9 @@ fn render_cached(
             PreparedFont {
                 attributes,
                 source_codes,
-                binding,
                 keys,
                 lookup,
-                widths,
-                vertical_advances,
-                bbox: cached.bbox,
-                cap_height: cached.cap_height,
-                file_id: cached.file_id,
-                descriptor_id: cached.descriptor_id,
-                write_program,
+                program,
                 banks,
             },
         );
@@ -964,7 +935,8 @@ fn render_cached(
     rasters.write(&mut pdf)?;
     forms.write(&mut pdf)?;
     for (id, font) in &prepared {
-        let metrics = if let Some(fonts) = native
+        let metrics = if matches!(font.program, FontProgram::Type1(_))
+            && let Some(fonts) = native
             && font.keys.iter().any(|key| key.tex_slot.is_some())
         {
             let instance = &fonts[id];
@@ -1064,13 +1036,15 @@ fn render_cached(
                 } => {
                     let face = &prepared[font];
                     let key = glyph_key(
-                        face.binding,
+                        bindings[font],
                         *character,
                         components.as_deref(),
                         logical,
                         native,
                         tex_slot(*font, *character, grouped),
                     )?;
+                    let suppress_text =
+                        key.unicode.is_empty() && !matches!(face.program, FontProgram::Bitmap(_));
                     let index = face.lookup[&key];
                     let (bank, code) = (index / 256, face.code(index));
                     let font_id = face.banks[bank].0;
@@ -1084,19 +1058,18 @@ fn render_cached(
                     }
                     let (x, y) = geometry.position(*x_sp, *baseline_sp)?;
                     if let Some(digits) = geometry.digits.filter(|_| grouped) {
+                        let mut metrics = TextMetrics::new(*size_sp, *advance_sp, *expansion)?;
+                        if let FontProgram::Bitmap(bitmap) = &face.program {
+                            metrics.advance_sp =
+                                expanded_distance(bitmap.advance_sp(index), *expansion);
+                        }
                         let movement = text_run.native_position(
                             geometry.x_offset + *x_sp,
                             (y / geometry.sp_to_bp).round() as i64,
-                            TextMetrics::new(*size_sp, *advance_sp, *expansion)?,
+                            metrics,
                             digits,
                         );
-                        text_run.show(
-                            &mut content,
-                            font_id,
-                            key.unicode.is_empty(),
-                            movement,
-                            code,
-                        );
+                        text_run.show(&mut content, font_id, suppress_text, movement, code);
                     } else {
                         let (anchor, shift) = match geometry.digits {
                             Some(digits) => text_run.standalone_position(
@@ -1111,7 +1084,7 @@ fn render_cached(
                         // source text. ActualText prevents glyph-name fallback from
                         // inventing another logical character during extraction.
                         native_pdf.clear();
-                        if key.unicode.is_empty() {
+                        if suppress_text {
                             native_pdf.extend_from_slice(b"/Span << /ActualText () >> BDC\n");
                         }
                         // Reuse only exact command fragments within this render.
@@ -1145,16 +1118,17 @@ fn render_cached(
                                 -(shift as f64) / 10.
                             );
                         }
-                        if key.unicode.is_empty() {
+                        if suppress_text {
                             native_pdf.extend_from_slice(b"EMC\n");
                         }
+                        let [dx, dy] = face.advance(index, size);
                         special_handler.paint_glyph(
                             SourcePaintGlyph {
                                 character: *character,
                                 x_bp: x,
                                 y_bp: y,
-                                advance_bp: face.widths[index] * size / 1000. * scale,
-                                advance_y_bp: face.vertical_advances[index] * size / 1000.,
+                                advance_bp: dx * scale,
+                                advance_y_bp: dy,
                                 pdf: &native_pdf,
                                 origin: *origin,
                             },
@@ -1460,7 +1434,7 @@ pub(super) fn allocate_id(next: &mut u32) -> Result<u32, String> {
 }
 
 fn glyph_key<'a>(
-    font: &'a SourceType1Font<'_>,
+    font: &'a FontBinding<'_>,
     character: char,
     components: Option<&[ShippedGlyphComponent]>,
     logical: Option<String>,
@@ -1490,7 +1464,10 @@ fn glyph_key<'a>(
             Cow::Owned(text)
         }
     };
-    let unicode = if let Some(text) = logical {
+    let unicode = if matches!(font.program, FontProgram::Bitmap(_)) {
+        // A PK slot has no intrinsic character name or component encoding.
+        Cow::Borrowed(mapping.unicode.as_str())
+    } else if let Some(text) = logical {
         ligature(text)
     } else if let Some(parts) = components {
         let mut text = String::new();
@@ -1553,6 +1530,110 @@ fn unicode_units(text: &str) -> Option<usize> {
     (count <= MAX_UNICODE_UNITS).then_some(count)
 }
 
+fn prepare_type1<'a>(
+    id: u16,
+    face: &'a Type1Font,
+    keys: &[GlyphKey<'_>],
+    programs: &mut BTreeMap<usize, CachedProgram>,
+    next_id: &mut u32,
+    font_bytes: &mut usize,
+) -> Result<PreparedType1<'a>, String> {
+    let matrix = face.font_matrix();
+    // Identity is the immutable font object, never its PostScript name.
+    // One PFB can serve many TeX sizes and reencodings without decrypting
+    // or embedding its program repeatedly. Equal separate objects remain
+    // valid separate resources; callers may intern their font objects.
+    let identity = std::ptr::from_ref(face) as usize;
+    let write_program = !programs.contains_key(&identity);
+    if write_program {
+        *font_bytes = font_bytes
+            .checked_add(face.program_bytes().len())
+            .ok_or("source PDF embedded font size overflow")?;
+        if *font_bytes > MAX_FONT_BYTES {
+            return Err("source PDF embedded font programs exceed 256 MiB".into());
+        }
+        if face.paint_type() != 0 {
+            return Err(format!(
+                "Type 1 PaintType {} font {} requires a stroke backend",
+                face.paint_type(),
+                face.postscript_name()
+            ));
+        }
+        let program = face
+            .decode_program()
+            .map_err(|error| format!("source font {id} ({}): {error}", face.postscript_name()))?;
+        if matrix.iter().any(|value| !value.is_finite())
+            || matrix[0] * matrix[3] - matrix[1] * matrix[2] == 0.0
+        {
+            return Err(format!("source font {id} has an invalid FontMatrix"));
+        }
+        if matrix[3] == 0.0 {
+            return Err(format!(
+                "source font {id} has unsupported zero vertical FontMatrix scale; a native outline PDF backend is required"
+            ));
+        }
+        let bbox = transformed_bbox(face.font_bbox(), matrix)?;
+        // A cap-height bound is optional for symbolic fonts. Observe /H's
+        // enclosing control bounds; never substitute an unrelated glyph.
+        let cap_height = program.outline("H").ok().and_then(|outline| {
+            transformed_bbox(outline.bounds, matrix)
+                .ok()
+                .map(|bounds| bounds[3])
+        });
+        programs.insert(
+            identity,
+            CachedProgram {
+                program,
+                widths: BTreeMap::new(),
+                bbox,
+                cap_height,
+                file_id: allocate_id(next_id)?,
+                descriptor_id: allocate_id(next_id)?,
+            },
+        );
+    }
+    let cached = programs.get_mut(&identity).expect("inserted font identity");
+    let mut widths = Vec::with_capacity(keys.len());
+    let mut vertical_advances = Vec::with_capacity(keys.len());
+    for key in keys {
+        let width = if let Some(width) = cached.widths.get(key.name) {
+            *width
+        } else {
+            let glyph = cached
+                .program
+                .outline(key.name)
+                .map_err(|error| format!("source font {id} glyph /{}: {error}", key.name))?;
+            let width = [
+                (matrix[0] * glyph.advance[0] + matrix[2] * glyph.advance[1]) * 1000.0,
+                (matrix[1] * glyph.advance[0] + matrix[3] * glyph.advance[1]) * 1000.0,
+            ];
+            if width
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > 1_000_000_000.0)
+            {
+                return Err(format!(
+                    "source font {id} glyph /{} has invalid width",
+                    key.name
+                ));
+            }
+            cached.widths.insert(key.name.to_owned(), width);
+            width
+        };
+        widths.push(width[0]);
+        vertical_advances.push(width[1]);
+    }
+    Ok(PreparedType1 {
+        face,
+        widths,
+        vertical_advances,
+        bbox: cached.bbox,
+        cap_height: cached.cap_height,
+        file_id: cached.file_id,
+        descriptor_id: cached.descriptor_id,
+        write_program,
+    })
+}
+
 fn transformed_bbox(bbox: [f64; 4], matrix: [f64; 6]) -> Result<[f64; 4], String> {
     let mut result = [
         f64::INFINITY,
@@ -1586,7 +1667,78 @@ fn embed_font(
     metrics: Option<&ScaledTfm>,
     objects: &NumberedObjects<'_>,
 ) -> Result<(), String> {
-    let face = font.binding.font;
+    let entries = match &font.program {
+        FontProgram::Type1(face) => embed_type1(pdf, face, metrics)?,
+        FontProgram::Bitmap(bitmap) => bitmap.write(pdf, font.attributes)?,
+    };
+    for (bank, ((font_id, unicode_id), keys)) in
+        font.banks.iter().zip(font.keys.chunks(256)).enumerate()
+    {
+        let mut body = Vec::new();
+        let start = bank * 256;
+        let first = font.code(start);
+        let last = font.code(start + keys.len() - 1);
+        put!(
+            body,
+            "<< /Type /Font {entries} /FirstChar {first} /LastChar {last} /Widths ["
+        );
+        let mut next = first;
+        for (index, key) in keys.iter().enumerate() {
+            let code = font.code(start + index);
+            for _ in next..code {
+                body.extend_from_slice(b" 0");
+            }
+            next = code + 1;
+            if let FontProgram::Bitmap(bitmap) = &font.program {
+                put!(body, " {}", bitmap.width(index));
+            } else if let (Some(metrics), Some(slot)) = (metrics, key.tex_slot) {
+                let glyph = metrics.glyph(slot).ok_or("missing source font width")?;
+                let width = TextMetrics::new(metrics.size_sp(), glyph.width_sp, 0)?.width;
+                put!(body, " {}", width as f64 / 10.);
+            } else if let FontProgram::Type1(face) = &font.program {
+                put!(body, " {:.8}", face.widths[bank * 256 + index]);
+            }
+        }
+        body.extend_from_slice(b" ]");
+        if let FontProgram::Type1(face) = &font.program {
+            put!(body, " /FontDescriptor {} 0 R", face.descriptor_id);
+        }
+        put!(body, " /Encoding << /Type /Encoding /Differences [{first}");
+        next = first;
+        for (index, key) in keys.iter().enumerate() {
+            let code = font.code(start + index);
+            if code != next {
+                put!(body, " {code}");
+            }
+            put!(body, " /{}", pdf_name(key.name));
+            next = code + 1;
+        }
+        body.extend_from_slice(b" ] >>");
+        objects.append(&mut body, font.attributes)?;
+        if let Some(unicode_id) = unicode_id {
+            put!(body, " /ToUnicode {unicode_id} 0 R");
+        }
+        body.extend_from_slice(b" >>\n");
+        pdf.object(*font_id, &body);
+        if let Some(unicode_id) = unicode_id {
+            pdf.generated_stream(
+                *unicode_id,
+                &unicode_cmap(keys, font.source_codes),
+                None,
+                b"",
+                pdf.final_compression,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn embed_type1(
+    pdf: &mut Pdf,
+    font: &PreparedType1<'_>,
+    metrics: Option<&ScaledTfm>,
+) -> Result<String, String> {
+    let face = font.face;
     let name = pdf_name(face.postscript_name());
     if font.write_program {
         let mut entries = Vec::new();
@@ -1650,67 +1802,10 @@ fn embed_font(
         descriptor.extend_from_slice(b" >>\n");
         pdf.object(font.descriptor_id, &descriptor);
     }
-    for (bank, ((font_id, unicode_id), keys)) in
-        font.banks.iter().zip(font.keys.chunks(256)).enumerate()
-    {
-        let mut body = Vec::new();
-        let start = bank * 256;
-        let first = font.code(start);
-        let last = font.code(start + keys.len() - 1);
-        put!(
-            body,
-            "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar {first} /LastChar {last} /Widths ["
-        );
-        let mut next = first;
-        for (index, key) in keys.iter().enumerate() {
-            let code = font.code(start + index);
-            for _ in next..code {
-                body.extend_from_slice(b" 0");
-            }
-            next = code + 1;
-            if let (Some(metrics), Some(slot)) = (metrics, key.tex_slot) {
-                let glyph = metrics.glyph(slot).ok_or("missing source font width")?;
-                let width = TextMetrics::new(metrics.size_sp(), glyph.width_sp, 0)?.width;
-                put!(body, " {}", width as f64 / 10.);
-            } else {
-                put!(body, " {:.8}", font.widths[bank * 256 + index]);
-            }
-        }
-        put!(
-            body,
-            " ] /FontDescriptor {} 0 R /Encoding << /Type /Encoding /Differences [{first}",
-            font.descriptor_id
-        );
-        next = first;
-        for (index, key) in keys.iter().enumerate() {
-            let code = font.code(start + index);
-            if code != next {
-                put!(body, " {code}");
-            }
-            put!(body, " /{}", pdf_name(key.name));
-            next = code + 1;
-        }
-        body.extend_from_slice(b" ] >>");
-        objects.append(&mut body, font.attributes)?;
-        if let Some(unicode_id) = unicode_id {
-            put!(body, " /ToUnicode {unicode_id} 0 R");
-        }
-        body.extend_from_slice(b" >>\n");
-        pdf.object(*font_id, &body);
-        if let Some(unicode_id) = unicode_id {
-            pdf.generated_stream(
-                *unicode_id,
-                &unicode_cmap(keys),
-                None,
-                b"",
-                pdf.final_compression,
-            )?;
-        }
-    }
-    Ok(())
+    Ok(format!("/Subtype /Type1 /BaseFont /{name}"))
 }
 
-fn unicode_cmap(keys: &[GlyphKey<'_>]) -> Vec<u8> {
+fn unicode_cmap(keys: &[GlyphKey<'_>], source_codes: bool) -> Vec<u8> {
     let mut out = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechSourceUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n".to_vec();
     for (chunk, entries) in keys.chunks(100).enumerate() {
         let count = entries.iter().filter(|key| !key.unicode.is_empty()).count();
@@ -1724,7 +1819,12 @@ fn unicode_cmap(keys: &[GlyphKey<'_>]) -> Vec<u8> {
             if key.unicode.is_empty() {
                 continue;
             }
-            put!(out, "<{:02X}> <", chunk * 100 + index);
+            let code = if source_codes {
+                usize::from(key.tex_slot.expect("checked source CMap slot"))
+            } else {
+                chunk * 100 + index
+            };
+            put!(out, "<{code:02X}> <");
             for unit in key.unicode.encode_utf16() {
                 hex_u16(&mut out, unit);
             }

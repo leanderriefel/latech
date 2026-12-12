@@ -19,6 +19,7 @@ const HEADER: &str = "% ls-R -- filename database for kpathsea; do not change th
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TreeInputKind {
     VirtualFont,
+    BitmapFont,
     Text,
     Image,
     Tfm,
@@ -38,6 +39,7 @@ impl From<IndexedPdfResource<'_>> for TreeInputKind {
             IndexedPdfResource::DvipsMap => Self::DvipsMap,
             IndexedPdfResource::FontMetric(_) => Self::Tfm,
             IndexedPdfResource::VirtualFont(_) => Self::VirtualFont,
+            IndexedPdfResource::BitmapFont(_) => Self::BitmapFont,
             IndexedPdfResource::FontProgram(_) => Self::Type1,
             IndexedPdfResource::Encoding(_) => Self::Encoding,
             IndexedPdfResource::DvipsHeader(_) => Self::DvipsHeader,
@@ -48,6 +50,7 @@ impl From<IndexedPdfResource<'_>> for TreeInputKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Namespace {
     VirtualFont,
+    BitmapFont,
     Latex,
     Generic,
     Tfm,
@@ -67,6 +70,9 @@ impl Namespace {
             Self::PdftexMap => name == IndexedPdfResource::PdftexMap.filename(),
             Self::DvipsMap => name == IndexedPdfResource::DvipsMap.filename(),
             Self::VirtualFont => name.ends_with(".vf"),
+            Self::BitmapFont => name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| pk_extension(ext)),
             Self::Type1 => name.ends_with(".pfb") || name.ends_with(".PFB"),
             Self::Encoding => name.ends_with(".enc"),
             Self::DvipsHeader => name.ends_with(".pro"),
@@ -102,7 +108,7 @@ impl Candidates {
 
 /// A parsed `DIR/ls-R`, explicitly supplied by the caller. TeX source and font
 /// metrics use their own namespaces, separate from the renderer's map, Type1,
-/// encoding and dvips header requests. Database names are matched exactly,
+/// bitmap, virtual font, encoding and dvips header requests. Names match exactly,
 /// independent of host filesystem case folding.
 ///
 /// Text and image searches prefer LaTeX over generic TeX. Standalone trees
@@ -300,13 +306,22 @@ impl TexLiveTree {
         {
             return Ok(None);
         }
-        let with_extension = (kind == TreeInputKind::Text
-            && Path::new(requested).extension().is_none())
-        .then(|| format!("{requested}.tex"));
+        let alternative = match kind {
+            TreeInputKind::Text if Path::new(requested).extension().is_none() => {
+                Some(format!("{requested}.tex"))
+            }
+            TreeInputKind::BitmapFont => requested
+                .strip_suffix("pk")
+                .and_then(|name| name.rsplit_once('.'))
+                .filter(|(_, dpi)| is_resolution(dpi))
+                .map(|(stem, dpi)| format!("dpi{dpi}/{stem}.pk")),
+            _ => None,
+        };
         let namespaces: &[Namespace] = match kind {
             TreeInputKind::Text | TreeInputKind::Image => &[Namespace::Latex, Namespace::Generic],
             TreeInputKind::Tfm => &[Namespace::Tfm],
             TreeInputKind::VirtualFont => &[Namespace::VirtualFont],
+            TreeInputKind::BitmapFont => &[Namespace::BitmapFont],
             TreeInputKind::Bib => &[Namespace::Bib],
             TreeInputKind::Bst => &[Namespace::Bst],
             TreeInputKind::PdftexMap => &[Namespace::PdftexMap],
@@ -316,7 +331,7 @@ impl TexLiveTree {
             TreeInputKind::DvipsHeader => &[Namespace::DvipsHeader],
         };
         for &namespace in namespaces {
-            for name in std::iter::once(requested).chain(with_extension.as_deref()) {
+            for name in std::iter::once(requested).chain(alternative.as_deref()) {
                 let basename = name.rsplit('/').next().unwrap_or(name);
                 let Some(candidates) = self.files.get(basename) else {
                     continue;
@@ -325,6 +340,18 @@ impl TexLiveTree {
                 for &id in candidates.ids() {
                     let directory = &self.directories[id as usize];
                     if directory.namespace != namespace {
+                        continue;
+                    }
+                    // A dpiNNN directory qualifies a bare .pk filename. Only
+                    // the matching resolution request may use that entry.
+                    if kind == TreeInputKind::BitmapFont
+                        && name.ends_with(".pk")
+                        && !name.contains('/')
+                        && directory
+                            .path
+                            .rsplit_once("/dpi")
+                            .is_some_and(|(_, dpi)| is_resolution(dpi))
+                    {
                         continue;
                     }
                     let relative = format!("{}/{basename}", directory.path);
@@ -400,6 +427,7 @@ impl TexLiveTree {
                         | TreeInputKind::VirtualFont => {
                             ". Use an explicit -I directory or tree-relative filename"
                         }
+                        TreeInputKind::BitmapFont => ". Supply an explicit --font-map binding",
                         TreeInputKind::PdftexMap | TreeInputKind::DvipsMap => {
                             ". Supply an explicit font map or a tree with one aggregate"
                         }
@@ -441,6 +469,7 @@ fn namespace(path: &str) -> Option<Namespace> {
         ("tex/generic", Namespace::Generic),
         ("fonts/tfm", Namespace::Tfm),
         ("fonts/vf", Namespace::VirtualFont),
+        ("fonts/pk", Namespace::BitmapFont),
         ("fonts/map/pdftex", Namespace::PdftexMap),
         ("fonts/map/dvips", Namespace::DvipsMap),
         ("fonts/type1", Namespace::Type1),
@@ -477,6 +506,14 @@ fn require_containment(root: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
+fn is_resolution(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn pk_extension(extension: &str) -> bool {
+    extension == "pk" || extension.strip_suffix("pk").is_some_and(is_resolution)
+}
+
 /// Indexed file probes and reads share one extension policy. An image may
 /// live beside package sources without becoming an executable TeX input.
 pub(crate) fn metadata_kind(requested: &str) -> Option<TreeInputKind> {
@@ -485,6 +522,7 @@ pub(crate) fn metadata_kind(requested: &str) -> Option<TreeInputKind> {
         .and_then(|extension| extension.to_str())
         .unwrap_or_default();
     match extension.to_ascii_lowercase().as_str() {
+        ext if pk_extension(ext) => None,
         "tfm" => (extension == "tfm").then_some(TreeInputKind::Tfm),
         "pdf" | "png" | "jpg" | "jpeg" => Some(TreeInputKind::Image),
         "vf" | "pfb" | "pfa" | "ttf" | "otf" | "woff" | "woff2" | "eps" | "ps" | "pro" | "svg"

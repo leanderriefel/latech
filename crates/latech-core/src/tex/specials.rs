@@ -114,7 +114,7 @@ impl TexEngine<'_> {
         })
     }
 
-    fn scan_braced_whatsit_opening(
+    pub(super) fn scan_braced_whatsit_opening(
         &mut self,
         origin: Origin,
         context: &str,
@@ -171,7 +171,7 @@ impl TexEngine<'_> {
             SpecialText::Expanded(tokens) => tokens.as_ref(),
             SpecialText::Shipout(tokens) => {
                 expanded = self.expand_output_tokens(
-                    super::streams::OutputExpansion::Special(tokens),
+                    super::streams::OutputExpansion::Whatsit(tokens, "special shipout expansion"),
                     special.origin,
                 )?;
                 expanded.as_slice()
