@@ -106,6 +106,7 @@ pub(super) enum PdfMark {
 }
 
 pub(super) struct Link {
+    pub reserved_id: Option<u32>,
     pub rect: [f64; 4],
     pub border: Option<[f64; 3]>,
     pub color: Option<[f64; 3]>,
@@ -255,7 +256,10 @@ impl MarkWriter {
                     self.structure.collect(mark)?;
                 }
                 PdfMark::Link(link) => {
-                    let id = allocate_id(next)?;
+                    let id = match link.reserved_id {
+                        Some(id) => id,
+                        None => allocate_id(next)?,
+                    };
                     if let Some(annotation) = &link.annotation {
                         let (page, _) = page
                             .as_ref()
@@ -328,6 +332,8 @@ impl MarkWriter {
             }
         }
         let mut body = Vec::new();
+        // Page /Annots arrays keep display order. Object bodies must be sequential.
+        self.links.sort_unstable_by_key(|(id, _)| *id);
         for (id, link) in self.links {
             body.clear();
             body.extend_from_slice(b"<< /Type /Annot /Subtype /Link /Rect ");

@@ -190,6 +190,7 @@ impl Vm {
         fields.finish()?;
         Ok((
             PdfMark::Link(Link {
+                reserved_id: None,
                 flags: None,
                 rect,
                 border,

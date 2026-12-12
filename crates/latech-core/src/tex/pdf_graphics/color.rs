@@ -16,14 +16,32 @@ pub enum PdfDeviceColor {
     Cmyk([f32; 4]),
 }
 
-/// A change to one or both color channels. Missing channels stay unchanged.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+type StateName = Rc<[u8]>;
+
+/// Device color channels and ordered named graphics states from a color stack.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PdfColor {
     pub fill: Option<PdfDeviceColor>,
     pub stroke: Option<PdfDeviceColor>,
+    states: Option<Rc<[StateName]>>,
 }
 
-#[derive(Clone, Copy)]
+impl PdfColor {
+    /// Names omit the leading slash and must resolve in the painted page or form.
+    pub fn graphics_states(&self) -> impl Iterator<Item = &[u8]> {
+        self.states
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(AsRef::as_ref)
+    }
+
+    fn state_bytes(&self) -> usize {
+        self.graphics_states().map(|name| name.len() + 5).sum()
+    }
+}
+
+#[derive(Clone)]
 struct Value {
     paint: PdfColor,
     skip_page_start: bool,
@@ -34,6 +52,7 @@ impl Value {
         paint: PdfColor {
             fill: Some(PdfDeviceColor::Gray(0.0)),
             stroke: Some(PdfDeviceColor::Gray(0.0)),
+            states: None,
         },
         skip_page_start: true,
     };
@@ -41,8 +60,7 @@ impl Value {
     // Never pass token text through to the PDF stream. For device colors,
     // a literal's origin and its position inside a text object are immaterial.
     fn parse(tokens: &[TexToken]) -> Result<Self, &'static str> {
-        const INVALID: &str =
-            "unsupported PDF color stack operand (expected device gray, RGB or CMYK operators)";
+        const INVALID: &str = "unsupported PDF color stack operand (expected device gray, RGB, CMYK or named gs operators)";
         let mut bytes = [0; MAX_COLOR_TOKENS];
         for (byte, token) in bytes.iter_mut().zip(tokens) {
             *byte = match token.kind {
@@ -55,7 +73,17 @@ impl Value {
         let mut paint = PdfColor::default();
         let mut operands = [0.0; 4];
         let mut count = 0;
-        for word in text.split_ascii_whitespace() {
+        let mut states = Vec::new();
+        let mut words = text.split_ascii_whitespace();
+        while let Some(word) = words.next() {
+            if count == 0 && word.starts_with('/') {
+                let name = super::literal::resource_name(word).ok_or(INVALID)?;
+                if words.next() != Some("gs") {
+                    return Err(INVALID);
+                }
+                states.push(StateName::from(name));
+                continue;
+            }
             if word
                 .bytes()
                 .all(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.'))
@@ -83,6 +111,9 @@ impl Value {
         }
         if count != 0 {
             return Err(INVALID);
+        }
+        if !states.is_empty() {
+            paint.states = Some(states.into());
         }
         Ok(Self {
             paint,
@@ -170,9 +201,9 @@ impl Stacks {
             .map_err(|_| "could not allocate PDF color stack")?;
         self.stacks.push(Stack {
             page_start,
-            initial: current,
+            initial: current.clone(),
             page: ColorState {
-                current,
+                current: current.clone(),
                 saved: Vec::new(),
             },
             form: ColorState {
@@ -201,7 +232,7 @@ impl Stacks {
     pub(in crate::tex) fn begin_form(&mut self) -> Result<(), &'static str> {
         self.charge(self.stacks.len())?;
         for stack in &mut self.stacks {
-            stack.form.current = stack.initial;
+            stack.form.current = stack.initial.clone();
             stack.form.saved.clear();
         }
         Ok(())
@@ -210,12 +241,24 @@ impl Stacks {
     pub(in crate::tex) fn page_start(&mut self) -> Result<PdfColor, &'static str> {
         self.charge(self.stacks.len())?;
         let mut result = PdfColor::default();
+        let mut states = Vec::new();
         for stack in &self.stacks {
             if stack.page_start && !stack.page.current.skip_page_start {
-                let paint = stack.page.current.paint;
+                let paint = &stack.page.current.paint;
+                if let Some(names) = &paint.states {
+                    // Independent stacks can set different entries of the graphics state.
+                    states
+                        .try_reserve(names.len())
+                        .map_err(|_| "could not allocate PDF page graphics states")?;
+                    states.extend_from_slice(names);
+                }
                 result.fill = paint.fill.or(result.fill);
                 result.stroke = paint.stroke.or(result.stroke);
             }
+        }
+        if !states.is_empty() {
+            result.states = Some(states.into());
+            self.charge(result.state_bytes())?;
         }
         Ok(result)
     }
@@ -331,7 +374,7 @@ impl TexEngine<'_> {
                         .saved
                         .try_reserve(1)
                         .map_err(|_| self.source_map.error(origin, "could not save PDF color"))?;
-                    stack.saved.push(stack.current);
+                    stack.saved.push(stack.current.clone());
                 }
                 stack.current = next;
             }
@@ -351,6 +394,10 @@ impl TexEngine<'_> {
             }
             Action::Current => {}
         }
-        Ok(stack.current.paint)
+        let paint = stack.current.paint.clone();
+        stacks
+            .charge(paint.state_bytes())
+            .map_err(|msg| self.source_map.error(origin, msg))?;
+        Ok(paint)
     }
 }

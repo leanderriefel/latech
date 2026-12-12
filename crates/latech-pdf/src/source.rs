@@ -938,7 +938,7 @@ fn render_cached(
             form_ids.insert(Rc::as_ptr(form), allocate_id(&mut next_id)?);
         }
     }
-    let objects = settings
+    let mut objects = settings
         .objects
         .allocate(&mut next_id, |image| match image {
             SourceImage::Form(form) => form_ids
@@ -951,6 +951,7 @@ fn render_cached(
             }
             SourceImage::Pdf(page) => Ok(forms.resource(page)?.id),
         })?;
+    let mut reserved_links = std::mem::take(&mut objects.reserved_links);
     let mut pdf = Pdf::new(settings);
     pdf.object(1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
     let mut tree = Vec::new();
@@ -1391,7 +1392,13 @@ fn render_cached(
             if !use_pdf_page_dimensions {
                 return Err("pdfTeX links require the native PDF backend".into());
             }
-            links::append(&mut page_marks, links, &geometry, page_index)?;
+            links::append(
+                &mut page_marks,
+                links,
+                &geometry,
+                page_index,
+                &mut reserved_links,
+            )?;
         }
         entries
             .check_page_marks(&page_images, &page_marks)
@@ -1413,6 +1420,9 @@ fn render_cached(
         }
     }
     special_handler.end_document()?;
+    if !reserved_links.is_empty() {
+        return Err("unresolved PDF link annotation reference".into());
+    }
     objects.write(&mut pdf)?;
     let last_marks = special_handler.take_pdf_marks();
     if !last_marks.is_empty() {

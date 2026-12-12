@@ -42,6 +42,36 @@ does not establish text extraction, font-program, color or raster equivalence.
 python scripts/check-frontends.py
 ```
 
+## Base classes and required packages
+
+A local TeX Live 2026 comparison used 50 documents. Each engine read
+the same input files. Every successful Latech page matched pdfLaTeX
+in page size and full RGB rendering at both 72 and 144 dpi. The text
+column counts documents with identical extracted text.
+
+| Documents | Rendered | Matching pages | Matching text |
+| --- | ---: | ---: | ---: |
+| All installed `latex/base` classes | 11 of 11 | 25 | 11 of 11 |
+| Required package families | 34 of 36 | 42 | 29 of 36 |
+| First aid and metadata examples | 1 of 3 | 1 | 1 of 3 |
+
+The class examples cover `article`, `book`, `report`, `letter`, `proc`,
+`slides`, `ltnews`, `ltxdoc`, `ltxguide`, `minimal` and `source2edoc`.
+They include a newsletter that sets the title and author before
+`hyperref` replaces them. The package checks combine AMS math, graphics,
+Cyrillic, Babel and the tools bundle. Examples include trimmed figures,
+an external document reference, rotated pages, tables spanning pages and
+a bilingual field report. The T2C and X2 jobs used locally generated
+metrics supplied to both engines.
+
+Five successful documents differed in extracted symbols from arrays,
+cases, diagrams or large operators. Fixed-font selection and an LCY
+bitmap font blocked two package jobs. The metadata examples reached
+running-link controls and deferred PDF literals that still need support.
+Four additional diagnostic variants and the obsolete `amstex` package,
+which both engines rejected, are outside the 50. These checks cover
+selected workflows within each family. Exhaustive package parity is open.
+
 ## Pinned upstream inputs
 
 The default full manifest contains 24 local contracts and inventories 1,961

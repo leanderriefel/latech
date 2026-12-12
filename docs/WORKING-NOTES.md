@@ -1,5 +1,20 @@
 # Latech working notes
 
+## Resuming work
+
+Start with the [standing instructions](../AGENTS.md#standing-project-preferences)
+and the [public tracker](../README.md#project-progress). Compare the published
+revision with the active checkout and any pending integration work. Assign
+parallel owners for independent compiler, editor, web, verification and
+performance tasks. Keep the end-to-end result and blockers visible as the
+work progresses.
+
+Keep the local handoff under `target/source-integration-ledger/` in the
+integration checkout when available. Its `active-frontier.json` points to
+release evidence. Each verified batch records its public revision, binary
+and output hashes, manual comparisons and remaining work. Recheck evidence
+before relying on it, especially after changing a format or a driver.
+
 ## Local workflow
 
 Use the pinned Rust toolchain and local workspace crates. Keep large

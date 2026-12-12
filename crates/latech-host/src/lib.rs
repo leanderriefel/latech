@@ -583,6 +583,18 @@ impl LocalFiles {
         }))
     }
 
+    fn local_candidates(&self, parent: &str, requested: &Path) -> Vec<PathBuf> {
+        let directory = Path::new(parent).parent().unwrap_or(Path::new("."));
+        let mut candidates = std::iter::once(directory)
+            .chain(self.roots.iter().map(PathBuf::as_path))
+            .map(|base| lookup_path(base, requested))
+            .collect::<Vec<_>>();
+        // The main file's directory is also the first search root. Compare
+        // exact spellings because a trailing separator can change a probe.
+        candidates.dedup_by(|a, b| a.as_os_str() == b.as_os_str());
+        candidates
+    }
+
     fn lookup_source(
         &mut self,
         parent: &str,
@@ -602,12 +614,7 @@ impl LocalFiles {
         }
         let requested_name = requested;
         let requested = Path::new(requested);
-        let mut candidates = vec![lookup_path(
-            Path::new(parent).parent().unwrap_or(Path::new(".")),
-            requested,
-        )];
-        candidates.extend(self.roots.iter().map(|root| lookup_path(root, requested)));
-        for candidate in candidates {
+        for candidate in self.local_candidates(parent, requested) {
             let mut alternatives = vec![candidate.clone()];
             if candidate.extension().is_none() {
                 alternatives.push(candidate.with_extension("tex"));
@@ -642,12 +649,7 @@ impl LocalFiles {
         }
         let requested_name = requested;
         let requested = Path::new(requested);
-        let mut candidates = vec![lookup_path(
-            Path::new(parent).parent().unwrap_or(Path::new(".")),
-            requested,
-        )];
-        candidates.extend(self.roots.iter().map(|root| lookup_path(root, requested)));
-        for candidate in candidates {
+        for candidate in self.local_candidates(parent, requested) {
             if let Some(source) = self.binary_at(&candidate, lookup)? {
                 return Ok(Some(source));
             }
@@ -748,12 +750,7 @@ impl InputProvider for LocalFiles {
         }
         let requested_name = requested;
         let requested = Path::new(requested);
-        let mut candidates = vec![lookup_path(
-            Path::new(parent).parent().unwrap_or(Path::new(".")),
-            requested,
-        )];
-        candidates.extend(self.roots.iter().map(|root| lookup_path(root, requested)));
-        for candidate in candidates {
+        for candidate in self.local_candidates(parent, requested) {
             if let Some(info) = self.size_at(&candidate)? {
                 return Ok(Some(info));
             }

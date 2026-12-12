@@ -185,20 +185,21 @@ impl PdfLiteral {
     }
 }
 
+pub(super) fn resource_name(word: &str) -> Option<&[u8]> {
+    let name = word.strip_prefix('/')?;
+    if name.is_empty()
+        || name.len() > 127
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'@' | b'.' | b'_' | b'+' | b'-'))
+    {
+        return None;
+    }
+    Some(name.as_bytes())
+}
+
 fn named_operator<'a>(input: &mut &'a str) -> Result<LiteralResource<'a>, &'static str> {
     const INVALID: &str = "unsupported or malformed \\pdfliteral resource operator";
-    fn name(word: &str) -> Result<&[u8], &'static str> {
-        let name = word.strip_prefix('/').ok_or(INVALID)?;
-        if name.is_empty()
-            || name.len() > 127
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'@' | b'.' | b'_' | b'+' | b'-'))
-        {
-            return Err(INVALID);
-        }
-        Ok(name.as_bytes())
-    }
     let mut next = || {
         let text = *input;
         let (word, rest) = text.split_at(
@@ -208,7 +209,7 @@ fn named_operator<'a>(input: &mut &'a str) -> Result<LiteralResource<'a>, &'stat
         *input = rest.trim_ascii_start();
         word
     };
-    let first = name(next())?;
+    let first = resource_name(next()).ok_or(INVALID)?;
     match next() {
         "gs" => Ok(LiteralResource::ExtGState(first)),
         "sh" => Ok(LiteralResource::Shading(first)),
@@ -219,7 +220,7 @@ fn named_operator<'a>(input: &mut &'a str) -> Result<LiteralResource<'a>, &'stat
             let pattern = loop {
                 let word = next();
                 if word.starts_with('/') {
-                    break name(word)?;
+                    break resource_name(word).ok_or(INVALID)?;
                 }
                 if components == 4 || !(0.0..=1.0).contains(&number(word)?) {
                     return Err(INVALID);

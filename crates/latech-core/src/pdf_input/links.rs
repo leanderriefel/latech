@@ -40,6 +40,7 @@ impl PdfViewerAction {
 
 #[derive(Clone, Debug)]
 pub struct PdfLink {
+    pub source_id: u32,
     pub target: PdfLinkTarget,
     pub border: Option<[f64; 3]>,
     pub color: Option<[f64; 3]>,
@@ -121,12 +122,14 @@ fn flags(value: &Value) -> PdfResult<u32> {
 }
 
 pub(crate) fn link(
+    source_id: u32,
     bytes: &[u8],
     target: PdfLinkTarget,
     action_flags: Option<u32>,
     budget: &mut Budget,
 ) -> PdfResult<PdfLink> {
     let mut link = PdfLink {
+        source_id,
         target,
         border: None,
         color: None,

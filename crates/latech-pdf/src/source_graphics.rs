@@ -1,4 +1,5 @@
 use crate::source_objects::{Dictionaries, NumberedObjects};
+use latech_core::pdf_objects::LiteralResource;
 use latech_core::{PdfDeviceColor, PdfGraphicsOperation, PdfLiteralMode, PdfLiteralOp};
 use std::io::Write;
 
@@ -133,6 +134,13 @@ impl<'a> PdfGraphicsState<'a> {
                 content.push(b'\n');
             }
             PdfGraphicsOperation::Color(color) => {
+                for name in color.graphics_states() {
+                    self.objects
+                        .check_literal(self.entries, LiteralResource::ExtGState(name))?;
+                    content.push(b'/');
+                    content.extend_from_slice(name);
+                    content.extend_from_slice(b" gs\n");
+                }
                 if let Some(fill) = color.fill {
                     write_color(content, fill, false);
                 }

@@ -58,7 +58,7 @@ impl TexEngine<'_> {
     }
 
     fn pdf_object(&self, id: u32) -> Option<&Object> {
-        match self.images.registered.get(id.checked_sub(1)? as usize)? {
+        match &self.images.registered[self.images.registration_index(id)?].1 {
             Registration::Object(object) => Some(object),
             Registration::Graphic(_) => None,
         }
@@ -72,6 +72,7 @@ impl TexEngine<'_> {
     }
 
     fn reserve_pdf_object(&mut self, origin: Origin) -> Result<u32, CompileError> {
+        let id = self.images.next_id();
         let entries = &mut self.images.registered;
         if entries.len() >= MAX_REGISTRATIONS {
             return Err(self
@@ -82,8 +83,8 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "could not allocate PDF object registration")
         })?;
-        entries.push(Registration::Object(Object::Reserved));
-        Ok(entries.len() as u32)
+        entries.push((id, Registration::Object(Object::Reserved)));
+        Ok(id)
     }
 
     pub(super) fn register_pdf_object(
@@ -137,7 +138,11 @@ impl TexEngine<'_> {
             parent,
             origin,
         };
-        self.images.registered[id as usize - 1] = Registration::Object(Object::Pending(body));
+        let index = self
+            .images
+            .registration_index(id)
+            .expect("registered PDF object");
+        self.images.registered[index].1 = Registration::Object(Object::Pending(body));
         // Both the stream attributes and the body expand against the preceding value.
         self.images.last_object = id;
         if immediate {
@@ -235,7 +240,11 @@ impl TexEngine<'_> {
             body,
             compression,
         });
-        self.images.registered[id as usize - 1] = Registration::Object(Object::Shipped);
+        let index = self
+            .images
+            .registration_index(id)
+            .expect("registered PDF object");
+        self.images.registered[index].1 = Registration::Object(Object::Shipped);
         Ok(())
     }
 

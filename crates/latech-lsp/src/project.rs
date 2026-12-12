@@ -977,28 +977,36 @@ impl Project {
         json!({"documentChanges":changes.into_iter().map(|(uri,edits)| {let version=open.get(&uri).map(|doc|doc.version); json!({"textDocument":{"uri":uri,"version":version},"edits":edits})}).collect::<Vec<_>>()})
     }
 
-    pub(super) fn label_is_known(
+    pub(super) fn resolved_label_spans(
         &self,
         open: &HashMap<String, Document>,
         uri: &str,
-        span: Span,
-    ) -> bool {
-        if self.component_gap(&self.component(uri)) == Some(Gap::Inputs) {
-            return false;
+    ) -> HashSet<Span> {
+        let component = self.component(uri);
+        if self.component_gap(&component) == Some(Gap::Inputs) {
+            return HashSet::new();
         }
         let Some(document) = self.document(open, uri) else {
-            return false;
+            return HashSet::new();
         };
-        document
-            .syntax
-            .symbols
-            .iter()
-            .find(|symbol| symbol.kind == SymbolKind::LabelReference && symbol.span == span)
-            .is_some_and(|symbol| {
-                !self
-                    .candidates(open, uri, SymbolKind::LabelDefinition, &symbol.name)
-                    .is_empty()
-            })
+        let mut resolved = HashSet::new();
+        for symbol in &document.syntax.symbols {
+            if symbol.kind != SymbolKind::LabelReference || symbol.target.is_some() {
+                continue;
+            }
+            let Some(targets) = self.declarations.get(&symbol.name) else {
+                continue;
+            };
+            if targets.iter().any(|target| {
+                component.contains(&target.uri)
+                    && self.document_by_key(open, &target.uri).is_some_and(|doc| {
+                        doc.syntax.symbols[target.symbol].kind == SymbolKind::LabelDefinition
+                    })
+            }) {
+                resolved.insert(symbol.span);
+            }
+        }
+        resolved
     }
 
     pub(super) fn completion(

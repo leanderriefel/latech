@@ -7,20 +7,24 @@ use crate::{Pdf, pdf_name_bytes};
 use latech_core::pdf_objects::{LiteralResource, PdfEntries, PdfObject};
 use latech_core::{
     CompileError, Origin, PdfObjectCompression, ShippedForm, ShippedItem, ShippedPage,
-    ShippedPdfObject, SourceImage, TexEngine,
+    ShippedPdfMark, ShippedPdfObject, SourceImage, TexEngine,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct SourceObjects {
     bodies: Vec<ShippedPdfObject>,
+    links: BTreeSet<u32>,
     pub graphics: BTreeMap<u32, SourceImage>,
     pub font_attributes: BTreeMap<u16, PdfEntries>,
 }
 
 impl SourceObjects {
     pub fn is_empty(&self) -> bool {
-        self.bodies.is_empty() && self.graphics.is_empty() && self.font_attributes.is_empty()
+        self.bodies.is_empty()
+            && self.links.is_empty()
+            && self.graphics.is_empty()
+            && self.font_attributes.is_empty()
     }
 
     pub fn first_object_origin(&self) -> Option<Origin> {
@@ -45,15 +49,34 @@ impl SourceObjects {
         }
         let mut graphics = BTreeMap::new();
         let mut available = None;
+        let mut shipped_links = None;
+        let mut links = BTreeSet::new();
         let mut reference = |id, origin| -> Result<(), CompileError> {
             if defined.insert(id) {
                 let image = available
                     .get_or_insert_with(|| {
                         engine.shipped_pdf_graphics().collect::<BTreeMap<_, _>>()
                     })
-                    .remove(&id)
-                    .ok_or_else(|| map.error(origin, unknown_reference(id)))?;
-                graphics.insert(id, image);
+                    .remove(&id);
+                if let Some(image) = image {
+                    graphics.insert(id, image);
+                } else {
+                    let shipped = shipped_links.get_or_insert_with(|| {
+                        engine
+                            .shipped_pages()
+                            .iter()
+                            .flat_map(ShippedPage::pdf_marks)
+                            .filter_map(|mark| match mark {
+                                ShippedPdfMark::Link { link, .. } => Some(link.source_id),
+                                _ => None,
+                            })
+                            .collect::<BTreeSet<_>>()
+                    });
+                    if !shipped.contains(&id) {
+                        return Err(map.error(origin, unknown_reference(id)));
+                    }
+                    links.insert(id);
+                }
             }
             Ok(())
         };
@@ -126,6 +149,7 @@ impl SourceObjects {
         }
         Ok(Self {
             bodies,
+            links,
             graphics,
             font_attributes,
         })
@@ -152,8 +176,15 @@ impl SourceObjects {
         for object in &self.bodies {
             ids.insert(object.id, allocate_id(next)?);
         }
+        let mut reserved_links = BTreeMap::new();
+        for &source in &self.links {
+            let id = allocate_id(next)?;
+            ids.insert(source, id);
+            reserved_links.insert(source, id);
+        }
         Ok(NumberedObjects {
             ids,
+            reserved_links,
             bodies: &self.bodies,
             mask_groups,
             mask_members,
@@ -189,6 +220,7 @@ fn collect_mask_members(form: &ShippedForm, members: &mut BTreeSet<*const Shippe
 
 pub(super) struct NumberedObjects<'a> {
     ids: BTreeMap<u32, u32>,
+    pub reserved_links: BTreeMap<u32, u32>,
     bodies: &'a [ShippedPdfObject],
     mask_groups: BTreeMap<u32, &'a PdfEntries>,
     mask_members: BTreeSet<*const ShippedForm>,

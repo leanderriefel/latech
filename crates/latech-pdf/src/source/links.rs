@@ -7,6 +7,7 @@ pub(super) fn append(
     marks: &[ShippedPdfMark],
     geometry: &Geometry,
     page_index: usize,
+    reserved_links: &mut std::collections::BTreeMap<u32, u32>,
 ) -> Result<(), String> {
     let point = |x, y| -> Result<_, String> {
         let (x, y) = geometry.position(x, y)?;
@@ -54,6 +55,8 @@ pub(super) fn append(
                     flags: link.flags,
                     target,
                     annotation: None,
+                    // Only the first shipped segment owns the source number, even in copied boxes.
+                    reserved_id: reserved_links.remove(&link.source_id),
                 })
             }
         });

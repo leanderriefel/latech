@@ -493,10 +493,17 @@ For example, after `\def\suffix{ice}` and
 `\service` jumps to the defining `\csname` token. An execution can settle
 which of several definitions was active at the call site.
 
-This index uses direct calls with unambiguous spans in the root. It expires
-when the document changes and falls back to source analysis after failures
-or above 32,768 call sites. Navigation requests do not start a build.
-Indirect calls, cross-file expansion targets and dynamic rename remain open.
+The same lookup works for a macro inside a replacement body, a forwarded
+argument, or a computed name. For example, in
+`\def\dispatch#1{\csname serv#1\endcsname}` followed by `\dispatch{ice}`,
+Go to Definition on the opening `\csname` can find `\service`. All recorded
+uses of that token must agree on the name and definition. If the same body
+also creates `\server`, that token has no single destination.
+
+The execution index expires at the next edit. Failed runs and roots with
+more than 32,768 call sites fall back to source analysis. Navigation
+requests do not start a build. Cross-file expansion targets, untraced
+commands and dynamic rename remain open.
 
 Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
 `\let` and constructed names are not treated as proven cross-file bindings.

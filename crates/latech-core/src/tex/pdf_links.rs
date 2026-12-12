@@ -291,8 +291,14 @@ impl TexEngine<'_> {
                 "unsupported \\pdfstartlink action (expected goto name or user)",
             ));
         };
-        let link = links::link(&attributes, target, flags, &mut self.pdf_input_budget)
-            .map_err(|message| self.source_map.error(origin, message))?;
+        let link = links::link(
+            self.images.register_link(),
+            &attributes,
+            target,
+            flags,
+            &mut self.pdf_input_budget,
+        )
+        .map_err(|message| self.source_map.error(origin, message))?;
         Ok(Operation::Start(LinkSpec {
             dimensions,
             link: Rc::new(link),

@@ -425,7 +425,14 @@ pub(super) struct Cache {
 // retains the exact origin of its \csname token, not a literal name range.
 pub(super) struct Definitions {
     generation: u64,
-    targets: HashMap<Span, Option<Span>>,
+    targets: HashMap<Span, CallTarget>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallTarget {
+    Local { name: u32, span: Span },
+    Unavailable,
+    Ambiguous,
 }
 
 impl Definitions {
@@ -446,27 +453,33 @@ impl Definitions {
             if i.is_multiple_of(1024) && stale() {
                 return None;
             }
-            if trace.call.expansion.is_some() {
+            if !(main.span.start..main.span.end).contains(&trace.call.span.start) {
                 continue;
             }
             let Some(call) = local(trace.call.span) else {
                 continue;
             };
             let name = map.names.get(trace.name as usize)?;
-            let Some(spelling) = main.text.get(call.start..call.end) else {
-                continue;
+            let matches_name = |span: Span| {
+                main.text.get(span.start..span.end).is_some_and(|text| {
+                    text == "\\csname" || text.strip_prefix('\\') == Some(name.as_str())
+                })
             };
-            if spelling.strip_prefix('\\') != Some(name.as_str()) {
+            if !matches_name(call) {
                 continue;
             }
-            let target = local(trace.definition.span).filter(|span| {
-                main.text
-                    .get(span.start..span.end)
-                    .is_some_and(|text| text == "\\csname" || text == spelling)
-            });
+            let target = match local(trace.definition.span) {
+                Some(span) if matches_name(span) => CallTarget::Local {
+                    name: trace.name,
+                    span,
+                },
+                _ => CallTarget::Unavailable,
+            };
+            // A repeated template can select different names even when a
+            // single \csname in another template defined all of them.
             let previous = targets.entry(call).or_insert(target);
             if *previous != target {
-                *previous = None;
+                *previous = CallTarget::Ambiguous;
             }
             if targets.len() > MAX_CALLS {
                 return None;
@@ -497,7 +510,11 @@ pub(super) fn definition(
     if symbol.kind != SymbolKind::MacroReference {
         return None;
     }
-    let target = (*definitions.targets.get(&symbol.span)?)?;
+    let target = match *definitions.targets.get(&symbol.span)? {
+        CallTarget::Local { span, .. } => span,
+        CallTarget::Unavailable => return None,
+        CallTarget::Ambiguous => return Some(Value::Null),
+    };
     if let Some(index) = symbol.target {
         let raw = root.syntax.symbols[index].span;
         // A macro trace records the copied meaning, not the \let declaration.

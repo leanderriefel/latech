@@ -23,25 +23,20 @@ impl PdfInfo {
                 return Err("information key requires 1..127 bytes".into());
             }
             if key.as_ref() == b"Trapped" {
-                if self.trapped.is_some() {
-                    return Err("duplicate /Trapped".into());
-                }
-                self.trapped = ["True", "False", "Unknown"]
+                let Some(state) = ["True", "False", "Unknown"]
                     .into_iter()
-                    .find(|state| fields.is_name(key, state.as_bytes()));
-                if self.trapped.is_none() {
+                    .find(|state| fields.is_name(key, state.as_bytes()))
+                else {
                     return Err("/Trapped requires /True, /False or /Unknown".into());
-                }
+                };
+                self.trapped = Some(state);
                 continue;
             }
-            let name = String::from_utf8_lossy(key);
             let Value::String(bytes) = value else {
+                let name = String::from_utf8_lossy(key);
                 return Err(format!("/{name} requires a PDF string"));
             };
-            if self.strings.contains_key(key) {
-                return Err(format!("duplicate /{name}"));
-            }
-            if self.strings.len() >= 4095 {
+            if self.strings.len() >= 4095 && !self.strings.contains_key(key) {
                 return Err("PDF information dictionary exceeds 4095 entries".into());
             }
             self.strings.insert(Rc::clone(key), Rc::clone(bytes));

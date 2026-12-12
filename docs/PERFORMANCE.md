@@ -351,6 +351,19 @@ sample showed a clear change in eight pairs. One produced 26 pages from
 produced identical PDF bytes for each input. All 16 cancellation runs
 preserved the previous file and returned the expected next PDF.
 
+## Cross-file label diagnostics
+
+The server resolves labels for the connected documents once per diagnostic
+update. A Windows release comparison against `bb17be3` replayed 12 edits in
+a 119,254-byte document with 120 sections and 240 distinct labels in an
+appendix. Each side ran five alternating framed sessions on one logical
+CPU. The median of session medians fell from 82.9 ms (63.7–84.9) to
+12.8 ms (11.4–13.6). Server CPU per session fell from 906 ms to 141 ms.
+The diagnostic hashes matched, including a separate check of unsaved
+dependencies, closing a document and a missing input. The older server
+repeated path and component lookups for every unresolved reference.
+These times measure editor diagnostics. They do not measure PDF compilation.
+
 ## Editor reports with many diagnostics
 
 The language server reuses the line index for each source snapshot while

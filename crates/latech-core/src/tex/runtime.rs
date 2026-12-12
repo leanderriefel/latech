@@ -199,7 +199,7 @@ const PDFTEX_PARAGRAPH_COMMANDS: [(&str, Primitive); 2] = [
     ("partokenname", Primitive::Runtime(Command::ParTokenName)),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 10] = [
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 11] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -212,6 +212,12 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 10] = [
     &[(
         "pdfnobuiltintounicode",
         Primitive::Runtime(Command::PdfNoBuiltinToUnicode),
+    )],
+    &[(
+        "pdflastlink",
+        Primitive::Image(super::images::Command::Integer(
+            super::images::ImageInteger::LastLink,
+        )),
     )],
 ];
 
@@ -718,6 +724,7 @@ impl TexEngine<'_> {
                     ));
                 }
                 self.check_format_boundary(origin)?;
+                self.trace_input_end_job()?;
                 self.hyphenation.freeze_patterns();
                 self.runtime.dump_origin = Some(origin);
                 self.runtime.finished = true;

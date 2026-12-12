@@ -255,7 +255,8 @@ Opcodes 519–524 encode `\pdfglyphtounicode`, `\pdfgentounicode`,
 `\pdfnobuiltintounicode` in order. A format retains glyph definitions and
 the paragraph token settings. Font dictionary attributes and per-font
 exclusions from automatic Unicode mapping apply to the current job only.
-Rebuild earlier snapshots to use the new commands.
+Opcode 525 adds `\pdflastlink`. Link numbers share the PDF object namespace
+and reset on the next job. Rebuild earlier snapshots to use the new commands.
 
 `\pdfmatch` matches byte patterns with grouping, character classes,
 alternatives, anchors, repetitions, `icase` and `subcount`. Slot 0

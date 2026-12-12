@@ -852,4 +852,8 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
         524,
         Primitive::Runtime(RuntimeCommand::PdfNoBuiltinToUnicode),
     ),
+    (
+        525,
+        Primitive::Image(ImageCommand::Integer(ImageInteger::LastLink)),
+    ),
 ];

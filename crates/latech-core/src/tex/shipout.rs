@@ -182,7 +182,7 @@ impl ShippedPage {
             &self.value,
             self.specials(),
             &self.colors,
-            self.initial_color,
+            self.initial_color.clone(),
         )
     }
 }
@@ -543,7 +543,7 @@ impl Walker<'_> {
                             if *color == PdfColor::default() {
                                 continue;
                             }
-                            PdfGraphicsOperation::Color(*color)
+                            PdfGraphicsOperation::Color(color.clone())
                         }
                     };
                     self.push(

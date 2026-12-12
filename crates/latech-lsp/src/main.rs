@@ -1864,6 +1864,7 @@ fn raw_diagnostics(
     documents: &HashMap<String, Document>,
     project: &Project,
 ) -> Vec<Diagnostic> {
+    let mut resolved_labels = None;
     document
         .syntax
         .diagnostics
@@ -1871,7 +1872,9 @@ fn raw_diagnostics(
         .filter_map(|item| {
             let severity = project.lint.severity(item)?;
             if item.code == LintPolicy::UNDEFINED_LABEL
-                && project.label_is_known(documents, uri, item.span)
+                && resolved_labels
+                    .get_or_insert_with(|| project.resolved_label_spans(documents, uri))
+                    .contains(&item.span)
             {
                 return None;
             }

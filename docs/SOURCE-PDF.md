@@ -131,9 +131,9 @@ used a local bundle of the installed class and its dependencies.
 
 These checks cover representative documents. They do not establish parity
 for all class options, fonts, journal submission workflows or package
-combinations. In the web comparison, `hyperref` omitted two form helper
-definitions from the generated `.aux` file. The paper does not use interactive
-form fields.
+combinations. With `\pdflastlink` available, the `sigconf` comparison also
+matched all 1,031 bytes of the `.aux` file and all 420 bytes of `.out` in
+both Node and Chromium.
 
 ## Use microtype
 
@@ -174,7 +174,9 @@ allows `cmap` to map text without a second, conflicting dictionary entry.
 
 ## PDF links and color
 
-The native PDF driver executes color stacks for device gray, RGB and CMYK.
+The native PDF driver executes color stacks for device gray, RGB, CMYK
+and named graphics states such as `/Fade gs`. Each state must resolve to
+a valid `/ExtGState` resource on the page or form where it is painted.
 Each stack operand accepts up to 256 tokens. The renderer tracks the color
 through boxes and page boundaries. Unsupported color operators produce
 a diagnostic. AMS symbol fonts MSAM and MSBM at sizes 5 through 10 use
@@ -194,7 +196,9 @@ and FitBV. Numeric targets, transformed link rectangles, FitR destinations
 and arbitrary actions remain open. `\pdfcatalog` validates supported
 dictionary entries and opening actions before the writer emits them.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
-dates and the trapped flag. No current date is injected automatically.
+dates and the trapped flag. Later calls replace earlier values for the same
+key. Repeating a key inside one dictionary is an error. No current date is
+injected automatically.
 `\pdfoutline` writes hierarchical bookmarks pointing to named destinations.
 Recapture older formats to enable the new primitives.
 
@@ -520,7 +524,9 @@ page. Declaring the resource alone leaves the rule opaque.
 ```
 
 `\pdfobj reserveobjnum` reserves a number. `\pdflastobj` returns the latest
-object number. Define the reserved object with `\pdfobj useobjnum`. A shipped
+object number. `\pdflastlink` returns the most recently allocated link
+number or zero before the first link. A reference to a copied link resolves
+to the first shipped annotation. Define the reserved object with `\pdfobj useobjnum`. A shipped
 `\pdfrefobj` writes a deferred object once. Use `\immediate\pdfobj` to write
 it at definition time. A dictionary reference alone cannot trigger a
 deferred object or form.

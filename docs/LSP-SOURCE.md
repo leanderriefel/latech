@@ -117,7 +117,8 @@ publishes a configuration diagnostic and a failed completion fence immediately.
 The next edit or explicit settings refresh can retry admission. Existing raw-only
 and article-subset queue deferral keeps its prior behavior.
 
-Navigation, rename, completion, and semantic tokens use the raw editor model.
+Go to Definition can use [executed calls in the current root](EDITOR.md#local-aliases-and-constructed-names).
+Other navigation, rename, completion and semantic tokens use the raw editor model.
 
 ## Compile a source PDF
 

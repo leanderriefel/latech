@@ -35,6 +35,7 @@ pub(super) enum ImageInteger {
     Pages,
     LastForm,
     LastObject,
+    LastLink,
 }
 
 impl ImageInteger {
@@ -44,6 +45,7 @@ impl ImageInteger {
             Self::Pages => "pdflastximagepages",
             Self::LastForm => "pdflastxform",
             Self::LastObject => "pdflastobj",
+            Self::LastLink => "pdflastlink",
         }
     }
 }
@@ -53,7 +55,6 @@ enum LoadedImage {
     Pdf(Box<PdfInput>),
 }
 
-// TeX numbers all three kinds of registration in the same one-based namespace.
 pub(super) enum Registration {
     Graphic(Rc<RegisteredImage>),
     Object(Object),
@@ -61,7 +62,9 @@ pub(super) enum Registration {
 
 #[derive(Default)]
 pub(super) struct State {
-    pub(super) registered: Vec<Registration>,
+    // Link nodes share these numbers but keep their bodies in the TeX lists.
+    pub(super) registered: Vec<(u32, Registration)>,
+    last_link: u32,
     pub(super) shipped_objects: Vec<ShippedPdfObject>,
     pub(super) font_attributes: BTreeMap<u16, crate::pdf_objects::PdfEntries>,
     pub(super) object_tokens: usize,
@@ -72,8 +75,8 @@ pub(super) struct State {
     loaded: HashMap<String, LoadedImage>,
     decoded_bytes: usize,
     last_pages: u32,
-    last_image: usize,
-    last_form: usize,
+    last_image: u32,
+    last_form: u32,
 }
 
 impl State {
@@ -83,15 +86,33 @@ impl State {
             ImageInteger::Pages => i64::from(self.last_pages),
             ImageInteger::LastForm => self.last_form as i64,
             ImageInteger::LastObject => i64::from(self.last_object),
+            ImageInteger::LastLink => i64::from(self.last_link),
         }
     }
 
     pub(super) fn has_registrations(&self) -> bool {
-        !self.registered.is_empty()
+        !self.registered.is_empty() || self.last_link != 0
+    }
+
+    pub(super) fn next_id(&self) -> u32 {
+        self.last_link
+            .max(self.registered.last().map_or(0, |entry| entry.0))
+            + 1
+    }
+
+    pub(super) fn register_link(&mut self) -> u32 {
+        self.last_link = self.next_id();
+        self.last_link
+    }
+
+    pub(super) fn registration_index(&self, id: u32) -> Option<usize> {
+        self.registered
+            .binary_search_by_key(&id, |entry| entry.0)
+            .ok()
     }
 
     pub(super) fn take_form(&mut self, index: usize) -> Option<(Rc<RegisteredImage>, PendingForm)> {
-        let Registration::Graphic(image) = self.registered.get(index)? else {
+        let (_, Registration::Graphic(image)) = self.registered.get(index)? else {
             return None;
         };
         let value = self.pending_forms.remove(&index)?;
@@ -149,16 +170,12 @@ impl RegisteredImage {
 
 impl TexEngine<'_> {
     pub fn shipped_pdf_graphics(&self) -> impl Iterator<Item = (u32, SourceImage)> {
-        self.images
-            .registered
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                let Registration::Graphic(image) = entry else {
-                    return None;
-                };
-                Some((index as u32 + 1, image.shipped()?))
-            })
+        self.images.registered.iter().filter_map(|(id, entry)| {
+            let Registration::Graphic(image) = entry else {
+                return None;
+            };
+            Some((*id, image.shipped()?))
+        })
     }
 
     pub(super) fn register_image_primitives(&mut self) {
@@ -205,11 +222,10 @@ impl TexEngine<'_> {
                 };
                 self.check_pdf_output(name, origin)?;
                 let id = self.read_integer(origin)?;
-                let image = id
-                    .checked_sub(1)
-                    .and_then(|index| usize::try_from(index).ok())
-                    .and_then(|index| self.images.registered.get(index))
-                    .and_then(|entry| match entry {
+                let image = u32::try_from(id)
+                    .ok()
+                    .and_then(|id| self.images.registration_index(id))
+                    .and_then(|index| match &self.images.registered[index].1 {
                         Registration::Graphic(image) if image.is_form() == form => {
                             Some(Rc::clone(image))
                         }
@@ -270,9 +286,10 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "could not retain PDF form box")
         })?;
-        self.images
-            .registered
-            .push(Registration::Graphic(Rc::new(RegisteredImage {
+        let id = self.images.next_id();
+        self.images.registered.push((
+            id,
+            Registration::Graphic(Rc::new(RegisteredImage {
                 graphic: Graphic::Form {
                     index,
                     shipped: OnceCell::new(),
@@ -280,7 +297,8 @@ impl TexEngine<'_> {
                 width: value.width,
                 height: value.height,
                 depth: value.depth,
-            })));
+            })),
+        ));
         self.images.pending_forms.insert(
             index,
             PendingForm {
@@ -290,7 +308,7 @@ impl TexEngine<'_> {
                 resources: resources.into_boxed_slice(),
             },
         );
-        self.images.last_form = index + 1;
+        self.images.last_form = id;
         if immediate {
             self.start_pdf_output(origin)?;
             self.prepare_magnification(origin)?;
@@ -431,15 +449,17 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "could not allocate image registration")
         })?;
-        self.images
-            .registered
-            .push(Registration::Graphic(Rc::new(RegisteredImage {
+        let id = self.images.next_id();
+        self.images.registered.push((
+            id,
+            Registration::Graphic(Rc::new(RegisteredImage {
                 graphic: Graphic::Image(graphic),
                 width,
                 height,
                 depth,
-            })));
-        self.images.last_image = self.images.registered.len();
+            })),
+        ));
+        self.images.last_image = id;
         self.images.last_pages = pages;
         Ok(())
     }

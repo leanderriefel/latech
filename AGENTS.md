@@ -13,6 +13,40 @@
   [`$principle-prove-it-works`](.agents/skills/principle-prove-it-works/SKILL.md)
   before reporting completion. See the [pstack guide](docs/pstack.md).
 
+## Standing project preferences
+
+Read this section on every start or resume, along with the
+[working notes](docs/WORKING-NOTES.md) and the [tracker](README.md#project-progress).
+Keep these instructions current when the owner changes a preference. Preserve
+decisions across sessions in the repository. Keep machine-specific evidence,
+private inputs, credentials and transient process details out of Git.
+
+- Always swarm. Start independent workers early, assign disjoint areas and
+  keep useful work moving in parallel through investigation, implementation,
+  profiling, verification and review. Reassign available workers as new
+  blockers appear. Increase parallelism while it improves throughput and
+  quality. There is no fixed worker count. Coordinate shared files, builds
+  and benchmarks so measurements stay meaningful and the desktop stays usable.
+- Prefer GPT-6.3 Astra for nontrivial work when available. Reserve Luna for
+  bounded exploration. Use the strongest available suitable implementation
+  model if the preferred model is unavailable. Use isolated worktrees or
+  scratch patches as needed and retire only clean worktrees we own.
+- Build the compiler, fonts, PDF renderer and analysis stack from scratch in
+  Rust. Keep runtime dependencies within this workspace. Document any
+  genuinely necessary standard external exception. External TeX engines
+  are local references. Never shell out to one to compile a user's document.
+- Give compiler and editor features equal priority. Maintain the full
+  Rust/WASM and TypeScript document library and the separate low-latency
+  Fast Math renderer. Aim for full compatibility, stable results, helpful
+  diagnostics and minimal setup on ordinary research projects.
+- Finish and manually verify user-visible milestones. Commit and push
+  reviewed, coherent batches directly to public `main` regularly. Report
+  the revision, checks, remaining blockers and any changed scope.
+- Maintain a public gallery of complex documents with source, PDFs,
+  reference comparisons and measured build times. Refresh it occasionally
+  after meaningful engine or corpus changes, locally and without a timer.
+  Label the measured revision, engines, machine, method and differences.
+
 ## Engineering
 
 - Build a native Rust LaTeX-to-PDF engine with shared compiler/LSP source analysis.
@@ -42,8 +76,6 @@
   limited free allowance.
 - Keep the basic experience runnable locally. Run formatting, Clippy, and relevant
   builds before reporting completion.
-- For hard work, subagents may handle bounded research/exploration. Use Luna for
-  exploration, not coding decisions; use more capable models for hard implementation.
 - Record PIDs for preview/development servers and stop owned process trees after
   verification. Preserve processes belonging to other active chats.
 - Keep local AWS billing/proxy MCP servers disabled unless explicitly needed in
