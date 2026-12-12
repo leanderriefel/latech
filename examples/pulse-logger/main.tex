@@ -1,0 +1,88 @@
+% Illustrative article. Authors and affiliations are fictional.
+\documentclass[preprint,12pt]{elsarticle}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\biboptions{round}
+\journal{Signal Processing}
+\begin{document}
+\begin{frontmatter}
+\title{Detecting short pulses with a periodic logger}
+\author[lake]{Mira Holt}
+\author[estuary]{Finn Jansen}
+\affiliation[lake]{organization={Department of Physics, North Lake Institute},
+city={Madison},country={USA}}
+\affiliation[estuary]{organization={Signal Processing Group, Estuary College},
+city={Delft},country={Netherlands}}
+\begin{abstract}
+A periodic logger can miss a short pulse even when the clock is exact.
+We derive the probability of detection under a uniform arrival phase
+and check it by enumerating eight clock offsets. A three-second pulse
+appears in three of eight traces sampled at eight-second intervals.
+\end{abstract}
+\begin{keyword}sampling \sep detection \sep time series\end{keyword}
+\end{frontmatter}
+\section{Sampling model}
+A logger wakes once every $T$ seconds. A pulse begins at an unknown
+phase and lasts $w$ seconds. The logger records its instantaneous
+state without noise. We ask how often the trace contains at least one
+positive sample. Reconstruction of a continuous waveform would require
+different assumptions on its bandwidth~\cite{shannon}.
+
+Let $U$ denote the waiting time from the leading edge of the pulse
+to the next sample. Under a uniform phase model, $U$ has constant
+density on $[0,T)$. A hit occurs when $U<w$, so
+\begin{equation}\label{eq:hit}
+  p(w,T)=\Pr(U<w)=\min(1,w/T).
+\end{equation}
+The strict inequality excludes a sample taken on the falling edge.
+This convention affects a discrete clock even though a single edge
+has probability zero under continuous sampling.
+
+\section{Discrete verification}
+We enumerate the eight integer phases of an eight-second clock.
+For an integer width between one and eight, exactly $w$ offsets
+produce a hit. Table~\ref{tab:counts} gives the counts for three
+widths. Each probability agrees with~\eqref{eq:hit}.
+
+\begin{table}[htbp]
+\caption{Outcomes for eight equally likely phases}\label{tab:counts}
+\centering
+\begin{tabular}{rrrr}
+\hline
+Width (s) & Hits & Misses & Probability\\
+\hline
+1 & 1 & 7 & 0.125\\
+3 & 3 & 5 & 0.375\\
+6 & 6 & 2 & 0.750\\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tabular}{rl}
+1 s & \rule{7pt}{6pt}\\
+3 s & \rule{21pt}{6pt}\\
+6 s & \rule{42pt}{6pt}\\
+8 s & \rule{56pt}{6pt}
+\end{tabular}
+\caption{Detection probability by pulse width. The longest bar
+represents detection at every phase.}\label{fig:widths}
+\end{figure}
+
+Figure~\ref{fig:widths} shows the increase in coverage up to one
+full sampling period. For a required detection probability $q$
+with $0<q\leq 1$, a designer can choose any interval $T\leq w/q$.
+For example, to detect a three-second pulse in at least half the
+trials, the logger must sample at least once every six seconds.
+
+\section{Limits}
+A regular train of pulses can share the same phase on every trial.
+Repeating a missed observation then provides no additional coverage.
+The phase calculation describes a single pulse or a population with
+uniform phases. It cannot guarantee that repeated trials independently
+sample those phases.
+
+\bibliographystyle{elsarticle-num}
+\bibliography{literature}
+\end{document}

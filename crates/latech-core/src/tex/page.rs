@@ -5,7 +5,7 @@ use super::dimensions::{Glue, MAX_DIMENSION, Magnification, RegisterKind};
 use super::math_list::MathNode;
 use super::parameters::{
     DEFAULT_PK_DPI, GlueParameter, H_OFFSET, PDF_DECIMAL_DIGITS, PDF_H_ORIGIN, PDF_PAGE_HEIGHT,
-    PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_V_ORIGIN, TRACING_OUTPUT, V_OFFSET,
+    PDF_PAGE_WIDTH, PDF_PK_RESOLUTION, PDF_V_ORIGIN, V_OFFSET,
 };
 use super::pdf_graphics::{PdfGraphicsOperand, PdfGraphicsOperation};
 use super::shipout::ListCoordinates;
@@ -729,11 +729,8 @@ impl TexEngine<'_> {
         self.page.output_mode_entry = self.current_mode_entry();
         self.page.output_prevdepth = IGNORE_DEPTH;
         self.page.output_prev_graf = 0;
-        self.trace_token_list(
-            diagnostics::TokenListSource::Parameter(parameters::OUTPUT_ROUTINE),
-            &hook,
-            origin,
-        )?;
+        let source = diagnostics::TokenListSource::Parameter(parameters::OUTPUT_ROUTINE);
+        self.trace_token_list(source, &hook, origin)?;
         self.begin_group(GroupEntry::Output, origin)?;
         // normal_paragraph uses local internal assignments, independent of globaldefs.
         self.normal_source_paragraph(origin)?;
@@ -748,11 +745,7 @@ impl TexEngine<'_> {
             token.origin.expansion = Some(trace);
             token
         }));
-        self.prepare_replay(origin)?;
-        self.frames.push(InputFrame::Output {
-            tokens: tokens.into(),
-            index: 0,
-        });
+        self.push_token_list(source, tokens.into(), origin)?;
         let opening = self.next_nonspace_expanded()?.ok_or_else(|| {
             self.source_map
                 .error(origin, "output routine is missing its opening group")
@@ -800,11 +793,10 @@ impl TexEngine<'_> {
                     if !matches!(
                         self.frames.last(),
                         Some(
-                            InputFrame::Output { .. }
+                            InputFrame::TokenList { .. }
                                 | InputFrame::Body { .. }
                                 | InputFrame::Argument { .. }
                                 | InputFrame::Replay { .. }
-                                | InputFrame::EveryEof { .. }
                                 | InputFrame::BackedList { .. }
                         )
                     ) || self.next_raw()?.is_none()
@@ -975,9 +967,8 @@ impl TexEngine<'_> {
         if self.page.shipped.len() >= MAX_SHIPOUTS {
             return Err(self.source_map.error(origin, "shipout page limit exceeded"));
         }
-        if self.count_value(TRACING_OUTPUT) > 0 {
-            self.report_shipout_trace(&value, origin)?;
-        }
+        let counts = std::array::from_fn(|index| self.count_value(index as u16));
+        let progress = self.begin_shipout_trace(&value, &counts, origin)?;
         let hoffset_sp = self.measurement_value(RegisterKind::Dimen, H_OFFSET).width;
         let voffset_sp = self.measurement_value(RegisterKind::Dimen, V_OFFSET).width;
         let vertical_extent =
@@ -989,6 +980,7 @@ impl TexEngine<'_> {
             || horizontal_extent > i128::from(MAX_DIMENSION)
         {
             self.recover_box_error(BoxError::HugePage, &value, origin)?;
+            self.finish_shipout_trace(progress, origin)?;
             self.page.dead_cycles = 0;
             return Ok(());
         }
@@ -1006,7 +998,6 @@ impl TexEngine<'_> {
             .then(|| [width.unwrap_or_default(), height.unwrap_or_default()]);
         let pdf_origins_sp =
             [PDF_H_ORIGIN, PDF_V_ORIGIN].map(|index| self.measurements.assigned_dimension(index));
-        let counts = std::array::from_fn(|index| self.count_value(index as u16));
         let value = if self.boxes.has_direction_nodes {
             direction::visual_page(value, &mut self.page.direction_work)
                 .map_err(|(origin, message)| self.source_map.error(origin, message))?
@@ -1075,6 +1066,7 @@ impl TexEngine<'_> {
             colors: effects.colors,
             pdf_marks: effects.links.marks,
         });
+        self.finish_shipout_trace(progress, origin)?;
         self.page.dead_cycles = 0;
         Ok(())
     }

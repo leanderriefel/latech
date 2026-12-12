@@ -186,11 +186,13 @@ pub(super) fn read(
 fn checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
     let mut a = 0xcbf29ce484222325u64;
     let mut b = 0x84222325cbf29ce4u64;
-    for &byte in prefix.iter().chain(payload) {
-        a = (a ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-        b = (b ^ u64::from(byte))
-            .rotate_left(7)
-            .wrapping_mul(0x9e3779b185ebca87);
+    for bytes in [prefix, payload] {
+        for &byte in bytes {
+            a = (a ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            b = (b ^ u64::from(byte))
+                .rotate_left(7)
+                .wrapping_mul(0x9e3779b185ebca87);
+        }
     }
     let mut output = [0; 16];
     output[..8].copy_from_slice(&a.to_le_bytes());

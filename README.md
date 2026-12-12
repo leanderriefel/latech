@@ -6,7 +6,7 @@ analysis; the execution frontend additionally uses lazy, dynamic catcodes.
 
 ## Project progress
 
-**60 of 85 milestones verified (71% overall).** Each item separated by `·`
+**61 of 85 milestones verified (72% overall).** Each item separated by `·`
 is one milestone. The percentages count verified milestones on `main` and
 round to the nearest whole percent. A milestone moves to Verified after it
 works on representative inputs using the published code. A completed row
@@ -16,16 +16,25 @@ remain open.
 | Project | Progress | Verified | Open |
 | --- | ---: | --- | --- |
 | [TeX core engine](docs/KERNEL.md) | 56% (5/9) | Dynamic catcodes · Scoped expansion, register and expression arithmetic, execution traces and error recovery · Paragraph and page building with last-line fitting, penalty lists, discard lists and [directional text and displays](docs/KERNEL.md#directional-paragraphs-and-displays) · TeX math lists, scoped missing-glyph diagnostics, text accents and TFM metrics · Versioned saved formats | [Full TRIP and e-TRIP passes](docs/CONFORMANCE.md) · Remaining TeX and e-TeX execution · Remaining pdfTeX primitives · XeTeX and LuaTeX extensions |
-| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 67% (6/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Hyperref links and bookmarks · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) · [TikZ and PGF compatibility on representative diagrams](docs/SOURCE-PDF.md#draw-with-tikz-and-pgf) | Standard-class and required-package parity · Publisher and third-party class coverage · BibLaTeX and Biber |
+| [LaTeX kernel, classes, and packages](docs/KERNEL.md) | 78% (7/9) | Upstream `latex.ltx` through `\dump` · Stock `article` and selected package runs · Hyperref links and bookmarks · Native BibTeX · [Unmodified `pdflatex.ini` bootstrap](docs/NATIVE-FORMAT.md#build-the-tex-live-pdflatex-format) · [TikZ and PGF compatibility on representative diagrams](docs/SOURCE-PDF.md#draw-with-tikz-and-pgf) · [Publisher and third-party class coverage](docs/SOURCE-PDF.md#build-a-journal-article) | Standard-class and required-package parity · BibLaTeX and Biber |
 | [Native compiler CLI](docs/SOURCE-PDF.md) | 86% (6/7) | Article PDFs and saved-format [PDF and DVI jobs](docs/SOURCE-PDF.md#classic-dvi-output) · Expansion and shipout tracing · Generated-file reporting · Output preservation on failure · [One-command LaTeX builds with automatic BibTeX](docs/SOURCE-PDF.md#build-a-paper) · Indexed resource discovery in TeX Live | Packaged cross-platform releases |
 | [PDF, graphics, and fonts](docs/SOURCE-PDF.md) | 56% (5/9) | Embedded TrueType, static CFF1 and Type 1 fonts with [TeX virtual fonts and placeholder rules](docs/SOURCE-PDF.md#tex-virtual-fonts) · PNG, JPEG, imported PDF pages and clipped figure forms · Unicode extraction for text, ligatures, Computer Modern, Latin Modern and AMS symbols · Native unhinted rasterization and PNG/PDF compression · Native magnification, grouped text, device color stacks, PDF links and bookmarks | Remaining pdfTeX PDF controls · Tagged PDF parity · Complex-script shaping and bidirectional text · Variable fonts and hinting |
 | [Source parser and linter](docs/EDITOR.md) | 86% (6/7) | Lossless tree with error recovery · File-local source ranges · Symbol indexing · CLI and browser diagnostics · Configurable lint rules · Package placement, option clashes and documented conflicts | Full source syntax coverage |
-| [Language server](docs/EDITOR.md) | 75% (6/8) | Incremental UTF-16 edits · Cancelable diagnostics and PDF commands with shared source indexes · Definitions, references and rename for literal declarations, plus [local navigation for aliases and static names](docs/EDITOR.md#local-aliases-and-constructed-names) · Cross-file label completion and hover with local definition priority, syntax and package placement fixes, and semantic token deltas · Citation navigation and bibliography previews · Cancelable workspace symbol searches across open and closed files | Preemptive cancellation and incremental execution · Navigation through dynamic macro expansion |
+| [Language server](docs/EDITOR.md) | 75% (6/8) | Incremental UTF-16 edits · Cancelable diagnostics and PDF commands with shared source indexes · Definitions, references and rename for literal declarations, plus [local navigation for aliases and static names](docs/EDITOR.md#local-aliases-and-constructed-names) · Cross-file label lists, ranges, completion and hover with local definition priority, syntax and package placement fixes, and semantic token deltas · Citation navigation and bibliography previews · Cancelable workspace symbol searches across open and closed files | Preemptive cancellation and incremental execution · [Navigation through dynamic macro expansion](docs/EDITOR.md#local-aliases-and-constructed-names) |
 | [Full browser and Node library](packages/latech-math/README.md) | 67% (6/9) | PDF and [DVI builds](packages/latech-math/README.md#source-format-dvi) from virtual projects and [local folders](docs/WEB.md#open-an-existing-paper) · Reusable stock formats in Chrome · Shared MathML, SVG, and raster output with [labeled arrows and accents](packages/latech-math/README.md#labeled-arrows-and-accents) · Typed errors and source maps · In-browser kernel initialization · [Cross-browser qualification](packages/latech-math/README.md#cross-browser-qualification) | Native driver and resource parity · Full KaTeX math feature coverage · Public package release |
 | [Browser Workbench](docs/WEB.md) | 100% (6/6) | Multi-file editor and PDF preview · Worker compilation and diagnostics · Retained formats and auxiliary files · Format creation and persistent bundles · Automatic reference and bibliography reruns · Cross-browser project checks | — |
 | [Fast Math](packages/latech-fast-math/README.md) | 100% (7/7) | Synchronous MathML API with zero runtime dependencies · Common math, infix, generalized and continued fractions, matrices, fixed-column arrays and alignment · Browser playground · Local expression benchmark · Scoped macros, AMS operator declarations, 22 labeled arrow commands and 22 additional accents and brackets · Array rules, spanning cells, and matrix controls · [Matched-feature browser comparisons](docs/PERFORMANCE.md#fast-math-in-browsers) | — |
 | [Conformance suite](docs/CONFORMANCE.md) | 43% (3/7) | Pinned TeX Live, LaTeX2e, LaTeX3, and l3build inputs · Reviewed upstream transcript and DVI adapters · Local native, LSP, and WASM checks | Remaining upstream execution adapters · Complete engine protocol automation · Full-document and package matrix · Cross-platform regression runs |
 | [Performance](docs/PERFORMANCE.md) | 57% (4/7) | Cold and warm native baselines · Framed editor and browser timing · Paired measurements for shipped changes · [Equal-output native engine comparisons](docs/PERFORMANCE.md#native-builds-against-pdflatex) | Safe incremental TeX execution · Allocation and peak memory budgets · Cross-engine performance targets on the shared corpus |
+
+**Journal articles.** Try `latech build examples/thermal-ring` for a
+[two-column REVTeX article](examples/thermal-ring/main.tex) or
+`latech build examples/pulse-logger` for an
+[Elsevier preprint](examples/pulse-logger/main.tex). Both build from a clean
+folder, including their bibliographies. All four pages and 15 links matched
+pdfLaTeX at 72 and 144 dpi. The [class checks](docs/SOURCE-PDF.md#build-a-journal-article)
+also cover IEEEtran, Springer LNCS, AMS, KOMA-Script and memoir. Other
+classes and options remain unverified. ACM's `acmart` still fails in `microtype`.
 
 **TikZ and PGF.** Run `latech build examples/source-latex/tikz.tex` to draw
 a [velocity graph](examples/source-latex/tikz.tex). The graph matched
@@ -51,7 +60,9 @@ research paper with BibTeX. Full-corpus speed targets remain open.
 **TeX compatibility.** [Numeric limits](docs/NATIVE-FORMAT.md#numeric-code-limits)
 can follow TeX82 or e-TeX independently of source decoding. With TeX82
 limits, TRIP reports both range errors during initialization and reaches
-final cleanup in both recovery modes.
+final cleanup in both recovery modes. All 67 replay displays matched
+apart from blank separators, as did 14 detailed shipouts and three compact
+notices.
 The [classic DVI writer](docs/SOURCE-PDF.md#classic-dvi-output) matches the
 reference on 16 pages, all 160 page counters and 197 drawing operations.
 Unmodified e-TRIP now runs through format creation and replay in both

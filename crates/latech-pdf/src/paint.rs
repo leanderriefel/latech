@@ -455,6 +455,13 @@ fn paint_fonts(
             BTreeMap::new()
         };
         let pdftex_unicode = mapped.is_some() && matches!(options.backend, SourceBackend::Native);
+        // The picture environment constructs lines, arrowheads and circles from
+        // physical pieces. Their /aNN names are not Zapf Dingbats characters.
+        let picture = matches!(options.backend, SourceBackend::Native)
+            && matches!(
+                font.postscript_name(),
+                "LCIRCLE10" | "LCIRCLEW10" | "LINE10" | "LINEW10"
+            );
         let mut glyphs = BTreeMap::new();
         for &character in needed {
             let code = u8::try_from(character as u32)
@@ -469,7 +476,9 @@ fn paint_fonts(
                 .get(name)
                 .cloned()
                 .or_else(|| {
-                    if pdftex_unicode && let Some(text) = pdftex_text(name) {
+                    if picture {
+                        Some(String::new())
+                    } else if pdftex_unicode && let Some(text) = pdftex_text(name) {
                         Some(text.to_owned())
                     } else if font.postscript_name() == "ZapfDingbats" {
                         glyph_name_to_unicode_zapf_strict(name)

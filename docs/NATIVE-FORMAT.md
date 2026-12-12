@@ -82,6 +82,10 @@ and any other outputs the job needs.
 
 `--code-limits native|tex82|etex` selects numeric bounds independently of
 source decoding and `--pdftex-compat`. It leaves the primitive set unchanged.
+The `tex82` profile also formats shipout diagnostics like classic TeX.
+With `\tracingoutput` off, the log records a compact page number such as
+`[12.0.-5]`. With tracing on, the detailed listing omits e-TeX's
+`, display` annotation. Use `build --verbose` to see compact notices.
 
 | Choice | Character table indexes | User register indexes |
 | --- | --- | --- |

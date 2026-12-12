@@ -78,6 +78,7 @@ pub struct SyntaxTree {
     pub tokens: Vec<Token>,
     pub diagnostics: Vec<Diagnostic>,
     pub symbols: Vec<SymbolOccurrence>,
+    reference_arguments: HashMap<usize, bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -945,6 +946,12 @@ fn text_body_opens(tokens: &[Token], source: &str, operands: &LetOperands) -> Ha
 }
 
 impl SyntaxTree {
+    /// Whether a reference argument at this opening brace accepts a comma list.
+    /// Includes unclosed arguments so completion can use the same grammar.
+    pub fn label_reference_list(&self, opening: usize) -> Option<bool> {
+        self.reference_arguments.get(&opening).copied()
+    }
+
     /// Literal source operand of a control-sequence \let declaration.
     /// For an expanded \csname target, accept either the opening command's
     /// token span or the name span used for navigation.
@@ -1568,6 +1575,62 @@ fn add_symbol(
     id
 }
 
+/// Cleveref permits a literal type override before the label key.
+pub(crate) fn label_argument(source: &str, after: usize) -> Option<(String, Span)> {
+    let mut at = skip_raw_trivia(source, after);
+    if source.as_bytes().get(at) == Some(&b'[') {
+        let end = at + 1 + source[at + 1..].find([']', '[', '{', '}', '\\', '%', '#'])?;
+        if source.as_bytes()[end] != b']' {
+            return None;
+        }
+        at = end + 1;
+    }
+    command_argument(source, at)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reference {
+    Single,
+    List,
+    Range,
+}
+
+impl Reference {
+    fn arguments(
+        command: &str,
+        tokens: &[Token],
+        source: &str,
+        mates: &DelimiterMates,
+        index: usize,
+    ) -> Option<(Self, usize)> {
+        let (form, star, notes) = match command {
+            "\\ref" | "\\pageref" | "\\autoref" | "\\autopageref" | "\\nameref" | "\\fullref"
+            | "\\Fullref" => (Self::Single, true, 0),
+            "\\eqref" | "\\namecref" | "\\nameCref" | "\\lcnamecref" | "\\namecrefs"
+            | "\\nameCrefs" | "\\lcnamecrefs" => (Self::Single, false, 0),
+            "\\cref" | "\\Cref" | "\\cpageref" | "\\Cpageref" | "\\labelcref"
+            | "\\labelcpageref" => (Self::List, true, 0),
+            "\\crefrange" | "\\Crefrange" | "\\cpagerefrange" | "\\Cpagerefrange"
+            | "\\Vrefrange" => (Self::Range, true, 0),
+            "\\vref" | "\\Vref" => (Self::Single, true, 1),
+            "\\vpageref" => (Self::Single, true, 2),
+            "\\vrefrange" | "\\vpagerefrange" => (Self::Range, true, 1),
+            _ => return None,
+        };
+        let mut next = skip_trivia(tokens, index + 1);
+        if star && token_text(source, *tokens.get(next)?) == "*" {
+            next = skip_trivia(tokens, next + 1);
+        }
+        for _ in 0..notes {
+            let Some(after) = mates.optional_after(next) else {
+                break;
+            };
+            next = skip_trivia(tokens, after);
+        }
+        Some((form, next))
+    }
+}
+
 fn command_argument(source: &str, after: usize) -> Option<(String, Span)> {
     literal_argument(source, after).map(|(name, span, _)| (name, span))
 }
@@ -1858,7 +1921,8 @@ fn symbols_and_semantics(
                 }
             }
             if command == "\\label"
-                && let Some((_, span)) = command_argument(source, token.span.end)
+                && !read_unexpanded(source, significant(&tree.tokens[..i]), operands)
+                && let Some((_, span)) = label_argument(source, token.span.end)
             {
                 add_symbol(
                     &mut tree.symbols,
@@ -1894,48 +1958,53 @@ fn symbols_and_semantics(
                 0,
             );
         }
-        if matches!(
-            command,
-            "\\ref"
-                | "\\eqref"
-                | "\\pageref"
-                | "\\autoref"
-                | "\\cref"
-                | "\\Cref"
-                | "\\nameref"
-                | "\\vref"
-        ) && let Some((_, span)) = command_argument(source, token.span.end)
+        if let Some((form, mut index)) =
+            Reference::arguments(command, &tree.tokens, source, mates, i)
+            && !read_unexpanded(source, significant(&tree.tokens[..i]), operands)
         {
-            let mut add_reference = |part: Span| {
-                let id = add_symbol(
-                    &mut tree.symbols,
-                    SymbolKind::LabelReference,
-                    source,
-                    part,
-                    scopes[i],
-                    0,
-                );
-                if in_body {
-                    tentative_label_refs.insert(id);
+            let count = if form == Reference::Range { 2 } else { 1 };
+            for _ in 0..count {
+                let Some(open) = tree
+                    .tokens
+                    .get(index)
+                    .filter(|t| t.kind == TokenKind::OpenBrace)
+                else {
+                    break;
+                };
+                tree.reference_arguments
+                    .insert(open.span.start, form == Reference::List);
+                let Some(close) = mates.group(index) else {
+                    break;
+                };
+                index = skip_trivia(&tree.tokens, close + 1);
+                let start = open.span.end;
+                let end = tree.tokens[close].span.start;
+                let argument = &source[start..end];
+                if argument.contains(['{', '}', '\\', '%']) {
+                    continue;
                 }
-            };
-            if matches!(command, "\\cref" | "\\Cref") {
-                let mut start = span.start;
-                for (relative, byte) in source[span.start..span.end].bytes().enumerate() {
-                    if byte == b',' {
-                        add_reference(Span {
-                            start,
-                            end: span.start + relative,
-                        });
-                        start = span.start + relative + 1;
+                let mut at = start;
+                for key in argument.split(|ch| form == Reference::List && ch == ',') {
+                    let span = Span {
+                        start: at,
+                        end: at + key.len(),
+                    };
+                    at = span.end + 1;
+                    if key.trim().is_empty() || key.contains('#') {
+                        continue;
+                    }
+                    let id = add_symbol(
+                        &mut tree.symbols,
+                        SymbolKind::LabelReference,
+                        source,
+                        span,
+                        scopes[i],
+                        0,
+                    );
+                    if in_body {
+                        tentative_label_refs.insert(id);
                     }
                 }
-                add_reference(Span {
-                    start,
-                    end: span.end,
-                });
-            } else {
-                add_reference(span);
             }
         }
     }
@@ -2104,6 +2173,7 @@ pub fn parse(source: &str) -> SyntaxTree {
         tokens,
         diagnostics: Vec::new(),
         symbols: Vec::new(),
+        reference_arguments: HashMap::new(),
     };
     let scopes = build_nodes(
         &mut tree,

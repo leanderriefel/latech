@@ -140,6 +140,7 @@ impl<'a> Passes<'a> {
             bib.prepare(files, &mut next, &mut self.inputs)?;
         }
         self.validate(map, primary, initialization)?;
+        self.inputs.start_pass(&next);
         map.generated_files.truncate(count);
         self.state.retain(std::mem::take(&mut map.generated_files));
         Ok(next)
@@ -218,7 +219,7 @@ impl Bibliography<'_> {
                 eprintln!("{diagnostic}");
                 continue;
             }
-            // Staged AUX offsets need not correspond to any file on disk.
+            // Staged input offsets need not correspond to any file on disk.
             let name = self
                 .auxiliary
                 .parent()

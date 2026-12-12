@@ -288,6 +288,18 @@ impl State {
         self.notices.drained + self.notices.pending.len()
     }
 
+    pub(super) fn close_shipout_notice(&mut self, count: usize, closing: &str) -> bool {
+        if self.notice_count() != count {
+            return false;
+        }
+        let Some(last) = self.notices.pending.last_mut() else {
+            return false;
+        };
+        // The opening notice was charged for the entire bracketed number.
+        last.diagnostic.message.push_str(closing);
+        true
+    }
+
     pub(super) fn drained_notice_count(&self) -> usize {
         self.notices.drained
     }

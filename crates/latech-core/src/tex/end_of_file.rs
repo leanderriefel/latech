@@ -15,7 +15,7 @@
 //! Reference: https://tug.ctan.org/systems/doc/etex/etex_ref.html
 
 use super::parameters::Command;
-use super::{InputFrame, Key, MAX_INPUT_SNAPSHOTS, Meaning, Primitive, TexEngine};
+use super::{Key, MAX_INPUT_SNAPSHOTS, Meaning, Primitive, TexEngine};
 use crate::{CompileError, Origin, Span};
 
 // User token registers stop at 32767. The other private token indices are
@@ -129,11 +129,8 @@ impl TexEngine<'_> {
                 .source_map
                 .error(call, "TeX token budget exceeded while inserting EOF tokens"));
         }
-        self.trace_token_list(
-            super::diagnostics::TokenListSource::Parameter(EVERY_EOF_INDEX),
-            &hook,
-            call,
-        )?;
+        let source = super::diagnostics::TokenListSource::Parameter(EVERY_EOF_INDEX);
+        self.trace_token_list(source, &hook, call)?;
         let name = self.intern("everyeof");
         // WEB supplies an empty line for the hook. A final line separator
         // already advances physical byte checkpoints to that line.
@@ -154,8 +151,7 @@ impl TexEngine<'_> {
                 token
             })
             .collect();
-        self.prepare_replay(call)?;
-        self.frames.push(InputFrame::EveryEof { tokens, index: 0 });
+        self.push_token_list(source, tokens, call)?;
         Ok(true)
     }
 }

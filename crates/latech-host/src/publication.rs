@@ -153,6 +153,7 @@ pub struct BuildInputs {
     intermediate_root: Option<PathBuf>,
     inputs: HashMap<PathBuf, Protection>,
     managed: HashSet<PathBuf>,
+    previous_outputs: HashSet<PathBuf>,
 }
 
 struct Protection {
@@ -169,15 +170,31 @@ impl BuildInputs {
         managed.extend(feedback);
         Self {
             intermediate_root: files.intermediate_root.clone(),
+            previous_outputs: files.previous_outputs.clone(),
             managed,
             inputs: HashMap::new(),
+        }
+    }
+
+    /// A pass may only query a staged file, then leave its rewrite to a later pass.
+    pub fn start_pass(&mut self, files: &super::LocalFiles) {
+        if self.intermediate_root.is_some() && self.intermediate_root == files.intermediate_root {
+            self.previous_outputs.clone_from(&files.previous_outputs);
+        } else {
+            self.previous_outputs.clear();
         }
     }
 
     fn manages(&self, path: &Path) -> bool {
         super::is_chapter_aux(self.intermediate_root.as_deref(), path)
             || self.managed.contains(path)
-            || (cfg!(windows) && self.managed.iter().any(|grant| same_identity(grant, path)))
+            || self.previous_outputs.contains(path)
+            || (cfg!(windows)
+                && self
+                    .managed
+                    .iter()
+                    .chain(&self.previous_outputs)
+                    .any(|grant| same_identity(grant, path)))
     }
 
     pub fn protect(&mut self, path: &Path) -> Result<(), String> {

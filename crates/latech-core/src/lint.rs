@@ -190,8 +190,8 @@ impl LabelSearch<'_> {
             if symbol.target.is_some() || &text[symbol.span.start..symbol.span.end] != command {
                 return None;
             }
-            let (name, _, _) = syntax::literal_argument(text, symbol.span.end)?;
             if command == "\\label" {
+                let (name, _) = syntax::label_argument(text, symbol.span.end)?;
                 if let Some(spans) = self.missing.remove(name.as_str()) {
                     self.resolved.extend(spans);
                     if self.missing.is_empty() {
@@ -200,6 +200,7 @@ impl LabelSearch<'_> {
                 }
                 continue;
             }
+            let (name, _, _) = syntax::literal_argument(text, symbol.span.end)?;
             if depth >= 32
                 || name.is_empty()
                 || name.len() > 4096

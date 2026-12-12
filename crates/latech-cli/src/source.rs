@@ -336,6 +336,8 @@ impl Config {
                 let message = diagnostic.message.as_str();
                 if message.starts_with("TeX input:")
                     || message.starts_with("TeX input (log):")
+                    || message.starts_with("TeX shipout:")
+                    || message.starts_with("TeX shipout (log):")
                     || message
                         .strip_prefix("TeX diagnostic (log):")
                         .is_some_and(|d| d.trim() == "[]")

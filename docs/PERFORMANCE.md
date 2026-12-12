@@ -510,6 +510,29 @@ limit on the book. Its separate Rust library implements `GlobalAlloc`, which
 requires unsafe code. The library stays outside this repository. A fresh
 checkout can verify peak memory. Reproducible allocation checks remain open.
 
+## Paragraph solver measurements
+
+The line breaker now keeps a reference to a nonzero post-break width,
+skips additions of zero widths and reuses the geometry after the final
+special line. On the Windows x64 build an active candidate shrank from
+120 to 80 bytes. A separate local comparison matched all 18,150 solver
+results, errors, cancellation poll counts and trace sequences, including
+arithmetic boundaries and 135 paragraph passes captured from real inputs.
+
+The table gives median elapsed times over 13 alternating pairs on a busy
+Windows desktop. The harness used Rust 1.92 with thin LTO and one codegen
+unit. The prose runs replay the captured solver inputs 64 times per sample.
+
+| Solver workload | Before | After |
+| --- | ---: | ---: |
+| 9,600 words in 48 paragraphs | 282.9 ms | 246.6 ms |
+| 9,600 words in eight paragraphs | 392.9 ms | 312.4 ms |
+| One synthetic paragraph with 5,200 breakpoints | 421.3 ms | 291.5 ms |
+
+The prose timing ranges overlapped. Process cycle counts fell in every
+pair. These figures isolate line selection and exclude input processing,
+macro execution, font loading and PDF writing.
+
 ## Measurement and review
 
 Use optimized frozen baseline and candidate artifacts on the same inputs.

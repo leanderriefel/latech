@@ -1418,7 +1418,11 @@ fn glyph_key<'a>(
         }
         ligature(text)
     } else {
-        if unicode_units(&mapping.unicode).is_none() {
+        // Internally resolved picture-font pieces carry no text. Preserve
+        // the nonempty contract for arbitrary caller-supplied font maps.
+        if !(native.is_some() && mapping.unicode.is_empty())
+            && unicode_units(&mapping.unicode).is_none()
+        {
             return Err(format!(
                 "source font {} glyph /{} needs 1..256 UTF-16 units of explicit Unicode",
                 font.id, mapping.glyph_name

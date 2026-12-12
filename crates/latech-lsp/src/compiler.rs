@@ -291,6 +291,13 @@ fn publish_result(
         }
     };
     if let Some(report) = source_report {
+        {
+            let mut state = versions.lock().expect("version state lock");
+            if state.latest.get(key) != Some(&job.generation) {
+                return;
+            }
+            state.source_definitions = report.definitions.map(Arc::new);
+        }
         // Writer FIFO places this fence after the full diagnostics frame.
         // The same generation guard suppresses obsolete completions too.
         let complete = Message::Notification(Notification::new(

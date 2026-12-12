@@ -501,11 +501,8 @@ enum InputFrame {
         index: usize,
         frozen: bool,
     },
-    EveryEof {
-        tokens: Rc<[TexToken]>,
-        index: usize,
-    },
-    Output {
+    TokenList {
+        source: diagnostics::TokenListSource,
         tokens: Rc<[TexToken]>,
         index: usize,
     },
@@ -5273,8 +5270,7 @@ impl<'a> TexEngine<'a> {
                         frozen,
                     }) => FrameStep::list_token(tokens, index, *frozen),
                     Some(
-                        InputFrame::Output { tokens, index }
-                        | InputFrame::EveryEof { tokens, index }
+                        InputFrame::TokenList { tokens, index, .. }
                         | InputFrame::Write { tokens, index }
                         | InputFrame::BackedList { tokens, index },
                     ) => FrameStep::list_token(tokens, index, false),
@@ -5410,8 +5406,7 @@ impl<'a> TexEngine<'a> {
             Some(InputFrame::Argument { tokens, index, .. }) => *index == tokens.len(),
             Some(
                 InputFrame::Replay { tokens, index, .. }
-                | InputFrame::Output { tokens, index }
-                | InputFrame::EveryEof { tokens, index }
+                | InputFrame::TokenList { tokens, index, .. }
                 | InputFrame::Write { tokens, index }
                 | InputFrame::BackedList { tokens, index },
             ) => *index == tokens.len(),

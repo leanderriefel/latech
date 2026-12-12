@@ -922,8 +922,7 @@ impl Project {
             format!("\\{name}")
         } else {
             if new_name.is_empty()
-                || (symbol.kind == SymbolKind::EnvironmentDefinition
-                    && new_name.contains(['%', '#', '$', '&', '^', '~']))
+                || new_name.contains(['%', '#', '$', '&', '^', '~'])
                 || new_name
                     .chars()
                     .any(|ch| ch.is_whitespace() || matches!(ch, '{' | '}' | '\\'))
@@ -957,7 +956,18 @@ impl Project {
             let Some(document) = self.document(open, &occurrence.uri) else {
                 continue;
             };
-            if let Some(range) = document.range(document.syntax.symbols[occurrence.symbol].span) {
+            let symbol = &document.syntax.symbols[occurrence.symbol];
+            // A comma is literal in a single key but splits a cleveref list.
+            if symbol.kind == SymbolKind::LabelReference
+                && replacement.contains(',')
+                && document.text[..symbol.span.start]
+                    .rfind('{')
+                    .and_then(|opening| document.syntax.label_reference_list(opening))
+                    == Some(true)
+            {
+                return Value::Null;
+            }
+            if let Some(range) = document.range(symbol.span) {
                 changes
                     .entry(self.uri(&occurrence.uri).to_owned())
                     .or_default()

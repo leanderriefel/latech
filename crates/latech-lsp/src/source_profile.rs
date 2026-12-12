@@ -421,7 +421,109 @@ pub(super) struct Cache {
     entry: Option<(u64, Result<Context, String>)>,
 }
 
+// Index only physical calls in the open root. A generated control sequence
+// retains the exact origin of its \csname token, not a literal name range.
+pub(super) struct Definitions {
+    generation: u64,
+    targets: HashMap<Span, Option<Span>>,
+}
+
+impl Definitions {
+    fn collect(
+        map: &SourceMap,
+        first: usize,
+        generation: u64,
+        stale: &dyn Fn() -> bool,
+    ) -> Option<Self> {
+        const MAX_CALLS: usize = 32_768;
+        let main = map.main_source()?;
+        let local = |span| {
+            let (file, local) = map.locate(span)?;
+            map.is_main_source(file).then_some(local)
+        };
+        let mut targets = HashMap::new();
+        for (i, trace) in map.expansions.iter().skip(first).enumerate() {
+            if i.is_multiple_of(1024) && stale() {
+                return None;
+            }
+            if trace.call.expansion.is_some() {
+                continue;
+            }
+            let Some(call) = local(trace.call.span) else {
+                continue;
+            };
+            let name = map.names.get(trace.name as usize)?;
+            let Some(spelling) = main.text.get(call.start..call.end) else {
+                continue;
+            };
+            if spelling.strip_prefix('\\') != Some(name.as_str()) {
+                continue;
+            }
+            let target = local(trace.definition.span).filter(|span| {
+                main.text
+                    .get(span.start..span.end)
+                    .is_some_and(|text| text == "\\csname" || text == spelling)
+            });
+            let previous = targets.entry(call).or_insert(target);
+            if *previous != target {
+                *previous = None;
+            }
+            if targets.len() > MAX_CALLS {
+                return None;
+            }
+        }
+        Some(Self {
+            generation,
+            targets,
+        })
+    }
+}
+
+pub(super) fn definition(
+    versions: &VersionMap,
+    root: &Document,
+    uri: &str,
+    pos: Position,
+) -> Option<Value> {
+    let definitions = {
+        let state = versions.lock().expect("version state lock");
+        let definitions = state.source_definitions.as_ref()?;
+        if state.latest.get(uri) != Some(&definitions.generation) {
+            return None;
+        }
+        Arc::clone(definitions)
+    };
+    let symbol = &root.syntax.symbols[root.symbol_at(root.offset(pos)?)?];
+    if symbol.kind != SymbolKind::MacroReference {
+        return None;
+    }
+    let target = (*definitions.targets.get(&symbol.span)?)?;
+    if let Some(index) = symbol.target {
+        let raw = root.syntax.symbols[index].span;
+        // A macro trace records the copied meaning, not the \let declaration.
+        if binding_command(&root.text, &root.syntax, raw) == Some("\\let") {
+            return None;
+        }
+        // Keep the literal name selection when it belongs to this \csname.
+        if constructed_control(&root.text, raw) {
+            let tokens = &root.syntax.tokens;
+            let before = tokens.partition_point(|token| token.span.start < raw.start);
+            if tokens[..before]
+                .iter()
+                .rev()
+                .find(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment))
+                .is_some_and(|token| token.span == target)
+            {
+                return None;
+            }
+        }
+    }
+    let range = root.range(target)?;
+    Some(json!({"uri":uri,"range":range}))
+}
+
 pub(super) struct Report {
+    pub(super) definitions: Option<Definitions>,
     pub(super) diagnostics: Vec<Diagnostic>,
     pub(super) revision: u64,
     pub(super) identity: Option<String>,
@@ -495,7 +597,19 @@ impl Cache {
                 if let Some(error) = &error {
                     diagnostics.push(diagnostic(&mut locations, error, false, true).1);
                 }
+                let succeeded = error.is_none() && reports == 0;
+                let definitions = if succeeded {
+                    Definitions::collect(
+                        &map,
+                        context.format.source_map().expansions.len(),
+                        job.generation,
+                        stale,
+                    )
+                } else {
+                    None
+                };
                 Report {
+                    definitions,
                     diagnostics,
                     revision: profile.revision,
                     identity: Some(context.identity.clone()),
@@ -503,7 +617,7 @@ impl Cache {
                         latech_core::TexInputMode::Unicode => "unicode",
                         latech_core::TexInputMode::ClassicBytes => "classic-bytes",
                     }),
-                    succeeded: error.is_none() && reports == 0,
+                    succeeded,
                     pages,
                     omitted,
                     log_message_count: map.log_messages.len(),
@@ -517,6 +631,7 @@ impl Cache {
 impl Report {
     pub(super) fn configuration(profile: &Profile, error: &str) -> Self {
         Self {
+            definitions: None,
             diagnostics: vec![configuration(error)],
             revision: profile.revision,
             identity: None,

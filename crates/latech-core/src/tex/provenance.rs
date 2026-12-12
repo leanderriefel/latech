@@ -133,8 +133,7 @@ impl TexEngine<'_> {
             } => *index < tokens.len() && *active == trace,
             InputFrame::AlignmentTemplate { trace: active, .. } => *active == trace,
             InputFrame::Replay { tokens, index, .. }
-            | InputFrame::EveryEof { tokens, index }
-            | InputFrame::Output { tokens, index }
+            | InputFrame::TokenList { tokens, index, .. }
             | InputFrame::Write { tokens, index }
             | InputFrame::BackedList { tokens, index } => {
                 tokens[*index..].iter().any(|token| refers(token.origin))

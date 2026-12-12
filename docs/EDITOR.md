@@ -462,6 +462,16 @@ the included document. Limits are 128 files, 8 MiB source, 32 edge depth, and 25
 file instances. The graph does not scan directories or discover an unopened root;
 open a main article to establish the project context.
 
+### Label lists and ranges
+
+Go to Definition, hover, references and completion understand individual
+keys in literal lists such as `\cref{fig:left,fig:right}` and either endpoint
+of `\Crefrange{eq:first}{eq:last}`. They also recognize type overrides such
+as `\label[section]{sec:results}` and optional page notes in `\vpageref`.
+Completion replaces the key under the cursor. A comma in `\ref{a,b}` is
+part of one key. Rename refuses a new name that would split a list entry.
+Computed arguments still require TeX execution.
+
 ### Local aliases and constructed names
 
 The editor indexes literal `\let\alias=\original` definitions at their
@@ -475,6 +485,18 @@ For common package idioms such as
 delimiters. A name containing only ordinary letters can also be used
 directly as a control word. Computed or whitespace-sensitive names,
 character operands and ambiguous renames remain outside this raw analysis.
+
+With a [source diagnostics profile](LSP-SOURCE.md), Go to Definition
+can also use the last successful execution of the current root document.
+For example, after `\def\suffix{ice}` and
+`\expandafter\def\csname serv\suffix\endcsname{}`, a direct call to
+`\service` jumps to the defining `\csname` token. An execution can settle
+which of several definitions was active at the call site.
+
+This index uses direct calls with unambiguous spans in the root. It expires
+when the document changes and falls back to source analysis after failures
+or above 32,768 call sites. Navigation requests do not start a build.
+Indirect calls, cross-file expansion targets and dynamic rename remain open.
 
 Scoped/conditional inputs, macro-generated filenames, uncertain category changes,
 `\let` and constructed names are not treated as proven cross-file bindings.

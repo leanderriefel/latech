@@ -25,13 +25,7 @@ impl<'a> Slot<'a> {
         if opening.kind != TokenKind::OpenBrace {
             return None;
         }
-        let command = previous
-            .find(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment))?;
-        let list = match &document.text[command.span.start..command.span.end] {
-            "\\cref" | "\\Cref" => true,
-            "\\ref" | "\\eqref" | "\\pageref" | "\\autoref" | "\\nameref" | "\\vref" => false,
-            _ => return None,
-        };
+        let list = document.syntax.label_reference_list(opening.span.start)?;
         let mut left = &document.text[opening.span.end..offset];
         let tail = &document.text[offset..];
         let end = tail.find(['}', '{', '\\', '%']).unwrap_or(tail.len());

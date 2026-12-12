@@ -1,0 +1,153 @@
+% Illustrative article. Authors and affiliation are fictional.
+\documentclass[aps,prl,reprint,amsmath,amssymb]{revtex4-2}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue]{hyperref}
+\begin{document}
+\title{How fast does a temperature pulse spread around a ring?}
+\author{Hanna Gray}
+\author{Jonas Vale}
+\affiliation{Thermal Transport Group, West Quay Laboratory}
+\date{June 8, 2026}
+\begin{abstract}
+A ring of eight thermal cells takes about five percent longer to erase
+a broad temperature contrast than a continuous ring of equal length.
+We derive this difference from the slowest mode of a discrete heat
+equation. Two thermometers placed half a turn apart suffice to measure
+the decay in a symmetric experiment.
+\end{abstract}
+\maketitle
+
+\section{A closed thermal path}
+Imagine a chain of identical metal blocks connected at their ends to
+form a ring. A heater deposits a pulse in one block. The heater then
+switches off, and each block exchanges heat only with its two neighbors.
+How long does the initial imbalance persist?
+
+We take each block to have heat capacity $C$ and each contact to have
+conductance $G$. Temperature differences within a block relax much
+faster than heat can flow through a contact. Under this assumption
+one temperature $T_j$ describes block $j$. For $N$ blocks we set
+$T_{j+N}=T_j$ and write
+\begin{equation}
+ C\frac{dT_j}{dt}=G(T_{j+1}-2T_j+T_{j-1}).
+ \label{eq:balance}
+\end{equation}
+Summing Eq.~\eqref{eq:balance} over the ring cancels every heat current.
+The mean temperature $\bar T$ therefore remains fixed. A thermometer
+at a single block sees a changing signal on top of this constant offset.
+
+\begin{figure}[b]
+\centering
+\setlength{\unitlength}{1pt}
+\begin{picture}(180,66)
+\put(90,33){\circle{40}}
+\put(70,33){\circle*{6}}
+\put(110,33){\circle*{6}}
+\put(64,33){\makebox(0,0)[r]{Heater}}
+\put(116,33){\makebox(0,0)[l]{Probe}}
+\put(90,33){\makebox(0,0){$N=8$}}
+\put(90,53){\circle*{3}}
+\put(90,13){\circle*{3}}
+\put(76,19){\circle*{3}}
+\put(104,19){\circle*{3}}
+\put(76,47){\circle*{3}}
+\put(104,47){\circle*{3}}
+\end{picture}
+\caption{Eight blocks along a closed path. We record the temperature
+of the heated block and of the probe opposite it.}
+\label{fig:ring}
+\end{figure}
+
+\section{The slowest mode}
+Following Fourier's separation of the spatial and temporal parts of
+the heat equation~\cite{fourier}, we substitute a spatial mode
+$\cos(2\pi m j/N)$ with amplitude $a_m(t)$ into Eq.~\eqref{eq:balance}.
+For a pulse centered at $j=0$, reflection symmetry eliminates the sine
+terms. Each amplitude obeys
+\begin{align}
+ a_m(t)&=a_m(0)\exp(-\lambda_m t),\\
+ \lambda_m&=\frac{4G}{C}\sin^2\!\left(\frac{\pi m}{N}\right).
+ \label{eq:rate}
+\end{align}
+The mode with $m=0$ carries the mean. The smallest positive rate occurs
+at $m=1$. The mode $m=N-1$ gives the same cosine on the lattice.
+
+For even $N$, the measurement in Fig.~\ref{fig:ring} gives
+$D(t)=T_0(t)-T_{N/2}(t)$. Since $\cos(\pi m)=(-1)^m$, this difference
+removes all even modes. On the eight-block ring, the only distinct
+cosines left have $m=1$ and $m=3$. The pulse excites both with equal
+amplitudes, so
+\begin{equation}
+ \frac{D(t)}{D(0)}=
+ \frac{e^{-\lambda_1t}+e^{-\lambda_3t}}{2}.
+ \label{eq:contrast}
+\end{equation}
+A fit to a single exponential at early times would overestimate the
+slow rate. At $t=C/G$ the fast contribution has already fallen to
+about six percent of the slow one.
+
+\section{Comparison with a continuous ring}
+Take the block spacing to be $h$ and the circumference to be $L=Nh$.
+The corresponding diffusivity is $\alpha=Gh^2/C$. A continuous ring
+with these parameters has a first decay rate
+$\lambda_{\rm c}=4\pi^2\alpha/L^2$. Equation~\eqref{eq:rate} gives
+the ratio of the two decay times as
+\begin{equation}
+ \frac{\tau_1}{\tau_{\rm c}}
+ =\frac{\lambda_{\rm c}}{\lambda_1}
+ =\left[\frac{\pi/N}{\sin(\pi/N)}\right]^2.
+ \label{eq:ratio}
+\end{equation}
+
+\begin{table}[t]
+\caption{Excess decay time relative to the continuous ring.
+We evaluate Eq.~\eqref{eq:ratio} at fixed $L$ and $\alpha$.}
+\label{tab:times}
+\begin{ruledtabular}
+\begin{tabular}{rcc}
+Blocks & $\tau_1/\tau_{\rm c}$ & Excess (\%)\\
+\hline
+4 & 1.2337 & 23.37\\
+8 & 1.0530 & 5.30\\
+16 & 1.0130 & 1.30\\
+32 & 1.0032 & 0.32\\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+The error in Table~\ref{tab:times} falls by a factor close to four each
+time we double the number of blocks. Expanding Eq.~\eqref{eq:ratio}
+at large $N$ gives $1+\pi^2/(3N^2)+O(N^{-4})$. For an experiment with
+eight blocks, the finite spacing therefore matters even when the
+thermometers resolve changes at the percent level. The late slope of
+$\log D(t)$ measures $-\lambda_1$ directly once the second term in
+Eq.~\eqref{eq:contrast} has decayed.
+
+\section{A check using two observation times}
+Suppose we record the contrast at times $t$ and $t+\Delta$, with
+$\Delta>0$. A useful estimate of the decay rate is
+\begin{equation}
+ \widehat\lambda(t)=
+ \frac{1}{\Delta}\log\frac{D(t)}{D(t+\Delta)}.
+\end{equation}
+Substituting Eq.~\eqref{eq:contrast} eliminates the unknown pulse
+amplitude. Let $\delta=\lambda_3-\lambda_1$. The remaining error is
+\begin{align}
+ \widehat\lambda(t)-\lambda_1
+ &=\frac{1}{\Delta}\log\frac{1+e^{-\delta t}}
+ {1+e^{-\delta(t+\Delta)}}\notag\\
+ &\leq \frac{e^{-\delta t}}{\Delta}.
+\end{align}
+The error is positive because the fast mode contributes a larger
+fraction of the first observation. For the eight-block ring,
+$\delta=2\sqrt{2}\,G/C$. Choosing $\Delta=C/G$ and waiting until
+$t=2C/G$ bounds the relative error by six parts in a thousand.
+
+Waiting longer reduces this bias but also weakens the signal. The bound
+can guide the choice of the first observation if the experimentalist
+knows $C/G$ approximately. The pulse must be localized on a single
+block for the two terms in Eq.~\eqref{eq:contrast} to have equal weight.
+With a broader initial profile, their ratio also depends on the heater
+geometry.
+
+\bibliography{references}
+\end{document}

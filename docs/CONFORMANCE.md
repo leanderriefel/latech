@@ -90,11 +90,15 @@ All 267 selected replay events matched in order in both modes. They
 include 89 macro calls, 45 arguments, 22 token hooks, nine activity
 displays and 102 page-building traces. The displays include five
 current-page lists with held insertions. The full transcript remains
-open. All five initialization displays and 61 of 67 replay displays
-starting with `>` matched without separator lines. This includes the value
-of `\botmark` on line 320. The six other displays identify `\everypar` tokens
-as inserted text. Compact shipout notices and allocator statistics also
-differ.
+open. All five initialization displays and all 67 replay displays
+starting with `>` matched without blank separator lines. This includes the
+six `\everypar` contexts. With blank separators retained, 4 of 5 and 62 of
+67 matched.
+
+All 14 detailed shipout listings (949 lines per mode) and three compact
+notices matched in order, including a rejected oversized page. TeX82 reports
+the opening and closing brackets around the error. Long progress messages
+can wrap at different columns. Allocator statistics still differ.
 
 The serialized DVI matched TeX Live on the ten counters for each of 16 pages,
 four font definitions, magnification and maximum page extents. All 173 glyphs,

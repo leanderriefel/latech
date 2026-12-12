@@ -90,6 +90,7 @@ pub struct LocalFiles {
     managed_outputs: HashSet<PathBuf>,
     initialization_outputs: HashSet<PathBuf>,
     intermediate_root: Option<PathBuf>,
+    previous_outputs: HashSet<PathBuf>,
 }
 
 const MAX_BINARY_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -185,6 +186,7 @@ impl LocalFiles {
             managed_outputs: HashSet::new(),
             initialization_outputs: HashSet::new(),
             intermediate_root: None,
+            previous_outputs: HashSet::new(),
         }
     }
     /// Limit automatic lint lookups to text files below the canonical project root.
@@ -218,7 +220,7 @@ impl LocalFiles {
             self.texmf_trees.push(tree);
         }
     }
-    /// Enable included chapter AUX feedback for a PDF-only multi-pass build.
+    /// Enable chapter AUX and previous-pass feedback for a PDF-only build.
     /// Use BuildInputs for every pass so intermediate streams cannot be published.
     pub fn keep_intermediates_in_memory(&mut self) {
         self.intermediate_root = self.roots.first().cloned();
@@ -241,23 +243,28 @@ impl LocalFiles {
     }
 
     pub fn overlay_source_text(&mut self, path: &Path, text: SourceText) -> Result<(), String> {
-        let path = output_identity(path)?;
+        self.insert_overlay(output_identity(path)?, text);
+        Ok(())
+    }
+
+    fn insert_overlay(&mut self, path: PathBuf, text: SourceText) {
         if cfg!(windows)
             && !self.overlays.contains_key(&path)
-            && let Some((_, existing)) = self
+            && let Some((key, existing)) = self
                 .overlays
                 .iter_mut()
                 .find(|(key, _)| same_identity(key, &path))
         {
+            self.previous_outputs.remove(key);
             *existing = text;
         } else {
+            self.previous_outputs.remove(&path);
             self.overlays.insert(path, text);
         }
-        Ok(())
     }
 
-    /// Start a fresh pass with the original grants and immutable search indexes.
-    /// Overlays supply contents only. They never authorize a file replacement.
+    /// Only PDF-only builds can recycle a preceding pass's private streams.
+    /// Caller overlays and publishing jobs still require explicit grants.
     pub fn for_pass(&self, outputs: &[latech_core::GeneratedFile]) -> Result<Self, String> {
         let mut files = Self {
             roots: self.roots.clone(),
@@ -267,11 +274,20 @@ impl LocalFiles {
             managed_outputs: self.managed_outputs.clone(),
             initialization_outputs: self.initialization_outputs.clone(),
             intermediate_root: self.intermediate_root.clone(),
+            previous_outputs: HashSet::new(),
             cache: HashMap::new(),
             binary_cache: HashMap::new(),
         };
         for file in outputs {
-            files.overlay(Path::new(&file.path), file.text.as_str())?;
+            let path = output_identity(Path::new(&file.path))?;
+            files.insert_overlay(path.clone(), SourceText::utf8(file.text.as_str()));
+            if let Some(root) = &self.intermediate_root
+                && path.starts_with(root)
+                && self.overlay_source(&path).is_none()
+                && matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                files.previous_outputs.insert(path);
+            }
         }
         Ok(files)
     }
@@ -666,6 +682,7 @@ impl InputProvider for LocalFiles {
                 .managed_outputs
                 .iter()
                 .chain(&self.initialization_outputs)
+                .chain(&self.previous_outputs)
                 .any(|managed| same_identity(managed, &path)))
     }
     fn managed_output_path(

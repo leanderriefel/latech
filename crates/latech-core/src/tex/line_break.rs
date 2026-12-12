@@ -310,9 +310,9 @@ impl fmt::Display for LineBreakError {
 impl std::error::Error for LineBreakError {}
 
 #[derive(Clone, Copy)]
-struct Active {
+struct Active<'a> {
     next: usize,
-    post: Widths,
+    post: Option<&'a Widths>,
     fit: LineFit,
     line: usize,
     fitness: Fitness,
@@ -506,14 +506,20 @@ pub(super) fn solve_with_trace(
     };
     let mut prefix = Vec::new();
     reserve(&mut prefix, nodes.len() + 1)?;
-    prefix.push(Widths::ZERO);
+    let mut cumulative = Widths::ZERO;
+    prefix.push(cumulative);
     for chunk in nodes.chunks(CANCELLATION_INTERVAL) {
         poll()?;
         for &node in chunk {
-            prefix.push(prefix.last().copied().unwrap().checked_add(node)?);
+            cumulative = cumulative.checked_add(node)?;
+            prefix.push(cumulative);
         }
     }
     let last_special = parameters.shape.last_special_line()?;
+    // A later hanging width may overflow. Keep the error until that line
+    // is actually evaluated, after its budget and cancellation checks.
+    let repeated = parameters.shape.at(usize::MAX);
+    let has_background = parameters.background != Widths::ZERO;
     let last_line_fit = LastLineFit::new(parameters, nodes);
     let mut active = Vec::new();
     let mut next = Vec::new();
@@ -521,7 +527,7 @@ pub(super) fn solve_with_trace(
     reserve(&mut active, 1)?;
     active.push(Active {
         next: 0,
-        post: Widths::ZERO,
+        post: None,
         fit: LineFit::None,
         line: parameters.initial_line,
         fitness: Fitness::Decent,
@@ -539,6 +545,9 @@ pub(super) fn solve_with_trace(
         if breakpoint.penalty >= INFINITE_PENALTY {
             continue;
         }
+        let has_pre = breakpoint.pre != Widths::ZERO;
+        let post = (breakpoint.post != Widths::ZERO).then_some(&breakpoint.post);
+        let end = prefix[breakpoint.at];
         next.clear();
         let mut live = active.len();
         let mut cursor = 0usize;
@@ -559,12 +568,21 @@ pub(super) fn solve_with_trace(
                 statistics.evaluations += 1;
                 let state = active[cursor];
                 cursor += 1;
-                let geometry = parameters.shape.at(state.line)?;
-                let widths = prefix[breakpoint.at]
-                    .checked_sub(prefix[state.next])?
-                    .checked_add(state.post)?
-                    .checked_add(breakpoint.pre)?
-                    .checked_add(parameters.background)?;
+                let geometry = if state.line > last_special {
+                    repeated.clone()?
+                } else {
+                    parameters.shape.at(state.line)?
+                };
+                let mut widths = end.checked_sub(prefix[state.next])?;
+                if let Some(post) = state.post {
+                    widths = widths.checked_add(*post)?;
+                }
+                if has_pre {
+                    widths = widths.checked_add(breakpoint.pre)?;
+                }
+                if has_background {
+                    widths = widths.checked_add(parameters.background)?;
+                }
                 let shortfall = subtract(geometry.width, widths.width)?;
                 let (badness, fitness, line_fit) = if let Some(adjust) = &last_line_fit {
                     adjust.evaluate(state.fit, breakpoint.final_break, shortfall, widths)?
@@ -659,7 +677,7 @@ pub(super) fn solve_with_trace(
                     let state =
                         Active {
                             next: breakpoint.next,
-                            post: breakpoint.post,
+                            post,
                             fit: candidate.fit,
                             line: candidate.line.line_number.checked_add(1).ok_or(
                                 LineBreakError::ArithmeticOverflow("paragraph line number"),
@@ -740,9 +758,9 @@ fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), LineBreakError> {
 }
 
 #[inline(always)]
-fn push_active(
-    values: &mut Vec<Active>,
-    state: Active,
+fn push_active<'a>(
+    values: &mut Vec<Active<'a>>,
+    state: Active<'a>,
     maximum: usize,
 ) -> Result<(), LineBreakError> {
     if values.len() == maximum {

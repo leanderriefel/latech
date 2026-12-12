@@ -288,6 +288,13 @@ pub(super) enum HyphenationExceptionError {
     Nonletter,
 }
 
+pub(super) struct ShipoutProgress {
+    prefix: &'static str,
+    after_notices: usize,
+    closing: &'static str,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum TokenListSource {
     Parameter(u16),
     Mark,
@@ -473,8 +480,7 @@ impl TexEngine<'_> {
             frame @ (InputFrame::Body { .. }
             | InputFrame::Argument { .. }
             | InputFrame::Replay { .. }
-            | InputFrame::EveryEof { .. }
-            | InputFrame::Output { .. }
+            | InputFrame::TokenList { .. }
             | InputFrame::EndWrite(WriteEnd::Exhausted)),
         ) = self.diagnostic_frame.take()
         {
@@ -1019,6 +1025,14 @@ impl TexEngine<'_> {
         self.report_traced_diagnostic(text, false, origin)
     }
 
+    fn token_list_name(&self, source: TokenListSource, escape: &str) -> String {
+        match source {
+            TokenListSource::Parameter(index) => self.token_register_name(escape, index),
+            TokenListSource::Mark => format!("{escape}mark"),
+            TokenListSource::Write => format!("{escape}write"),
+        }
+    }
+
     pub(super) fn trace_token_list(
         &mut self,
         source: TokenListSource,
@@ -1028,12 +1042,7 @@ impl TexEngine<'_> {
         if self.count_value(super::parameters::TRACING_MACROS) <= 1 {
             return Ok(());
         }
-        let escape = self.escape_prefix();
-        let mut label = match source {
-            TokenListSource::Parameter(index) => self.token_register_name(&escape, index),
-            TokenListSource::Mark => format!("{escape}mark"),
-            TokenListSource::Write => format!("{escape}write"),
-        };
+        let mut label = self.token_list_name(source, &self.escape_prefix());
         label.push_str("->");
         let tokens = tokens
             .iter()
@@ -2824,13 +2833,74 @@ impl TexEngine<'_> {
         }
     }
 
-    pub(super) fn report_shipout_trace(
+    pub(super) fn begin_shipout_trace(
         &mut self,
         value: &TexBox,
+        counts: &[i64; 10],
+        origin: Origin,
+    ) -> Result<Option<ShipoutProgress>, CompileError> {
+        let detailed = self.count_value(super::parameters::TRACING_OUTPUT) > 0;
+        if !detailed && self.code_limits() != super::TexCodeLimits::Tex82 {
+            return Ok(None);
+        }
+        let number = super::list_diagnostics::shipout_number(counts);
+        if detailed {
+            let body = self.shipped_box_diagnostic(value, &number, origin)?;
+            self.report_box_log(body, origin)?;
+            return Ok(None);
+        }
+        let prefix =
+            if self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8 {
+                "TeX shipout (log): "
+            } else {
+                "TeX shipout: "
+            };
+        let newline = self.integer_parameters[5];
+        let text = print_diagnostic(&number, newline, self.diagnostic_byte_print());
+        self.charge_printed_diagnostic(text.len(), origin)?;
+        let closing = if newline == i64::from(b']') {
+            "\n"
+        } else if text.ends_with('\n') {
+            "]\n"
+        } else {
+            "]"
+        };
+        // WEB leaves the bracket open across errors and deferred writes.
+        let mut message = format!("{prefix}{text}");
+        message.truncate(message.len() - closing.len());
+        self.queue_log_diagnostic(origin, message)?;
+        Ok(Some(ShipoutProgress {
+            prefix,
+            after_notices: self.latex.notice_count(),
+            closing,
+        }))
+    }
+
+    pub(super) fn finish_shipout_trace(
+        &mut self,
+        progress: Option<ShipoutProgress>,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let body = self.shipped_box_diagnostic(value, origin)?;
-        self.report_box_log(body, origin)
+        let Some(progress) = progress else {
+            return Ok(());
+        };
+        if self
+            .source_map
+            .recovered_errors
+            .last()
+            .is_none_or(|error| error.after_notices != progress.after_notices)
+            && self
+                .latex
+                .close_shipout_notice(progress.after_notices, progress.closing)
+        {
+            return Ok(());
+        }
+        let closing = if progress.closing == "]\n" {
+            "]"
+        } else {
+            progress.closing
+        };
+        self.queue_log_diagnostic(origin, format!("{}{closing}", progress.prefix))
     }
 
     fn report_box_log(&mut self, body: String, origin: Origin) -> Result<(), CompileError> {
@@ -3050,8 +3120,7 @@ impl TexEngine<'_> {
         for (frame, completed) in completed.chain(pending) {
             let (label, before, after) = match frame {
                 InputFrame::Replay { tokens, index, .. }
-                | InputFrame::EveryEof { tokens, index }
-                | InputFrame::Output { tokens, index }
+                | InputFrame::TokenList { tokens, index, .. }
                 | InputFrame::Write { tokens, index }
                 | InputFrame::BackedList { tokens, index } => {
                     let mut before = String::new();
@@ -3064,14 +3133,15 @@ impl TexEngine<'_> {
                         )?;
                     }
                     let label = match frame {
-                        InputFrame::Output { .. } => "<output> ",
-                        InputFrame::EveryEof { .. } => "<everyeof> ",
-                        InputFrame::Write { .. } => "<write> ",
-                        InputFrame::BackedList { .. } if completed => "<recently read> ",
-                        InputFrame::BackedList { .. } => "<to be read again> ",
-                        _ => "<inserted text> ",
+                        InputFrame::TokenList { source, .. } => {
+                            format!("<{}> ", self.token_list_name(*source, ""))
+                        }
+                        InputFrame::Write { .. } => "<write> ".to_owned(),
+                        InputFrame::BackedList { .. } if completed => "<recently read> ".to_owned(),
+                        InputFrame::BackedList { .. } => "<to be read again> ".to_owned(),
+                        _ => "<inserted text> ".to_owned(),
                     };
-                    (label.to_owned(), before, after)
+                    (label, before, after)
                 }
                 InputFrame::EndWrite(end) => {
                     let marker = format!("{}endwrite ", self.escape_prefix());

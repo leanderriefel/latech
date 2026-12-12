@@ -200,6 +200,79 @@ const BUILTINS: &[(&str, &str)] = &[
         "Start a sentence with a cleveref reference to one or more labels.",
     ),
     (
+        "autopageref",
+        "Reference a page by name and number with hyperref.",
+    ),
+    ("Vref", "Start a sentence with a varioref reference."),
+    (
+        "vpageref",
+        "Reference a page with contextual text using varioref.",
+    ),
+    (
+        "vrefrange",
+        "Reference two endpoints with contextual page information.",
+    ),
+    (
+        "Vrefrange",
+        "Start a sentence with a varioref range using cleveref.",
+    ),
+    (
+        "vpagerefrange",
+        "Reference the page range between two labels with varioref.",
+    ),
+    ("fullref", "Reference a label and its page with varioref."),
+    (
+        "Fullref",
+        "Start a sentence with a label and its page using cleveref.",
+    ),
+    (
+        "crefrange",
+        "Reference a range between two labels by type with cleveref.",
+    ),
+    ("Crefrange", "Start a sentence with a cleveref range."),
+    (
+        "cpageref",
+        "Reference the pages of a list of labels with cleveref.",
+    ),
+    ("Cpageref", "Start a sentence with a cleveref page list."),
+    (
+        "cpagerefrange",
+        "Reference the pages between two labels with cleveref.",
+    ),
+    (
+        "Cpagerefrange",
+        "Start a sentence with a cleveref page range.",
+    ),
+    (
+        "labelcref",
+        "Reference labels without the type name using cleveref.",
+    ),
+    (
+        "labelcpageref",
+        "Reference page numbers without the type name using cleveref.",
+    ),
+    ("namecref", "Print the type name of a label with cleveref."),
+    (
+        "nameCref",
+        "Print a capitalized label type name with cleveref.",
+    ),
+    (
+        "lcnamecref",
+        "Print a lowercase label type name with cleveref.",
+    ),
+    (
+        "namecrefs",
+        "Print the plural type name of a label with cleveref.",
+    ),
+    (
+        "nameCrefs",
+        "Print a capitalized plural label type name with cleveref.",
+    ),
+    (
+        "lcnamecrefs",
+        "Print a lowercase plural label type name with cleveref.",
+    ),
+    (
         "cite",
         "Cite one or more comma-separated bibliography keys.",
     ),
@@ -1760,6 +1833,7 @@ fn apply_changes(
 
 #[derive(Default)]
 struct VersionState {
+    source_definitions: Option<Arc<source_profile::Definitions>>,
     latest: HashMap<String, u64>,
     next: u64,
 }
@@ -2921,6 +2995,7 @@ fn handle_request(
     documents: &HashMap<String, Document>,
     project: &Project,
     semantic_tokens: &mut semantic_tokens::Cache,
+    versions: &VersionMap,
     request: Request,
 ) -> Response {
     let Some(uri) = uri_param(&request.params) else {
@@ -2968,9 +3043,12 @@ fn handle_request(
                 .and_then(Value::as_str);
             position_param(params).map(|pos| project.completion(documents, uri, pos, trigger))
         }
-        "textDocument/definition" => {
-            position_param(params).map(|pos| project.definition(documents, uri, pos))
-        }
+        "textDocument/definition" => position_param(params).map(|pos| {
+            documents
+                .get(uri)
+                .and_then(|root| source_profile::definition(versions, root, uri, pos))
+                .unwrap_or_else(|| project.definition(documents, uri, pos))
+        }),
         "textDocument/references" => position_param(params).map(|pos| {
             let include = params
                 .get("context")
@@ -3152,6 +3230,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 &documents,
                                 &project,
                                 &mut semantic_tokens,
+                                &versions,
                                 request,
                             ))?;
                         }

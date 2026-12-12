@@ -20,6 +20,16 @@ pub(super) mod paragraph;
 const MAX_DISPLAY_DEPTH: i64 = 64;
 const TOKEN_PREVIEW_BYTES: usize = 79;
 
+pub(super) fn shipout_number(counts: &[i64; 10]) -> String {
+    let last = counts.iter().rposition(|&n| n != 0).unwrap_or(0);
+    let mut number = format!("[{}", counts[0]);
+    for count in counts[..=last].iter().skip(1) {
+        write!(number, ".{count}").expect("writing to a string");
+    }
+    number.push(']');
+    number
+}
+
 fn write_page_totals(out: &mut impl Write, dimension: impl Fn(usize) -> i64) -> fmt::Result {
     out.write_str(&print_scaled(dimension(1)))?;
     for (index, unit) in [(2, ""), (3, "fil"), (4, "fill"), (5, "filll"), (6, "")] {
@@ -235,13 +245,16 @@ impl TexEngine<'_> {
     pub(super) fn shipped_box_diagnostic(
         &self,
         value: &TexBox,
+        number: &str,
         origin: Origin,
     ) -> Result<String, CompileError> {
         let mut display = ListDisplay::new(self);
-        display.shipout(value).map_err(|_| {
-            self.source_map
-                .error(origin, "TeX list diagnostic exceeds 1 MiB")
-        })?;
+        write!(display, "Completed box being shipped out {number}")
+            .and_then(|_| display.single_box(value))
+            .map_err(|_| {
+                self.source_map
+                    .error(origin, "TeX list diagnostic exceeds 1 MiB")
+            })?;
         Ok(display.text)
     }
 
@@ -320,22 +333,6 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         } else {
             self.write_str("void")
         }
-    }
-
-    fn shipout(&mut self, value: &TexBox) -> fmt::Result {
-        let last = (1..=9)
-            .rfind(|&index| self.engine.count_value(index) != 0)
-            .unwrap_or(0);
-        write!(
-            self,
-            "Completed box being shipped out [{}",
-            self.engine.count_value(0)
-        )?;
-        for index in 1..=last {
-            write!(self, ".{}", self.engine.count_value(index))?;
-        }
-        self.write_char(']')?;
-        self.single_box(value)
     }
 
     fn single_box(&mut self, value: &TexBox) -> fmt::Result {
@@ -911,7 +908,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         if shift != 0 {
             write!(self, ", shifted {}", print_scaled(shift))?;
         }
-        if value.is_display() {
+        if value.is_display() && self.engine.code_limits() != super::TexCodeLimits::Tex82 {
             self.write_str(", display")?;
         }
         self.nested('.', |display| display.nodes(nodes))

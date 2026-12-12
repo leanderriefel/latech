@@ -4,6 +4,7 @@
 //! `\numexpr` is an internal integer, evaluated by an integer scanner, while
 //! `\number` and `\the` turn its value into character tokens.
 
+use super::diagnostics::TokenListSource;
 use super::expressions::Expression;
 use super::{
     BodyItem, CatCode, InputFrame, Key, MAX_TEX_INTEGER, Macro, Meaning, MissingNumber, Primitive,
@@ -276,14 +277,53 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let tokens = self.tok_value(index);
-        if !tokens.is_empty() {
-            self.trace_token_list(
-                super::diagnostics::TokenListSource::Parameter(index),
-                &tokens,
-                origin,
-            )?;
+        self.replay_named_list(
+            TokenListSource::Parameter(index),
+            (!tokens.is_empty()).then_some(tokens),
+            origin,
+        )
+    }
+
+    pub(super) fn replay_named_list(
+        &mut self,
+        source: TokenListSource,
+        tokens: Option<Rc<[TexToken]>>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if let Some(tokens) = &tokens {
+            self.trace_token_list(source, tokens, origin)?;
         }
-        self.extra_replay_shared(tokens, false, origin)
+        self.count_token_expansion(origin)?;
+        if let Some(tokens) = tokens.filter(|tokens| !tokens.is_empty()) {
+            self.push_token_list(source, tokens, origin)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn push_token_list(
+        &mut self,
+        source: TokenListSource,
+        tokens: Rc<[TexToken]>,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.prepare_replay(origin)?;
+        self.frames.push(InputFrame::TokenList {
+            source,
+            tokens,
+            index: 0,
+        });
+        Ok(())
+    }
+
+    fn count_token_expansion(&mut self, origin: Origin) -> Result<(), CompileError> {
+        self.unproductive_expansions += 1;
+        if self.unproductive_expansions > super::MAX_UNPRODUCTIVE_EXPANSIONS {
+            return Err(self.source_map.error(
+                origin,
+                "unproductive token-register expansion limit exceeded",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn extra_replay_shared(
@@ -292,13 +332,7 @@ impl TexEngine<'_> {
         frozen: bool,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        self.unproductive_expansions += 1;
-        if self.unproductive_expansions > super::MAX_UNPRODUCTIVE_EXPANSIONS {
-            return Err(self.source_map.error(
-                origin,
-                "unproductive token-register expansion limit exceeded",
-            ));
-        }
+        self.count_token_expansion(origin)?;
         if tokens.is_empty() {
             return Ok(());
         }

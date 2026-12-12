@@ -343,11 +343,8 @@ impl TexEngine<'_> {
             return Ok(());
         };
         let call = self.source_map.main_origin();
-        self.trace_token_list(
-            diagnostics::TokenListSource::Parameter(EVERY_JOB_INDEX),
-            &hook,
-            call,
-        )?;
+        let source = diagnostics::TokenListSource::Parameter(EVERY_JOB_INDEX);
+        self.trace_token_list(source, &hook, call)?;
         let name = self.intern("everyjob");
         let trace = self.record_expansion_trace(call, first.origin, name)?;
         let tokens = hook
@@ -358,6 +355,6 @@ impl TexEngine<'_> {
                 token
             })
             .collect();
-        self.push_replay(tokens, false, call)
+        self.push_token_list(source, tokens, call)
     }
 }

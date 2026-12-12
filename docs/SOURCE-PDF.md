@@ -74,6 +74,50 @@ stay in memory. For a job that must write those files to disk, use
 [`source-pdf` with explicit output grants](#resolve-references-and-bibliographies).
 TeX output streams reject a symbolic link at the destination.
 
+A class can read and rewrite a file it created during an earlier pass of
+the same PDF-only build. This covers `elsarticle`'s `.spl` file for
+`\biboptions`. Native BibTeX can also read a new database written by TeX,
+such as the notes database produced by REVTeX. Automatic reuse is limited
+to private files under the project root. It does not grant permission to
+replace existing user inputs, editor buffers or bibliography styles.
+
+## Build a journal article
+
+With the classes, fonts and styles installed in TeX Live, run these from
+the repository root.
+
+```sh
+latech build examples/thermal-ring
+latech build examples/pulse-logger
+```
+
+The [thermal ring article](../examples/thermal-ring/main.tex) uses
+`revtex4-2` in APS reprint mode. Its two columns contain numbered
+equations, a ruled table and a diagram drawn with the original LaTeX
+`picture` fonts. LaTeX constructs lines and circles from pieces of
+`LINE10` and `LCIRCLE10` or their thick variants. Latech paints those
+shapes without adding stray letters to the extracted text. The
+[pulse detector preprint](../examples/pulse-logger/main.tex) uses
+`elsarticle` with two affiliations and `\biboptions{round}`. The citation
+appears as `(1)` once the generated options file has been read.
+
+Both examples matched TeX Live 2026 pdfLaTeX on page geometry, RGB pixels
+at 72 and 144 dpi, bookmarks and link rectangles and destinations. The
+preprint also matched on extracted text. The REVTeX outputs differ on
+scalable delimiters, accent extraction and text inferred from the diagram.
+
+| Other local comparisons | Result |
+| --- | --- |
+| IEEEtran and elsarticle | Ten projects, including the unmodified `bare_conf` and `bare_jrnl` files and all three Elsevier templates, matched on 22 pages at both resolutions, 20 links and bookmarks. Two examples extracted parentheses as ASCII where the reference returned control characters. |
+| Springer `llncs` with `splncs04` | Both pages, 12 links, bookmark, text and pixels matched at both resolutions. |
+| `amsart` | Two pages and eight links matched at 144 dpi. Extracted math symbols differed. |
+| `scrartcl`, `memoir` and `letter` | Five pages, 11 links, six bookmarks, text and pixels matched at both resolutions. |
+
+These checks cover representative documents. They do not establish parity
+for all class options, fonts, journal submission workflows or package
+combinations. The stock ACM `sigconf` and `manuscript` builds still stop
+during `microtype` setup.
+
 ## PDF links and color
 
 The native PDF driver executes color stacks for device gray, RGB and CMYK.
