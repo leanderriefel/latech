@@ -975,6 +975,7 @@ fn render_cached(
                     baseline_sp,
                     size_sp,
                     advance_sp,
+                    expansion,
                     components,
                     origin,
                 } => {
@@ -1003,7 +1004,7 @@ fn render_cached(
                         let movement = text_run.native_position(
                             geometry.x_offset + *x_sp,
                             (y / geometry.sp_to_bp).round() as i64,
-                            TextMetrics::new(*size_sp, *advance_sp)?,
+                            TextMetrics::new(*size_sp, *advance_sp, *expansion)?,
                             digits,
                         );
                         text_run.show(
@@ -1018,7 +1019,7 @@ fn render_cached(
                             Some(digits) => text_run.standalone_position(
                                 geometry.x_offset + *x_sp,
                                 *baseline_sp,
-                                TextMetrics::new(*size_sp, *advance_sp)?,
+                                TextMetrics::new(*size_sp, *advance_sp, *expansion)?,
                                 digits,
                             ),
                             None => (PdfNumber::Host(x), 0),
@@ -1033,14 +1034,16 @@ fn render_cached(
                         // Reuse only exact command fragments within this render.
                         // Position validation and the backend callback still run for
                         // every glyph; signed zero keeps its original PDF spelling.
-                        if text_font != Some((font_id, size.to_bits())) {
+                        let scale = horizontal_scale(*expansion);
+                        let font = (font_id, size.to_bits(), *expansion);
+                        if text_font != Some(font) {
                             text_prefix.clear();
                             put!(
                                 text_prefix,
-                                "BT /F{font_id} {} Tf 1 0 0 1 ",
+                                "BT /F{font_id} {} Tf {scale} 0 0 1 ",
                                 geometry.size(size)
                             );
-                            text_font = Some((font_id, size.to_bits()));
+                            text_font = Some(font);
                         }
                         if text_baseline != Some(y.to_bits()) {
                             text_baseline_pdf.clear();
@@ -1067,7 +1070,7 @@ fn render_cached(
                                 character: *character,
                                 x_bp: x,
                                 y_bp: y,
-                                advance_bp: face.widths[index] * size / 1000.,
+                                advance_bp: face.widths[index] * size / 1000. * scale,
                                 advance_y_bp: face.vertical_advances[index] * size / 1000.,
                                 pdf: &native_pdf,
                                 origin: *origin,
@@ -1566,7 +1569,7 @@ fn embed_font(
         for (index, key) in keys.iter().enumerate() {
             if let (Some(metrics), Some(slot)) = (metrics, key.tex_slot) {
                 let glyph = metrics.glyph(slot).ok_or("missing source font width")?;
-                let width = TextMetrics::new(metrics.size_sp(), glyph.width_sp)?.width;
+                let width = TextMetrics::new(metrics.size_sp(), glyph.width_sp, 0)?.width;
                 put!(body, " {}", width as f64 / 10.);
             } else {
                 put!(body, " {:.8}", font.widths[bank * 256 + index]);
@@ -1644,6 +1647,29 @@ fn scaled_ratio(value: i64, divisor: i64, scale: i64) -> (i64, i64) {
     )
 }
 
+fn horizontal_scale(expansion: i16) -> f64 {
+    f64::from(1000 + i32::from(expansion)) / 1000.
+}
+
+pub(crate) fn expanded_distance(distance: i64, expansion: i16) -> i64 {
+    if expansion == 0 {
+        return distance;
+    }
+    scaled_ratio(distance, 1000, 1000 + i64::from(expansion)).0
+}
+
+// Both glyph widths and TJ adjustments are in unexpanded text space. pdfTeX
+// rounds the inverse transform, the em fraction and the scaled distance in turn.
+fn text_distance(distance: i64, font_sp: i64, units: i64, expansion: i16) -> (i64, i64) {
+    if expansion == 0 {
+        return scaled_ratio(distance, font_sp, units);
+    }
+    let natural = scaled_ratio(distance, 1000 + i64::from(expansion), 1000).0;
+    let em = scaled_ratio(natural, font_sp, units).0;
+    let represented = scaled_ratio(em, units, font_sp).0;
+    (em, expanded_distance(represented, expansion))
+}
+
 // /Widths uses the first painted size. TJ corrections always use the current
 // size. Both round advances to ten-thousandths of an em.
 struct TextMetrics {
@@ -1651,6 +1677,7 @@ struct TextMetrics {
     font_sp: i64,
     width: i64,
     advance_sp: i64,
+    expansion: i16,
 }
 
 impl TextMetrics {
@@ -1662,14 +1689,18 @@ impl TextMetrics {
         Ok((font_size, font_sp))
     }
 
-    fn new(size: i64, advance: i64) -> Result<Self, String> {
+    fn new(size: i64, advance: i64, expansion: i16) -> Result<Self, String> {
+        if expansion <= -1000 {
+            return Err("invalid horizontal font expansion".into());
+        }
         let (font_size, font_sp) = Self::size(size)?;
-        let (width, advance_sp) = scaled_ratio(advance, font_sp, 10_000);
+        let (width, advance_sp) = text_distance(advance, font_sp, 10_000, expansion);
         Ok(Self {
             font_size,
             font_sp,
             width,
             advance_sp,
+            expansion,
         })
     }
 }
@@ -1682,7 +1713,7 @@ struct TextString {
 }
 
 enum TextMove {
-    Line(f64, f64),
+    Line { x: f64, y: f64, matrix: Option<i16> },
     Adjust(i64),
 }
 
@@ -1692,6 +1723,7 @@ struct TextRun {
     line_y_sp: i64,
     baseline: i64,
     font_size: i64,
+    expansion: i16,
     anchor: i64,
     next_sp: i64,
     offset: i64,
@@ -1726,14 +1758,18 @@ impl TextRun {
         code: usize,
     ) {
         let adjust = match movement {
-            TextMove::Line(x, y) => {
+            TextMove::Line { x, y, matrix } => {
                 if self.object_open {
                     self.end_string(out);
                 } else {
                     out.extend_from_slice(b"BT ");
                     self.object_open = true;
                 }
-                put!(out, "{x} {y} Td\n");
+                if let Some(expansion) = matrix {
+                    put!(out, "{} 0 0 1 {x} {y} Tm\n", horizontal_scale(expansion));
+                } else {
+                    put!(out, "{x} {y} Td\n");
+                }
                 0
             }
             TextMove::Adjust(delta) => delta,
@@ -1765,21 +1801,38 @@ impl TextRun {
     // TJ corrections advance the text matrix, leaving that origin unchanged.
     fn native_position(&mut self, x: i64, y: i64, metrics: TextMetrics, digits: u8) -> TextMove {
         self.font_size = metrics.font_size;
-        let (adjust, distance) = scaled_ratio(x - self.next_sp, metrics.font_sp, 1000);
+        let (adjust, distance) =
+            text_distance(x - self.next_sp, metrics.font_sp, 1000, metrics.expansion);
         let dy = y - self.line_y_sp;
         let scale = 10_i64.pow(u32::from(digits));
         let min_step = (HUNDRED_BP + 50 * scale) / (100 * scale);
-        let movement = if !self.object_open || dy.abs() >= min_step || adjust.abs() >= 32_768 {
+        let movement = if !self.object_open
+            || dy.abs() >= min_step
+            || adjust.abs() >= 32_768
+            || self.expansion != metrics.expansion
+        {
+            // Tm replaces the matrix at an absolute position. Restore the identity
+            // this way as well, since Td would still move in expanded text space.
+            let absolute = self.expansion != 0 || metrics.expansion != 0;
+            self.expansion = metrics.expansion;
+            if absolute {
+                self.line_x_sp = 0;
+                self.line_y_sp = 0;
+            }
             let (dx, horizontal) = scaled_ratio(x - self.line_x_sp, HUNDRED_BP, 100 * scale);
-            let (dy, vertical) = if dy.abs() >= min_step {
-                scaled_ratio(dy, HUNDRED_BP, 100 * scale)
+            let (dy, vertical) = if absolute || dy.abs() >= min_step {
+                scaled_ratio(y - self.line_y_sp, HUNDRED_BP, 100 * scale)
             } else {
                 (0, 0)
             };
             self.line_x_sp += horizontal;
             self.line_y_sp += vertical;
             self.next_sp = self.line_x_sp;
-            TextMove::Line(dx as f64 / scale as f64, dy as f64 / scale as f64)
+            TextMove::Line {
+                x: dx as f64 / scale as f64,
+                y: dy as f64 / scale as f64,
+                matrix: absolute.then_some(self.expansion),
+            }
         } else {
             self.next_sp += distance;
             TextMove::Adjust(adjust)
@@ -1805,9 +1858,13 @@ impl TextRun {
             font_sp,
             width,
             advance_sp,
+            expansion,
         } = metrics;
-        let (adjust, distance) = scaled_ratio(x - self.next_sp, font_sp, 1000);
-        let reset = self.font_size == 0 || self.baseline != baseline || adjust.abs() >= 32_768;
+        let (adjust, distance) = text_distance(x - self.next_sp, font_sp, 1000, expansion);
+        let reset = self.font_size == 0
+            || self.baseline != baseline
+            || self.expansion != expansion
+            || adjust.abs() >= 32_768;
         if reset {
             let scale = 10_i64.pow(u32::from(digits));
             let (origin, represented) = scaled_ratio(x, HUNDRED_BP, 100 * scale);
@@ -1819,13 +1876,14 @@ impl TextRun {
             // Tf preserves the text position. Close the old em offset in bp
             // before applying the next TJ adjustment in the new font size.
             if self.font_size != font_size {
-                self.anchor += self.offset * self.font_size;
+                self.anchor += expanded_distance(self.offset * self.font_size, expansion);
                 self.offset = 0;
             }
             self.next_sp += distance;
             self.offset += adjust * 10;
         }
         self.font_size = font_size;
+        self.expansion = expansion;
         let shift = self.offset;
         self.next_sp += advance_sp;
         self.offset += width;

@@ -4,7 +4,7 @@
 use super::boxes::Command as BoxCommand;
 use super::characters::CodeTable;
 use super::dimensions::{Command as DimensionCommand, RegisterKind};
-use super::fonts::{Command as FontCommand, FontReference, MathFontSize};
+use super::fonts::{Command as FontCommand, FontCode, FontReference, MathFontSize};
 use super::{CompileError, MissingNumber, Origin, Primitive, TexEngine, TexToken, paragraph};
 
 pub(super) const COUNT_INDEX: &str = "\\count register index";
@@ -27,6 +27,7 @@ pub(super) enum FontMetric {
 enum FontQuery {
     Parameter(i64),
     Character(FontMetric),
+    Code(FontCode),
     HyphenChar,
     SkewChar,
 }
@@ -40,6 +41,7 @@ enum Query {
     Code(CodeTable),
     FontParameter,
     FontCharacter(u16, FontMetric),
+    FontCode(u16, FontCode),
     MathFamily(MathFontSize, FontQuery, Origin),
 }
 
@@ -65,6 +67,7 @@ impl Query {
             Self::Shape(_)
             | Self::FontParameter
             | Self::FontCharacter(..)
+            | Self::FontCode(..)
             | Self::MathFamily(..) => MissingNumber::Recover,
             _ => MissingNumber::Fatal,
         }
@@ -86,6 +89,9 @@ impl TexEngine<'_> {
                 return Ok(command
                     .table()
                     .map(|table| Step::Index(Query::Code(CodeTable::Character(table)), origin)));
+            }
+            Primitive::Font(FontCommand::Code(kind)) => {
+                return self.font_query(FontQuery::Code(kind), origin).map(Some);
             }
             Primitive::Font(FontCommand::Hyphenchar) => {
                 return self.font_query(FontQuery::HyphenChar, origin).map(Some);
@@ -146,6 +152,7 @@ impl TexEngine<'_> {
     ) -> Result<Step, CompileError> {
         Ok(match query {
             FontQuery::Character(metric) => Step::Index(Query::FontCharacter(id, metric), origin),
+            FontQuery::Code(kind) => Step::Index(Query::FontCode(id, kind), origin),
             FontQuery::Parameter(number) => {
                 Step::Value(self.font_parameter_value(id, number, origin)?)
             }
@@ -226,6 +233,7 @@ impl TexEngine<'_> {
                 }
             }
             Query::FontParameter => return self.font_query(FontQuery::Parameter(index), origin),
+            Query::FontCode(id, kind) => self.font_code_value(id, kind, index, origin)?,
             Query::FontCharacter(id, metric) => {
                 self.font_character_dimension(id, metric, index, origin)?
             }

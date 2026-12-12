@@ -200,7 +200,7 @@ impl TexEngine<'_> {
         let summary = if value.kind == BoxKind::Horizontal {
             preview
                 .node_line()
-                .and_then(|_| preview.short_list(nodes.clone(), &mut 0))
+                .and_then(|_| preview.short_list(nodes.clone(), &mut (0, 0)))
         } else {
             Ok(())
         };
@@ -541,10 +541,18 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
         self.write_str(name)
     }
 
+    fn glyph_font(&mut self, font: u16, expansion: i16) -> fmt::Result {
+        self.escaped(self.engine.font_identifier(font))?;
+        if expansion != 0 {
+            write!(self, " ({expansion:+})")?;
+        }
+        Ok(())
+    }
+
     fn short_list<'a>(
         &mut self,
         nodes: impl Iterator<Item = &'a BoxNode>,
-        font: &mut u16,
+        font: &mut (u16, i16),
     ) -> fmt::Result {
         for node in nodes {
             match node {
@@ -553,10 +561,10 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                         .ligature_components()
                         .unwrap_or(std::slice::from_ref(glyph));
                     for part in components {
-                        if *font != part.font {
-                            self.escaped(self.engine.font_identifier(part.font))?;
+                        if *font != (part.font, glyph.expansion) {
+                            self.glyph_font(part.font, glyph.expansion)?;
                             self.write_char(' ')?;
-                            *font = part.font;
+                            *font = (part.font, glyph.expansion);
                         }
                         self.write_char(part.character)?;
                     }
@@ -584,7 +592,7 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
     fn node(&mut self, node: &BoxNode) -> fmt::Result {
         match node {
             BoxNode::Glyph(glyph) => {
-                self.escaped(self.engine.font_identifier(glyph.font))?;
+                self.glyph_font(glyph.font, glyph.expansion)?;
                 write!(self, " {}", glyph.character)?;
                 if let Some(components) = glyph.ligature_components() {
                     self.write_str(" (ligature ")?;
@@ -663,16 +671,17 @@ impl<'engine, 'source> ListDisplay<'engine, 'source> {
                 })
             }
             BoxNode::Kern { width, kind, .. } => {
-                self.escaped(if *kind == KernKind::Normal {
-                    "kern"
-                } else {
-                    "kern "
-                })?;
-                self.write_str(&print_scaled(*width))?;
-                if *kind == KernKind::Accent {
-                    self.write_str(" (for accent)")?;
+                self.escaped("kern")?;
+                if matches!(kind, KernKind::Explicit | KernKind::Accent) {
+                    self.write_char(' ')?;
                 }
-                Ok(())
+                self.write_str(&print_scaled(*width))?;
+                match kind {
+                    KernKind::Accent => self.write_str(" (for accent)"),
+                    KernKind::LeftMargin => self.write_str(" (left margin)"),
+                    KernKind::RightMargin => self.write_str(" (right margin)"),
+                    KernKind::Normal | KernKind::Explicit => Ok(()),
+                }
             }
             BoxNode::Penalty { value, .. } => {
                 self.escaped("penalty ")?;

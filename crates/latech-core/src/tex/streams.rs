@@ -1067,7 +1067,7 @@ impl TexEngine<'_> {
             file
         };
         self.streams.outputs[index] = Some(file);
-        Ok(())
+        self.report_openout(index, name, origin)
     }
 
     pub(super) fn expand_output_tokens(
@@ -1258,7 +1258,7 @@ impl TexEngine<'_> {
             if index < 0 || index == 17 {
                 self.queue_log_write(origin, format!("TeX write (log): {printed}"))
             } else {
-                self.queue_terminal_output(origin, format!("TeX write: {printed}"))
+                self.queue_transcript_text(origin, "write", printed)
             }
         }
     }

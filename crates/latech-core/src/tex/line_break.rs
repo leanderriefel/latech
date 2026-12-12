@@ -486,7 +486,14 @@ pub fn solve(
     parameters: &Parameters,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
-    solve_with_trace(nodes, breakpoints, parameters, cancelled, |_| Ok(()))
+    solve_with_trace(
+        nodes,
+        breakpoints,
+        parameters,
+        cancelled,
+        |_, _, s| Ok(s),
+        |_| Ok(()),
+    )
 }
 
 pub(super) fn solve_with_trace(
@@ -494,6 +501,7 @@ pub(super) fn solve_with_trace(
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
     cancelled: Option<&dyn Fn() -> bool>,
+    adjust_shortfall: impl Fn(Option<usize>, usize, i64) -> Result<i64, LineBreakError>,
     mut trace: impl FnMut(BreakTrace<'_>) -> Result<(), LineBreakError>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
     validate(nodes, breakpoints, parameters)?;
@@ -523,7 +531,7 @@ pub(super) fn solve_with_trace(
     let last_line_fit = LastLineFit::new(parameters, nodes);
     let mut active = Vec::new();
     let mut next = Vec::new();
-    let mut passive = Vec::new();
+    let mut passive = Vec::<Passive>::new();
     reserve(&mut active, 1)?;
     active.push(Active {
         next: 0,
@@ -583,7 +591,11 @@ pub(super) fn solve_with_trace(
                 if has_background {
                     widths = widths.checked_add(parameters.background)?;
                 }
-                let shortfall = subtract(geometry.width, widths.width)?;
+                let shortfall = adjust_shortfall(
+                    state.passive.map(|p| passive[p].line.breakpoint),
+                    index,
+                    subtract(geometry.width, widths.width)?,
+                )?;
                 let (badness, fitness, line_fit) = if let Some(adjust) = &last_line_fit {
                     adjust.evaluate(state.fit, breakpoint.final_break, shortfall, widths)?
                 } else {

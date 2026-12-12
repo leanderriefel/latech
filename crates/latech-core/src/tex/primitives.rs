@@ -209,7 +209,7 @@ impl TexEngine<'_> {
                 let previous = engine.tok_value(index);
                 let unchanged =
                     Rc::ptr_eq(&previous, value) || (previous.is_empty() && value.is_empty());
-                (!unchanged).then_some(SavedValue::Toks(index, previous))
+                (SavedValue::Toks(index, previous), !unchanged)
             },
             |engine, value| {
                 engine.toks.insert(index, value);
@@ -480,7 +480,7 @@ impl TexEngine<'_> {
             Command::Message => {
                 let raw = self.extra_message(origin, true)?;
                 let message = self.print_message(&raw, origin)?;
-                self.queue_terminal_output(origin, format!("TeX message: {message}"))
+                self.queue_transcript_text(origin, "message", &message)
             }
             _ => Err(self.source_map.error(
                 origin,

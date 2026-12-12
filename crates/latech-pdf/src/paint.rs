@@ -463,7 +463,10 @@ fn paint_fonts(
                 "LCIRCLE10" | "LCIRCLEW10" | "LINE10" | "LINEW10"
             );
         let mut glyphs = BTreeMap::new();
-        for &character in needed {
+        for &(character, _) in needed {
+            if glyphs.contains_key(&character) {
+                continue;
+            }
             let code = u8::try_from(character as u32)
                 .map_err(|_| "TFM source characters must be font-local bytes")?;
             let name = encoding

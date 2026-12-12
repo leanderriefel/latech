@@ -591,7 +591,7 @@ def tex_event_transcript(stderr, *, include_diagnostic_errors=False):
     """Remove CLI diagnostic envelopes without changing TeX event contents."""
     lines = []
     active = False
-    event = r"warning: TeX (?:message|(?:write|diagnostic)(?: \(log\))?)"
+    event = r"warning: TeX (?:message|write|diagnostic)(?: \(log\))?"
     if include_diagnostic_errors:
         event += r"|error: TeX diagnostic"
     envelope = re.compile(rf"(?:.+:[0-9]+:[0-9]+: )?(?:{event}): (.*)")

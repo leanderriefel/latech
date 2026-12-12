@@ -301,6 +301,7 @@ pub(super) fn compact_message(message: &str) -> &str {
         "TeX write: ",
         "TeX write (log): ",
         "TeX message: ",
+        "TeX message (log): ",
         "TeX diagnostic: ",
         "TeX diagnostic (log): ",
     ]
@@ -338,13 +339,15 @@ impl Config {
                     || message.starts_with("TeX input (log):")
                     || message.starts_with("TeX shipout:")
                     || message.starts_with("TeX shipout (log):")
+                    || message.starts_with("TeX openout:")
+                    || message.starts_with("TeX openout (log):")
                     || message
                         .strip_prefix("TeX diagnostic (log):")
                         .is_some_and(|d| d.trim() == "[]")
                 {
                     return None;
                 }
-                if message.starts_with("TeX write") || message.starts_with("TeX message:") {
+                if message.starts_with("TeX write") || message.starts_with("TeX message") {
                     if message.contains("! LaTeX Error: File ") && message.contains("not found.") {
                         missing_input = true;
                         return Some((diagnostic, "error"));

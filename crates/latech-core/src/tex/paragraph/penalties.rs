@@ -64,8 +64,10 @@ impl TexEngine<'_> {
             values,
             |engine, values| {
                 let previous = &engine.boxes.paragraphs.penalties[kind as usize];
-                (previous.is_some() || values.is_some())
-                    .then(|| SavedValue::Penalties(kind, previous.clone()))
+                (
+                    SavedValue::Penalties(kind, previous.clone()),
+                    previous.is_some() || values.is_some(),
+                )
             },
             |engine, values| engine.boxes.paragraphs.penalties[kind as usize] = values,
         )

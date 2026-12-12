@@ -17,6 +17,10 @@ use std::{
 
 use super::diagnostics::{ErrorRecovery, FontMetricError};
 
+mod microtype;
+use microtype::Microtype;
+pub(super) use microtype::{FontCode, PDFTEX_FONT_COMMANDS};
+
 const UNITY: i64 = 65536;
 const MAX_FONT_SIZE: i64 = (1 << 27) - 1;
 const FONT_SIZE_ERROR: &str = "font size must be positive and below 2048pt";
@@ -125,19 +129,28 @@ pub(super) enum Command {
     Fontcharic,
     Hyphenchar,
     Skewchar,
+    Code(FontCode),
+    PdfFontExpand,
 }
 impl Command {
     pub(super) fn assignment(self) -> bool {
+        // Unlike the code tables, \pdffontexpand does not accept a prefix
+        // or consume a pending \afterassignment token.
         matches!(
             self,
-            Self::Font | Self::MathFamily(_) | Self::Fontdimen | Self::Hyphenchar | Self::Skewchar
+            Self::Font
+                | Self::MathFamily(_)
+                | Self::Fontdimen
+                | Self::Hyphenchar
+                | Self::Skewchar
+                | Self::Code(_)
         )
     }
     pub(super) fn expandable(self) -> bool {
         self == Self::Fontname
     }
     pub(super) fn internal_integer(self) -> bool {
-        matches!(self, Self::Hyphenchar | Self::Skewchar)
+        matches!(self, Self::Hyphenchar | Self::Skewchar | Self::Code(_))
     }
 }
 
@@ -154,6 +167,14 @@ enum Face {
         space: u16,
     },
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct FontExpansion {
+    pub(super) stretch: i64,
+    pub(super) shrink: i64,
+    pub(super) step: i64,
+}
+
 #[derive(Clone)]
 struct Instance {
     face: usize,
@@ -165,6 +186,7 @@ struct Instance {
     scaled: Option<ScaledTfm>,
     hyphenchar: i64,
     skewchar: i64,
+    microtype: Microtype,
     frontend: bool,
 }
 pub(super) struct State {
@@ -195,6 +217,7 @@ impl Default for State {
                 scaled: None,
                 hyphenchar: 45,
                 skewchar: -1,
+                microtype: Microtype::default(),
                 frontend: false,
             }],
             parameter_slots: 7,
@@ -405,6 +428,7 @@ impl State {
                 scaled,
                 hyphenchar,
                 skewchar,
+                microtype: Microtype::default(),
                 frontend,
             });
         }
@@ -478,10 +502,16 @@ impl State {
     /// per-instance parameters and glyph caches are cloned independently, so
     /// changing one restored job cannot change another job or its format.
     pub(super) fn clone_for_format(&self) -> Self {
+        // pdfTeX retains the font definitions at \dump but starts each
+        // new job with default protrusion codes and expansion settings.
+        let mut fonts = self.fonts.clone();
+        for font in &mut fonts {
+            font.microtype = Microtype::default();
+        }
         Self {
             faces: self.faces.clone(),
             face_paths: self.face_paths.clone(),
-            fonts: self.fonts.clone(),
+            fonts,
             parameter_slots: self.parameter_slots,
             face_ids: self.face_ids.clone(),
             font_ids: self.font_ids.clone(),
@@ -753,6 +783,7 @@ impl TexEngine<'_> {
             scaled,
             hyphenchar: self.integer_parameters[3],
             skewchar: self.integer_parameters[4],
+            microtype: Microtype::default(),
             frontend,
         });
         self.fonts.font_ids.insert(cache_key, id);
@@ -874,7 +905,10 @@ impl TexEngine<'_> {
             id,
             |engine, &id| {
                 let previous = engine.source_math_family_font(family, size);
-                (previous != id).then_some(SavedValue::MathFamilyFont(family, size, previous))
+                (
+                    SavedValue::MathFamilyFont(family, size, previous),
+                    previous != id,
+                )
             },
             |engine, id| engine.restore_math_family_font(family, size, id),
         )
@@ -938,7 +972,7 @@ impl TexEngine<'_> {
             id,
             |engine, &id| {
                 let previous = engine.fonts.current;
-                (previous != id).then_some(SavedValue::Font(previous))
+                (SavedValue::Font(previous), previous != id)
             },
             |engine, id| engine.fonts.current = id,
         )
@@ -1254,6 +1288,8 @@ impl TexEngine<'_> {
                 }
                 Ok(())
             }
+            Command::Code(kind) => self.assign_font_code(kind, origin),
+            Command::PdfFontExpand => self.set_font_expansion(origin),
             Command::Hyphenchar | Command::Skewchar => {
                 let id = self.read_font_identity(origin)?;
                 self.consume_optional_equals()?;
@@ -2114,6 +2150,7 @@ impl TexEngine<'_> {
         };
         Ok(FontGlyph {
             font: id,
+            expansion: 0,
             character,
             width: values[0],
             height: values[1],

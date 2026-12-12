@@ -7,7 +7,7 @@ use super::dimensions::{RegisterKind, SavedMeasurement};
 use super::fonts::MathFontSize;
 use super::paragraph::PenaltyKind;
 use super::parameters::{TRACING_ASSIGNS, TRACING_RESTORES};
-use super::{CatCode, Key, Meaning, TexEngine, TexToken, TexTokenKind};
+use super::{CatCode, Key, Meaning, TexCodeLimits, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
 use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
@@ -199,14 +199,20 @@ impl TexEngine<'_> {
         global: bool,
         origin: Origin,
         value: T,
-        previous: impl FnOnce(&Self, &T) -> Option<SavedValue>,
+        previous_and_changed: impl FnOnce(&Self, &T) -> (SavedValue, bool),
         store: impl FnOnce(&mut Self, T),
     ) -> Result<(), CompileError> {
+        // TeX82 saves a local assignment even when the value is unchanged.
+        // e-TeX keeps the old assignment level in that case.
+        let previous = |engine: &Self| {
+            let (old, changed) = previous_and_changed(engine, &value);
+            (changed || engine.code_limits() == TexCodeLimits::Tex82).then_some(old)
+        };
         let tracing = self.count_value(TRACING_ASSIGNS) > 0;
         if tracing {
             // Local reassignments report only once, even at the outer level
             // where the save stack would never need to compare the values.
-            let old = if global { None } else { previous(self, &value) };
+            let old = if global { None } else { previous(self) };
             if !global && old.is_none() {
                 self.report_equivalent(key, "reassigning", origin)?;
                 store(self, value);
@@ -220,7 +226,7 @@ impl TexEngine<'_> {
             self.report_equivalent(key, action, origin)?;
             self.save_equivalent(key, global, |_| old);
         } else {
-            self.save_equivalent(key, global, |engine| previous(engine, &value));
+            self.save_equivalent(key, global, previous);
         }
         store(self, value);
         // Setting the tracing parameter itself can enable or suppress "into".

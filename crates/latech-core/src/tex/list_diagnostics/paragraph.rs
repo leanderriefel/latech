@@ -35,8 +35,27 @@ impl ParagraphTrace {
         breaks: &[Breakpoint],
         parameters: &Parameters,
     ) -> Result<ParagraphBreaks, LineBreakError> {
-        let Some(text) = &mut self.text else {
+        if self.text.is_none()
+            && engine.count_value(crate::tex::parameters::PDF_PROTRUDE_CHARS) <= 1
+            && engine.count_value(crate::tex::parameters::PDF_ADJUST_SPACING) <= 1
+        {
             return line_break::solve(widths, breaks, parameters, engine.cancellation);
+        }
+        let protrusion = engine.paragraph_protrusion(nodes, breaks)?;
+        let expansion = engine.paragraph_expansion(nodes, breaks)?;
+        let adjust = |previous, index, shortfall| {
+            let shortfall = protrusion.adjust_shortfall(previous, index, shortfall)?;
+            expansion.adjust_shortfall(previous, index, shortfall)
+        };
+        let Some(text) = &mut self.text else {
+            return line_break::solve_with_trace(
+                widths,
+                breaks,
+                parameters,
+                engine.cancellation,
+                adjust,
+                |_| Ok(()),
+            );
         };
         let mut display = ListDisplay {
             text: std::mem::take(text),
@@ -52,12 +71,13 @@ impl ParagraphTrace {
         }
         .map_err(limit)?;
         let mut printed = 0;
-        let mut font = 0;
+        let mut font = (0, 0);
         let result = line_break::solve_with_trace(
             widths,
             breaks,
             parameters,
             engine.cancellation,
+            adjust,
             |event| {
                 display
                     .trace_break(event, nodes, &mut printed, &mut font)
@@ -104,7 +124,7 @@ impl ListDisplay<'_, '_> {
         event: BreakTrace<'_>,
         nodes: &[BoxNode],
         printed: &mut usize,
-        font: &mut u16,
+        font: &mut (u16, i16),
     ) -> fmt::Result {
         match event {
             BreakTrace::Feasible {

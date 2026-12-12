@@ -691,6 +691,7 @@ impl TexEngine<'_> {
         let (height, depth) = (glyph.height, glyph.depth);
         let components = logical.map(|character| FontGlyph {
             font,
+            expansion: 0,
             character: char::from(character),
             width: 0,
             height: 0,
@@ -2033,6 +2034,7 @@ impl TexEngine<'_> {
                     // so the final glyph supplies the resolved font and size.
                     originals.push(FontGlyph {
                         font: glyph.font,
+                        expansion: 0,
                         character: char::from(character),
                         width: 0,
                         height: 0,

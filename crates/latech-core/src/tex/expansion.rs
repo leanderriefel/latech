@@ -139,7 +139,10 @@ impl TexEngine<'_> {
             value,
             |engine, &value| {
                 let previous = engine.integer_parameters[index];
-                (previous != value).then_some(SavedValue::IntegerParameter(index, previous))
+                (
+                    SavedValue::IntegerParameter(index, previous),
+                    previous != value,
+                )
             },
             |engine, value| engine.integer_parameters[index] = value,
         )

@@ -2,7 +2,10 @@
 use super::{
     CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
     diagnostics::ErrorRecovery,
-    parameters::{Command as ParameterCommand, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES},
+    parameters::{
+        Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_PAGE_ATTR, PDF_PAGE_RESOURCES,
+        PDF_PROTRUDE_CHARS,
+    },
 };
 use crate::{CompileError, Origin};
 
@@ -141,8 +144,44 @@ const PDFTEX_OBJECTS: [(&str, Primitive); 5] = [
     ),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 3] =
-    [&PDFTEX_COMPARISONS, &PDFTEX_FORMS, &PDFTEX_OBJECTS];
+const PDFTEX_UTILITIES: [(&str, Primitive); 4] = [
+    (
+        "leftmarginkern",
+        Primitive::Utility(super::utilities::Command::LeftMarginKern),
+    ),
+    (
+        "rightmarginkern",
+        Primitive::Utility(super::utilities::Command::RightMarginKern),
+    ),
+    (
+        "pdfmatch",
+        Primitive::Utility(super::utilities::Command::Match),
+    ),
+    (
+        "pdflastmatch",
+        Primitive::Utility(super::utilities::Command::LastMatch),
+    ),
+];
+
+const PDFTEX_MICROTYPE_PARAMETERS: [(&str, Primitive); 2] = [
+    (
+        "pdfadjustspacing",
+        Primitive::Parameter(ParameterCommand::Integer(PDF_ADJUST_SPACING)),
+    ),
+    (
+        "pdfprotrudechars",
+        Primitive::Parameter(ParameterCommand::Integer(PDF_PROTRUDE_CHARS)),
+    ),
+];
+
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 6] = [
+    &PDFTEX_COMPARISONS,
+    &PDFTEX_FORMS,
+    &PDFTEX_OBJECTS,
+    &PDFTEX_UTILITIES,
+    &super::fonts::PDFTEX_FONT_COMMANDS,
+    &PDFTEX_MICROTYPE_PARAMETERS,
+];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {
     PDFTEX_IDENTITY
@@ -435,7 +474,7 @@ impl TexEngine<'_> {
             if name.starts_with("latech@")
                 || matches!(
                     name.as_str(),
-                    "newcount"
+                    "\r" | "newcount"
                         | "newif"
                         | "newtoks"
                         | "newdimen"

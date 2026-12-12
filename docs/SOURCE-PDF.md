@@ -60,7 +60,9 @@ The default build reruns until generated files stabilize. It follows
 bibliography instructions in generated AUX files and runs native classic
 BibTeX in memory when the BBL is absent. A supplied BBL takes precedence,
 even if it is stale. Use `--bibtex` to regenerate it and publish the BBL
-and BLG. Use `--verbose` to see engine messages and expansion notes.
+and BLG. A successful build reports bibliography warnings once, after
+convergence. Use `--verbose` to see the final style messages, engine
+messages and expansion notes.
 A location marked `[in memory]` names the version used during this build.
 For example, a warning in a generated `.bbl` can point to a file that has
 never been saved to disk.
@@ -117,6 +119,32 @@ These checks cover representative documents. They do not establish parity
 for all class options, fonts, journal submission workflows or package
 combinations. The stock ACM `sigconf` and `manuscript` builds still stop
 during `microtype` setup.
+
+## Use microtype
+
+Run `latech build examples/rain-gauge` or add `\usepackage{microtype}` to
+an article. The package can let punctuation extend into the margin and
+slightly widen or narrow glyphs to improve spacing. In a group,
+`\microtypesetup{expansion=false,protrusion=false}` turns both features
+off until the group ends.
+
+The [rain gauge note](../examples/rain-gauge/main.tex) matched pdfLaTeX
+on both pages at 72 and 144 dpi, including the line breaks, text, page size,
+title, authors and external link. In a reference build without `microtype`,
+the second page grew from 21 to 24 extracted lines.
+
+The engine reads `\lpcode`, `\rpcode` and `\efcode` for each loaded font.
+Mode 1 of `\pdfprotrudechars` and `\pdfadjustspacing` affects final packing.
+Modes 2 and higher also affect line selection. `\leftmarginkern` and
+`\rightmarginkern` report the edge adjustments in a box. The PDF writer
+scales glyph advances and text positions, including virtual font packets.
+Fourteen small expansion jobs matched pdfTeX on all 1,457 painted glyph
+origins and RGB pixels at 144 and 600 dpi.
+
+Expansion requires a TFM font with `\pdffontexpand` and `autoexpand`.
+Separate expanded font files and classic DVI output with expanded glyphs
+are unsupported. Some package paths, including certain numbered displays,
+still need `\partokencontext`.
 
 ## PDF links and color
 

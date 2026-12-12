@@ -896,10 +896,13 @@ impl TexEngine<'_> {
             value,
             |engine, &value| {
                 let previous = engine.measurements.saved_register(kind, index);
-                (previous != value).then_some(SavedValue::Measurement(SavedMeasurement {
-                    index,
-                    value: previous,
-                }))
+                (
+                    SavedValue::Measurement(SavedMeasurement {
+                        index,
+                        value: previous,
+                    }),
+                    previous != value,
+                )
             },
             |engine, value| engine.measurements.store_register(index, value),
         )

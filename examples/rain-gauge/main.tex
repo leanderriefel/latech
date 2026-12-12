@@ -1,0 +1,66 @@
+% Illustrative article. Authors and data are fictional.
+\documentclass{article}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\hypersetup{pdftitle={The Clock at the Rain Gauge},pdfauthor={Nina Adler and Remy Vidal}}
+\setlength{\textwidth}{305pt}
+\setlength{\textheight}{408pt}
+\title{The Clock at the Rain Gauge}
+\author{Nina Adler \and Remy Vidal}
+\date{}
+\begin{document}
+\maketitle
+
+A tipping bucket measures rainfall in increments of fixed volume. The time
+stamp on each tip determines which clock hour receives that water. We ask how
+a small offset between two station clocks changes an hourly total.
+
+\medskip\noindent\textbf{Intervals at the station.}
+Two observers worked side by side during a summer shower. Each recorded every
+tip of a single gauge, but one clock ran seventy seconds ahead of the other.
+The paper logs agreed on the total number of tips. When the observers entered
+the readings into an hourly report, the totals differed. Had they missed a
+tip?
+
+Consider an hour that begins at time $t$ and ends at $t+H$, where $H=3600$
+seconds. The logger counts an event at the start of the hour and assigns one
+at the end to the following hour. Let $N(u)$ count all tips strictly before
+time $u$. If each tip represents $q$ millimeters, the reported depth is
+\[
+    D(t) = q(N(t+H)-N(t)).
+\]
+This convention assigns a tip at exactly noon to the afternoon. An observer
+can reconstruct the report from an ordered list of times without reading the
+gauge again.
+
+\medskip\noindent\textbf{Shifting both boundaries.}
+The fast clock includes observations that the slow clock places just before
+the start of the hour. It also excludes observations just before the end. Call
+the number of tips in those two short intervals $a$ and $b$, respectively.
+Applying the expression for depth twice gives
+\[
+  D(t-70)-D(t) = q(a-b).
+\]
+The two counts can cancel. A clock comparison therefore provides information
+that a comparison of hourly totals alone cannot supply.
+
+The observers checked their records for the hour from noon to one. The gauge
+tipped at 11:59:14 and 11:59:42, then remained still for four minutes. The
+last tip before one came at 12:59:39. Thus $a=2$ and $b=1$. At $q=0.2$
+millimeters per tip, the fast clock reports an extra $0.2$ millimeters. The
+difference equals one tip, even though neither observer missed an event.
+
+\medskip\noindent\textbf{Checks across hours.}
+Across a sequence of adjacent hours, a tip carried into one interval must
+leave its neighbor. Summing the differences across the hours removes every
+interior boundary. Only the counts at the start and end of the observation
+period remain.
+
+For the station report we kept the original time stamps and stored the
+measured clock offset in a separate field. Anyone reviewing the
+\href{https://example.org/rain}{station log} can reconstruct both totals.
+During periods with no rain near either endpoint, the corrected and original
+records give the same total depth. Even then the offset matters to someone
+comparing a brief burst of rain with a peak in stream flow downstream.
+\end{document}

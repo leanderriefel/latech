@@ -83,7 +83,8 @@ pub struct SourceExecution {
 /// callers can omit this display-list traversal entirely.
 pub struct SourceRenderData {
     pub fonts: BTreeMap<u16, TexFontSnapshot>,
-    pub needed: BTreeMap<u16, BTreeSet<char>>,
+    /// Painted slot and expansion. Virtual packets advance by expanded local widths.
+    pub needed: BTreeMap<u16, BTreeSet<(char, i16)>>,
 }
 
 impl SourceExecution {
@@ -135,21 +136,23 @@ impl SourceExecution {
     ) -> Result<SourceRenderData, CompileError> {
         fn collect(
             items: &[ShippedItem],
-            needed: &mut BTreeMap<u16, BTreeSet<char>>,
+            needed: &mut BTreeMap<u16, BTreeSet<(char, i16)>>,
             seen: &mut BTreeSet<*const ShippedForm>,
         ) {
             for item in items {
                 if let ShippedItem::Glyph {
                     font,
                     character,
+                    expansion,
                     components,
                     ..
                 } = item
                 {
                     let chars = needed.entry(*font).or_default();
-                    chars.insert(*character);
+                    chars.insert((*character, *expansion));
                     if let Some(parts) = components {
-                        chars.extend(parts.iter().map(|part| part.character));
+                        // Components only supply logical text. No expanded packet is needed.
+                        chars.extend(parts.iter().map(|part| (part.character, 0)));
                     }
                 } else if let ShippedItem::Image {
                     image: SourceImage::Form(form),

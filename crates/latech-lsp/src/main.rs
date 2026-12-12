@@ -460,6 +460,14 @@ const BUILTINS: &[(&str, &str)] = &[
         "Compare two expanded token strings lexicographically, returning -1, 0, or 1.",
     ),
     (
+        "pdfmatch",
+        "Match an expanded regular expression against an expanded string in pdfTeX mode. Returns 1 for a match, 0 for no match, or -1 for an invalid pattern.",
+    ),
+    (
+        "pdflastmatch",
+        "Return the byte offset and text of a pdfTeX capture as offset->text. Capture 0 is the whole match. Missing captures return -1->.",
+    ),
+    (
         "filesize",
         "Expand a file's raw byte length; a missing file expands to no tokens. File metadata remains a tracked dependency.",
     ),

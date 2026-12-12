@@ -8,7 +8,9 @@ use super::dimensions::{Glue, RegisterKind};
 use super::parameters::GlueParameter;
 use super::*;
 
+mod expansion;
 mod penalties;
+mod protrusion;
 pub(super) use penalties::PenaltyKind;
 
 const IGNORE_DEPTH: i64 = -65_536_000;
@@ -358,8 +360,10 @@ impl TexEngine<'_> {
             value,
             |engine, value| {
                 let previous = &engine.boxes.paragraphs.shape;
-                (!(previous.is_empty() && value.is_empty()))
-                    .then(|| SavedValue::Parshape(Rc::clone(previous)))
+                (
+                    SavedValue::Parshape(Rc::clone(previous)),
+                    !(previous.is_empty() && value.is_empty()),
+                )
             },
             |engine, value| engine.boxes.paragraphs.shape = value,
         )
@@ -1172,6 +1176,8 @@ impl TexEngine<'_> {
         statistics.passive_states += result.statistics.passive_states;
         statistics.total_demerits += result.total_demerits;
         let directional = self.count_value(super::parameters::TEXXET_STATE) > 0;
+        let protrude = self.count_value(parameters::PDF_PROTRUDE_CHARS) > 0;
+        let mut margin_work = super::boxes::MAX_NODE_WORK;
         let stack = &mut paragraph.directions;
         let mut start = 0;
         let mut previous_break = None;
@@ -1235,13 +1241,27 @@ impl TexEngine<'_> {
             if left != Glue::default() {
                 content.push(BoxNode::parameter_glue(GlueParameter::Left, left, origin));
             }
+            let left_edge = content.len();
             if directional {
                 stack.append_markers(self, &mut content, false, origin)?;
             }
             content.extend(post.iter().cloned());
             content.extend(body.iter().cloned());
+            // The final right kern precedes parfill glue. At ordinary
+            // breaks it precedes the retained penalty or boundary.
+            let right_edge =
+                content.len() - usize::from(breakpoint.final_break && !body.is_empty());
             content.extend(break_node);
             content.extend(pre.iter().cloned());
+            if protrude {
+                self.insert_margin_kerns(
+                    &mut content,
+                    left_edge..right_edge,
+                    pre.last(),
+                    &mut margin_work,
+                    origin,
+                )?;
+            }
             let mut next_start = breakpoint.next;
             if directional {
                 // A selected break belongs to the current line. Discarded

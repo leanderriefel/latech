@@ -42,7 +42,7 @@ const MAX_BOX_DEPTH: usize = 32;
 // Keep native format graphs at 32 because their decoder recurses through each node.
 pub(super) const MAX_PACKED_BOX_DEPTH: usize = 40;
 const MAX_LIST_NODES: usize = 131_072;
-const MAX_NODE_WORK: usize = 2_000_000;
+pub(super) const MAX_NODE_WORK: usize = 2_000_000;
 const IGNORE_DEPTH: i64 = -1_000 * UNITY;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +87,8 @@ pub(crate) enum GlyphComponents {
 #[derive(Clone, Debug)]
 pub(crate) struct FontGlyph {
     pub(crate) font: u16,
+    /// Horizontal font expansion in per mille, already reflected in width and italic.
+    pub(crate) expansion: i16,
     pub(crate) character: char,
     pub(crate) width: i64,
     pub(crate) height: i64,
@@ -131,6 +133,8 @@ pub(crate) enum KernKind {
     Normal,
     Explicit,
     Accent,
+    LeftMargin,
+    RightMargin,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1339,7 +1343,7 @@ impl TexEngine<'_> {
                     (None, None) => true,
                     _ => false,
                 };
-                (!unchanged).then(|| SavedValue::Box(index, previous.cloned()))
+                (SavedValue::Box(index, previous.cloned()), !unchanged)
             },
             |engine, value| engine.store_box(index, value),
         )
@@ -1670,7 +1674,7 @@ impl TexEngine<'_> {
                     value,
                     |engine, &value| {
                         let previous = engine.sfcode(character);
-                        (previous != value).then_some(SavedValue::Sfcode(character, previous))
+                        (SavedValue::Sfcode(character, previous), previous != value)
                     },
                     |engine, value| engine.restore_sfcode(character, value),
                 )
@@ -3005,8 +3009,16 @@ impl TexEngine<'_> {
         } else {
             value
         };
-        for node in value.nodes.iter().cloned() {
-            self.append_box_node(node, origin)?;
+        for node in value.nodes.iter() {
+            if !matches!(
+                node,
+                BoxNode::Kern {
+                    kind: KernKind::LeftMargin | KernKind::RightMargin,
+                    ..
+                }
+            ) {
+                self.append_box_node(node.clone(), origin)?;
+            }
         }
         Ok(())
     }
@@ -3261,7 +3273,17 @@ impl TexEngine<'_> {
             Packing::To(value) => value,
             Packing::Spread(value) => self.packed_sum(natural, value, origin)?,
         };
-        let delta = self.packed_sum(target, -natural, origin)?;
+        let mut delta = self.packed_sum(target, -natural, origin)?;
+        if builder.paragraph
+            && delta != 0
+            && self.count_value(super::parameters::PDF_ADJUST_SPACING) > 0
+            && (if delta > 0 { stretch } else { shrink })[1..] == [0; 3]
+        {
+            let change = self
+                .expand_paragraph_line(&mut builder.nodes, delta)
+                .map_err(|error| self.source_map.error(origin, error.to_string()))?;
+            delta = self.packed_sum(delta, -change, origin)?;
+        }
         let mut glue_set = GlueSet::default();
         let mut badness = 0;
         let mut warning = None;
@@ -3933,7 +3955,12 @@ mod format {
                 GlyphComponents::Ligature(components) => (1, Some(components)),
                 GlyphComponents::MathSource(components) => (2, Some(components)),
             };
-            encoder.u8(tag)?;
+            if glyph.expansion == 0 {
+                encoder.u8(tag)?;
+            } else {
+                encoder.u8(tag | 0x80)?;
+                encoder.u16(glyph.expansion.cast_unsigned())?;
+            }
             let mut summary = Summary::leaf();
             if let Some(components) = components {
                 summary.add(self.glyphs(encoder, components, depth + 1)?)?;
@@ -4023,6 +4050,8 @@ mod format {
                         KernKind::Normal => 0,
                         KernKind::Explicit => 1,
                         KernKind::Accent => 2,
+                        KernKind::LeftMargin => 3,
+                        KernKind::RightMargin => 4,
                     })?;
                     encoder.origin(*origin)?;
                 }
@@ -4392,7 +4421,17 @@ mod format {
             let left_boundary_hit = decoder.bool()?;
             let right_boundary_hit = decoder.bool()?;
             let mut summary = Summary::leaf();
-            let components = match (self.capture, decoder.u8()?) {
+            let tag = decoder.u8()?;
+            let expansion = if tag & 0x80 != 0 {
+                let ratio = decoder.u16()?.cast_signed();
+                if !matches!(ratio, -500..=-1 | 1..=1000) {
+                    return decoder.fail("invalid glyph expansion");
+                }
+                ratio
+            } else {
+                0
+            };
+            let components = match (self.capture, tag & 0x7f) {
                 (_, 0) => GlyphComponents::None,
                 (CaptureProfile::Profile2, 1) => {
                     return decoder.fail(
@@ -4415,6 +4454,7 @@ mod format {
             Ok((
                 FontGlyph {
                     font,
+                    expansion,
                     character,
                     width,
                     height,
@@ -4488,6 +4528,8 @@ mod format {
                         0 => KernKind::Normal,
                         1 => KernKind::Explicit,
                         2 => KernKind::Accent,
+                        3 => KernKind::LeftMargin,
+                        4 => KernKind::RightMargin,
                         _ => return decoder.fail("unknown kern subtype"),
                     },
                     origin: decoder.origin()?,

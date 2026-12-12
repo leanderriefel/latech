@@ -42,17 +42,16 @@ pub(super) struct Passes<'a> {
 
 struct Bibliography<'a> {
     auxiliary: PathBuf,
-    mode: Mode<'a>,
+    config: &'a Config,
+    mode: Mode,
     outputs: Vec<InputSnapshot>,
     warnings: Vec<String>,
+    messages: Vec<Vec<u8>>,
 }
 
-enum Mode<'a> {
+enum Mode {
     Explicit(BibliographyLookup),
-    Automatic {
-        config: &'a Config,
-        lookup: Option<BibliographyLookup>,
-    },
+    Automatic(Option<BibliographyLookup>),
     Supplied,
 }
 
@@ -71,16 +70,15 @@ impl<'a> Passes<'a> {
         let bibliography = if enable_bibtex {
             Some(Bibliography {
                 auxiliary: config.input.with_extension("aux"),
+                config,
                 mode: if options.bibtex {
                     Mode::Explicit(Bibliography::lookup(config)?)
                 } else {
-                    Mode::Automatic {
-                        config,
-                        lookup: None,
-                    }
+                    Mode::Automatic(None)
                 },
                 outputs: Vec::new(),
                 warnings: Vec::new(),
+                messages: Vec::new(),
             })
         } else {
             None
@@ -106,6 +104,7 @@ impl<'a> Passes<'a> {
             for warning in &bib.warnings {
                 eprintln!("{warning}");
             }
+            write_messages(&bib.messages).map_err(|error| error.to_string())?;
         }
         Ok(stable)
     }
@@ -147,6 +146,17 @@ impl<'a> Passes<'a> {
     }
 }
 
+fn write_messages(messages: &[Vec<u8>]) -> io::Result<()> {
+    if !messages.is_empty() {
+        let mut out = io::stdout().lock();
+        for message in messages {
+            out.write_all(message)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    Ok(())
+}
+
 impl Bibliography<'_> {
     fn lookup(config: &Config) -> io::Result<BibliographyLookup> {
         let trees: Vec<_> = config
@@ -180,6 +190,7 @@ impl Bibliography<'_> {
     ) -> Result<(), Box<dyn Error>> {
         // A subsequent pass can change or remove a citation.
         self.warnings.clear();
+        self.messages.clear();
         let name = self.auxiliary.to_string_lossy();
         let generated = files.iter().any(|f| same_path(&f.path, &name));
         let lookup = match &mut self.mode {
@@ -190,7 +201,8 @@ impl Bibliography<'_> {
                 }
                 lookup
             }
-            Mode::Automatic { config, lookup } => {
+            Mode::Automatic(lookup) => {
+                let config = self.config;
                 if !generated || !bibliography_requested(&self.auxiliary, next, &config.roots)? {
                     return Ok(());
                 }
@@ -212,32 +224,41 @@ impl Bibliography<'_> {
             }
         };
         let prepared = prepare_bibliography(&self.auxiliary, lookup, next, 2)?;
-        let automatic = matches!(self.mode, Mode::Automatic { .. });
+        let automatic = matches!(self.mode, Mode::Automatic(_));
+        let defer = self.config.build && prepared.status == JobStatus::Success;
         for diagnostic in prepared.diagnostics {
             let path = diagnostic.location.path.as_ref();
-            if !automatic || prepared.inputs.contains(path) {
-                eprintln!("{diagnostic}");
-                continue;
-            }
-            // Staged input offsets need not correspond to any file on disk.
-            let name = self
-                .auxiliary
-                .parent()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .unwrap_or(path);
-            let name = name.display();
-            let message = diagnostic.message;
-            match diagnostic.severity {
-                Severity::Error => eprintln!("BibTeX error (in-memory {name}): {message}"),
-                Severity::Warning => self
-                    .warnings
-                    .push(format!("BibTeX warning (in-memory {name}): {message}")),
+            let text = if !automatic || prepared.inputs.contains(path) {
+                diagnostic.to_string()
+            } else {
+                // Staged input offsets need not correspond to any file on disk.
+                let name = self
+                    .auxiliary
+                    .parent()
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path);
+                let severity = match diagnostic.severity {
+                    Severity::Error => "error",
+                    Severity::Warning => "warning",
+                };
+                format!(
+                    "BibTeX {severity} (in-memory {}): {}",
+                    name.display(),
+                    diagnostic.message
+                )
+            };
+            if defer && diagnostic.severity == Severity::Warning {
+                self.warnings.push(text);
+            } else {
+                eprintln!("{text}");
             }
         }
-        for message in prepared.messages {
-            let mut out = io::stdout().lock();
-            out.write_all(&message)?;
-            out.write_all(b"\n")?;
+        if self.config.verbose {
+            if defer {
+                self.messages = prepared.messages;
+            } else {
+                write_messages(&prepared.messages)?;
+            }
         }
         if prepared.status != JobStatus::Success {
             return Err("bibliography processing failed".into());

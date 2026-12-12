@@ -880,7 +880,10 @@ impl TexEngine<'_> {
             value,
             |engine, &value| {
                 let previous = engine.characters.value(table, character);
-                (previous != value).then_some(SavedValue::Character(table, character, previous))
+                (
+                    SavedValue::Character(table, character, previous),
+                    previous != value,
+                )
             },
             |engine, value| engine.characters.set(table, character, value),
         )

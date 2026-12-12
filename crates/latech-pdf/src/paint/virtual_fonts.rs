@@ -1,5 +1,5 @@
 //! Bind virtual fonts only when a source instance has no physical map entry.
-//! Compile each used (font instance, slot) to an immutable relative program.
+//! Compile each used (font instance, slot, expansion) to an immutable relative program.
 //! The display list and its outer TFM advances stay untouched.
 use super::{
     IndexedPdfResource, PdfResource, SourcePaintOptions, SourceRenderData, binding,
@@ -48,7 +48,7 @@ type Program = Rc<[Mark]>;
 
 /// Only root virtual instances reach the display-list cursor.
 #[derive(Default)]
-pub(crate) struct Packets(BTreeMap<u16, BTreeMap<char, Packet>>);
+pub(crate) struct Packets(BTreeMap<u16, BTreeMap<(char, i16), Packet>>);
 
 struct Packet {
     marks: Program,
@@ -72,8 +72,8 @@ struct Resolver<'a, Load> {
     locals: BTreeMap<(String, i64), Rc<Instance>>,
     available: std::ops::RangeInclusive<u16>,
     roots: &'a SourceRenderData,
-    compiled: BTreeMap<(u16, u8), Program>,
-    active: Vec<(u16, u8)>,
+    compiled: BTreeMap<(u16, u8, i16), Program>,
+    active: Vec<(u16, u8, i16)>,
     ops: &'a std::cell::Cell<usize>,
     marks: usize,
     bytes: usize,
@@ -146,10 +146,13 @@ pub(super) fn prepare(
             virtual_font: Some(vf),
         };
         let mut table = BTreeMap::new();
-        for &ch in slots {
+        for &(ch, expansion) in slots {
+            if !(-500..=1000).contains(&expansion) {
+                return Err("invalid virtual font expansion".into());
+            }
             let code =
                 u8::try_from(ch as u32).map_err(|_| "virtual font slot is outside 0..255")?;
-            let marks = resolver.compile(&instance, code)?;
+            let marks = resolver.compile(&instance, code, expansion)?;
             let glyphs = marks
                 .iter()
                 .filter_map(|mark| match mark.ink {
@@ -159,7 +162,7 @@ pub(super) fn prepare(
                     _ => None,
                 })
                 .collect();
-            table.insert(ch, Packet { marks, glyphs });
+            table.insert((ch, expansion), Packet { marks, glyphs });
         }
         packets.0.insert(id, table);
     }
@@ -296,9 +299,14 @@ where
         Ok(instance)
     }
 
-    fn compile(&mut self, instance: &Instance, slot: u8) -> Result<Program, String> {
+    fn compile(
+        &mut self,
+        instance: &Instance,
+        slot: u8,
+        expansion: i16,
+    ) -> Result<Program, String> {
         let font = &instance.snapshot;
-        let key = (font.id, slot);
+        let key = (font.id, slot, expansion);
         if let Some(program) = self.compiled.get(&key) {
             return Ok(Rc::clone(program));
         }
@@ -331,8 +339,11 @@ where
                         .glyph(slot)
                         .ok_or_else(|| format!("{}.tfm has no slot {slot}", def.name))?
                         .width_sp;
+                    // Automatic expansion substitutes the VF's local fonts. Explicit
+                    // packet moves and rule dimensions still use the original size.
+                    let advance = crate::source::expanded_distance(advance, expansion);
                     if local.virtual_font.is_some() {
-                        let program = self.compile(&local, slot)?;
+                        let program = self.compile(&local, slot, expansion)?;
                         self.reserve(program.len())?;
                         for part in program.iter() {
                             out.push(Mark {
@@ -353,7 +364,7 @@ where
                         .needed
                         .entry(face.id)
                         .or_default()
-                        .insert(character);
+                        .insert((character, 0));
                     (
                         Mark {
                             x,
@@ -481,6 +492,7 @@ struct Pending<'a> {
     marks: slice::Iter<'a, Mark>,
     text: Option<String>,
     glyphs_left: usize,
+    expansion: i16,
 }
 
 pub(crate) struct Cursor<'a> {
@@ -518,7 +530,7 @@ impl Cursor<'_> {
         let mut remaining = 256usize;
         for part in parts {
             let packet = self.packets.0[&font]
-                .get(&part.character)
+                .get(&(part.character, 0))
                 .ok_or("missing virtual ligature component")?;
             if packet.glyphs.is_empty() {
                 return Err("virtual ligature component has no text-bearing glyph".into());
@@ -573,6 +585,7 @@ impl Cursor<'_> {
                                 baseline_sp: y_sp,
                                 size_sp: *size,
                                 advance_sp: *advance,
+                                expansion: pending.expansion,
                                 components: None,
                                 origin,
                             }
@@ -610,6 +623,7 @@ impl Cursor<'_> {
                     character,
                     x_sp,
                     baseline_sp,
+                    expansion,
                     components,
                     origin,
                     ..
@@ -617,7 +631,7 @@ impl Cursor<'_> {
                 && let Some(table) = self.packets.0.get(font)
             {
                 let program = table
-                    .get(character)
+                    .get(&(*character, *expansion))
                     .ok_or("missing virtual glyph program")?;
                 if program.glyphs.is_empty() && components.as_ref().is_some_and(|p| !p.is_empty()) {
                     return Err("virtual ligature has no glyph to carry its logical text".into());
@@ -628,6 +642,7 @@ impl Cursor<'_> {
                     origin: *origin,
                     marks: program.marks.iter(),
                     glyphs_left: program.glyphs.len(),
+                    expansion: *expansion,
                     text: components
                         .as_ref()
                         .map(|parts| self.text(*font, parts))

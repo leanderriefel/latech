@@ -207,6 +207,7 @@ pub(super) enum IntegerRangeError {
     FontScale(i64),
     FileStream(i64),
     MathFontFamily(i64),
+    MatchNumber(i64),
 }
 
 pub(super) enum DefinitionError {
@@ -931,6 +932,12 @@ impl TexEngine<'_> {
                 "Bad number",
                 "file stream number must be 0..15",
                 FOUR_BIT_RANGE_HELP,
+            ),
+            IntegerRangeError::MatchNumber(value) => (
+                value,
+                "Bad match number",
+                "match number must be nonnegative",
+                "Since I expected zero or a positive number,\nI changed this one to zero.",
             ),
             IntegerRangeError::MathFontFamily(value) => (
                 value,
@@ -2833,6 +2840,36 @@ impl TexEngine<'_> {
         }
     }
 
+    pub(super) fn report_openout(
+        &mut self,
+        index: usize,
+        name: &str,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        if self.code_limits() != super::TexCodeLimits::Etex {
+            return Ok(());
+        }
+        // Web2C prints a literal backslash even with a different escapechar.
+        let quote = if name.contains(' ') { "\"" } else { "" };
+        let mut line = format!("\\openout{index} = `{quote}");
+        line.extend(self.input_mode.characters(name));
+        line.push_str(quote);
+        line.push_str("'.");
+        let text = print_diagnostic(
+            &line,
+            self.integer_parameters[5],
+            self.diagnostic_byte_print(),
+        );
+        self.charge_printed_diagnostic(text.len(), origin)?;
+        // This Web2C notice follows tracingonline even in batch mode.
+        let label = if self.count_value(super::parameters::TRACING_ONLINE) > 0 {
+            "TeX openout"
+        } else {
+            "TeX openout (log)"
+        };
+        self.queue_log_diagnostic(origin, format!("{label}: {text}"))
+    }
+
     pub(super) fn begin_shipout_trace(
         &mut self,
         value: &TexBox,
@@ -2840,7 +2877,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Option<ShipoutProgress>, CompileError> {
         let detailed = self.count_value(super::parameters::TRACING_OUTPUT) > 0;
-        if !detailed && self.code_limits() != super::TexCodeLimits::Tex82 {
+        if !detailed && !self.code_limits().byte_character_codes() {
             return Ok(None);
         }
         let number = super::list_diagnostics::shipout_number(counts);

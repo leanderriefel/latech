@@ -5,7 +5,8 @@
 //! byte-valued characters; host file names use the provider's UTF-8 interface.
 
 use super::{
-    CatCode, Key, MAX_BINARY_INPUT_FILES, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
+    CatCode, Key, MAX_BINARY_INPUT_FILES, Meaning, MissingNumber, Primitive, TexEngine, TexToken,
+    TexTokenKind, diagnostics::IntegerRangeError, pdfmatch,
 };
 use crate::{BinarySource, CompileError, Origin};
 use std::cmp::Ordering;
@@ -22,6 +23,15 @@ pub(super) enum Command {
     Strcmp,
     Md5,
     ColorStackInit,
+    Match,
+    LastMatch,
+    LeftMarginKern,
+    RightMarginKern,
+}
+
+pub(super) struct PdfMatch {
+    subject: Vec<u8>,
+    captures: Vec<Option<(usize, usize)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,7 +65,19 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         match command {
             Command::ColorStackInit => self.expand_color_stack_init(origin),
+            Command::LeftMarginKern | Command::RightMarginKern => {
+                let index = self.read_box_index(origin)?;
+                let width =
+                    self.box_margin_kern(index, command == Command::LeftMarginKern, origin)?;
+                let number = match width {
+                    Some(width) => super::dimensions::print_scaled(width),
+                    None => "0".to_owned(),
+                };
+                self.utility_text(&format!("{number}pt"), origin)
+            }
             Command::Md5 => self.expand_md5(origin),
+            Command::Match => self.expand_pdf_match(origin),
+            Command::LastMatch => self.expand_pdf_last_match(origin),
             Command::Strcmp => {
                 let first = self.utility_string(origin, StringArgument::Utility)?;
                 let second = self.utility_string(origin, StringArgument::Utility)?;
@@ -93,7 +115,7 @@ impl TexEngine<'_> {
                 }
                 for name in candidates {
                     if let Some(size) = self.staged_output_size(&name, origin)? {
-                        return self.utility_number(size, origin);
+                        return self.utility_text(&size.to_string(), origin);
                     }
                     let root = &self.source_map.sources[self.source_map.main_source].path;
                     let captured_path = self
@@ -142,7 +164,7 @@ impl TexEngine<'_> {
                                 loaded_from: origin,
                             });
                         }
-                        return self.utility_number(info.byte_len, origin);
+                        return self.utility_text(&info.byte_len.to_string(), origin);
                     }
                 }
                 // A nonexistent file contributes no tokens, unlike an empty
@@ -152,10 +174,71 @@ impl TexEngine<'_> {
         }
     }
 
-    fn utility_number(&mut self, size: usize, origin: Origin) -> Result<(), CompileError> {
+    fn pdf_match_bytes(&mut self, origin: Origin) -> Result<Vec<u8>, CompileError> {
+        let tokens = self.scan_braced_whatsit_tokens(origin, "\\pdfmatch", MAX_STRING_BYTES)?;
+        self.whatsit_bytes(&tokens, origin)
+    }
+
+    fn expand_pdf_match(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let icase = self.scan_keyword("icase", origin, |_| true)?;
+        // pdfTeX counts the whole match as slot zero. Negative counts restore the default.
+        let slots = if self.scan_keyword("subcount", origin, |_| true)? {
+            usize::try_from(self.scan_integer(origin, MissingNumber::Recover)?).unwrap_or(10)
+        } else {
+            10
+        };
+        let pattern = self.pdf_match_bytes(origin)?;
+        let subject = self.pdf_match_bytes(origin)?;
+        let result = match pdfmatch::find(&pattern, &subject, icase, slots) {
+            Ok(found) => {
+                self.last_pdf_match = found.map(|captures| PdfMatch { subject, captures });
+                i64::from(self.last_pdf_match.is_some())
+            }
+            Err(reason) if reason.starts_with("unsupported") => {
+                return Err(self
+                    .source_map
+                    .error(origin, format!("\\pdfmatch: {reason}")));
+            }
+            Err(reason) => {
+                // A failed compilation leaves the previous captures intact.
+                self.queue_execution_warning(origin, format!("\\pdfmatch: {reason}"))?;
+                -1
+            }
+        };
+        self.push_decimal(result, origin)
+    }
+
+    fn expand_pdf_last_match(&mut self, origin: Origin) -> Result<(), CompileError> {
+        let number = self.scan_integer(origin, MissingNumber::Recover)?;
+        let index = if let Ok(index) = usize::try_from(number) {
+            index
+        } else {
+            self.recover_integer_range_error(IntegerRangeError::MatchNumber(number), origin)?;
+            0
+        };
+        let capture = self.last_pdf_match.as_ref().and_then(|matched| {
+            let (start, end) = matched.captures.get(index).copied().flatten()?;
+            Some((start as i64, &matched.subject[start..end]))
+        });
+        let (offset, text) = capture.unwrap_or((-1, &[]));
+        let tokens = format!("{offset}->")
+            .bytes()
+            .chain(text.iter().copied())
+            .map(|byte| TexToken {
+                kind: if byte == b' ' {
+                    TexTokenKind::Space
+                } else {
+                    TexTokenKind::Character(char::from(byte), CatCode::Other)
+                },
+                origin,
+            })
+            .collect();
+        self.push_replay(tokens, false, origin)
+    }
+
+    fn utility_text(&mut self, text: &str, origin: Origin) -> Result<(), CompileError> {
         self.push_replay(
-            size.to_string()
-                .chars()
+            text.chars()
                 .map(|ch| TexToken {
                     kind: TexTokenKind::Character(ch, CatCode::Other),
                     origin,

@@ -70,6 +70,7 @@ mod pdf_objects;
 pub use pdf_objects::ShippedPdfObject;
 mod pdf_output;
 pub use pdf_output::{PdfObjectCompression, PdfStreamCompression, TexOutputMode};
+mod pdfmatch;
 mod primitives;
 mod provenance;
 mod pseudo_input;
@@ -630,6 +631,7 @@ pub struct TexEngine<'a> {
     characters: characters::State,
     streams: streams::State,
     md5_digests: utilities::FileDigests,
+    last_pdf_match: Option<utilities::PdfMatch>,
     fonts: fonts::State,
     boxes: boxes::State,
     marks: marks::State,
@@ -733,6 +735,7 @@ impl<'a> TexEngine<'a> {
             characters: characters::State::default(),
             streams: streams::State::default(),
             md5_digests: utilities::FileDigests::default(),
+            last_pdf_match: None,
             fonts: fonts::State::default(),
             boxes: boxes::State::default(),
             marks: marks::State::default(),
@@ -1002,7 +1005,6 @@ impl<'a> TexEngine<'a> {
                 .bindings
                 .insert(Key::Control(id), Meaning::Token(TexTokenKind::Control(id)));
         }
-        // TeX tokenizes an escape followed by a physical endline as \^^M.
         for name in crate::math::command_names() {
             let id = engine.intern(name);
             if engine.bindings.get(&Key::Control(id)).is_none() {
@@ -1011,7 +1013,7 @@ impl<'a> TexEngine<'a> {
                     .insert(Key::Control(id), Meaning::Token(TexTokenKind::Control(id)));
             }
         }
-        // The plain/article bootstrap gives that control symbol a space meaning.
+        // Only the plain/article bootstrap gives \^^M a space meaning.
         let endline_id = engine.intern("\r");
         engine.bindings.insert(
             Key::Control(endline_id),
@@ -1431,7 +1433,8 @@ impl<'a> TexEngine<'a> {
                 self.finish_pdf_output(self.source_map.main_origin())?;
                 return Ok(None);
             };
-            if self.command_trace >= TraceLevel::Execution {
+            // TeX's fin_align scans trailing assignments and $$ outside main_control.
+            if self.command_trace >= TraceLevel::Execution && !self.alignment_display_waiting() {
                 self.trace_executed_command(token)?;
             }
             if self.raw_noexpand {
@@ -3587,7 +3590,7 @@ impl<'a> TexEngine<'a> {
                 } else {
                     Some(previous.unwrap_or_default())
                 };
-                (previous != Some(value)).then_some(SavedValue::Count(index, previous))
+                (SavedValue::Count(index, previous), previous != Some(value))
             },
             |engine, value| {
                 engine.store_count(index, value);
@@ -4993,8 +4996,10 @@ impl<'a> TexEngine<'a> {
             meaning,
             |engine, meaning| {
                 let previous = engine.bindings.get(&key);
-                (!meaning.same_equivalent(previous))
-                    .then(|| SavedValue::Meaning(key, previous.cloned()))
+                (
+                    SavedValue::Meaning(key, previous.cloned()),
+                    !meaning.same_equivalent(previous),
+                )
             },
             |engine, meaning| {
                 engine.bindings.insert(key, meaning);
@@ -5017,7 +5022,7 @@ impl<'a> TexEngine<'a> {
             value,
             |engine, &value| {
                 let previous = engine.catcode(ch);
-                (previous != value).then_some(SavedValue::Catcode(ch, previous))
+                (SavedValue::Catcode(ch, previous), previous != value)
             },
             |engine, value| engine.set_catcode(ch, value),
         )

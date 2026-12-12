@@ -1,11 +1,11 @@
 //! TeX and e-TeX display geometry and vertical-list construction.
-use super::TexEngine;
 use super::boxes::{
     BoxNode, Direction, GlueKind, GlueSign, KernKind, NoBreakNodes, Packing, TexBox,
 };
 use super::dimensions::{Glue, RegisterKind};
 use super::fonts::MathFontSize;
 use super::parameters::{GlueParameter, PRE_DISPLAY_DIRECTION, TEXXET_STATE};
+use super::{TexCodeLimits, TexEngine};
 use crate::{CompileError, Origin};
 use std::rc::Rc;
 
@@ -183,7 +183,10 @@ impl TexEngine<'_> {
         // Both assignment traces and group restoration expose this order.
         self.set_dimension_value(42009, predisplay, false, origin)?;
         self.math.display_line = previous;
-        self.set_count_value(PRE_DISPLAY_DIRECTION, direction, false, origin)?;
+        // A classic display has no implicit e-TeX direction assignment.
+        if self.code_limits() != TexCodeLimits::Tex82 || self.count_value(TEXXET_STATE) > 0 {
+            self.set_count_value(PRE_DISPLAY_DIRECTION, direction, false, origin)?;
+        }
         self.set_dimension_value(42010, width, false, origin)?;
         self.set_dimension_value(42011, indent, false, origin)
     }

@@ -856,6 +856,22 @@ impl TexEngine<'_> {
             .push(NoticeKind::Warning, &self.source_map, origin, message)
     }
 
+    pub(super) fn queue_transcript_text(
+        &mut self,
+        origin: Origin,
+        command: &str,
+        text: &str,
+    ) -> Result<(), CompileError> {
+        // Deferred writes use the interaction mode at shipout.
+        if self.byte_character_codes()
+            && self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8
+        {
+            self.queue_log_diagnostic(origin, format!("TeX {command} (log): {text}"))
+        } else {
+            self.queue_terminal_output(origin, format!("TeX {command}: {text}"))
+        }
+    }
+
     pub(super) fn queue_terminal_output(
         &mut self,
         origin: Origin,

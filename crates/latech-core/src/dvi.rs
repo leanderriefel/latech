@@ -140,9 +140,16 @@ impl Writer {
                     baseline_sp,
                     size_sp,
                     advance_sp,
+                    expansion,
                     origin,
                     ..
                 } => {
+                    if expansion != 0 {
+                        return Err(error(
+                            origin,
+                            "classic DVI export of auto-expanded fonts is not implemented",
+                        ));
+                    }
                     let code = u8::try_from(character).map_err(|_| {
                         error(origin, "classic DVI requires an eight-bit TFM character")
                     })?;

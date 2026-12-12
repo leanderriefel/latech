@@ -1326,13 +1326,17 @@ impl TexEngine<'_> {
         self.insert_math_recovery(token, insert, error, recovery)?;
         // These control sequences are frozen in TeX. Execute the primitive
         // even if its public name was redefined. The dot still uses delcode.
+        if let TexTokenKind::Control(id) = insert {
+            self.next_raw()?;
+            if self.command_trace >= super::TraceLevel::Execution {
+                self.report_command(format!("{}{}", self.escape_prefix(), self.name(id)), origin)?;
+            }
+        }
         match group {
             GroupKind::MathLeft => {
-                self.next_raw()?;
                 self.execute_math_fence(MathFenceSide::Right, origin)?;
             }
             GroupKind::Explicit => {
-                self.next_raw()?;
                 self.execute_primitive(
                     Primitive::Endgroup,
                     TexToken {

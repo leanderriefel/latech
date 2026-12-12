@@ -110,7 +110,10 @@ pub enum ShippedItem {
         x_sp: i64,
         baseline_sp: i64,
         size_sp: i64,
+        /// Packed width, including any horizontal expansion.
         advance_sp: i64,
+        /// Signed horizontal expansion in thousandths of the original width.
+        expansion: i16,
         /// Logical characters and physical origins for a ligature or math substitution.
         /// `None` uses the painted slot's logical text; `Some([])` paints a
         /// retained/insertion glyph that owns no additional source characters.
@@ -357,6 +360,7 @@ impl Walker<'_> {
                             baseline_sp: baseline,
                             size_sp: glyph.size,
                             advance_sp: glyph.width,
+                            expansion: glyph.expansion,
                             components,
                             origin: glyph.origin,
                         },

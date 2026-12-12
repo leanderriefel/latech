@@ -82,7 +82,10 @@ and any other outputs the job needs.
 
 `--code-limits native|tex82|etex` selects numeric bounds independently of
 source decoding and `--pdftex-compat`. It leaves the primitive set unchanged.
-The `tex82` profile also formats shipout diagnostics like classic TeX.
+Classic `tex82` saves local assignments even when the value is unchanged.
+The other profiles retain the prior assignment level for equal values.
+The `tex82` and `etex` profiles record batch-mode messages and writes as
+log-only events. Both report compact shipout notices.
 With `\tracingoutput` off, the log records a compact page number such as
 `[12.0.-5]`. With tracing on, the detailed listing omits e-TeX's
 `, display` annotation. Use `build --verbose` to see compact notices.
@@ -240,6 +243,20 @@ label is present, all five must have their canonical names. Aliases and
 redefinitions survive replay, as do the two page token lists. Object
 numbers belong to the current job. A reserved or defined PDF object
 prevents `\dump`. Opcode 508 encodes `\pdfliteral` independently of the group.
+
+Opcodes 509–518 cover `\pdfmatch`, `\pdflastmatch` and the eight
+[font expansion and margin controls](SOURCE-PDF.md#use-microtype).
+Create a new format to add these primitives to an older snapshot. Aliases
+and redefinitions survive a dump. The last match and per-font code tables
+reset between jobs.
+
+`\pdfmatch` matches byte patterns with grouping, character classes,
+alternatives, anchors, repetitions, `icase` and `subcount`. Slot 0
+holds the whole match. `\pdflastmatch` returns the byte offset and
+matched bytes. For example, `\pdfmatch{([a-z]+)}{12abc}` expands to
+`1` and `\pdflastmatch1` then returns `2->abc`. Work and capture limits
+bound the search. Backreferences to variable-length repeated groups
+return an explicit unsupported error.
 
 New captures also retain the PDF version, origin, object packing, stream
 compression, coordinate precision, and PK resolution primitives and their

@@ -86,6 +86,9 @@ beginning with `!` matched the TeX log exactly. The three `! OK` responses
 on lines 78, 79 and 441 match the terminal wording. This count includes
 an empty error message and a heading split by `\newlinechar` on lines 328
 and 345. The earlier comparison missed both.
+All 1,724 command and condition trace lines and 257 restoration events
+matched in order in each replay. The comparison treats each group as
+a separate sequence. One missing-character warning still appears early.
 All 267 selected replay events matched in order in both modes. They
 include 89 macro calls, 45 arguments, 22 token hooks, nine activity
 displays and 102 page-building traces. The displays include five
@@ -115,6 +118,14 @@ The intentional errors produce exit status 1. Both jobs wrote identical
 `etrip.out` bytes. The three DVI pages were empty in both engines, with
 matching counters, magnification and maximum extents. This run exercises
 no drawing operations. The 192-byte and 220-byte DVI files differ in encoding.
+
+A second comparison matched all 17 initialization and 1,254 replay
+payloads in both directions for each mode and both replay commands. It
+counts 903 diagnostic payloads, 338 messages and writes, ten input
+notices, one file opening and two page notices. Of the 338 messages
+and writes, 20 reached the terminal and 318 stayed in the log. This
+comparison excludes headers, footers, main file delimiters, allocator
+statistics and whitespace between events.
 
 All 338 observed message and write payloads appeared in reference order.
 An earlier check only looked for the 336 payloads Latech produced and missed
