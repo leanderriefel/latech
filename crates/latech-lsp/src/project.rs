@@ -81,6 +81,44 @@ fn key(uri: &str) -> String {
         .unwrap_or_else(|| uri.to_owned())
 }
 
+fn environment_command(environment: &str, command: &str) -> bool {
+    command.strip_prefix('\\') == Some(environment)
+        || command.strip_prefix("\\end") == Some(environment)
+}
+
+fn environment_names_overlap(left: &str, right: &str) -> bool {
+    left == right
+        || left.strip_prefix("end") == Some(right)
+        || right.strip_prefix("end") == Some(left)
+}
+
+fn rename_conflict(
+    definition: &latech_core::SymbolOccurrence,
+    replacement: &str,
+    candidate: &latech_core::SymbolOccurrence,
+) -> bool {
+    use SymbolKind::*;
+    let same_name = candidate.name == replacement && candidate.name != definition.name;
+    match (definition.kind, candidate.kind) {
+        (MacroDefinition, MacroDefinition | MacroReference)
+        | (LabelDefinition, LabelDefinition) => same_name,
+        (EnvironmentDefinition, EnvironmentDefinition | EnvironmentReference) => {
+            candidate.name != definition.name
+                && (environment_names_overlap(&definition.name, &candidate.name)
+                    || environment_names_overlap(replacement, &candidate.name))
+        }
+        (EnvironmentDefinition, MacroDefinition | MacroReference) => {
+            environment_command(&definition.name, &candidate.name)
+                || environment_command(replacement, &candidate.name)
+        }
+        (MacroDefinition, EnvironmentDefinition | EnvironmentReference) => {
+            environment_command(&candidate.name, &definition.name)
+                || environment_command(&candidate.name, replacement)
+        }
+        _ => false,
+    }
+}
+
 fn latech_settings(params: &Value) -> Option<&Value> {
     params.get("settings")?.get("latech")
 }
@@ -584,6 +622,24 @@ impl Project {
         json!(links)
     }
 
+    pub(super) fn hover_definition(
+        &self,
+        open: &HashMap<String, Document>,
+        uri: &str,
+        symbol: usize,
+    ) -> Option<(&'static str, String)> {
+        let target = self.resolve(open, uri, symbol)?;
+        let document = self.document_by_key(open, &target.uri)?;
+        let span = document.syntax.symbols[target.symbol].span;
+        let line = document.position(span.start)?.line + 1;
+        let location = if target.uri == key(uri) {
+            format!("Defined at line {line}")
+        } else {
+            format!("Defined in `{}` at line {line}", self.uri(&target.uri))
+        };
+        Some((definition_category(document, span), location))
+    }
+
     pub(super) fn definition(
         &self,
         open: &HashMap<String, Document>,
@@ -691,6 +747,42 @@ impl Project {
         found
     }
 
+    fn uncertain_template_binding(
+        &self,
+        open: &HashMap<String, Document>,
+        target: &Target,
+        definition: &latech_core::SymbolOccurrence,
+        candidates: &[Target],
+    ) -> bool {
+        let reference = match definition.kind {
+            SymbolKind::MacroDefinition => SymbolKind::MacroReference,
+            SymbolKind::EnvironmentDefinition => SymbolKind::EnvironmentReference,
+            _ => return false,
+        };
+        for uri in self.component(&target.uri) {
+            let Some(document) = self.document_by_key(open, &uri) else {
+                return true;
+            };
+            for (index, occurrence) in document.syntax.symbols.iter().enumerate() {
+                if occurrence.name != definition.name
+                    || !document.regions.macro_bodies.contains_span(occurrence.span)
+                {
+                    continue;
+                }
+                if occurrence.kind == definition.kind
+                    || (occurrence.kind == reference
+                        && self
+                            .resolve_with(&uri, document, index, false, |_, _| candidates.to_vec())
+                            .as_ref()
+                            != Some(target))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn prepare_rename(
         &self,
         open: &HashMap<String, Document>,
@@ -704,19 +796,34 @@ impl Project {
             return Value::Null;
         };
         let definition = &target_document.syntax.symbols[target.symbol];
-        if (definition.kind != SymbolKind::LabelDefinition
-            && definition.scope == target_document.syntax.root
-            && self.component(uri).len() > 1
-            && self
-                .candidates(open, uri, definition.kind, &definition.name)
-                .len()
-                > 1)
-            || self
-                .component(uri)
-                .iter()
-                .any(|uri| self.incomplete.contains(uri))
+        if self
+            .component(uri)
+            .iter()
+            .any(|uri| self.incomplete.contains(uri))
         {
             return Value::Null;
+        }
+        if definition.kind != SymbolKind::LabelDefinition {
+            let syntax = &target_document.syntax;
+            let renews_existing = |span| {
+                binding_command(&target_document.text, syntax, span).is_some_and(|command| {
+                    command.starts_with("\\Renew") || command.starts_with("\\renew")
+                })
+            };
+            let repeated = syntax.symbols.iter().any(|other| {
+                other.kind == definition.kind
+                    && other.span != definition.span
+                    && other.name == definition.name
+                    && (other.scope == definition.scope || renews_existing(other.span))
+            });
+            let candidates = self.candidates(open, uri, definition.kind, &definition.name);
+            if renews_existing(definition.span)
+                || repeated
+                || (definition.scope == syntax.root && candidates.len() > 1)
+                || self.uncertain_template_binding(open, &target, definition, &candidates)
+            {
+                return Value::Null;
+            }
         }
         let Some(document) = self.document(open, uri) else {
             return Value::Null;
@@ -747,12 +854,17 @@ impl Project {
         let symbol = &document.syntax.symbols[target.symbol];
         let replacement = if symbol.kind == SymbolKind::MacroDefinition {
             let name = new_name.strip_prefix('\\').unwrap_or(new_name);
-            if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            if name.is_empty()
+                || !name.bytes().all(|byte| byte.is_ascii_alphabetic())
+                || command_docs(name).is_some()
+            {
                 return Value::Null;
             }
             format!("\\{name}")
         } else {
             if new_name.is_empty()
+                || (symbol.kind == SymbolKind::EnvironmentDefinition
+                    && new_name.contains(['%', '#', '$', '&', '^', '~']))
                 || new_name
                     .chars()
                     .any(|ch| ch.is_whitespace() || matches!(ch, '{' | '}' | '\\'))
@@ -761,16 +873,22 @@ impl Project {
             }
             new_name.to_owned()
         };
+        if symbol.kind == SymbolKind::EnvironmentDefinition
+            && (command_docs(&replacement).is_some()
+                || command_docs(&format!("end{replacement}")).is_some())
+        {
+            return Value::Null;
+        }
         if self
             .component(uri)
             .iter()
-            .filter_map(|uri| self.document(open, uri))
+            .filter_map(|uri| self.document_by_key(open, uri))
             .any(|document| {
-                document.syntax.symbols.iter().any(|candidate| {
-                    candidate.kind == symbol.kind
-                        && candidate.name == replacement
-                        && candidate.name != symbol.name
-                })
+                document
+                    .syntax
+                    .symbols
+                    .iter()
+                    .any(|candidate| rename_conflict(symbol, &replacement, candidate))
             })
         {
             return Value::Null;
@@ -827,66 +945,44 @@ impl Project {
         let Some(document) = self.document(open, uri) else {
             return json!([]);
         };
-        let mut result = super::completion(document, pos);
-        if self
-            .component(uri)
-            .iter()
-            .any(|uri| self.incomplete.contains(uri))
-        {
-            return result;
-        }
         let Some(offset) = document.offset(pos) else {
-            return result;
+            return json!([]);
         };
-        if suppressed_completion_region(document, offset) {
-            return result;
-        }
-        let Some(token) = document.syntax.tokens.iter().find(|token| {
-            token.kind == TokenKind::Command
-                && token.span.start < offset
-                && offset <= token.span.end
-        }) else {
-            return result;
-        };
-        let prefix = &document.text[token.span.start..offset];
-        let Some(range) = document.range(token.span) else {
-            return result;
-        };
-        let Some(items) = result.as_array_mut() else {
-            return result;
-        };
-        for other in self.component(uri) {
-            if other == key(uri) {
-                continue;
+        super::completion(document, offset, |kind, prefix, range, items| {
+            let component = self.component(uri);
+            if component.iter().any(|uri| self.incomplete.contains(uri)) {
+                return;
             }
-            let Some(other_document) = self.document(open, &other) else {
-                continue;
-            };
-            for (index, symbol) in other_document.syntax.symbols.iter().enumerate() {
-                if symbol.kind == SymbolKind::MacroDefinition
-                    && symbol.scope == other_document.syntax.root
-                    && symbol.name.starts_with(prefix)
-                    && self.candidates(open, uri, symbol.kind, &symbol.name).len() == 1
-                    && self.visible(
-                        &key(uri),
-                        offset,
-                        &Target {
-                            uri: other.clone(),
-                            symbol: index,
-                        },
-                    )
-                {
-                    items.push(json!({"label":symbol.name,"kind":3,"detail":format!("Project {} (raw source) — {}",definition_category(other_document,symbol.span).to_lowercase(),self.uri(&other)),"textEdit":{"range":range,"newText":symbol.name}}));
+            let current = key(uri);
+            for (name, declarations) in &self.declarations {
+                if !name.starts_with(prefix) {
+                    continue;
                 }
+                let mut candidates = declarations.iter().filter_map(|target| {
+                    if !component.contains(&target.uri) {
+                        return None;
+                    }
+                    let source = self.document_by_key(open, &target.uri)?;
+                    let symbol = &source.syntax.symbols[target.symbol];
+                    (symbol.kind == kind).then_some((target, source, symbol))
+                });
+                let Some((target, source, symbol)) = candidates.next() else {
+                    continue;
+                };
+                if target.uri == current
+                    || candidates.next().is_some()
+                    || !self.visible(&current, offset, target)
+                {
+                    continue;
+                }
+                let (item_kind, category) = if kind == SymbolKind::EnvironmentDefinition {
+                    (7, "environment".to_owned())
+                } else {
+                    (3, definition_category(source, symbol.span).to_lowercase())
+                };
+                items.push(json!({"label":name,"kind":item_kind,"detail":format!("Project {category} (raw source) in {}",self.uri(&target.uri)),"textEdit":{"range":range,"newText":name}}));
             }
-        }
-        items.sort_by(|a, b| {
-            a.get("label")
-                .and_then(Value::as_str)
-                .cmp(&b.get("label").and_then(Value::as_str))
-        });
-        items.dedup_by(|a, b| a.get("label") == b.get("label"));
-        result
+        })
     }
 }
 
@@ -1173,7 +1269,10 @@ fn literal_dependencies(document: &Document) -> (Vec<(String, Span)>, bool, usiz
         if command == "fi" && !in_macro_body {
             conditional_depth = conditional_depth.saturating_sub(1);
         }
-        if matches!(command, "catcode" | "csname" | "let") {
+        if matches!(
+            command,
+            "catcode" | "csname" | "let" | "ExplSyntaxOn" | "ExplSyntaxOff"
+        ) {
             uncertain = true;
         }
         if !matches!(

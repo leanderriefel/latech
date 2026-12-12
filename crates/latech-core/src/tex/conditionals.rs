@@ -1,4 +1,4 @@
-//! e-TeX's immediate, unexpanded boolean-conditional reversal.
+//! Numeric comparisons, branch delimiters, and e-TeX conditional reversal.
 //!
 //! `unless` consumes exactly one raw token. Its current meaning must already
 //! be a boolean conditional: a macro which would expand to one is not enough.
@@ -9,7 +9,9 @@
 //! Reference: TeX Live's `etex.ch`, the conditional-reversal section:
 //! https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/etexdir/etex.ch
 
-use super::{Primitive, TexEngine, TexTokenKind, boxes, dimensions, streams};
+use super::{
+    CatCode, MissingNumber, Primitive, TexEngine, TexTokenKind, boxes, dimensions, streams,
+};
 use crate::{CompileError, Origin};
 
 pub(super) fn conditional_type_code(primitive: Primitive, reversed: bool) -> i8 {
@@ -42,7 +44,72 @@ pub(super) fn conditional_type_code(primitive: Primitive, reversed: bool) -> i8 
     if reversed { -code } else { code }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Comparison {
+    Integer,
+    Dimension,
+}
+
 impl TexEngine<'_> {
+    pub(super) fn compare_operands(
+        &mut self,
+        kind: Comparison,
+        origin: Origin,
+    ) -> Result<bool, CompileError> {
+        use std::cmp::Ordering;
+
+        let operand = |engine: &mut Self| match kind {
+            Comparison::Integer => engine.scan_integer(origin, MissingNumber::Recover),
+            Comparison::Dimension => engine.read_dimension(origin),
+        };
+        let left = operand(self)?;
+        let token = self.next_nonspace_expanded()?.ok_or_else(|| {
+            self.source_map.error(
+                origin,
+                match kind {
+                    Comparison::Integer => "missing \\ifnum comparison operator",
+                    Comparison::Dimension => "missing dimension comparison relation",
+                },
+            )
+        })?;
+        // TeX compares cur_tok here. A control let to '=' is not that token.
+        let relation = match self.original_token_alias(token).unwrap_or(token).kind {
+            TexTokenKind::Character('<', CatCode::Other) => Ordering::Less,
+            TexTokenKind::Character('=', CatCode::Other) => Ordering::Equal,
+            TexTokenKind::Character('>', CatCode::Other) => Ordering::Greater,
+            _ => {
+                self.recover_missing_relation(kind, token)?;
+                Ordering::Equal
+            }
+        };
+        Ok(left.cmp(&operand(self)?) == relation)
+    }
+
+    pub(super) fn finish_conditional_branch(
+        &mut self,
+        delimiter: Primitive,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let open = self.conditionals.last();
+        let invalid = match delimiter {
+            Primitive::Fi if open.is_none() => Some("unexpected \\fi"),
+            Primitive::Else if open.is_none() => Some("unexpected \\else"),
+            Primitive::Else if open.is_some_and(|c| c.in_else) => Some("duplicate \\else"),
+            Primitive::Or if !open.is_some_and(|c| c.test == Primitive::Ifcase && !c.in_else) => {
+                Some("unexpected \\or outside an active \\ifcase branch")
+            }
+            _ => None,
+        };
+        if let Some(message) = invalid {
+            return self.recover_extra_delimiter(delimiter, origin, message);
+        }
+        if delimiter != Primitive::Fi {
+            while self.pass_conditional_text(origin)?.0 != Primitive::Fi {}
+        }
+        self.conditionals.pop();
+        Ok(())
+    }
+
     pub(super) fn start_unless_conditional(&mut self, origin: Origin) -> Result<(), CompileError> {
         let token = self.next_raw()?.ok_or_else(|| {
             self.source_map

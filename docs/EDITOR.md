@@ -63,7 +63,7 @@ followed by another valid frame, while invalid framing ends the connection.
 | LSP feature | Current behavior |
 | --- | --- |
 | Diagnostics | Immediate raw syntax/lint diagnostics; a later compiler error for candidate article documents. Compiler trace notes appear as `relatedInformation`. |
-| Hover and completion | Built-in and shared math command descriptions, document macro references, and local/imported definitions; command, environment, and label name completion. Custom macro/environment suggestions require a prior visible definition; imported macros use conservative execution order. Completion is suppressed inside comments and verbatim regions. |
+| Hover and completion | Built-in and shared math command descriptions, document macro references, and local/imported definitions; command, environment, and label name completion. Custom macros and environments require a prior definition. Imports must be visible in every known inclusion order. Completion is suppressed inside comments and verbatim regions. |
 | Definition, references, prepare rename, rename | Best-effort macros, labels, and environments across literal connected dependencies, plus input/package filename navigation. Rename returns versioned edits for open files and unversioned edits for unopened files; ambiguous or uncertain bindings are refused. |
 | Document links | Filename ranges link directly to resolved local inputs, classes, and packages. |
 | Document and workspace symbols | Sections, macro and environment definitions, and labels. [Workspace search](#workspace-symbols) also finds citation keys in open buffers and local workspace files. |
@@ -77,6 +77,29 @@ Semantic token deltas edit the previous result's encoded integer array. The
 server sends full tokens when the previous result ID is unavailable. The cache
 holds up to 64 results and up to 8 MiB of token data across documents. Full
 replies near the JSON node limit omit the result ID.
+
+## Document declarations
+
+The editor recognizes the `New`, `Renew`, `Provide`, and `Declare` forms of
+`DocumentCommand`, `ExpandableDocumentCommand`, and `DocumentEnvironment`.
+On the last line, go to definition on `\shade` or either `notice` to select
+the declared name. Hover shows the line and, for an import, the source URI.
+
+```tex
+\NewDocumentCommand{\shade}{O{red}m}{#1 #2}
+\NewDocumentEnvironment{notice}{}{\begin{quote}}{\end{quote}}
+\begin{notice}\shade{Example}\end{notice}
+```
+
+Use a literal command name, either bare or in braces, or a braced environment
+name. The scanner treats signatures and replacement groups as templates, so
+the `\begin` and `\end` in separate groups above do not open or close a source
+environment. It does not validate argument specifications or execute declarations.
+
+A `Provide` declaration leaves an earlier visible local definition in place.
+Rename refuses `Renew` declarations and repeated definitions in one scope.
+It also checks for name collisions with known commands, including the control
+sequences associated with an environment, such as `\notice` and `\endnotice`.
 
 ## Workspace symbols
 
@@ -149,7 +172,7 @@ citation diagnostics, and compiler messages unchanged.
 | `L0003` | A category change makes later source structure approximate. |
 | `L0010` | A label has multiple definitions. |
 | `L0011` | A reference has no known label. |
-| `L0012` | A scope repeats a `\newcommand` definition. |
+| `L0012` | A scope repeats a command name with `\newcommand`, `\NewDocumentCommand`, or `\NewExpandableDocumentCommand`. |
 | `L0015` | A package command appears outside the preamble. |
 | `L0016` | A later load requests a new option for a package that rejects it. |
 | `L0017` | The document explicitly loads `biblatex` and an incompatible package. |
@@ -407,8 +430,8 @@ Scoped/conditional inputs, macro-generated filenames, uncertain category changes
 `\let` and constructed names are not treated as proven cross-file bindings.
 Navigation remains conservative and rename is unavailable when the connected
 analysis is incomplete or multiple bindings could apply. Local source scopes still
-resolve through the recoverable syntax tree. Imported completion currently covers
-macros; label/environment completion is document-local. Workspace symbol search
+resolve through the recoverable syntax tree. Imported completion covers macros
+and environments. Label completion is document-local. Workspace symbol search
 uses a separate directory index. This source graph is not an execution
 checkpoint cache or a complete TeX semantic database. The compiler's supported subset and PDF
 limits are described in [the article profile](ARTICLE.md).

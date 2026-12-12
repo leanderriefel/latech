@@ -131,6 +131,13 @@ type Operator = { markup: string } & (
 );
 
 type Atom = string | Operator;
+type FractionRule = "default" | "none" | { em: number; mu: boolean };
+const fractionAttributes: Record<MathStyle, string> = {
+  [MathStyle.Display]: ' scriptlevel="0" displaystyle="true"',
+  [MathStyle.Text]: ' scriptlevel="0" displaystyle="false"',
+  [MathStyle.Script]: ' scriptlevel="1" displaystyle="false"',
+  [MathStyle.ScriptScript]: ' scriptlevel="2" displaystyle="false"',
+};
 type InfixFraction = "over" | "atop" | "above" | readonly [opening: string, closing: string];
 type ListItem = Atom | { infix: InfixFraction; position: number };
 const infixFractions = new Map<string, InfixFraction>([
@@ -184,9 +191,21 @@ function fence(delimiter: string, form: "prefix" | "postfix"): string {
     ' fence="true" stretchy="true" symmetric="true" form="' + form + '" lspace="0" rspace="0"');
 }
 
-function delimitedFraction(numerator: string, denominator: string, opening: string, closing: string): string {
-  const fraction = '<mfrac linethickness="0">' + numerator + denominator + "</mfrac>";
-  return row(fence(opening, "prefix") + fraction + fence(closing, "postfix"));
+function fraction(body: string, rule: FractionRule, opening = "", closing = "", style?: MathStyle): string {
+  const attributes = style === undefined ? "" : fractionAttributes[style];
+  let thickness = "";
+  if (rule === "none") {
+    thickness = ' linethickness="0"';
+  } else if (rule !== "default") {
+    // KaTeX uses the script font quad for mu, and text-size units for other lengths.
+    let em = rule.em;
+    if (style === MathStyle.Script) em *= rule.mu ? 1.171 : 1 / 0.7;
+    if (style === MathStyle.ScriptScript) em *= rule.mu ? 1.472 : 1 / 0.5;
+    thickness = ' linethickness="' + Number(em.toFixed(4)) + 'em"';
+  }
+  if (!opening && !closing) return token("mfrac", body, attributes + thickness);
+  const fenced = row(fence(opening, "prefix") + token("mfrac", body, thickness) + fence(closing, "postfix"));
+  return attributes ? token("mstyle", fenced, attributes) : fenced;
 }
 
 function rowStrut(stretch: number): string {
@@ -363,14 +382,22 @@ registerSymbols("mo", {
 registerSymbols("mi", { vdots: "⋮" }, ' mathvariant="normal"');
 unicode["−"] = ascii[45];
 
-const delimiters: Record<string, string | undefined> = Object.assign(Object.create(null), {
-  "(": "(", ")": ")", "[": "[", "]": "]", "/": "/", "|": "∣", ".": "",
-  "<": "⟨", ">": "⟩", "⟨": "⟨", "⟩": "⟩", "∣": "∣", "∥": "∥",
-  "⌊": "⌊", "⌋": "⌋", "⌈": "⌈", "⌉": "⌉",
-  "\\{": "{", "\\}": "}", "\\lbrace": "{", "\\rbrace": "}",
-  "\\langle": "⟨", "\\rangle": "⟩", "\\lfloor": "⌊", "\\rfloor": "⌋",
-  "\\lceil": "⌈", "\\rceil": "⌉", "\\vert": "∣", "\\lvert": "∣", "\\rvert": "∣",
-  "\\|": "∥", "\\Vert": "∥", "\\lVert": "∥", "\\rVert": "∥", "\\backslash": "\\",
+type Delimiters = Record<string, string | undefined>;
+const openingDelimiters: Delimiters = Object.assign(Object.create(null), {
+  "(": "(", "[": "[", "⟨": "⟨", "⌊": "⌊", "⌈": "⌈", ".": "",
+  "\\lparen": "(", "\\lbrack": "[", "\\{": "{", "\\lbrace": "{", "\\langle": "⟨",
+  "\\lfloor": "⌊", "\\lceil": "⌈", "\\lvert": "∣", "\\lVert": "∥",
+  "\\lgroup": "⟮", "⟮": "⟮", "\\lmoustache": "⎰", "⎰": "⎰",
+});
+const closingDelimiters: Delimiters = Object.assign(Object.create(null), {
+  ")": ")", "]": "]", "⟩": "⟩", "⌋": "⌋", "⌉": "⌉", ".": "",
+  "\\rparen": ")", "\\rbrack": "]", "\\}": "}", "\\rbrace": "}", "\\rangle": "⟩",
+  "\\rfloor": "⌋", "\\rceil": "⌉", "\\rvert": "∣", "\\rVert": "∥",
+  "\\rgroup": "⟯", "⟯": "⟯", "\\rmoustache": "⎱", "⎱": "⎱",
+});
+const delimiters: Delimiters = Object.assign(Object.create(null), openingDelimiters, closingDelimiters, {
+  "/": "/", "|": "∣", "<": "⟨", ">": "⟩", "∣": "∣", "∥": "∥",
+  "\\vert": "∣", "\\|": "∥", "\\Vert": "∥", "\\backslash": "\\",
   "\\uparrow": "↑", "\\downarrow": "↓", "\\updownarrow": "↕",
   "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
 });
@@ -489,13 +516,16 @@ const definitionNames = new Set(["def", "newcommand", "renewcommand", "provideco
 const startsWithExpansion = new RegExp(
   "^\\\\(?:" + [...definitionNames, "begingroup"].join("|") + ")(?![a-zA-Z])",
 );
-const twoArguments = new Set(["frac", "dfrac", "tfrac", "binom", "dbinom", "tbinom"]);
+const fractionArguments = new Map<string, 2 | 6>([
+  ["frac", 2], ["dfrac", 2], ["tfrac", 2], ["cfrac", 2], ["genfrac", 6],
+  ["binom", 2], ["dbinom", 2], ["tbinom", 2],
+]);
 const oneArgument = new Set([
   "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
   "operatorname", "overbrace", "underbrace", "underline", ...Object.keys(extensibleArrows),
 ]);
 const syntaxNames = new Set([
-  ...twoArguments, ...oneArgument,
+  ...fractionArguments.keys(), ...oneArgument,
   ...infixFractions.keys(),
   "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
   "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
@@ -739,7 +769,7 @@ class MacroExpander {
     }
   }
 
-  private protectArguments(name: string, count: 1 | 2): void {
+  private protectArguments(name: string, count: 1 | 2 | 6): void {
     // LaTeX collects arguments before expansion. An unindexed radical scans a math field instead.
     const tokens: MacroToken[] = [];
     const arrow = extensibleArrows[name] !== undefined;
@@ -800,7 +830,8 @@ class MacroExpander {
           this.expand(macro, token);
           continue;
         }
-        if (twoArguments.has(name)) this.protectArguments(name, 2);
+        const count = fractionArguments.get(name);
+        if (count) this.protectArguments(name, count);
         else if (oneArgument.has(name) || accents[name] !== undefined) this.protectArguments(name, 1);
       }
 
@@ -998,11 +1029,11 @@ class Parser {
   private readInfixFraction(
     infix: InfixFraction, numerator: string, end: End, depth: number, roman: boolean, style: MathStyle,
   ): string {
-    const thickness = infix === "above" ? this.readRuleThickness() : "0";
+    const rule = infix === "above" ? this.readRuleThickness("above") : infix === "over" ? "default" : "none";
     if (isScript(this.skipSpace())) throw new ParseError("Expected a denominator before the script", this.position);
     const denominator = row(this.readList(end, depth, roman, fractionStyle(style), "denominator"));
-    if (typeof infix !== "string") return delimitedFraction(numerator, denominator, infix[0], infix[1]);
-    return token("mfrac", numerator + denominator, infix === "over" ? "" : ' linethickness="' + thickness + '"');
+    if (typeof infix !== "string") return fraction(numerator + denominator, rule, infix[0], infix[1]);
+    return fraction(numerator + denominator, rule);
   }
 
   private readNumber(code: number): string {
@@ -1149,21 +1180,36 @@ class Parser {
       case "frac":
       case "dfrac":
       case "tfrac":
+      case "cfrac":
+      case "genfrac":
       case "binom":
       case "dbinom":
       case "tbinom": {
-        const baseStyle = name[0] === "d" ? MathStyle.Display : name[0] === "t" ? MathStyle.Text : style;
-        const argumentStyle = fractionStyle(baseStyle);
+        let opening = "";
+        let closing = "";
+        let rule: FractionRule = "default";
+        let forcedStyle: MathStyle | undefined;
+        if (name === "genfrac") {
+          opening = this.readFractionDelimiter(openingDelimiters);
+          closing = this.readFractionDelimiter(closingDelimiters);
+          rule = this.readRuleThickness("genfrac");
+          forcedStyle = this.readFractionStyle();
+        } else {
+          if (name === "cfrac" && this.skipSpace() === Code.OpenBracket) {
+            throw new ParseError("Unsupported alignment option for \\cfrac", this.position);
+          }
+          if (name[0] === "d" || name === "cfrac") forcedStyle = MathStyle.Display;
+          else if (name[0] === "t") forcedStyle = MathStyle.Text;
+          if (name.endsWith("binom")) {
+            opening = "(";
+            closing = ")";
+            rule = "none";
+          }
+        }
+        const argumentStyle = fractionStyle(forcedStyle ?? style);
         const numerator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
         const denominator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
-        if (name.endsWith("binom")) {
-          const binomial = delimitedFraction(numerator, denominator, "(", ")");
-          return name === "binom" ? binomial :
-            token("mstyle", binomial, ' scriptlevel="0" displaystyle="' + (name === "dbinom") + '"');
-        }
-        const attributes = name === "frac" ? "" :
-          ' scriptlevel="0" displaystyle="' + (name === "dfrac" ? "true" : "false") + '"';
-        return "<mfrac" + attributes + ">" + numerator + denominator + "</mfrac>";
+        return fraction(numerator + denominator, rule, opening, closing, forcedStyle);
       }
       case "sqrt": {
         if (this.skipSpace() !== Code.OpenBracket) {
@@ -1175,9 +1221,9 @@ class Parser {
         return "<mroot>" + radicand + index + "</mroot>";
       }
       case "left": {
-        const opening = this.readDelimiter("prefix");
+        const opening = fence(this.readDelimiter(delimiters), "prefix");
         const body = this.readList(End.Fence, depth + 1, roman, style);
-        const closing = this.readDelimiter("postfix");
+        const closing = fence(this.readDelimiter(delimiters), "postfix");
         return row(opening + body + closing);
       }
       case "right":
@@ -1262,14 +1308,46 @@ class Parser {
     throw new ParseError("Unsupported command \\" + shortName(name), start);
   }
 
-  private readRuleThickness(): string {
+  private readFractionDelimiter(allowed: Delimiters): string {
+    if (this.skipSpace() !== Code.OpenBrace) return this.readDelimiter(allowed);
+    this.position++;
+    const delimiter = this.skipSpace() === Code.CloseBrace ? "" : this.readDelimiter(allowed);
+    if (this.skipSpace() !== Code.CloseBrace) throw new ParseError("Expected } after delimiter", this.position);
+    this.position++;
+    return delimiter;
+  }
+
+  private readFractionStyle(): MathStyle | undefined {
     const grouped = this.skipSpace() === Code.OpenBrace;
     if (grouped) {
       this.position++;
       if (this.skipSpace() === Code.CloseBrace) {
         this.position++;
-        return "0";
+        return undefined;
       }
+    }
+    const style = this.source.charCodeAt(this.position) - 48;
+    if (!(style >= MathStyle.Display && style <= MathStyle.ScriptScript)) {
+      throw new ParseError("Expected a style from 0 to 3 or {} for \\genfrac", this.position);
+    }
+    this.position++;
+    if (grouped) {
+      if (this.skipSpace() !== Code.CloseBrace) throw new ParseError("Expected } after style", this.position);
+      this.position++;
+    }
+    return style;
+  }
+
+  private readRuleThickness(command: "above" | "genfrac"): FractionRule {
+    const grouped = this.skipSpace() === Code.OpenBrace;
+    if (grouped) {
+      this.position++;
+      if (this.skipSpace() === Code.CloseBrace) {
+        this.position++;
+        return command === "above" ? "none" : "default";
+      }
+    } else if (command === "genfrac") {
+      throw new ParseError("Expected a braced rule thickness for \\genfrac", this.position);
     }
     const start = this.position;
     const sign = this.source.charCodeAt(start);
@@ -1281,7 +1359,8 @@ class Parser {
     if (!length) throw new ParseError("Expected a rule thickness", start);
     this.position += length[0].length;
     this.skipSpace();
-    const scale = rulePointsPerUnit.get(this.source.slice(this.position, this.position + 2));
+    const unit = this.source.slice(this.position, this.position + 2);
+    const scale = rulePointsPerUnit.get(unit);
     if (!scale) throw new ParseError("Expected a rule thickness with a unit", start);
     const points = Number(length[0]) * scale;
     if (points > 16_383) throw new ParseError("Rule thickness exceeds TeX's dimension limit", start);
@@ -1290,7 +1369,7 @@ class Parser {
       if (this.skipSpace() !== Code.CloseBrace) throw new ParseError("Expected }", this.position);
       this.position++;
     }
-    return sign === Code.Minus || points === 0 ? "0" : Number((points / 10).toFixed(4)) + "em";
+    return sign === Code.Minus || points === 0 ? "none" : { em: points / 10, mu: unit === "mu" };
   }
 
   private readMathChoice(depth: number, roman: boolean, style: MathStyle): string {
@@ -1332,15 +1411,15 @@ class Parser {
     throw new ParseError("Expected [t], [b], or [tb] after \\smash", start);
   }
 
-  private readDelimiter(form: "prefix" | "postfix"): string {
+  private readDelimiter(allowed: Delimiters): string {
     const code = this.skipSpace();
     const start = this.position;
     if (code === End.Source) throw new ParseError("Expected a delimiter", start);
     this.position++;
     const name = code === Code.Backslash ? "\\" + this.readControlName() : this.source[start]!;
-    const delimiter = delimiters[name];
+    const delimiter = allowed[name];
     if (delimiter === undefined) throw new ParseError("Invalid delimiter " + shortName(name), start);
-    return fence(delimiter, form);
+    return delimiter;
   }
 
   private readEnvironmentName(): string {

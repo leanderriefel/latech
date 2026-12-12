@@ -269,8 +269,15 @@ token for later. The response depends on what the scanner was reading.
 | Macro definition or token register assignment | Show the partial list, substitute a space and insert a closing brace. |
 | Macro argument | Substitute a space and insert `\par`. This can match a delimiter or abort the call. A mismatched literal prefix produces its own diagnostic. |
 
-A misplaced `\cr`, `\crcr` or `\span` outside an alignment produces a
-diagnostic and is discarded. When an assignment mixes math and normal
+If `\ifnum` or `\ifdim` lacks a comparison operator, recovery assumes
+equality and reads the unexpected token as the start of the right operand.
+An operator must have category code 12. Recovery also diagnoses stray
+`\fi`, `\or`, `\else` and `\endcsname` tokens. If an unexpandable command
+interrupts `\csname`, the engine constructs the name scanned so far and
+executes the command after it.
+
+Outside an alignment, TeX reports and discards misplaced tabs, row endings,
+`\span`, `\omit` and `\noalign`. When an assignment mixes math and normal
 glue, recovery reports the incompatible units and treats one mu as one
 point. Stretch and shrink orders survive the conversion.
 
@@ -282,6 +289,11 @@ When `\begingroup` is the innermost open group, recovery reports and
 discards a stray closing brace. Local assignments stay in effect. The
 matching `\endgroup` restores the saved state and releases pending
 `\aftergroup` tokens in order. Strict execution stops at the stray brace.
+
+A negative `\prevgraf` assignment leaves the previous count intact.
+An invalid `\fontdimen` read returns `0.0pt` after the diagnostic. An
+invalid write still scans its dimension so the following command can run.
+Only the last loaded font can gain parameters, subject to storage limits.
 
 An assignment to `\spacefactor` accepts 1 through 32767 in horizontal mode.
 In recovery mode, an out-of-range value reports `Bad space factor` and

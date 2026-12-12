@@ -1179,32 +1179,17 @@ impl TexEngine<'_> {
                 Ok(())
             }
             Command::Fontdimen => {
-                let n = self.read_integer(origin)?;
-                let id = self.read_font_identity(origin)?;
-                let index = usize::try_from(n)
-                    .ok()
-                    .filter(|n| *n >= 1 && *n <= MAX_PARAMETERS)
-                    .ok_or_else(|| {
-                        self.source_map.error(
-                            origin,
-                            format!("font parameter index must be 1..{MAX_PARAMETERS}"),
-                        )
-                    })?;
-                if index > self.fonts.fonts[usize::from(id)].parameters.len()
-                    && usize::from(id) + 1 != self.fonts.fonts.len()
-                {
-                    return Err(self.source_map.error(
-                        origin,
-                        "only the most recently loaded font can gain parameters",
-                    ));
-                }
-                self.grow_font_parameters(id, index, origin)?;
+                let parameter = self.scan_font_parameter(
+                    origin,
+                    "only the most recently loaded font can gain parameters",
+                )?;
                 self.consume_optional_equals()?;
                 let value = self.read_dimension(origin)?;
-                let params = &mut self.fonts.fonts[usize::from(id)].parameters;
-                params[index - 1] = value;
-                if self.fonts.current == id {
-                    self.sync_font_measurements();
+                if let Some((id, slot)) = parameter {
+                    self.fonts.fonts[usize::from(id)].parameters[slot] = value;
+                    if self.fonts.current == id {
+                        self.sync_font_measurements();
+                    }
                 }
                 Ok(())
             }
@@ -1279,25 +1264,42 @@ impl TexEngine<'_> {
             Some(Primitive::Font(Command::Fontdimen)) => {}
             _ => return Ok(None),
         }
-        let n = self.read_integer(token.origin)?;
-        let id = self.read_font_identity(token.origin)?;
-        let n = usize::try_from(n)
-            .ok()
-            .filter(|n| *n >= 1 && *n <= MAX_PARAMETERS)
-            .ok_or_else(|| {
-                self.source_map.error(
-                    token.origin,
-                    format!("font parameter index must be 1..{MAX_PARAMETERS}"),
-                )
-            })?;
-        if n > self.source_font_parameter_count(id) && usize::from(id) + 1 == self.fonts.fonts.len()
+        let parameter =
+            self.scan_font_parameter(token.origin, "font does not have the requested parameter")?;
+        Ok(Some(parameter.map_or(0, |(id, slot)| {
+            self.fonts.fonts[usize::from(id)].parameters[slot]
+        })))
+    }
+
+    fn scan_font_parameter(
+        &mut self,
+        origin: Origin,
+        unavailable: &'static str,
+    ) -> Result<Option<(u16, usize)>, CompileError> {
+        let number = self.scan_integer(origin, super::MissingNumber::Recover)?;
+        let id = self.read_font_identity(origin)?;
+        let index = usize::try_from(number).unwrap_or(0);
+        let needs_extension = index > self.source_font_parameter_count(id);
+        let cannot_extend = needs_extension && usize::from(id) + 1 != self.fonts.fonts.len();
+        if (index == 0 || cannot_extend)
+            && let Some(recovery) = self.runtime.active_error_recovery()
         {
-            self.grow_font_parameters(id, n, token.origin)?;
+            self.report_font_parameter_error(id, recovery, origin)?;
+            return Ok(None);
         }
-        self.source_font_parameter(id, n).map(Some).ok_or_else(|| {
-            self.source_map
-                .error(token.origin, "font does not have the requested parameter")
-        })
+        if !(1..=MAX_PARAMETERS).contains(&index) {
+            return Err(self.source_map.error(
+                origin,
+                format!("font parameter index must be 1..{MAX_PARAMETERS}"),
+            ));
+        }
+        if cannot_extend {
+            return Err(self.source_map.error(origin, unavailable));
+        }
+        if needs_extension {
+            self.grow_font_parameters(id, index, origin)?;
+        }
+        Ok(Some((id, index - 1)))
     }
 
     /// These e-TeX primitives use scan_font_ident then scan_char_num: font
@@ -1372,10 +1374,7 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         let params = &mut self.fonts.fonts[usize::from(id)].parameters;
-        let added = index.saturating_sub(params.len());
-        if added == 0 {
-            return Ok(());
-        }
+        let added = index - params.len();
         if added > MAX_PARAMETER_SLOTS.saturating_sub(self.fonts.parameter_slots) {
             return Err(self
                 .source_map

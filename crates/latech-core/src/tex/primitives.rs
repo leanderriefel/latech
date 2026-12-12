@@ -721,7 +721,8 @@ impl TexEngine<'_> {
         })?;
         let meaning = self.current_raw_meaning(second.kind);
         self.assign_meaning(target, meaning, global);
-        self.back_replay(vec![first, second], false, origin)
+        self.back_input(second)?;
+        self.back_input(first)
     }
 
     fn extra_newif(&mut self, origin: Origin) -> Result<(), CompileError> {
@@ -982,16 +983,9 @@ impl TexEngine<'_> {
 
     fn extra_message_inner(&mut self, origin: Origin, raw: bool) -> Result<String, CompileError> {
         let opening = self
-            .next_nonspace_expanded()?
+            .next_nonspace_nonrelax()?
             .ok_or_else(|| self.source_map.error(origin, "missing braced message text"))?;
-        if !matches!(
-            opening.kind,
-            TexTokenKind::Character(_, CatCode::BeginGroup)
-        ) {
-            return Err(self
-                .source_map
-                .error(opening.origin, "message text must begin with a group"));
-        }
+        self.require_left_brace(opening, "message text must begin with a group")?;
         let expanded = self.collect_live_expanded_list(origin, true, "message expansion")?;
         let mut message = String::new();
         for token in expanded {

@@ -1,6 +1,7 @@
 //! Genuine source paragraph mode and its bridge to optimal line breaking.
 //! Native article parsing and token inspection retain their separate contracts.
 use super::boxes::{BoxKind, BoxNode, Builder, Command, KernKind, Packing, TexBox};
+use super::diagnostics::IntegerRangeError;
 use super::dimensions::{Glue, RegisterKind};
 use super::parameters::GlueParameter;
 use super::*;
@@ -353,7 +354,8 @@ impl TexEngine<'_> {
                 self.consume_optional_equals()?;
                 let value = self.read_integer(origin)?;
                 if value < 0 {
-                    return Err(self.source_map.error(origin, "prevgraf cannot be negative"));
+                    return self
+                        .recover_integer_range_error(IntegerRangeError::PrevGraf(value), origin);
                 }
                 self.set_paragraph_prev_graf(value);
                 Ok(())
@@ -401,7 +403,7 @@ impl TexEngine<'_> {
         }
     }
 
-    fn append_paragraph_indent(&mut self, origin: Origin) -> Result<(), CompileError> {
+    pub(super) fn append_paragraph_indent(&mut self, origin: Origin) -> Result<(), CompileError> {
         let value = TexBox::empty(
             BoxKind::Horizontal,
             self.measurement_value(RegisterKind::Dimen, PAR_INDENT)
@@ -493,7 +495,7 @@ impl TexEngine<'_> {
         let primitive = self.primitive_meaning(token.kind);
         if primitive.is_some_and(Primitive::requires_vertical_mode) {
             if self.in_source_paragraph() {
-                self.back_replay(vec![token], false, token.origin)?;
+                self.back_input(token)?;
                 self.finish_source_paragraph(token.origin)?;
                 return Ok(true);
             }
@@ -538,7 +540,7 @@ impl TexEngine<'_> {
                         ))
                 ))
         {
-            self.back_replay(vec![token], false, token.origin)?;
+            self.back_input(token)?;
             self.start_source_paragraph(true, token.origin)?;
             return Ok(true);
         }
@@ -599,7 +601,7 @@ impl TexEngine<'_> {
                     TexTokenKind::Character(_, CatCode::MathShift) | TexTokenKind::MathCharacter(_)
                 ))
         {
-            self.back_replay(vec![token], false, token.origin)?;
+            self.back_input(token)?;
             self.start_source_paragraph(true, token.origin)?;
             return Ok(true);
         }

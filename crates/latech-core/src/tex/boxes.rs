@@ -1316,6 +1316,11 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "global prefix must precede a box assignment"));
         }
+        if matches!(command, Command::Prevdepth | Command::Spacefactor)
+            && let Some((_, recovery)) = self.improper_auxiliary(target)
+        {
+            return self.report_illegal_mode(target, recovery);
+        }
         match command {
             Command::Badness => Err(self
                 .source_map
@@ -1649,9 +1654,12 @@ impl TexEngine<'_> {
                 .map(|value| value.map(|value| (value, 0))),
             Command::Lastbox => {
                 if self.in_source_math() {
-                    return Err(self
-                        .source_map
-                        .error(origin, "lastbox is unavailable in math mode"));
+                    let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                        self.source_map
+                            .error(origin, "lastbox is unavailable in math mode")
+                    })?;
+                    self.report_math_error(MathError::LastBox, recovery, origin)?;
+                    return Ok(None);
                 }
                 if let Some(value) = self.alignment_tail_lastbox() {
                     return Ok(value.map(|value| (value, 0)));
@@ -1860,20 +1868,21 @@ impl TexEngine<'_> {
         tokens: Rc<[TexToken]>,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        let node = BoxNode::Mark {
+            class,
+            tokens,
+            origin,
+        };
+        if self.in_source_math() {
+            return self.append_source_math_passthrough(node, origin);
+        }
         if self.boxes.active.is_empty() && self.runtime.native_bootstrap {
             return Err(self.source_map.error(
                 origin,
                 "mark requires a restricted TeX list; unrestricted page marks are not implemented",
             ));
         }
-        self.append_box_node(
-            BoxNode::Mark {
-                class,
-                tokens,
-                origin,
-            },
-            origin,
-        )
+        self.append_box_node(node, origin)
     }
 
     pub(super) fn pack_horizontal_nodes(
@@ -2005,14 +2014,7 @@ impl TexEngine<'_> {
             self.source_map
                 .error(origin, "missing opening brace for box")
         })?;
-        if !matches!(
-            opening.kind,
-            TexTokenKind::Character(_, CatCode::BeginGroup)
-        ) {
-            return Err(self
-                .source_map
-                .error(opening.origin, "box body requires an opening brace"));
-        }
+        self.require_left_brace(opening, "box body requires an opening brace")?;
         let boundary = self.group_depth();
         // WEB uses adjusted_hbox_group for hboxes appended in vertical mode.
         let group_type = match kind {
@@ -2694,27 +2696,17 @@ impl TexEngine<'_> {
 
     fn unpackage_box(&mut self, command: Command, origin: Origin) -> Result<(), CompileError> {
         let horizontal = matches!(command, Command::Unhbox | Command::Unhcopy);
-        if horizontal && self.in_source_math() {
-            // TeX scans the register and returns on a void box before checking
-            // math mode. Even an allocated empty box must still be rejected.
-            let index = self.read_box_index(origin)?;
-            return if self.boxes.registers.contains_key(&index) {
-                Err(self
-                    .source_map
-                    .error(origin, "a nonvoid box cannot be unpacked in TeX math mode"))
-            } else {
-                Ok(())
-            };
+        if !(horizontal && self.in_source_math()) {
+            self.require_builder_axis(horizontal, origin)?;
         }
-        self.require_builder_axis(horizontal, origin)?;
+        // TeX accepts a void register even in math mode. An allocated
+        // empty box still has a list type and must pass the mode check.
         let index = self.read_box_index(origin)?;
         let Some(existing) = self.boxes.registers.get(&index) else {
             return Ok(());
         };
-        if (existing.kind == BoxKind::Horizontal) != horizontal {
-            return Err(self
-                .source_map
-                .error(origin, "cannot unpack a box into a list of the other axis"));
+        if self.in_source_math() || (existing.kind == BoxKind::Horizontal) != horizontal {
+            return self.recover_incompatible_unbox(origin);
         }
         let copy = matches!(command, Command::Unhcopy | Command::Unvcopy);
         if existing.alignment_tail.is_some() && !copy {

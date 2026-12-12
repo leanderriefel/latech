@@ -46,6 +46,7 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Local macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
 | Fractions and roots | `\frac{a}{b}`, `\dfrac{a}{b}`, `\tfrac{a}{b}`, `\sqrt{x}`, `\sqrt[3]{x}` |
+| Generalized and continued fractions | `\genfrac{[}{]}{1pt}{0}{a}{b}`, `\cfrac{1}{2+\cfrac{1}{x}}` |
 | Infix fractions | `{a+b\over c}`, `{n\choose k}`, `{a\atop b}`, `{n\brace k}`, `{n\brack k}`, `{a\above1pt b}` |
 | Binomial coefficients | `\binom{n}{k}`, `\dbinom{n}{k}`, `\tbinom{n}{k}` |
 | Large operators and limits | `\sum_{k=1}^n`, `\int_0^1`, `\prod`, `\lim_{x\to 0}`, `\limits`, `\nolimits`, `\displaylimits` |
@@ -75,6 +76,20 @@ A second infix command in the same list raises a `ParseError`.
 `pt`, `bp`, `pc`, `mm`, `cm`, `in`, `em`, `ex`, `mu`, `px`, `sp`, `dd`, `cc`, `nd`,
 and `nc`. The magnitude must fit within 16,383 TeX points. A zero or negative
 length omits the bar.
+
+`\genfrac{left}{right}{thickness}{style}{numerator}{denominator}` sets the
+delimiters, bar, and style for one fraction. Use one opening and one closing
+delimiter, such as `(` and `)`, `\langle` and `\rangle`, or `\lvert` and
+`\rvert`. Use `{}` or `.` on either side to omit that delimiter.
+
+Put the thickness in braces. It takes the same units and range as `\above`.
+An empty thickness keeps the default bar. Use `{0pt}` to remove it.
+Styles `0`, `1`, `2`, and `3` select display, text, script, and scriptscript
+style, respectively. Leave the style empty to inherit the surrounding style.
+For example, `\genfrac{(}{)}{0pt}{}{n}{k}` gives `\binom{n}{k}`.
+
+Use `\cfrac` for centered, display-style continued fractions. The alignment
+options `[l]` and `[r]` raise a `ParseError`.
 
 `\mathchoice` selects its display, text, script, or scriptscript branch from the
 surrounding math style. All four branches must be braced and valid. To attach a

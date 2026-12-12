@@ -537,6 +537,21 @@ impl TexEngine<'_> {
                 self.execute_math_command(command, token.origin)?;
                 Ok(true)
             }
+            Some(Primitive::Box(BoxCommand::Indent)) => {
+                self.append_paragraph_indent(token.origin)?;
+                Ok(true)
+            }
+            Some(Primitive::Box(BoxCommand::Noindent)) => Ok(true),
+            Some(Primitive::Box(BoxCommand::Moveleft | BoxCommand::Moveright)) => {
+                let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                    self.source_map.error(
+                        token.origin,
+                        "horizontal box shifts are unavailable in math mode",
+                    )
+                })?;
+                self.report_illegal_mode(token, recovery)?;
+                Ok(true)
+            }
             Some(Primitive::Box(super::boxes::Command::ItalicCorrection)) => {
                 self.append_source_math_passthrough(
                     BoxNode::Kern {
@@ -594,6 +609,7 @@ impl TexEngine<'_> {
                 | super::boxes::Command::Vsplit
                 | super::boxes::Command::Box
                 | super::boxes::Command::Copy
+                | super::boxes::Command::Lastbox
                 | super::boxes::Command::Raise
                 | super::boxes::Command::Lower
                 | super::boxes::Command::Discretionary
@@ -639,10 +655,6 @@ impl TexEngine<'_> {
                 | super::streams::Command::Closeout
                 | super::streams::Command::Write,
             )) => Ok(false),
-            Some(Primitive::Mark(_)) => Err(self.source_map.error(
-                token.origin,
-                "this deferred node in a TeX math list is not yet implemented",
-            )),
             // Character and register assignments, definitions, and callbacks
             // execute normally. Unknown nonexpandable controls fail explicitly.
             None if matches!(

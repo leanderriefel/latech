@@ -215,6 +215,10 @@ impl TexEngine<'_> {
     /// horizontal boxes before vertical commands, and discards misplaced
     /// horizontal rules or leaders without a suitable skip. It recovers a
     /// missing `to` after `\vsplit` and leaves a horizontal operand intact.
+    /// It supplies missing comparison operators, ignores extra conditional
+    /// delimiters and recovers malformed `\csname` boundaries. Missing opening
+    /// braces for boxes and messages keep the unexpected token as input.
+    /// Invalid font parameter reads yield zero and writes consume the value.
     /// It makes infinite paragraph and page glue shrinkage finite.
     /// The 100-error limit resets on paragraph completion. Diagnostic counts
     /// and the output byte budget span the whole job.

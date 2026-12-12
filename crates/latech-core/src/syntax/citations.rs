@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::slice;
 
-use super::{NodeKind, SyntaxTree, skip_trivia, token_text};
+use super::{LatexDeclaration, NodeKind, SyntaxTree, skip_trivia, token_text};
 use crate::{Span, Token, TokenKind};
 
 /// Literal bibliography and citation syntax in one unchanged source snapshot.
@@ -558,21 +558,8 @@ impl Argument {
 fn is_definition(command: &str) -> bool {
     matches!(
         command,
-        "\\def"
-            | "\\edef"
-            | "\\gdef"
-            | "\\xdef"
-            | "\\let"
-            | "\\futurelet"
-            | "\\newcommand"
-            | "\\renewcommand"
-            | "\\providecommand"
-            | "\\DeclareRobustCommand"
-            | "\\NewDocumentCommand"
-            | "\\RenewDocumentCommand"
-            | "\\ProvideDocumentCommand"
-            | "\\DeclareDocumentCommand"
-    )
+        "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\let" | "\\futurelet"
+    ) || LatexDeclaration::parse(command).is_some_and(LatexDeclaration::is_command)
 }
 
 fn unsupported_resources(command: &str) -> bool {

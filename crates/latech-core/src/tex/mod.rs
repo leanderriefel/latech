@@ -1369,7 +1369,7 @@ impl<'a> TexEngine<'a> {
                 self.box_execution_boundary(token.origin)?;
                 continue;
             }
-            if self.prepare_alignment_display_token(token, frozen)? {
+            if self.prepare_alignment_token(token, frozen)? {
                 continue;
             }
             if matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup))
@@ -1391,6 +1391,16 @@ impl<'a> TexEngine<'a> {
                 self.report_illegal_mode(token, recovery)?;
                 continue;
             }
+            if matches!(
+                token.kind,
+                TexTokenKind::Character(_, CatCode::AlignmentTab)
+            ) && (self.typesets_paragraphs_here()
+                || self.in_box_builder()
+                || self.in_source_math())
+            {
+                self.recover_alignment_delimiter(token)?;
+                continue;
+            }
             if !frozen
                 && let Some(Primitive::Alignment(command)) = self.primitive_meaning(token.kind)
             {
@@ -1405,7 +1415,7 @@ impl<'a> TexEngine<'a> {
                     continue;
                 }
                 if command == alignments::Command::Halign && self.in_source_paragraph() {
-                    self.back_replay(vec![token], false, token.origin)?;
+                    self.back_input(token)?;
                     self.execute_paragraph_command(boxes::Command::Par, token.origin, false)?;
                     continue;
                 }
@@ -1420,7 +1430,7 @@ impl<'a> TexEngine<'a> {
                 {
                     // WEB's vertical-mode valign case backs up the primitive
                     // and runs new_graf(true), including everypar, first.
-                    self.back_replay(vec![token], false, token.origin)?;
+                    self.back_input(token)?;
                     self.execute_paragraph_command(boxes::Command::Indent, token.origin, false)?;
                     continue;
                 }
@@ -1665,9 +1675,12 @@ impl<'a> TexEngine<'a> {
                     continue;
                 }
                 if self.primitive_meaning(token.kind) == Some(Primitive::Endcsname) {
-                    return Err(self
-                        .source_map
-                        .error(token.origin, "unexpected \\endcsname"));
+                    self.recover_extra_delimiter(
+                        Primitive::Endcsname,
+                        token.origin,
+                        "unexpected \\endcsname",
+                    )?;
+                    continue;
                 }
             }
             if (!frozen || keep_groups)
@@ -2462,14 +2475,10 @@ impl<'a> TexEngine<'a> {
                     let relax = self.delay_conditional_delimiter(token)?;
                     return Ok(Some((relax, false)));
                 }
-                Some(Meaning::Primitive(Primitive::Else)) => self.handle_else(token.origin)?,
                 Some(Meaning::Primitive(Primitive::Ifcase)) => self.start_case(token.origin)?,
-                Some(Meaning::Primitive(Primitive::Or)) => self.handle_or(token.origin)?,
-                Some(Meaning::Primitive(Primitive::Fi)) => {
-                    if self.conditionals.pop().is_none() {
-                        return Err(self.source_map.error(token.origin, "unexpected \\fi"));
-                    }
-                }
+                Some(Meaning::Primitive(
+                    delimiter @ (Primitive::Or | Primitive::Else | Primitive::Fi),
+                )) => self.finish_conditional_branch(delimiter, token.origin)?,
                 Some(Meaning::Primitive(Primitive::Endcsname)) => return Ok(Some((token, false))),
                 _ => return Ok(Some((token, false))),
             }
@@ -2526,6 +2535,30 @@ impl<'a> TexEngine<'a> {
         result
     }
 
+    fn back_list(&mut self, mut tokens: Vec<TexToken>, origin: Origin) -> Result<(), CompileError> {
+        // TeX drops exhausted input before backing up a token list.
+        self.diagnostic_backup = None;
+        self.diagnostic_frame = None;
+        if tokens.len() == 1 {
+            return self.back_input(tokens[0]);
+        }
+        self.prepare_replay(origin)?;
+        for token in tokens.iter_mut().rev() {
+            *token = self.alignment_back_token(*token);
+        }
+        self.frames.push(InputFrame::BackedList {
+            tokens: tokens.into(),
+            index: 0,
+        });
+        Ok(())
+    }
+
+    fn back_input(&mut self, token: TexToken) -> Result<(), CompileError> {
+        self.prepare_replay(token.origin)?;
+        let token = self.alignment_back_token(token);
+        self.push_backed_token(token)
+    }
+
     fn expand_after_inner(&mut self, origin: Origin) -> Result<(), CompileError> {
         let first = self.next_raw()?.ok_or_else(|| {
             self.source_map
@@ -2538,8 +2571,8 @@ impl<'a> TexEngine<'a> {
         if self.raw_noexpand {
             // TeX's back_input stores cur_tok, not the consumed dont_expand
             // marker. The backed-up control is looked up afresh next time.
-            self.back_replay(vec![second], false, second.origin)?;
-            return self.back_replay(vec![first], false, origin);
+            self.back_input(second)?;
+            return self.back_input(first);
         }
         let key = match second.kind {
             TexTokenKind::Control(id) => Some(Key::Control(id)),
@@ -2619,13 +2652,10 @@ impl<'a> TexEngine<'a> {
                 let relax = self.delay_conditional_delimiter(second)?;
                 self.push_replay(vec![relax], false, second.origin)?;
             }
-            Some((_, Meaning::Primitive(Primitive::Or))) => self.handle_or(second.origin)?,
-            Some((_, Meaning::Primitive(Primitive::Else))) => self.handle_else(second.origin)?,
-            Some((_, Meaning::Primitive(Primitive::Fi))) => {
-                if self.conditionals.pop().is_none() {
-                    return Err(self.source_map.error(second.origin, "unexpected \\fi"));
-                }
-            }
+            Some((
+                _,
+                Meaning::Primitive(delimiter @ (Primitive::Or | Primitive::Else | Primitive::Fi)),
+            )) => self.finish_conditional_branch(delimiter, second.origin)?,
             Some((
                 _,
                 Meaning::Primitive(
@@ -2653,9 +2683,9 @@ impl<'a> TexEngine<'a> {
                     | Primitive::Stream(streams::Command::Ifeof)),
                 ),
             )) => self.start_conditional(primitive, second.origin)?,
-            _ => self.back_replay(vec![second], false, second.origin)?,
+            _ => self.back_input(second)?,
         }
-        self.back_replay(vec![first], false, origin)
+        self.back_input(first)
     }
 
     fn scan_csname(&mut self, origin: Origin) -> Result<TexToken, CompileError> {
@@ -2701,20 +2731,15 @@ impl<'a> TexEngine<'a> {
             if !frozen && self.primitive_meaning(token.kind) == Some(Primitive::Endcsname) {
                 break;
             }
-            match token.kind {
+            match self.original_token_alias(token).unwrap_or(token).kind {
                 TexTokenKind::Character(ch, _) => name.push(ch),
                 TexTokenKind::Space => name.push(' '),
                 TexTokenKind::Control(_)
                 | TexTokenKind::Active(_)
                 | TexTokenKind::Font(_)
                 | TexTokenKind::MathCharacter(_) => {
-                    return Err(self.source_map.error(
-                        token.origin,
-                        format!(
-                            "{} cannot form a \\csname name",
-                            self.converted_token(token.kind, false, false)
-                        ),
-                    ));
+                    self.recover_missing_endcsname(token)?;
+                    break;
                 }
             }
         }
@@ -2838,36 +2863,21 @@ impl<'a> TexEngine<'a> {
                     left_category == right_category
                 }
             }
-            Primitive::Ifodd => self.read_integer(origin)? % 2 != 0,
-            Primitive::Dimension(dimensions::Command::Ifdim) => self.dimension_condition(origin)?,
+            Primitive::Ifodd => self.scan_integer(origin, MissingNumber::Recover)? % 2 != 0,
+            Primitive::Dimension(dimensions::Command::Ifdim) => {
+                self.compare_operands(conditionals::Comparison::Dimension, origin)?
+            }
             Primitive::Stream(streams::Command::Ifeof) => self.stream_condition(origin)?,
             Primitive::Box(command) if command.conditional() => {
                 self.box_condition(command, origin)?
             }
-            Primitive::Ifnum => {
-                let left = self.read_integer(origin)?;
-                let comparator = self.next_nonspace_expanded()?.ok_or_else(|| {
-                    self.source_map
-                        .error(origin, "missing \\ifnum comparison operator")
-                })?;
-                let right = self.read_integer(origin)?;
-                match comparator.kind {
-                    TexTokenKind::Character('<', CatCode::Other) => left < right,
-                    TexTokenKind::Character('=', CatCode::Other) => left == right,
-                    TexTokenKind::Character('>', CatCode::Other) => left > right,
-                    _ => {
-                        return Err(self
-                            .source_map
-                            .error(comparator.origin, "\\ifnum requires <, =, or >"));
-                    }
-                }
-            }
+            Primitive::Ifnum => self.compare_operands(conditionals::Comparison::Integer, origin)?,
             _ => unreachable!(),
         };
         self.finish_conditional_comparison(saved, origin)?;
         if result == reversed {
             loop {
-                let delimiter = self.pass_conditional_text(origin)?;
+                let (delimiter, at) = self.pass_conditional_text(origin)?;
                 if self.conditionals.len() == saved + 1 {
                     match delimiter {
                         Primitive::Else => self.conditionals[saved].in_else = true,
@@ -2875,9 +2885,12 @@ impl<'a> TexEngine<'a> {
                             self.conditionals.pop();
                         }
                         Primitive::Or => {
-                            return Err(self
-                                .source_map
-                                .error(origin, "unexpected \\or in a boolean conditional"));
+                            self.recover_extra_delimiter(
+                                delimiter,
+                                at,
+                                "unexpected \\or in a boolean conditional",
+                            )?;
+                            continue;
                         }
                         _ => unreachable!("conditional delimiter"),
                     }
@@ -2906,13 +2919,13 @@ impl<'a> TexEngine<'a> {
             in_else: false,
             test: Primitive::Ifcase,
         });
-        let mut selected = self.read_integer(origin)?;
+        let mut selected = self.scan_integer(origin, MissingNumber::Recover)?;
         self.finish_conditional_comparison(saved, origin)?;
         if selected == 0 {
             return Ok(());
         }
         loop {
-            let delimiter = self.pass_conditional_text(origin)?;
+            let (delimiter, _) = self.pass_conditional_text(origin)?;
             if self.conditionals.len() != saved + 1 {
                 if delimiter == Primitive::Fi {
                     self.conditionals.pop();
@@ -2968,7 +2981,7 @@ impl<'a> TexEngine<'a> {
             self.conditional_relax = Some(id);
             id
         };
-        self.push_replay(vec![token], false, token.origin)?;
+        self.push_backed_token(token)?;
         Ok(TexToken {
             kind: TexTokenKind::Control(id),
             origin: token.origin,
@@ -2978,14 +2991,20 @@ impl<'a> TexEngine<'a> {
     /// TeX pass_text: skip syntactic children without expansion and return
     /// each delimiter at the current raw nesting level. Already-live children
     /// are handled separately by the caller's saved stack index.
-    fn pass_conditional_text(&mut self, origin: Origin) -> Result<Primitive, CompileError> {
+    fn pass_conditional_text(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(Primitive, Origin), CompileError> {
         let start = self.input_line_checkpoint();
         self.scan_restricted(outer::ScannerStatus::Skipping(start), origin, |engine| {
             engine.pass_conditional_text_inner(origin)
         })
     }
 
-    fn pass_conditional_text_inner(&mut self, origin: Origin) -> Result<Primitive, CompileError> {
+    fn pass_conditional_text_inner(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(Primitive, Origin), CompileError> {
         let mut depth = 0_usize;
         loop {
             let token = self
@@ -3032,51 +3051,9 @@ impl<'a> TexEngine<'a> {
                 Some(delimiter @ (Primitive::Else | Primitive::Or | Primitive::Fi))
                     if depth == 0 =>
                 {
-                    return Ok(delimiter);
+                    return Ok((delimiter, token.origin));
                 }
                 Some(Primitive::Fi) => depth -= 1,
-                _ => {}
-            }
-        }
-    }
-
-    fn handle_or(&mut self, origin: Origin) -> Result<(), CompileError> {
-        if !self.conditionals.last().is_some_and(|conditional| {
-            conditional.test == Primitive::Ifcase && !conditional.in_else
-        }) {
-            return Err(self
-                .source_map
-                .error(origin, "unexpected \\or outside an active \\ifcase branch"));
-        }
-        self.skip_conditional(false, origin)?;
-        self.conditionals.pop();
-        Ok(())
-    }
-
-    fn handle_else(&mut self, origin: Origin) -> Result<(), CompileError> {
-        let current = self
-            .conditionals
-            .last()
-            .ok_or_else(|| self.source_map.error(origin, "unexpected \\else"))?;
-        if current.in_else {
-            return Err(self.source_map.error(origin, "duplicate \\else"));
-        }
-        self.skip_conditional(false, origin)?;
-        self.conditionals.pop();
-        Ok(())
-    }
-
-    /// Skip raw tokens, recognizing only already-bound conditional primitives.
-    /// Returns Some at an outer \else and None at an outer \fi.
-    fn skip_conditional(
-        &mut self,
-        accept_else: bool,
-        origin: Origin,
-    ) -> Result<Option<()>, CompileError> {
-        loop {
-            match self.pass_conditional_text(origin)? {
-                Primitive::Fi => return Ok(None),
-                Primitive::Else if accept_else => return Ok(Some(())),
                 _ => {}
             }
         }
@@ -3208,6 +3185,7 @@ impl<'a> TexEngine<'a> {
                 .active_error_recovery()
                 .ok_or_else(|| self.source_map.error(opening.origin, message))?;
             self.unread(opening);
+            self.diagnostic_frame = None;
             self.report_missing_left_brace(recovery, opening.origin)?;
             self.alignment_increment_brace_depth();
         }

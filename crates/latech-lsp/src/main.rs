@@ -123,6 +123,54 @@ const BUILTINS: &[(&str, &str)] = &[
     ("providecommand", "Define a command if absent."),
     ("newenvironment", "Define an environment."),
     ("renewenvironment", "Redefine an environment."),
+    (
+        "NewDocumentCommand",
+        "Define a command with an argument specification.",
+    ),
+    (
+        "RenewDocumentCommand",
+        "Redefine a command with an argument specification.",
+    ),
+    (
+        "ProvideDocumentCommand",
+        "Define a command with an argument specification if absent.",
+    ),
+    (
+        "DeclareDocumentCommand",
+        "Define or replace a command with an argument specification.",
+    ),
+    (
+        "NewExpandableDocumentCommand",
+        "Define an expandable command with an argument specification.",
+    ),
+    (
+        "RenewExpandableDocumentCommand",
+        "Redefine an expandable command with an argument specification.",
+    ),
+    (
+        "ProvideExpandableDocumentCommand",
+        "Define an expandable command with an argument specification if absent.",
+    ),
+    (
+        "DeclareExpandableDocumentCommand",
+        "Define or replace an expandable command with an argument specification.",
+    ),
+    (
+        "NewDocumentEnvironment",
+        "Define an environment with an argument specification.",
+    ),
+    (
+        "RenewDocumentEnvironment",
+        "Redefine an environment with an argument specification.",
+    ),
+    (
+        "ProvideDocumentEnvironment",
+        "Define an environment with an argument specification if absent.",
+    ),
+    (
+        "DeclareDocumentEnvironment",
+        "Define or replace an environment with an argument specification.",
+    ),
     ("label", "Define a cross-reference label."),
     ("ref", "Reference a label."),
     ("pageref", "Reference a label's page."),
@@ -1969,29 +2017,52 @@ fn definition_category(document: &Document, span: Span) -> &'static str {
     binding_category(&document.text, &document.syntax, span)
 }
 
-fn binding_category(text: &str, syntax: &SyntaxTree, span: Span) -> &'static str {
+fn binding_command<'a>(text: &'a str, syntax: &SyntaxTree, span: Span) -> Option<&'a str> {
     let before = syntax
         .tokens
         .partition_point(|token| token.span.start < span.start);
-    let command = syntax.tokens[..before]
+    let mut previous = syntax.tokens[..before]
         .iter()
-        .rfind(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment));
-    match command
-        .filter(|token| token.kind == TokenKind::Command)
-        .map(|token| &text[token.span.start..token.span.end])
-    {
+        .rev()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
+    let mut token = previous.next()?;
+    if token.kind == TokenKind::OpenBrace {
+        token = previous.next()?;
+    }
+    if &text[token.span.start..token.span.end] == "*" {
+        token = previous.next()?;
+    }
+    (token.kind == TokenKind::Command).then(|| &text[token.span.start..token.span.end])
+}
+
+fn binding_category(text: &str, syntax: &SyntaxTree, span: Span) -> &'static str {
+    match binding_command(text, syntax, span) {
         Some("\\font") => "Font control sequence",
         Some("\\newbox") => "Box register",
         _ => "Control sequence",
     }
 }
 
-fn hover(document: &Document, pos: Position) -> Value {
+fn hover(
+    document: &Document,
+    pos: Position,
+    definition: impl FnOnce(usize) -> Option<(&'static str, String)>,
+) -> Value {
     let Some(offset) = document.offset(pos) else {
         return Value::Null;
     };
     if let Some(index) = document.symbol_at(offset) {
         let s = &document.syntax.symbols[index];
+        let site = if matches!(
+            s.kind,
+            SymbolKind::MacroReference
+                | SymbolKind::EnvironmentReference
+                | SymbolKind::LabelReference
+        ) {
+            definition(index)
+        } else {
+            None
+        };
         let mut text = match s.kind {
             SymbolKind::MacroDefinition => {
                 format!(
@@ -2001,12 +2072,9 @@ fn hover(document: &Document, pos: Position) -> Value {
                 )
             }
             SymbolKind::MacroReference => {
-                let category = s
-                    .target
-                    .and_then(|target| document.syntax.symbols.get(target))
-                    .map_or("Control sequence", |definition| {
-                        definition_category(document, definition.span)
-                    });
+                let category = site
+                    .as_ref()
+                    .map_or("Control sequence", |(category, _)| *category);
                 format!("{category} `\\{}`", s.name.trim_start_matches('\\'))
             }
             SymbolKind::LabelDefinition => format!("Label `{}` defined here", s.name),
@@ -2015,12 +2083,9 @@ fn hover(document: &Document, pos: Position) -> Value {
             SymbolKind::EnvironmentReference => format!("Environment `{}`", s.name),
             SymbolKind::Section => format!("Section: {}", s.name),
         };
-        if let Some(target) = s.target
-            && let Some(range) = document.range(document.syntax.symbols[target].span)
-        {
-            text.push_str(&format!("\n\nDefined at line {}", range.start.line + 1));
-        }
-        if s.kind == SymbolKind::MacroReference
+        if let Some((_, location)) = site {
+            text.push_str(&format!("\n\n{location}"));
+        } else if s.kind == SymbolKind::MacroReference
             && s.target.is_none()
             && let Some(docs) = command_docs(s.name.trim_start_matches('\\'))
         {
@@ -2069,10 +2134,11 @@ fn suppressed_completion_region(document: &Document, offset: usize) -> bool {
     document.regions.suppressed.contains_offset(offset)
 }
 
-fn completion(document: &Document, pos: Position) -> Value {
-    let Some(offset) = document.offset(pos) else {
-        return json!([]);
-    };
+fn completion(
+    document: &Document,
+    offset: usize,
+    add_imports: impl FnOnce(SymbolKind, &str, Range, &mut Vec<Value>),
+) -> Value {
     if suppressed_completion_region(document, offset) {
         return json!([]);
     }
@@ -2114,6 +2180,12 @@ fn completion(document: &Document, pos: Position) -> Value {
                 }
             }
         }
+        add_imports(
+            SymbolKind::MacroDefinition,
+            &document.text[span.start..offset],
+            range,
+            &mut items,
+        );
     } else {
         let head = &document.text[..offset];
         let context = [
@@ -2171,6 +2243,9 @@ fn completion(document: &Document, pos: Position) -> Value {
                                 "detail": if environment { "Document environment" } else { "Document label" },
                                 "textEdit": {"range": range, "newText": s.name}}));
                         }
+                    }
+                    if environment {
+                        add_imports(SymbolKind::EnvironmentDefinition, prefix, range, &mut items);
                     }
                     if marker == "\\end{" {
                         for node in &document.syntax.nodes {
@@ -2626,7 +2701,11 @@ fn handle_request(
         return Response::new_ok(request.id, Value::Null);
     };
     let result = match request.method.as_str() {
-        "textDocument/hover" => position_param(params).map(|pos| hover(document, pos)),
+        "textDocument/hover" => position_param(params).map(|pos| {
+            hover(document, pos, |index| {
+                project.hover_definition(documents, uri, index)
+            })
+        }),
         "textDocument/completion" => {
             position_param(params).map(|pos| project.completion(documents, uri, pos))
         }

@@ -517,6 +517,60 @@ impl DelimiterMates {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LatexDeclaration {
+    Command,
+    Environment,
+    DocumentCommand,
+    DocumentEnvironment,
+}
+
+impl LatexDeclaration {
+    fn parse(command: &str) -> Option<Self> {
+        match command {
+            "\\newcommand" | "\\renewcommand" | "\\providecommand" | "\\DeclareRobustCommand" => {
+                Some(Self::Command)
+            }
+            "\\newenvironment" | "\\renewenvironment" | "\\provideenvironment" => {
+                Some(Self::Environment)
+            }
+            "\\NewDocumentCommand"
+            | "\\RenewDocumentCommand"
+            | "\\ProvideDocumentCommand"
+            | "\\DeclareDocumentCommand"
+            | "\\NewExpandableDocumentCommand"
+            | "\\RenewExpandableDocumentCommand"
+            | "\\ProvideExpandableDocumentCommand"
+            | "\\DeclareExpandableDocumentCommand" => Some(Self::DocumentCommand),
+            "\\NewDocumentEnvironment"
+            | "\\RenewDocumentEnvironment"
+            | "\\ProvideDocumentEnvironment"
+            | "\\DeclareDocumentEnvironment" => Some(Self::DocumentEnvironment),
+            _ => None,
+        }
+    }
+
+    fn is_command(self) -> bool {
+        matches!(self, Self::Command | Self::DocumentCommand)
+    }
+
+    fn has_signature(self) -> bool {
+        matches!(self, Self::DocumentCommand | Self::DocumentEnvironment)
+    }
+
+    fn name_index(self, tokens: &[Token], source: &str, next: usize) -> usize {
+        if !self.has_signature()
+            && tokens
+                .get(next)
+                .is_some_and(|t| token_text(source, *t) == "*")
+        {
+            skip_trivia(tokens, next + 1)
+        } else {
+            next
+        }
+    }
+}
+
 /// Identify delayed token-list bodies before structural parsing: environment
 /// and math fragments are source templates until TeX executes their tokens.
 fn macro_body_opens(tokens: &[Token], source: &str, mates: &DelimiterMates) -> HashSet<usize> {
@@ -593,22 +647,8 @@ fn macro_body_opens(tokens: &[Token], source: &str, mates: &DelimiterMates) -> H
             {
                 opens.insert(tokens[body].span.start);
             }
-        } else if matches!(
-            command,
-            "\\newcommand"
-                | "\\renewcommand"
-                | "\\providecommand"
-                | "\\DeclareRobustCommand"
-                | "\\newenvironment"
-                | "\\renewenvironment"
-                | "\\provideenvironment"
-        ) {
-            if tokens
-                .get(next)
-                .is_some_and(|t| token_text(source, *t) == "*")
-            {
-                next = skip_trivia(tokens, next + 1);
-            }
+        } else if let Some(declaration) = LatexDeclaration::parse(command) {
+            next = declaration.name_index(tokens, source, next);
             if tokens
                 .get(next)
                 .is_some_and(|t| t.kind == TokenKind::OpenBrace)
@@ -617,27 +657,26 @@ fn macro_body_opens(tokens: &[Token], source: &str, mates: &DelimiterMates) -> H
                     continue;
                 };
                 next = skip_trivia(tokens, close + 1);
-            } else if tokens
-                .get(next)
-                .is_some_and(|t| t.kind == TokenKind::Command)
+            } else if declaration.is_command()
+                && tokens
+                    .get(next)
+                    .is_some_and(|t| t.kind == TokenKind::Command)
             {
                 next = skip_trivia(tokens, next + 1);
             } else {
                 continue;
             }
-            for _ in 0..2 {
-                if let Some(after) = mates.optional_after(next) {
+            if !declaration.has_signature() {
+                for _ in 0..2 {
+                    let Some(after) = mates.optional_after(next) else {
+                        break;
+                    };
                     next = skip_trivia(tokens, after);
-                } else {
-                    break;
                 }
             }
-            let bodies = if command.contains("environment") {
-                2
-            } else {
-                1
-            };
-            for _ in 0..bodies {
+            let bodies = if declaration.is_command() { 1 } else { 2 };
+            let delayed_groups = bodies + usize::from(declaration.has_signature());
+            for _ in 0..delayed_groups {
                 if tokens
                     .get(next)
                     .is_none_or(|t| t.kind != TokenKind::OpenBrace)
@@ -1305,6 +1344,7 @@ fn macro_definition_target(
     mates: &DelimiterMates,
     command_index: usize,
     command: &str,
+    declaration: Option<LatexDeclaration>,
 ) -> Option<Span> {
     let mut next = skip_trivia(tokens, command_index + 1);
     if command == "\\font" {
@@ -1341,20 +1381,29 @@ fn macro_definition_target(
             .filter(|t| t.kind == TokenKind::Command)
             .map(|t| t.span);
     }
-    if tokens
-        .get(next)
-        .is_some_and(|t| token_text(source, *t) == "*")
-    {
-        next = skip_trivia(tokens, next + 1);
+    if let Some(declaration) = declaration {
+        next = declaration.name_index(tokens, source, next);
     }
-    if tokens
-        .get(next)
-        .is_some_and(|t| t.kind == TokenKind::Command)
+    let (target, after) = if let Some(close) = mates.group(next) {
+        let target = skip_trivia(tokens, next + 1);
+        if skip_trivia(tokens, target + 1) != close {
+            return None;
+        }
+        (target, close + 1)
+    } else {
+        (next, next + 1)
+    };
+    let token = tokens
+        .get(target)
+        .filter(|token| token.kind == TokenKind::Command)?;
+    if declaration.is_some_and(LatexDeclaration::has_signature)
+        && tokens
+            .get(skip_trivia(tokens, after))
+            .is_none_or(|t| t.kind != TokenKind::OpenBrace)
     {
-        return Some(tokens[next].span);
+        return None;
     }
-    let end = mates.group(next)?;
-    (next + 1..end).find_map(|i| (tokens[i].kind == TokenKind::Command).then_some(tokens[i].span))
+    Some(token.span)
 }
 
 fn is_register_definition(command: &str) -> bool {
@@ -1433,25 +1482,21 @@ fn symbols_and_semantics(
     let bodies = body_spans(&tree.tokens, body_opens, mates);
     let mut definition_tokens = HashSet::new();
     let mut strict_new_macros = Vec::new();
+    let mut fallback_definitions = HashSet::new();
     let mut tentative_label_refs = HashSet::new();
     for (i, token) in tree.tokens.iter().copied().enumerate() {
-        if token.kind != TokenKind::Command || is_inside_verbatim_body(regions, token.span.start) {
+        if token.kind != TokenKind::Command
+            || definition_tokens.contains(&token.span.start)
+            || is_inside_verbatim_body(regions, token.span.start)
+        {
             continue;
         }
         let command = token_text(source, token);
         let in_body = inside_span(&bodies, token.span.start);
-        if (matches!(
-            command,
-            "\\def"
-                | "\\edef"
-                | "\\gdef"
-                | "\\xdef"
-                | "\\newcommand"
-                | "\\renewcommand"
-                | "\\providecommand"
-                | "\\DeclareRobustCommand"
-                | "\\font"
-        ) || is_register_definition(command))
+        let declaration = LatexDeclaration::parse(command);
+        if (matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\font")
+            || declaration.is_some_and(LatexDeclaration::is_command)
+            || is_register_definition(command))
             // In \the\font and \fontname\font, \font denotes the current
             // font rather than a definition. Other constructed or indirect
             // operands remain beyond this ordinary-category source scan.
@@ -1468,7 +1513,7 @@ fn symbols_and_semantics(
                                 "\\the" | "\\fontname" | "\\hyphenchar" | "\\skewchar"
                             )
                     }))
-            && let Some(span) = macro_definition_target(&tree.tokens, source, mates, i, command)
+            && let Some(span) = macro_definition_target(&tree.tokens, source, mates, i, command, declaration)
         {
             definition_tokens.insert(span.start);
             let previous_is_global = tree.tokens[..i]
@@ -1494,17 +1539,34 @@ fn symbols_and_semantics(
                 scope,
                 0,
             );
-            if command == "\\newcommand" {
-                strict_new_macros.push(id);
+            if matches!(
+                command,
+                "\\newcommand" | "\\NewDocumentCommand" | "\\NewExpandableDocumentCommand"
+            ) {
+                strict_new_macros.push((id, command));
+            } else if matches!(
+                command,
+                "\\providecommand"
+                    | "\\ProvideDocumentCommand"
+                    | "\\ProvideExpandableDocumentCommand"
+            ) {
+                fallback_definitions.insert(id);
             }
         }
         if !in_body {
-            if matches!(
-                command,
-                "\\newenvironment" | "\\renewenvironment" | "\\provideenvironment"
-            ) && let Some((_, span)) = command_argument(source, token.span.end)
+            if let Some(declaration) = declaration.filter(|d| !d.is_command())
+                && let Some(open) = tree.tokens.get(declaration.name_index(
+                    &tree.tokens,
+                    source,
+                    skip_trivia(&tree.tokens, i + 1),
+                ))
+                && let Some((name, span, after)) = literal_argument(source, open.span.start)
+                && (!declaration.has_signature()
+                    || source.as_bytes().get(skip_raw_trivia(source, after)) == Some(&b'{'))
+                && !name.is_empty()
+                && !name.contains(['#', '$', '&', '^', '~'])
             {
-                add_symbol(
+                let id = add_symbol(
                     &mut tree.symbols,
                     SymbolKind::EnvironmentDefinition,
                     source,
@@ -1512,18 +1574,12 @@ fn symbols_and_semantics(
                     scopes[i],
                     0,
                 );
-            }
-            if matches!(command, "\\begin" | "\\end")
-                && let Some((_, span)) = command_argument(source, token.span.end)
-            {
-                add_symbol(
-                    &mut tree.symbols,
-                    SymbolKind::EnvironmentReference,
-                    source,
-                    span,
-                    scopes[i],
-                    0,
-                );
+                if matches!(
+                    command,
+                    "\\provideenvironment" | "\\ProvideDocumentEnvironment"
+                ) {
+                    fallback_definitions.insert(id);
+                }
             }
             if command == "\\label"
                 && let Some((_, span)) = command_argument(source, token.span.end)
@@ -1549,6 +1605,18 @@ fn symbols_and_semantics(
                     level,
                 );
             }
+        }
+        if matches!(command, "\\begin" | "\\end")
+            && let Some((_, span)) = command_argument(source, token.span.end)
+        {
+            add_symbol(
+                &mut tree.symbols,
+                SymbolKind::EnvironmentReference,
+                source,
+                span,
+                scopes[i],
+                0,
+            );
         }
         if matches!(
             command,
@@ -1660,31 +1728,23 @@ fn symbols_and_semantics(
                 }
                 tree.symbols[i].target = target;
             }
-            SymbolKind::EnvironmentReference => {
+            SymbolKind::EnvironmentReference | SymbolKind::MacroReference => {
+                let definitions = if symbol.kind == SymbolKind::EnvironmentReference {
+                    &environment_definitions
+                } else {
+                    &macro_definitions
+                };
                 let mut best = None;
-                if let Some(candidates) = environment_definitions.get(&symbol.name) {
+                if let Some(candidates) = definitions.get(&symbol.name) {
                     let before = candidates.partition_point(|&candidate_id| {
                         tree.symbols[candidate_id].span.start <= symbol.span.start
                     });
                     for &candidate_id in candidates[..before].iter().rev() {
                         if is_scope_ancestor(tree, tree.symbols[candidate_id].scope, symbol.scope) {
                             best = Some(candidate_id);
-                            break;
-                        }
-                    }
-                }
-                tree.symbols[i].target = best;
-            }
-            SymbolKind::MacroReference => {
-                let mut best = None;
-                if let Some(candidates) = macro_definitions.get(&symbol.name) {
-                    let before = candidates.partition_point(|&candidate_id| {
-                        tree.symbols[candidate_id].span.start <= symbol.span.start
-                    });
-                    for &candidate_id in candidates[..before].iter().rev() {
-                        if is_scope_ancestor(tree, tree.symbols[candidate_id].scope, symbol.scope) {
-                            best = Some(candidate_id);
-                            break;
+                            if !fallback_definitions.contains(&candidate_id) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -1709,7 +1769,7 @@ fn symbols_and_semantics(
         }
     }
     let mut seen_macros = HashSet::new();
-    for id in strict_new_macros {
+    for (id, command) in strict_new_macros {
         let symbol = &tree.symbols[id];
         if !seen_macros.insert((symbol.scope, symbol.name.clone())) {
             tree.diagnostics.push(diagnostic(
@@ -1717,7 +1777,7 @@ fn symbols_and_semantics(
                 Severity::Warning,
                 LintPolicy::DUPLICATE_COMMAND,
                 format!(
-                    "Duplicate \\newcommand definition for {} in this scope",
+                    "Duplicate {command} definition for {} in this scope",
                     symbol.name
                 ),
             ));

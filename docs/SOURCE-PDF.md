@@ -1594,6 +1594,11 @@ script or a math-only command. A paragraph ending or a vertical skip inside
 math can close the formula. The original token runs again after the shift,
 so a definition changed by `\everymath` or `\aftergroup` still takes effect.
 
+If a box or `\message` lacks its opening brace, recovery inserts the brace
+and reads the unexpected token as part of the body. For example,
+`\setbox0=\hbox tt}` keeps both letters even though the first `t` could
+have started the keyword `to`. Strict mode stops at the missing brace.
+
 A vertical skip inside an `\hbox` can close the box early. A misplaced
 `\hrule` instead produces an error and leaves the box open. If a leader box
 or rule lacks the required skip, the engine discards the leader and puts

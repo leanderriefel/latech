@@ -1131,23 +1131,6 @@ impl TexEngine<'_> {
             .amount)
     }
 
-    pub(super) fn dimension_condition(&mut self, origin: Origin) -> Result<bool, CompileError> {
-        let left = self.read_dimension(origin)?;
-        let relation = self.next_nonspace_expanded()?.ok_or_else(|| {
-            self.source_map
-                .error(origin, "missing dimension comparison relation")
-        })?;
-        let right = self.read_dimension(origin)?;
-        match relation.kind {
-            TexTokenKind::Character('<', CatCode::Other) => Ok(left < right),
-            TexTokenKind::Character('=', CatCode::Other) => Ok(left == right),
-            TexTokenKind::Character('>', CatCode::Other) => Ok(left > right),
-            _ => Err(self
-                .source_map
-                .error(relation.origin, "dimension comparison requires <, =, or >")),
-        }
-    }
-
     pub(super) fn read_measurement(
         &mut self,
         kind: RegisterKind,
@@ -1509,7 +1492,7 @@ impl TexEngine<'_> {
         origin: Origin,
         matches_catcode: impl Fn(CatCode) -> bool,
     ) -> Result<bool, CompileError> {
-        let mut consumed = Vec::with_capacity(keyword.len());
+        let mut consumed = Vec::new();
         for expected in keyword.chars() {
             let token = if consumed.is_empty() {
                 self.next_nonspace_expanded()?
@@ -1518,21 +1501,22 @@ impl TexEngine<'_> {
             };
             let Some(token) = token else {
                 if !consumed.is_empty() {
-                    self.back_replay(consumed, false, origin)?;
+                    self.back_list(consumed, origin)?;
                 }
                 return Ok(false);
             };
             let token = self.restore_token_alias(token);
             let matches = matches!(token.kind, TexTokenKind::Character(ch, catcode) if matches_catcode(catcode) && ch.eq_ignore_ascii_case(&expected));
-            if !matches && consumed.is_empty() {
+            if !matches {
+                // WEB scan_keyword backs up the mismatch separately from
+                // the matched prefix. Both must retain their input context.
                 self.unread(token);
+                if !consumed.is_empty() {
+                    self.back_list(consumed, origin)?;
+                }
                 return Ok(false);
             }
             consumed.push(token);
-            if !matches {
-                self.back_replay(consumed, false, origin)?;
-                return Ok(false);
-            }
         }
         Ok(true)
     }

@@ -288,14 +288,55 @@ impl TexEngine<'_> {
         match command {
             Command::Halign => self.start_source_alignment(Orientation::Halign, target),
             Command::Valign => self.start_source_alignment(Orientation::Valign, target),
-            Command::EndTemplate => self.finish_alignment_column(origin),
-            Command::Cr | Command::Crcr | Command::Span if !self.alignment_active() => {
-                self.recover_alignment_error(AlignmentError::Misplaced(command), origin)
+            Command::EndTemplate => self.finish_alignment_column(target),
+            Command::Cr | Command::Crcr | Command::Span => self.recover_alignment_delimiter(target),
+            Command::Noalign | Command::Omit => {
+                self.box_execution_boundary(origin)?;
+                self.recover_alignment_error(AlignmentError::Misplaced(target.kind), origin)
             }
-            _ => Err(self
-                .source_map
-                .error(origin, "misplaced TeX alignment command")),
         }
+    }
+
+    pub(super) fn recover_alignment_delimiter(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        let origin = token.origin;
+        self.box_execution_boundary(origin)?;
+        // A delimiter at depth zero already started its closing template in
+        // get_next. WEB retries a nearby delimiter after inserting one brace.
+        if self.alignment_active()
+            && matches!(self.alignments.raw_state, -2 | -1 | 1 | 2)
+            && self.runtime.active_error_recovery().is_some()
+        {
+            let (brace, category) = if self.alignments.raw_state < 0 {
+                ('{', CatCode::BeginGroup)
+            } else {
+                ('}', CatCode::EndGroup)
+            };
+            return self.insert_alignment_recovery(
+                token,
+                TexTokenKind::Character(brace, category),
+                AlignmentError::MissingBrace(brace),
+            );
+        }
+        let original = self.restore_token_alias(token);
+        self.recover_alignment_error(AlignmentError::Misplaced(original.kind), origin)
+    }
+
+    fn insert_alignment_recovery(
+        &mut self,
+        token: TexToken,
+        kind: TexTokenKind,
+        error: AlignmentError,
+    ) -> Result<(), CompileError> {
+        let origin = token.origin;
+        self.unread(token);
+        let frozen = matches!(kind, TexTokenKind::Control(_));
+        self.push_replay(vec![TexToken { kind, origin }], frozen, origin)?;
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
+        self.recover_alignment_error(error, origin)
     }
 
     fn start_source_alignment(
@@ -673,11 +714,12 @@ impl TexEngine<'_> {
             Rc::clone(&frame.columns[frame.column].prefix),
             frame.columns[frame.column].parameter,
         );
-        self.back_replay(vec![first], false, first.origin)?;
+        self.unread(first);
         self.push_alignment_template(id, tokens, true, definition, first.origin)
     }
 
-    fn finish_alignment_column(&mut self, origin: Origin) -> Result<(), CompileError> {
+    fn finish_alignment_column(&mut self, token: TexToken) -> Result<(), CompileError> {
+        let origin = token.origin;
         let frame = self.alignments.frames.last().ok_or_else(|| {
             self.source_map
                 .error(origin, "misplaced alignment template end")
@@ -697,6 +739,9 @@ impl TexEngine<'_> {
                 .last()
                 .is_none_or(|group| group.kind != GroupKind::Alignment)
         {
+            if self.recover_group_close(token, Some(GroupKind::Alignment))? {
+                return Ok(());
+            }
             return Err(self.source_map.error(
                 origin,
                 "unfinished group or math field in TeX alignment entry",
@@ -899,6 +944,20 @@ impl TexEngine<'_> {
         }
         let kind = self.groups.last().map(|group| group.kind);
         if kind == Some(GroupKind::Alignment) {
+            let original = self.original_token_alias(token).unwrap_or(token);
+            let backed_depth = self.alignments.raw_state - brace_change(original.kind);
+            if self.runtime.active_error_recovery().is_some()
+                && (-2..=0).contains(&backed_depth)
+                && self
+                    .alignments
+                    .frames
+                    .last()
+                    .is_some_and(|frame| frame.phase == Phase::Cell)
+            {
+                let cr = TexTokenKind::Control(self.intern("cr"));
+                self.insert_alignment_recovery(token, cr, AlignmentError::MissingCr)?;
+                return Ok(true);
+            }
             return Err(self.source_map.error(
                 token.origin,
                 "missing cr before the end of a TeX alignment row",
@@ -1137,14 +1196,56 @@ impl TexEngine<'_> {
         self.alignments.display.is_some()
     }
 
-    pub(super) fn prepare_alignment_display_token(
+    pub(super) fn prepare_alignment_token(
         &mut self,
         token: TexToken,
         frozen: bool,
     ) -> Result<bool, CompileError> {
-        if self.alignments.display.is_none() {
+        use super::boxes::{Command as BoxCommand, SemanticMode};
+
+        if self.alignment_display_waiting() {
+            return self.prepare_alignment_display_token(token, frozen);
+        }
+        if self.alignments.raw_state >= 0 || !self.alignment_active() {
             return Ok(false);
         }
+        // An inserted frozen \cr still needs align_error when a scanner has
+        // consumed a closing brace across the column boundary.
+        if self.is_recovery_control(token.kind, "cr") {
+            self.recover_alignment_delimiter(token)?;
+            return Ok(true);
+        }
+        if !frozen
+            && self.primitive_meaning(token.kind) == Some(Primitive::Box(BoxCommand::Par))
+            && matches!(
+                self.semantic_mode(),
+                SemanticMode::RestrictedHorizontal | SemanticMode::Horizontal
+            )
+            && self.runtime.active_error_recovery().is_some()
+        {
+            if self
+                .groups
+                .last()
+                .is_some_and(|g| g.kind == GroupKind::Alignment)
+            {
+                self.insert_alignment_recovery(
+                    token,
+                    TexTokenKind::Character('}', CatCode::EndGroup),
+                    AlignmentError::MissingGroupClose,
+                )?;
+            } else {
+                self.recover_group_close(token, None)?;
+            }
+            // WEB hmode+par_end calls end_graf even after off_save.
+        }
+        Ok(false)
+    }
+
+    fn prepare_alignment_display_token(
+        &mut self,
+        token: TexToken,
+        frozen: bool,
+    ) -> Result<bool, CompileError> {
         if matches!(token.kind, TexTokenKind::Space) {
             return Ok(true);
         }
@@ -1282,7 +1383,7 @@ impl TexEngine<'_> {
     }
 
     fn alignment_delimiter(&self, kind: TexTokenKind) -> Option<Delimiter> {
-        if self.is_recovery_control(kind, "cr") && self.scanning_preamble() {
+        if self.is_recovery_control(kind, "cr") {
             return Some(Delimiter::Row);
         }
         if self.alignment_category(kind, CatCode::AlignmentTab) {
@@ -1385,13 +1486,7 @@ impl TexEngine<'_> {
                 .source_map
                 .error(call, "alignment template input depth exceeded"));
         }
-        if let Some(token) = self.lookahead.take() {
-            self.frames.push(InputFrame::Replay {
-                tokens: Rc::from([token]),
-                index: 0,
-                frozen: self.lookahead_frozen,
-            });
-        }
+        self.back_up_lookahead();
         let label = match self
             .alignments
             .frames

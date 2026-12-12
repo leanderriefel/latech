@@ -193,6 +193,7 @@ const ILLEGAL_MODE_HELP: &str = concat!(
 
 pub(super) enum IntegerRangeError {
     SpaceFactor(i64),
+    PrevGraf(i64),
     Character(i64),
     MathCharacter(i64),
     FontScale(i64),
@@ -208,7 +209,10 @@ pub(super) enum DefinitionError {
 }
 
 pub(super) enum AlignmentError {
-    Misplaced(super::alignments::Command),
+    Misplaced(TexTokenKind),
+    MissingBrace(char),
+    MissingGroupClose,
+    MissingCr,
     MissingParameter,
     ExtraParameter,
     ExtraTab,
@@ -250,6 +254,7 @@ pub(super) enum MathError {
     DoubleSubscript,
     DoubleSuperscript,
     IllegalDiscretionary,
+    LastBox,
     ImproperDisplayAlignment,
     ImproperSetbox,
     MisplacedLimits,
@@ -433,6 +438,95 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_missing_endcsname(
+        &mut self,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            self.source_map.error(
+                token.origin,
+                format!(
+                    "{} cannot form a \\csname name",
+                    self.converted_token(
+                        self.original_token_alias(token).unwrap_or(token).kind,
+                        false,
+                        false
+                    )
+                ),
+            )
+        })?;
+        // The name just scanned must expand ahead of the offending token.
+        self.back_input(token)?;
+        self.diagnostic_frame = None;
+        self.diagnostic_backup = None;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Missing {}endcsname inserted", self.escape_prefix()),
+                help: "The control sequence marked <to be read again> should\nnot appear between \\csname and \\endcsname.",
+            },
+            recovery,
+            token.origin,
+        )
+    }
+
+    pub(super) fn recover_missing_relation(
+        &mut self,
+        kind: super::conditionals::Comparison,
+        token: TexToken,
+    ) -> Result<(), CompileError> {
+        use super::conditionals::Comparison;
+        let (name, strict) = match kind {
+            Comparison::Integer => ("ifnum", "\\ifnum requires <, =, or >"),
+            Comparison::Dimension => ("ifdim", "dimension comparison requires <, =, or >"),
+        };
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(token.origin, strict))?;
+        self.unread(token);
+        self.diagnostic_frame = None;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Missing = inserted for {}{name}", self.escape_prefix()),
+                help: "I was expecting to see `<', `=', or `>'. Didn't.",
+            },
+            recovery,
+            token.origin,
+        )
+    }
+
+    pub(super) fn recover_extra_delimiter(
+        &mut self,
+        delimiter: Primitive,
+        origin: Origin,
+        strict: &'static str,
+    ) -> Result<(), CompileError> {
+        let recovery = self
+            .runtime
+            .active_error_recovery()
+            .ok_or_else(|| self.source_map.error(origin, strict))?;
+        let name = match delimiter {
+            Primitive::Or => "or",
+            Primitive::Else => "else",
+            Primitive::Fi => "fi",
+            Primitive::Endcsname => "endcsname",
+            _ => unreachable!("expected a closing TeX delimiter"),
+        };
+        let help = if delimiter == Primitive::Endcsname {
+            "I'm ignoring this, since I wasn't doing a \\csname."
+        } else {
+            "I'm ignoring this; it doesn't match any \\if."
+        };
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!("Extra {}{name}", self.escape_prefix()),
+                help,
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_incomplete_conditional(
         &mut self,
         token: TexToken,
@@ -527,7 +621,7 @@ impl TexEngine<'_> {
         error: IntegerRangeError,
         origin: Origin,
     ) -> Result<(), CompileError> {
-        let (value, message, fail_fast, help) = match error {
+        let (value, message, fail_fast, help): (_, &str, _, _) = match error {
             IntegerRangeError::Character(value) => (
                 value,
                 "Bad character code",
@@ -545,6 +639,12 @@ impl TexEngine<'_> {
                 "Bad space factor",
                 "spacefactor must be 1..32767",
                 "I allow only values in the range 1..32767 here.",
+            ),
+            IntegerRangeError::PrevGraf(value) => (
+                value,
+                &format!("Bad {}prevgraf", self.escape_prefix()),
+                "prevgraf cannot be negative",
+                "I allow only nonnegative values here.",
             ),
             IntegerRangeError::FontScale(value) => (
                 value,
@@ -784,29 +884,57 @@ impl TexEngine<'_> {
                     "multiple parameter marks in TeX alignment template"
                 }
                 AlignmentError::ExtraTab => "extra tab or span in TeX alignment row",
-                AlignmentError::Misplaced(_) => "misplaced TeX alignment command",
+                AlignmentError::MissingCr => "missing cr before the end of a TeX alignment row",
+                AlignmentError::MissingGroupClose => "unfinished group in TeX alignment entry",
+                AlignmentError::Misplaced(_) | AlignmentError::MissingBrace(_) => {
+                    "misplaced TeX alignment command"
+                }
             };
             self.source_map.error(origin, message)
         })?;
         let (message, help) = match error {
-            AlignmentError::Misplaced(command) => {
-                let name = match command {
-                    super::alignments::Command::Cr => "cr",
-                    super::alignments::Command::Crcr => "crcr",
-                    super::alignments::Command::Span => "span",
-                    _ => unreachable!("not a delimiter"),
-                };
-                (
-                    format!("Misplaced {}{name}", self.escape_prefix()),
-                    concat!(
+            AlignmentError::Misplaced(kind) => {
+                use super::alignments::Command;
+                let help = match self.primitive_meaning(kind) {
+                    Some(Primitive::Alignment(Command::Noalign)) => concat!(
+                        "I expect to see \\noalign only after the \\cr of\n",
+                        "an alignment. Proceed, and I'll ignore this case.",
+                    ),
+                    Some(Primitive::Alignment(Command::Omit)) => concat!(
+                        "I expect to see \\omit only after tab marks or the \\cr of\n",
+                        "an alignment. Proceed, and I'll ignore this case.",
+                    ),
+                    _ if kind == TexTokenKind::Character('&', CatCode::AlignmentTab) => concat!(
+                        "I can't figure out why you would want to use a tab mark\n",
+                        "here. If you just want an ampersand, the remedy is\n",
+                        "simple: Just type `I\\&' now. But if some right brace\n",
+                        "up above has ended a previous alignment prematurely,\n",
+                        "you're probably due for more error messages, and you\n",
+                        "might try typing `S' now just to see what is salvageable.",
+                    ),
+                    _ => concat!(
                         "I can't figure out why you would want to use a tab mark\n",
                         "or \\cr or \\span just now. If something like a right brace\n",
                         "up above has ended a previous alignment prematurely,\n",
                         "you're probably due for more error messages, and you\n",
                         "might try typing `S' now just to see what is salvageable.",
                     ),
-                )
+                };
+                (format!("Misplaced {}", self.token_meaning(kind)?), help)
             }
+            AlignmentError::MissingGroupClose => ("Missing } inserted".into(), INSERTED_CLOSE_HELP),
+            AlignmentError::MissingCr => (
+                format!("Missing {}cr inserted", self.escape_prefix()),
+                "I'm guessing that you meant to end an alignment here.",
+            ),
+            AlignmentError::MissingBrace(brace) => (
+                format!("Missing {brace} inserted"),
+                concat!(
+                    "I've put in what seems to be necessary to fix\n",
+                    "the current column of the current alignment.\n",
+                    "Try to go on, since this might almost work.",
+                ),
+            ),
             AlignmentError::MissingParameter => (
                 "Missing # inserted in alignment preamble".into(),
                 concat!(
@@ -935,17 +1063,13 @@ impl TexEngine<'_> {
         )
     }
 
-    /// TeX substitutes an integer zero for \the and \showthe, but a
-    /// dimension of zero for numeric scans, so no extra unit is read.
-    pub(super) fn recover_improper_auxiliary(
-        &mut self,
+    pub(super) fn improper_auxiliary(
+        &self,
         token: TexToken,
-    ) -> Result<bool, CompileError> {
+    ) -> Option<(&'static str, ErrorRecovery)> {
         use super::boxes::{Command as BoxCommand, SemanticMode};
 
-        let Some(recovery) = self.runtime.active_error_recovery() else {
-            return Ok(false);
-        };
+        let recovery = self.runtime.active_error_recovery()?;
         let name = match self.primitive_meaning(token.kind) {
             Some(Primitive::Box(BoxCommand::Spacefactor))
                 if !matches!(
@@ -963,7 +1087,19 @@ impl TexEngine<'_> {
             {
                 "prevdepth"
             }
-            _ => return Ok(false),
+            _ => return None,
+        };
+        Some((name, recovery))
+    }
+
+    /// TeX substitutes an integer zero for \the and \showthe, but a
+    /// dimension of zero for numeric scans, so no extra unit is read.
+    pub(super) fn recover_improper_auxiliary(
+        &mut self,
+        token: TexToken,
+    ) -> Result<bool, CompileError> {
+        let Some((name, recovery)) = self.improper_auxiliary(token) else {
+            return Ok(false);
         };
         self.report_recovered_error(
             RecoverableError::BuiltIn {
@@ -1139,6 +1275,32 @@ impl TexEngine<'_> {
         )
     }
 
+    pub(super) fn recover_incompatible_unbox(
+        &mut self,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+            let message = if self.in_source_math() {
+                "a nonvoid box cannot be unpacked in TeX math mode"
+            } else {
+                "cannot unpack a box into a list of the other axis"
+            };
+            self.source_map.error(origin, message)
+        })?;
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: "Incompatible list can't be unboxed".into(),
+                help: concat!(
+                    "Sorry, Pandora. (You sneaky devil.)\n",
+                    "I refuse to unbox an \\hbox in vertical mode or vice versa.\n",
+                    "And I can't open any boxes in math mode.",
+                ),
+            },
+            recovery,
+            origin,
+        )
+    }
+
     pub(super) fn recover_page_removal(
         &mut self,
         command: Primitive,
@@ -1303,10 +1465,12 @@ impl TexEngine<'_> {
         frozen: Option<i64>,
         origin: Origin,
     ) -> Result<(), CompileError> {
+        let recovery = self.runtime.active_error_recovery();
         let (message, help) = match frozen {
             Some(frozen) => (
                 format!(
-                    "Incompatible magnification ({assigned}); the previous value will be retained ({frozen})"
+                    "Incompatible magnification ({assigned});{} the previous value will be retained ({frozen})",
+                    if recovery.is_some() { "\n" } else { "" }
                 ),
                 INCOMPATIBLE_MAG_HELP,
             ),
@@ -1315,10 +1479,9 @@ impl TexEngine<'_> {
                 FONT_SCALE_HELP,
             ),
         };
-        let recovery = self
-            .runtime
-            .active_error_recovery()
-            .ok_or_else(|| self.source_map.error(origin, message.clone()))?;
+        let Some(recovery) = recovery else {
+            return Err(self.source_map.error(origin, message));
+        };
         self.report_recovered_error(
             RecoverableError::BuiltIn { message, help },
             recovery,
@@ -1416,6 +1579,30 @@ impl TexEngine<'_> {
                     super::dimensions::print_scaled(size),
                 ),
                 help: FONT_AT_SIZE_HELP,
+            },
+            recovery,
+            origin,
+        )
+    }
+
+    pub(super) fn report_font_parameter_error(
+        &mut self,
+        id: u16,
+        recovery: ErrorRecovery,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        self.report_recovered_error(
+            RecoverableError::BuiltIn {
+                message: format!(
+                    "Font {}{} has only {} fontdimen parameters",
+                    self.escape_prefix(),
+                    self.font_identifier(id),
+                    self.source_font_parameter_count(id),
+                ),
+                help: concat!(
+                    "To increase the number of font parameters, you must\n",
+                    "use \\fontdimen immediately after the \\font is loaded.",
+                ),
             },
             recovery,
             origin,
@@ -1566,6 +1753,14 @@ impl TexEngine<'_> {
             MathError::DoubleSuperscript => (
                 "Double superscript".into(),
                 "I treat `x^1^2' essentially like `x^1{}^2'.",
+            ),
+            MathError::LastBox => (
+                format!(
+                    "You can't use `{}lastbox' in {} mode",
+                    self.escape_prefix(),
+                    self.semantic_mode().name(),
+                ),
+                "Sorry; this \\lastbox will be void.",
             ),
             MathError::IllegalDiscretionary => (
                 format!("Illegal math {}discretionary", self.escape_prefix()),
@@ -1896,6 +2091,10 @@ impl TexEngine<'_> {
                     && let Some(colon) = meaning.find("macro:")
                 {
                     meaning.insert(colon + "macro:".len(), '\n');
+                } else if !self.raw_noexpand
+                    && self.primitive_meaning(token.kind) == Some(super::alignments::END_TEMPLATE)
+                {
+                    meaning.push('\n');
                 }
                 text.push_str(&meaning);
             }

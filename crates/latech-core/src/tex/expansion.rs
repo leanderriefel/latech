@@ -414,6 +414,9 @@ impl TexEngine<'_> {
                 text
             }
             Some(Meaning::Primitive(Primitive::NoexpandRelax)) => format!("{escape}relax"),
+            Some(Meaning::Primitive(super::alignments::END_TEMPLATE)) => {
+                format!("{escape}outer endtemplate:")
+            }
             Some(Meaning::Primitive(primitive)) => {
                 let id = self
                     .primitive_labels
