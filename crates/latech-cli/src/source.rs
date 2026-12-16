@@ -15,6 +15,8 @@ use std::{
     rc::Rc,
 };
 
+mod auxiliary_cache;
+use auxiliary_cache::Cache;
 mod build;
 mod passes;
 use passes::Passes;
@@ -618,7 +620,34 @@ fn run_job(
             )
         })
         .transpose()?;
+    let cache_started = timings.then(std::time::Instant::now);
+    let mut cache = Cache::open(&config, &source, initialized.as_ref(), job_clock);
+    if let (Some(cache), Some(init), Some(clock)) = (&cache, &initialized, job_clock)
+        && let Some(hit) = cache.try_hit(&config, &source, init, clock, &files, cache_started)
+    {
+        hit.passes.report()?;
+        config.diagnostics(&hit.provider, &hit.job.map, None);
+        super::publish_outputs(
+            hit.outputs,
+            &hit.job.map,
+            Some(latech_host::PrimaryOutput::Last(&hit.painted.pdf)),
+        )?;
+        return finish(
+            &config,
+            &hit.job,
+            hit.number,
+            true,
+            hit.painted.pdf.len(),
+            &format!("{} mapped font instance(s), ", hit.painted.mapped_fonts),
+            hit.render_started.zip(build_started),
+        );
+    }
     let mut passes = Passes::new(&config, &files)?;
+    if cache.is_some()
+        && let Some(passes) = &mut passes
+    {
+        passes.observe_bibliography(false);
+    }
     let mut next_pass = None;
     let mut number = 0;
     // This literal only schedules a checkpoint. Its category codes and meaning
@@ -648,24 +677,33 @@ fn run_job(
         // An auxiliary input can first appear on pass two. On a mismatch,
         // record the fresh execution so the next pass can use its state.
         let checkpoint = capture_at.filter(|_| number == 1 || preamble.is_some());
+        let resume = preamble
+            .as_ref()
+            .is_some_and(|(_, inputs)| inputs.matches(provider));
+        let trace = Cache::trace(cache.as_ref(), resume);
+        let mut observed;
+        let input: &mut dyn latech_core::InputProvider = if cache.is_some() {
+            observed = trace.provider(provider);
+            &mut observed
+        } else {
+            provider
+        };
         let mut recording;
-        let mut engine = if let Some((state, inputs)) = &preamble
-            && inputs.matches(provider)
-        {
+        let mut engine = if resume && let Some((state, _)) = &preamble {
             if let Some(started) = started {
                 eprintln!(
                     "Pass {number} validated preamble inputs in {:.2} ms",
                     started.elapsed().as_secs_f64() * 1000.
                 );
             }
-            state.resume(provider)
+            state.resume(input)
         } else {
             drop(preamble.take());
             let input: &mut dyn latech_core::InputProvider = if checkpoint.is_some() {
-                recording = journal.record(provider);
+                recording = journal.record(input);
                 &mut recording
             } else {
-                provider
+                input
             };
             let mut engine = if let Some(init) = &initialized {
                 match init.format.start_job_with_source(source.clone(), input) {
@@ -697,6 +735,9 @@ fn run_job(
             engine.enable_source_typesetting()?;
             if let Some(offset) = checkpoint {
                 engine.capture_preamble_at(offset, |point| {
+                    if let Some(cache) = &mut cache {
+                        cache.checkpoint(&trace);
+                    }
                     let inputs = journal.finish();
                     let state = inputs.as_ref().and_then(|_| point.capture());
                     if let Some(started) = started {
@@ -726,6 +767,8 @@ fn run_job(
                 started.elapsed().as_secs_f64() * 1000.
             );
         }
+        let repeatable = !engine.read_automatic_seed();
+        let timestamp = engine.read_creation_date();
         if let Some(init) = &initialized {
             job.diagnostics += init.diagnostics;
             if number == 1 {
@@ -746,10 +789,16 @@ fn run_job(
             if !passes.stable(number, &job.map.generated_files)? {
                 drop(engine);
                 let initialization = include_initialization(&mut job.map, initialized.as_ref());
+                if let Some(entry) = &mut cache
+                    && (!repeatable || entry.intermediate(trace, &job.map, timestamp).is_none())
+                {
+                    cache = None;
+                }
                 next_pass =
                     Some(passes.advance(&files, &mut job.map, &config.output, initialization)?);
                 continue;
             }
+            passes.report()?;
         }
         let render_started = timings.then(std::time::Instant::now);
         let (bytes, font_summary) = match &config.target {
@@ -782,7 +831,7 @@ fn run_job(
                     &render_data,
                     paint,
                     provider,
-                    LocalFiles::read_pdf_resource,
+                    |files, map, resource, limit| trace.pdf(files, map, resource, limit),
                 );
                 config.diagnostics(provider, &job.map, None);
                 let painted = match painted {
@@ -826,42 +875,75 @@ fn run_job(
             &job.map,
             Some(latech_host::PrimaryOutput::Last(&bytes)),
         )?;
-        if let (Some(render), Some(build)) = (render_started, build_started) {
-            eprintln!(
-                "Render and publish in {:.2} ms, build total {:.2} ms",
-                render.elapsed().as_secs_f64() * 1000.,
-                build.elapsed().as_secs_f64() * 1000.
-            );
-        }
-        if config.build && !config.verbose {
-            let pages = job.pages.pages().len();
-            println!(
-                "Wrote {} ({} {}, {} {}).",
-                config.output.display(),
-                pages,
-                if pages == 1 { "page" } else { "pages" },
-                number,
-                if number == 1 { "pass" } else { "passes" }
-            );
-        } else {
-            if passes.is_some() {
-                let unit = if number == 1 { "pass" } else { "passes" };
-                println!("Auxiliary files stable after {number} {unit}.");
+        if repeatable && let (Some(cache), Some(passes)) = (cache, passes.as_ref()) {
+            let start = timings.then(std::time::Instant::now);
+            if cache
+                .save(number, trace, passes, &job.map, timestamp)
+                .is_some()
+                && let Some(start) = start
+            {
+                eprintln!(
+                    "Build cache saved in {:.2} ms",
+                    start.elapsed().as_secs_f64() * 1000.
+                );
             }
-            println!(
-                "Compiled {} executed source page(s) to {} ({} bytes; {font_summary}{} paragraph(s), {} line(s), {} generated file(s))",
-                job.pages.pages().len(),
-                config.output.display(),
-                bytes.len(),
-                job.paragraphs.paragraphs,
-                job.paragraphs.lines,
-                job.map.generated_files.len()
-            );
         }
-        return Ok(if job.diagnostics == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
+        return finish(
+            &config,
+            &job,
+            number,
+            passes.is_some(),
+            bytes.len(),
+            &font_summary,
+            render_started.zip(build_started),
+        );
     }
+}
+
+fn finish(
+    config: &Config,
+    job: &latech_pdf::SourceExecution,
+    number: usize,
+    multiple: bool,
+    byte_len: usize,
+    font_summary: &str,
+    timings: Option<(std::time::Instant, std::time::Instant)>,
+) -> Result<ExitCode, Box<dyn Error>> {
+    if let Some((render, build)) = timings {
+        eprintln!(
+            "Render and publish in {:.2} ms, build total {:.2} ms",
+            render.elapsed().as_secs_f64() * 1000.,
+            build.elapsed().as_secs_f64() * 1000.
+        );
+    }
+    if config.build && !config.verbose {
+        let pages = job.pages.pages().len();
+        println!(
+            "Wrote {} ({} {}, {} {}).",
+            config.output.display(),
+            pages,
+            if pages == 1 { "page" } else { "pages" },
+            number,
+            if number == 1 { "pass" } else { "passes" }
+        );
+    } else {
+        if multiple {
+            let unit = if number == 1 { "pass" } else { "passes" };
+            println!("Auxiliary files stable after {number} {unit}.");
+        }
+        println!(
+            "Compiled {} executed source page(s) to {} ({} bytes; {font_summary}{} paragraph(s), {} line(s), {} generated file(s))",
+            job.pages.pages().len(),
+            config.output.display(),
+            byte_len,
+            job.paragraphs.paragraphs,
+            job.paragraphs.lines,
+            job.map.generated_files.len()
+        );
+    }
+    Ok(if job.diagnostics == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }

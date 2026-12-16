@@ -66,8 +66,8 @@ to move it. An empty value disables disk caching. Keep this location private.
 On a multi-pass `latech build`, Latech can resume the TeX interpreter
 near `\begin{document}`. The literal text suggests where to take the
 snapshot. TeX still processes every token under the active category codes.
-All passes share a single UTC job clock. No project state is saved to disk
-or shared with another build.
+All passes share a single UTC job clock. By default, project state
+stays in memory for the duration of one build.
 
 Before each resume, Latech checks earlier input requests in order against
 the new pass. These include unsuccessful lookups, file contents or sizes
@@ -85,6 +85,38 @@ times on stderr. A "validated preamble inputs" line means the pass reused
 a snapshot. The preamble and validation times are part of the pass time.
 The total includes intermediate work such as BibTeX and excludes process
 startup and shutdown.
+
+### Reuse stable auxiliary files across builds
+
+On Linux, set `LATECH_BUILD_CACHE=1` to let `latech build` save project
+state in the `build` directory under the private cache root. Use a
+directory you own. Entries contain intermediate file contents, input paths,
+and dependency digests. Treat them as private project data. The directory
+uses mode 0700 and files use 0600. Up to 64 entries of 8 MiB each can
+coexist. A new job can replace an older entry in the same slot.
+
+Latech saves an entry after an ordinary multi-pass build converges and
+publishes its PDF. It records each pass's generated files, including
+earlier files that TeX did not rewrite. A later build checks the source,
+format, options, roots, input bytes, unsuccessful lookups, file probes,
+output permissions, and original disk state. It repeats automatic BibTeX
+work with the current inputs. A hit still executes TeX and renders a new
+PDF. The generated set must match the saved result. If validation or
+execution fails, Latech starts again with the original inputs. The cache
+never publishes intermediate files. The reported pass count and
+`--max-passes` use the ordinary build's convergence count.
+
+The cache requires the same UTC date and minute. If TeX reads
+`\pdfcreationdate` or `\creationdate`, the second must also match.
+The stock LaTeX kernel can read this timestamp in `\everyjob`, even if
+the document displays no date. Such builds usually miss with a running
+clock. Reading an automatic random seed disables reuse.
+
+Use `LATECH_TIMINGS=1` to see validation time and actual execution count.
+An empty `LATECH_CACHE_DIR` disables the cache. Latech also bypasses it
+for `--fresh`, explicit `--bibtex`, interaction overrides, the dvips
+backend, and jobs outside the recording limits. Other commands, browser
+compilation, and the language server do not use this cache.
 
 ### References and bibliography
 

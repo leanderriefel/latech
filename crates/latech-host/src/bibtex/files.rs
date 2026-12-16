@@ -53,6 +53,7 @@ pub fn write_bibliography(job: FileJob<'_>) -> io::Result<Publication> {
         &lookup,
         None,
         job.min_crossrefs,
+        &mut |_, _, _| {},
     )?;
     let log_path = job.auxiliary.with_extension("blg");
     let log = (log_path.as_path(), prepared.log.as_slice());
@@ -79,6 +80,16 @@ pub fn prepare_bibliography(
     overlays: &LocalFiles,
     min_crossrefs: usize,
 ) -> io::Result<PreparedBibliography> {
+    prepare_bibliography_observed(auxiliary, lookup, overlays, min_crossrefs, |_, _, _| {})
+}
+
+pub fn prepare_bibliography_observed(
+    auxiliary: &Path,
+    lookup: &BibliographyLookup,
+    overlays: &LocalFiles,
+    min_crossrefs: usize,
+    mut observe: impl FnMut(&OsStr, &Path, &[u8]),
+) -> io::Result<PreparedBibliography> {
     let name = auxiliary
         .file_name()
         .ok_or_else(|| io::Error::other("AUX path has no filename"))?;
@@ -86,7 +97,14 @@ pub fn prepare_bibliography(
         Some((path, _)) => path.clone(),
         None => fs::canonicalize(auxiliary)?,
     };
-    prepare(&path, name, lookup, Some(overlays), min_crossrefs)
+    prepare(
+        &path,
+        name,
+        lookup,
+        Some(overlays),
+        min_crossrefs,
+        &mut observe,
+    )
 }
 
 /// Detect database requests in the current job's AUX tree. A citation or a
@@ -133,6 +151,7 @@ pub fn bibliography_requested(
         lookup: &lookup,
         overlays: Some(overlays),
         inputs: HashSet::new(),
+        observe: &mut |_, _, _| {},
     };
     let main = files.open(path, path.as_os_str(), Kind::Aux, MAX_INPUT_BYTES)?;
     let mut requested = false;
@@ -147,12 +166,15 @@ pub fn bibliography_requested(
     Ok(requested)
 }
 
+type Observe<'a> = dyn FnMut(&OsStr, &Path, &[u8]) + 'a;
+
 fn prepare(
     path: &Path,
     name: &OsStr,
     lookup: &BibliographyLookup,
     overlays: Option<&LocalFiles>,
     min_crossrefs: usize,
+    observe: &mut Observe<'_>,
 ) -> io::Result<PreparedBibliography> {
     let root = path
         .parent()
@@ -161,6 +183,7 @@ fn prepare(
         root,
         lookup,
         overlays,
+        observe,
         inputs: lookup.index_paths().map(Path::to_path_buf).collect(),
     };
     let main = files.open(path, name, Kind::Aux, MAX_INPUT_BYTES)?;
@@ -183,6 +206,7 @@ struct Files<'a> {
     lookup: &'a BibliographyLookup,
     overlays: Option<&'a LocalFiles>,
     inputs: HashSet<PathBuf>,
+    observe: &'a mut Observe<'a>,
 }
 
 impl Files<'_> {
@@ -218,7 +242,9 @@ impl Files<'_> {
                     path.display()
                 )));
             }
-            InputFile::new(path, text.as_bytes()[..text.len().min(limit + 1)].to_vec())
+            let bytes = &text.as_bytes()[..text.len().min(limit + 1)];
+            (self.observe)(name, path, bytes);
+            InputFile::new(path, bytes.to_vec())
         } else {
             self.inputs.insert(path.to_owned());
             require_regular_file(path)?;
@@ -226,6 +252,7 @@ impl Files<'_> {
             fs::File::open(path)?
                 .take(limit as u64 + 1)
                 .read_to_end(&mut bytes)?;
+            (self.observe)(name, path, &bytes);
             InputFile::new(path, bytes)
         };
         Ok(input.with_name(name.as_encoded_bytes()))

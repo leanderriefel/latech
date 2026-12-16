@@ -1,0 +1,411 @@
+#![cfg(target_os = "linux")]
+
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+const PAGE: &str = r"\shipout\hbox{\vrule width 1pt height 4pt}\end";
+const WRITE: &str = r"\immediate\openout1=main.aux
+\immediate\write1{hello}
+\immediate\closeout1";
+
+struct Project(PathBuf);
+impl Drop for Project {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+impl Project {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "latech-aux-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        let project = Self(path);
+        project.write("init.tex", r"\catcode123=1 \catcode125=2 \dump");
+        assert!(
+            project
+                .command()
+                .args(["make-format", "init.tex", "-o", "init.ltf"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        project.document(WRITE);
+        project
+    }
+    fn write(&self, path: &str, data: &str) {
+        fs::write(self.0.join(path), data).unwrap();
+    }
+    fn document(&self, text: &str) {
+        self.write("main.tex", &format!("{text}\n{PAGE}\n"));
+    }
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_latech"));
+        command
+            .current_dir(&self.0)
+            .env_remove("LATECH_TEXLIVE_ROOT")
+            .env_remove("LATECH_TIMINGS")
+            .env_remove("LATECH_BUILD_CACHE")
+            .env("PATH", "")
+            .env("LATECH_CACHE_DIR", self.0.join("cache"));
+        command
+    }
+    fn build(&self) -> Command {
+        let mut command = self.command();
+        command.args(["build", "main.tex", "--format", "init.ltf"]);
+        command
+    }
+    fn timed(&self, args: &[&str]) -> Output {
+        self.build()
+            .env("LATECH_BUILD_CACHE", "1")
+            .env("LATECH_TIMINGS", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn run(&self, args: &[&str], expected: &str) {
+        let output = self.timed(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stderr.contains(expected),
+            "{stderr}"
+        );
+    }
+    fn hit(&self) {
+        // A wall-clock minute can tick between invocations.
+        let mut result = self.timed(&[]);
+        if String::from_utf8_lossy(&result.stderr).contains("Build cache saved") {
+            result = self.timed(&[]);
+        }
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            result.status.success()
+                && stderr.contains("Build cache hit, 1 execution")
+                && !stderr.contains("Pass 2 execution"),
+            "{stderr}"
+        );
+    }
+    fn entries(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.0.join("cache/build"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path())
+            .collect()
+    }
+}
+
+#[test]
+fn hit_reexecutes_once_preserves_messages_and_carries_unwritten_files() {
+    let project = Project::new();
+    project.document(&format!(
+        r"\message{{Warning: visible}}
+\openin0=gen.fd
+\ifeof0
+\immediate\openout1=gen.fd
+\immediate\write1{{carry}}
+\immediate\closeout1
+\fi
+\closein0
+{WRITE}"
+    ));
+    let normal = project.build().output().unwrap();
+    assert!(normal.status.success());
+    assert!(project.entries().is_empty());
+    let pdf = fs::read(project.0.join("main.pdf")).unwrap();
+    project.run(&[], "Build cache saved");
+    let entries = project.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        entries[0]
+            .parent()
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let bytes = fs::read(&entries[0]).unwrap();
+    for text in ["hello\n", "carry\n"] {
+        assert!(bytes.windows(text.len()).any(|w| w == text.as_bytes()));
+    }
+    project.hit();
+    fs::remove_file(project.0.join("main.pdf")).unwrap();
+    let warm = project
+        .build()
+        .env("LATECH_BUILD_CACHE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(normal, warm);
+    assert_eq!(pdf, fs::read(project.0.join("main.pdf")).unwrap());
+    assert!(!project.0.join("main.aux").exists());
+    assert!(!project.0.join("gen.fd").exists());
+}
+
+#[test]
+fn replay_rechecks_every_lookup_and_the_initial_disk_state() {
+    let p = Project::new();
+    p.write("included.tex", r"\def\answer{a}");
+    let body = format!("\\input included.tex\n\\openin0=absent.tex\n\\closein0\n{WRITE}");
+    p.document(&body);
+    p.run(&[], "Build cache saved");
+    p.hit();
+    let file = p.0.join("included.tex");
+    let mtime = file.metadata().unwrap().modified().unwrap();
+    p.write("included.tex", r"\def\answer{b}");
+    fs::File::open(file).unwrap().set_modified(mtime).unwrap();
+    p.run(&[], "Pass 2 execution");
+    p.write("absent.tex", "present");
+    p.run(&[], "Pass 2 execution");
+    p.write("main.aux", "existing");
+    p.run(&[], "Pass 2 execution");
+    p.hit();
+    p.write("main.aux", "modified");
+    p.run(&[], "Pass 2 execution");
+    p.document(&format!("\\relax\n{body}"));
+    p.run(&[], "Pass 2 execution");
+    p.run(&["-I", "."], "Pass 2 execution");
+    assert_eq!(
+        fs::read_to_string(p.0.join("main.aux")).unwrap(),
+        "modified"
+    );
+}
+
+#[test]
+fn invalid_entries_are_silent_misses() {
+    let p = Project::new();
+    p.run(&[], "Build cache saved");
+    let path = p.entries().pop().unwrap();
+    let original = fs::read(&path).unwrap();
+    for index in [0, 6, original.len() - 1] {
+        let mut damaged = original.clone();
+        damaged[index] ^= 1;
+        if index < 8 {
+            let end = damaged.len() - 32;
+            let checksum = sha256::digest(&damaged[..end]);
+            damaged[end..].copy_from_slice(&checksum);
+        }
+        fs::write(&path, damaged).unwrap();
+        p.run(&[], "Pass 2 execution");
+    }
+    fs::write(&path, &original[..original.len() / 2]).unwrap();
+    p.run(&[], "Pass 2 execution");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    p.run(&[], "Pass 2 execution");
+    p.hit();
+}
+
+#[test]
+fn pass_limits_and_failed_publication_never_commit_a_seed() {
+    let p = Project::new();
+    p.document(
+        r"\openin0=main.aux
+\ifeof0 \def\result{a}\else \def\result{b}\fi
+\closein0
+\immediate\openout1=main.aux
+\immediate\write1{\result}
+\immediate\closeout1",
+    );
+    let args = ["--max-passes", "2"];
+    let normal = p.build().args(args).output().unwrap();
+    assert!(!normal.status.success());
+    assert!(String::from_utf8_lossy(&normal.stderr).contains("did not stabilize"));
+    let limited = || {
+        p.build()
+            .env("LATECH_BUILD_CACHE", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(normal, limited());
+    assert!(p.entries().is_empty());
+    assert!(!p.timed(&["-o", "missing/main.pdf"]).status.success());
+    assert!(p.entries().is_empty());
+    p.run(&[], "Pass 3 execution");
+    p.hit();
+    let previous = fs::read(p.0.join("main.pdf")).unwrap();
+    assert_eq!(normal, limited());
+    assert_eq!(previous, fs::read(p.0.join("main.pdf")).unwrap());
+}
+
+#[test]
+fn output_permissions_are_current_and_cached_files_are_never_published() {
+    let p = Project::new();
+    p.write("data.tex", r"\relax");
+    p.document(&format!(
+        "\\input data.tex\n{}",
+        WRITE.replace("main.aux", "data.tex")
+    ));
+    let args = ["--managed-output", "data.tex"];
+    p.run(&args, "Build cache saved");
+    let ordinary = p.build().output().unwrap();
+    assert!(!ordinary.status.success());
+    assert_eq!(
+        ordinary,
+        p.build().env("LATECH_BUILD_CACHE", "1").output().unwrap()
+    );
+    assert_eq!(fs::read_to_string(p.0.join("data.tex")).unwrap(), r"\relax");
+    fs::rename(p.0.join("data.tex"), p.0.join("protected.tex")).unwrap();
+    symlink("protected.tex", p.0.join("data.tex")).unwrap();
+    assert!(!p.timed(&args).status.success());
+    assert_eq!(
+        fs::read_to_string(p.0.join("protected.tex")).unwrap(),
+        r"\relax"
+    );
+}
+
+#[test]
+fn volatile_inputs_and_disabled_cache_are_not_reused() {
+    let p = Project::new();
+    for input in [
+        r"\message{\the\randomseed}\setrandomseed 4",
+        r"\message{\uniformdeviate100}",
+    ] {
+        p.document(&format!("{input}\n{WRITE}"));
+        p.run(&[], "Pass 2 execution");
+        assert!(p.entries().is_empty());
+    }
+    p.document(WRITE);
+    assert!(
+        p.build()
+            .env("LATECH_CACHE_DIR", "")
+            .env("LATECH_BUILD_CACHE", "1")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(p.entries().is_empty());
+}
+
+#[test]
+fn full_timestamp_changes_invalidate_an_otherwise_identical_fixed_point() {
+    let p = Project::new();
+    p.document(&format!("\\message{{Warning: \\pdfcreationdate}}\n{WRITE}"));
+    p.run(&[], "Build cache saved");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    p.run(&[], "Pass 2 execution");
+}
+
+#[test]
+fn failed_speculation_discards_the_seed_and_restarts_from_disk() {
+    let p = Project::new();
+    p.run(&[], "Build cache saved");
+    let path = p.entries().pop().unwrap();
+    let mut entry = fs::read(&path).unwrap();
+    let index = entry
+        .windows(6)
+        .position(|bytes| bytes == b"hello\n")
+        .unwrap();
+    entry[index..index + 5].copy_from_slice(b"world");
+    let end = entry.len() - 32;
+    let checksum = sha256::digest(&entry[..end]);
+    entry[end..].copy_from_slice(&checksum);
+    fs::write(&path, entry).unwrap();
+    let result = p.timed(&[]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success()
+            && stderr.contains("Pass 2 execution")
+            && !stderr.contains("Build cache hit"),
+        "{stderr}"
+    );
+    p.hit();
+    assert!(!p.0.join("main.aux").exists());
+}
+
+#[path = "../src/source/auxiliary_cache/sha256.rs"]
+mod sha256;
+
+#[test]
+fn earlier_pass_inputs_and_format_identity_are_required() {
+    let p = Project::new();
+    p.write("first.tex", r"\def\answer{a}");
+    p.document(&format!(
+        r"\openin0=main.aux
+\ifeof0 \input first.tex \fi
+\closein0
+{WRITE}"
+    ));
+    p.run(&[], "Build cache saved");
+    p.hit();
+    p.write("first.tex", r"\def\answer{b}");
+    p.run(&[], "Pass 2 execution");
+    p.hit();
+    p.write("init.tex", r"\catcode123=1 \catcode125=2 \def\a{a}\dump");
+    assert!(
+        p.command()
+            .args(["make-format", "init.tex", "-o", "init.ltf"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    p.run(&[], "Pass 2 execution");
+}
+
+#[test]
+fn oscillating_auxiliary_output_never_becomes_a_seed() {
+    let p = Project::new();
+    p.document(
+        r"\count0=0
+\openin0=main.aux
+\ifeof0 \else \input main.aux \fi
+\closein0
+\immediate\openout1=main.aux
+\ifnum\count0=0
+\immediate\write1{\string\count0=1}
+\else
+\immediate\write1{\string\count0=0}
+\fi
+\immediate\closeout1",
+    );
+    let ordinary = p.build().output().unwrap();
+    assert!(!ordinary.status.success());
+    assert!(String::from_utf8_lossy(&ordinary.stderr).contains("did not stabilize"));
+    assert_eq!(
+        ordinary,
+        p.build().env("LATECH_BUILD_CACHE", "1").output().unwrap()
+    );
+    assert!(p.entries().is_empty());
+}
+
+#[test]
+fn size_only_probe_validates_content_and_private_entry_permissions() {
+    let p = Project::new();
+    p.write("size.bin", "first");
+    p.document(&format!(
+        r"\message{{Warning: \pdffilesize{{size.bin}}}}
+{WRITE}"
+    ));
+    p.run(&[], "Build cache saved");
+    p.hit();
+    p.write("size.bin", "other");
+    p.run(&[], "Pass 2 execution");
+    p.hit();
+    let path = p.entries().pop().unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    p.run(&[], "Pass 2 execution");
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    p.hit();
+}

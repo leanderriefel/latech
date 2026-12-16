@@ -1,9 +1,10 @@
-use super::{Config, same_path};
+use super::{Config, auxiliary_cache::BibInputs, same_path};
 use latech_core::{GeneratedFile, InputSnapshot, SourceMap, SourceText};
 use latech_host::{
     BuildInputs, LocalFiles, ValidatedOutputs,
     bibtex::{
-        BibliographyLookup, JobStatus, Severity, bibliography_requested, prepare_bibliography,
+        BibliographyLookup, JobStatus, Severity, bibliography_requested,
+        prepare_bibliography_observed,
     },
 };
 use latech_pdf::SourcePasses;
@@ -47,6 +48,8 @@ struct Bibliography<'a> {
     outputs: Vec<InputSnapshot>,
     warnings: Vec<String>,
     messages: Vec<Vec<u8>>,
+    pending: Option<Vec<String>>,
+    observations: BibInputs,
 }
 
 enum Mode {
@@ -79,6 +82,8 @@ impl<'a> Passes<'a> {
                 outputs: Vec::new(),
                 warnings: Vec::new(),
                 messages: Vec::new(),
+                pending: None,
+                observations: BibInputs::default(),
             })
         } else {
             None
@@ -88,6 +93,19 @@ impl<'a> Passes<'a> {
             inputs,
             bibliography,
         }))
+    }
+
+    pub fn observe_bibliography(&mut self, speculative: bool) {
+        if let Some(bib) = &mut self.bibliography {
+            bib.observations = BibInputs::recording();
+            if speculative {
+                bib.pending = Some(Vec::new());
+            }
+        }
+    }
+
+    pub fn bibliography_inputs(&self) -> Option<&[u8]> {
+        self.bibliography.as_ref()?.observations.bytes()
     }
 
     pub fn effective(&self, files: &[GeneratedFile]) -> Vec<GeneratedFile> {
@@ -103,14 +121,20 @@ impl<'a> Passes<'a> {
         {
             return Ok(false);
         }
-        let stable = self.state.stable(number, files, same_path)?;
-        if stable && let Some(bib) = &self.bibliography {
+        self.state.stable(number, files, same_path)
+    }
+
+    pub fn report(&self) -> Result<(), String> {
+        if let Some(bib) = &self.bibliography {
+            for notice in bib.pending.iter().flatten() {
+                eprintln!("{notice}");
+            }
             for warning in &bib.warnings {
                 eprintln!("{warning}");
             }
             write_messages(&bib.messages).map_err(|error| error.to_string())?;
         }
-        Ok(stable)
+        Ok(())
     }
 
     pub fn validate(
@@ -171,13 +195,22 @@ impl Bibliography<'_> {
         BibliographyLookup::new(&config.roots, &trees)
     }
 
-    fn supplied(auxiliary: &Path, inputs: &mut BuildInputs) -> Result<bool, Box<dyn Error>> {
+    fn supplied(
+        auxiliary: &Path,
+        inputs: &mut BuildInputs,
+        pending: &mut Option<Vec<String>>,
+    ) -> Result<bool, Box<dyn Error>> {
         let bbl = auxiliary.with_extension("bbl");
         let filename = bbl.file_name().unwrap_or_default().to_string_lossy();
         match std::fs::metadata(&bbl) {
             Ok(info) if info.is_file() => {
                 inputs.protect(&bbl)?;
-                eprintln!("Using existing bibliography {filename}. Use --bibtex to regenerate it.");
+                notice(
+                    pending,
+                    format!(
+                        "Using existing bibliography {filename}. Use --bibtex to regenerate it."
+                    ),
+                );
                 Ok(true)
             }
             Ok(_) => Err(format!("expected a bibliography file at {}", bbl.display()).into()),
@@ -213,7 +246,7 @@ impl Bibliography<'_> {
                 if let Some(lookup) = lookup {
                     lookup
                 } else {
-                    if Self::supplied(&self.auxiliary, inputs)? {
+                    if Self::supplied(&self.auxiliary, inputs, &mut self.pending)? {
                         self.mode = Mode::Supplied;
                         return Ok(());
                     }
@@ -222,12 +255,21 @@ impl Bibliography<'_> {
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy();
-                    eprintln!("Running BibTeX in memory for {filename}.");
+                    notice(
+                        &mut self.pending,
+                        format!("Running BibTeX in memory for {filename}."),
+                    );
                     lookup.insert(Self::lookup(config)?)
                 }
             }
         };
-        let prepared = prepare_bibliography(&self.auxiliary, lookup, next, 2)?;
+        let prepared =
+            prepare_bibliography_observed(&self.auxiliary, lookup, next, 2, |name, path, data| {
+                self.observations.input(name, path, data);
+            })?;
+        if self.pending.is_some() && prepared.status != JobStatus::Success {
+            return Err("bibliography processing failed".into());
+        }
         let automatic = matches!(self.mode, Mode::Automatic(_));
         let defer = self.config.build && prepared.status == JobStatus::Success;
         for diagnostic in prepared.diagnostics {
@@ -254,7 +296,7 @@ impl Bibliography<'_> {
             if defer && diagnostic.severity == Severity::Warning {
                 self.warnings.push(text);
             } else {
-                eprintln!("{text}");
+                notice(&mut self.pending, text);
             }
         }
         if self.config.verbose {
@@ -274,6 +316,7 @@ impl Bibliography<'_> {
         self.outputs.clear();
         for (extension, bytes) in [("bbl", bbl), ("blg", prepared.log)] {
             let path = self.auxiliary.with_extension(extension);
+            self.observations.input(extension.as_ref(), &path, &bytes);
             let text = SourceText::from_bytes(bytes)?;
             next.overlay_source_text(&path, text.clone())?;
             if automatic {
@@ -289,5 +332,13 @@ impl Bibliography<'_> {
             });
         }
         Ok(())
+    }
+}
+
+fn notice(pending: &mut Option<Vec<String>>, message: String) {
+    if let Some(pending) = pending {
+        pending.push(message);
+    } else {
+        eprintln!("{message}");
     }
 }

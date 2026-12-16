@@ -5,7 +5,7 @@ mod lookup;
 
 pub use files::{
     FileJob, PreparedBibliography, Publication, bibliography_requested, prepare_bibliography,
-    write_bibliography,
+    prepare_bibliography_observed, write_bibliography,
 };
 pub use latech_core::bibtex::{
     AuxPlan, DatabaseName, Diagnostic, Entry, EntryIndex, IndexedEntry, InputFile, JobStatus,

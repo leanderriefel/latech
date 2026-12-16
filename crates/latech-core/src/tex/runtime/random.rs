@@ -40,6 +40,10 @@ impl JobRandom {
         }
     }
 
+    pub(super) fn read_automatic_seed(&self) -> bool {
+        self.source.get() == SeedSource::AutomaticRead
+    }
+
     pub(super) fn seed(&self) -> i64 {
         if self.source.get() == SeedSource::Automatic {
             self.source.set(SeedSource::AutomaticRead);

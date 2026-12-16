@@ -304,6 +304,7 @@ pub(super) struct State {
     // This timestamp is job metadata, independent from mutable TeX registers.
     // The creation date retains the precision and zone supplied by the host.
     creation_date: String,
+    read_creation_date: bool,
     clock_values: [i64; 4],
     random: random::JobRandom,
 }
@@ -329,6 +330,7 @@ impl Default for State {
             code_limits: TexCodeLimits::default(),
             error_recovery: None,
             creation_date,
+            read_creation_date: false,
             clock_values,
             random: random::JobRandom::with_seed(seed),
         }
@@ -372,6 +374,7 @@ impl State {
             code_limits: self.code_limits,
             error_recovery: self.error_recovery,
             creation_date: self.creation_date.clone(),
+            read_creation_date: self.read_creation_date,
             clock_values: self.clock_values,
             random: self.random.clone_for_preamble(|| Self::default().random)?,
         })
@@ -471,6 +474,16 @@ impl TexEngine<'_> {
         self.runtime.interaction_mode = mode;
         self.runtime.error_recovery = Some(ErrorRecovery::default());
         Ok(())
+    }
+
+    /// An automatic read stays observable even after an explicit reseed.
+    pub fn read_automatic_seed(&self) -> bool {
+        self.runtime.random.read_automatic_seed()
+    }
+
+    /// The timestamp includes seconds, unlike the four civil clock registers.
+    pub fn read_creation_date(&self) -> bool {
+        self.runtime.read_creation_date
     }
 
     pub fn set_job_clock(&mut self, clock: crate::JobClock) {
@@ -792,7 +805,10 @@ impl TexEngine<'_> {
                 let value = self.runtime.random.uniform(bound);
                 return self.push_decimal(value, origin);
             }
-            Command::Creationdate => self.runtime.creation_date.clone(),
+            Command::Creationdate => {
+                self.runtime.read_creation_date = true;
+                self.runtime.creation_date.clone()
+            }
             // This identifies the e-TeX language target, including the 2.6
             // directional paragraph and hyphenation behavior. It belongs to
             // the executing engine, independently of the format's capture date.
