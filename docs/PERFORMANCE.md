@@ -6,6 +6,27 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Raw TeX frame advancement on 2026-12-16
+
+Raw frame advancement is unified across body/argument/replay/token-list frames,
+uncommon transitions are isolated out of line, and scanner-context cloning is
+deferred until error recovery. Outer validation paths were trimmed in step
+with the scanner tests. The accepted change is `68a3d75`, merged as `e73e814`.
+
+Seven alternating pinned release pairs against `6d3f48f` gave cycles/token
+savings: kernel capture 223.54→208.06 (-7.76%, 5/5), primitive-heavy
+302.69→279.20 (-9.39%, 7/7), rain-gauge 234.61→223.05 (-5.69%, 6/7),
+research-paper 221.21→208.30 (-5.65%, 7/7) and charging-slides 227.12→209.59
+(-8.77%, 7/7). Macro-heavy (0.93%, 5/7) and scanner-only (-0.98%, 2/7) were
+inconclusive. Kernel setup fell 32.73→30.43 s (14.26→15.34 million tokens/s);
+warm full-process paired wall savings were 4.75%, 3.48% and 9.49%, and an
+independent research-paper repeat confirmed -2.36% wall across 7/7 pairs.
+All 4,902 differential cases matched (errors, traces, origins, recovery,
+cancellation), fixed-clock kernel capture matched 466,881,287 tokens with
+payload SHA-256 `d154fe2e…`, and nine rendered pages/PDFs/AUX/stdout/stderr
+matched. Remaining kernel limiter is `next_raw` at 34.34% of samples plus 3.77%
+in argument entry; physical source scanning is under 0.3%.
+
 ## Parallel Type 1 PDF stream compression on 2026-12-16
 
 PDF serialization now compresses independent Type 1 font program streams on up
