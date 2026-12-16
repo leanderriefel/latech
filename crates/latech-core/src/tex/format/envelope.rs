@@ -210,7 +210,7 @@ fn checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
     let mut b = 0u64;
     for bytes in [&start[..CHECKSUM_OFFSET + head.len()], rest] {
         let (blocks, tail) = bytes.as_chunks::<16>();
-        for block in blocks {
+        let mut mix = |block: &[u8; 16]| {
             let (lo, hi) = lanes(block);
             a = (a ^ lo)
                 .rotate_left(27)
@@ -222,6 +222,16 @@ fn checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
                 .wrapping_add(a)
                 .wrapping_mul(5)
                 .wrapping_add(0x38495ab5);
+        };
+        // Expose independent lane multiplies while keeping the hash updates in order.
+        let (groups, rest) = blocks.as_chunks::<8>();
+        for group in groups {
+            for block in group {
+                mix(block);
+            }
+        }
+        for block in rest {
+            mix(block);
         }
         if !tail.is_empty() {
             let mut last = [0; 16];
@@ -262,3 +272,6 @@ fn legacy_checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
     output[8..].copy_from_slice(&b.to_le_bytes());
     output
 }
+
+#[cfg(test)]
+mod tests;

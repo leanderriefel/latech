@@ -353,6 +353,7 @@ pub(crate) struct Decoder<'a> {
     tokens: Vec<Option<Rc<[TexToken]>>>,
     token_kinds: Vec<Option<Rc<[TexTokenKind]>>>,
     bodies: Vec<Option<Rc<[BodyItem]>>>,
+    body_scratch: Vec<BodyItem>,
     macros: Vec<Option<Rc<Macro>>>,
     texts: Vec<Option<Rc<str>>>,
     source_texts: Vec<Option<crate::SourceText>>,
@@ -375,6 +376,7 @@ impl<'a> Decoder<'a> {
             tokens: Vec::new(),
             token_kinds: Vec::new(),
             bodies: Vec::new(),
+            body_scratch: Vec::new(),
             macros: Vec::new(),
             texts: Vec::new(),
             source_texts: Vec::new(),
@@ -400,17 +402,19 @@ impl<'a> Decoder<'a> {
     pub(crate) fn fail<T>(&self, message: &str) -> Result<T> {
         Err(format!("native format at byte {}: {message}", self.cursor))
     }
+    #[cold]
+    fn short_read<T>(&self, count: usize) -> Result<T> {
+        if self.cursor.checked_add(count).is_none() {
+            return Err("native format byte offset overflow".into());
+        }
+        self.fail("truncated data")
+    }
     #[inline(always)]
     pub(crate) fn raw(&mut self, count: usize) -> Result<&'a [u8]> {
-        let end = self
-            .cursor
-            .checked_add(count)
-            .ok_or("native format byte offset overflow")?;
-        let value = self
-            .bytes
-            .get(self.cursor..end)
-            .ok_or_else(|| format!("native format at byte {}: truncated data", self.cursor))?;
-        self.cursor = end;
+        let Some(value) = self.bytes[self.cursor..].get(..count) else {
+            return self.short_read(count);
+        };
+        self.cursor += count;
         Ok(value)
     }
     #[inline]
@@ -445,8 +449,11 @@ impl<'a> Decoder<'a> {
     }
     #[inline]
     pub(crate) fn usize(&mut self) -> Result<usize> {
-        usize::try_from(self.u64()?)
-            .map_err(|_| "native format integer exceeds address space".into())
+        Self::address(self.u64()?)
+    }
+    #[inline]
+    fn address(value: u64) -> Result<usize> {
+        usize::try_from(value).map_err(|_| "native format integer exceeds address space".into())
     }
     #[inline]
     pub(crate) fn bool(&mut self) -> Result<bool> {
@@ -503,12 +510,15 @@ impl<'a> Decoder<'a> {
         Ok(Rc::new(value))
     }
     pub(crate) fn vector<T>(&mut self, count: usize) -> Result<Vec<T>> {
+        self.reserve_vector(Vec::new(), count)
+    }
+    fn reserve_vector<T>(&mut self, mut value: Vec<T>, count: usize) -> Result<Vec<T>> {
         self.claim(
             count
                 .checked_mul(size_of::<T>().max(1))
                 .ok_or("native format vector allocation overflow")?,
         )?;
-        let mut value = Vec::new();
+        value.clear();
         value
             .try_reserve_exact(count)
             .map_err(|_| "could not allocate decoded native format vector")?;
@@ -552,15 +562,20 @@ impl<'a> Decoder<'a> {
     }
     #[inline]
     pub(crate) fn raw_origin(&mut self) -> Result<Origin> {
-        let span = Span {
-            start: self.usize()?,
-            end: self.usize()?,
+        let (start, end, id) = if let Some(bytes) = self.bytes[self.cursor..].first_chunk::<20>() {
+            let start = u64::from_le_bytes(bytes[..8].try_into().expect("fixed length"));
+            let end = u64::from_le_bytes(bytes[8..16].try_into().expect("fixed length"));
+            let id = u32::from_le_bytes(bytes[16..].try_into().expect("fixed length"));
+            self.cursor += bytes.len();
+            (Self::address(start)?, Self::address(end)?, id)
+        } else {
+            // Preserve the first incomplete field's offset on truncated input.
+            (self.usize()?, self.usize()?, self.u32()?)
         };
-        let expansion = match self.u32()? {
-            u32::MAX => None,
-            id => Some(id),
-        };
-        Ok(Origin { span, expansion })
+        Ok(Origin {
+            span: Span { start, end },
+            expansion: (id != u32::MAX).then_some(id),
+        })
     }
     #[inline]
     pub(crate) fn validate_origin(&self, value: Origin) -> Result<()> {
@@ -635,6 +650,7 @@ impl<'a> Decoder<'a> {
         }
         Ok(((value >> 1) as usize, new))
     }
+    #[inline]
     pub(crate) fn token_kind(&mut self) -> Result<TexTokenKind> {
         Ok(match self.u8()? {
             0 => {
@@ -657,6 +673,7 @@ impl<'a> Decoder<'a> {
             _ => return self.fail("invalid token kind"),
         })
     }
+    #[inline]
     pub(crate) fn token(&mut self) -> Result<TexToken> {
         Ok(TexToken {
             kind: self.token_kind()?,
@@ -851,14 +868,18 @@ impl<'a> Decoder<'a> {
         Ok(tokens)
     }
 
-    fn body(&mut self) -> Result<Rc<[BodyItem]>> {
+    fn body(&mut self) -> Result<(Rc<[BodyItem]>, u16)> {
         let (id, new) = self.shared_header()?;
         if !new {
-            return shared_get(&self.bodies, id);
+            let body = shared_get(&self.bodies, id)?;
+            let usage = Macro::parameter_usage(&body);
+            return Ok((body, usage));
         }
         shared_start(&mut self.bodies, id)?;
         let count = self.count(MAX_COLLECTION, 2)?;
-        let mut body = self.vector(count)?;
+        let scratch = std::mem::take(&mut self.body_scratch);
+        let mut body = self.reserve_vector(scratch, count)?;
+        let mut usage = 0;
         for _ in 0..count {
             body.push(match self.u8()? {
                 0 => BodyItem::Token(self.token()?),
@@ -867,6 +888,7 @@ impl<'a> Decoder<'a> {
                     if parameter >= 9 {
                         return self.fail("invalid macro body parameter");
                     }
+                    usage |= 1 << parameter;
                     BodyItem::Parameter(parameter)
                 }
                 _ => return self.fail("invalid macro body tag"),
@@ -877,9 +899,13 @@ impl<'a> Decoder<'a> {
                 .checked_mul(size_of::<BodyItem>())
                 .ok_or("native format body allocation overflow")?,
         )?;
-        let body: Rc<[BodyItem]> = body.into();
-        self.bodies[id] = Some(Rc::clone(&body));
-        Ok(body)
+        let result = Rc::from(body.as_slice());
+        // Charge every body in full, but only retain scratch for small macros.
+        if body.capacity() <= 1024 {
+            self.body_scratch = body;
+        }
+        self.bodies[id] = Some(Rc::clone(&result));
+        Ok((result, usage))
     }
 
     fn macro_definition(&mut self) -> Result<Rc<Macro>> {
@@ -918,12 +944,8 @@ impl<'a> Decoder<'a> {
             delimiters.push(self.token_kinds()?);
         }
         let long = self.bool()?;
-        let body = self.body()?;
-        if used_parameters != Macro::parameter_usage(&body)
-            || body
-                .iter()
-                .any(|item| matches!(item, BodyItem::Parameter(parameter) if *parameter >= params))
-        {
+        let (body, usage) = self.body()?;
+        if used_parameters != usage || usage >> params != 0 {
             return self.fail("inconsistent macro body parameter usage");
         }
         let definition = self.origin()?;
