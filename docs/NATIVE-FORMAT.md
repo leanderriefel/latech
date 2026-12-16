@@ -269,6 +269,18 @@ register. Opcode 529 adds expandable `\pdfpageref`. The object numbers it
 reserves apply to the current job. Opcodes 530–532 encode
 `\pdfinterwordspaceon`, `\pdfinterwordspaceoff` and `\pdffakespace`.
 The space switch starts off for each new job.
+Optional profile 3 opcodes 533–536 encode `\pdfescapestring`,
+`\pdfescapename`, `\pdfescapehex` and `\pdfunescapehex` in that order.
+They expand a braced token list like `\special` and convert it through
+TeX's token-string printing. `\pdfescapehex` writes uppercase hexadecimal
+bytes; `\pdfunescapehex` ignores non-hex bytes, accepts either case and
+pads an odd trailing digit with a zero low nibble. `\pdfescapename` drops
+NUL and escapes control, high or PDF-name delimiter bytes as `#XX`;
+`\pdfescapestring` escapes parentheses/backslash and writes three-digit
+octal escapes outside printable ASCII. Output bytes become category-12
+tokens, except byte 0x20 becomes a space token. Converted input bytes and
+output are limited to 1 MiB. Aliases and redefinitions survive a dump;
+recapture older formats to add these bindings.
 
 When an older snapshot lacks both a primitive label and a saved binding,
 the reader adds the raw space commands and `\pdfmajorversion`. It also

@@ -28,6 +28,10 @@ pub(super) enum Command {
     LastMatch,
     LeftMarginKern,
     RightMarginKern,
+    EscapeString,
+    EscapeName,
+    EscapeHex,
+    UnescapeHex,
 }
 
 #[derive(Clone)]
@@ -81,6 +85,10 @@ impl TexEngine<'_> {
             Command::Md5 => self.expand_md5(origin),
             Command::Match => self.expand_pdf_match(origin),
             Command::LastMatch => self.expand_pdf_last_match(origin),
+            Command::EscapeString
+            | Command::EscapeName
+            | Command::EscapeHex
+            | Command::UnescapeHex => self.expand_pdf_string_conversion(command, origin),
             Command::Strcmp => {
                 let first = self.utility_string(origin, StringArgument::Utility)?;
                 let second = self.utility_string(origin, StringArgument::Utility)?;
@@ -177,8 +185,12 @@ impl TexEngine<'_> {
         }
     }
 
-    fn pdf_match_bytes(&mut self, origin: Origin) -> Result<Vec<u8>, CompileError> {
-        let tokens = self.scan_braced_whatsit_tokens(origin, "\\pdfmatch", MAX_STRING_BYTES)?;
+    fn expanded_whatsit_bytes(
+        &mut self,
+        origin: Origin,
+        context: &str,
+    ) -> Result<Vec<u8>, CompileError> {
+        let tokens = self.scan_braced_whatsit_tokens(origin, context, MAX_STRING_BYTES)?;
         self.whatsit_bytes(&tokens, origin)
     }
 
@@ -190,8 +202,8 @@ impl TexEngine<'_> {
         } else {
             10
         };
-        let pattern = self.pdf_match_bytes(origin)?;
-        let subject = self.pdf_match_bytes(origin)?;
+        let pattern = self.expanded_whatsit_bytes(origin, "\\pdfmatch")?;
+        let subject = self.expanded_whatsit_bytes(origin, "\\pdfmatch")?;
         let result = match pdfmatch::find(&pattern, &subject, icase, slots) {
             Ok(found) => {
                 self.last_pdf_match = found.map(|captures| PdfMatch { subject, captures });
@@ -224,18 +236,39 @@ impl TexEngine<'_> {
             Some((start as i64, &matched.subject[start..end]))
         });
         let (offset, text) = capture.unwrap_or((-1, &[]));
-        let tokens = format!("{offset}->")
-            .bytes()
-            .chain(text.iter().copied())
-            .map(|byte| TexToken {
-                kind: if byte == b' ' {
-                    TexTokenKind::Space
-                } else {
-                    TexTokenKind::Character(char::from(byte), CatCode::Other)
-                },
-                origin,
-            })
-            .collect();
+        let tokens = byte_tokens(
+            format!("{offset}->").bytes().chain(text.iter().copied()),
+            origin,
+        );
+        self.push_replay(tokens, false, origin)
+    }
+
+    fn expand_pdf_string_conversion(
+        &mut self,
+        command: Command,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let context = match command {
+            Command::EscapeString => "\\pdfescapestring",
+            Command::EscapeName => "\\pdfescapename",
+            Command::EscapeHex => "\\pdfescapehex",
+            Command::UnescapeHex => "\\pdfunescapehex",
+            _ => unreachable!("not a PDF string conversion"),
+        };
+        let input = self.expanded_whatsit_bytes(origin, context)?;
+        let output = match command {
+            Command::EscapeString => escape_pdf_string(&input),
+            Command::EscapeName => escape_pdf_name(&input),
+            Command::EscapeHex => escape_hex(&input),
+            Command::UnescapeHex => unescape_hex(&input),
+            _ => unreachable!("not a PDF string conversion"),
+        };
+        if output.len() > MAX_STRING_BYTES {
+            return Err(self
+                .source_map
+                .error(origin, "utility string exceeds 1 MiB"));
+        }
+        let tokens = byte_tokens(output, origin);
         self.push_replay(tokens, false, origin)
     }
 
@@ -321,4 +354,96 @@ impl TexEngine<'_> {
         }
         Ok(text)
     }
+}
+
+fn byte_tokens(bytes: impl IntoIterator<Item = u8>, origin: Origin) -> Vec<TexToken> {
+    bytes
+        .into_iter()
+        .map(|byte| TexToken {
+            kind: if byte == b' ' {
+                TexTokenKind::Space
+            } else {
+                TexTokenKind::Character(char::from(byte), CatCode::Other)
+            },
+            origin,
+        })
+        .collect()
+}
+
+fn push_hex_byte(output: &mut Vec<u8>, byte: u8) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    output.push(HEX[usize::from(byte >> 4)]);
+    output.push(HEX[usize::from(byte & 15)]);
+}
+
+fn escape_pdf_string(input: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    for &byte in input {
+        if !(b'!'..=b'~').contains(&byte) {
+            output.push(b'\\');
+            output.push(b'0' + ((byte >> 6) & 7));
+            output.push(b'0' + ((byte >> 3) & 7));
+            output.push(b'0' + (byte & 7));
+        } else {
+            if matches!(byte, b'(' | b')' | b'\\') {
+                output.push(b'\\');
+            }
+            output.push(byte);
+        }
+    }
+    output
+}
+
+fn escape_pdf_name(input: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    for &byte in input {
+        if byte == 0 {
+            continue;
+        }
+        if (1..=32).contains(&byte)
+            || byte >= 127
+            || matches!(
+                byte,
+                b'#' | b'%' | b'(' | b')' | b'/' | b'<' | b'>' | b'[' | b']' | b'{' | b'}'
+            )
+        {
+            output.push(b'#');
+            push_hex_byte(&mut output, byte);
+        } else {
+            output.push(byte);
+        }
+    }
+    output
+}
+
+fn escape_hex(input: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(input.len().saturating_mul(2));
+    for &byte in input {
+        push_hex_byte(&mut output, byte);
+    }
+    output
+}
+
+fn unescape_hex(input: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut high = None;
+    for &byte in input {
+        let Some(nibble) = (match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if let Some(high) = high.take() {
+            output.push((high << 4) | nibble);
+        } else {
+            high = Some(nibble);
+        }
+    }
+    if let Some(high) = high {
+        output.push(high << 4);
+    }
+    output
 }

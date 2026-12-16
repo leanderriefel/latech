@@ -199,7 +199,26 @@ const PDFTEX_PARAGRAPH_COMMANDS: [(&str, Primitive); 2] = [
     ("partokenname", Primitive::Runtime(Command::ParTokenName)),
 ];
 
-pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 13] = [
+const PDFTEX_STRING_CONVERSIONS: [(&str, Primitive); 4] = [
+    (
+        "pdfescapestring",
+        Primitive::Utility(super::utilities::Command::EscapeString),
+    ),
+    (
+        "pdfescapename",
+        Primitive::Utility(super::utilities::Command::EscapeName),
+    ),
+    (
+        "pdfescapehex",
+        Primitive::Utility(super::utilities::Command::EscapeHex),
+    ),
+    (
+        "pdfunescapehex",
+        Primitive::Utility(super::utilities::Command::UnescapeHex),
+    ),
+];
+
+pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 14] = [
     &PDFTEX_COMPARISONS,
     &PDFTEX_FORMS,
     &PDFTEX_OBJECTS,
@@ -224,6 +243,7 @@ pub(super) const PDFTEX_EXTENSIONS: [&[(&str, Primitive)]; 13] = [
         "pdfpageref",
         Primitive::Utility(super::utilities::Command::PageRef),
     )],
+    &PDFTEX_STRING_CONVERSIONS,
 ];
 
 pub(super) fn pdftex_primitives() -> impl Iterator<Item = (&'static str, Primitive)> {

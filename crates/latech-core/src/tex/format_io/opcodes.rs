@@ -872,4 +872,8 @@ pub(super) const CATALOGUE: &[(u32, Primitive)] = &[
         Primitive::PdfGraphics(PdfGraphicsCommand::InterwordSpace(false)),
     ),
     (532, Primitive::PdfGraphics(PdfGraphicsCommand::FakeSpace)),
+    (533, Primitive::Utility(UtilityCommand::EscapeString)),
+    (534, Primitive::Utility(UtilityCommand::EscapeName)),
+    (535, Primitive::Utility(UtilityCommand::EscapeHex)),
+    (536, Primitive::Utility(UtilityCommand::UnescapeHex)),
 ];

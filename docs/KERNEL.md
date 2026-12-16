@@ -63,7 +63,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | EOF hooks and rescanning | Scoped `\everyeof` runs once at natural physical or `\scantokens` EOF. Rescanned lines use live catcodes and `\endlinechar` with a synthetic source span linked to the call site. Forced physical EOF and terminal document checks suppress hooks. |
 | Job metadata | Scoped year/month/day/time, expanded `\jobname`, frozen creation-date aliases, disabled shell-capability query, and experimental e-TeX compatibility metadata; validated host clocks can reproduce jobs |
 | Source formats | Explicit INITEX dump capture, [versioned native snapshots](NATIVE-FORMAT.md), independent restored jobs and one-time `\everyjob` |
-| String/file utilities | `\strcmp` and `\pdfstrcmp` compare expanded strings. `\filesize` and `\pdffilesize` query file byte lengths. `\mdfivesum` and `\pdfmdfivesum` hash expanded strings or raw file bytes. |
+| String/file utilities | `\strcmp` and `\pdfstrcmp` compare expanded strings. `\filesize` and `\pdffilesize` query file byte lengths. `\mdfivesum` and `\pdfmdfivesum` hash expanded strings or raw file bytes. With pdfTeX compatibility, `\pdfescapestring`, `\pdfescapename`, `\pdfescapehex` and `\pdfunescapehex` convert expanded token lists to escaped bytes. |
 | Fonts | `\font` with design size / `at` / `scaled`, stable font tokens, scoped selectors, `\fontname`, `\fontdimen`, `\hyphenchar`, `\skewchar`, and scoped defaults; native TFM loading and exact TeX fixed-point scaling; `\iffontchar` and `\fontcharwd` / `\fontcharht` / `\fontchardp` / `\fontcharic` inspect source TFM characters |
 | Source math | Scoped family fonts, inline/display groups and hooks, paragraph/display continuation, equation numbers, encoded atoms, styles, mu spacing, scripts, TFM math ligatures/kerns, operators/limits, all six infix fractions, radicals, math accents, scoped left/right/middle fences, variable delimiter chains/recipes, shifted boxed fields, all four executed math-choice bodies and axis-centered internal vertical lists; remaining constructs reject explicitly |
 | Boxes | Scoped `\setbox`, `\newbox`, destructive `\box`, independent-header `\copy`, `\wd`/`\ht`/`\dp` and box conditions; restricted `\hbox`/`\vbox`/`\vtop`, natural / `to` / `spread` packing |
@@ -776,6 +776,21 @@ code 12. The braced string is fully expanded and printed with TeX's
 string conversion rules. Classic-byte mode hashes the resulting bytes
 including NUL. Unicode mode encodes the string as UTF-8 and hashes the
 prefix before the first NUL. Expanded strings are limited to 1 MiB.
+
+With pdfTeX compatibility, the four string conversions expand a braced
+token list like `\special` and convert control sequences and characters with
+TeX's current escape character. `\pdfescapehex` emits uppercase two-digit
+hexadecimal bytes. `\pdfunescapehex` ignores non-hex bytes, accepts either
+hex case and pads an odd trailing digit with a zero low nibble.
+`\pdfescapename` drops NUL and escapes bytes outside 33–126 plus `#`, `%`,
+`(`, `)`, `/`, `<`, `>`, `[`, `]`, `{` and `}` as `#XX`.
+`\pdfescapestring` escapes `(`, `)` and `\` and writes three-digit octal
+escapes for bytes outside 33–126. Classic-byte tokens retain their byte
+values; Unicode scalars above U+00FF use the same UTF-8 byte conversion as
+specials. Output bytes become category-12 tokens, except byte 0x20 becomes a
+space token. Converted input bytes and output are each limited to 1 MiB.
+These primitives are available only when pdfTeX compatibility was enabled or
+restored from a saved format.
 
 An optional case-insensitive `file` keyword selects raw file input. Both
 modes end the filename at the first NUL. Classic-byte mode strips double

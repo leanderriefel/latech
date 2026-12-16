@@ -592,6 +592,20 @@ Explicit links in repeated leaders follow each painted copy. Two probes
 differ from pdfTeX, which repeated oversized rectangles in those examples.
 Limits are 8,191 rectangles per page, 65,535 per job and 16 MiB for targets.
 
+## Escape PDF strings and names
+
+With `--pdftex-compat` or a format captured with it, `\pdfescapestring`,
+`\pdfescapename`, `\pdfescapehex` and `\pdfunescapehex` convert expanded
+token lists like `\special`. `\pdfescapehex` emits uppercase hexadecimal
+bytes. `\pdfunescapehex` ignores non-hex bytes, accepts either case and pads
+an odd trailing digit with a zero low nibble. `\pdfescapename` drops NUL and
+escapes bytes outside 33–126 plus the PDF name delimiters as `#XX`.
+`\pdfescapestring` escapes `(`, `)` and `\` and writes three-digit octal
+escapes for bytes outside 33–126. Classic-byte tokens retain their byte
+values; output bytes become category-12 tokens, except byte 0x20 becomes a
+space token. Converted input bytes and output are each limited to 1 MiB.
+Recapture older formats to add the bindings.
+
 ## Add PDF objects and page resources
 
 `\pdfpageref 2` expands to the source object number for physical page 2,
