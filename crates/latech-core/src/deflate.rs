@@ -72,10 +72,7 @@ pub(crate) fn inflate_zlib(
     }
     let window = 1 << ((cmf >> 4) + 8);
     let mut bits = Bits::new(deflate);
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(initial_capacity)
-        .map_err(|_| InflateError::Allocation)?;
+    let mut output = OutputBuffer::new(initial_capacity, limit)?;
     let mut fixed = None;
     loop {
         let last = bits.read(1)? != 0;
@@ -87,16 +84,16 @@ pub(crate) fn inflate_zlib(
                     return Err(InflateError::Invalid("invalid stored DEFLATE block length"));
                 }
                 let length = usize::from(length);
-                reserve_output(&mut output, length, limit)?;
-                output.extend_from_slice(bits.aligned(length)?);
+                output.ensure(length)?;
+                output.append(bits.aligned(length)?);
             }
             1 => {
                 let (literals, distances) = fixed.get_or_insert_with(Huffman::fixed);
-                decode_block(&mut bits, literals, distances, &mut output, limit, window)?;
+                decode_block(&mut bits, literals, distances, &mut output, window)?;
             }
             2 => {
                 let (literals, distances) = dynamic_codes(&mut bits)?;
-                decode_block(&mut bits, &literals, &distances, &mut output, limit, window)?;
+                decode_block(&mut bits, &literals, &distances, &mut output, window)?;
             }
             _ => return Err(InflateError::Invalid("reserved DEFLATE block type")),
         }
@@ -105,55 +102,119 @@ pub(crate) fn inflate_zlib(
         }
     }
 
-    if output.len() < size.minimum {
+    if output.position < size.minimum {
         return Err(InflateError::Short);
     }
     let expected_checksum = u32::from_be_bytes(*bits.aligned(4)?.first_chunk().ok_or(TRUNCATED)?);
-    if adler32(&output) != expected_checksum {
+    if adler32(&output.bytes[..output.position]) != expected_checksum {
         return Err(InflateError::Checksum);
     }
     if !allow_trailing && bits.offset != deflate.len() {
         return Err(InflateError::Invalid("trailing bytes after zlib stream"));
     }
-    Ok(output)
+    let mut bytes = output.bytes;
+    bytes.truncate(output.position);
+    Ok(bytes)
 }
 
-#[inline]
-fn reserve_output(
-    output: &mut Vec<u8>,
-    additional: usize,
+struct OutputBuffer {
+    bytes: Vec<u8>,
+    position: usize,
     limit: usize,
-) -> Result<(), InflateError> {
-    if additional > limit - output.len() {
-        return Err(InflateError::Overrun);
-    }
-    if additional > output.capacity() - output.len() {
-        let capacity = output
-            .capacity()
-            .saturating_mul(2)
-            .max(output.len() + additional)
-            .min(limit);
-        output
-            .try_reserve_exact(capacity - output.len())
+}
+
+impl OutputBuffer {
+    fn new(initial_capacity: usize, limit: usize) -> Result<Self, InflateError> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(initial_capacity)
             .map_err(|_| InflateError::Allocation)?;
+        bytes.resize(initial_capacity, 0);
+        Ok(Self {
+            bytes,
+            position: 0,
+            limit,
+        })
     }
-    Ok(())
+
+    #[inline(always)]
+    fn ensure(&mut self, additional: usize) -> Result<(), InflateError> {
+        if additional > self.limit - self.position {
+            return Err(InflateError::Overrun);
+        }
+        if additional > self.bytes.len() - self.position {
+            self.grow(additional)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn grow(&mut self, additional: usize) -> Result<(), InflateError> {
+        let capacity = self
+            .bytes
+            .len()
+            .saturating_mul(2)
+            .max(self.position + additional)
+            .min(self.limit);
+        self.bytes
+            .try_reserve_exact(capacity - self.bytes.len())
+            .map_err(|_| InflateError::Allocation)?;
+        self.bytes.resize(capacity, 0);
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn literal(&mut self, byte: u8) -> Result<(), InflateError> {
+        self.ensure(1)?;
+        self.bytes[self.position] = byte;
+        self.position += 1;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn append(&mut self, data: &[u8]) {
+        let end = self.position + data.len();
+        self.bytes[self.position..end].copy_from_slice(data);
+        self.position = end;
+    }
+
+    #[inline(always)]
+    fn copy_match(&mut self, distance: usize, length: usize) -> Result<(), InflateError> {
+        self.ensure(length)?;
+        let start = self.position - distance;
+        let destination = self.position;
+        if distance >= length {
+            self.bytes.copy_within(start..start + length, destination);
+        } else if distance == 1 {
+            let value = self.bytes[start];
+            self.bytes[destination..destination + length].fill(value);
+        } else {
+            self.bytes.copy_within(start..start + distance, destination);
+            let mut produced = distance;
+            let mut remaining = length - distance;
+            while remaining > 0 {
+                let chunk = produced.min(remaining);
+                self.bytes
+                    .copy_within(destination..destination + chunk, destination + produced);
+                produced += chunk;
+                remaining -= chunk;
+            }
+        }
+        self.position += length;
+        Ok(())
+    }
 }
 
 fn decode_block(
     bits: &mut Bits<'_>,
     literals: &Huffman,
     distances: &Huffman,
-    output: &mut Vec<u8>,
-    limit: usize,
+    output: &mut OutputBuffer,
     window: usize,
 ) -> Result<(), InflateError> {
     loop {
         match literals.symbol(bits)? {
-            byte @ 0..END_OF_BLOCK => {
-                reserve_output(output, 1, limit)?;
-                output.push(byte as u8);
-            }
+            byte @ 0..END_OF_BLOCK => output.literal(byte as u8)?,
             END_OF_BLOCK => return Ok(()),
             length_code @ 257..=285 => {
                 let index = length_code - 257;
@@ -164,22 +225,12 @@ fn decode_block(
                     .ok_or(InflateError::Invalid("reserved DEFLATE distance code"))?;
                 let extra = (distance_code as u8 / 2).saturating_sub(1);
                 let distance = base + bits.read(extra)?;
-                if distance > output.len() || distance > window {
+                if distance > output.position || distance > window {
                     return Err(InflateError::Invalid(
                         "DEFLATE distance exceeds the available window",
                     ));
                 }
-                reserve_output(output, length, limit)?;
-                let start = output.len() - distance;
-                if distance >= length {
-                    output.extend_from_within(start..start + length);
-                } else if distance == 1 {
-                    output.resize(output.len() + length, output[start]);
-                } else {
-                    for index in start..start + length {
-                        output.push(output[index]);
-                    }
-                }
+                output.copy_match(distance, length)?;
             }
             _ => {
                 return Err(InflateError::Invalid(
@@ -317,6 +368,7 @@ impl Huffman {
         )
     }
 
+    #[inline(always)]
     fn symbol(&self, bits: &mut Bits<'_>) -> Result<usize, InflateError> {
         bits.fill(PREFIX_BITS);
         let prefix = bits.buffer as usize & (PREFIX_SIZE - 1);
@@ -325,7 +377,12 @@ impl Huffman {
             bits.skip((entry & 15) as u8)?;
             return Ok(usize::from(entry >> 4));
         }
+        self.symbol_slow(bits, prefix)
+    }
 
+    #[cold]
+    #[inline(never)]
+    fn symbol_slow(&self, bits: &mut Bits<'_>, prefix: usize) -> Result<usize, InflateError> {
         let mut code = (prefix as u16).reverse_bits() >> (16 - PREFIX_BITS);
         if self.longest > usize::from(PREFIX_BITS) {
             bits.skip(PREFIX_BITS)?;
@@ -346,7 +403,7 @@ impl Huffman {
 struct Bits<'a> {
     bytes: &'a [u8],
     offset: usize,
-    buffer: u32,
+    buffer: u64,
     count: u8,
 }
 
@@ -360,14 +417,23 @@ impl<'a> Bits<'a> {
         }
     }
 
+    #[inline(always)]
     fn fill(&mut self, count: u8) {
         while self.count < count {
-            let Some(&next) = self.bytes.get(self.offset) else {
-                break;
-            };
-            self.offset += 1;
-            self.buffer |= u32::from(next) << self.count;
-            self.count += 8;
+            if self.count <= 32 && self.offset + 4 <= self.bytes.len() {
+                let bytes = &self.bytes[self.offset..self.offset + 4];
+                let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                self.buffer |= u64::from(word) << self.count;
+                self.offset += 4;
+                self.count += 32;
+            } else {
+                let Some(&next) = self.bytes.get(self.offset) else {
+                    break;
+                };
+                self.offset += 1;
+                self.buffer |= u64::from(next) << self.count;
+                self.count += 8;
+            }
         }
     }
 
@@ -382,7 +448,7 @@ impl<'a> Bits<'a> {
 
     fn read(&mut self, count: u8) -> Result<usize, InflateError> {
         self.fill(count);
-        let result = self.buffer & ((1 << count) - 1);
+        let result = self.buffer & ((1_u64 << count) - 1);
         self.skip(count)?;
         Ok(result as usize)
     }

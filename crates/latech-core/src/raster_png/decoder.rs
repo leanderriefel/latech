@@ -715,10 +715,40 @@ fn prepare_samples(
             let pixel_count = header.width * header.height;
             let mut alpha = buffer(pixel_count * sample_size)?;
             let mut colors = buffer(pixel_count * (pixel_size - sample_size))?;
-            for pixel in samples.chunks_exact(pixel_size) {
-                let (color, opacity) = pixel.split_at(pixel_size - sample_size);
-                colors.extend_from_slice(color);
-                alpha.extend_from_slice(opacity);
+            if header.depth == 8 && header.format == PixelFormat::Rgba {
+                alpha.resize(pixel_count, 0);
+                colors.resize(pixel_count * 3, 0);
+                for ((pixels, color), opacity) in samples
+                    .chunks_exact(16)
+                    .zip(colors.chunks_exact_mut(12))
+                    .zip(alpha.chunks_exact_mut(4))
+                {
+                    color[0] = pixels[0];
+                    color[1] = pixels[1];
+                    color[2] = pixels[2];
+                    color[3] = pixels[4];
+                    color[4] = pixels[5];
+                    color[5] = pixels[6];
+                    color[6] = pixels[8];
+                    color[7] = pixels[9];
+                    color[8] = pixels[10];
+                    color[9] = pixels[12];
+                    color[10] = pixels[13];
+                    color[11] = pixels[14];
+                    opacity.copy_from_slice(&[pixels[3], pixels[7], pixels[11], pixels[15]]);
+                }
+                let done = pixel_count / 4 * 4;
+                for (index, pixel) in samples[done * 4..].chunks_exact(4).enumerate() {
+                    let position = done + index;
+                    colors[position * 3..position * 3 + 3].copy_from_slice(&pixel[..3]);
+                    alpha[position] = pixel[3];
+                }
+            } else {
+                for pixel in samples.chunks_exact(pixel_size) {
+                    let (color, opacity) = pixel.split_at(pixel_size - sample_size);
+                    colors.extend_from_slice(color);
+                    alpha.extend_from_slice(opacity);
+                }
             }
             return Ok((
                 color,

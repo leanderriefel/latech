@@ -11,8 +11,8 @@ pub use decoder::{
 const MAX_PIXELS: usize = 4_194_304;
 pub(crate) const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0_u32; 256];
+const fn crc_tables() -> [[u32; 256]; 8] {
+    let mut base = [0_u32; 256];
     let mut i = 0;
     while i < 256 {
         let mut value = i as u32;
@@ -25,18 +25,47 @@ const fn crc_table() -> [u32; 256] {
             };
             bit += 1;
         }
-        table[i] = value;
+        base[i] = value;
         i += 1;
     }
-    table
+    let mut tables = [[0_u32; 256]; 8];
+    tables[0] = base;
+    let mut level = 1;
+    while level < 8 {
+        let mut index = 0;
+        while index < 256 {
+            let previous = tables[level - 1][index];
+            tables[level][index] = (previous >> 8) ^ base[(previous & 0xff) as usize];
+            index += 1;
+        }
+        level += 1;
+    }
+    tables
 }
-const CRC_TABLE: [u32; 256] = crc_table();
+const CRC_TABLES: [[u32; 256]; 8] = crc_tables();
+
+fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let low = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
+        crc = CRC_TABLES[7][(low & 0xff) as usize]
+            ^ CRC_TABLES[6][((low >> 8) & 0xff) as usize]
+            ^ CRC_TABLES[5][((low >> 16) & 0xff) as usize]
+            ^ CRC_TABLES[4][(low >> 24) as usize]
+            ^ CRC_TABLES[3][usize::from(chunk[4])]
+            ^ CRC_TABLES[2][usize::from(chunk[5])]
+            ^ CRC_TABLES[1][usize::from(chunk[6])]
+            ^ CRC_TABLES[0][usize::from(chunk[7])];
+    }
+    for &byte in chunks.remainder() {
+        crc = CRC_TABLES[0][((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8);
+    }
+    crc
+}
 
 fn chunk_crc(kind: &[u8; 4], data: &[u8]) -> u32 {
-    let crc = kind.iter().chain(data).fold(u32::MAX, |crc, &byte| {
-        CRC_TABLE[((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8)
-    });
-    !crc
+    let crc = crc32_update(u32::MAX, kind);
+    !crc32_update(crc, data)
 }
 
 fn chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
