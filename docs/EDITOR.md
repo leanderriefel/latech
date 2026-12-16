@@ -445,8 +445,15 @@ The raw editor scanner assumes ordinary LaTeX character categories and warns
 where category-changing commands may make later structure approximate. It does
 not execute macros, load packages, or reproduce the compiler's dynamic TeX
 tokenization. Definitions, references, completion, symbols, folds, and quick
-fixes are therefore best-effort source analysis. The server reparses the whole
-open buffer after every accepted change, despite using incremental LSP edits.
+fixes are therefore best-effort source analysis. Delayed macro bodies, parameter
+text, read/unexpanded operands, token-string arguments, and common declaration
+templates remain source text rather than live environment, math, or optional
+argument structure. Commented-out or tokenized verbatim environments and literal
+custom verbatim environments also stay opaque. Top-level `\endinput` and
+`\end{document}` end structural scanning, and unclosed optional brackets are
+reported only for recognized optional-argument commands. The server reparses
+the whole open buffer after every accepted change, despite using incremental
+LSP edits.
 Direct literal `\hbox{...}`, `\vbox{...}`, `\vtop{...}`, `\vcenter{...}`, `\vadjust{...}`,
 `\vadjust pre{...}`, `\halign{...}` and `\valign{...}` bodies have independent raw
 math-delimiter nests. An

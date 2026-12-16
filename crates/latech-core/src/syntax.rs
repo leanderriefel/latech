@@ -131,6 +131,63 @@ struct Frame {
     opener: Span,
     protected: bool,
     pending_argument: bool,
+    optional_expected: bool,
+}
+
+fn command_reports_unclosed_optional(command: &str) -> bool {
+    matches!(
+        command,
+        "\\usepackage"
+            | "\\RequirePackage"
+            | "\\RequirePackageWithOptions"
+            | "\\PassOptionsToPackage"
+            | "\\documentclass"
+            | "\\LoadClass"
+            | "\\LoadClassWithOptions"
+            | "\\section"
+            | "\\subsection"
+            | "\\subsubsection"
+            | "\\chapter"
+            | "\\part"
+            | "\\paragraph"
+            | "\\subparagraph"
+            | "\\caption"
+            | "\\includegraphics"
+            | "\\rotatebox"
+            | "\\scalebox"
+            | "\\resizebox"
+            | "\\raisebox"
+            | "\\parbox"
+            | "\\makebox"
+            | "\\framebox"
+            | "\\color"
+            | "\\textcolor"
+            | "\\colorbox"
+            | "\\fcolorbox"
+            | "\\newcolumntype"
+            | "\\newcommand"
+            | "\\renewcommand"
+            | "\\providecommand"
+            | "\\newenvironment"
+            | "\\renewenvironment"
+            | "\\provideenvironment"
+            | "\\NewDocumentCommand"
+            | "\\RenewDocumentCommand"
+            | "\\ProvideDocumentCommand"
+            | "\\NewDocumentEnvironment"
+            | "\\RenewDocumentEnvironment"
+            | "\\cite"
+            | "\\citep"
+            | "\\citet"
+            | "\\citeauthor"
+            | "\\citeyear"
+            | "\\parencite"
+            | "\\textcite"
+            | "\\autocite"
+            | "\\item"
+            | "\\sqrt"
+            | "\\begin"
+    )
 }
 
 #[derive(Default)]
@@ -332,8 +389,48 @@ pub(crate) fn literal_argument(
 fn is_verbatim_environment(name: &str) -> bool {
     matches!(
         name,
-        "verbatim" | "verbatim*" | "Verbatim" | "lstlisting" | "minted" | "comment"
+        "verbatim"
+            | "verbatim*"
+            | "Verbatim"
+            | "Verbatim*"
+            | "VerbatimOut"
+            | "BVerbatim"
+            | "LVerbatim"
+            | "SaveVerbatim"
+            | "lstlisting"
+            | "minted"
+            | "comment"
+            | "macrocode"
+            | "macrocode*"
+            | "defineJS"
+            | "defineJS*"
+            | "insDLJS"
+            | "everbatim"
+            | "verbatimsc"
     )
+}
+
+fn custom_verbatim_environments(
+    tokens: &[Token],
+    source: &str,
+    operands: &LetOperands,
+) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for token in tokens.iter().copied() {
+        if token.kind != TokenKind::Command || is_operand(operands, token.span.start) {
+            continue;
+        }
+        let command = token_text(source, token);
+        if matches!(
+            command,
+            "\\DefineVerbatimEnvironment" | "\\lstnewenvironment" | "\\lstdefinenewenvironment"
+        ) && let Some((name, _, _)) = literal_argument(source, token.span.end)
+            && valid_environment_name(&name)
+        {
+            names.insert(name);
+        }
+    }
+    names
 }
 
 fn verbatim_environment_end(source: &str, body_start: usize, name: &str) -> Option<Span> {
@@ -350,7 +447,7 @@ fn verbatim_environment_end(source: &str, body_start: usize, name: &str) -> Opti
     None
 }
 
-fn inline_verbatim_end(source: &str, command_end: usize, command: &str) -> (usize, bool) {
+fn inline_verbatim_end(source: &str, command_end: usize, command: &str) -> Option<(usize, bool)> {
     let bytes = source.as_bytes();
     let mut delimiter_at = command_end;
     if bytes.get(delimiter_at) == Some(&b'*') {
@@ -364,29 +461,27 @@ fn inline_verbatim_end(source: &str, command_end: usize, command: &str) -> (usiz
                 break;
             }
             if matches!(byte, b'\r' | b'\n') {
-                return (delimiter_at - 1, false);
+                return Some((delimiter_at - 1, false));
             }
         }
     }
     if command == "\\mintinline" {
         delimiter_at = skip_raw_trivia(source, delimiter_at);
-        let Some((_, _, after_language)) = literal_argument(source, delimiter_at) else {
-            return (delimiter_at, false);
-        };
+        let (_, _, after_language) = literal_argument(source, delimiter_at)?;
         delimiter_at = after_language;
     }
     let Some(delimiter) = source.get(delimiter_at..).and_then(|s| s.chars().next()) else {
-        return (source.len(), false);
+        return Some((source.len(), false));
     };
-    if delimiter.is_whitespace() {
-        return (command_end, false);
+    if delimiter.is_whitespace() || matches!(delimiter, '%' | '}') {
+        return None;
     }
     let content_start = delimiter_at + delimiter.len_utf8();
     let closing_delimiter = if delimiter == '{' { '}' } else { delimiter };
     let mut nested_braces = 0usize;
     for (relative, ch) in source[content_start..].char_indices() {
         if matches!(ch, '\r' | '\n') {
-            return (content_start + relative, false);
+            return Some((content_start + relative, false));
         }
         if delimiter == '{' && ch == '{' {
             nested_braces += 1;
@@ -396,10 +491,10 @@ fn inline_verbatim_end(source: &str, command_end: usize, command: &str) -> (usiz
             continue;
         }
         if ch == closing_delimiter {
-            return (content_start + relative + ch.len_utf8(), true);
+            return Some((content_start + relative + ch.len_utf8(), true));
         }
     }
-    (source.len(), false)
+    Some((source.len(), false))
 }
 
 #[derive(Clone, Copy)]
@@ -443,23 +538,54 @@ fn literal_control(source: &str, start: usize) -> Option<Span> {
         })
 }
 
+/// A control sequence or one literal character token, as read by \let.
+fn literal_token(source: &str, start: usize) -> Option<Span> {
+    if let Some(span) = literal_control(source, start) {
+        return Some(span);
+    }
+    let token = Lexer::new(source.get(start..)?).next()?;
+    if matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment) {
+        return None;
+    }
+    let ch = source.get(start..)?.chars().next()?;
+    Some(Span {
+        start,
+        end: start + ch.len_utf8(),
+    })
+}
+
+fn extend_let_name(source: &str, span: Span) -> Span {
+    if source.as_bytes().get(span.start) != Some(&b'\\') {
+        return span;
+    }
+    let rest = &source[span.end..];
+    let starts_continuation = rest.as_bytes().first().is_some_and(|byte| {
+        matches!(byte, b'@' | b'_' | b':')
+            && rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
+    });
+    let symbol_prefix = matches!(&source[span.start..span.end], "\\@" | "\\_" | "\\:")
+        && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+    if starts_continuation || symbol_prefix {
+        let extra = rest
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'_' | b':'))
+            .count();
+        Span {
+            start: span.start,
+            end: span.end + extra,
+        }
+    } else {
+        span
+    }
+}
+
 fn let_value(source: &str, target: Span) -> Option<Span> {
     let mut at = control_trivia(source, target.end)?;
     if source.as_bytes().get(at) == Some(&b'=') {
         at = control_trivia(source, at + 1)?;
     }
-    let value = literal_control(source, at)?;
-    // Package and expl3 syntax can change which characters are letters. A
-    // prefix such as \@ in \@undefined is not a reliable source operand.
-    let rest = &source[value.end..];
-    if (matches!(&source[value.start..value.end], "\\@" | "\\_" | "\\:")
-        && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic))
-        || (rest.starts_with(['@', '_', ':'])
-            && rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic))
-    {
-        return None;
-    }
-    Some(value)
+    let value = literal_token(source, at)?;
+    Some(extend_let_name(source, value))
 }
 
 /// The navigable part of a name and the token that ends the operand coincide
@@ -532,6 +658,148 @@ pub(crate) fn reads_token(command: &str) -> bool {
     )
 }
 
+/// Number of following tokens a read/unexpanded prefix consumes before the
+/// next token is executed again.
+fn read_operand_count(command: &str) -> usize {
+    match command {
+        "\\string" | "\\meaning" | "\\show" | "\\showthe" | "\\noexpand" | "\\futurelet"
+        | "\\ifdefined" | "\\afterassignment" | "\\aftergroup" | "\\expandafter" => 1,
+        "\\ifx" => 2,
+        _ => 0,
+    }
+}
+
+fn command_blocks_optional_argument(command: &str) -> bool {
+    command.starts_with("\\if")
+        || command.contains("ifnext")
+        || command.contains("ifbrack")
+        || read_operand_count(command) > 0
+        || matches!(
+            command,
+            "\\relax"
+                | "\\protect"
+                | "\\csname"
+                | "\\endcsname"
+                | "\\bgroup"
+                | "\\egroup"
+                | "\\begingroup"
+                | "\\endgroup"
+                | "\\begin"
+                | "\\end"
+                | "\\let"
+                | "\\def"
+                | "\\gdef"
+                | "\\edef"
+                | "\\xdef"
+                | "\\left"
+                | "\\right"
+                | "\\middle"
+                | "\\big"
+                | "\\Big"
+                | "\\bigg"
+                | "\\Bigg"
+                | "\\bigl"
+                | "\\bigr"
+                | "\\Bigl"
+                | "\\Bigr"
+                | "\\biggl"
+                | "\\biggr"
+                | "\\Biggl"
+                | "\\Biggr"
+                | "\\bigm"
+                | "\\Bigm"
+                | "\\biggm"
+                | "\\Biggm"
+                | "\\mathopen"
+                | "\\mathclose"
+                | "\\mathinner"
+                | "\\mathord"
+                | "\\mathbin"
+                | "\\mathrel"
+                | "\\mathop"
+                | "\\mathpunct"
+                | "\\tt"
+                | "\\ttfamily"
+                | "\\rm"
+                | "\\rmfamily"
+                | "\\it"
+                | "\\itshape"
+                | "\\bf"
+                | "\\bfseries"
+                | "\\sf"
+                | "\\sffamily"
+                | "\\sl"
+                | "\\slshape"
+                | "\\sc"
+                | "\\scshape"
+                | "\\mdseries"
+                | "\\normalfont"
+                | "\\upshape"
+                | "\\em"
+                | "\\tiny"
+                | "\\scriptsize"
+                | "\\footnotesize"
+                | "\\small"
+                | "\\normalsize"
+                | "\\large"
+                | "\\Large"
+                | "\\LARGE"
+                | "\\huge"
+                | "\\Huge"
+        )
+}
+
+fn valid_environment_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('#')
+}
+
+/// A logical command name including a literal expl3 `_`/`:` suffix. Ordinary
+/// TeX still tokenizes the suffix separately; only exact known names use this.
+fn extended_command_name(source: &str, token: Token) -> Option<&str> {
+    let bytes = source.as_bytes();
+    let mut end = token.span.end;
+    while bytes
+        .get(end)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':' | b'@'))
+    {
+        end += 1;
+    }
+    (end > token.span.end).then(|| &source[token.span.start..end])
+}
+
+fn let_declaration(
+    source: &str,
+    token: Token,
+    previous: &[Token],
+    operands: &LetOperands,
+    brace_depth: usize,
+) -> Option<(Span, ControlTarget, Span)> {
+    let at = control_trivia(source, token.span.end)?;
+    let first = literal_token(source, at)?;
+    let first_is_command = source.as_bytes().get(first.start) == Some(&b'\\');
+    if !first_is_command && matches!(&source[first.start..first.end], "{" | "}") {
+        return None;
+    }
+    let mut target = if first_is_command {
+        control_target(source, previous, operands, first)?
+    } else {
+        ControlTarget {
+            name: first,
+            last: first,
+        }
+    };
+    if first_is_command && target.name == first {
+        let extended = extend_let_name(source, first);
+        target.name = extended;
+        target.last = extended;
+    }
+    let value = let_value(source, target.last)?;
+    if brace_depth > 0 && matches!(&source[value.start..value.end], "{" | "}") {
+        return None;
+    }
+    Some((first, target, value))
+}
+
 fn control_target(
     source: &str,
     previous: &[Token],
@@ -559,7 +827,36 @@ fn control_target(
     })
 }
 
-fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>, LetOperands) {
+struct VerbatimScan {
+    protected: Vec<Span>,
+    environments: HashSet<String>,
+}
+
+impl VerbatimScan {
+    fn skips(&self, offset: usize) -> bool {
+        inside_span(&self.protected, offset)
+    }
+
+    fn is_verbatim_environment(&self, name: &str) -> bool {
+        is_verbatim_environment(name) || self.environments.contains(name)
+    }
+}
+
+fn update_brace_depth(tokens: &[Token], from: usize, depth: &mut usize) {
+    for token in &tokens[from..] {
+        match token.kind {
+            TokenKind::OpenBrace => *depth += 1,
+            TokenKind::CloseBrace => *depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+}
+
+fn tokenize_into(
+    source: &str,
+    tokens: &mut Vec<Token>,
+    scan: Option<&VerbatimScan>,
+) -> (Vec<VerbatimRegion>, LetOperands) {
     tokens.clear();
     let wanted = (source.len() / 4).min(64 * 1024) + 16;
     if tokens.capacity() < wanted {
@@ -568,6 +865,7 @@ fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>,
     let mut regions = Vec::new();
     let mut operands = LetOperands::new();
     let mut lexer = Lexer::new(source);
+    let mut brace_depth = 0usize;
     let mut offset = 0;
     while offset < source.len() {
         lexer.seek(offset);
@@ -579,10 +877,8 @@ fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>,
             // Both operands are read as tokens, even when one spells \verb,
             // \begin, a math delimiter, or another definition primitive.
             if command == "\\let"
-                && let Some(first) = control_trivia(source, token.span.end)
-                    .and_then(|at| literal_control(source, at))
-                && let Some(target) = control_target(source, tokens.as_slice(), &operands, first)
-                && let Some(value) = let_value(source, target.last)
+                && let Some((first, target, value)) =
+                    let_declaration(source, token, tokens.as_slice(), &operands, brace_depth)
             {
                 operands.insert(first.start, LetOperand::Target { name: target.name });
                 operands.insert(
@@ -603,35 +899,46 @@ fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>,
                 offset = value.end;
                 continue;
             }
-            if matches!(command, "\\verb" | "\\lstinline" | "\\mintinline") {
-                let (end, closed) = inline_verbatim_end(source, token.span.end, command);
-                tokens.push(token);
-                if token.span.end < end {
-                    tokens.push(Token {
-                        kind: TokenKind::Text,
+            let skip_verbatim = scan.is_none_or(|scan| scan.skips(token.span.start));
+            if !skip_verbatim && matches!(command, "\\verb" | "\\lstinline" | "\\mintinline") {
+                let continued_name = source
+                    .as_bytes()
+                    .get(token.span.end)
+                    .is_some_and(|byte| matches!(byte, b'@' | b'_' | b':'));
+                if let Some((end, closed)) = inline_verbatim_end(source, token.span.end, command)
+                    && (!continued_name || closed)
+                {
+                    tokens.push(token);
+                    if token.span.end < end {
+                        tokens.push(Token {
+                            kind: TokenKind::Text,
+                            span: Span {
+                                start: token.span.end,
+                                end,
+                            },
+                        });
+                    }
+                    regions.push(VerbatimRegion::Inline {
                         span: Span {
-                            start: token.span.end,
+                            start: token.span.start,
                             end,
                         },
+                        closed,
                     });
+                    offset = end.max(token.span.end);
+                    continue;
                 }
-                regions.push(VerbatimRegion::Inline {
-                    span: Span {
-                        start: token.span.start,
-                        end,
-                    },
-                    closed,
-                });
-                offset = end.max(token.span.end);
-                continue;
             }
-            if command == "\\begin"
+            if !skip_verbatim
+                && command == "\\begin"
+                && let Some(scan) = scan
                 && let Some((name, _, begin_end)) = literal_argument(source, token.span.end)
-                && is_verbatim_environment(&name)
+                && scan.is_verbatim_environment(&name)
             {
                 let ending = verbatim_environment_end(source, begin_end, &name);
                 let body_end = ending.map_or(source.len(), |span| span.start);
                 let end = ending.map_or(source.len(), |span| span.end);
+                let before = tokens.len();
                 tokens.push(token);
                 append_lexed(
                     tokens,
@@ -641,6 +948,7 @@ fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>,
                         end: begin_end,
                     },
                 );
+                update_brace_depth(tokens, before, &mut brace_depth);
                 if begin_end < body_end {
                     tokens.push(Token {
                         kind: TokenKind::Text,
@@ -651,7 +959,9 @@ fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>,
                     });
                 }
                 if let Some(ending) = ending {
+                    let before = tokens.len();
                     append_lexed(tokens, source, ending);
+                    update_brace_depth(tokens, before, &mut brace_depth);
                 }
                 regions.push(VerbatimRegion::Environment {
                     span: Span {
@@ -667,14 +977,42 @@ fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>,
                 continue;
             }
         }
+        let before = tokens.len();
         if token.kind == TokenKind::Text {
             push_split_text(tokens, token, source);
         } else {
             tokens.push(token);
         }
+        update_brace_depth(tokens, before, &mut brace_depth);
         offset = token.span.end;
     }
     (regions, operands)
+}
+
+fn has_live_verbatim(
+    tokens: &[Token],
+    source: &str,
+    scan: &VerbatimScan,
+    operands: &LetOperands,
+) -> bool {
+    tokens.iter().any(|token| {
+        token.kind == TokenKind::Command
+            && !is_operand(operands, token.span.start)
+            && !scan.skips(token.span.start)
+            && match token_text(source, *token) {
+                command @ ("\\verb" | "\\lstinline" | "\\mintinline") => {
+                    let continued_name = source
+                        .as_bytes()
+                        .get(token.span.end)
+                        .is_some_and(|byte| matches!(byte, b'@' | b'_' | b':'));
+                    inline_verbatim_end(source, token.span.end, command)
+                        .is_some_and(|(_, closed)| !continued_name || closed)
+                }
+                "\\begin" => literal_argument(source, token.span.end)
+                    .is_some_and(|(name, _, _)| scan.is_verbatim_environment(&name)),
+                _ => false,
+            }
+    })
 }
 
 fn skip_trivia(tokens: &[Token], mut i: usize) -> usize {
@@ -824,33 +1162,251 @@ impl LatexDeclaration {
         matches!(self, Self::DocumentCommand | Self::DocumentEnvironment)
     }
 
-    fn name_index(self, tokens: &[Token], source: &str, next: usize) -> usize {
-        if !self.has_signature()
-            && tokens
-                .get(next)
-                .is_some_and(|t| token_text(source, *t) == "*")
-        {
-            skip_trivia(tokens, next + 1)
-        } else {
-            next
+    fn name_index(self, tokens: &[Token], source: &str, mut next: usize) -> usize {
+        loop {
+            let Some(token) = tokens.get(next).copied() else {
+                break;
+            };
+            let text = token_text(source, token);
+            if (text == "*" || (text.starts_with('<') && text.ends_with('>')))
+                && !self.has_signature()
+            {
+                next = skip_trivia(tokens, next + 1);
+            } else {
+                break;
+            }
+        }
+        next
+    }
+}
+
+#[derive(Default)]
+struct Protection {
+    body_opens: Vec<usize>,
+    opaque: Vec<Span>,
+}
+
+impl Protection {
+    fn add_opaque(&mut self, span: Span) {
+        if span.start < span.end {
+            self.opaque.push(span);
+        }
+    }
+
+    fn finish(&mut self) {
+        self.body_opens.sort_unstable();
+        self.body_opens.dedup();
+        self.opaque.sort_unstable_by_key(|span| span.start);
+        let mut merged: Vec<Span> = Vec::new();
+        for span in self.opaque.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && span.start <= last.end
+            {
+                last.end = last.end.max(span.end);
+            } else {
+                merged.push(span);
+            }
+        }
+        self.opaque = merged;
+    }
+
+    fn opaque_at(&self, offset: usize) -> bool {
+        inside_span(&self.opaque, offset)
+    }
+
+    fn protected_spans(&self, tokens: &[Token], mates: &DelimiterMates) -> Vec<Span> {
+        let mut spans = self.opaque.clone();
+        if !self.body_opens.is_empty() && !mates.braces.is_empty() {
+            for &open in &self.body_opens {
+                let i = tokens.partition_point(|token| token.span.start < open);
+                if tokens.get(i).is_some_and(|token| token.span.start == open)
+                    && let Some(close) = mates.group(i)
+                {
+                    spans.push(Span {
+                        start: open,
+                        end: tokens[close].span.end,
+                    });
+                }
+            }
+        }
+        spans.sort_unstable_by_key(|span| span.start);
+        let mut merged: Vec<Span> = Vec::new();
+        for span in spans {
+            if let Some(last) = merged.last_mut()
+                && span.start <= last.end
+            {
+                last.end = last.end.max(span.end);
+            } else {
+                merged.push(span);
+            }
+        }
+        merged
+    }
+}
+
+fn next_significant_index(tokens: &[Token], from: usize) -> Option<usize> {
+    let index = skip_trivia(tokens, from);
+    (index < tokens.len()).then_some(index)
+}
+
+const EXPL3_BODY_COMMANDS: &[&str] = &[
+    "\\cs_new:Npn",
+    "\\cs_new_protected:Npn",
+    "\\cs_set:Npn",
+    "\\cs_set_protected:Npn",
+    "\\cs_gset:Npn",
+    "\\cs_gset_protected:Npn",
+    "\\cs_new:Nn",
+    "\\cs_set:Nn",
+    "\\cs_gset:Nn",
+    "\\cs_new_eq:NN",
+    "\\cs_set_eq:NN",
+    "\\cs_gset_eq:NN",
+    "\\tl_set:Nn",
+    "\\tl_set:Nx",
+    "\\tl_put_right:Nn",
+    "\\tl_put_right:Nx",
+    "\\tl_put_left:Nn",
+    "\\tl_put_left:Nx",
+    "\\tl_gput_right:Nn",
+    "\\tl_gput_left:Nn",
+    "\\tl_new:N",
+    "\\tl_const:Nn",
+    "\\tl_const:Nx",
+];
+
+fn protect_template_body(
+    protection: &mut Protection,
+    tokens: &[Token],
+    mates: &DelimiterMates,
+    from_index: usize,
+) {
+    let Some(next) = next_significant_index(tokens, from_index) else {
+        return;
+    };
+    let Some(body) = mates.next_brace(next) else {
+        return;
+    };
+    if tokens[body].kind != TokenKind::OpenBrace {
+        return;
+    }
+    protection.add_opaque(Span {
+        start: tokens[next].span.start,
+        end: tokens[body].span.start,
+    });
+    protection.body_opens.push(tokens[body].span.start);
+}
+
+fn protect_following_groups(
+    protection: &mut Protection,
+    tokens: &[Token],
+    source: &str,
+    mates: &DelimiterMates,
+    mut from_index: usize,
+    max_groups: usize,
+) {
+    let mut protected = 0usize;
+    while protected < max_groups {
+        let Some(index) = next_significant_index(tokens, from_index) else {
+            break;
+        };
+        let token = tokens[index];
+        match token.kind {
+            TokenKind::OpenBrace => {
+                protection.body_opens.push(token.span.start);
+                protected += 1;
+                let Some(close) = mates.group(index) else {
+                    break;
+                };
+                from_index = close + 1;
+            }
+            TokenKind::Text if token_text(source, token) == "[" => {
+                let Some(after) = mates.optional_after(index) else {
+                    break;
+                };
+                from_index = after;
+            }
+            TokenKind::Text => {
+                let text = token_text(source, token);
+                if text == "*" || (text.starts_with('<') && text.ends_with('>')) {
+                    from_index = index + 1;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
         }
     }
 }
 
-/// Identify delayed token-list bodies before structural parsing: environment
-/// and math fragments are source templates until TeX executes their tokens.
-fn macro_body_opens(
+fn protect_argument_groups(
+    protection: &mut Protection,
+    tokens: &[Token],
+    mates: &DelimiterMates,
+    from_index: usize,
+    max_groups: usize,
+) {
+    let mut from_index = from_index;
+    let mut first_significant: Option<usize> = None;
+    let mut protected = 0usize;
+    while protected < max_groups {
+        let Some(index) = next_significant_index(tokens, from_index) else {
+            break;
+        };
+        let token = tokens[index];
+        match token.kind {
+            TokenKind::OpenBrace => {
+                if protected == 0
+                    && let Some(first) = first_significant
+                    && tokens[first].span.start < token.span.start
+                {
+                    protection.add_opaque(Span {
+                        start: tokens[first].span.start,
+                        end: token.span.start,
+                    });
+                }
+                protection.body_opens.push(token.span.start);
+                protected += 1;
+                let Some(close) = mates.group(index) else {
+                    break;
+                };
+                from_index = close + 1;
+            }
+            TokenKind::CloseBrace => break,
+            _ if protected == 0 => {
+                first_significant.get_or_insert(index);
+                from_index = index + 1;
+            }
+            _ => break,
+        }
+    }
+}
+
+/// Identify delayed token-list bodies and literal operands before structural
+/// parsing: environment and math fragments remain source templates until TeX
+/// executes their tokens.
+fn analyze_protection(
     tokens: &[Token],
     source: &str,
     mates: &DelimiterMates,
     operands: &LetOperands,
-) -> Vec<usize> {
-    let mut opens = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
+) -> Protection {
+    let mut protection = Protection::default();
+    let mut next_endcsname: Vec<Option<usize>> = vec![None; tokens.len()];
+    let mut upcoming_end = None;
+    for index in (0..tokens.len()).rev() {
+        if tokens[index].kind == TokenKind::Command
+            && token_text(source, tokens[index]) == "\\endcsname"
+        {
+            upcoming_end = Some(index);
+        }
+        next_endcsname[index] = upcoming_end;
+    }
+    for (i, token) in tokens.iter().copied().enumerate() {
         if token.kind != TokenKind::Command || is_operand(operands, token.span.start) {
             continue;
         }
-        let command = token_text(source, *token);
+        let command = token_text(source, token);
         let mut next = skip_trivia(tokens, i + 1);
         if matches!(
             command,
@@ -887,7 +1443,7 @@ fn macro_body_opens(
                 .get(next)
                 .is_some_and(|token| token.kind == TokenKind::OpenBrace)
             {
-                opens.push(tokens[next].span.start);
+                protection.body_opens.push(tokens[next].span.start);
             }
         } else if command == "\\marks" {
             // Raw analysis recognizes an immediate literal class or one
@@ -902,7 +1458,7 @@ fn macro_body_opens(
                     .get(next)
                     .is_some_and(|token| token.kind == TokenKind::OpenBrace)
                 {
-                    opens.push(tokens[next].span.start);
+                    protection.body_opens.push(tokens[next].span.start);
                 }
             }
         } else if matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef") {
@@ -912,15 +1468,26 @@ fn macro_body_opens(
             {
                 continue;
             }
+            let target = next;
             next += 1;
             if let Some(body) = mates.next_brace(next)
                 && tokens[body].kind == TokenKind::OpenBrace
             {
-                opens.push(tokens[body].span.start);
+                protection.body_opens.push(tokens[body].span.start);
+                for member in &tokens[target..body] {
+                    if matches!(member.kind, TokenKind::OpenBrace | TokenKind::CloseBrace)
+                        || matches!(token_text(source, *member), "[" | "]")
+                    {
+                        continue;
+                    }
+                    protection.add_opaque(member.span);
+                }
+            } else {
+                protection.add_opaque(tokens[target].span);
             }
         } else if matches!(command, "\\AtEveryBibitem" | "\\AtEveryCitekey") {
             if mates.group(next).is_some() {
-                opens.push(tokens[next].span.start);
+                protection.body_opens.push(tokens[next].span.start);
             }
         } else if let Some(declaration) = LatexDeclaration::body_syntax(command) {
             next = declaration.name_index(tokens, source, next);
@@ -931,13 +1498,23 @@ fn macro_body_opens(
                 let Some(close) = mates.group(next) else {
                     continue;
                 };
+                protection.body_opens.push(tokens[next].span.start);
                 next = skip_trivia(tokens, close + 1);
             } else if declaration.is_command()
                 && tokens
                     .get(next)
                     .is_some_and(|t| t.kind == TokenKind::Command)
             {
-                next = skip_trivia(tokens, next + 1);
+                let target = next;
+                let extended_end = extended_command_name(source, tokens[next])
+                    .map_or(tokens[next].span.end, |name| {
+                        tokens[next].span.start + name.len()
+                    });
+                let after_target = tokens.partition_point(|t| t.span.start < extended_end);
+                for member in &tokens[target..after_target] {
+                    protection.add_opaque(member.span);
+                }
+                next = skip_trivia(tokens, after_target);
             } else {
                 continue;
             }
@@ -949,6 +1526,10 @@ fn macro_body_opens(
                     let Some(after) = mates.optional_after(next) else {
                         break;
                     };
+                    protection.add_opaque(Span {
+                        start: tokens[next].span.start,
+                        end: tokens[after - 1].span.end,
+                    });
                     next = skip_trivia(tokens, after);
                 }
             }
@@ -961,17 +1542,183 @@ fn macro_body_opens(
                 {
                     break;
                 }
-                opens.push(tokens[next].span.start);
+                protection.body_opens.push(tokens[next].span.start);
                 let Some(close) = mates.group(next) else {
                     break;
                 };
                 next = skip_trivia(tokens, close + 1);
             }
+        } else if command == "\\newcolumntype" {
+            next = skip_trivia(tokens, next);
+            if tokens
+                .get(next)
+                .is_some_and(|t| t.kind == TokenKind::OpenBrace)
+                && let Some(close) = mates.group(next)
+            {
+                protection.body_opens.push(tokens[next].span.start);
+                next = skip_trivia(tokens, close + 1);
+            } else if tokens
+                .get(next)
+                .is_some_and(|t| t.kind == TokenKind::Command)
+            {
+                protection.add_opaque(tokens[next].span);
+                next = skip_trivia(tokens, next + 1);
+            } else {
+                continue;
+            }
+            for _ in 0..2 {
+                let Some(after) = mates.optional_after(next) else {
+                    break;
+                };
+                protection.add_opaque(Span {
+                    start: tokens[next].span.start,
+                    end: tokens[after - 1].span.end,
+                });
+                next = skip_trivia(tokens, after);
+            }
+            if tokens
+                .get(next)
+                .is_some_and(|t| t.kind == TokenKind::OpenBrace)
+            {
+                protection.body_opens.push(tokens[next].span.start);
+            }
+        } else if matches!(
+            command,
+            "\\BeforeBeginEnvironment"
+                | "\\AfterEndEnvironment"
+                | "\\AtBeginEnvironment"
+                | "\\AtEndEnvironment"
+                | "\\NewEnviron"
+                | "\\RenewEnviron"
+        ) {
+            protect_following_groups(&mut protection, tokens, source, mates, next, 2);
+        } else if matches!(
+            command,
+            "\\pgfkeys"
+                | "\\pgfkeysalso"
+                | "\\pgfqkeys"
+                | "\\tikzset"
+                | "\\pgfplotsset"
+                | "\\pgfplotstablestyles"
+                | "\\pgfplotstablestyle"
+                | "\\IncludeInRelease"
+                | "\\StartIncludeInRelease"
+        ) {
+            protect_following_groups(&mut protection, tokens, source, mates, next, 4);
+        } else if matches!(
+            command,
+            "\\defbeamertemplate"
+                | "\\defbeamertemplate*"
+                | "\\setbeamertemplate"
+                | "\\setbeamercolor"
+                | "\\setbeamerfont"
+        ) {
+            protect_following_groups(&mut protection, tokens, source, mates, next, 3);
+        } else if let Some(extended) = extended_command_name(source, token)
+            && (EXPL3_BODY_COMMANDS.contains(&extended)
+                || matches!(
+                    extended,
+                    "\\regex_const:Nn"
+                        | "\\regex_const:Nx"
+                        | "\\regex_replace_once:nnN"
+                        | "\\regex_replace_all:nnN"
+                        | "\\regex_replace_once:nn"
+                        | "\\regex_replace_all:nn"
+                        | "\\str_if_eq_p:nn"
+                        | "\\str_if_eq:nn"
+                        | "\\str_if_eq:ee"
+                ))
+        {
+            let after_name =
+                tokens.partition_point(|t| t.span.start < token.span.start + extended.len());
+            match extended {
+                "\\regex_const:Nn" | "\\regex_const:Nx" => {
+                    protect_argument_groups(&mut protection, tokens, mates, after_name, 1);
+                }
+                "\\regex_replace_once:nnN"
+                | "\\regex_replace_all:nnN"
+                | "\\regex_replace_once:nn"
+                | "\\regex_replace_all:nn"
+                | "\\str_if_eq_p:nn"
+                | "\\str_if_eq:nn"
+                | "\\str_if_eq:ee" => {
+                    protect_argument_groups(&mut protection, tokens, mates, after_name, 2);
+                }
+                _ => protect_template_body(&mut protection, tokens, mates, after_name),
+            }
+        } else if command == "\\csname" {
+            if let Some(end) = next_endcsname[i] {
+                for member in &tokens[i..=end] {
+                    if !matches!(member.kind, TokenKind::OpenBrace | TokenKind::CloseBrace) {
+                        protection.add_opaque(member.span);
+                    }
+                }
+            }
+        } else if let Some(count) =
+            (read_operand_count(command) > 0).then(|| read_operand_count(command))
+        {
+            let mut from = i + 1;
+            for _ in 0..count {
+                let Some(operand) = next_significant_index(tokens, from) else {
+                    break;
+                };
+                if !matches!(
+                    tokens[operand].kind,
+                    TokenKind::OpenBrace | TokenKind::CloseBrace
+                ) {
+                    protection.add_opaque(tokens[operand].span);
+                }
+                from = operand + 1;
+            }
+        } else if command == "\\detokenize" {
+            if let Some(start) = next_significant_index(tokens, i + 1)
+                && tokens[start].kind == TokenKind::OpenBrace
+            {
+                protection.body_opens.push(tokens[start].span.start);
+            }
+        } else if command == "\\showtokens"
+            && let Some(start) = next_significant_index(tokens, i + 1)
+        {
+            if tokens[start].kind == TokenKind::OpenBrace {
+                protection.body_opens.push(tokens[start].span.start);
+            } else {
+                let mut depth = 0usize;
+                let mut resolved = false;
+                for candidate in tokens.iter().skip(start) {
+                    match candidate.kind {
+                        TokenKind::OpenBrace if depth == 0 => {
+                            protection.add_opaque(Span {
+                                start: tokens[start].span.start,
+                                end: candidate.span.start,
+                            });
+                            protection.body_opens.push(candidate.span.start);
+                            resolved = true;
+                            break;
+                        }
+                        TokenKind::OpenBrace => depth += 1,
+                        TokenKind::CloseBrace if depth == 0 => {
+                            protection.add_opaque(Span {
+                                start: tokens[start].span.start,
+                                end: candidate.span.end,
+                            });
+                            resolved = true;
+                            break;
+                        }
+                        TokenKind::CloseBrace => depth -= 1,
+                        _ => {}
+                    }
+                }
+                if !resolved {
+                    protection.add_opaque(Span {
+                        start: tokens[start].span.start,
+                        end: source.len(),
+                    });
+                }
+            }
         }
     }
-    opens.sort_unstable();
-    opens.dedup();
-    opens
+    protection.finish();
+    protection
 }
 
 /// Recognize only direct literal bodies. Macro aliases and computed dimensions
@@ -1132,6 +1879,10 @@ impl SyntaxTree {
 }
 
 fn close_incomplete(tree: &mut SyntaxTree, frame: Frame, at: usize, token_index: usize) {
+    if matches!(frame.kind, FrameKind::OptionalArgument) && !frame.optional_expected {
+        tree.finish_node(frame.node, at, token_index);
+        return;
+    }
     let (code, message) = match &frame.kind {
         FrameKind::Group | FrameKind::TextGroup | FrameKind::MacroBody => (
             "L0002",
@@ -1175,6 +1926,19 @@ fn token_after(tokens: &[Token], offset: usize) -> usize {
     tokens.partition_point(|token| token.span.start < offset)
 }
 
+fn has_future_close_brace(tokens: &[Token], from: usize) -> bool {
+    let mut depth = 0usize;
+    for token in &tokens[from..] {
+        match token.kind {
+            TokenKind::OpenBrace => depth += 1,
+            TokenKind::CloseBrace if depth == 0 => return true,
+            TokenKind::CloseBrace => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn math_token_count(tokens: &[Token], i: usize) -> usize {
     if tokens.get(i + 1).is_some_and(|next| {
         next.kind == TokenKind::MathShift && next.span.start == tokens[i].span.end
@@ -1212,6 +1976,7 @@ fn math_open(
         opener: Span { start, end },
         protected: false,
         pending_argument: false,
+        optional_expected: false,
     });
     counts.add(&FrameKind::Math(kind));
 }
@@ -1306,10 +2071,11 @@ fn build_nodes(
     tree: &mut SyntaxTree,
     source: &str,
     regions: &[VerbatimRegion],
-    body_opens: &[usize],
+    protection: &Protection,
     text_opens: &[usize],
     operands: &LetOperands,
 ) -> Vec<NodeId> {
+    let body_opens = &protection.body_opens;
     let mut token_scopes = vec![0; tree.tokens.len()];
     let mut frames = vec![Frame {
         node: 0,
@@ -1317,6 +2083,7 @@ fn build_nodes(
         opener: Span { start: 0, end: 0 },
         protected: false,
         pending_argument: false,
+        optional_expected: false,
     }];
     let mut counts = OpenCounts::default();
     let mut region_cursor = 0;
@@ -1325,7 +2092,7 @@ fn build_nodes(
         let token = tree.tokens[i];
         let parent = frames.last().expect("root frame").node;
         token_scopes[i] = parent;
-        if is_operand(operands, token.span.start) {
+        if is_operand(operands, token.span.start) || protection.opaque_at(token.span.start) {
             tree.leaf(parent, i);
             frames.last_mut().expect("root frame").pending_argument = false;
             i += 1;
@@ -1409,9 +2176,23 @@ fn build_nodes(
             ""
         };
         if !protected
+            && frames.len() == 1
+            && token.kind == TokenKind::Command
+            && content == "\\endinput"
+        {
+            tree.leaf(parent, i);
+            for (j, scope) in token_scopes.iter_mut().enumerate().skip(i + 1) {
+                *scope = tree.root;
+                tree.leaf(tree.root, j);
+            }
+            break;
+        }
+        let mut stop_after = false;
+        if !protected
             && token.kind == TokenKind::Command
             && content == "\\begin"
             && let Some((name, _, end)) = literal_argument(source, token.span.end)
+            && valid_environment_name(&name)
         {
             let end_i = token_after(&tree.tokens, end);
             let id = tree.add_node(
@@ -1436,6 +2217,7 @@ fn build_nodes(
                 opener: token.span,
                 protected: false,
                 pending_argument: false,
+                optional_expected: false,
             });
             i = end_i;
             continue;
@@ -1444,9 +2226,34 @@ fn build_nodes(
             && token.kind == TokenKind::Command
             && content == "\\end"
             && let Some((name, name_span, end)) = literal_argument(source, token.span.end)
+            && valid_environment_name(&name)
         {
             let end_i = token_after(&tree.tokens, end);
             if let Some(target) = counts.environments.get(&name).and_then(|_| frames.iter().rposition(|frame| matches!(&frame.kind, FrameKind::Environment(open_name) if open_name == &name))) {
+                    let crosses_argument = frames.len() > target + 1
+                        && frames[target + 1..].iter().all(|frame| {
+                            matches!(
+                                frame.kind,
+                                FrameKind::Group
+                                    | FrameKind::TextGroup
+                                    | FrameKind::MacroBody
+                                    | FrameKind::OptionalArgument
+                            )
+                        })
+                        && matches!(
+                            frames.last().map(|frame| &frame.kind),
+                            Some(FrameKind::Group | FrameKind::TextGroup | FrameKind::MacroBody)
+                        )
+                        && has_future_close_brace(&tree.tokens, i + 1);
+                    if crosses_argument {
+                        tree.raw_children(parent, i, end_i);
+                        for scope in &mut token_scopes[i..end_i] {
+                            *scope = parent;
+                        }
+                        frames.last_mut().expect("root frame").pending_argument = false;
+                        i = end_i;
+                        continue;
+                    }
                     let frame = close_through(tree, &mut frames, &mut counts, target, token.span.start, i);
                     tree.raw_children(frame.node, i, end_i);
                     tree.finish_node(frame.node, end, end_i);
@@ -1463,7 +2270,17 @@ fn build_nodes(
                     tree.raw_children(parent, i, end_i);
                     tree.diagnostics.push(diagnostic(token.span, Severity::Error, "L0004", format!("\\end{{{name}}} has no matching \\begin")));
                 }
+            if name == "document" && frames.len() == 1 {
+                stop_after = true;
+            }
             i = end_i;
+            if stop_after {
+                for (j, scope) in token_scopes.iter_mut().enumerate().skip(i) {
+                    *scope = tree.root;
+                    tree.leaf(tree.root, j);
+                }
+                break;
+            }
             continue;
         }
         if !protected && token.kind == TokenKind::MathShift {
@@ -1503,6 +2320,7 @@ fn build_nodes(
                 } else {
                     NodeKind::Group
                 };
+                frames.last_mut().expect("root frame").pending_argument = false;
                 let id = tree.add_node(parent, kind, token.span, i..i + 1);
                 tree.leaf(id, i);
                 let kind = if body {
@@ -1519,9 +2337,11 @@ fn build_nodes(
                     opener: token.span,
                     protected: protected || body,
                     pending_argument: false,
+                    optional_expected: false,
                 });
             }
             TokenKind::CloseBrace => {
+                frames.last_mut().expect("root frame").pending_argument = false;
                 if let Some(target) = (counts.groups > 0)
                     .then(|| {
                         frames.iter().rposition(|frame| {
@@ -1548,8 +2368,17 @@ fn build_nodes(
                 }
             }
             TokenKind::Text
-                if content == "[" && frames.last().expect("root frame").pending_argument =>
+                if content == "["
+                    && !protected
+                    && frames.last().expect("root frame").pending_argument
+                    && tree
+                        .tokens
+                        .get(skip_trivia(&tree.tokens, i + 1))
+                        .is_none_or(|next| next.kind != TokenKind::CloseBrace) =>
             {
+                let optional_expected = frames.last().expect("root frame").optional_expected;
+                frames.last_mut().expect("root frame").pending_argument = false;
+                frames.last_mut().expect("root frame").optional_expected = false;
                 let id = tree.add_node(parent, NodeKind::OptionalArgument, token.span, i..i + 1);
                 tree.leaf(id, i);
                 frames.push(Frame {
@@ -1558,6 +2387,7 @@ fn build_nodes(
                     opener: token.span,
                     protected,
                     pending_argument: false,
+                    optional_expected,
                 });
             }
             TokenKind::Text
@@ -1573,7 +2403,18 @@ fn build_nodes(
             }
             TokenKind::Command => {
                 tree.leaf(parent, i);
-                frames.last_mut().expect("root frame").pending_argument = true;
+                let can_optional = !protected
+                    && !command_blocks_optional_argument(content)
+                    && !extended_command_name(source, token)
+                        .is_some_and(command_blocks_optional_argument)
+                    && !matches!(
+                        frames.last().map(|frame| &frame.kind),
+                        Some(FrameKind::OptionalArgument)
+                    );
+                let frame = frames.last_mut().expect("root frame");
+                frame.pending_argument = can_optional;
+                frame.optional_expected =
+                    can_optional && command_reports_unclosed_optional(content);
             }
             TokenKind::Whitespace | TokenKind::Comment => {
                 tree.leaf(parent, i);
@@ -2062,6 +2903,7 @@ fn symbols_and_semantics(
         }
         if matches!(command, "\\begin" | "\\end")
             && let Some((span, _)) = literal_argument_span(source, token.span.end)
+            && valid_environment_name(&source[span.start..span.end])
         {
             add_symbol(
                 &mut tree.symbols,
@@ -2273,9 +3115,26 @@ impl SyntaxTree {
     /// Replace this tree's contents with a fresh parse of `source`, reusing
     /// top-level token, node, symbol and root-child allocation capacity.
     pub fn reparse(&mut self, source: &str) {
-        let (regions, operands) = tokenize_into(source, &mut self.tokens);
-        let mates = DelimiterMates::new(&self.tokens, source);
-        let body_opens = macro_body_opens(&self.tokens, source, &mates, &operands);
+        let (_, plain_operands) = tokenize_into(source, &mut self.tokens, None);
+        let custom_environments =
+            custom_verbatim_environments(&self.tokens, source, &plain_operands);
+        let plain_mates = DelimiterMates::new(&self.tokens, source);
+        let plain_protection =
+            analyze_protection(&self.tokens, source, &plain_mates, &plain_operands);
+        let scan = VerbatimScan {
+            protected: plain_protection.protected_spans(&self.tokens, &plain_mates),
+            environments: custom_environments,
+        };
+        let has_live_verbatim = has_live_verbatim(&self.tokens, source, &scan, &plain_operands);
+        let (regions, operands, mates, protection) = if has_live_verbatim {
+            let (regions, operands) = tokenize_into(source, &mut self.tokens, Some(&scan));
+            let mates = DelimiterMates::new(&self.tokens, source);
+            let protection = analyze_protection(&self.tokens, source, &mates, &operands);
+            (regions, operands, mates, protection)
+        } else {
+            (Vec::new(), plain_operands, plain_mates, plain_protection)
+        };
+        let body_opens = &protection.body_opens;
         let text_opens = text_body_opens(&self.tokens, source, &operands);
         let estimated_nodes = self
             .tokens
@@ -2312,16 +3171,10 @@ impl SyntaxTree {
             self.symbols.reserve(symbol_wanted);
         }
         self.reference_arguments.clear();
-        let scopes = build_nodes(self, source, &regions, &body_opens, &text_opens, &operands);
+        let scopes = build_nodes(self, source, &regions, &protection, &text_opens, &operands);
         packages::check(self, source);
         symbols_and_semantics(
-            self,
-            source,
-            &scopes,
-            &regions,
-            &body_opens,
-            &mates,
-            &operands,
+            self, source, &scopes, &regions, body_opens, &mates, &operands,
         );
         for token in &self.tokens {
             if token.kind == TokenKind::Command

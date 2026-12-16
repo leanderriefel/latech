@@ -1,0 +1,170 @@
+use latech_core::{Severity, TokenKind, parse};
+
+fn error_codes(source: &str) -> Vec<String> {
+    let tree = parse(source);
+    let mut codes: Vec<String> = tree
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .map(|diagnostic| diagnostic.code.to_owned())
+        .collect();
+    codes.sort();
+    codes
+}
+
+fn assert_clean(source: &str) {
+    let tree = parse(source);
+    let errors: Vec<_> = tree
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .map(|diagnostic| (diagnostic.code, diagnostic.message.as_str()))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "unexpected errors in {source:?}: {errors:?}"
+    );
+    assert_lossless(source);
+}
+
+fn assert_lossless(source: &str) {
+    let tree = parse(source);
+    let mut offset = 0usize;
+    for token in &tree.tokens {
+        assert_eq!(token.span.start, offset, "gap or overlap in {source:?}");
+        assert!(token.span.end >= token.span.start);
+        offset = token.span.end;
+    }
+    assert_eq!(offset, source.len(), "tokens do not cover {source:?}");
+}
+
+#[test]
+fn let_character_operands_and_macro_body_braces_stay_balanced() {
+    assert_clean("\\let\\x=}\n");
+    assert_clean(
+        "\\let\\bgroup={\n\\def\\opener{\\bgroup}\\showtokens\\opener\\foo}\n\\showtokens\\bgroup\\foo}\n",
+    );
+    assert_clean("\\def\\glet{\\global\\let}\n");
+    assert_clean("\\def\\nextlet{\\afterassignment\\let\\next= }\n");
+    assert_clean("\\let[=\\[\n");
+}
+
+#[test]
+fn read_and_unexpanded_prefixes_shield_structural_tokens() {
+    assert_clean("\\show$\n");
+    assert_clean("\\string\\end{x}\n");
+    assert_clean("\\noexpand\\begin{x}\n");
+    assert_clean("\\string\\verb\n");
+    assert_clean("\\noexpand\\verb\n");
+    assert_clean("\\detokenize{$}\n");
+    assert_clean("\\show{\\show}\\show$\\show#\\show^\\show_\\show&\n");
+    assert_clean("\\def\\verb{\\relax\nx}\n");
+    assert_clean("\\showtokens\\bgroup\\foo}\n");
+    assert_clean("\\expandafter\\showtokens\\expandafter{\\foo}\n");
+}
+
+#[test]
+fn macro_parameter_text_and_following_brackets_are_delimiters() {
+    assert_clean("\\def\\foo#1\\end{bar}\n");
+    assert_clean("\\def\\foo#1$#2{x}\n");
+    assert_clean("\\owneroftoc[\\def\\reserved@a]{#3}\\relax\n");
+    assert_clean(
+        "\\KOMAoptionOf[\\expandafter\\edef\\expandafter\\@tempa\\@firstofone]%\n{foo}{bar}\n",
+    );
+}
+
+#[test]
+fn optional_brackets_are_not_opened_for_operands_or_literal_text() {
+    assert_clean("\\ifx\\next[ a\\fi\n");
+    assert_clean("\\expandafter\\ifx\\csname[ \\endcsname\\relax\\fi\n");
+    assert_clean("\\relax[ x\n");
+    assert_clean("\\foo{\\rotatebox[}\n");
+    assert_clean("{\\ttfamily[}\\meta{#1}{\\ttfamily]}\n");
+}
+
+#[test]
+fn verbatim_regions_are_detected_outside_templates_and_common_names() {
+    assert_clean(
+        "\\newcommand\\foo{\\begin{verbatim}}\n\\begin{VerbatimOut}{x}\n{ $ not tex\n\\end{VerbatimOut}\n",
+    );
+    assert_clean("\\begin{defineJS}{x}\nif (a) { $ }\n\\end{defineJS}\n");
+    assert_clean("\\begin{macrocode}\n{ $ \\end{macrocode}\n");
+    assert_clean("\\begin{SaveVerbatim}{foo}\n{ $\n\\end{SaveVerbatim}\n");
+    assert_clean(
+        "\\DefineVerbatimEnvironment{myverbatim}{Verbatim}{}{}\n\\begin{myverbatim}\n{ $ }\n\\end{myverbatim}\n",
+    );
+}
+
+#[test]
+fn declaration_templates_and_token_strings_are_not_live_structure() {
+    assert_clean("\\DeclareRobustCommand{\\[}{x}\n\\DeclareRobustCommand{\\]}{y}\n");
+    assert_clean("\\newcolumntype{C}{>{$}c<{$}}\n");
+    assert_clean("\\str_if_eq_p:nn {#1} { \\) }\n");
+    assert_clean("\\regex_const:Nn \\c__pattern { \\]\\] }\n");
+    assert_clean("\\regex_replace_once:nnN{\\s*\\)$}{}\\l_tmpa_tl\n");
+    assert_clean(
+        "\\BeforeBeginEnvironment{asy}{\\begin{lateximage}}\n\\AfterEndEnvironment{asy}{\\end{lateximage}}\n",
+    );
+    assert_clean("\\newenvironment<>{foo}[1][]{\\begin{bar}}{\\end{bar}}\n");
+    assert_clean("\\defbeamertemplate*{block begin}{x}{\\begin{env}}\n");
+    assert_clean("\\pgfkeys{a/.initial={\\begin{tabular}},b/.initial={\\end{tabular}}}\n");
+    assert_clean("\\tl_set:Nn \\l_tmpa_tl { \\begin{scope} }\n");
+}
+
+#[test]
+fn parameterized_environment_names_do_not_open_literal_environments() {
+    assert_clean("\\foo{\\begin{#1}}\n");
+    assert_clean("\\foo{\\end{#2}}\n");
+}
+
+#[test]
+fn environment_end_inside_argument_does_not_close_through_groups() {
+    assert_clean(
+        "\\begin{document}\\ifthenelse{\\equal{a}{b}}{x}{\\end{document}}\\end{document}\n",
+    );
+}
+
+#[test]
+fn structural_scanning_stops_after_endinput_and_enddocument() {
+    assert_clean("\\endinput $\n");
+    assert_clean("\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n$\n");
+}
+
+#[test]
+fn real_structural_errors_are_preserved() {
+    assert_eq!(
+        error_codes(
+            "\\documentclass{article}\n\\begin{document}\nAn unmatched {group.\n\\end{document}\n"
+        ),
+        ["L0002"]
+    );
+    assert_eq!(error_codes("{\n"), ["L0002"]);
+    assert_eq!(error_codes("}\n"), ["L0001"]);
+    assert_eq!(error_codes("\\begin{x}\n"), ["L0006"]);
+    assert_eq!(error_codes("\\end{x}\n"), ["L0004"]);
+    assert_eq!(error_codes("$x\n"), ["L0008"]);
+    assert_eq!(error_codes("\\)\n"), ["L0007"]);
+    assert_eq!(error_codes("\\verb|unclosed\n"), ["L0013"]);
+}
+
+#[test]
+fn repository_diagnostic_fixtures_remain_structurally_clean() {
+    let meanings = include_str!("../../../conformance/fixtures/diagnostics/meanings.tex");
+    assert_clean(meanings);
+    let tokens = include_str!("../../../conformance/fixtures/diagnostics/tokens.tex");
+    assert_clean(tokens);
+    let broken = include_str!("../../../examples/broken.tex");
+    assert_eq!(error_codes(broken), ["L0002"]);
+}
+
+#[test]
+fn verbatim_tokens_still_round_trip_special_characters() {
+    let source = "\\verb|{\\$|\\begin{VerbatimOut}{x}\n{ $ not tex\n\\end{VerbatimOut}\n";
+    let tree = parse(source);
+    assert!(
+        tree.tokens
+            .iter()
+            .any(|token| token.kind == TokenKind::Text && token.span.end > token.span.start)
+    );
+    assert_clean(source);
+}
