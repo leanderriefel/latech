@@ -69,8 +69,23 @@ struct ActiveParagraph {
     directions: DirectionStack,
 }
 
+#[derive(Default)]
+pub(super) struct ParagraphScratch {
+    pub(super) widths: Vec<line_break::Widths>,
+    pub(super) breaks: Vec<line_break::Breakpoint>,
+    next_start: Vec<usize>,
+    pub(super) solver: line_break::SolverScratch,
+}
+
+impl Clone for ParagraphScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct State {
+    scratch: ParagraphScratch,
     pub(super) enabled: bool,
     pub(super) token_name: Option<Key>,
     pub(super) shape: Rc<[(i64, i64)]>,
@@ -112,6 +127,7 @@ impl State {
             suspended: None,
             active: Vec::new(),
             statistics: ParagraphStatistics::default(),
+            scratch: ParagraphScratch::default(),
         }
     }
 
@@ -172,6 +188,7 @@ impl State {
             suspended: None,
             active: Vec::new(),
             statistics: ParagraphStatistics::default(),
+            scratch: ParagraphScratch::default(),
         })
     }
 }
@@ -911,17 +928,20 @@ impl TexEngine<'_> {
     fn source_paragraph_candidates(
         &mut self,
         nodes: &mut [BoxNode],
+        scratch: &mut ParagraphScratch,
         pending_diagnostic: &mut Option<Origin>,
         origin: Origin,
-    ) -> Result<
-        (
-            Vec<super::line_break::Widths>,
-            Vec<super::line_break::Breakpoint>,
-        ),
-        CompileError,
-    > {
+    ) -> Result<(), CompileError> {
         use super::line_break::{Breakpoint, Widths};
-        let mut widths = Vec::new();
+        let ParagraphScratch {
+            widths,
+            breaks,
+            next_start,
+            ..
+        } = scratch;
+        widths.clear();
+        breaks.clear();
+        next_start.clear();
         widths.try_reserve_exact(nodes.len()).map_err(|_| {
             self.source_map
                 .error(origin, "unable to allocate paragraph metrics")
@@ -973,7 +993,11 @@ impl TexEngine<'_> {
                     | BoxNode::MathBoundary { .. }
             )
         };
-        let mut next_start = vec![nodes.len(); nodes.len() + 1];
+        next_start.try_reserve_exact(nodes.len() + 1).map_err(|_| {
+            self.source_map
+                .error(origin, "unable to allocate paragraph metrics")
+        })?;
+        next_start.resize(nodes.len() + 1, nodes.len());
         for index in (0..nodes.len()).rev() {
             next_start[index] = if discardable(&nodes[index]) {
                 next_start[index + 1]
@@ -981,7 +1005,14 @@ impl TexEngine<'_> {
                 index
             };
         }
-        let mut breaks = Vec::new();
+        let mut push = |breakpoint| -> Result<(), CompileError> {
+            breaks.try_reserve(1).map_err(|_| {
+                self.source_map
+                    .error(origin, "unable to allocate paragraph metrics")
+            })?;
+            breaks.push(breakpoint);
+            Ok(())
+        };
         let mut auto_breaking = true;
         for (index, node) in nodes.iter().enumerate() {
             if let BoxNode::MathBoundary { after, .. } = node
@@ -993,7 +1024,7 @@ impl TexEngine<'_> {
                 pre, post, origin, ..
             } = node
             {
-                breaks.push(Breakpoint {
+                push(Breakpoint {
                     at: index,
                     next: if post.is_empty() {
                         next_start[index + 1]
@@ -1011,7 +1042,7 @@ impl TexEngine<'_> {
                     penalty: self.count_value(if pre.is_empty() { 41004 } else { 41003 }),
                     hyphenated: true,
                     final_break: false,
-                });
+                })?;
                 continue;
             }
             let previous_can_break = index > 0 && !discardable(&nodes[index - 1]);
@@ -1035,7 +1066,7 @@ impl TexEngine<'_> {
                 _ => None,
             };
             if let Some(penalty) = penalty {
-                breaks.push(Breakpoint {
+                push(Breakpoint {
                     at: index,
                     next: next_start[index + 1],
                     pre: Widths::ZERO,
@@ -1043,10 +1074,10 @@ impl TexEngine<'_> {
                     penalty,
                     hyphenated: false,
                     final_break: false,
-                });
+                })?;
             }
         }
-        breaks.push(Breakpoint {
+        push(Breakpoint {
             at: nodes.len(),
             next: nodes.len(),
             pre: Widths::ZERO,
@@ -1054,8 +1085,7 @@ impl TexEngine<'_> {
             penalty: -10_000,
             hyphenated: true,
             final_break: true,
-        });
-        Ok((widths, breaks))
+        })
     }
 
     fn break_source_paragraph(
@@ -1096,8 +1126,13 @@ impl TexEngine<'_> {
         let background = Self::paragraph_glue_metrics(left)
             .checked_add(Self::paragraph_glue_metrics(right))
             .map_err(|error| self.source_map.error(origin, error.to_string()))?;
-        let (mut widths, mut breaks) =
-            self.source_paragraph_candidates(&mut nodes, &mut pending_shrink_diagnostic, origin)?;
+        let mut scratch = std::mem::take(&mut self.boxes.paragraphs.scratch);
+        self.source_paragraph_candidates(
+            &mut nodes,
+            &mut scratch,
+            &mut pending_shrink_diagnostic,
+            origin,
+        )?;
         let hsize = self.measurement_value(RegisterKind::Dimen, 42002).width;
         let hangindent = self.measurement_value(RegisterKind::Dimen, 42012).width;
         let shape = if !self.boxes.paragraphs.shape.is_empty() {
@@ -1143,7 +1178,7 @@ impl TexEngine<'_> {
         };
         let mut trace = ParagraphTrace::new(self);
         let first = if pretolerance >= 0 {
-            trace.solve(self, Pass::First, &nodes, &widths, &breaks, &parameters)
+            trace.solve(self, Pass::First, &nodes, &mut scratch, &parameters)
         } else {
             Err(LineBreakError::NoFeasibleSolution)
         };
@@ -1158,8 +1193,9 @@ impl TexEngine<'_> {
                     self.hyphenation.freeze_patterns();
                 }
                 if self.hyphenate_source_paragraph(&mut nodes, language, origin, &mut trace)? {
-                    (widths, breaks) = self.source_paragraph_candidates(
+                    self.source_paragraph_candidates(
                         &mut nodes,
+                        &mut scratch,
                         &mut pending_shrink_diagnostic,
                         origin,
                     )?;
@@ -1167,7 +1203,7 @@ impl TexEngine<'_> {
                 parameters.threshold = self.count_value(41001);
                 let emergency = self.measurement_value(RegisterKind::Dimen, 42015).width;
                 parameters.final_pass = emergency <= 0;
-                let second = trace.solve(self, Pass::Second, &nodes, &widths, &breaks, &parameters);
+                let second = trace.solve(self, Pass::Second, &nodes, &mut scratch, &parameters);
                 match second {
                     Ok(result)
                         if emergency <= 0
@@ -1184,7 +1220,7 @@ impl TexEngine<'_> {
                             })?;
                         parameters.final_pass = true;
                         trace
-                            .solve(self, Pass::Emergency, &nodes, &widths, &breaks, &parameters)
+                            .solve(self, Pass::Emergency, &nodes, &mut scratch, &parameters)
                             .map_err(|error| self.source_map.error(origin, error.to_string()))?
                     }
                     Err(error) => return Err(self.source_map.error(origin, error.to_string())),
@@ -1206,6 +1242,7 @@ impl TexEngine<'_> {
             })?;
             spec.stretch = Default::default();
         }
+        let breaks = &scratch.breaks;
         let count = result.lines.len();
         let statistics = &mut self.boxes.paragraphs.statistics;
         statistics.paragraphs += 1;
@@ -1219,7 +1256,8 @@ impl TexEngine<'_> {
         let mut margin_work = super::boxes::MAX_NODE_WORK;
         let stack = &mut paragraph.directions;
         let mut start = 0;
-        let mut previous_break = None;
+        let mut nodes = nodes.into_iter();
+        let mut next_post: Option<Rc<[BoxNode]>> = None;
         let mut last_line = None;
         let mut empty_fragment: Option<Rc<[BoxNode]>> = None;
         for (index, line) in result.lines.iter().enumerate() {
@@ -1232,12 +1270,13 @@ impl TexEngine<'_> {
             statistics.last_line_demerits = line.demerits;
             let breakpoint = breaks[line.breakpoint];
             let mut content = Vec::new();
-            let post = match previous_break.and_then(|at| nodes.get(at)) {
-                Some(BoxNode::Discretionary { post, .. }) => post.as_ref(),
-                _ => &[],
-            };
-            let (break_node, pre): (Option<BoxNode>, &[BoxNode]) = match nodes.get(breakpoint.at) {
-                Some(BoxNode::Discretionary { pre, origin, .. }) => {
+            let post = next_post.take();
+            let post = post.as_deref().unwrap_or_default();
+            let body_len = breakpoint.at - start;
+            let (break_node, pre) = match nodes.as_slice().get(body_len) {
+                Some(BoxNode::Discretionary {
+                    pre, post, origin, ..
+                }) => {
                     let empty = empty_fragment.get_or_insert_default();
                     let marker = BoxNode::Discretionary {
                         pre: Rc::clone(empty),
@@ -1245,9 +1284,10 @@ impl TexEngine<'_> {
                         replace: Rc::clone(empty),
                         origin: *origin,
                     };
-                    (Some(marker), pre)
+                    next_post = Some(Rc::clone(post));
+                    (Some(marker), Some(Rc::clone(pre)))
                 }
-                Some(node @ BoxNode::Penalty { .. }) => (Some(node.clone()), &[]),
+                Some(node @ BoxNode::Penalty { .. }) => (Some(node.clone()), None),
                 Some(BoxNode::MathBoundary {
                     after,
                     direction,
@@ -1260,18 +1300,14 @@ impl TexEngine<'_> {
                         direction: *direction,
                         origin: *origin,
                     }),
-                    &[],
+                    None,
                 ),
-                _ => (None, &[]),
+                _ => (None, None),
             };
-            // Consecutive forced breaks can occur inside the leading
-            // discardables skipped by an earlier breakpoint. Such a selected
-            // line has no unbroken source material, rather than a reversed
-            // source range. Its discretionary pre/post text still applies.
-            let body = &nodes[start..breakpoint.at.max(start)];
+            let pre = pre.as_deref().unwrap_or_default();
             content
                 .try_reserve(
-                    body.len() + 2 + pre.len() + post.len() + usize::from(break_node.is_some()),
+                    body_len + 2 + pre.len() + post.len() + usize::from(break_node.is_some()),
                 )
                 .map_err(|_| {
                     self.source_map
@@ -1283,13 +1319,14 @@ impl TexEngine<'_> {
             let left_edge = content.len();
             if directional {
                 stack.append_markers(self, &mut content, false, origin)?;
+                // The selected break belongs to the line about to be moved.
+                stack.scan(&nodes.as_slice()[..(body_len + 1).min(nodes.len())]);
             }
-            content.extend(post.iter().cloned());
-            content.extend(body.iter().cloned());
+            content.extend_from_slice(post);
+            content.extend(nodes.by_ref().take(body_len));
             // The final right kern precedes parfill glue. At ordinary
             // breaks it precedes the retained penalty or boundary.
-            let right_edge =
-                content.len() - usize::from(breakpoint.final_break && !body.is_empty());
+            let right_edge = content.len() - usize::from(breakpoint.final_break && body_len != 0);
             content.extend(break_node);
             content.extend(pre.iter().cloned());
             if protrude {
@@ -1301,17 +1338,17 @@ impl TexEngine<'_> {
                     origin,
                 )?;
             }
-            let mut next_start = breakpoint.next;
             if directional {
-                // A selected break belongs to the current line. Discarded
-                // boundaries after it affect only the next line's opening.
-                let first_discarded = (breakpoint.at + 1).min(nodes.len());
-                stack.scan(&nodes[start..first_discarded]);
                 stack.append_markers(self, &mut content, true, origin)?;
-                if let Some(next) = result.lines.get(index + 1) {
-                    next_start = next_start.min(breaks[next.breakpoint].at);
-                    stack.scan(&nodes[first_discarded..next_start]);
+            }
+            if let Some(next) = result.lines.get(index + 1) {
+                // A forced break can occur within the discardables. Leave it for the next line.
+                start = breakpoint.next.min(breaks[next.breakpoint].at);
+                let skipped = start - breakpoint.at;
+                if directional {
+                    stack.scan(&nodes.as_slice()[1..skipped]);
                 }
+                nodes.nth(skipped - 1);
             }
             content.push(BoxNode::parameter_glue(GlueParameter::Right, right, origin));
             let value = self.pack_box(
@@ -1361,13 +1398,17 @@ impl TexEngine<'_> {
                     )?;
                 }
             }
-            start = next_start;
-            previous_break = Some(breakpoint.at);
         }
         self.set_paragraph_prev_graf(previous.checked_add(count as i64).ok_or_else(|| {
             self.source_map
                 .error(origin, "paragraph line count overflow")
         })?);
+        scratch.solver.lines = result.lines;
+        line_break::clear_buffer(&mut scratch.solver.lines);
+        line_break::clear_buffer(&mut scratch.breaks);
+        line_break::clear_buffer(&mut scratch.widths);
+        line_break::clear_buffer(&mut scratch.next_start);
+        self.boxes.paragraphs.scratch = scratch;
         Ok(last_line)
     }
 
@@ -1386,7 +1427,9 @@ impl TexEngine<'_> {
         let mut final_length = nodes.len();
         let mut previous_end = 0;
         let mut remaining_work = MAX_RECONSTITUTION_WORK;
-        for word in self.source_hyphenation_words(nodes, language)? {
+        let mut letters = Vec::new();
+        let mut scratch = super::reconstitution::ReconstructionScratch::default();
+        for word in self.source_hyphenation_words(nodes, language, &mut letters)? {
             if word.breaks == 0 {
                 continue;
             }
@@ -1403,14 +1446,15 @@ impl TexEngine<'_> {
                 .source_reconstitute_word(
                     super::reconstitution::Request {
                         font: word.font,
-                        letters: &word.letters,
+                        letters: &letters[word.letters.clone()],
                         breaks: &breaks[..=word.letters.len()],
-                        initial: word.initial.as_ref(),
+                        initial: word.initial,
                         left_boundary: word.left_boundary,
                         right_boundary: word.right_boundary,
                         origin: word.origin,
                         work_limit: remaining_work,
                     },
+                    &mut scratch,
                     |engine, font, ch, origin| {
                         let start = final_length - (nodes.len() - word.start);
                         trace.missing_hyphen(engine, start, font, ch, origin)

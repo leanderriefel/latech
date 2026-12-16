@@ -1758,95 +1758,144 @@ impl TexEngine<'_> {
         }
         self.font_glyph(id, character, origin).map(Some)
     }
+}
 
+// Ligatures keep a forest of consumed source components while the
+// machine is running. Flattening after every instruction would copy a
+// growing prefix quadratically for a perfectly finite a+a -> a chain.
+// The final surviving ligatures alone materialize their component lists.
+enum ComponentKind {
+    Source(usize),
+    Join(usize, usize),
+}
+struct Components {
+    kind: ComponentKind,
+    first: Origin,
+    start: usize,
+    end: usize,
+    uniform_expansion: bool,
+    last: usize,
+}
+impl Components {
+    fn origin(&self, sources: &crate::SourceMap) -> Origin {
+        let mut origin = self.first;
+        if self.uniform_expansion {
+            let span = crate::Span {
+                start: self.start,
+                end: self.end,
+            };
+            // A word can continue through an input-file boundary.
+            // Retain its first physical origin rather than inventing
+            // a range spanning two immutable source snapshots.
+            if sources.locate(span).is_some() {
+                origin.span = span;
+            }
+        }
+        origin
+    }
+}
+enum Slot {
+    Boundary,
+    Glyph {
+        value: FontGlyph,
+        components: Option<usize>,
+        ligature: bool,
+        /// An inserted right ligature is still on TeX's lig_stack.
+        pending: bool,
+    },
+    Kern(i64, Origin),
+    Disc(Origin),
+}
+
+#[derive(Default)]
+pub(super) struct WordScratch {
+    components: Vec<Components>,
+    slots: Vec<Slot>,
+    pending: Vec<usize>,
+    originals: Vec<FontGlyph>,
+    pub(super) output: Vec<super::boxes::BoxNode>,
+}
+
+impl Clone for WordScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl WordScratch {
+    pub(super) fn clear(&mut self) {
+        use super::boxes::clear_word_buffer;
+        clear_word_buffer(&mut self.components);
+        clear_word_buffer(&mut self.slots);
+        clear_word_buffer(&mut self.pending);
+        clear_word_buffer(&mut self.originals);
+        clear_word_buffer(&mut self.output);
+    }
+}
+
+impl TexEngine<'_> {
     pub(super) fn box_shape_word(
         &self,
-        word: &[FontGlyph],
+        word: &mut Vec<FontGlyph>,
+        scratch: &mut WordScratch,
         left_boundary: bool,
         right_boundary: bool,
-    ) -> Result<Vec<super::boxes::BoxNode>, CompileError> {
+    ) -> Result<(), CompileError> {
         use super::boxes::BoxNode;
         use crate::TfmLigKernOperation;
         let Some(first) = word.first() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
+        let WordScratch {
+            components,
+            slots,
+            pending,
+            originals,
+            output,
+        } = scratch;
         let font = &self.fonts.fonts[usize::from(first.font)];
         let automatic_disc = self.in_source_paragraph();
         let hyphen = u8::try_from(font.hyphenchar).ok().map(char::from);
         let Some(tfm) = &font.scaled else {
-            let mut output = Vec::new();
-            for glyph in word {
-                output.push(BoxNode::Glyph(glyph.clone()));
-                if automatic_disc && Some(glyph.character) == hyphen {
+            for glyph in word.drain(..) {
+                let origin = glyph.origin;
+                let disc = automatic_disc && Some(glyph.character) == hyphen;
+                output.try_reserve(1 + usize::from(disc)).map_err(|_| {
+                    self.source_map
+                        .error(origin, "could not allocate shaped word")
+                })?;
+                output.push(BoxNode::Glyph(glyph));
+                if disc {
                     output.push(BoxNode::Discretionary {
                         pre: Rc::from([]),
                         post: Rc::from([]),
                         replace: Rc::from([]),
-                        origin: glyph.origin,
+                        origin,
                     });
                 }
             }
-            return Ok(output);
+            return Ok(());
         };
-        // Ligatures keep a forest of consumed source components while the
-        // machine is running. Flattening after every instruction would copy a
-        // growing prefix quadratically for a perfectly finite a+a -> a chain.
-        // The final surviving ligatures alone materialize their component lists.
-        enum ComponentKind<'a> {
-            Glyph(&'a FontGlyph),
-            Saved(&'a [FontGlyph]),
-            Join(usize, usize),
-        }
-        struct Components<'a> {
-            kind: ComponentKind<'a>,
-            first: Origin,
-            start: usize,
-            end: usize,
-            uniform_expansion: bool,
-            last: &'a FontGlyph,
-        }
-        impl Components<'_> {
-            fn origin(&self, sources: &crate::SourceMap) -> Origin {
-                let mut origin = self.first;
-                if self.uniform_expansion {
-                    let span = crate::Span {
-                        start: self.start,
-                        end: self.end,
-                    };
-                    // A word can continue through an input-file boundary.
-                    // Retain its first physical origin rather than inventing
-                    // a range spanning two immutable source snapshots.
-                    if sources.locate(span).is_some() {
-                        origin.span = span;
-                    }
-                }
-                origin
-            }
-        }
-        enum Slot {
-            Boundary,
-            Glyph {
-                value: FontGlyph,
-                components: Option<usize>,
-                ligature: bool,
-                /// An inserted right ligature is still on TeX's lig_stack.
-                pending: bool,
-            },
-            Kern(i64, Origin),
-            Disc(Origin),
-        }
-        let mut components = Vec::<Components<'_>>::with_capacity(word.len());
-        let mut slots = Vec::with_capacity(word.len() + 2);
+        components.try_reserve(word.len()).map_err(|_| {
+            self.source_map.error(
+                first.origin,
+                "could not allocate ligature source components",
+            )
+        })?;
+        slots.try_reserve(word.len() + 2).map_err(|_| {
+            self.source_map
+                .error(first.origin, "could not allocate font ligature slots")
+        })?;
         if left_boundary {
             slots.push(Slot::Boundary);
         }
-        for glyph in word {
+        for (source, glyph) in word.iter().enumerate() {
             let parts = glyph.ligature_components();
             let originals = parts.unwrap_or(std::slice::from_ref(glyph));
             let root = originals.first().map(|first| {
                 let index = components.len();
                 components.push(Components {
-                    kind: parts.map_or(ComponentKind::Glyph(glyph), ComponentKind::Saved),
+                    kind: ComponentKind::Source(source),
                     first: first.origin,
                     start: originals
                         .iter()
@@ -1861,7 +1910,7 @@ impl TexEngine<'_> {
                     uniform_expansion: originals
                         .iter()
                         .all(|part| part.origin.expansion == first.origin.expansion),
-                    last: originals.last().unwrap(),
+                    last: source,
                 });
                 index
             });
@@ -1879,7 +1928,7 @@ impl TexEngine<'_> {
         // character before the finished ligature is packed, then append the
         // empty discretionary after that glyph and before any font kern.
         let wrapup = |slots: &mut Vec<Slot>,
-                      components: &[Components<'_>],
+                      components: &[Components],
                       index: usize,
                       left_hit: &mut bool,
                       right_hit: &mut bool|
@@ -1908,7 +1957,12 @@ impl TexEngine<'_> {
                 Some(Slot::Glyph {
                     components: Some(root),
                     ..
-                }) => Some(components[*root].last),
+                }) => {
+                    let glyph = &word[components[*root].last];
+                    glyph
+                        .ligature_components()
+                        .map_or(Some(glyph), |parts| parts.last())
+                }
                 _ => None,
             };
             let Some(consumed) = consumed.filter(|glyph| Some(glyph.character) == hyphen) else {
@@ -1980,13 +2034,12 @@ impl TexEngine<'_> {
                         Slot::Glyph { value, .. } => value.origin,
                         _ => first.origin,
                     };
-                    let inserted = wrapup(
-                        &mut slots,
-                        &components,
-                        cursor,
-                        &mut left_hit,
-                        &mut right_hit,
-                    )?;
+                    let inserted =
+                        wrapup(slots, components, cursor, &mut left_hit, &mut right_hit)?;
+                    slots.try_reserve(1).map_err(|_| {
+                        self.source_map
+                            .error(origin, "could not allocate font ligature slots")
+                    })?;
                     slots.insert(cursor + 1 + inserted, Slot::Kern(amount, origin));
                     cursor += 2 + inserted;
                 }
@@ -2051,6 +2104,10 @@ impl TexEngine<'_> {
                         slots.remove(cursor + 1);
                     }
                     if keep_left {
+                        slots.try_reserve(1).map_err(|_| {
+                            self.source_map
+                                .error(origin, "could not allocate font ligature slots")
+                        })?;
                         slots.insert(cursor + 1, glyph);
                     } else {
                         slots[cursor] = glyph;
@@ -2059,41 +2116,27 @@ impl TexEngine<'_> {
                         if cursor >= slots.len() {
                             break;
                         }
-                        let inserted = wrapup(
-                            &mut slots,
-                            &components,
-                            cursor,
-                            &mut left_hit,
-                            &mut right_hit,
-                        )?;
+                        let inserted =
+                            wrapup(slots, components, cursor, &mut left_hit, &mut right_hit)?;
                         cursor += 1 + inserted;
                     }
                 }
                 _ => {
-                    let inserted = wrapup(
-                        &mut slots,
-                        &components,
-                        cursor,
-                        &mut left_hit,
-                        &mut right_hit,
-                    )?;
+                    let inserted =
+                        wrapup(slots, components, cursor, &mut left_hit, &mut right_hit)?;
                     cursor += 1 + inserted;
                 }
             }
         }
         if cursor < slots.len() {
-            wrapup(
-                &mut slots,
-                &components,
-                cursor,
-                &mut left_hit,
-                &mut right_hit,
-            )?;
+            wrapup(slots, components, cursor, &mut left_hit, &mut right_hit)?;
         }
-        let mut pending = Vec::new();
-        Ok(slots
-            .into_iter()
-            .filter_map(|slot| match slot {
+        output.try_reserve(slots.len()).map_err(|_| {
+            self.source_map
+                .error(first.origin, "could not allocate shaped word")
+        })?;
+        for slot in slots.drain(..) {
+            output.push(match slot {
                 Slot::Glyph {
                     mut value,
                     components: root,
@@ -2101,39 +2144,54 @@ impl TexEngine<'_> {
                     ..
                 } => {
                     if ligature {
-                        let mut originals = Vec::new();
-                        pending.extend(root);
+                        let allocation = |_| {
+                            self.source_map.error(
+                                first.origin,
+                                "could not allocate ligature source components",
+                            )
+                        };
+                        if let Some(root) = root {
+                            pending.try_reserve(1).map_err(allocation)?;
+                            pending.push(root);
+                        }
                         while let Some(index) = pending.pop() {
-                            match &components[index].kind {
-                                ComponentKind::Glyph(glyph) => originals.push((*glyph).clone()),
-                                ComponentKind::Saved(parts) => {
-                                    originals.extend(parts.iter().cloned())
+                            match components[index].kind {
+                                ComponentKind::Source(source) => {
+                                    let glyph = &word[source];
+                                    let parts = glyph
+                                        .ligature_components()
+                                        .unwrap_or(std::slice::from_ref(glyph));
+                                    originals.try_reserve(parts.len()).map_err(allocation)?;
+                                    originals.extend_from_slice(parts);
                                 }
                                 ComponentKind::Join(left, right) => {
-                                    pending.push(*right);
-                                    pending.push(*left);
+                                    pending.try_reserve(2).map_err(allocation)?;
+                                    pending.push(right);
+                                    pending.push(left);
                                 }
                             }
                         }
-                        value.components = GlyphComponents::Ligature(originals.into());
+                        value.components = GlyphComponents::Ligature(originals.drain(..).collect());
                     }
-                    Some(BoxNode::Glyph(value))
+                    BoxNode::Glyph(value)
                 }
-                Slot::Kern(width, origin) => Some(BoxNode::Kern {
+                Slot::Kern(width, origin) => BoxNode::Kern {
                     width,
                     kind: KernKind::Normal,
                     origin,
-                }),
-                Slot::Disc(origin) => Some(BoxNode::Discretionary {
+                },
+                Slot::Disc(origin) => BoxNode::Discretionary {
                     pre: Rc::from([]),
                     post: Rc::from([]),
                     replace: Rc::from([]),
                     origin,
-                }),
-                Slot::Boundary => None,
-            })
-            .collect())
+                },
+                Slot::Boundary => continue,
+            });
+        }
+        Ok(())
     }
+
     pub(super) fn font_glyph(
         &self,
         id: u16,

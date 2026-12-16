@@ -2,9 +2,7 @@
 
 use super::{BoxNode, ListDisplay, TexEngine, print_scaled};
 use crate::tex::diagnostics::{ERROR_LINE, diagnostic_literal_lf};
-use crate::tex::line_break::{
-    self, BreakTrace, Breakpoint, LineBreakError, ParagraphBreaks, Parameters, Widths,
-};
+use crate::tex::line_break::{self, BreakTrace, LineBreakError, ParagraphBreaks, Parameters};
 use crate::tex::parameters::{TRACING_LOST_CHARS, TRACING_PARAGRAPHS};
 use crate::{CompileError, Origin};
 use std::fmt::{self, Write};
@@ -71,15 +69,22 @@ impl ParagraphTrace {
         engine: &TexEngine<'_>,
         pass: Pass,
         nodes: &[BoxNode],
-        widths: &[Widths],
-        breaks: &[Breakpoint],
+        scratch: &mut crate::tex::paragraph::ParagraphScratch,
         parameters: &Parameters,
     ) -> Result<ParagraphBreaks, LineBreakError> {
+        let widths = &scratch.widths;
+        let breaks = &scratch.breaks;
         if self.0.is_none()
             && engine.count_value(crate::tex::parameters::PDF_PROTRUDE_CHARS) <= 1
             && engine.count_value(crate::tex::parameters::PDF_ADJUST_SPACING) <= 1
         {
-            return line_break::solve(widths, breaks, parameters, engine.cancellation);
+            return line_break::solve(
+                &mut scratch.solver,
+                widths,
+                breaks,
+                parameters,
+                engine.cancellation,
+            );
         }
         let protrusion = engine.paragraph_protrusion(nodes, breaks)?;
         let expansion = engine.paragraph_expansion(nodes, breaks)?;
@@ -89,6 +94,7 @@ impl ParagraphTrace {
         };
         let Some(Trace { text, missing }) = &mut self.0 else {
             return line_break::solve_with_trace(
+                &mut scratch.solver,
                 widths,
                 breaks,
                 parameters,
@@ -120,6 +126,7 @@ impl ParagraphTrace {
         let mut printed = 0;
         let mut font = (0, 0);
         let result = line_break::solve_with_trace(
+            &mut scratch.solver,
             widths,
             breaks,
             parameters,

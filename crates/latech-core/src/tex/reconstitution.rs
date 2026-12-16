@@ -8,7 +8,6 @@
 use super::TexEngine;
 use super::boxes::{BoxNode, FontGlyph, GlyphComponents, KernKind};
 use crate::{CompileError, Origin};
-use std::rc::Rc;
 
 const NON_CHAR: u16 = 256;
 const MAX_WORK: usize = 2_000_000;
@@ -56,10 +55,25 @@ struct Pending {
     component: Option<FontGlyph>,
 }
 
+#[derive(Default)]
+struct Cut {
+    components: Vec<FontGlyph>,
+    stack: Vec<Pending>,
+    nodes: Vec<BoxNode>,
+}
+
+#[derive(Default)]
+pub(super) struct ReconstructionScratch {
+    input: Vec<Input>,
+    cut: Cut,
+    pre: Vec<BoxNode>,
+    post: Vec<BoxNode>,
+    replacement: Vec<BoxNode>,
+}
+
 struct Translation {
     end: usize,
     hyphen_passed: usize,
-    nodes: Vec<BoxNode>,
 }
 
 struct Machine<'a, 'engine> {
@@ -74,6 +88,7 @@ impl TexEngine<'_> {
     pub(super) fn source_reconstitute_word(
         &mut self,
         request: Request<'_>,
+        scratch: &mut ReconstructionScratch,
         mut missing: impl FnMut(&mut Self, u16, char, Origin) -> Result<(), CompileError>,
     ) -> Result<Output, CompileError> {
         let n = request.letters.len();
@@ -108,7 +123,14 @@ impl TexEngine<'_> {
                     .ligature_components()
                     .is_some_and(|parts| parts.is_empty()))
         });
-        let mut input = Vec::new();
+        let ReconstructionScratch {
+            input,
+            cut,
+            pre,
+            post,
+            replacement,
+        } = scratch;
+        input.clear();
         input.try_reserve_exact(n + 1).map_err(|_| {
             self.source_map.error(
                 request.origin,
@@ -150,19 +172,18 @@ impl TexEngine<'_> {
                 initial,
                 work: &mut work,
             }
-            .translate(&input, &hyphens, j, n, right, hyphen)?;
+            .translate(cut, input, &hyphens, j..=n, right, hyphen)?;
             j = translated.end + 1;
             let mut hyphen_passed = translated.hyphen_passed;
-            let mut hold = translated.nodes;
             if hyphen_passed == 0 {
-                append_nodes(self, &mut result, std::mem::take(&mut hold), request.origin)?;
+                append_nodes(self, &mut result, &mut cut.nodes, request.origin)?;
                 if hyphens[j - 1] {
                     l = j;
                     hyphen_passed = j - 1;
                 }
             }
             while hyphen_passed > 0 {
-                let mut replacement = std::mem::take(&mut hold);
+                std::mem::swap(replacement, &mut cut.nodes);
                 let mut i = hyphen_passed;
                 hyphens[i] = false;
                 let break_origin = input[i].origin;
@@ -182,7 +203,6 @@ impl TexEngine<'_> {
                 } else {
                     None
                 };
-                let mut pre = Vec::new();
                 while l <= i {
                     let translated = Machine {
                         engine: self,
@@ -192,15 +212,15 @@ impl TexEngine<'_> {
                         work: &mut work,
                     }
                     .translate(
-                        &input,
+                        cut,
+                        input,
                         &hyphens,
-                        l,
-                        i,
+                        l..=i,
                         font_boundary,
                         NON_CHAR,
                     )?;
                     l = translated.end + 1;
-                    append_nodes(self, &mut pre, translated.nodes, request.origin)?;
+                    append_nodes(self, pre, &mut cut.nodes, request.origin)?;
                 }
                 if let Some(saved) = saved {
                     input[i] = saved;
@@ -208,7 +228,6 @@ impl TexEngine<'_> {
                     i -= 1;
                 }
                 debug_assert_eq!(l, i + 1);
-                let mut post = Vec::new();
                 let saved_boundary = if self.source_font_has_left_boundary(request.font) {
                     l -= 1;
                     let saved = std::mem::replace(
@@ -232,12 +251,19 @@ impl TexEngine<'_> {
                             initial,
                             work: &mut work,
                         }
-                        .translate(&input, &hyphens, l, n, right, NON_CHAR)?;
+                        .translate(
+                            cut,
+                            input,
+                            &hyphens,
+                            l..=n,
+                            right,
+                            NON_CHAR,
+                        )?;
                         l = translated.end + 1;
                         if let Some((index, saved)) = saved_boundary.take() {
                             input[index] = saved;
                         }
-                        append_nodes(self, &mut post, translated.nodes, request.origin)?;
+                        append_nodes(self, post, &mut cut.nodes, request.origin)?;
                         if l >= j {
                             break;
                         }
@@ -250,21 +276,30 @@ impl TexEngine<'_> {
                             initial,
                             work: &mut work,
                         }
-                        .translate(&input, &hyphens, j, n, right, NON_CHAR)?;
+                        .translate(
+                            cut,
+                            input,
+                            &hyphens,
+                            j..=n,
+                            right,
+                            NON_CHAR,
+                        )?;
                         j = translated.end + 1;
-                        append_nodes(self, &mut replacement, translated.nodes, request.origin)?;
+                        append_nodes(self, replacement, &mut cut.nodes, request.origin)?;
                     }
                 }
                 if replacement.len() > 127 {
                     // This is TeX's representational limit, not a resource
                     // failure: retain the original branch and forget the break.
                     append_nodes(self, &mut result, replacement, request.origin)?;
+                    pre.clear();
+                    post.clear();
                 } else {
                     reserve_node(self, &mut result, request.origin)?;
                     result.push(BoxNode::Discretionary {
-                        pre: Rc::from(pre),
-                        post: Rc::from(post),
-                        replace: Rc::from(replacement),
+                        pre: pre.drain(..).collect(),
+                        post: post.drain(..).collect(),
+                        replace: replacement.drain(..).collect(),
                         origin: break_origin,
                     });
                 }
@@ -274,6 +309,14 @@ impl TexEngine<'_> {
                 break;
             }
         }
+        // The caller owns these buffers for one paragraph. Release large cuts between words.
+        use super::boxes::clear_word_buffer;
+        clear_word_buffer(&mut cut.components);
+        clear_word_buffer(&mut cut.stack);
+        clear_word_buffer(&mut cut.nodes);
+        clear_word_buffer(pre);
+        clear_word_buffer(post);
+        clear_word_buffer(replacement);
         Ok(Output {
             nodes: result,
             work: initial_budget - work,
@@ -304,16 +347,16 @@ impl Machine<'_, '_> {
             .font_glyph(self.font, char::from(code), input.origin)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn translate(
         &mut self,
+        cut: &mut Cut,
         input: &[Input],
         hyphens: &[bool; 64],
-        mut j: usize,
-        n: usize,
+        range: std::ops::RangeInclusive<usize>,
         mut boundary: u16,
         mut hyphen: u16,
     ) -> Result<Translation, CompileError> {
+        let (mut j, n) = range.into_inner();
         if j > n || n >= input.len() {
             return Err(self.engine.source_map.error(
                 self.origin,
@@ -321,7 +364,12 @@ impl Machine<'_, '_> {
             ));
         }
         let mut left = input[j].code;
-        let mut components = Vec::new();
+        let Cut {
+            components,
+            stack,
+            nodes,
+        } = cut;
+        debug_assert!(components.is_empty() && stack.is_empty() && nodes.is_empty());
         let mut ligature = false;
         let mut left_hit = false;
         let mut right_hit = false;
@@ -341,14 +389,12 @@ impl Machine<'_, '_> {
                 components.extend(originals.iter().cloned());
             }
         } else if left < NON_CHAR {
-            reserve_glyph(self.engine, &mut components, self.origin)?;
+            reserve_glyph(self.engine, components, self.origin)?;
             components.push(self.character(&input[j])?);
         }
-        let mut stack = Vec::<Pending>::new();
         let mut right = if j < n { input[j + 1].code } else { boundary };
         let mut right_hyphen = if hyphens[j] { hyphen } else { NON_CHAR };
         let mut hyphen_passed = 0usize;
-        let mut nodes = Vec::new();
         let mut kern = 0i64;
         loop {
             self.step()?;
@@ -403,7 +449,7 @@ impl Machine<'_, '_> {
                                 } else {
                                     Some(self.character(&input[j + 1])?)
                                 };
-                                reserve_pending(self.engine, &mut stack, self.origin)?;
+                                reserve_pending(self.engine, stack, self.origin)?;
                                 stack.push(Pending {
                                     character: code,
                                     component,
@@ -412,7 +458,7 @@ impl Machine<'_, '_> {
                         }
                         3 => {
                             right = code;
-                            reserve_pending(self.engine, &mut stack, self.origin)?;
+                            reserve_pending(self.engine, stack, self.origin)?;
                             stack.push(Pending {
                                 character: code,
                                 component: None,
@@ -420,8 +466,8 @@ impl Machine<'_, '_> {
                         }
                         7 | 11 => {
                             self.wrap(
-                                &mut nodes,
-                                &mut components,
+                                nodes,
+                                components,
                                 left,
                                 &mut ligature,
                                 &mut left_hit,
@@ -436,8 +482,8 @@ impl Machine<'_, '_> {
                             ligature = true;
                             if !stack.is_empty() {
                                 self.pop(
-                                    &mut stack,
-                                    &mut components,
+                                    stack,
+                                    components,
                                     input,
                                     hyphens,
                                     n,
@@ -450,8 +496,8 @@ impl Machine<'_, '_> {
                             } else if j == n {
                                 // The right boundary is consumed symbolically.
                                 self.wrap(
-                                    &mut nodes,
-                                    &mut components,
+                                    nodes,
+                                    components,
                                     left,
                                     &mut ligature,
                                     &mut left_hit,
@@ -461,10 +507,9 @@ impl Machine<'_, '_> {
                                 return Ok(Translation {
                                     end: j,
                                     hyphen_passed,
-                                    nodes,
                                 });
                             } else {
-                                reserve_glyph(self.engine, &mut components, self.origin)?;
+                                reserve_glyph(self.engine, components, self.origin)?;
                                 components.push(self.character(&input[j + 1])?);
                                 j += 1;
                                 right = if j < n { input[j + 1].code } else { boundary };
@@ -483,8 +528,8 @@ impl Machine<'_, '_> {
             }
             let terminal_right_hit = right_hit && stack.is_empty();
             self.wrap(
-                &mut nodes,
-                &mut components,
+                nodes,
+                components,
                 left,
                 &mut ligature,
                 &mut left_hit,
@@ -495,7 +540,7 @@ impl Machine<'_, '_> {
                 right_hit = false;
             }
             if kern != 0 {
-                reserve_node(self.engine, &mut nodes, self.origin)?;
+                reserve_node(self.engine, nodes, self.origin)?;
                 nodes.push(BoxNode::Kern {
                     width: kern,
                     kind: KernKind::Normal,
@@ -507,8 +552,8 @@ impl Machine<'_, '_> {
                 left = pending.character;
                 ligature = true;
                 self.pop(
-                    &mut stack,
-                    &mut components,
+                    stack,
+                    components,
                     input,
                     hyphens,
                     n,
@@ -522,7 +567,6 @@ impl Machine<'_, '_> {
                 return Ok(Translation {
                     end: j,
                     hyphen_passed,
-                    nodes,
                 });
             }
         }
@@ -601,7 +645,7 @@ impl Machine<'_, '_> {
             let mut glyph = self
                 .engine
                 .font_glyph(self.font, char::from(code), origin)?;
-            glyph.components = GlyphComponents::Ligature(Rc::from(std::mem::take(components)));
+            glyph.components = GlyphComponents::Ligature(components.drain(..).collect());
             glyph.left_boundary_hit = *left_hit;
             glyph.right_boundary_hit = right_hit;
             reserve_node(self.engine, nodes, origin)?;
@@ -673,7 +717,7 @@ fn reserve_pending(
 fn append_nodes(
     engine: &TexEngine<'_>,
     list: &mut Vec<BoxNode>,
-    other: Vec<BoxNode>,
+    other: &mut Vec<BoxNode>,
     origin: Origin,
 ) -> Result<(), CompileError> {
     if other.len() > MAX_NODES.saturating_sub(list.len()) {
@@ -687,6 +731,6 @@ fn append_nodes(
             "unable to allocate hyphenation reconstruction nodes",
         )
     })?;
-    list.extend(other);
+    list.append(other);
     Ok(())
 }

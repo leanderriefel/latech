@@ -310,9 +310,9 @@ impl fmt::Display for LineBreakError {
 impl std::error::Error for LineBreakError {}
 
 #[derive(Clone, Copy)]
-struct Active<'a> {
+struct Active {
     next: usize,
-    post: Option<&'a Widths>,
+    post: Option<std::num::NonZeroUsize>,
     fit: LineFit,
     line: usize,
     fitness: Fitness,
@@ -470,6 +470,24 @@ impl LastLineFit {
     }
 }
 
+#[derive(Default)]
+pub(super) struct SolverScratch {
+    prefix: Vec<Widths>,
+    active: Vec<Active>,
+    next: Vec<Active>,
+    passive: Vec<Passive>,
+    pub(super) lines: Vec<Line>,
+}
+
+// Retain at most 256 KiB per paragraph buffer, independent of the solver's work limits.
+pub(super) fn clear_buffer<T>(values: &mut Vec<T>) {
+    if values.capacity() * std::mem::size_of::<T>() > 256 * 1024 {
+        *values = Vec::new();
+    } else {
+        values.clear();
+    }
+}
+
 /// Solve one TeX paragraph-breaking pass using integer metrics and prefix sums.
 ///
 /// `breakpoints` must be in nondecreasing `at` order. Its final entry must be a
@@ -480,13 +498,15 @@ impl LastLineFit {
 /// This follows TeX's active-state retirement, fitness pruning, tie order,
 /// equivalent future-line classes, looseness and final-pass artificial demerits.
 /// It does not silently switch algorithms when a resource limit is reached.
-pub fn solve(
+pub(super) fn solve(
+    scratch: &mut SolverScratch,
     nodes: &[Widths],
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
     solve_with_trace(
+        scratch,
         nodes,
         breakpoints,
         parameters,
@@ -497,6 +517,32 @@ pub fn solve(
 }
 
 pub(super) fn solve_with_trace(
+    scratch: &mut SolverScratch,
+    nodes: &[Widths],
+    breakpoints: &[Breakpoint],
+    parameters: &Parameters,
+    cancelled: Option<&dyn Fn() -> bool>,
+    adjust_shortfall: impl Fn(Option<usize>, usize, i64) -> Result<i64, LineBreakError>,
+    trace: impl FnMut(BreakTrace<'_>) -> Result<(), LineBreakError>,
+) -> Result<ParagraphBreaks, LineBreakError> {
+    let result = solve_pass(
+        scratch,
+        nodes,
+        breakpoints,
+        parameters,
+        cancelled,
+        adjust_shortfall,
+        trace,
+    );
+    clear_buffer(&mut scratch.prefix);
+    clear_buffer(&mut scratch.active);
+    clear_buffer(&mut scratch.next);
+    clear_buffer(&mut scratch.passive);
+    result
+}
+
+fn solve_pass(
+    scratch: &mut SolverScratch,
     nodes: &[Widths],
     breakpoints: &[Breakpoint],
     parameters: &Parameters,
@@ -512,8 +558,14 @@ pub(super) fn solve_with_trace(
             Ok(())
         }
     };
-    let mut prefix = Vec::new();
-    reserve(&mut prefix, nodes.len() + 1)?;
+    let SolverScratch {
+        prefix,
+        active,
+        next,
+        passive,
+        lines,
+    } = scratch;
+    reserve(prefix, nodes.len() + 1)?;
     let mut cumulative = Widths::ZERO;
     prefix.push(cumulative);
     for chunk in nodes.chunks(CANCELLATION_INTERVAL) {
@@ -529,10 +581,7 @@ pub(super) fn solve_with_trace(
     let repeated = parameters.shape.at(usize::MAX);
     let has_background = parameters.background != Widths::ZERO;
     let last_line_fit = LastLineFit::new(parameters, nodes);
-    let mut active = Vec::new();
-    let mut next = Vec::new();
-    let mut passive = Vec::<Passive>::new();
-    reserve(&mut active, 1)?;
+    reserve(active, 1)?;
     active.push(Active {
         next: 0,
         post: None,
@@ -554,7 +603,9 @@ pub(super) fn solve_with_trace(
             continue;
         }
         let has_pre = breakpoint.pre != Widths::ZERO;
-        let post = (breakpoint.post != Widths::ZERO).then_some(&breakpoint.post);
+        // A one-based index keeps the zero-width fast path without borrowing this pass's input.
+        let post = (breakpoint.post != Widths::ZERO)
+            .then(|| std::num::NonZeroUsize::new(index + 1).unwrap());
         let end = prefix[breakpoint.at];
         next.clear();
         let mut live = active.len();
@@ -583,7 +634,7 @@ pub(super) fn solve_with_trace(
                 };
                 let mut widths = end.checked_sub(prefix[state.next])?;
                 if let Some(post) = state.post {
-                    widths = widths.checked_add(*post)?;
+                    widths = widths.checked_add(breakpoints[post.get() - 1].post)?;
                 }
                 if has_pre {
                     widths = widths.checked_add(breakpoint.pre)?;
@@ -608,7 +659,7 @@ pub(super) fn solve_with_trace(
                 if retires {
                     live -= 1;
                 } else {
-                    push_active(&mut next, state, parameters.limits.max_active)?;
+                    push_active(next, state, parameters.limits.max_active)?;
                 }
                 if !artificial && i64::from(badness) > parameters.threshold.min(10_000) {
                     continue;
@@ -671,7 +722,7 @@ pub(super) fn solve_with_trace(
                     if passive.len() == parameters.limits.max_passive {
                         return Err(LineBreakError::LimitExceeded("passive states"));
                     }
-                    reserve(&mut passive, 1)?;
+                    reserve(passive, 1)?;
                     let passive_index = passive.len();
                     passive.push(Passive {
                         previous: candidate.previous,
@@ -699,20 +750,20 @@ pub(super) fn solve_with_trace(
                             demerits: candidate.line.total_demerits,
                             passive: Some(passive_index),
                         };
-                    push_active(&mut next, state, parameters.limits.max_active)?;
+                    push_active(next, state, parameters.limits.max_active)?;
                     live += 1;
                     statistics.peak_active = statistics.peak_active.max(live);
                 }
             }
         }
-        std::mem::swap(&mut active, &mut next);
+        std::mem::swap(active, next);
         statistics.peak_active = statistics.peak_active.max(active.len());
         if active.is_empty() {
             return Err(LineBreakError::NoFeasibleSolution);
         }
     }
     statistics.passive_states = passive.len();
-    finish(&active, &passive, parameters, statistics)
+    finish(active, passive, parameters, statistics, lines)
 }
 
 fn validate(
@@ -770,9 +821,9 @@ fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), LineBreakError> {
 }
 
 #[inline(always)]
-fn push_active<'a>(
-    values: &mut Vec<Active<'a>>,
-    state: Active<'a>,
+fn push_active(
+    values: &mut Vec<Active>,
+    state: Active,
     maximum: usize,
 ) -> Result<(), LineBreakError> {
     if values.len() == maximum {
@@ -906,6 +957,7 @@ fn finish(
     passive: &[Passive],
     parameters: &Parameters,
     statistics: Statistics,
+    lines: &mut Vec<Line>,
 ) -> Result<ParagraphBreaks, LineBreakError> {
     let mut best = 0usize;
     for (index, state) in active.iter().enumerate().skip(1) {
@@ -935,8 +987,7 @@ fn finish(
     }
     let state = active[best];
     let count = state.line - parameters.initial_line;
-    let mut lines = Vec::new();
-    reserve(&mut lines, count)?;
+    reserve(lines, count)?;
     let mut cursor = state.passive;
     while let Some(index) = cursor {
         let entry = passive[index];
@@ -945,7 +996,7 @@ fn finish(
     }
     lines.reverse();
     Ok(ParagraphBreaks {
-        lines,
+        lines: std::mem::take(lines),
         par_fill_adjustment: match state.fit {
             LineFit::Adjusted { fill_delta } => Some(fill_delta),
             _ => None,
@@ -954,4 +1005,82 @@ fn finish(
         actual_looseness,
         statistics,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn cancelled_and_limited_passes_leave_the_next_paragraph_independent() {
+        let mut scratch = SolverScratch::default();
+        let width = |width| Widths {
+            width,
+            ..Widths::ZERO
+        };
+        let nodes = [width(10), width(6)];
+        let breaks = [
+            Breakpoint {
+                at: 1,
+                next: 1,
+                pre: Widths::ZERO,
+                post: width(4),
+                penalty: -10_000,
+                hyphenated: true,
+                final_break: false,
+            },
+            Breakpoint {
+                at: 2,
+                next: 2,
+                pre: Widths::ZERO,
+                post: Widths::ZERO,
+                penalty: -10_000,
+                hyphenated: true,
+                final_break: true,
+            },
+        ];
+        let mut parameters = Parameters {
+            shape: LineShape::Constant { width: 10 },
+            final_pass: false,
+            threshold: 0,
+            ..Parameters::default()
+        };
+        let polls = Cell::new(0);
+        let cancel = || {
+            polls.set(polls.get() + 1);
+            polls.get() == 2
+        };
+        assert_eq!(
+            solve(&mut scratch, &nodes, &breaks, &parameters, Some(&cancel)).unwrap_err(),
+            LineBreakError::Cancelled
+        );
+        assert_eq!(polls.get(), 2);
+        parameters.limits.max_passive = 1;
+        assert_eq!(
+            solve(&mut scratch, &nodes, &breaks, &parameters, None).unwrap_err(),
+            LineBreakError::LimitExceeded("passive states")
+        );
+        parameters.limits.max_passive = 2;
+        let result = solve(&mut scratch, &nodes, &breaks, &parameters, None).unwrap();
+        assert_eq!(result.lines.len(), 2);
+        assert_eq!(result.lines[1].shortfall, 0);
+        assert_eq!(result.statistics.evaluations, 2);
+        parameters.limits.max_evaluations = 1;
+        assert_eq!(
+            solve(&mut scratch, &nodes, &breaks, &parameters, None).unwrap_err(),
+            LineBreakError::LimitExceeded("candidate evaluations")
+        );
+        let single = solve(
+            &mut scratch,
+            &[width(4), width(6)],
+            &breaks[1..],
+            &parameters,
+            None,
+        )
+        .unwrap();
+        assert_eq!(single.lines.len(), 1);
+        assert_eq!(single.lines[0].shortfall, 0);
+        assert_eq!(single.statistics.passive_states, 1);
+    }
 }

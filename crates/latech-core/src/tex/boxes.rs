@@ -583,8 +583,18 @@ pub(super) struct Builder {
     pub(super) packing_max_depth: i64,
 }
 
+// Retain up to 64 KiB per word buffer. Exceptional words can still use the full node budget.
+pub(super) fn clear_word_buffer<T>(buffer: &mut Vec<T>) {
+    if buffer.capacity() * std::mem::size_of::<T>() > 64 * 1024 {
+        *buffer = Vec::new();
+    } else {
+        buffer.clear();
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct State {
+    shaping: super::fonts::WordScratch,
     pub(super) registers: HashMap<u16, Rc<TexBox>>,
     next: u16,
     pub(super) last_badness: i64,
@@ -607,6 +617,7 @@ impl Default for State {
             next: 10,
             last_badness: 0,
             active: Vec::new(),
+            shaping: Default::default(),
             paragraphs: super::paragraph::State::default(),
             split_discards: Vec::new(),
             has_direction_nodes: false,
@@ -629,6 +640,7 @@ impl State {
             next: self.next,
             last_badness: 0,
             active: Vec::new(),
+            shaping: Default::default(),
             paragraphs: self.paragraphs.clone_for_format(),
             split_discards: Vec::new(),
             has_direction_nodes: self.has_direction_nodes,
@@ -1131,6 +1143,14 @@ impl TexEngine<'_> {
     ) -> Result<(), CompileError> {
         self.require_builder_axis(true, origin)?;
         self.fix_source_language(origin)?;
+        self.append_box_character(character, origin)
+    }
+
+    fn append_box_character(
+        &mut self,
+        character: char,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let factor = self.sfcode(character);
         let builder = self.boxes.active.last_mut().expect("active glyph builder");
         if factor != 0 {
@@ -1158,6 +1178,10 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "box word glyph budget exceeded"));
         }
+        builder.word.try_reserve(1).map_err(|_| {
+            self.source_map
+                .error(origin, "could not allocate box word glyphs")
+        })?;
         builder.word.push(glyph);
         Ok(())
     }
@@ -1179,16 +1203,19 @@ impl TexEngine<'_> {
             return Ok(());
         }
         let mut word = std::mem::take(&mut builder.word);
-        let shaped = self.box_shape_word(&word, left_boundary, right_boundary)?;
-        word.clear();
+        let mut scratch = std::mem::take(&mut self.boxes.shaping);
+        self.box_shape_word(&mut word, &mut scratch, left_boundary, right_boundary)?;
+        clear_word_buffer(&mut word);
         self.boxes
             .active
             .last_mut()
             .expect("active glyph builder")
             .word = word;
-        for node in shaped {
+        for node in scratch.output.drain(..) {
             self.append_box_node_raw(node, origin)?;
         }
+        scratch.clear();
+        self.boxes.shaping = scratch;
         Ok(())
     }
 
@@ -2410,35 +2437,7 @@ impl TexEngine<'_> {
             TexTokenKind::Character(_, CatCode::BeginGroup | CatCode::EndGroup) => {}
             TexTokenKind::Character(character, CatCode::Letter | CatCode::Other) => {
                 self.require_builder_axis(true, token.origin)?;
-                let factor = self.sfcode(character);
-                let builder = self.boxes.active.last_mut().expect("active glyph builder");
-                if factor != 0 {
-                    builder.spacefactor = if factor > 1_000 && builder.spacefactor < 1_000 {
-                        1_000
-                    } else {
-                        factor
-                    };
-                }
-                let Some(glyph) = self.box_font_glyph(character, token.origin)? else {
-                    self.flush_box_word_boundary(token.origin, false)?;
-                    return Ok(());
-                };
-                if self
-                    .boxes
-                    .active
-                    .last()
-                    .and_then(|builder| builder.word.last())
-                    .is_some_and(|previous| previous.font != glyph.font)
-                {
-                    self.flush_box_word(token.origin)?;
-                }
-                let builder = self.boxes.active.last_mut().expect("active glyph builder");
-                if builder.word.len() >= MAX_LIST_NODES {
-                    return Err(self
-                        .source_map
-                        .error(token.origin, "box word glyph budget exceeded"));
-                }
-                builder.word.push(glyph);
+                self.append_box_character(character, token.origin)?;
             }
             TexTokenKind::Space => {
                 if self
@@ -2805,11 +2804,12 @@ impl TexEngine<'_> {
                 _ => retained.push(node.clone()),
             }
         }
-        let mut header = (*value).clone();
+        let mut value = value;
+        let header = Rc::make_mut(&mut value);
         header.nodes = retained.into();
         header.adjusted_marks = false;
         Ok(MigratedBox {
-            value: Rc::new(header),
+            value,
             before,
             after: migrated,
         })
@@ -3427,7 +3427,7 @@ impl TexEngine<'_> {
             value.height = first_height;
         }
         if freeze_tail {
-            value = (*self.snapshot_alignment_box(Rc::new(value), origin)?).clone();
+            value = Rc::unwrap_or_clone(self.snapshot_alignment_box(Rc::new(value), origin)?);
         }
         if context != PackingContext::UnsetCell {
             self.boxes.last_badness = badness;
@@ -4809,6 +4809,7 @@ mod format {
                 next,
                 last_badness: 0,
                 active: Vec::new(),
+                shaping: Default::default(),
                 paragraphs: super::super::paragraph::State::decode_format(decoder)?,
                 split_discards: Vec::new(),
                 has_direction_nodes: graph.has_direction_nodes,

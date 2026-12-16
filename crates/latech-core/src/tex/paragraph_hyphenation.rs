@@ -19,15 +19,15 @@ const MAX_SCAN_WORK: usize = 2_000_000;
 /// An eligible TeX word prefix, using original characters and byte offsets.
 /// A longer glyph run may contribute only its first 63 characters. Ligatures
 /// that do not fit completely are excluded completely, rather than split.
-pub(super) struct Word {
+pub(super) struct Word<'a> {
     pub(super) font: u16,
     pub(super) origin: Origin,
     pub(super) breaks: u64,
     pub(super) first_origin: Origin,
     pub(super) start: usize,
     pub(super) end: usize,
-    pub(super) letters: Vec<SourceLetter>,
-    pub(super) initial: Option<FontGlyph>,
+    pub(super) letters: std::ops::Range<usize>,
+    pub(super) initial: Option<&'a FontGlyph>,
     pub(super) left_boundary: bool,
     pub(super) right_boundary: Option<u8>,
 }
@@ -39,11 +39,12 @@ impl TexEngine<'_> {
     /// whatsits. A valid hyphen character code
     /// enables an attempt even when its glyph is absent from the font. Missing
     /// glyph handling belongs to reconstitution, not this eligibility scan.
-    pub(super) fn source_hyphenation_words(
+    pub(super) fn source_hyphenation_words<'a>(
         &self,
-        nodes: &[BoxNode],
+        nodes: &'a [BoxNode],
         initial: Language,
-    ) -> Result<Vec<Word>, CompileError> {
+        letters: &mut Vec<SourceLetter>,
+    ) -> Result<Vec<Word<'a>>, CompileError> {
         let mut work = nodes.len();
         if work > MAX_SCAN_WORK {
             return Err(self.source_map.error(
@@ -71,8 +72,14 @@ impl TexEngine<'_> {
             if !auto_breaking {
                 continue;
             }
-            let Some(word) =
-                self.source_hyphenation_word(nodes, index + 1, &mut language, &mut work, *origin)?
+            let Some(word) = self.source_hyphenation_word(
+                nodes,
+                index + 1,
+                &mut language,
+                &mut work,
+                *origin,
+                letters,
+            )?
             else {
                 continue;
             };
@@ -91,14 +98,15 @@ impl TexEngine<'_> {
         Ok(words)
     }
 
-    fn source_hyphenation_word(
+    fn source_hyphenation_word<'a>(
         &self,
-        nodes: &[BoxNode],
+        nodes: &'a [BoxNode],
         mut cursor: usize,
         language: &mut Language,
         work: &mut usize,
         origin: Origin,
-    ) -> Result<Option<Word>, CompileError> {
+        letters: &mut Vec<SourceLetter>,
+    ) -> Result<Option<Word<'a>>, CompileError> {
         // TeX skips punctuation, empty ligatures, normal font kerns and
         // whatsits before the first letter. An uppercase first letter stops
         // the entire attempt when uchyph is not positive.
@@ -274,14 +282,14 @@ impl TexEngine<'_> {
                 first_origin,
                 start: first,
                 end,
-                letters: Vec::new(),
+                letters: 0..0,
                 initial: None,
                 left_boundary: false,
                 right_boundary: None,
             }));
         }
-        let mut letters = Vec::new();
-        letters.try_reserve_exact(letter_count).map_err(|_| {
+        let letter_start = letters.len();
+        letters.try_reserve(letter_count).map_err(|_| {
             self.source_map.error(
                 word_origin,
                 "unable to allocate original hyphenation letters",
@@ -322,7 +330,7 @@ impl TexEngine<'_> {
             .and_then(|index| nodes.get(index))
         {
             Some(BoxNode::Glyph(glyph)) if glyph.font == font => {
-                (first - 1, Some(glyph.clone()), glyph.left_boundary_hit)
+                (first - 1, Some(glyph), glyph.left_boundary_hit)
             }
             Some(BoxNode::Glyph(_)) => (first, None, true),
             _ => (
@@ -338,7 +346,7 @@ impl TexEngine<'_> {
             first_origin,
             start,
             end,
-            letters,
+            letters: letter_start..letters.len(),
             initial,
             left_boundary,
             right_boundary,
