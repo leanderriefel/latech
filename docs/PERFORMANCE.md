@@ -6,6 +6,151 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX token dispatch and fast body frames on 2026-12-16
+
+The TeX execution engine now returns boxed errors from hot token readers so the
+successful `Result` stack ABI is smaller, hashes expansion-provenance
+definitions with a deterministic fast hash instead of SipHash, adds inline
+hints to format decoder primitives, and fast-paths `Body`, `Argument` and
+`Replay` input frames in `next_raw_inner` while preserving frame, trace and
+frozen semantics.
+
+The baseline was `bf07139`; the accepted commits are `540abd2` and `8b8cc6b`.
+On Linux x86-64 AMD EPYC-Rome with Rust 1.92, thin LTO, one codegen unit and
+`taskset -c 0`, seven alternating release pairs with separate pre-warmed caches
+per binary (the format producer stamp rotates when core sources change) gave
+median CLI wall time for `examples/rain-gauge` of 1044.3 ms (range
+1029.6–1081.7) to 985.3 ms (975.2–1038.9), 7/7 wins and a +55.9 ms median pair
+delta; `examples/charging-slides` went from 4454.4 ms (4095.2–5225.1) to
+4429.1 ms (3949.6–4988.2), 6/7 wins, +185.9 ms median pair delta. The frame
+follow-up alone was measured against `540abd2`: rain-gauge 1012.7→990.6 ms
+(4/7 wins, +19.6 ms) and charging-slides 3958.4→3921.3 ms (6/7, +57.4 ms).
+Three alternating `LATECH_TIMINGS=1` pairs attributed rain-gauge setup
+104.6→95.7 ms, preamble 565.9→524.7 ms, pass-1 execution 727.4→679.0 ms,
+pass-2 169.5→159.6 ms and render/publish 18.1→16.5 ms. All output PDFs,
+stdout and stderr matched byte-for-byte (`rain-gauge` PDF `b4ca8159…`, slides
+PDF `fd811ca2…`).
+
+An independent 5-pair rerun compared the merged `17d5ac5` binary with the
+frozen `0c6dc37` baseline on core 0 with fresh warmed caches: rain-gauge
+1103.81→1018.88 ms (range 1058.29–1163.99→943.41–1046.05), 5/5 wins, median
+paired reduction 10.86%; charging-slides 4307.00→4160.52 ms
+(4139.19–4581.50→3769.80–4585.71), 3/5 wins, median paired reduction 3.40%.
+Both PDFs were byte-identical. The limiter remains single-core token dispatch
+and expansion plus format decode; concurrent agents made the slides run noisy.
+
+## JSON codec parsing and serialization on 2026-12-16
+
+The JSON codec now stores short number lexemes inline in the same 24-byte
+`Number`, scans strings with 8-byte word checks, takes an escape-free
+one-pass path, avoids libc `memcpy` calls for bounded copies, adds scalar
+array and number fast paths, and serializes escapes, bytes and numbers with
+specialized writes while keeping the measure-first output limit and error
+order contract.
+
+The accepted change is `5b77d83`, based on the pre-change codec. On Linux
+x86-64 with thin LTO, 9 alternating pairs pinned to core 7 (each result is the
+median of five internal batches, load average 7.24 before and 6.15 after due
+to other agents) produced:
+
+| Workload | Bytes | Parse base→candidate | Parse wins | Serialize base→candidate | Serialize wins |
+| --- | ---: | --- | ---: | --- | ---: |
+| semantic_tokens_384k | 393218 | 9746.65→3228.20 µs (+201.9%) | 9/9 | 1985.89→1461.94 µs (+35.8%) | 9/9 |
+| diagnostics_notes | 162957 | 1216.14→897.86 µs (+35.4%) | 9/9 | 548.32→334.17 µs (+64.1%) | 9/9 |
+| wasm_source_map | 120609 | 661.78→470.47 µs (+40.7%) | 9/9 | 381.62→166.99 µs (+128.5%) | 9/9 |
+| nested_mixed | 77747 | 725.62→581.81 µs (+24.7%) | 9/9 | 248.86→179.86 µs (+38.4%) | 9/9 |
+| escaped_unicode | 57452 | 202.25→144.37 µs (+40.1%) | 9/9 | 175.11→61.21 µs (+186.1%) | 9/9 |
+| small_request | 252 | 1.17→0.96 µs (+21.5%) | 9/9 | 0.80→0.48 µs (+68.0%) | 9/9 |
+
+An independent 5-pair rerun on a fresh build of the merged source confirmed:
+semantic_tokens parse 9871.84→3181.72 µs (5/5) and serialize 1916.37→1430.69 µs
+(5/5); diagnostics parse 1160.00→928.98 µs (4/5) and serialize 562.15→332.16 µs
+(5/5); source-map parse 673.39→481.73 µs and serialize 374.84→163.93 µs (5/5
+each); nested parse 746.49→578.09 µs and serialize 244.21→184.40 µs (5/5);
+escaped parse 204.44→142.47 µs and serialize 172.53→61.38 µs (5/5); small
+request parse 1.12→0.95 µs and serialize 0.81→0.48 µs (5/5). Baseline and
+candidate matched across 2005 records including malformed inputs, limit
+sweeps, depth/node limits, error kinds and offsets, and duplicate keys; all
+emitted JSON files were byte-identical. Six focused integration tests cover
+number boundaries, escape scanning, Unicode, error offsets and parse/serialize
+limits. The limiter is single-core CPU time, chiefly string/delimiter scanning
+and serializer sink writes.
+
+## Native LSP buffer reuse and raw syntax speedup on 2026-12-16
+
+The native LSP now reparses into a reused `SyntaxTree` allocation, reuses
+sorted syntax lookup structures instead of repeated hash lookups, compacts
+bracket mates and avoids discarded label/environment argument allocations,
+tracks ASCII-line flags for a fast UTF-16 position/range path, reuses line
+indexes in semantic-token spans and deltas, drops per-command dependency
+hashing and the full brace pre-scan, shrinks walk events and fast-paths
+article-candidate rejection.
+
+The accepted change is `8078abe`. The worker ran 9 alternating pairs pinned to
+core 3 against the frozen baseline on a 301,661-byte, 4,256-line fixture with
+macros, verbatim, labels, references and Unicode. All observed
+response and notification JSON bodies were byte-identical. Open to raw
+diagnostics fell from 34.531 to 27.500 ms (8/9 wins, median paired -24.40%),
+accepted edit to diagnostics from 34.861 to 18.526 ms (9/9, -48.59%), a second
+edit from 32.574 to 17.741 ms (9/9, -45.35%), and `latech check` on the 300 kB
+source from 30.75 to 24.93 ms (9/9, -18.55%). Document symbols were
+4.878→4.848 ms (6/9); repeated cached semantic-token deltas measured about
+13–14 ms on both builds with no gap, while the cold first full response was
+slower in the worker's run.
+
+An independent 7-pair framed rerun compared the merged-tree binary with the
+frozen baseline on core 1; all response bodies matched across every pair.
+Initialize 2.183→1.990 ms (6/7, +6.20%), open to diagnostics 34.129→22.914 ms
+(7/7, +31.97%), edit to diagnostics 33.475→17.116 ms (7/7, +48.74%), second
+edit 32.099→17.365 ms (7/7, +46.02%), document symbols 4.593→4.115 ms (6/7,
++7.77%), and full semantic tokens 17.853→14.454 ms (7/7, +19.20%). Tiny
+requests were noisy or slightly slower this run: folding ranges
+1.862→1.911 ms (1/7), cached delta 0.155→0.180 ms (3/7), selection batch
+1.198→1.176 ms (4/7), hover/definition 0.29–0.39→0.32–0.40 ms mostly 1–3/7,
+and semantic-token delta after edit 1.224→1.507 ms (1/7, -19.22%). The
+after-edit delta direction also appeared in the worker's run (1.304→1.454 ms,
+2/9), so it is recorded as a possible small-request tradeoff to investigate;
+the full edit path saves about 16 ms per accepted change. Differential
+`syntax` and `check` output matched the frozen baseline on 78 repository files
+plus 11 edge-case buffers, and framed cancellation/invalid-edit tests passed.
+
+## PNG and DEFLATE codec hot paths on 2026-12-16
+
+The codec changes replace byte-at-a-time CRC folding with the slicing-by-8
+table, split RGBA8 colour/alpha samples in a single loop during PNG decode,
+preallocate the inflate output buffer, copy overlapping DEFLATE matches
+in place with doubling, batch 32-bit bitrefill, and inline the common Huffman
+success path while keeping a cold slow path. The accepted change is `fe97a28`.
+
+On Linux x86-64 with 9 alternating pairs pinned to core 6 (10 samples per side
+including warmup), all output hashes stayed byte-identical:
+
+| Case | Baseline median (range) | Final median (range) | Delta | Wins |
+| --- | ---: | ---: | ---: | ---: |
+| `encode_png_rgba` noise | 4116.2 (3907.8–6268.4) µs | 1939.7 (1820.4–2147.7) µs | -52.9% | 10/10 |
+| `encode_png_rgba` gradient | 15487.2 (14182.4–18192.3) µs | 13068.7 (12560.9–16107.1) µs | -15.6% | 9/10 |
+| `encode_png_rgba` math | 404.0 (384.0–437.6) µs | 373.8 (359.8–405.1) µs | -7.5% | 10/10 |
+| `decode_png` math | 1301.6 (1114.6–1588.9) µs | 502.9 (470.9–605.5) µs | -61.4% | 10/10 |
+| `decode_png` gradient adaptive | 19066.1 (18366.3–23266.1) µs | 6565.7 (6339.0–7450.6) µs | -65.6% | 10/10 |
+| `decode_png` filters cycle | 5500.3 (5397.6–7040.0) µs | 2415.0 (2333.9–2856.0) µs | -56.1% | 10/10 |
+| `decode_png` noise | 6202.6 (6065.3–7018.0) µs | 2340.1 (2292.6–3342.4) µs | -62.3% | 10/10 |
+| DEFLATE inflate fixed | 10232.5 (9814.4–13776.1) µs | 7284.2 (6950.6–14887.8) µs | -28.8% | 9/10 |
+| DEFLATE inflate dynamic | 7122.4 (6958.3–10466.9) µs | 5513.7 (5199.9–7988.5) µs | -22.6% | 10/10 |
+| DEFLATE inflate wave | 4595.2 (4266.2–5059.1) µs | 3584.2 (3299.7–4208.0) µs | -22.0% | 10/10 |
+
+An independent 3-pair rerun on fresh builds confirmed identical case hashes
+and parity (`roundtrips=17 rejections=29 malformed_digest=47c058c4d78c5aa5`):
+noise PNG encode 4075.46→1896.91 µs (-53.46%, 4/4 including warmup),
+gradient encode 15517.45→13281.72 µs (-14.41%, 4/4), math encode
+402.34→366.97 µs (-8.79%, 4/4), decode math 1333.08→497.10 µs (-62.71%,
+4/4), decode gradient adaptive 18846.69→6592.80 µs (-65.02%, 4/4), decode
+filters cycle 5566.29→2392.74 µs (-57.01%, 4/4), decode noise 6215.09→2466.74
+µs (-60.31%, 4/4), inflate fixed 10190.72→7180.77 µs (-29.54%, 4/4), dynamic
+7599.04→5628.15 µs (-25.94%, 4/4), and wave 4524.62→3421.19 µs (-24.39%,
+4/4). The unchanged DEFLATE compressor showed only small binary-layout/load
+differences in the rerun (within about ±5–8%). The remaining codec limiter is
+per-byte filter/unfilter and Huffman symbol work.
+
 ## Fast Math parsing and macro expansion on 2026-12-16
 
 The standalone TypeScript renderer now uses direct ASCII, brace and control
