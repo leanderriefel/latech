@@ -6,6 +6,30 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Preamble input journal replay on 2026-12-16
+
+The input journal now shares adjacent request strings and reserves bounded read
+buffers, while the Linux local provider skips canonicalization for freshly
+confirmed absent entries. Validation still replays every observation in
+order against a cloned empty-cache provider, preserves negative/path/size/
+content/output semantics and the 16,384-request / 32 MiB limits, and commits
+only on success.
+
+The accepted change is `cf58b28`, merged as `ab9de62`. Three workloads with
+`LATECH_TIMINGS=1` and alternating release pairs measured: research-paper
+validation 5.41→4.20 ms (9/9, median paired -22.66%), charging-slides
+9.02→6.99 ms (9/9, -18.53%) and thermal-ring 2.24→1.66 ms (8/9, -23.96%),
+26 of 27 pairs faster. Warm CLI walls remained inconclusive (research-paper
+1965→1964 ms 4/9; charging-slides 3986→3989 ms 5/9; thermal-ring 2035→2017 ms
+8/9) because validation was only 0.11–0.27% of baseline wall time. A traced
+slide build retained all 156 ordered file opens and 2,759,908 bytes while
+reducing `readlink` calls from 9,952 to 6,283 and `read` calls from 1,628 to
+486. All PDF/stdout/diagnostic hashes matched (`753a664b`, `fd811ca2`,
+`50627aa5` PDFs), all nine pages rendered and extracted text, and a two-pass
+fixture still detected newly generated AUX content. All workspace tests
+(including the new 248-line replay contract test), strict Clippy, smoke
+conformance (25 checks plus Windows-only skip) and hashes passed.
+
 ## TeX ASCII source scanning and active-meaning lookup on 2026-12-16
 
 The execution scanner now has direct ASCII/classic-byte fast paths that carry
