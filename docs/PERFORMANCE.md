@@ -6,6 +6,40 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Fast Math parsing and macro expansion on 2026-12-16
+
+The standalone TypeScript renderer now uses direct ASCII, brace and control
+dispatch in its parser, inlined scanner loops and whitespace checks, single
+lookup command kinds, reused table-cell storage, lazy macro error-position
+mapping, object-backed macro scopes, shared empty token arrays, single-token
+delimiter matching and allocation-free argument collection for zero-parameter
+macros. The public API, exact MathML strings and error messages/positions did
+not change.
+
+The baseline was `bf07139`; the accepted change is `795baa2`. On Linux x86-64
+AMD EPYC-Rome, Node 26.15 and TypeScript 5.1.6, the worker ran 15 alternating
+baseline/candidate pairs on `nice -n -20 taskset -c 5` after three warmup pairs.
+Warm `renderToString` per-call medians (µs, range and wins) were: 144 Node
+inputs 2.036→1.840 (1.858–2.380→1.706–2.353, 12/15, paired median −12.1%);
+160 browser inputs 2.074→1.928 (1.841–2.660→1.663–2.467, 10/15, −6.0%);
+30-formula macro workload 6.109→5.419 (5.274–6.951→4.816–6.932, 13/15,
+−13.4%); 190-error workload 23.369→20.782 (21.058–29.393→18.858–25.363,
+13/15, −10.4%); tables were inconclusive (2.416→2.380 over 21 pairs, 11/21
+wins, paired median +0.8%). The worker's harness also compared 11,142 fuzz
+results and 4,343 targeted boundary results including 32,768/32,769 source
+lengths and 62–66 nesting limits with exact output/error parity.
+
+An independent 7-pair rerun on the merged build (`packages/latech-fast-math/dist/index.js`
+SHA-256 `d872d59e…fc95783`) after rebuilding TypeScript measured: macro-heavy
+6.017→5.355 µs (7/7 wins, −11.0% medians), errors 23.338→20.883 µs (6/7,
+−10.5%), tables 2.452→2.315 µs (5/7, −5.6%), browser corpus 2.112→2.038 µs
+(6/7, −3.5%) and Node corpus 2.076→1.999 µs (5/7, −3.7%); all five output and
+error hashes matched. The official KaTeX 0.19.1 comparison passed and measured
+LaTech p50 speed ratios 30.68× on compact, 18.65× on mixed and 17.61× on dense
+workloads (output checksum 2703607082) while concurrent agents ran on the
+host. Remaining time is limited by single-core parsing and string/GC work in
+ordinary inputs and macro resolution/expansion in macro-heavy inputs.
+
 ## Native article PDF serialization on 2026-12-16
 
 The native article writer now formats fixed-precision PDF numbers directly,
