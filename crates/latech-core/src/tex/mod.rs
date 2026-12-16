@@ -5328,7 +5328,54 @@ impl<'a> TexEngine<'a> {
             self.raw_frozen = self.lookahead_frozen;
             return Ok(Some(self.check_outer_validity(token)?));
         }
-        let token = {
+        let fast = match self.frames.last_mut() {
+            Some(InputFrame::Body {
+                definition,
+                index,
+                trace,
+                ..
+            }) => match definition.body.get(*index) {
+                Some(&BodyItem::Token(mut token)) => {
+                    *index += 1;
+                    token.origin.expansion = Some(*trace);
+                    Some((token, false, *index == definition.body.len()))
+                }
+                _ => None,
+            },
+            Some(InputFrame::Argument {
+                tokens,
+                index,
+                trace,
+                ..
+            }) => match tokens.get(*index) {
+                Some(&token) => {
+                    let mut token = token;
+                    *index += 1;
+                    token.origin.expansion = Some(*trace);
+                    Some((token, false, *index == tokens.len()))
+                }
+                None => None,
+            },
+            Some(InputFrame::Replay {
+                tokens,
+                index,
+                frozen,
+            }) => match tokens.get(*index) {
+                Some(&token) => {
+                    *index += 1;
+                    Some((token, *frozen, *index == tokens.len()))
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        let token = if let Some((token, frozen, finished)) = fast {
+            if finished {
+                self.diagnostic_frame = self.frames.pop();
+            }
+            self.raw_frozen = frozen;
+            Some(token)
+        } else {
             loop {
                 if let Some(InputFrame::Noexpand { token }) = self.frames.last() {
                     let token = *token;
