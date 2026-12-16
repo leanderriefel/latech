@@ -235,7 +235,7 @@ impl Stock {
             check(Path::new(&file.path), map.source_bytes(file.span), None)?;
         }
         for file in &map.binary_sources {
-            if file.path != "latech:device/windows/null" {
+            if file.path != "latech:device/windows/null" && file.path != "latech:device/unix/null" {
                 check(Path::new(&file.path), None, Some(file.byte_len))?;
             }
         }

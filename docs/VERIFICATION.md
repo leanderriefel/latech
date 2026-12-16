@@ -3840,3 +3840,26 @@ its fatal error and reports the exact omitted warning count. The mixed CLI
 warning, log and recovered-error transcript matches the earlier build byte
 for byte. Workbench shows the logs on demand under Build details and keeps the
 late warning visible under Problems.
+
+## Unix null device and TeX Live 2025 builds, 2026-12-16
+
+On Linux with the Debian TeX Live 2025 installation copied to
+`/root/.cache/texlive-2025`, `latech build examples/rain-gauge/main.tex` stopped
+during source-format initialization at `expl3-code.tex:13194`. Expl3 probes
+`/dev/null` through `\file_if_exist:nTF`, which reaches `\pdffilesize`; the host
+rejected the character device as "not a regular file". The host now exposes
+`/dev/null` with zero length, empty binary contents and empty text, matching
+pdfTeX's `\pdffilesize{/dev/null}` = 0 and
+`\pdfmdfivesum file{/dev/null}` = `D41D8CD98F00B204E9800998ECF8427E`.
+`cargo test -p latech-host --locked` passed the new Unix null-device contract.
+
+After a 34,735.88 ms first-use format capture, `latech build` produced a
+two-page 208,847-byte PDF in 1,025 ms including both passes, rendering and
+publication. PyMuPDF 1.28.6 compared both pages with pdfLaTeX 1.40.28 (TeX Live
+2025) at 72 and 144 dpi. Extracted text and RGB pixels matched on both pages.
+The same cached build also produced `charging-curve` (1 page, 239,454 bytes,
+3,021 ms), `charging-slides` (5 pages, 176,648 bytes, 4,473 ms),
+`research-paper` (2 pages, 372,672 bytes, 2,095 ms, with in-memory BibTeX), and
+`source-latex` (1 page, 105,052 bytes, 255 ms). The remaining journal examples
+were not built because acmart, REVTeX and elsarticle were not installed. These
+timings are single local observations, not comparative performance samples.

@@ -791,8 +791,11 @@ the previous file after a checksum query. A primary PDF, a retained
 format input, or a file used as an ordinary binary resource stays protected.
 
 On Windows the native provider reads the real DOS null device for `NUL`/`nul:`
-and qualified aliases. Verbatim paths and names with extensions remain ordinary
-file probes; null-device output is explicitly unsupported.
+and qualified aliases. On Unix, `/dev/null` has zero byte length, empty binary
+contents, and empty text, matching pdfTeX's metadata, checksum, and input
+probes; POSIX expl3 uses it to detect the platform. Verbatim paths and names
+with extensions remain ordinary file probes; null-device output is explicitly
+unsupported.
 
 Macro arguments match token delimiters before paragraph rejection. A literal
 `\par` may be a delimiter, while a `\par` alias is valid as a non-long argument.

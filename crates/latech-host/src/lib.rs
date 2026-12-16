@@ -106,6 +106,7 @@ enum BinaryLookup {
 }
 
 // TeX's Windows platform probe uses the DOS null device, including `nul:`.
+// POSIX expl3 probes `/dev/null` through the same metadata and checksum path.
 // Verbatim paths and names with extensions are ordinary files. Read the real
 // host device through std rather than fabricating an engine/platform identity.
 fn null_device_name(requested: &str) -> bool {
@@ -117,10 +118,25 @@ fn null_device_name(requested: &str) -> bool {
                 name.eq_ignore_ascii_case("NUL") || name.eq_ignore_ascii_case("NUL:")
             })
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        requested == "/dev/null"
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = requested;
         false
+    }
+}
+
+fn null_device_path() -> &'static str {
+    #[cfg(windows)]
+    {
+        "latech:device/windows/null"
+    }
+    #[cfg(not(windows))]
+    {
+        "latech:device/unix/null"
     }
 }
 
@@ -158,12 +174,24 @@ fn reserved_device(component: &str) -> bool {
 }
 
 fn null_device_input(requested: &str) -> Result<Option<Vec<u8>>, String> {
-    if null_device_name(requested) {
+    if !null_device_name(requested) {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
         fs::read("\\\\.\\NUL")
             .map(Some)
             .map_err(|error| format!("cannot read Windows null device: {error}"))
-    } else {
-        Ok(None)
+    }
+    #[cfg(unix)]
+    {
+        fs::read(requested)
+            .map(Some)
+            .map_err(|error| format!("cannot read Unix null device: {error}"))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        Ok(Some(Vec::new()))
     }
 }
 
@@ -653,7 +681,7 @@ impl LocalFiles {
         }
         if let Some(data) = null_device_input(requested)? {
             return Ok(Some(InputSnapshot {
-                path: "latech:device/windows/null".into(),
+                path: null_device_path().into(),
                 text: SourceText::from_bytes(data)?,
             }));
         }
@@ -688,7 +716,7 @@ impl LocalFiles {
     ) -> Result<Option<BinaryInputSource>, String> {
         if let Some(data) = null_device_input(requested)? {
             return Ok(Some(BinaryInputSource {
-                path: "latech:device/windows/null".into(),
+                path: null_device_path().into(),
                 data: data.into(),
             }));
         }
@@ -792,7 +820,7 @@ impl InputProvider for LocalFiles {
     ) -> Result<Option<BinaryFileInfo>, String> {
         if let Some(data) = null_device_input(requested)? {
             return Ok(Some(BinaryFileInfo {
-                path: "latech:device/windows/null".into(),
+                path: null_device_path().into(),
                 byte_len: data.len(),
             }));
         }
