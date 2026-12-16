@@ -6,6 +6,55 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX ASCII source scanning and active-meaning lookup on 2026-12-16
+
+The execution scanner now has direct ASCII/classic-byte fast paths that carry
+the decoded category through scanning and consume ASCII letter runs within the
+current physical line, while retaining rewriting and synthetic-endline paths.
+ASCII active meanings live in a lazy copy-on-write table with direct indexed
+lookup; non-ASCII active meanings remain in the hash table and format records
+stay sorted and byte-compatible.
+
+The accepted change is `a16dd69`, merged as `baa8669`. On Linux x86-64
+AMD EPYC-Rome with Rust 1.92 thin-LTO release builds pinned to core 4, nine
+alternating pairs measured: kernel scanner 185.67→154.51 ms (8/9 wins, median
+paired -15.85%; 23.28→27.98 million tokens/s, cycles -14.93% in 9/9), control
+words 127.45→78.57 ms (8/9, -39.60%; cycles -45.19% in 9/9), active lookup
+206.42→148.16 ms (9/9, -28.77%; cycles -27.87% in 9/9), and plain ASCII
+151.70→153.31 ms (5/9, inconclusive; cycles -4.42%). Production expansion
+loops improved 3415→1129 ms (7/7, -67.54%) for active aliases and 363→236 ms
+(7/7, -37.00%) for control-word aliases. Full warm builds had overlapping
+ranges: rain-gauge 1012→1018 ms (2/7), research-paper 1974→1946 ms (4/7),
+charging-slides 3993→3955 ms (5/7). All 832 differential cases (7,501 tokens,
+238 errors) matched exact token kinds, origins, source bytes, physical/display
+mappings, diagnostics, expansions and counts; four format round-trips were
+byte-identical; PDFs and diagnostics matched. The dense ASCII table charges
+its actual allocation on format decode, which can raise the minimum custom
+allocation boundary for sparse active bindings relative to the old hash map.
+Remaining warm-build time is dominated by macro token dispatch
+(`next_raw` ~30–33% of samples), not physical character scanning.
+
+## Provenance definition cache on 2026-12-16
+
+The proposed ordinary-job expansion-trace interning prototype was rejected:
+it failed recursion and saved-token/box liveness regressions, losing invocation
+records and six recursive diagnostic notes. The accepted optimization instead
+expands the definition lookup cache from 32 to 512 entries while preserving
+invocation identity and exact trace semantics (at the cost of 1,920 inline bytes
+per index). The accepted change is `0edbc27`, merged as `ac65f11`.
+
+On alternating pairs against the frozen `6f5fa5d` baseline, 128-macro CLI
+workloads improved 391→364 ms (9/9; 7.09% paired median end-to-end), and
+recording improved 19.52→11.72 ms (16/17). Research-paper recording improved
+18.00→15.23 ms (16/17, -14.70%) by avoiding 209,021 full definition lookups,
+while full paper CLI remained inconclusive (1963→1966 ms, 11/22) and single
+macro CLI 726→724 ms (11/22). Seven source-map/trace captures, PDFs, stdout,
+stderr and recursive diagnostics matched byte-for-byte (`3a6d3e15`/`753a664b`
+PDF prefixes). Peak CLI RSS stayed within 1.1 MiB of baseline, allocation and
+trace-limit boundaries matched, and all workspace, WASM, frontend (12) and
+smoke-conformance checks passed. Remaining execution time is dominated by
+`next_raw` (32.87% of candidate paper samples).
+
 ## Parallel Type 1 program decoding on 2026-12-16
 
 PDF font preparation now decodes independent immutable Type 1 programs in a
