@@ -4,7 +4,7 @@ use super::LocalFiles;
 use latech_core::{
     BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
 };
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 const MAX_REQUESTS: usize = 16_384;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -24,8 +24,8 @@ pub struct Recording<'a> {
 }
 
 struct Request {
-    parent: String,
-    name: String,
+    parent: Rc<str>,
+    name: Rc<str>,
     probe: Probe,
 }
 
@@ -81,9 +81,16 @@ impl InputJournal {
         if log.bytes > MAX_BYTES {
             return;
         }
+        fn share(value: &str, previous: Option<&Rc<str>>) -> Rc<str> {
+            match previous {
+                Some(old) if old.as_ref() == value => Rc::clone(old),
+                _ => Rc::from(value),
+            }
+        }
+        let previous = log.requests.last();
         log.requests.push(Request {
-            parent: parent.to_owned(),
-            name: name.to_owned(),
+            parent: share(parent, previous.map(|r| &r.parent)),
+            name: share(name, previous.map(|r| &r.name)),
             probe,
         });
         self.0.set(Some(log));
@@ -109,16 +116,19 @@ impl PrefixInputs {
             return false;
         }
         let mut next = provider.clone();
-        for request in &self.requests {
-            if !request
-                .probe
-                .matches(&mut next, &request.parent, &request.name)
-            {
-                return false;
-            }
+        next.replaying = true;
+        if !self.replay(&mut next) {
+            return false;
         }
+        next.replaying = false;
         *provider = next;
         true
+    }
+
+    fn replay(&self, files: &mut dyn InputProvider) -> bool {
+        self.requests
+            .iter()
+            .all(|request| request.probe.matches(files, &request.parent, &request.name))
     }
 }
 
@@ -237,4 +247,42 @@ impl InputProvider for Recording<'_> {
     record_lookup!(try_load_binary, TryLoadBinary, Option<BinaryInputSource>);
     record_lookup!(try_load_file_bytes, FileBytes, Option<BinaryInputSource>);
     record_lookup!(file_size, FileSize, Option<BinaryFileInfo>);
+}
+
+#[test]
+fn replay_stops_at_the_first_error_even_on_a_repeated_lookup() {
+    struct Files {
+        seen: Vec<String>,
+        fail_at: usize,
+    }
+
+    impl InputProvider for Files {
+        fn load(&mut self, _: &str, name: &str) -> Result<InputSource, String> {
+            self.seen.push(name.to_owned());
+            if self.seen.len() == self.fail_at {
+                return Err("read failed".into());
+            }
+            Ok(InputSource {
+                path: name.to_owned(),
+                text: "contents".into(),
+            })
+        }
+    }
+
+    let journal = InputJournal::default();
+    let mut files = Files {
+        seen: Vec::new(),
+        fail_at: 0,
+    };
+    let mut recording = journal.record(&mut files);
+    for name in ["a", "b", "a", "c"] {
+        recording.load("main", name).unwrap();
+    }
+    let inputs = journal.finish().unwrap();
+    let mut next = Files {
+        seen: Vec::new(),
+        fail_at: 3,
+    };
+    assert!(!inputs.replay(&mut next));
+    assert_eq!(next.seen, ["a", "b", "a"]);
 }

@@ -88,6 +88,7 @@ pub struct LocalFiles {
     roots: Vec<PathBuf>,
     lint_scope: Option<(PathBuf, u64)>,
     texmf_trees: Vec<Rc<TexLiveTree>>,
+    replaying: bool,
     cache: HashMap<PathBuf, SourceText>,
     overlays: HashMap<PathBuf, SourceText>,
     binary_cache: HashMap<PathBuf, Rc<[u8]>>,
@@ -212,6 +213,7 @@ impl LocalFiles {
             roots: vec![root.to_owned()],
             lint_scope: None,
             texmf_trees: Vec::new(),
+            replaying: false,
             cache: HashMap::new(),
             overlays: HashMap::new(),
             binary_cache: HashMap::new(),
@@ -307,6 +309,7 @@ impl LocalFiles {
             initialization_outputs: self.initialization_outputs.clone(),
             intermediate_root: self.intermediate_root.clone(),
             previous_outputs: HashSet::new(),
+            replaying: false,
             cache: HashMap::new(),
             binary_cache: HashMap::new(),
         };
@@ -450,7 +453,7 @@ impl LocalFiles {
     }
 
     fn overlay_identity(&self, path: &Path) -> Option<PathBuf> {
-        let InputPath { path, canonical } = resolve_identity(path).ok()?;
+        let InputPath { path, canonical } = resolve_local(path, self.replaying).ok()?;
         let name = path.file_name()?;
         if canonical {
             return Some(path);
@@ -574,7 +577,7 @@ impl LocalFiles {
                 }
             }
         } else {
-            resolve_identity(candidate)?
+            resolve_local(candidate, self.replaying)?
         };
         self.text_at_path(path, allow_raw)
     }
@@ -629,6 +632,9 @@ impl LocalFiles {
                 SourceText::utf8(text)
             } else if allow_raw {
                 let mut bytes = Vec::new();
+                if self.replaying {
+                    bytes.reserve_exact(metadata.len() as usize + 1);
+                }
                 fs::File::open(&path)
                     .and_then(|file| {
                         file.take(MAX_SOURCE_TEXT_BYTES as u64 + 1)
@@ -733,7 +739,7 @@ impl LocalFiles {
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
             if let Some(source) =
-                self.binary_at_path(resolve_identity(&candidate)?, lookup, None)?
+                self.binary_at_path(resolve_local(&candidate, self.replaying)?, lookup, None)?
             {
                 return Ok(Some(source));
             }
@@ -836,7 +842,7 @@ impl InputProvider for LocalFiles {
         let requested_name = requested;
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
-            if let Some(info) = self.size_at_path(resolve_identity(&candidate)?)? {
+            if let Some(info) = self.size_at_path(resolve_local(&candidate, self.replaying)?)? {
                 return Ok(Some(info));
             }
         }
@@ -934,6 +940,10 @@ fn identity(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn resolve_identity(path: &Path) -> Result<InputPath, String> {
+    resolve_local(path, false)
+}
+
+fn resolve_local(path: &Path, replaying: bool) -> Result<InputPath, String> {
     // GetFullPathNameW via std normalizes even absent ordinary destinations.
     // Explicit verbatim paths retain their exact suffixes and components.
     #[cfg(windows)]
@@ -946,7 +956,13 @@ fn resolve_identity(path: &Path) -> Result<InputPath, String> {
             .map_err(|e| e.to_string())?
             .join(path)
     };
-    if let Ok(canonical) = fs::canonicalize(&absolute) {
+    // Linux realpath walks every component even for an absent leaf. Check
+    // each replay candidate afresh, including overlay retries. Only ENOENT
+    // takes the usual unresolved path. A final symlink still needs realpath.
+    let absent = replaying
+        && cfg!(target_os = "linux")
+        && matches!(fs::symlink_metadata(&absolute), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    if !absent && let Ok(canonical) = fs::canonicalize(&absolute) {
         return Ok(InputPath::canonical(canonical));
     }
     #[cfg(windows)]
