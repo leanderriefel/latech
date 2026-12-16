@@ -449,38 +449,51 @@ impl Project {
             .get(uri)
             .copied()
             .unwrap_or(document.text.len());
-        let mut events: Vec<_> = document
+        let edges = self.edges.get(uri).cloned().unwrap_or_default();
+        const NO_DEFINITION: usize = usize::MAX;
+        struct WalkEvent<'a> {
+            offset: usize,
+            definition: usize,
+            edge: Option<&'a Edge>,
+        }
+        let mut events: Vec<WalkEvent<'_>> = document
             .syntax
             .symbols
             .iter()
             .enumerate()
             .filter(|(_, symbol)| symbol.span.start < source_end)
-            .map(|(index, symbol)| {
-                (
-                    symbol.span.start,
-                    is_definition(symbol.kind).then_some(index),
-                    None,
-                )
+            .map(|(index, symbol)| WalkEvent {
+                offset: symbol.span.start,
+                definition: if is_definition(symbol.kind) {
+                    index
+                } else {
+                    NO_DEFINITION
+                },
+                edge: None,
             })
             .collect();
-        for edge in self.edges.get(uri).into_iter().flatten() {
-            events.push((edge.span.start, None, Some(edge.clone())));
+        for edge in &edges {
+            events.push(WalkEvent {
+                offset: edge.span.start,
+                definition: NO_DEFINITION,
+                edge: Some(edge),
+            });
         }
-        events.sort_by_key(|(offset, _, edge)| (*offset, edge.is_some()));
+        events.sort_by_key(|event| (event.offset, event.edge.is_some()));
         let mut points = vec![(0, *order)];
-        for (offset, definition, edge) in events {
+        for event in events {
             *order += 1;
-            points.push((offset, *order));
-            if let Some(symbol) = definition {
+            points.push((event.offset, *order));
+            if event.definition != NO_DEFINITION {
                 self.definitions
                     .entry(Target {
                         uri: uri.to_owned(),
-                        symbol,
+                        symbol: event.definition,
                     })
                     .or_default()
                     .push((context, *order));
             }
-            if let Some(edge) = edge {
+            if let Some(edge) = event.edge {
                 self.walk(open, &edge.target, context, order, count, active);
                 *order += 1;
                 points.push((edge.span.end, *order));
@@ -1069,6 +1082,7 @@ impl Project {
 }
 
 fn declaration_indices(document: &Document, source_end: usize) -> Vec<usize> {
+    let macro_bodies_empty = document.regions.macro_bodies.spans.is_empty();
     document
         .syntax
         .symbols
@@ -1080,7 +1094,8 @@ fn declaration_indices(document: &Document, source_end: usize) -> Vec<usize> {
                 && document.text.as_bytes().get(symbol.span.end) != Some(&b'@')
                 && (symbol.kind == SymbolKind::LabelDefinition
                     || (symbol.scope == document.syntax.root
-                        && !document.regions.macro_bodies.contains_span(symbol.span)))
+                        && (macro_bodies_empty
+                            || !document.regions.macro_bodies.contains_span(symbol.span))))
         })
         .map(|(index, _)| index)
         .collect()
@@ -1091,6 +1106,9 @@ fn declaration_indices(document: &Document, source_end: usize) -> Vec<usize> {
 /// bodies cannot establish a root, and comments contain no command nodes.
 /// Conditional and macro-generated document starts require an explicit compile.
 pub(super) fn literal_article_candidate(source: &str, tree: &SyntaxTree) -> bool {
+    if !source.contains("\\documentclass") {
+        return false;
+    }
     let definitions: HashSet<_> = tree
         .symbols
         .iter()
@@ -1217,54 +1235,59 @@ pub(super) fn literal_article_candidate(source: &str, tree: &SyntaxTree) -> bool
 }
 
 fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, usize) {
+    fn contains_sorted(values: &[usize], value: usize) -> bool {
+        values.binary_search(&value).is_ok()
+    }
+    fn insert_sorted(values: &mut Vec<usize>, value: usize) {
+        if let Err(index) = values.binary_search(&value) {
+            values.insert(index, value);
+        }
+    }
     let mut found = Vec::new();
     let mut gap = None;
     let mut conditional_depth = 0usize;
     let mut input_end = document.text.len();
     let mut consumed_until = 0usize;
-    let mut bound_commands: HashSet<_> = document
+    let mut bound_commands: Vec<usize> = document
         .syntax
         .symbols
         .iter()
         .filter(|symbol| symbol.kind == SymbolKind::MacroDefinition)
         .map(|symbol| symbol.span.start)
         .collect();
-    let brace_starts: Vec<_> = document
-        .syntax
-        .tokens
-        .iter()
-        .filter(|token| token.kind == TokenKind::OpenBrace)
-        .map(|token| token.span.start)
-        .collect();
-    for (index, token) in document.syntax.tokens.iter().enumerate() {
+    bound_commands.sort_unstable();
+    bound_commands.dedup();
+    let macro_bodies = &document.regions.macro_bodies;
+    let tokens = &document.syntax.tokens;
+    for (index, token) in tokens.iter().enumerate() {
         if token.span.start >= input_end {
             break;
         }
-        if token.span.start < consumed_until
-            || bound_commands.contains(&token.span.start)
-            || token.kind != TokenKind::Command
+        if token.kind != TokenKind::Command
+            || token.span.start < consumed_until
+            || contains_sorted(&bound_commands, token.span.start)
             || suppressed_completion_region(document, token.span.start)
         {
             continue;
         }
         let command = &document.text[token.span.start + 1..token.span.end];
         if command == "DeclareMathOperator" {
-            let target = document.syntax.tokens[index + 1..].iter().find(|token| {
+            let target = tokens[index + 1..].iter().find(|token| {
                 !matches!(
                     token.kind,
                     TokenKind::Whitespace | TokenKind::Comment | TokenKind::OpenBrace
                 ) && &document.text[token.span.start..token.span.end] != "*"
             });
-            if target.is_none_or(|token| !bound_commands.contains(&token.span.start)) {
+            if target.is_none_or(|token| !contains_sorted(&bound_commands, token.span.start)) {
                 gap = Some(Gap::Inputs);
             }
             continue;
         }
         let literal_font_definition = command == "font"
-            && document.syntax.tokens[index + 1..]
+            && tokens[index + 1..]
                 .iter()
                 .find(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment))
-                .is_some_and(|target| bound_commands.contains(&target.span.start));
+                .is_some_and(|target| contains_sorted(&bound_commands, target.span.start));
         if matches!(
             command,
             "newif"
@@ -1285,11 +1308,14 @@ fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, u
         {
             // Definition targets are read without expansion. In particular,
             // \newif\iffoo and \def\iffoo{...} do not open a conditional.
-            let next = document.syntax.tokens[index + 1..]
+            let next_index = tokens[index + 1..]
                 .iter()
-                .find(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment));
-            if let Some(target) = next.filter(|token| token.kind == TokenKind::Command) {
-                bound_commands.insert(target.span.start);
+                .position(|token| !matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment))
+                .map(|offset| index + 1 + offset);
+            if let Some(target_index) = next_index.filter(|&i| tokens[i].kind == TokenKind::Command)
+            {
+                let target = tokens[target_index];
+                insert_sorted(&mut bound_commands, target.span.start);
                 // Expanded definitions can be navigated locally. Their names
                 // still depend on expansion and active categories at execution.
                 if &document.text[target.span.start..target.span.end] == "\\csname" {
@@ -1299,12 +1325,14 @@ fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, u
                     && let Some(value) = document.syntax.let_source(&document.text, target.span)
                 {
                     // The meaning copied by \let is also read as a token.
-                    bound_commands.insert(value.start);
+                    insert_sorted(&mut bound_commands, value.start);
                 }
                 if matches!(command, "def" | "gdef" | "edef" | "xdef") {
-                    let next_brace =
-                        brace_starts.partition_point(|&start| start <= target.span.start);
-                    if let Some(&start) = brace_starts.get(next_brace) {
+                    if let Some(start) = tokens[target_index + 1..]
+                        .iter()
+                        .find(|token| token.kind == TokenKind::OpenBrace)
+                        .map(|token| token.span.start)
+                    {
                         // TeX parameter delimiters are not executed either.
                         consumed_until = start;
                     } else {
@@ -1320,7 +1348,8 @@ fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, u
             }
             continue;
         }
-        let in_macro_body = document.regions.macro_bodies.contains_span(token.span);
+        let in_macro_body =
+            !macro_bodies.spans.is_empty() && macro_bodies.contains_span(token.span);
         if command == "endinput" && conditional_depth == 0 && !in_macro_body {
             input_end = token.span.end
                 + document.text[token.span.end..]

@@ -198,9 +198,7 @@ fn encode(
         {
             continue;
         }
-        let length = document.text[token.span.start..token.span.end]
-            .encode_utf16()
-            .count() as u32;
+        let length = document.line_utf16_len(line, token.span.start, token.span.end) as u32;
         if length == 0 {
             continue;
         }
@@ -208,10 +206,8 @@ fn encode(
             return Err("Semantic tokens exceed the LSP output limit");
         }
         let line_delta = line as u32 - prior_line;
-        let start_delta = previous_length
-            + document.text[cursor..token.span.start]
-                .encode_utf16()
-                .count() as u32;
+        let start_delta =
+            previous_length + document.line_utf16_len(line, cursor, token.span.start) as u32;
         data.extend([line_delta, start_delta, length, kind, 0]);
         cursor = token.span.end;
         previous_length = length;

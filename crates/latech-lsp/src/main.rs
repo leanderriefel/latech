@@ -1562,7 +1562,9 @@ struct SpanIndex {
 
 impl SpanIndex {
     fn new(mut spans: Vec<Span>) -> Self {
-        spans.sort_unstable_by_key(|span| span.start);
+        if !spans.windows(2).all(|pair| pair[0].start <= pair[1].start) {
+            spans.sort_unstable_by_key(|span| span.start);
+        }
         let mut end = 0;
         for span in &mut spans {
             end = end.max(span.end);
@@ -1626,11 +1628,12 @@ struct Revision {
     version: i32,
     syntax: SyntaxTree,
     line_starts: Vec<usize>,
+    ascii_lines: Vec<bool>,
     semantic_token_identity: Arc<()>,
 }
 
 struct Document {
-    revision: Arc<Revision>,
+    revision: Option<Arc<Revision>>,
     regions: SyntaxRegions,
     compiler_candidate: bool,
     bibliography_overlay: Option<Rc<str>>,
@@ -1640,7 +1643,9 @@ struct Document {
 
 impl Drop for Document {
     fn drop(&mut self) {
-        *self.revision.current.lock().expect("document revision") = false;
+        if let Some(revision) = &self.revision {
+            *revision.current.lock().expect("document revision") = false;
+        }
     }
 }
 
@@ -1648,7 +1653,7 @@ impl std::ops::Deref for Document {
     type Target = Revision;
 
     fn deref(&self) -> &Revision {
-        &self.revision
+        self.revision.as_deref().expect("document revision")
     }
 }
 
@@ -1663,21 +1668,48 @@ impl Document {
         bibliography: bool,
         semantic_token_identity: Arc<()>,
     ) -> Self {
+        Self::build(text, version, bibliography, semantic_token_identity, None)
+    }
+
+    fn with_reused_syntax(
+        text: String,
+        version: i32,
+        bibliography: bool,
+        semantic_token_identity: Arc<()>,
+        syntax: Option<SyntaxTree>,
+    ) -> Self {
+        Self::build(text, version, bibliography, semantic_token_identity, syntax)
+    }
+
+    fn build(
+        text: String,
+        version: i32,
+        bibliography: bool,
+        semantic_token_identity: Arc<()>,
+        reused_syntax: Option<SyntaxTree>,
+    ) -> Self {
         let text: Arc<str> = text.into();
         let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
-        let syntax = parse(if bibliography { "" } else { &text });
+        let source = if bibliography { "" } else { &text };
+        let syntax = if let Some(mut syntax) = reused_syntax {
+            syntax.reparse(source);
+            syntax
+        } else {
+            parse(source)
+        };
         let regions = SyntaxRegions::new(&syntax);
-        let line_starts = line_starts(&text);
+        let (line_starts, ascii_lines) = line_starts(&text);
         let compiler_candidate = project::literal_article_candidate(&text, &syntax);
         Self {
-            revision: Arc::new(Revision {
+            revision: Some(Arc::new(Revision {
                 current: Mutex::new(true),
                 text,
                 version,
                 syntax,
                 line_starts,
+                ascii_lines,
                 semantic_token_identity,
-            }),
+            })),
             regions,
             compiler_candidate,
             bibliography_overlay,
@@ -1705,16 +1737,52 @@ impl Document {
 impl Revision {
     /// Strict UTF-16 position conversion, including CRLF, lone CR and surrogate pairs.
     fn offset(&self, position: Position) -> Option<usize> {
-        let start = *self.line_starts.get(usize::try_from(position.line).ok()?)?;
+        let line = usize::try_from(position.line).ok()?;
+        let start = *self.line_starts.get(line)?;
+        if self.ascii_lines.get(line) == Some(&true) {
+            let next = self.line_starts.get(line + 1).copied();
+            let mut content_len = next.unwrap_or(self.text.len()) - start;
+            if next.is_some() {
+                let bytes = self.text.as_bytes();
+                content_len = content_len.saturating_sub(
+                    if content_len >= 2
+                        && bytes[start + content_len - 2] == b'\r'
+                        && bytes[start + content_len - 1] == b'\n'
+                    {
+                        2
+                    } else {
+                        1
+                    },
+                );
+            }
+            let character = usize::try_from(position.character).ok()?;
+            return (character <= content_len).then_some(start + character);
+        }
         utf16_line_offset(&self.text, start, position.character)
     }
 
     fn range(&self, span: Span) -> Option<Range> {
-        source_range(&self.text, &self.line_starts, span)
+        Some(Range::new(
+            self.position(span.start)?,
+            self.position(span.end)?,
+        ))
     }
 
     fn position(&self, offset: usize) -> Option<Position> {
-        source_position(&self.text, &self.line_starts, offset)
+        source_position_ascii(
+            &self.text,
+            &self.line_starts,
+            Some(&self.ascii_lines),
+            offset,
+        )
+    }
+
+    fn line_utf16_len(&self, line: usize, start: usize, end: usize) -> usize {
+        if self.ascii_lines.get(line) == Some(&true) {
+            end - start
+        } else {
+            utf16_len(&self.text[start..end])
+        }
     }
 
     fn symbol_at(&self, offset: usize) -> Option<usize> {
@@ -1730,21 +1798,39 @@ impl Revision {
 
 fn source_range(text: &str, lines: &[usize], span: Span) -> Option<Range> {
     Some(Range::new(
-        source_position(text, lines, span.start)?,
-        source_position(text, lines, span.end)?,
+        source_position_ascii(text, lines, None, span.start)?,
+        source_position_ascii(text, lines, None, span.end)?,
     ))
 }
 
-fn source_position(text: &str, lines: &[usize], offset: usize) -> Option<Position> {
+fn source_position_ascii(
+    text: &str,
+    lines: &[usize],
+    ascii_lines: Option<&[bool]>,
+    offset: usize,
+) -> Option<Position> {
     if offset > text.len() || !text.is_char_boundary(offset) {
         return None;
     }
     let line = lines.partition_point(|&start| start <= offset) - 1;
-    let character = text[lines[line]..offset].encode_utf16().count();
+    let start = lines[line];
+    let character = if ascii_lines.is_some_and(|lines| lines.get(line) == Some(&true)) {
+        offset - start
+    } else {
+        utf16_len(&text[start..offset])
+    };
     Some(Position::new(
         u32::try_from(line).ok()?,
         u32::try_from(character).ok()?,
     ))
+}
+
+fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
 }
 
 fn utf16_offset(text: &str, position: Position) -> Option<usize> {
@@ -1788,7 +1874,7 @@ fn utf16_line_offset(text: &str, start: usize, character: u32) -> Option<usize> 
     (utf16 == character).then_some(text.len())
 }
 
-fn line_starts(text: &str) -> Vec<usize> {
+fn line_starts(text: &str) -> (Vec<usize>, Vec<bool>) {
     let mut starts = vec![0];
     let bytes = text.as_bytes();
     for (offset, &byte) in bytes.iter().enumerate() {
@@ -1796,7 +1882,13 @@ fn line_starts(text: &str) -> Vec<usize> {
             starts.push(offset + 1);
         }
     }
-    starts
+    let mut ascii_lines = Vec::with_capacity(starts.len());
+    for index in 0..starts.len() {
+        let start = starts[index];
+        let end = starts.get(index + 1).copied().unwrap_or(text.len());
+        ascii_lines.push(bytes[start..end].is_ascii());
+    }
+    (starts, ascii_lines)
 }
 
 fn is_definition(kind: SymbolKind) -> bool {
@@ -1840,7 +1932,7 @@ fn apply_changes(
             if start > end
                 || change
                     .range_length
-                    .is_some_and(|n| candidate[start..end].encode_utf16().count() != n as usize)
+                    .is_some_and(|n| utf16_len(&candidate[start..end]) != n as usize)
             {
                 return false;
             }
@@ -1855,11 +1947,21 @@ fn apply_changes(
             candidate = change.text.clone();
         }
     }
-    *document = Document::with_language(
+    let bibliography = document.is_bibliography();
+    let semantic_token_identity = Arc::clone(&document.semantic_token_identity);
+    let mut reused_syntax = None;
+    if let Some(old_revision) = document.revision.take() {
+        *old_revision.current.lock().expect("document revision") = false;
+        if let Ok(old) = Arc::try_unwrap(old_revision) {
+            reused_syntax = Some(old.syntax);
+        }
+    }
+    *document = Document::with_reused_syntax(
         candidate,
         version,
-        document.is_bibliography(),
-        Arc::clone(&document.semantic_token_identity),
+        bibliography,
+        semantic_token_identity,
+        reused_syntax,
     );
     true
 }

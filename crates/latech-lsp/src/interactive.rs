@@ -200,7 +200,7 @@ impl Worker {
         queue.push_back(Arc::new(Job {
             id: request.id,
             query,
-            revision: Arc::downgrade(&document.revision),
+            revision: Arc::downgrade(document.revision.as_ref().expect("document revision")),
             cancelled: AtomicBool::new(false),
         }));
         Ok(())

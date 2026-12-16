@@ -3,7 +3,7 @@
 //! This is an editor-facing concrete syntax tree. It does not expand macros or
 //! implement TeX's mutable category-code tokenizer (`TexEngine` does that).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::{Diagnostic, Lexer, LintPolicy, Severity, Span, Token, TokenKind};
@@ -137,7 +137,7 @@ struct Frame {
 struct OpenCounts {
     groups: usize,
     math: [usize; 4],
-    environments: HashMap<String, usize>,
+    environments: BTreeMap<String, usize>,
 }
 
 impl MathDelimiter {
@@ -198,14 +198,15 @@ fn token_text(source: &str, token: Token) -> &str {
     &source[token.span.start..token.span.end]
 }
 
-fn push_split_token(tokens: &mut Vec<Token>, token: Token, source: &str) {
-    if token.kind != TokenKind::Text {
+#[inline]
+fn push_split_text(tokens: &mut Vec<Token>, token: Token, source: &str) {
+    let bytes = &source.as_bytes()[token.span.start..token.span.end];
+    if !bytes.iter().any(|&byte| matches!(byte, b'[' | b']')) {
         tokens.push(token);
         return;
     }
-    let bytes = source.as_bytes();
     let mut start = token.span.start;
-    for (relative, &byte) in bytes[token.span.start..token.span.end].iter().enumerate() {
+    for (relative, &byte) in bytes.iter().enumerate() {
         let offset = token.span.start + relative;
         if matches!(byte, b'[' | b']') {
             if start < offset {
@@ -235,11 +236,46 @@ fn push_split_token(tokens: &mut Vec<Token>, token: Token, source: &str) {
     }
 }
 
+fn literal_argument_span(source: &str, after_command: usize) -> Option<(Span, usize)> {
+    let bytes = source.as_bytes();
+    let opening = skip_raw_trivia(source, after_command);
+    if bytes.get(opening) != Some(&b'{') {
+        return None;
+    }
+    let name_start = opening + 1;
+    let mut closing = name_start;
+    while let Some(&byte) = bytes.get(closing) {
+        if byte == b'}' {
+            let raw = source.get(name_start..closing)?;
+            let trimmed = raw.trim();
+            let trim_start = if trimmed.is_empty() {
+                0
+            } else {
+                raw.len() - raw.trim_start().len()
+            };
+            let span = Span {
+                start: name_start + trim_start,
+                end: name_start + trim_start + trimmed.len(),
+            };
+            return Some((span, closing + 1));
+        }
+        if matches!(byte, b'{' | b'\\' | b'%') {
+            return None;
+        }
+        closing += 1;
+    }
+    None
+}
+
 fn append_lexed(tokens: &mut Vec<Token>, source: &str, span: Span) {
     for mut token in Lexer::new(&source[span.start..span.end]) {
         token.span.start += span.start;
         token.span.end += span.start;
-        push_split_token(tokens, token, source);
+        if token.kind == TokenKind::Text {
+            push_split_text(tokens, token, source);
+        } else {
+            tokens.push(token);
+        }
     }
 }
 
@@ -374,6 +410,22 @@ enum LetOperand {
 
 type LetOperands = HashMap<usize, LetOperand>;
 
+#[inline]
+fn is_operand(operands: &LetOperands, offset: usize) -> bool {
+    !operands.is_empty() && operands.contains_key(&offset)
+}
+
+#[inline]
+fn sorted_contains(values: &[usize], value: usize) -> bool {
+    values.binary_search(&value).is_ok()
+}
+
+fn sorted_insert(values: &mut Vec<usize>, value: usize) {
+    if let Err(index) = values.binary_search(&value) {
+        values.insert(index, value);
+    }
+}
+
 fn control_trivia(source: &str, at: usize) -> Option<usize> {
     let end = skip_raw_trivia(source, at);
     // A blank line contributes a \par token. Neither comments nor indentation
@@ -452,7 +504,7 @@ fn read_unexpanded<'a>(
     operands: &LetOperands,
 ) -> bool {
     let command = |token: &Token| {
-        (token.kind == TokenKind::Command && !operands.contains_key(&token.span.start))
+        (token.kind == TokenKind::Command && !is_operand(operands, token.span.start))
             .then(|| token_text(source, *token))
     };
     previous.next().and_then(command).is_some_and(reads_token)
@@ -489,7 +541,7 @@ fn control_target(
     let mut prior = significant(previous).peekable();
     if let Some(token) = prior.peek()
         && token.kind == TokenKind::Command
-        && !operands.contains_key(&token.span.start)
+        && !is_operand(operands, token.span.start)
         && token_text(source, **token) == "\\expandafter"
     {
         prior.next();
@@ -507,17 +559,21 @@ fn control_target(
     })
 }
 
-fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>, LetOperands) {
-    let mut tokens = Vec::new();
+fn tokenize_into(source: &str, tokens: &mut Vec<Token>) -> (Vec<VerbatimRegion>, LetOperands) {
+    tokens.clear();
+    let wanted = (source.len() / 4).min(64 * 1024) + 16;
+    if tokens.capacity() < wanted {
+        tokens.reserve(wanted);
+    }
     let mut regions = Vec::new();
     let mut operands = LetOperands::new();
+    let mut lexer = Lexer::new(source);
     let mut offset = 0;
     while offset < source.len() {
-        let Some(mut token) = Lexer::new(&source[offset..]).next() else {
+        lexer.seek(offset);
+        let Some(token) = lexer.next() else {
             break;
         };
-        token.span.start += offset;
-        token.span.end += offset;
         if token.kind == TokenKind::Command {
             let command = token_text(source, token);
             // Both operands are read as tokens, even when one spells \verb,
@@ -525,7 +581,7 @@ fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>, LetOperands) {
             if command == "\\let"
                 && let Some(first) = control_trivia(source, token.span.end)
                     .and_then(|at| literal_control(source, at))
-                && let Some(target) = control_target(source, &tokens, &operands, first)
+                && let Some(target) = control_target(source, tokens.as_slice(), &operands, first)
                 && let Some(value) = let_value(source, target.last)
             {
                 operands.insert(first.start, LetOperand::Target { name: target.name });
@@ -537,7 +593,7 @@ fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>, LetOperands) {
                 );
                 tokens.push(token);
                 append_lexed(
-                    &mut tokens,
+                    tokens,
                     source,
                     Span {
                         start: token.span.end,
@@ -578,7 +634,7 @@ fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>, LetOperands) {
                 let end = ending.map_or(source.len(), |span| span.end);
                 tokens.push(token);
                 append_lexed(
-                    &mut tokens,
+                    tokens,
                     source,
                     Span {
                         start: token.span.end,
@@ -595,7 +651,7 @@ fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>, LetOperands) {
                     });
                 }
                 if let Some(ending) = ending {
-                    append_lexed(&mut tokens, source, ending);
+                    append_lexed(tokens, source, ending);
                 }
                 regions.push(VerbatimRegion::Environment {
                     span: Span {
@@ -611,10 +667,14 @@ fn tokenize(source: &str) -> (Vec<Token>, Vec<VerbatimRegion>, LetOperands) {
                 continue;
             }
         }
-        push_split_token(&mut tokens, token, source);
+        if token.kind == TokenKind::Text {
+            push_split_text(tokens, token, source);
+        } else {
+            tokens.push(token);
+        }
         offset = token.span.end;
     }
-    (tokens, regions, operands)
+    (regions, operands)
 }
 
 fn skip_trivia(tokens: &[Token], mut i: usize) -> usize {
@@ -627,60 +687,79 @@ fn skip_trivia(tokens: &[Token], mut i: usize) -> usize {
     i
 }
 
+const NO_MATE: usize = usize::MAX;
+
 struct DelimiterMates {
-    braces: Vec<Option<usize>>,
-    brackets: Vec<Option<usize>>,
+    braces: Vec<usize>,
+    brackets: Vec<(usize, usize)>,
     brace_tokens: Vec<usize>,
+    open_braces: usize,
+    commands: usize,
 }
 
 impl DelimiterMates {
     fn new(tokens: &[Token], source: &str) -> Self {
-        let mut braces = vec![None; tokens.len()];
-        let mut brackets = vec![None; tokens.len()];
+        let mut braces = Vec::new();
+        let mut brackets = Vec::new();
         let mut brace_stack = Vec::new();
         let mut bracket_stack = Vec::new();
         let mut brace_tokens = Vec::new();
+        let mut open_braces = 0;
+        let mut commands = 0;
+        let bytes = source.as_bytes();
         for (i, token) in tokens.iter().copied().enumerate() {
             match token.kind {
                 TokenKind::OpenBrace => {
+                    open_braces += 1;
+                    if braces.is_empty() {
+                        braces.resize(tokens.len(), NO_MATE);
+                    }
                     brace_stack.push(i);
                     brace_tokens.push(i);
                 }
                 TokenKind::CloseBrace => {
                     brace_tokens.push(i);
                     if let Some(open) = brace_stack.pop() {
-                        braces[open] = Some(i);
+                        braces[open] = i;
                     }
                 }
-                TokenKind::Text => match token_text(source, token) {
-                    "[" => bracket_stack.push(i),
-                    "]" => {
-                        if let Some(open) = bracket_stack.pop() {
-                            brackets[open] = Some(i);
+                TokenKind::Text if token.span.end - token.span.start == 1 => {
+                    match bytes[token.span.start] {
+                        b'[' => bracket_stack.push(i),
+                        b']' => {
+                            if let Some(open) = bracket_stack.pop() {
+                                brackets.push((open, i));
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
+                TokenKind::Command => commands += 1,
                 _ => {}
             }
         }
+        brackets.sort_unstable_by_key(|&(open, _)| open);
         Self {
             braces,
             brackets,
             brace_tokens,
+            open_braces,
+            commands,
         }
     }
 
     fn group(&self, opening: usize) -> Option<usize> {
-        self.braces.get(opening).copied().flatten()
+        self.braces
+            .get(opening)
+            .copied()
+            .filter(|&close| close != NO_MATE)
     }
 
     fn optional_after(&self, opening: usize) -> Option<usize> {
         self.brackets
-            .get(opening)
-            .copied()
-            .flatten()
-            .map(|close| close + 1)
+            .binary_search_by_key(&opening, |&(open, _)| open)
+            .ok()
+            .map(|index| self.brackets[index].1 + 1)
     }
 
     fn next_brace(&self, from: usize) -> Option<usize> {
@@ -765,10 +844,10 @@ fn macro_body_opens(
     source: &str,
     mates: &DelimiterMates,
     operands: &LetOperands,
-) -> HashSet<usize> {
-    let mut opens = HashSet::new();
+) -> Vec<usize> {
+    let mut opens = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
-        if token.kind != TokenKind::Command || operands.contains_key(&token.span.start) {
+        if token.kind != TokenKind::Command || is_operand(operands, token.span.start) {
             continue;
         }
         let command = token_text(source, *token);
@@ -808,7 +887,7 @@ fn macro_body_opens(
                 .get(next)
                 .is_some_and(|token| token.kind == TokenKind::OpenBrace)
             {
-                opens.insert(tokens[next].span.start);
+                opens.push(tokens[next].span.start);
             }
         } else if command == "\\marks" {
             // Raw analysis recognizes an immediate literal class or one
@@ -823,7 +902,7 @@ fn macro_body_opens(
                     .get(next)
                     .is_some_and(|token| token.kind == TokenKind::OpenBrace)
                 {
-                    opens.insert(tokens[next].span.start);
+                    opens.push(tokens[next].span.start);
                 }
             }
         } else if matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef") {
@@ -837,11 +916,11 @@ fn macro_body_opens(
             if let Some(body) = mates.next_brace(next)
                 && tokens[body].kind == TokenKind::OpenBrace
             {
-                opens.insert(tokens[body].span.start);
+                opens.push(tokens[body].span.start);
             }
         } else if matches!(command, "\\AtEveryBibitem" | "\\AtEveryCitekey") {
             if mates.group(next).is_some() {
-                opens.insert(tokens[next].span.start);
+                opens.push(tokens[next].span.start);
             }
         } else if let Some(declaration) = LatexDeclaration::body_syntax(command) {
             next = declaration.name_index(tokens, source, next);
@@ -882,7 +961,7 @@ fn macro_body_opens(
                 {
                     break;
                 }
-                opens.insert(tokens[next].span.start);
+                opens.push(tokens[next].span.start);
                 let Some(close) = mates.group(next) else {
                     break;
                 };
@@ -890,15 +969,17 @@ fn macro_body_opens(
             }
         }
     }
+    opens.sort_unstable();
+    opens.dedup();
     opens
 }
 
 /// Recognize only direct literal bodies. Macro aliases and computed dimensions
 /// need execution; treating their next arbitrary brace as a body is unsound.
-fn text_body_opens(tokens: &[Token], source: &str, operands: &LetOperands) -> HashSet<usize> {
-    let mut opens = HashSet::new();
+fn text_body_opens(tokens: &[Token], source: &str, operands: &LetOperands) -> Vec<usize> {
+    let mut opens = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
-        if token.kind != TokenKind::Command || operands.contains_key(&token.span.start) {
+        if token.kind != TokenKind::Command || is_operand(operands, token.span.start) {
             continue;
         }
         let command = token_text(source, *token);
@@ -939,9 +1020,11 @@ fn text_body_opens(tokens: &[Token], source: &str, operands: &LetOperands) -> Ha
             .get(next)
             .is_some_and(|token| token.kind == TokenKind::OpenBrace)
         {
-            opens.insert(tokens[next].span.start);
+            opens.push(tokens[next].span.start);
         }
     }
+    opens.sort_unstable();
+    opens.dedup();
     opens
 }
 
@@ -1223,8 +1306,8 @@ fn build_nodes(
     tree: &mut SyntaxTree,
     source: &str,
     regions: &[VerbatimRegion],
-    body_opens: &HashSet<usize>,
-    text_opens: &HashSet<usize>,
+    body_opens: &[usize],
+    text_opens: &[usize],
     operands: &LetOperands,
 ) -> Vec<NodeId> {
     let mut token_scopes = vec![0; tree.tokens.len()];
@@ -1236,23 +1319,26 @@ fn build_nodes(
         pending_argument: false,
     }];
     let mut counts = OpenCounts::default();
-    let mut region_at = HashMap::new();
-    for (index, region) in regions.iter().enumerate() {
-        region_at.insert(region.span().start, index);
-    }
+    let mut region_cursor = 0;
     let mut i = 0;
     while i < tree.tokens.len() {
         let token = tree.tokens[i];
         let parent = frames.last().expect("root frame").node;
         token_scopes[i] = parent;
-        if operands.contains_key(&token.span.start) {
+        if is_operand(operands, token.span.start) {
             tree.leaf(parent, i);
             frames.last_mut().expect("root frame").pending_argument = false;
             i += 1;
             continue;
         }
-        if let Some(&region_index) = region_at.get(&token.span.start) {
-            let region = &regions[region_index];
+        while region_cursor < regions.len()
+            && regions[region_cursor].span().start < token.span.start
+        {
+            region_cursor += 1;
+        }
+        if region_cursor < regions.len() && regions[region_cursor].span().start == token.span.start
+        {
+            let region = &regions[region_cursor];
             let end_i = token_after(&tree.tokens, region.span().end);
             for scope in &mut token_scopes[i..end_i] {
                 *scope = parent;
@@ -1317,7 +1403,11 @@ fn build_nodes(
             continue;
         }
         let protected = frames.last().expect("root frame").protected;
-        let content = token_text(source, token);
+        let content = if matches!(token.kind, TokenKind::Command | TokenKind::Text) {
+            token_text(source, token)
+        } else {
+            ""
+        };
         if !protected
             && token.kind == TokenKind::Command
             && content == "\\begin"
@@ -1407,7 +1497,7 @@ fn build_nodes(
         }
         match token.kind {
             TokenKind::OpenBrace => {
-                let body = body_opens.contains(&token.span.start);
+                let body = sorted_contains(body_opens, token.span.start);
                 let kind = if body {
                     NodeKind::MacroBody
                 } else {
@@ -1417,7 +1507,7 @@ fn build_nodes(
                 tree.leaf(id, i);
                 let kind = if body {
                     FrameKind::MacroBody
-                } else if text_opens.contains(&token.span.start) {
+                } else if sorted_contains(text_opens, token.span.start) {
                     FrameKind::TextGroup
                 } else {
                     FrameKind::Group
@@ -1502,16 +1592,19 @@ fn build_nodes(
     token_scopes
 }
 
-fn body_spans(tokens: &[Token], opens: &HashSet<usize>, mates: &DelimiterMates) -> Vec<Span> {
-    let mut spans = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
-        if opens.contains(&token.span.start)
-            && let Some(end) = mates.group(i)
-        {
-            spans.push(Span {
-                start: token.span.end,
-                end: tokens[end].span.start,
-            });
+fn body_spans(tokens: &[Token], opens: &[usize], mates: &DelimiterMates) -> Vec<Span> {
+    let mut spans = Vec::with_capacity(opens.len());
+    if !opens.is_empty() && !mates.braces.is_empty() {
+        for &open in opens {
+            let i = tokens.partition_point(|token| token.span.start < open);
+            if tokens.get(i).is_some_and(|token| token.span.start == open)
+                && let Some(end) = mates.group(i)
+            {
+                spans.push(Span {
+                    start: tokens[i].span.end,
+                    end: tokens[end].span.start,
+                });
+            }
         }
     }
     spans.sort_unstable_by_key(|span| span.start);
@@ -1536,7 +1629,11 @@ fn inside_span(spans: &[Span], offset: usize) -> bool {
 fn trim_span(source: &str, span: Span) -> Span {
     let raw = &source[span.start..span.end];
     let trimmed = raw.trim();
-    let before = raw.find(trimmed).unwrap_or(0);
+    let before = if trimmed.is_empty() {
+        0
+    } else {
+        raw.len() - raw.trim_start().len()
+    };
     Span {
         start: span.start + before,
         end: span.start + before + trimmed.len(),
@@ -1635,6 +1732,18 @@ fn command_argument(source: &str, after: usize) -> Option<(String, Span)> {
     literal_argument(source, after).map(|(name, span, _)| (name, span))
 }
 
+fn label_span(source: &str, after: usize) -> Option<Span> {
+    let mut at = skip_raw_trivia(source, after);
+    if source.as_bytes().get(at) == Some(&b'[') {
+        let end = at + 1 + source[at + 1..].find([']', '[', '{', '}', '\\', '%', '#'])?;
+        if source.as_bytes()[end] != b']' {
+            return None;
+        }
+        at = end + 1;
+    }
+    literal_argument_span(source, at).map(|(span, _)| span)
+}
+
 fn is_inside_verbatim_body(regions: &[VerbatimRegion], offset: usize) -> bool {
     let before = regions.partition_point(|region| region.span().start <= offset);
     if before == 0 {
@@ -1694,6 +1803,9 @@ fn macro_definition_target(
             .filter(|t| t.kind == TokenKind::Command)?
             .span;
         if command == "\\let" {
+            if operands.is_empty() {
+                return None;
+            }
             return match operands.get(&first.start) {
                 Some(LetOperand::Target { name }) => Some(*name),
                 _ => None,
@@ -1807,25 +1919,25 @@ fn symbols_and_semantics(
     source: &str,
     scopes: &[NodeId],
     regions: &[VerbatimRegion],
-    body_opens: &HashSet<usize>,
+    body_opens: &[usize],
     mates: &DelimiterMates,
     operands: &LetOperands,
 ) {
     let bodies = body_spans(&tree.tokens, body_opens, mates);
-    let mut definition_tokens = HashSet::new();
+    let mut definition_tokens = Vec::new();
     let mut strict_new_macros = Vec::new();
     let mut fallback_definitions = HashSet::new();
     let mut tentative_label_refs = HashSet::new();
     for (i, token) in tree.tokens.iter().copied().enumerate() {
         if token.kind != TokenKind::Command
-            || definition_tokens.contains(&token.span.start)
-            || operands.contains_key(&token.span.start)
+            || sorted_contains(&definition_tokens, token.span.start)
+            || is_operand(operands, token.span.start)
             || is_inside_verbatim_body(regions, token.span.start)
         {
             continue;
         }
         let command = token_text(source, token);
-        let in_body = inside_span(&bodies, token.span.start);
+        let in_body = !bodies.is_empty() && inside_span(&bodies, token.span.start);
         let declaration = LatexDeclaration::parse(command);
         if (matches!(command, "\\def" | "\\edef" | "\\gdef" | "\\xdef" | "\\font" | "\\let")
             || declaration.is_some_and(LatexDeclaration::is_command)
@@ -1848,7 +1960,7 @@ fn symbols_and_semantics(
                     }))
             && let Some(span) = macro_definition_target(&tree.tokens, source, mates, i, command, declaration, operands)
         {
-            definition_tokens.insert(span.start);
+            sorted_insert(&mut definition_tokens, span.start);
             let mut previous = significant(&tree.tokens[..i]);
             if !source[span.start..span.end].starts_with('\\') {
                 previous.next(); // \expandafter
@@ -1856,7 +1968,7 @@ fn symbols_and_semantics(
             let previous_is_global = previous.next().is_some_and(|t| {
                 t.kind == TokenKind::Command
                     && token_text(source, *t) == "\\global"
-                    && !operands.contains_key(&t.span.start)
+                    && !is_operand(operands, t.span.start)
             });
             let scope = if !in_body
                 && (matches!(command, "\\gdef" | "\\xdef")
@@ -1867,6 +1979,8 @@ fn symbols_and_semantics(
             } else {
                 scopes[i]
             };
+            // Keep the exact source order of symbol insertions while avoiding
+            // per-command hashing of definition span offsets.
             let id = add_symbol(
                 &mut tree.symbols,
                 SymbolKind::MacroDefinition,
@@ -1922,7 +2036,7 @@ fn symbols_and_semantics(
             }
             if command == "\\label"
                 && !read_unexpanded(source, significant(&tree.tokens[..i]), operands)
-                && let Some((_, span)) = label_argument(source, token.span.end)
+                && let Some(span) = label_span(source, token.span.end)
             {
                 add_symbol(
                     &mut tree.symbols,
@@ -1947,7 +2061,7 @@ fn symbols_and_semantics(
             }
         }
         if matches!(command, "\\begin" | "\\end")
-            && let Some((_, span)) = command_argument(source, token.span.end)
+            && let Some((span, _)) = literal_argument_span(source, token.span.end)
         {
             add_symbol(
                 &mut tree.symbols,
@@ -2010,17 +2124,17 @@ fn symbols_and_semantics(
     }
     for (i, token) in tree.tokens.iter().copied().enumerate() {
         if token.kind != TokenKind::Command
-            || definition_tokens.contains(&token.span.start)
+            || sorted_contains(&definition_tokens, token.span.start)
             || is_inside_verbatim_body(regions, token.span.start)
         {
             continue;
         }
         let command = token_text(source, token);
         if command == "\\csname"
-            && !operands.contains_key(&token.span.start)
+            && !is_operand(operands, token.span.start)
             && !read_unexpanded(source, significant(&tree.tokens[..i]), operands)
             && let Some(target) = constructed_name(source, token.span)
-            && !definition_tokens.contains(&target.name.start)
+            && !sorted_contains(&definition_tokens, target.name.start)
         {
             add_symbol(
                 &mut tree.symbols,
@@ -2034,7 +2148,7 @@ fn symbols_and_semantics(
         if matches!(
             command,
             "\\verb" | "\\lstinline" | "\\mintinline" | "\\(" | "\\)" | "\\[" | "\\]"
-        ) && !operands.contains_key(&token.span.start)
+        ) && !is_operand(operands, token.span.start)
         {
             continue;
         }
@@ -2047,9 +2161,9 @@ fn symbols_and_semantics(
             0,
         );
     }
-    let mut first_labels = HashMap::<String, usize>::new();
-    let mut environment_definitions = HashMap::<String, Vec<usize>>::new();
-    let mut macro_definitions = HashMap::<String, Vec<usize>>::new();
+    let mut first_labels = BTreeMap::<String, usize>::new();
+    let mut environment_definitions = BTreeMap::<String, Vec<usize>>::new();
+    let mut macro_definitions = BTreeMap::<String, Vec<usize>>::new();
     for (i, symbol) in tree.symbols.iter().enumerate() {
         match symbol.kind {
             SymbolKind::MacroDefinition if !symbol.name.is_empty() => {
@@ -2098,9 +2212,13 @@ fn symbols_and_semantics(
                 let mut best = None;
                 if let Some(candidates) = definitions.get(&symbol.name) {
                     // In \let\x=\x the value still denotes the previous \x.
-                    let at = match operands.get(&symbol.span.start) {
-                        Some(LetOperand::Value { target }) => *target,
-                        _ => symbol.span.start,
+                    let at = if operands.is_empty() {
+                        symbol.span.start
+                    } else {
+                        match operands.get(&symbol.span.start) {
+                            Some(LetOperand::Value { target }) => *target,
+                            _ => symbol.span.start,
+                        }
                     };
                     let before = candidates.partition_point(|&candidate_id| {
                         tree.symbols[candidate_id].span.start < at
@@ -2119,7 +2237,7 @@ fn symbols_and_semantics(
             _ => {}
         }
     }
-    let mut seen_labels = HashSet::new();
+    let mut seen_labels = BTreeSet::new();
     for symbol in &tree.symbols {
         if symbol.kind == SymbolKind::LabelDefinition
             && !symbol.name.is_empty()
@@ -2151,69 +2269,96 @@ fn symbols_and_semantics(
     }
 }
 
-/// Parse a source snapshot without expansion. Diagnostics remain useful for
-/// incomplete editor buffers; unsupported category-changing syntax is noted.
-pub fn parse(source: &str) -> SyntaxTree {
-    let (tokens, regions, operands) = tokenize(source);
-    let mates = DelimiterMates::new(&tokens, source);
-    let body_opens = macro_body_opens(&tokens, source, &mates, &operands);
-    let text_opens = text_body_opens(&tokens, source, &operands);
-    let mut tree = SyntaxTree {
-        root: 0,
-        nodes: vec![Node {
+impl SyntaxTree {
+    /// Replace this tree's contents with a fresh parse of `source`, reusing
+    /// top-level token, node, symbol and root-child allocation capacity.
+    pub fn reparse(&mut self, source: &str) {
+        let (regions, operands) = tokenize_into(source, &mut self.tokens);
+        let mates = DelimiterMates::new(&self.tokens, source);
+        let body_opens = macro_body_opens(&self.tokens, source, &mates, &operands);
+        let text_opens = text_body_opens(&self.tokens, source, &operands);
+        let estimated_nodes = self
+            .tokens
+            .len()
+            .saturating_add(mates.open_braces)
+            .saturating_add(mates.commands)
+            .saturating_add(regions.len().saturating_mul(2))
+            .saturating_add(16);
+        let mut root_children = self
+            .nodes
+            .first_mut()
+            .map(|root| std::mem::take(&mut root.children))
+            .unwrap_or_default();
+        root_children.clear();
+        self.nodes.clear();
+        if self.nodes.capacity() < estimated_nodes {
+            self.nodes.reserve(estimated_nodes);
+        }
+        self.nodes.push(Node {
             kind: NodeKind::Document,
             span: Span {
                 start: 0,
                 end: source.len(),
             },
             parent: None,
-            children: Vec::new(),
-            token_range: 0..tokens.len(),
-        }],
-        tokens,
+            children: root_children,
+            token_range: 0..self.tokens.len(),
+        });
+        self.root = 0;
+        self.diagnostics.clear();
+        self.symbols.clear();
+        let symbol_wanted = mates.commands.saturating_add(16);
+        if self.symbols.capacity() < symbol_wanted {
+            self.symbols.reserve(symbol_wanted);
+        }
+        self.reference_arguments.clear();
+        let scopes = build_nodes(self, source, &regions, &body_opens, &text_opens, &operands);
+        packages::check(self, source);
+        symbols_and_semantics(
+            self,
+            source,
+            &scopes,
+            &regions,
+            &body_opens,
+            &mates,
+            &operands,
+        );
+        for token in &self.tokens {
+            if token.kind == TokenKind::Command
+                && !is_operand(&operands, token.span.start)
+                && matches!(
+                    token_text(source, *token),
+                    "\\catcode"
+                        | "\\ExplSyntaxOn"
+                        | "\\ExplSyntaxOff"
+                        | "\\makeatletter"
+                        | "\\makeatother"
+                )
+            {
+                self.diagnostics.push(diagnostic(
+                    token.span,
+                    Severity::Warning,
+                    LintPolicy::CATEGORY_CHANGE,
+                    "Source structure after category-code changes is approximate",
+                ));
+            }
+        }
+        self.diagnostics
+            .sort_by_key(|entry| (entry.span.start, entry.span.end));
+    }
+}
+
+/// Parse a source snapshot without expansion. Diagnostics remain useful for
+/// incomplete editor buffers; unsupported category-changing syntax is noted.
+pub fn parse(source: &str) -> SyntaxTree {
+    let mut tree = SyntaxTree {
+        root: 0,
+        nodes: Vec::new(),
+        tokens: Vec::new(),
         diagnostics: Vec::new(),
         symbols: Vec::new(),
         reference_arguments: HashMap::new(),
     };
-    let scopes = build_nodes(
-        &mut tree,
-        source,
-        &regions,
-        &body_opens,
-        &text_opens,
-        &operands,
-    );
-    packages::check(&mut tree, source);
-    symbols_and_semantics(
-        &mut tree,
-        source,
-        &scopes,
-        &regions,
-        &body_opens,
-        &mates,
-        &operands,
-    );
-    for token in &tree.tokens {
-        if token.kind == TokenKind::Command
-            && !operands.contains_key(&token.span.start)
-            && matches!(
-                token_text(source, *token),
-                "\\catcode"
-                    | "\\ExplSyntaxOn"
-                    | "\\ExplSyntaxOff"
-                    | "\\makeatletter"
-                    | "\\makeatother"
-            )
-        {
-            tree.diagnostics.push(diagnostic(
-                token.span,
-                Severity::Warning,
-                LintPolicy::CATEGORY_CHANGE,
-                "Source structure after category-code changes is approximate",
-            ));
-        }
-    }
-    tree.diagnostics
-        .sort_by_key(|entry| (entry.span.start, entry.span.end));
+    tree.reparse(source);
     tree
 }

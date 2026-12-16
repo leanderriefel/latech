@@ -33,6 +33,11 @@ impl<'a> Lexer<'a> {
     pub fn new(source: &'a str) -> Self {
         Self { source, offset: 0 }
     }
+
+    pub(crate) fn seek(&mut self, offset: usize) {
+        debug_assert!(offset <= self.source.len());
+        self.offset = offset;
+    }
 }
 
 fn special(byte: u8) -> bool {

@@ -59,7 +59,7 @@ impl Contents {
     fn from_bytes(bytes: Vec<u8>) -> Self {
         match String::from_utf8(bytes) {
             Ok(text) => {
-                let lines = line_starts(&text);
+                let (lines, _) = line_starts(&text);
                 Self::Text(text.into(), lines)
             }
             Err(error) => Self::Bytes(error.into_bytes()),
