@@ -616,6 +616,13 @@ enum LineState {
     SkipBlanks,
 }
 
+struct InputChar {
+    ch: char,
+    cat: CatCode,
+    span: Span,
+    synthetic: bool,
+}
+
 #[derive(Clone, Copy)]
 struct InputLine {
     control_edits: Option<u8>,
@@ -5232,6 +5239,7 @@ impl<'a> TexEngine<'a> {
         }
     }
 
+    #[inline]
     fn catcode(&self, ch: char) -> CatCode {
         if ch.is_ascii() {
             self.ascii_catcodes[ch as usize]
@@ -5692,14 +5700,19 @@ impl<'a> TexEngine<'a> {
 
     fn scan_source(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
         loop {
-            let Some((ch, span, physical_endline)) = self.take_input_char() else {
+            let Some(InputChar {
+                ch,
+                cat,
+                span,
+                synthetic: physical_endline,
+            }) = self.take_input_char()
+            else {
                 return Ok(None);
             };
             let origin = Origin {
                 span,
                 expansion: None,
             };
-            let cat = self.catcode(ch);
             match cat {
                 CatCode::Ignored => {
                     if physical_endline {
@@ -5794,65 +5807,59 @@ impl<'a> TexEngine<'a> {
     }
 
     fn scan_control(&mut self, escape: Origin) -> Result<TexToken, CompileError> {
-        let Some((first, first_span, mut crossed_line)) = self.take_char() else {
+        let Some(first) = self.take_char() else {
             let id = self.intern("");
             return Ok(TexToken {
                 kind: TexTokenKind::Control(id),
                 origin: escape,
             });
         };
-        if !crossed_line && first_span.end - first_span.start > first.len_utf8() {
-            self.record_control_decoding(first_span, first);
+        if !first.synthetic && first.span.end - first.span.start > first.ch.len_utf8() {
+            self.record_control_decoding(first.span, first.ch);
         }
-        let first_cat = self.catcode(first);
-        // After an escape, every nonletter names a control symbol, including
-        // ignored, comment and invalid characters. Only an unescaped invalid
-        // character is rejected by TeX's ordinary input scanner.
+        // Every nonletter names a control symbol, including ignored, comment
+        // and invalid characters. A space skips blanks but keeps its identity.
         let mut name = std::mem::take(&mut self.name_buffer);
-        // A category-10 character skips following blanks, but the escaped
-        // symbol retains that character's identity (\~ is not control-space
-        // when expl3 gives tilde the space category).
-        name.push(first);
-        let mut end = first_span.end;
-        if first_cat == CatCode::Letter {
-            while !crossed_line {
-                let Some((ch, span, synthetic)) = self.decoded_char() else {
-                    break;
-                };
-                if !synthetic && span.end - span.start > ch.len_utf8() {
-                    self.record_control_decoding(span, ch);
-                }
-                if self.catcode(ch) != CatCode::Letter {
+        name.push(first.ch);
+        let mut crossed_line = first.synthetic;
+        if first.cat == CatCode::Letter && !crossed_line {
+            let line = self.input_line.expect("scanned a physical letter");
+            for &byte in &self.source.as_bytes()[self.cursor..line.end] {
+                if !byte.is_ascii() || self.ascii_catcodes[byte as usize] != CatCode::Letter {
                     break;
                 }
-                self.advance_char(span, synthetic);
-                name.push(ch);
-                end = span.end;
-                crossed_line = synthetic;
+                name.push(char::from(byte));
+                self.cursor += 1;
             }
-            self.line_state = if crossed_line {
-                LineState::NewLine
-            } else {
-                LineState::SkipBlanks
-            };
-        } else if first_cat == CatCode::Space {
-            self.line_state = if crossed_line {
-                LineState::NewLine
-            } else {
-                LineState::SkipBlanks
-            };
-        } else if crossed_line {
-            self.line_state = LineState::NewLine;
-        } else {
-            self.line_state = LineState::MidLine;
+            while let Some(input) = self.decoded_char() {
+                if !input.synthetic && input.span.end - input.span.start > input.ch.len_utf8() {
+                    self.record_control_decoding(input.span, input.ch);
+                }
+                if input.cat != CatCode::Letter {
+                    break;
+                }
+                self.advance_char(input.span, input.synthetic);
+                name.push(input.ch);
+                if input.synthetic {
+                    crossed_line = true;
+                    break;
+                }
+            }
         }
+        self.line_state = if crossed_line {
+            LineState::NewLine
+        } else if matches!(first.cat, CatCode::Letter | CatCode::Space) {
+            LineState::SkipBlanks
+        } else {
+            LineState::MidLine
+        };
         let id = self.intern_scanned_name(name);
         Ok(TexToken {
             kind: TexTokenKind::Control(id),
             origin: Origin {
                 span: Span {
                     start: escape.span.start,
-                    end,
+                    end: self.source_base + self.cursor,
                 },
                 expansion: None,
             },
@@ -5860,6 +5867,7 @@ impl<'a> TexEngine<'a> {
     }
 
     /// Read a physical input character without category-aware rewriting.
+    #[inline]
     fn physical_char_at(
         &self,
         cursor: usize,
@@ -5879,20 +5887,17 @@ impl<'a> TexEngine<'a> {
                 true,
             ));
         }
-        let (ch, end) = match self.input_mode {
-            TexInputMode::Unicode => {
-                // Unicode entry points reject raw snapshots before scanning.
-                let ch = self
-                    .source
-                    .display_text()
-                    .get(cursor..line.end)?
-                    .chars()
-                    .next()?;
-                (ch, cursor + ch.len_utf8())
-            }
-            TexInputMode::ClassicBytes => {
-                (char::from(*self.source.as_bytes().get(cursor)?), cursor + 1)
-            }
+        let byte = *self.source.as_bytes().get(cursor)?;
+        let (ch, end) = if byte.is_ascii() || self.input_mode == TexInputMode::ClassicBytes {
+            (char::from(byte), cursor + 1)
+        } else {
+            let ch = self
+                .source
+                .as_utf8()?
+                .get(cursor..line.end)?
+                .chars()
+                .next()?;
+            (ch, cursor + ch.len_utf8())
         };
         Some((
             ch,
@@ -5907,7 +5912,23 @@ impl<'a> TexEngine<'a> {
     /// Classic TeX ^^ decoding happens lazily, before assigning the resulting
     /// character's category. It also applies inside control sequence names.
     /// Repeated decoding consumes source bytes rather than rewriting a buffer.
-    fn decoded_char(&self) -> Option<(char, Span, bool)> {
+    #[inline]
+    fn decoded_char(&self) -> Option<InputChar> {
+        let (ch, span, synthetic) =
+            self.physical_char_at(self.cursor, self.synthetic_endline_consumed)?;
+        let mut input = InputChar {
+            ch,
+            cat: self.catcode(ch),
+            span,
+            synthetic,
+        };
+        if input.cat == CatCode::Superscript && !synthetic {
+            self.decode_superscript(&mut input);
+        }
+        Some(input)
+    }
+
+    fn decode_superscript(&self, input: &mut InputChar) {
         fn hex(c: char) -> Option<u32> {
             match c {
                 '0'..='9' => Some(c as u32 - '0' as u32),
@@ -5915,15 +5936,13 @@ impl<'a> TexEngine<'a> {
                 _ => None,
             }
         }
-        let (mut ch, mut span, mut synthetic) =
-            self.physical_char_at(self.cursor, self.synthetic_endline_consumed)?;
-        while self.catcode(ch) == CatCode::Superscript && !synthetic {
-            let at = span.end - self.source_base;
+        loop {
+            let at = input.span.end - self.source_base;
             let Some((second, second_span, second_synthetic)) = self.physical_char_at(at, false)
             else {
                 break;
             };
-            if second != ch || second_synthetic {
+            if second != input.ch || second_synthetic {
                 break;
             }
             let Some((third, third_span, third_synthetic)) =
@@ -5943,16 +5962,21 @@ impl<'a> TexEngine<'a> {
                 (hex(third), fourth)
                 && let Some(low) = hex(fourth)
             {
-                ch = char::from_u32(high * 16 + low).expect("byte character is a Unicode scalar");
-                span.end = fourth_span.end;
-                synthetic |= fourth_synthetic;
+                input.ch =
+                    char::from_u32(high * 16 + low).expect("byte character is a Unicode scalar");
+                input.span.end = fourth_span.end;
+                input.synthetic = fourth_synthetic;
             } else {
-                ch = char::from_u32((third as u32) ^ 64).expect("ASCII transformation is a scalar");
-                span.end = third_span.end;
-                synthetic |= third_synthetic;
+                input.ch =
+                    char::from_u32((third as u32) ^ 64).expect("ASCII transformation is a scalar");
+                input.span.end = third_span.end;
+                input.synthetic = third_synthetic;
+            }
+            input.cat = self.catcode(input.ch);
+            if input.cat != CatCode::Superscript || input.synthetic {
+                break;
             }
         }
-        Some((ch, span, synthetic))
     }
 
     fn advance_char(&mut self, span: Span, synthetic: bool) {
@@ -5960,7 +5984,7 @@ impl<'a> TexEngine<'a> {
         self.cursor = span.end - self.source_base;
     }
 
-    fn take_input_char(&mut self) -> Option<(char, Span, bool)> {
+    fn take_input_char(&mut self) -> Option<InputChar> {
         loop {
             if self.input_line.is_none() && !self.prepare_input_line() {
                 return None;
@@ -6040,10 +6064,10 @@ impl<'a> TexEngine<'a> {
         true
     }
 
-    fn take_char(&mut self) -> Option<(char, Span, bool)> {
-        let (ch, span, synthetic) = self.decoded_char()?;
-        self.advance_char(span, synthetic);
-        Some((ch, span, synthetic))
+    fn take_char(&mut self) -> Option<InputChar> {
+        let input = self.decoded_char()?;
+        self.advance_char(input.span, input.synthetic);
+        Some(input)
     }
 
     fn discard_physical_line_tail(&mut self) {

@@ -1,6 +1,6 @@
 //! Meanings use the engine's stable interned control IDs directly. Small pages
 //! keep late definitions from allocating one full meaning for every earlier,
-//! unbound name. Active Unicode characters retain their separate hash table.
+//! unbound name. Only non-ASCII active characters need a hash table.
 
 use super::{Key, Meaning};
 use std::collections::HashMap;
@@ -10,6 +10,7 @@ use std::rc::Rc;
 const PAGE_BITS: usize = 5;
 const PAGE_LEN: usize = 1 << PAGE_BITS;
 type Page = [Option<Meaning>; PAGE_LEN];
+type AsciiActive = [Option<Meaning>; 128];
 
 #[derive(Clone, Default)]
 pub(super) struct Bindings {
@@ -17,7 +18,8 @@ pub(super) struct Bindings {
     // limits bound their names; an unbound name costs only a directory slot
     // per PAGE_LEN IDs, rather than a complete Meaning slot per ID.
     controls: Vec<Option<Rc<Page>>>,
-    active: HashMap<char, Meaning>,
+    ascii_active: Option<Rc<AsciiActive>>,
+    unicode_active: HashMap<char, Meaning>,
 }
 
 impl Bindings {
@@ -43,10 +45,17 @@ impl Bindings {
                 }
             }
         }
-        let mut active: Vec<_> = self.active.iter().collect();
-        active.sort_unstable_by_key(|(character, _)| **character);
+        let mut active: Vec<_> = self.unicode_active.iter().map(|(&ch, m)| (ch, m)).collect();
+        if let Some(table) = &self.ascii_active {
+            for (index, entry) in table.iter().enumerate() {
+                if let Some(meaning) = entry {
+                    active.push((char::from(index as u8), meaning));
+                }
+            }
+        }
+        active.sort_unstable_by_key(|&(character, _)| character);
         encoder.usize(active.len())?;
-        for (&character, meaning) in active {
+        for (character, meaning) in active {
             encoder.char(character)?;
             encoder.meaning(meaning)?;
         }
@@ -83,16 +92,24 @@ impl Bindings {
             bindings.insert(Key::Control(id), meaning);
         }
         let count = decoder.count(0x11_0000, 5)?;
-        bindings.active = decoder.map(count)?;
         let mut previous = None;
-        for _ in 0..count {
+        for index in 0..count {
             let character = decoder.character_code()?;
             if previous.is_some_and(|previous| character <= previous) {
                 return decoder.fail("unordered or duplicate active meanings");
             }
+            if character.is_ascii() {
+                if bindings.ascii_active.is_none() {
+                    decoder.claim(
+                        std::mem::size_of::<AsciiActive>() + 2 * std::mem::size_of::<usize>(),
+                    )?;
+                }
+            } else if bindings.unicode_active.is_empty() {
+                // Active meanings are sorted, so every remaining key is non-ASCII.
+                bindings.unicode_active = decoder.map(count - index)?;
+            }
             previous = Some(character);
-            let meaning = decoder.meaning()?;
-            bindings.active.insert(character, meaning);
+            bindings.insert(Key::Active(character), decoder.meaning()?);
         }
         Ok(bindings)
     }
@@ -110,7 +127,11 @@ impl Bindings {
 
     #[inline(never)]
     fn active_meaning(&self, character: char) -> Option<&Meaning> {
-        self.active.get(&character)
+        if character.is_ascii() {
+            self.ascii_active.as_ref()?[character as usize].as_ref()
+        } else {
+            self.unicode_active.get(&character)
+        }
     }
 
     pub(super) fn insert(&mut self, key: Key, meaning: Meaning) -> Option<Meaning> {
@@ -125,7 +146,13 @@ impl Bindings {
                     .get_or_insert_with(|| Rc::new(std::array::from_fn(|_| None)));
                 Rc::make_mut(entries)[index & (PAGE_LEN - 1)].replace(meaning)
             }
-            Key::Active(character) => self.active.insert(character, meaning),
+            Key::Active(character) if character.is_ascii() => {
+                let table = self
+                    .ascii_active
+                    .get_or_insert_with(|| Rc::new(std::array::from_fn(|_| None)));
+                Rc::make_mut(table)[character as usize].replace(meaning)
+            }
+            Key::Active(character) => self.unicode_active.insert(character, meaning),
         }
     }
 
@@ -142,7 +169,10 @@ impl Bindings {
                 }
                 previous
             }
-            Key::Active(character) => self.active.remove(&character),
+            Key::Active(character) if character.is_ascii() => {
+                Rc::make_mut(self.ascii_active.as_mut()?)[character as usize].take()
+            }
+            Key::Active(character) => self.unicode_active.remove(&character),
         }
     }
 
@@ -165,7 +195,20 @@ impl Bindings {
             }
         }
         self.trim_directory();
-        self.active
+        if let Some(table) = &mut self.ascii_active {
+            for (index, entry) in Rc::make_mut(table).iter_mut().enumerate() {
+                if entry
+                    .as_mut()
+                    .is_some_and(|meaning| !keep(&Key::Active(char::from(index as u8)), meaning))
+                {
+                    *entry = None;
+                }
+            }
+            if table.iter().all(Option::is_none) {
+                self.ascii_active = None;
+            }
+        }
+        self.unicode_active
             .retain(|character, meaning| keep(&Key::Active(*character), meaning));
     }
 
