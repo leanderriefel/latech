@@ -1,6 +1,6 @@
 //! Exact, portable native snapshots. Host file lookup and publication policy
 //! deliberately stay outside this codec.
-use super::super::format_io::{Decoder, Encoder, MAX_COLLECTION, MAX_DECODE_ALLOCATION};
+use super::super::format_io::{Decoder, Encoder, MAX_DECODE_ALLOCATION};
 use super::*;
 use crate::{
     BinarySource, ExpansionTrace, ExpansionTraces, RawSourceSnapshot, SourceFile,
@@ -426,7 +426,7 @@ impl TexFormat {
             ascii_catcodes,
             unicode_catcodes,
             source_map: std::mem::take(&mut reader.source_map),
-            name_ids,
+            name_ids: reader.snapshot(name_ids)?,
             bindings,
             counts,
             next_count,
@@ -500,7 +500,7 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
         return Err("format snapshot contains transient outputs or diagnostics".into());
     }
     writer.usize(map.names.len())?;
-    for name in &map.names {
+    for name in map.names.iter() {
         writer.string(name)?;
     }
     writer.usize(map.sources.len())?;
@@ -548,12 +548,7 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
 }
 
 fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
-    let count = reader.count(MAX_COLLECTION, 8)?;
-    let mut names = reader.vector(count)?;
-    for _ in 0..count {
-        names.push(reader.string()?);
-    }
-    reader.source_map.names = names;
+    reader.source_map.names = crate::ControlNames::decode(reader)?;
     let count = reader.count(MAX_INPUT_SNAPSHOTS, 29)?;
     if count == 0 {
         return reader.fail("native format has no source provenance");

@@ -120,7 +120,7 @@ impl TexEngine<'_> {
 // Labels survive user redefinitions, so they also identify a saved empty array set.
 fn penalty_labels(
     labels: &[(Primitive, u32)],
-    names: &[String],
+    names: &crate::ControlNames,
     capture: CaptureProfile,
 ) -> Result<bool, String> {
     let mut seen = [false; PenaltyKind::ALL.len()];
@@ -146,7 +146,7 @@ impl State {
         &self,
         writer: &mut Encoder,
         labels: &[(Primitive, u32)],
-        names: &[String],
+        names: &crate::ControlNames,
         capture: CaptureProfile,
     ) -> Result<(), String> {
         if !penalty_labels(labels, names, capture)? {

@@ -18,7 +18,8 @@ pub(super) enum CaptureProfile {
 /// A source-executed INITEX snapshot captured at an explicitly enabled `dump`.
 ///
 /// Each job owns mutable registers, meanings and execution stacks. Immutable
-/// macro bodies, source bytes and stored box trees are shared through `Rc`.
+/// macro bodies, source bytes, control names and stored box trees use job-local
+/// `Rc` sharing. The name index and font parameters detach on the first write.
 /// Saved origins retain their original offsets; new job files are appended.
 /// This type is an in-process format, not a TeX Live `.fmt` file codec.
 pub struct TexFormat {
@@ -36,7 +37,7 @@ pub struct TexFormat {
     ascii_catcodes: [CatCode; 128],
     unicode_catcodes: HashMap<char, CatCode>,
     source_map: SourceMap,
-    name_ids: HashMap<Rc<str>, u32>,
+    name_ids: Rc<HashMap<Rc<str>, u32>>,
     bindings: bindings::Bindings,
     counts: HashMap<u16, i64>,
     next_count: u16,

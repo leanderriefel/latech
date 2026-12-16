@@ -498,6 +498,10 @@ impl<'a> Decoder<'a> {
         }
         Ok(())
     }
+    pub(crate) fn snapshot<T>(&mut self, value: T) -> Result<Rc<T>> {
+        self.claim(size_of::<T>() + 2 * size_of::<usize>())?;
+        Ok(Rc::new(value))
+    }
     pub(crate) fn vector<T>(&mut self, count: usize) -> Result<Vec<T>> {
         self.claim(
             count

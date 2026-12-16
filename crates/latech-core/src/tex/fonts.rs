@@ -182,8 +182,8 @@ struct Instance {
     identifier: String,
     size: i64,
     design_size: i64,
-    parameters: Vec<i64>,
-    scaled: Option<ScaledTfm>,
+    parameters: Rc<Vec<i64>>,
+    scaled: Option<Rc<ScaledTfm>>,
     hyphenchar: i64,
     skewchar: i64,
     microtype: Microtype,
@@ -214,7 +214,7 @@ impl Default for State {
                 identifier: "nullfont".into(),
                 size: 0,
                 design_size: 0,
-                parameters: vec![0; 7],
+                parameters: Rc::new(vec![0; 7]),
                 scaled: None,
                 hyphenchar: 45,
                 skewchar: -1,
@@ -270,7 +270,7 @@ impl State {
             e.i64(font.size)?;
             e.i64(font.design_size)?;
             e.usize(font.parameters.len())?;
-            for &value in &font.parameters {
+            for &value in font.parameters.iter() {
                 e.i64(value)?;
             }
             e.i64(font.hyphenchar)?;
@@ -409,7 +409,8 @@ impl State {
                     if parameter_count < tfm.parameters_fix().len() {
                         return d.fail("font instance is missing original TFM parameters");
                     }
-                    Some(tfm.scaled_format(size, d)?)
+                    let scaled = tfm.scaled_format(size, d)?;
+                    Some(d.snapshot(scaled)?)
                 }
                 _ => None,
             };
@@ -425,7 +426,7 @@ impl State {
                 identifier,
                 size,
                 design_size,
-                parameters,
+                parameters: d.snapshot(parameters)?,
                 scaled,
                 hyphenchar,
                 skewchar,
@@ -499,9 +500,8 @@ impl State {
         })
     }
 
-    /// Face bytes and validated TFM tables are immutable and shared. Mutable
-    /// per-instance parameters and glyph caches are cloned independently, so
-    /// changing one restored job cannot change another job or its format.
+    /// Jobs share immutable metrics and detach a font's parameter array on write.
+    /// Resident glyph caches stay local to each job.
     pub(super) fn clone_for_format(&self) -> Self {
         // pdfTeX retains the font definitions at \dump but starts each
         // new job with default protrusion codes and expansion settings.
@@ -748,7 +748,7 @@ impl TexEngine<'_> {
                 let params = (1..=count)
                     .map(|n| scaled.fontdimen(n).unwrap_or(0))
                     .collect();
-                (params, Some(scaled), tfm.design_size_sp())
+                (params, Some(Rc::new(scaled)), tfm.design_size_sp())
             }
             Face::Resident {
                 units,
@@ -780,7 +780,7 @@ impl TexEngine<'_> {
             identifier,
             size,
             design_size,
-            parameters,
+            parameters: Rc::new(parameters),
             scaled,
             hyphenchar: self.integer_parameters[3],
             skewchar: self.integer_parameters[4],
@@ -1297,7 +1297,7 @@ impl TexEngine<'_> {
                 self.consume_optional_equals()?;
                 let value = self.read_dimension(origin)?;
                 if let Some(slot) = parameter {
-                    self.fonts.fonts[usize::from(id)].parameters[slot] = value;
+                    Rc::make_mut(&mut self.fonts.fonts[usize::from(id)].parameters)[slot] = value;
                     if self.fonts.current == id {
                         self.sync_font_measurements();
                     }
@@ -1434,7 +1434,7 @@ impl TexEngine<'_> {
         if matches!(self.fonts.faces[font.face], Face::Null) {
             Ok(None)
         } else {
-            font.scaled.as_ref().map(Some).ok_or_else(|| {
+            font.scaled.as_deref().map(Some).ok_or_else(|| {
                 self.source_map.error(
                     origin,
                     "e-TeX font character queries require a TFM source font or nullfont; resident-font queries are unsupported",
@@ -1491,6 +1491,7 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "font parameter storage budget exceeded"));
         }
+        let params = Rc::make_mut(params);
         params.try_reserve(added).map_err(|_| {
             self.source_map
                 .error(origin, "could not allocate font parameter storage")

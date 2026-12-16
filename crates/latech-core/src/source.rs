@@ -1,6 +1,8 @@
 mod expansions;
+mod names;
 pub use expansions::ExpansionTraces;
 pub(crate) use expansions::{DefinitionIndex, MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES};
+pub use names::ControlNames;
 
 pub(crate) const SCANTOKENS_SOURCE_PREFIX: &str = "latech:scantokens/";
 
@@ -84,7 +86,7 @@ pub struct TexLogMessage {
 
 #[derive(Debug, Default, Clone)]
 pub struct SourceMap {
-    pub names: Vec<String>,
+    pub names: ControlNames,
     pub expansions: ExpansionTraces,
     pub sources: Vec<SourceFile>,
     /// Original non-UTF-8 snapshots, indexed by their ordinary source identity.

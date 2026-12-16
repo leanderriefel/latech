@@ -724,7 +724,7 @@ pub struct TexEngine<'a> {
     ascii_catcodes: [CatCode; 128],
     unicode_catcodes: HashMap<char, CatCode>,
     source_map: SourceMap,
-    name_ids: HashMap<Rc<str>, u32>,
+    name_ids: Rc<HashMap<Rc<str>, u32>>,
     bindings: bindings::Bindings,
     counts: HashMap<u16, i64>,
     next_count: u16,
@@ -824,7 +824,7 @@ impl<'a> TexEngine<'a> {
             ascii_catcodes: default_ascii_catcodes(),
             unicode_catcodes: HashMap::new(),
             source_map: SourceMap::default(),
-            name_ids: HashMap::new(),
+            name_ids: Rc::default(),
             bindings: bindings::Bindings::default(),
             counts: HashMap::new(),
             next_count: 10,
@@ -869,8 +869,8 @@ impl<'a> TexEngine<'a> {
         // random state on the constructing engine.
         #[derive(Clone)]
         struct Bootstrap {
-            names: Vec<String>,
-            name_ids: HashMap<Rc<str>, u32>,
+            names: crate::ControlNames,
+            name_ids: Rc<HashMap<Rc<str>, u32>>,
             bindings: bindings::Bindings,
             counts: HashMap<u16, i64>,
             primitive_labels: Vec<(Primitive, u32)>,
@@ -5270,7 +5270,7 @@ impl<'a> TexEngine<'a> {
         }
         let id = u32::try_from(self.source_map.names.len()).expect("name limit exceeds u32");
         self.source_map.names.push(name.to_owned());
-        self.name_ids.insert(Rc::from(name), id);
+        Rc::make_mut(&mut self.name_ids).insert(Rc::from(name), id);
         id
     }
 
