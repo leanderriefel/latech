@@ -861,6 +861,7 @@ fn render_cached(
     let mut prepared = BTreeMap::new();
     let mut font_bytes = 0usize;
     let mut programs = BTreeMap::new();
+    let mut decoded = decode_programs(used.keys().map(|&id| (id, bindings[&id])));
     for (id, mut keys) in used {
         let binding = bindings[&id];
         let group = &groups[&group_id(id)];
@@ -915,6 +916,7 @@ fn render_cached(
                 face,
                 &keys,
                 &mut programs,
+                decoded.remove(&id),
                 &mut next_id,
                 &mut font_bytes,
             )?),
@@ -1723,11 +1725,75 @@ fn unicode_units(text: &str) -> Option<usize> {
     (count <= MAX_UNICODE_UNITS).then_some(count)
 }
 
+fn decode_programs<'a>(
+    fonts: impl ExactSizeIterator<Item = (u16, &'a FontBinding<'a>)>,
+) -> BTreeMap<u16, Result<Type1Program, String>> {
+    const MIN_FACES: usize = 8;
+    const MAX_LOOKAHEAD: usize = 64;
+
+    let mut decoded = BTreeMap::new();
+    if fonts.len() < MIN_FACES || cfg!(target_family = "wasm") {
+        return decoded;
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    if workers == 1 {
+        return decoded;
+    }
+
+    // Stop before bitmap fonts because their byte charge depends on the selected glyphs.
+    let mut seen = BTreeSet::new();
+    let mut jobs = Vec::new();
+    let mut remaining = MAX_FONT_BYTES.min(4 * 1024 * 1024);
+    for (id, binding) in fonts {
+        let FontProgram::Type1(face) = binding.program else {
+            break;
+        };
+        if !seen.insert(std::ptr::from_ref(face)) {
+            continue;
+        }
+        let Some(left) = remaining.checked_sub(face.program_bytes().len()) else {
+            break;
+        };
+        if face.paint_type() != 0 || jobs.len() == MAX_LOOKAHEAD {
+            break;
+        }
+        remaining = left;
+        jobs.push((id, face));
+    }
+    if jobs.len() < MIN_FACES {
+        return decoded;
+    }
+
+    // Only prepare_type1 can report a decode error in font order. It also
+    // decodes any missing results if the OS declines a thread.
+    std::thread::scope(|scope| {
+        let mut chunks = jobs.chunks(jobs.len().div_ceil(workers));
+        let local = chunks.next().unwrap();
+        let mut handles = Vec::new();
+        for chunk in chunks {
+            if let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, move || {
+                chunk
+                    .iter()
+                    .map(|&(id, face)| (id, face.decode_program()))
+                    .collect::<Vec<_>>()
+            }) {
+                handles.push(handle);
+            }
+        }
+        decoded.extend(local.iter().map(|&(id, face)| (id, face.decode_program())));
+        for handle in handles {
+            decoded.extend(handle.join().expect("Type 1 decoder panicked"));
+        }
+    });
+    decoded
+}
+
 fn prepare_type1<'a>(
     id: u16,
     face: &'a Type1Font,
     keys: &[GlyphKey<'_>],
     programs: &mut BTreeMap<usize, CachedProgram>,
+    decoded: Option<Result<Type1Program, String>>,
     next_id: &mut u32,
     font_bytes: &mut usize,
 ) -> Result<PreparedType1<'a>, String> {
@@ -1752,8 +1818,8 @@ fn prepare_type1<'a>(
                 face.postscript_name()
             ));
         }
-        let program = face
-            .decode_program()
+        let program = decoded
+            .unwrap_or_else(|| face.decode_program())
             .map_err(|error| format!("source font {id} ({}): {error}", face.postscript_name()))?;
         if matrix.iter().any(|value| !value.is_finite())
             || matrix[0] * matrix[3] - matrix[1] * matrix[2] == 0.0
@@ -2579,5 +2645,117 @@ impl Geometry {
             return Err("source PDF coordinate exceeds PDF geometry limits".into());
         }
         Ok((x, y))
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+    use latech_core::{MemoryFiles, TexEngine};
+
+    const CMR: &[u8] = include_bytes!("../../../conformance/fixtures/type1/cmr10.pfb");
+
+    fn render(faces: &[&Type1Font], first_name: &str) -> Result<Vec<u8>, String> {
+        // Minimal TFM for slot A with a half-em advance at a 10pt design size.
+        let tfm = [14u16, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .chain(
+                [0u32, 10 << 20, 1 << 24, 0, 1 << 19, 0, 0, 0]
+                    .into_iter()
+                    .flat_map(u32::to_be_bytes),
+            )
+            .collect::<Vec<_>>();
+        let mut files = MemoryFiles::new();
+        files.insert_binary("test.tfm", tfm).unwrap();
+        let mut source = String::from(r"\catcode123=1 \catcode125=2 \shipout\hbox{");
+        for i in 0..faces.len() {
+            source.push_str(&format!(r"\font\f=test at {}pt\f A", i + 10));
+        }
+        source.push_str(r"}\end");
+        let mut engine = TexEngine::initialization_with_provider(&source, "job.tex", &mut files);
+        let mut job = crate::execute_source(&mut engine).unwrap();
+        let data = job.prepare_render_data(&engine).unwrap();
+        assert_eq!(data.needed.len(), faces.len());
+        let glyphs = |name: &str| {
+            BTreeMap::from([(
+                'A',
+                SourceGlyphMapping {
+                    glyph_name: name.to_owned(),
+                    unicode: "A".to_owned(),
+                },
+            )])
+        };
+        let first = glyphs(first_name);
+        let rest = glyphs("A");
+        let fonts = data
+            .needed
+            .keys()
+            .zip(faces)
+            .enumerate()
+            .map(|(i, (&id, font))| SourceType1Font {
+                id,
+                font,
+                glyphs: if i == 0 { &first } else { &rest },
+            })
+            .collect::<Vec<_>>();
+        job.pages.render(&fonts, SourcePdfOptions::default())
+    }
+
+    #[test]
+    fn shared_program_embeds_once_but_equal_distinct_faces_stay_separate() {
+        let font = Type1Font::parse_pfb(CMR).unwrap();
+        let distinct = vec![font; 8];
+        let mut faces = distinct.iter().collect::<Vec<_>>();
+        faces.insert(1, &distinct[0]);
+        faces.push(&distinct[0]);
+        let pdf = render(&faces, "A").unwrap();
+        assert_eq!(pdf.windows(8).filter(|w| *w == b"/Length2").count(), 8);
+        assert_eq!(pdf, render(&faces, "A").unwrap());
+    }
+
+    #[test]
+    fn earlier_glyph_error_precedes_later_malformed_programs() {
+        let font = Type1Font::parse_pfb(CMR).unwrap();
+        // Keep only the four eexec seed bytes in the encrypted segment.
+        let mut broken = CMR.to_vec();
+        let start = font.clear_len() + 12;
+        broken[start - 4..start].copy_from_slice(&4u32.to_le_bytes());
+        broken.drain(start + 4..start + font.encrypted_len());
+        let bad = Type1Font::parse_pfb(&broken).unwrap();
+        let mut distinct = vec![font; 8];
+        distinct[1] = bad.clone();
+        distinct[7] = bad;
+        let faces = distinct.iter().collect::<Vec<_>>();
+        assert_eq!(
+            render(&faces, "absent").unwrap_err(),
+            "source font 1 glyph /absent: missing Type 1 glyph absent"
+        );
+        assert_eq!(
+            render(&faces, "A").unwrap_err(),
+            "source font 2 (CMR10): missing Type 1 encrypted closefile"
+        );
+    }
+
+    #[test]
+    fn embedded_byte_limit_precedes_decode_errors_and_counts_each_face_once() {
+        let font = Type1Font::parse_pfb(CMR).unwrap();
+        let mut bytes = MAX_FONT_BYTES - font.program_bytes().len();
+        let mut programs = BTreeMap::new();
+        let mut next = 7;
+        let mut bind = |id, face: &Type1Font, decoded| {
+            prepare_type1(id, face, &[], &mut programs, decoded, &mut next, &mut bytes)
+                .map(|p| (p.file_id, p.descriptor_id, p.write_program))
+        };
+        assert_eq!(
+            bind(1, &font, Some(font.decode_program())),
+            Ok((7, 8, true))
+        );
+        assert_eq!(bind(2, &font, None), Ok((7, 8, false)));
+        assert_eq!(
+            bind(3, &font.clone(), Some(Err("malformed program".into()))).unwrap_err(),
+            "source PDF embedded font programs exceed 256 MiB"
+        );
+        assert_eq!(next, 9);
     }
 }
