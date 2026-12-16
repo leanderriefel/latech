@@ -76,6 +76,28 @@ const enum TableLayout {
   Array,
 }
 
+const enum CommandKind {
+  Fraction,
+  Sqrt,
+  Left,
+  Right,
+  Begin,
+  Limits,
+  Phantom,
+  Substack,
+  MathChoice,
+  Mathrm,
+  Text,
+  OperatorName,
+  HorizontalMark,
+  Underline,
+  Infix,
+  Arrow,
+  Accent,
+  Field,
+  Expansion,
+}
+
 type TableEnvironment = readonly [layout: TableLayout, opening?: string, closing?: string];
 
 const tableEnvironments = new Map<string, TableEnvironment>([
@@ -148,7 +170,7 @@ const infixFractions = new Map<string, InfixFraction>([
 
 const ascii: (string | undefined)[] = new Array(128).fill(undefined);
 const upright: string[] = new Array(128).fill("");
-const commands = new Map<string, Atom>();
+const commands: Record<string, Atom | undefined> = Object.create(null);
 const unicode: Record<string, Atom | undefined> = Object.create(null);
 
 function isLetter(code: number): boolean {
@@ -325,7 +347,7 @@ for (const character of "+=<>!,;:") {
 ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
-commands.set("arraystretch", "<mn>1</mn>");
+commands["arraystretch"] = "<mn>1</mn>";
 for (const character of "()[]|/") {
   ascii[character.charCodeAt(0)] = token(
     "mo", character, ' stretchy="false" lspace="0" rspace="0"',
@@ -341,7 +363,7 @@ function registerSymbols(
 ): void {
   for (const [command, character] of Object.entries(symbols)) {
     const markup = token(tag, escapeText(character), attributes);
-    commands.set(command, markup);
+    commands[command] = markup;
     unicode[character] = markup;
   }
 }
@@ -405,9 +427,9 @@ const delimiters: Delimiters = Object.assign(Object.create(null), openingDelimit
   "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
 });
 for (const [command, character] of Object.entries(delimiters)) {
-  if (command[0] === "\\" && !commands.has(command.slice(1))) {
+  if (command[0] === "\\" && commands[command.slice(1)] === undefined) {
     const markup = token("mo", character!, ' stretchy="false" lspace="0" rspace="0"');
-    commands.set(command.slice(1), markup);
+    commands[command.slice(1)] = markup;
     unicode[character!] ??= markup;
   }
 }
@@ -442,13 +464,13 @@ for (const [command, character] of Object.entries({
   bigwedge: "⋀", bigoplus: "⨁", bigotimes: "⨂", bigodot: "⨀",
 })) {
   const atom = largeOperator(character, "movable");
-  commands.set(command, atom);
+  commands[command] = atom;
   unicode[character] = atom;
 }
 
 for (const [command, character] of Object.entries({ int: "∫", iint: "∬", iiint: "∭", oint: "∮" })) {
   const atom = largeOperator(character, "side");
-  commands.set(command, atom);
+  commands[command] = atom;
   unicode[character] = atom;
 }
 
@@ -457,27 +479,27 @@ for (const name of [
   "sinh", "cosh", "tanh", "coth", "exp", "log", "ln", "lg", "arg", "deg", "dim",
   "hom", "ker",
 ]) {
-  commands.set(name, namedOperator(name, "side"));
+  commands[name] = namedOperator(name, "side");
 }
 
 for (const name of ["lim", "sup", "inf", "max", "min", "det", "gcd", "Pr"]) {
-  commands.set(name, namedOperator(name, "movable"));
+  commands[name] = namedOperator(name, "movable");
 }
-commands.set("liminf", namedOperator("lim\u2009inf", "movable"));
-commands.set("limsup", namedOperator("lim\u2009sup", "movable"));
+commands["liminf"] = namedOperator("lim\u2009inf", "movable");
+commands["limsup"] = namedOperator("lim\u2009sup", "movable");
 
 const thinSpace = '<mtext style="width:0.166667em">\u2009</mtext>';
-commands.set(",", thinSpace);
-commands.set("thinspace", thinSpace);
+commands[","] = thinSpace;
+commands["thinspace"] = thinSpace;
 for (const [name, width] of Object.entries({
   ":": "0.222222em", ";": "0.277778em", "!": "-0.166667em",
   ">": "0.222222em", " ": "0.333333em", quad: "1em", qquad: "2em",
   enspace: "0.5em", medspace: "0.222222em",
   thickspace: "0.277778em", negthinspace: "-0.166667em",
 })) {
-  commands.set(name, width.startsWith("-")
+  commands[name] = width.startsWith("-")
     ? '<mspace style="margin-inline-end:' + width + '"></mspace>'
-    : '<mspace width="' + width + '"></mspace>');
+    : '<mspace width="' + width + '"></mspace>';
 }
 
 const extensibleArrows: Record<string, string | undefined> = Object.assign(Object.create(null), {
@@ -539,18 +561,32 @@ function argumentMarkup(atom: Atom): string {
 }
 
 type MacroToken = { text: string; position: number };
+const closeGroupDelimiter: MacroToken[] = [{ text: "}", position: 0 }];
+const closeBracketDelimiter: MacroToken[] = [{ text: "]", position: 0 }];
 
 type Macro = {
-  prefix: MacroToken[];
-  delimiters: MacroToken[][];
-  firstDefault: MacroToken[] | undefined;
-  body: (MacroToken | number)[];
+  prefix: readonly MacroToken[];
+  delimiters: readonly (readonly MacroToken[])[];
+  firstDefault: readonly MacroToken[] | undefined;
+  body: readonly (MacroToken | number)[];
 };
+const EMPTY_MACRO_TOKENS: MacroToken[] = [];
 
 const definitionNames = new Set(["def", "newcommand", "renewcommand", "providecommand", "DeclareMathOperator"]);
-const startsWithExpansion = new RegExp(
-  "^\\\\(?:" + [...definitionNames, "begingroup"].join("|") + ")(?![a-zA-Z])",
-);
+function startsWithExpansion(source: string): boolean {
+  if (source.charCodeAt(0) !== Code.Backslash) return false;
+  switch (source.charCodeAt(1)) {
+    case 100: return source.startsWith("\\def", 0) && !isLetter(source.charCodeAt(4)); // d
+    case 110: return source.startsWith("\\newcommand", 0) && !isLetter(source.charCodeAt(11)); // n
+    case 114: return source.startsWith("\\renewcommand", 0) && !isLetter(source.charCodeAt(13)); // r
+    case 112: return source.startsWith("\\providecommand", 0) && !isLetter(source.charCodeAt(15)); // p
+    case 68: return source.startsWith("\\DeclareMathOperator", 0) && !isLetter(source.charCodeAt(20)); // D
+    case 98: // b; guards the common \begin prefix before the full \begingroup comparison.
+      return source.charCodeAt(6) === 103 && source.startsWith("\\begingroup", 0) &&
+        !isLetter(source.charCodeAt(11));
+    default: return false;
+  }
+}
 const fractionArguments = new Map<string, 2 | 6>([
   ["frac", 2], ["dfrac", 2], ["tfrac", 2], ["cfrac", 2], ["genfrac", 6],
   ["binom", 2], ["dbinom", 2], ["tbinom", 2],
@@ -566,6 +602,33 @@ const syntaxNames = new Set([
   "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
   "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
 ]);
+const commandKinds: Record<string, CommandKind | undefined> = Object.create(null);
+function registerCommandKind(names: Iterable<string>, kind: CommandKind): void {
+  for (const name of names) {
+    if (commands[name] === undefined) commandKinds[name] = kind;
+  }
+}
+registerCommandKind([
+  "dfrac", "tfrac", "cfrac", "genfrac", "binom", "dbinom", "tbinom",
+], CommandKind.Fraction);
+registerCommandKind(["sqrt"], CommandKind.Sqrt);
+registerCommandKind(["left"], CommandKind.Left);
+registerCommandKind(["right"], CommandKind.Right);
+registerCommandKind(["begin"], CommandKind.Begin);
+registerCommandKind(["limits", "nolimits", "displaylimits"], CommandKind.Limits);
+registerCommandKind(["phantom", "hphantom", "vphantom", "smash"], CommandKind.Phantom);
+registerCommandKind(["substack"], CommandKind.Substack);
+registerCommandKind(["mathchoice"], CommandKind.MathChoice);
+registerCommandKind(["mathrm"], CommandKind.Mathrm);
+registerCommandKind(["text"], CommandKind.Text);
+registerCommandKind(["operatorname", "operatornamewithlimits"], CommandKind.OperatorName);
+registerCommandKind(Object.keys(horizontalMarks), CommandKind.HorizontalMark);
+registerCommandKind(["underline"], CommandKind.Underline);
+registerCommandKind(infixFractions.keys(), CommandKind.Infix);
+registerCommandKind(Object.keys(extensibleArrows), CommandKind.Arrow);
+registerCommandKind(Object.keys(accents), CommandKind.Accent);
+registerCommandKind(Object.keys(fieldAccents), CommandKind.Field);
+registerCommandKind([...definitionNames, "begingroup"], CommandKind.Expansion);
 const NEEDS_EXPANSION = Symbol();
 const MAX_EXPANSIONS = 4096;
 
@@ -573,8 +636,9 @@ function macroTokens(source: string): MacroToken[] {
   const tokens: MacroToken[] = [];
   let skipSpace = false;
   const comment = /%[^\r\n]*(?:\r\n?|\n)?[ \t]*/y;
+  const length = source.length;
   let end = 0;
-  while (end < source.length) {
+  while (end < length) {
     const position = end;
     const code = source.charCodeAt(position);
     if (code === Code.Percent) {
@@ -583,33 +647,44 @@ function macroTokens(source: string): MacroToken[] {
       end = comment.lastIndex;
       continue;
     }
-    if (isSpace(code)) {
-      while (isSpace(source.charCodeAt(end))) end++;
+    if (code === Code.Space || code === Code.Tab || code === Code.LineFeed || code === Code.CarriageReturn) {
+      do {
+        end++;
+      } while (
+        source.charCodeAt(end) === Code.Space || source.charCodeAt(end) === Code.Tab ||
+        source.charCodeAt(end) === Code.LineFeed || source.charCodeAt(end) === Code.CarriageReturn
+      );
       if (!skipSpace) tokens.push({ text: " ", position });
       continue;
     }
     const control = code === Code.Backslash;
     if (control) {
       end++;
-      if (end === source.length) throw new ParseError("Expected a control sequence", position);
+      if (end === length) throw new ParseError("Expected a control sequence", position);
     }
-    skipSpace = control && isLetter(source.charCodeAt(end));
+    const next = source.charCodeAt(end);
+    skipSpace = control && ((next | 32) - 97 >>> 0) < 26;
     if (skipSpace) {
-      while (isLetter(source.charCodeAt(end))) end++;
-    } else if (control && source.charCodeAt(end) === Code.CarriageReturn &&
+      do {
+        end++;
+      } while (isLetter(source.charCodeAt(end)));
+    } else if (control && next === Code.CarriageReturn &&
       source.charCodeAt(end + 1) === Code.LineFeed) {
       end += 2;
     } else {
-      end += source.codePointAt(end)! > 0xffff ? 2 : 1;
+      const low = source.charCodeAt(end + 1);
+      end += next >= 0xd800 && next <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? 2 : 1;
     }
     tokens.push({ text: source.slice(position, end), position });
   }
   return tokens.reverse();
 }
 
+type MacroScope = { end: string; names?: Record<string, Macro> | undefined };
+
 class MacroExpander {
   private readonly pending: MacroToken[];
-  private readonly scopes: { end: string; names?: Map<string, Macro> }[] = [{ end: "" }];
+  private readonly scopes: MacroScope[] = [{ end: "" }];
   private remaining = 8 * MAX_SOURCE_LENGTH;
   private expansions = 0;
 
@@ -634,7 +709,7 @@ class MacroExpander {
   private group(): MacroToken[] {
     const opening = this.take();
     if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
-    return this.delimited([{ text: "}", position: opening.position }], false);
+    return this.delimited(closeGroupDelimiter, false);
   }
 
   private argument(): MacroToken[] {
@@ -645,18 +720,28 @@ class MacroExpander {
     return [token];
   }
 
-  private matches(delimiter: MacroToken[]): boolean {
-    for (let i = 0; i < delimiter.length; i++) {
+  private matches(delimiter: readonly MacroToken[]): boolean {
+    const length = delimiter.length;
+    if (length === 0) return true;
+    if (length === 1) {
+      const next = this.pending[this.pending.length - 1];
+      if (!next) return false;
+      this.charge(next.text.length, next.position);
+      if (next.text !== delimiter[0]!.text) return false;
+      this.pending.pop();
+      return true;
+    }
+    for (let i = 0; i < length; i++) {
       const next = this.pending[this.pending.length - 1 - i];
       if (!next) return false;
       this.charge(next.text.length, next.position);
       if (next.text !== delimiter[i]!.text) return false;
     }
-    for (let i = 0; i < delimiter.length; i++) this.pending.pop();
+    for (let i = 0; i < length; i++) this.pending.pop();
     return true;
   }
 
-  private delimited(delimiter: MacroToken[], stripGroup = true): MacroToken[] {
+  private delimited(delimiter: readonly MacroToken[], stripGroup = true): MacroToken[] {
     const argument: MacroToken[] = [];
     let depth = 0;
     let units = 0;
@@ -678,14 +763,18 @@ class MacroExpander {
   private option(): MacroToken[] | undefined {
     this.skipSpaces();
     if (this.peek() !== "[") return undefined;
-    const opening = this.take();
-    return this.delimited([{ text: "]", position: opening.position }]);
+    this.take();
+    return this.delimited(closeBracketDelimiter);
   }
 
   private lookup(name: string): Macro | undefined {
-    for (let i = this.scopes.length - 1; i >= 0; i--) {
-      const macro = this.scopes[i]!.names?.get(name);
-      if (macro) return macro;
+    const scopes = this.scopes;
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const names = scopes[i]!.names;
+      if (names) {
+        const macro = names[name];
+        if (macro !== undefined) return macro;
+      }
     }
     return undefined;
   }
@@ -699,7 +788,17 @@ class MacroExpander {
     const grouped = !primitive && this.peek() === "{";
     if (grouped) this.take();
     const target = this.take();
-    if (!/^\\[a-zA-Z]+$/.test(target.text)) {
+    const targetText = target.text;
+    let controlWord = targetText.charCodeAt(0) === Code.Backslash && targetText.length > 1;
+    if (controlWord) {
+      for (let i = 1; i < targetText.length; i++) {
+        if (!isLetter(targetText.charCodeAt(i))) {
+          controlWord = false;
+          break;
+        }
+      }
+    }
+    if (!controlWord) {
       throw new ParseError("Expected a control word for \\" + command, target.position);
     }
     if (grouped) {
@@ -708,7 +807,7 @@ class MacroExpander {
     }
     const name = target.text.slice(1);
     const reserved = definitionNames.has(name) || syntaxNames.has(name);
-    const defined = reserved || commands.has(name) || accents[name] !== undefined ||
+    const defined = reserved || commands[name] !== undefined || accents[name] !== undefined ||
       this.lookup(name) !== undefined;
     if ((command === "newcommand" || declareOperator) && defined) {
       throw new ParseError("Already defined " + shortName(target.text), target.position);
@@ -720,7 +819,7 @@ class MacroExpander {
       throw new ParseError("Cannot redefine " + shortName(target.text), target.position);
     }
 
-    const prefix: MacroToken[] = [];
+    const prefix: MacroToken[] = primitive ? [] : EMPTY_MACRO_TOKENS;
     const delimiters: MacroToken[][] = [];
     let firstDefault: MacroToken[] | undefined;
     if (primitive) {
@@ -745,13 +844,14 @@ class MacroExpander {
         if (count.length !== 1 || !isDigit(count[0]!.text.charCodeAt(0))) {
           throw new ParseError("Expected a parameter count from 0 to 9", count[0]?.position ?? target.position);
         }
-        for (let i = 0; i < Number(count[0]!.text); i++) delimiters.push([]);
+        const parameterCount = count[0]!.text.charCodeAt(0) - 48;
+        for (let i = 0; i < parameterCount; i++) delimiters.push(EMPTY_MACRO_TOKENS);
         if (delimiters.length) firstDefault = this.option();
       }
     }
     this.skipSpaces();
     const replacement = this.group();
-    const body: Macro["body"] = [];
+    const body: (MacroToken | number)[] = [];
     if (declareOperator) {
       body.push({ text: "\\operatorname", position });
       if (star) body.push(star);
@@ -764,18 +864,25 @@ class MacroExpander {
         continue;
       }
       const parameter = replacement[++i];
-      if (parameter?.text === "#") {
+      const parameterText = parameter?.text;
+      if (parameterText === "#") {
         body.push(token);
-      } else if (parameter && /^[1-9]$/.test(parameter.text) && Number(parameter.text) <= delimiters.length) {
-        body.push(Number(parameter.text) - 1);
+      } else if (parameterText !== undefined && parameterText.length === 1) {
+        const digit = parameterText.charCodeAt(0) - 48;
+        if (digit >= 1 && digit <= 9 && digit <= delimiters.length) {
+          body.push(digit - 1);
+        } else {
+          throw new ParseError("Invalid macro parameter", token.position);
+        }
       } else {
         throw new ParseError("Invalid macro parameter", token.position);
       }
     }
     if (declareOperator) body.push({ text: "}", position });
     if (command !== "providecommand" || !defined) {
-      const names = this.scopes.at(-1)!.names ??= new Map();
-      names.set(name, { prefix, delimiters, firstDefault, body });
+      const scope = this.scopes[this.scopes.length - 1]!;
+      const names = scope.names ??= Object.create(null) as Record<string, Macro>;
+      names[name] = { prefix, delimiters, firstDefault, body };
     }
   }
 
@@ -788,18 +895,26 @@ class MacroExpander {
     if (++this.expansions > MAX_EXPANSIONS) {
       throw new ParseError("Macro expansion exceeds " + MAX_EXPANSIONS + " calls", call.position);
     }
-    if (!this.matches(macro.prefix)) {
+    const prefix = macro.prefix;
+    if (prefix.length && !this.matches(prefix)) {
       throw new ParseError("Expected macro parameter prefix", call.position);
     }
-    const args = macro.delimiters.map((delimiter, index) => {
-      if (index === 0 && macro.firstDefault) return this.option() ?? macro.firstDefault;
-      return delimiter.length ? this.delimited(delimiter) : this.argument();
-    });
-    for (let i = macro.body.length - 1; i >= 0; i--) {
-      const part = macro.body[i]!;
+    const delimiters = macro.delimiters;
+    let args: (readonly MacroToken[])[] | undefined;
+    if (delimiters.length) {
+      args = new Array(delimiters.length);
+      for (let index = 0; index < delimiters.length; index++) {
+        const delimiter = delimiters[index]!;
+        if (index === 0 && macro.firstDefault) args[index] = this.option() ?? macro.firstDefault;
+        else args[index] = delimiter.length ? this.delimited(delimiter) : this.argument();
+      }
+    }
+    const body = macro.body;
+    for (let i = body.length - 1; i >= 0; i--) {
+      const part = body[i]!;
       if (typeof part === "number") {
         this.charge(1, call.position);
-        const arg = args[part]!;
+        const arg = args![part]!;
         for (let j = arg.length - 1; j >= 0; j--) {
           this.charge(arg[j]!.text.length, call.position);
           this.pending.push(arg[j]!);
@@ -878,15 +993,23 @@ class MacroExpander {
     return factor;
   }
 
-  resolve(): { text: string; positions: number[]; tableStretches: Map<number, number> } {
+  resolve(recordPositions = false): {
+    text: string;
+    positions: number[] | undefined;
+    tableStretches: Map<number, number> | undefined;
+  } {
     let text = "";
-    const positions: number[] = [];
-    const tableStretches = new Map<number, number>();
+    const positions: number[] | undefined = recordPositions ? [] : undefined;
+    let tableStretches: Map<number, number> | undefined;
     let afterWord = false;
-    while (this.pending.length) {
-      const token = this.take();
+    const pending = this.pending;
+    while (pending.length) {
+      const token = pending.pop();
+      if (!token) throw new ParseError("Incomplete macro or argument", this.source.length);
       const value = token.text;
-      if (value[0] === "\\") {
+      const firstCode = value.charCodeAt(0);
+      const backslash = firstCode === Code.Backslash;
+      if (backslash) {
         const name = value.slice(1);
         if (definitionNames.has(name)) {
           this.define(name, token.position);
@@ -906,44 +1029,61 @@ class MacroExpander {
       if (scope.end === "delimiter") {
         if (value === " ") continue;
         this.scopes.pop();
-      } else if (value === "{" || value === "\\left" || value === "\\begin" || value === "\\begingroup") {
+      } else if (backslash) {
+        if (value === "\\left" || value === "\\begin" || value === "\\begingroup") {
+          if (this.scopes.length > MAX_DEPTH) {
+            throw new ParseError("Macro scope nesting exceeds " + MAX_DEPTH, token.position);
+          }
+          if (value === "\\begin") {
+            const stretch = this.arrayStretch(token.position);
+            if (stretch !== 1) (tableStretches ??= new Map()).set(text.length, stretch);
+          }
+          const end = value === "\\left" ? "\\right" : value === "\\begin" ? "\\end" : "\\endgroup";
+          this.scopes.push({ end });
+          if (value === "\\begingroup") continue;
+        } else if (value === scope.end) {
+          if (value === "\\right") scope.end = "delimiter";
+          else this.scopes.pop();
+          if (value === "\\endgroup") continue;
+        } else if (value === "\\endgroup" || value === "\\right" || value === "\\end") {
+          throw new ParseError("Unexpected " + value, token.position);
+        } else if (value === "\\\\" || value === "\\cr" || value === "\\crcr") {
+          scope.names = undefined;
+        }
+      } else if (firstCode === Code.OpenBrace) {
         if (this.scopes.length > MAX_DEPTH) {
           throw new ParseError("Macro scope nesting exceeds " + MAX_DEPTH, token.position);
         }
-        if (value === "\\begin") {
-          const stretch = this.arrayStretch(token.position);
-          if (stretch !== 1) tableStretches.set(text.length, stretch);
-        }
-        const end = value === "{" ? "}" : value === "\\left" ? "\\right" :
-          value === "\\begin" ? "\\end" : "\\endgroup";
-        this.scopes.push({ end });
-        if (value === "\\begingroup") continue;
-      } else if (value === scope.end) {
-        if (value === "\\right") scope.end = "delimiter";
-        else this.scopes.pop();
-        if (value === "\\endgroup") continue;
-      } else if (value === "}" || value === "\\endgroup" || value === "\\right" || value === "\\end") {
-        throw new ParseError("Unexpected " + value, token.position);
-      } else if (value === "&" || value === "\\\\" || value === "\\cr" || value === "\\crcr") {
-        scope.names?.clear();
+        this.scopes.push({ end: "}" });
+      } else if (firstCode === Code.CloseBrace) {
+        if (scope.end === "}") this.scopes.pop();
+        else throw new ParseError("Unexpected }", token.position);
+      } else if (firstCode === Code.Ampersand) {
+        scope.names = undefined;
       }
 
-      if (afterWord && isLetter(value.charCodeAt(0))) {
+      if (afterWord && isLetter(firstCode)) {
         text += " ";
-        positions.push(token.position);
+        if (positions) positions.push(token.position);
       }
       if (text.length + value.length > MAX_SOURCE_LENGTH) {
         throw new ParseError("Expanded expression exceeds " + MAX_SOURCE_LENGTH + " UTF-16 code units",
           token.position);
       }
       text += value;
-      for (let i = 0; i < value.length; i++) positions.push(token.position + i);
-      afterWord = value[0] === "\\" && isLetter(value.charCodeAt(1));
+      if (positions) {
+        if (value.length === 1) {
+          positions.push(token.position);
+        } else {
+          for (let i = 0; i < value.length; i++) positions.push(token.position + i);
+        }
+      }
+      afterWord = backslash && isLetter(value.charCodeAt(1));
     }
     if (this.scopes.length !== 1) {
       throw new ParseError("Expected " + this.scopes.at(-1)!.end, this.source.length);
     }
-    positions.push(this.source.length);
+    if (positions) positions.push(this.source.length);
     return { text, positions, tableStretches };
   }
 }
@@ -957,7 +1097,7 @@ class Parser {
   constructor(private readonly source: string, private readonly expansion?: ReturnType<MacroExpander["resolve"]>) {}
 
   parse(style: MathStyle): string {
-    if (this.source.charCodeAt(0) === Code.Backslash && startsWithExpansion.test(this.source)) {
+    if (startsWithExpansion(this.source)) {
       return this.parseExpanded(style);
     }
     try {
@@ -973,7 +1113,11 @@ class Parser {
     try {
       return new Parser(expansion.text, expansion).readExpression(style);
     } catch (error) {
-      if (error instanceof ParseError) throw new ParseError(error.message, expansion.positions[error.position]!);
+      if (error instanceof ParseError) {
+        // Expansion is deterministic; record source positions only when an error needs them.
+        const positions = new MacroExpander(this.source).resolve(true).positions!;
+        throw new ParseError(error.message, positions[error.position]!);
+      }
       throw error;
     }
   }
@@ -1000,24 +1144,37 @@ class Parser {
 
   private skipSpace(): number {
     const { source } = this;
-    while (this.position < source.length) {
-      const code = source.charCodeAt(this.position);
-      if (code > Code.Percent || (!isSpace(code) && code !== Code.Percent)) return code;
-      this.position++;
-      if (code === Code.Percent) this.skipComment();
+    let position = this.position;
+    let code = source.charCodeAt(position);
+    if (code > Code.Percent) return code;
+    const length = source.length;
+    while (position < length) {
+      if (code === Code.Space || code === Code.Tab || code === Code.LineFeed || code === Code.CarriageReturn) {
+        position++;
+        code = source.charCodeAt(position);
+      } else if (code === Code.Percent) {
+        this.position = position + 1;
+        this.skipComment();
+        position = this.position;
+        code = source.charCodeAt(position);
+      } else {
+        break;
+      }
     }
-    return End.Source;
+    this.position = position;
+    return position < length ? code : End.Source;
   }
 
   private readControlName(): string {
     const { source, position: start } = this;
     let code = source.charCodeAt(start);
-    if (Number.isNaN(code)) throw new ParseError("Expected a control sequence", start - 1);
+    if (code !== code) throw new ParseError("Expected a control sequence", start - 1);
     let end = start + 1;
-    if (isLetter(code)) {
+    if ((((code | 32) - 97) >>> 0) < 26) {
       code = source.charCodeAt(end);
-      while (isLetter(code)) code = source.charCodeAt(++end);
-    } else if (isSpace(code)) {
+      while ((((code | 32) - 97) >>> 0) < 26) code = source.charCodeAt(++end);
+    } else if (code === Code.Space || code === Code.Tab || code === Code.LineFeed ||
+      code === Code.CarriageReturn) {
       this.position = code === Code.CarriageReturn && source.charCodeAt(end) === Code.LineFeed
         ? end + 1
         : end;
@@ -1045,7 +1202,8 @@ class Parser {
     const closing = end === End.Stack ? Code.CloseBrace : end;
     const stopAtControl = end <= End.Cell;
     let body = "";
-    let code = this.skipSpace();
+    let code = source.charCodeAt(this.position);
+    if (!(code > Code.Percent)) code = this.skipSpace();
     while (this.position < source.length) {
       if (code === closing) {
         if (!stopAtControl) this.position++;
@@ -1064,12 +1222,16 @@ class Parser {
       }
 
       let atom: ListItem;
-      if (isDigit(code) || (code === Code.Dot && isDigit(source.charCodeAt(this.position + 1)))) {
+      if (code >= 48 && code <= 57 ||
+        (code === Code.Dot && source.charCodeAt(this.position + 1) >= 48 &&
+          source.charCodeAt(this.position + 1) <= 57)) {
         atom = this.readNumber(code);
       } else if (isScript(code)) {
         atom = EMPTY_ROW;
-      } else {
-        atom = this.readAtom(code, depth, roman, style, AtomContext.List);
+      } else if (code === Code.Backslash) {
+        const atomStart = this.position;
+        this.position++;
+        atom = this.readCommand(this.readControlName(), atomStart, depth, roman, style, AtomContext.List);
         if (typeof atom !== "string" && "infix" in atom) {
           if (part === "denominator") {
             throw new ParseError("Only one infix fraction is allowed per list", atom.position);
@@ -1077,14 +1239,38 @@ class Parser {
           if (this.lastStyleChoice >= start) (this.fractionStarts ??= new Set()).add(start);
           return this.readInfixFraction(atom.infix, row(body), end, depth, roman, outerStyle);
         }
+      } else if (code === Code.OpenBrace) {
+        this.position++;
+        if (!roman && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
+          const group = groupedAscii[source.charCodeAt(this.position)];
+          if (group !== undefined) {
+            this.checkDepth(depth + 1);
+            this.position += 2;
+            atom = group;
+          } else {
+            atom = row(this.readList(End.Group, depth + 1, roman, style));
+          }
+        } else {
+          atom = row(this.readList(End.Group, depth + 1, roman, style));
+        }
+      } else {
+        const asciiMarkup = ascii[code];
+        if (asciiMarkup !== undefined) {
+          this.position++;
+          atom = roman && isLetter(code) ? upright[code]! : asciiMarkup;
+        } else {
+          atom = this.readAtom(code, depth, roman, style, AtomContext.List);
+        }
       }
 
-      code = this.skipSpace();
-      if (isScript(code) || (code === Code.Backslash && typeof atom !== "string")) {
-        body += this.readScripts(atom, code, depth, roman, style);
+      const resolved = atom as Atom;
+      code = source.charCodeAt(this.position);
+      if (!(code > Code.Percent)) code = this.skipSpace();
+      if (isScript(code) || (code === Code.Backslash && typeof resolved !== "string")) {
+        body += this.readScripts(resolved, code, depth, roman, style);
         code = source.charCodeAt(this.position);
       } else {
-        body += markup(atom);
+        body += markup(resolved);
       }
     }
 
@@ -1106,11 +1292,19 @@ class Parser {
   private readNumber(code: number): string {
     const { source, position: start } = this;
     let end = start + 1;
-    while (isDigit(source.charCodeAt(end))) end++;
-    if (code !== Code.Dot && source.charCodeAt(end) === Code.Dot &&
-      isDigit(source.charCodeAt(end + 1))) {
-      end += 2;
-      while (isDigit(source.charCodeAt(end))) end++;
+    let next = source.charCodeAt(end);
+    while (next >= 48 && next <= 57) {
+      next = source.charCodeAt(++end);
+    }
+    if (code !== Code.Dot && next === Code.Dot) {
+      const after = source.charCodeAt(end + 1);
+      if (after >= 48 && after <= 57) {
+        end += 2;
+        next = source.charCodeAt(end);
+        while (next >= 48 && next <= 57) {
+          next = source.charCodeAt(++end);
+        }
+      }
     }
     this.position = end;
     return end === start + 1 ? ascii[code]! : "<mn>" + source.slice(start, end) + "</mn>";
@@ -1153,9 +1347,36 @@ class Parser {
     depth: number, roman: boolean, style: MathStyle, context = AtomContext.Argument,
   ): string {
     this.checkDepth(depth);
-    const code = this.skipSpace();
+    let code = this.source.charCodeAt(this.position);
+    if (!(code > Code.Percent)) code = this.skipSpace();
     if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
       throw new ParseError("Expected a math argument", this.position);
+    }
+    const asciiMarkup = ascii[code];
+    if (asciiMarkup !== undefined) {
+      this.position++;
+      return roman && isLetter(code) ? upright[code]! : asciiMarkup;
+    }
+    if (code === Code.Backslash) {
+      const start = this.position;
+      this.position++;
+      const atom = this.readCommand(this.readControlName(), start, depth, roman, style, context);
+      if (typeof atom !== "string" && "infix" in atom) {
+        throw new ParseError("Expected a grouped argument for an infix fraction", atom.position);
+      }
+      return argumentMarkup(atom);
+    }
+    if (code === Code.OpenBrace) {
+      this.position++;
+      if (!roman && this.source.charCodeAt(this.position + 1) === Code.CloseBrace) {
+        const group = groupedAscii[this.source.charCodeAt(this.position)];
+        if (group !== undefined) {
+          this.checkDepth(depth + 1);
+          this.position += 2;
+          return group;
+        }
+      }
+      return row(this.readList(End.Group, depth + 1, roman, style));
     }
     const atom = this.readAtom(code, depth, roman, style, context);
     if (typeof atom !== "string" && "infix" in atom) {
@@ -1188,7 +1409,8 @@ class Parser {
         do {
           count++;
           this.position++;
-          code = this.skipSpace();
+          const next = this.source.charCodeAt(this.position);
+          code = next > Code.Percent ? next : this.skipSpace();
         } while (code === Code.Prime);
         const primes = PRIME.repeat(count);
         if (code === Code.Superscript) {
@@ -1214,7 +1436,8 @@ class Parser {
       } else {
         break;
       }
-      code = this.skipSpace();
+      const next = this.source.charCodeAt(this.position);
+      code = next > Code.Percent ? next : this.skipSpace();
     }
 
     if (sub === undefined && sup === undefined) return markup(atom);
@@ -1249,20 +1472,18 @@ class Parser {
     if (name === "frac" && context !== AtomContext.SimpleArgument) {
       return "<mfrac>" + this.readFractionBody(depth, roman, style) + "</mfrac>";
     }
-    const registered = commands.get(name);
+    const registered = commands[name];
     if (registered !== undefined) return registered;
 
     if (context === AtomContext.SimpleArgument) {
       throw new ParseError("Expected a grouped argument for \\" + shortName(name), start);
     }
-    switch (name) {
-      case "dfrac":
-      case "tfrac":
-      case "cfrac":
-      case "genfrac":
-      case "binom":
-      case "dbinom":
-      case "tbinom": {
+    const kind = commandKinds[name];
+    if (kind === undefined) {
+      throw new ParseError("Unsupported command \\" + shortName(name), start);
+    }
+    switch (kind) {
+      case CommandKind.Fraction: {
         let opening = "";
         let closing = "";
         let rule: FractionRule = "default";
@@ -1287,7 +1508,7 @@ class Parser {
         const body = this.readFractionBody(depth, roman, forcedStyle ?? style);
         return fraction(body, rule, opening, closing, forcedStyle);
       }
-      case "sqrt": {
+      case CommandKind.Sqrt: {
         if (this.skipSpace() !== Code.OpenBracket) {
           return "<msqrt>" + this.readArgument(depth + 1, roman, style) + "</msqrt>";
         }
@@ -1296,24 +1517,19 @@ class Parser {
         const radicand = this.readArgument(depth + 1, roman, style);
         return "<mroot>" + radicand + index + "</mroot>";
       }
-      case "left": {
+      case CommandKind.Left: {
         const opening = fence(this.readDelimiter(delimiters), "prefix");
         const body = this.readList(End.Fence, depth + 1, roman, style);
         const closing = fence(this.readDelimiter(delimiters), "postfix");
         return row(opening + body + closing);
       }
-      case "right":
+      case CommandKind.Right:
         throw new ParseError("Unexpected \\right", start);
-      case "begin":
+      case CommandKind.Begin:
         return this.readTable(start, depth + 1, roman);
-      case "limits":
-      case "nolimits":
-      case "displaylimits":
+      case CommandKind.Limits:
         throw new ParseError("\\" + name + " requires an operator", start);
-      case "phantom":
-      case "hphantom":
-      case "vphantom":
-      case "smash": {
+      case CommandKind.Phantom: {
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\" + name, start);
         }
@@ -1326,22 +1542,21 @@ class Parser {
         if (dimensions) box = token("mpadded", box, dimensions);
         return this.appendScriptsOnEmptyBase(box, depth, roman, style);
       }
-      case "substack":
+      case CommandKind.Substack:
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\substack", start);
         }
         return this.readSubstack(depth + 1, roman);
-      case "mathchoice":
+      case CommandKind.MathChoice:
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\mathchoice", start);
         }
         return this.readMathChoice(depth, roman, style);
-      case "mathrm":
+      case CommandKind.Mathrm:
         return this.readArgument(depth + 1, true, style, AtomContext.SimpleArgument);
-      case "text":
+      case CommandKind.Text:
         return "<mtext>" + this.readText(depth + 1, "text") + "</mtext>";
-      case "operatorname":
-      case "operatornamewithlimits": {
+      case CommandKind.OperatorName: {
         const star = name === "operatorname" && this.skipSpace() === Code.Star;
         if (star) this.position++;
         const movable = star || name === "operatornamewithlimits";
@@ -1351,10 +1566,7 @@ class Parser {
         }
         return namedOperator(label, movable ? "movable" : "side");
       }
-      case "overbrace":
-      case "underbrace":
-      case "overbracket":
-      case "underbracket": {
+      case CommandKind.HorizontalMark: {
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\" + name, start);
         }
@@ -1362,49 +1574,49 @@ class Parser {
           throw new ParseError("Unsupported bracket dimension option", this.position);
         }
         const body = this.readArgument(depth + 1, roman, MathStyle.Display, AtomContext.SimpleArgument);
-        return horizontalMark(body, name);
+        return horizontalMark(body, name as keyof typeof horizontalMarks);
       }
-      case "underline":
+      case CommandKind.Underline:
         return '<munder accentunder="true">' + this.readArgument(depth + 1, roman, style) +
           '<mo stretchy="true">‾</mo></munder>';
-    }
-
-    const infix = infixFractions.get(name);
-    if (infix !== undefined) return { infix, position: start };
-    const arrow = extensibleArrows[name];
-    if (arrow !== undefined) {
-      if (context !== AtomContext.List) {
-        throw new ParseError("Expected a grouped argument for \\" + name, start);
+      case CommandKind.Infix:
+        return { infix: infixFractions.get(name)!, position: start };
+      case CommandKind.Arrow: {
+        const arrow = extensibleArrows[name]!;
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\" + name, start);
+        }
+        const labelStyle = scriptStyle(style);
+        let below = "";
+        if (this.skipSpace() === Code.OpenBracket) {
+          this.position++;
+          below = arrowLabel(row(this.readList(End.Index, depth + 1, roman, labelStyle)));
+        }
+        const above = arrowLabel(this.readArgument(depth + 1, roman, labelStyle, AtomContext.SimpleArgument));
+        const base = token("mo", arrow, ' stretchy="true" minsize="3.0em"');
+        return token(below ? "munderover" : "mover", base + below + above);
       }
-      const labelStyle = scriptStyle(style);
-      let below = "";
-      if (this.skipSpace() === Code.OpenBracket) {
-        this.position++;
-        below = arrowLabel(row(this.readList(End.Index, depth + 1, roman, labelStyle)));
+      case CommandKind.Accent: {
+        const accent = accents[name]!;
+        return '<mover accent="true">' + this.readArgument(depth + 1, roman, style) + accent + "</mover>";
       }
-      const above = arrowLabel(this.readArgument(depth + 1, roman, labelStyle, AtomContext.SimpleArgument));
-      const base = token("mo", arrow, ' stretchy="true" minsize="3.0em"');
-      return token(below ? "munderover" : "mover", base + below + above);
-    }
-
-    const accent = accents[name];
-    if (accent !== undefined) {
-      return '<mover accent="true">' + this.readArgument(depth + 1, roman, style) + accent + "</mover>";
-    }
-    const field = fieldAccents[name];
-    if (field !== undefined) {
-      if (context !== AtomContext.List) {
-        throw new ParseError("Expected a grouped argument for \\" + name, start);
+      case CommandKind.Field: {
+        const field = fieldAccents[name]!;
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\" + name, start);
+        }
+        const body = this.readArgument(depth + 1, roman, style, AtomContext.SimpleArgument);
+        const [glyph, placement] = field;
+        const symbol = '<mo stretchy="' + (placement !== "fixed") + '">' + glyph + "</mo>";
+        return placement === "under"
+          ? '<munder accentunder="true">' + body + symbol + "</munder>"
+          : '<mover accent="true">' + body + symbol + "</mover>";
       }
-      const body = this.readArgument(depth + 1, roman, style, AtomContext.SimpleArgument);
-      const [glyph, placement] = field;
-      const symbol = '<mo stretchy="' + (placement !== "fixed") + '">' + glyph + "</mo>";
-      return placement === "under"
-        ? '<munder accentunder="true">' + body + symbol + "</munder>"
-        : '<mover accent="true">' + body + symbol + "</mover>";
+      case CommandKind.Expansion:
+        throw NEEDS_EXPANSION;
+      default:
+        throw new ParseError("Unsupported command \\" + shortName(name), start);
     }
-    if (definitionNames.has(name) || name === "begingroup") throw NEEDS_EXPANSION;
-    throw new ParseError("Unsupported command \\" + shortName(name), start);
   }
 
   private readFractionBody(depth: number, roman: boolean, style: MathStyle): string {
@@ -1534,23 +1746,32 @@ class Parser {
     }
     this.position++;
     const { source } = this;
+    const length = source.length;
+    let position = this.position;
     let name = "";
-    let segment = this.position;
-    while (this.position < source.length) {
-      const start = this.position++;
-      const code = source.charCodeAt(start);
-      if (code === Code.CloseBrace) return name + source.slice(segment, start);
+    let segment = position;
+    while (position < length) {
+      const code = source.charCodeAt(position);
+      if (code === Code.CloseBrace) {
+        this.position = position + 1;
+        return name + source.slice(segment, position);
+      }
       if (code === Code.OpenBrace || code === Code.Backslash) {
-        throw new ParseError("Invalid environment name", start);
+        throw new ParseError("Invalid environment name", position);
       }
       if (code === Code.Percent) {
-        name += source.slice(segment, start);
+        name += source.slice(segment, position);
+        this.position = position + 1;
         this.skipComment();
         if (source.charCodeAt(this.position) === Code.CarriageReturn) this.position++;
         if (source.charCodeAt(this.position) === Code.LineFeed) this.position++;
-        segment = this.position;
+        position = this.position;
+        segment = position;
+        continue;
       }
+      position++;
     }
+    this.position = position;
     throw new ParseError("Expected } after the environment name", this.position);
   }
 
@@ -1590,7 +1811,7 @@ class Parser {
       }
     }
     if (small) matrixStyle += (matrixStyle ? ";" : "") + "padding:0 0.19em;height:0.7em";
-    const stretch = array || matrix ? this.expansion?.tableStretches.get(start) ?? 1 : 1;
+    const stretch = array || matrix ? this.expansion?.tableStretches?.get(start) ?? 1 : 1;
     const strut = stretch !== 1 ? rowStrut(stretch) : array || alignedAt ? TABLE_ROW_STRUT : "";
     if (matrix && strut) matrixStyle += (matrixStyle ? ";" : "") + "padding-block:0";
 
@@ -1599,13 +1820,18 @@ class Parser {
       layout === TableLayout.Cases ? 2 : gathered ? 1 : MAX_COLUMNS);
     const rows: TableRow[] = [];
     let width = 0;
-    let cells: TableCell[] = [];
+    const cells: TableCell[] = [];
     let column = 0;
     for (;;) {
       let spanning = false;
-      if ((array || matrix) && this.skipSpace() === Code.Backslash) {
-        if (column === 0) this.readTableRules(rows);
-        spanning = source.charCodeAt(this.position) === Code.Backslash && this.atControl("multicolumn");
+      if (array || matrix) {
+        let nextCode = source.charCodeAt(this.position);
+        if (!(nextCode > Code.Percent)) nextCode = this.skipSpace();
+        if (nextCode === Code.Backslash) {
+          if (column === 0) this.readTableRules(rows);
+          spanning = source.charCodeAt(this.position) === Code.Backslash &&
+            source.charCodeAt(this.position + 1) === 109 && this.atControl("multicolumn");
+        }
       }
       const cell = spanning ? this.readSpanningCell(maxColumns - column, depth, cellStyle) : {
         body: this.readList(End.Cell, depth, !array && roman, cellStyle),
@@ -1615,7 +1841,7 @@ class Parser {
       if (spanning && matrix && !strut) cell.body = TABLE_ROW_STRUT + row(cell.body);
       const separator = this.position;
       const code = source.charCodeAt(separator);
-      if (Number.isNaN(code)) throw new ParseError("Expected \\end{" + name + "}", separator);
+      if (separator >= source.length) throw new ParseError("Expected \\end{" + name + "}", separator);
       const nextColumn = column + cell.span;
       const hasCell = column > 0 || cell.body || spanning;
       cells.push(cell);
@@ -1643,7 +1869,18 @@ class Parser {
       if ((!closesTable && !crcr) || hasCell || (!rows.length && layout === TableLayout.Aligned)) {
         let markup = alignedAt && rows.length ? '<mtr style="border-top:0.3em solid transparent">' : "<mtr>";
         for (let i = 0; i < cells.length; i++) {
-          markup += tableCell(layout, i, cells[i]!, strut, spacing);
+          const cell = cells[i]!;
+          if (!spacing && !cell.style && cell.span === 1) {
+            if (layout === TableLayout.Matrix || layout === TableLayout.Gathered) {
+              markup += "<mtd>" + cell.body + "</mtd>";
+              continue;
+            }
+            if (layout === TableLayout.Cases) {
+              markup += '<mtd style="text-align:left">' + cell.body + "</mtd>";
+              continue;
+            }
+          }
+          markup += tableCell(layout, i, cell, strut, spacing);
         }
         rows.push(markup + "</mtr>");
         width = Math.max(width, nextColumn);
@@ -1656,7 +1893,7 @@ class Parser {
         }
         break;
       }
-      cells = [];
+      cells.length = 0;
       column = 0;
     }
 
