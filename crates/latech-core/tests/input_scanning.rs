@@ -209,3 +209,116 @@ fn budgets_and_cancellation_stop_at_the_whole_decoded_control_word() {
         );
     }
 }
+
+#[test]
+fn repeated_arguments_keep_file_bytes_and_nested_expansion_traces() {
+    for (mode, bytes, letter) in [
+        (TexInputMode::Unicode, "é".as_bytes(), 'é'),
+        (TexInputMode::ClassicBytes, &[0xff][..], 'ÿ'),
+    ] {
+        let mut files = MemoryFiles::new();
+        files
+            .insert_bytes(
+                "part.tex",
+                [b"\\twice{", bytes, b"^^41}\\twice{}Z  \r\n"].concat(),
+            )
+            .unwrap();
+        let mut engine = TexEngine::with_provider(
+            r"\def\pass#1{#1}\def\twice#1{#1\pass{#1}}\input part.tex W",
+            "root.tex",
+            &mut files,
+        );
+        engine.set_input_mode(mode).unwrap();
+        let scanned = tokens(&mut engine);
+        let map = engine.source_map();
+        assert_eq!(scanned.len(), 8);
+        for pair in [&scanned[..2], &scanned[2..4]] {
+            assert!(matches!(pair[0].kind, TexTokenKind::Character(ch, _) if ch == letter));
+            assert_eq!(pair[1].kind, TexTokenKind::Character('A', CatCode::Letter));
+            assert_eq!(map.source_bytes(pair[0].origin.span), Some(bytes));
+            assert_eq!(map.source_slice(pair[1].origin.span), Some("^^41"));
+            assert_eq!(pair[0].origin.expansion, pair[1].origin.expansion);
+        }
+        let trace = |token: TexToken| {
+            map.expansions
+                .get(token.origin.expansion.unwrap() as usize)
+                .unwrap()
+        };
+        assert_eq!(
+            map.source_slice(trace(scanned[0]).call.span),
+            Some(r"\twice")
+        );
+        assert_eq!(
+            map.source_slice(trace(scanned[2]).call.span),
+            Some(r"\pass")
+        );
+        assert_eq!(
+            trace(scanned[2]).call.expansion,
+            scanned[0].origin.expansion
+        );
+        for (token, source) in scanned[4..].iter().zip(["Z", "\r\n", "W", ""]) {
+            assert_eq!(map.source_slice(token.origin.span), Some(source));
+            assert_eq!(token.origin.expansion, None);
+        }
+    }
+}
+
+#[test]
+fn frozen_register_replay_preserves_the_call_until_the_new_definition_runs() {
+    let source = r"\def\f#1{#1}\toksdef\t=9 \t={\f{Q}}\edef\x{\the\t}\def\f#1{Z}\x";
+    let mut engine = TexEngine::new(source);
+    let scanned = tokens(&mut engine);
+    let map = engine.source_map();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(
+        scanned[0].kind,
+        TexTokenKind::Character('Z', CatCode::Letter)
+    );
+    let expansion = map
+        .expansions
+        .get(scanned[0].origin.expansion.unwrap() as usize)
+        .unwrap();
+    assert_eq!(expansion.call.span.start, source.find(r"\f{Q}").unwrap());
+    assert_eq!(
+        expansion.definition.span.start,
+        source.rfind(r"\f#1").unwrap()
+    );
+    let parent = map
+        .expansions
+        .get(expansion.call.expansion.unwrap() as usize)
+        .unwrap();
+    assert_eq!(parent.call.span.start, source.rfind(r"\x").unwrap());
+}
+
+#[test]
+fn final_argument_token_checks_limits_with_its_macro_context() {
+    for cancel in [false, true] {
+        let source = r"\def\f#1{X#1}\f{^^41}";
+        let mut engine = TexEngine::new(source);
+        assert_eq!(
+            engine.next().unwrap().unwrap().kind,
+            TexTokenKind::Character('X', CatCode::Letter)
+        );
+        let before = engine.execution_token_count();
+        if cancel {
+            engine.set_cancellation_check(&|| true);
+        } else {
+            engine.set_execution_token_budget(before).unwrap();
+        }
+        let error = engine.next().unwrap_err();
+        assert_eq!(engine.execution_token_count(), before + 1);
+        assert_eq!(
+            error.message,
+            if cancel {
+                "TeX execution cancelled"
+            } else {
+                "TeX token budget exceeded"
+            }
+        );
+        assert_eq!(error.span.start, source.rfind(r"\f").unwrap());
+        assert_eq!(
+            engine.source_map().source_slice(error.notes[0].span),
+            Some("^^41")
+        );
+    }
+}

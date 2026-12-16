@@ -597,9 +597,9 @@ enum FrameStep {
         frozen: bool,
         finished: bool,
     },
-    Argument(Rc<[TexToken]>, u32, Option<ArgumentParent>),
     Pop,
-    AlignmentPrefixEnd(u64, Origin),
+    Resume,
+    End,
 }
 
 impl FrameStep {
@@ -1380,6 +1380,7 @@ impl<'a> TexEngine<'a> {
         self.next_token_check = self.raw_tokens;
     }
 
+    #[inline(never)]
     fn check_execution(&mut self, origin: Origin) -> Result<(), CompileError> {
         if self.raw_tokens > self.token_budget {
             return Err(self.source_map.error(origin, "TeX token budget exceeded"));
@@ -5252,355 +5253,117 @@ impl<'a> TexEngine<'a> {
     }
 
     fn next_raw(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
-        loop {
-            self.converted_alias = None;
-            let Some(token) = self.next_raw_inner()? else {
-                return Ok(None);
-            };
-            if !self.alignment_raw_token(token)? {
-                return Ok(Some(token));
-            }
+        let token = self.next_raw_inner()?;
+        if self.alignment_active()
+            && let Some(token) = token
+        {
+            return self.next_aligned_raw(token);
         }
+        Ok(token)
     }
 
+    #[inline(never)]
+    fn next_aligned_raw(
+        &mut self,
+        mut token: TexToken,
+    ) -> Result<Option<TexToken>, Box<CompileError>> {
+        while self.alignment_raw_token(token)? {
+            let Some(next) = self.next_raw_inner()? else {
+                return Ok(None);
+            };
+            token = next;
+        }
+        Ok(Some(token))
+    }
+
+    #[inline(always)]
     fn next_raw_inner(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
+        self.converted_alias = None;
         self.raw_noexpand = false;
         self.diagnostic_frame = None;
         self.diagnostic_backup = None;
-        if let Some(token) = self.lookahead.take() {
+        if let Some(token) = self.lookahead {
+            self.lookahead = None;
             self.diagnostic_backup = Some(SingleTokenContext::Reread(token));
             self.raw_frozen = self.lookahead_frozen;
             return Ok(Some(self.check_outer_validity(token)?));
         }
-        let fast = match self.frames.last_mut() {
-            Some(InputFrame::Body {
-                definition,
-                index,
-                trace,
-                ..
-            }) => match definition.body.get(*index) {
-                Some(&BodyItem::Token(mut token)) => {
-                    *index += 1;
-                    token.origin.expansion = Some(*trace);
-                    Some((token, false, *index == definition.body.len()))
-                }
-                _ => None,
-            },
-            Some(InputFrame::Argument {
-                tokens,
-                index,
-                trace,
-                ..
-            }) => match tokens.get(*index) {
-                Some(&token) => {
-                    let mut token = token;
-                    *index += 1;
-                    token.origin.expansion = Some(*trace);
-                    Some((token, false, *index == tokens.len()))
-                }
-                None => None,
-            },
-            Some(InputFrame::Replay {
-                tokens,
-                index,
-                frozen,
-            }) => match tokens.get(*index) {
-                Some(&token) => {
-                    *index += 1;
-                    Some((token, *frozen, *index == tokens.len()))
-                }
-                None => None,
-            },
-            _ => None,
-        };
-        let token = if let Some((token, frozen, finished)) = fast {
-            if finished {
-                self.diagnostic_frame = self.frames.pop();
-            }
-            self.raw_frozen = frozen;
-            Some(token)
-        } else {
-            loop {
-                if let Some(InputFrame::Noexpand { token }) = self.frames.last() {
-                    let token = *token;
-                    self.diagnostic_frame = self.frames.pop();
-                    self.raw_frozen = false;
-                    self.raw_noexpand = self.token_command_expandable(token.kind);
-                    break Some(token);
-                }
-                if let Some(InputFrame::BackedUp { token, frozen }) = self.frames.last() {
-                    let token = *token;
-                    self.raw_frozen = *frozen;
-                    self.diagnostic_frame = self.frames.pop();
-                    break Some(token);
-                }
-                if matches!(self.frames.last(), Some(InputFrame::Boundary)) {
-                    return Ok(None);
-                }
-                if let Some(InputFrame::LatexReturn { resource, origin }) = self.frames.last() {
-                    let (resource, origin) = (*resource, *origin);
-                    if self.latex_callback_deferred() {
-                        return Ok(None);
+        let token = loop {
+            let step = match self.frames.last_mut() {
+                Some(InputFrame::Body {
+                    definition,
+                    index,
+                    trace,
+                    ..
+                }) => match definition.body.get(*index) {
+                    Some(&BodyItem::Token(mut token)) => {
+                        *index += 1;
+                        token.origin.expansion = Some(*trace);
+                        FrameStep::Token {
+                            token,
+                            frozen: false,
+                            finished: *index == definition.body.len(),
+                        }
                     }
-                    self.frames.pop();
-                    self.finish_latex(resource, origin)?;
-                    continue;
-                }
-                if matches!(self.frames.last(), Some(InputFrame::File { .. })) {
-                    self.raw_frozen = false;
-                    if let Some(token) = self.scan_source()? {
-                        break Some(token);
-                    }
-                    if self.replay_end_of_file_hook()? {
+                    Some(&BodyItem::Parameter(parameter)) => {
+                        self.enter_macro_argument(parameter)?;
                         continue;
                     }
-                    self.finish_input_scope()?;
-                    self.trace_input_eof()?;
-                    let end = self.source_base + self.source_limit;
-                    let Some(InputFrame::File {
-                        source,
-                        cursor,
-                        limit,
-                        base,
-                        source_index,
-                        line_state,
-                        restore_at_catcode,
-                        synthetic_endline_consumed,
-                        input_line,
-                        pseudo_input,
-                    }) = self.frames.pop()
-                    else {
-                        unreachable!()
-                    };
-                    self.source = source;
-                    self.cursor = cursor;
-                    self.source_limit = limit;
-                    self.source_base = base;
-                    self.source_index = source_index;
-                    self.line_state = line_state;
-                    self.synthetic_endline_consumed = synthetic_endline_consumed;
-                    self.input_line = input_line;
-                    self.pseudo_input = pseudo_input;
-                    if let Some(category) = restore_at_catcode {
-                        self.set_catcode('@', category);
-                    }
-                    self.check_scanner_file_end(Some(end))?;
-                    continue;
-                }
-                if let Some(InputFrame::CloseFrontendGroup {
-                    origin,
-                    expected_depth,
-                }) = self.frames.last()
-                {
-                    let origin = *origin;
-                    let expected_depth = *expected_depth;
-                    self.frames.pop();
-                    if self.group_depth() != expected_depth {
-                        return Err(self
-                            .source_map
-                            .error(
-                                origin,
-                                "environment end body did not restore its group depth",
-                            )
-                            .into());
-                    }
-                    self.end_group(GroupKind::Frontend, origin)?;
-                    continue;
-                }
-                let step = match self.frames.last_mut() {
-                    Some(InputFrame::OutputEnd { origin }) => {
-                        return Err(self
-                            .source_map
-                            .error(*origin, "output routine ended without closing its group")
-                            .into());
-                    }
-                    Some(InputFrame::Body {
-                        key,
-                        definition,
-                        index,
-                        args,
-                        trace,
-                    }) => match definition.body.get(*index).copied() {
-                        Some(BodyItem::Token(mut token)) => {
-                            *index += 1;
-                            token.origin.expansion = Some(*trace);
-                            FrameStep::Token {
-                                token,
-                                frozen: false,
-                                finished: *index == definition.body.len(),
-                            }
-                        }
-                        Some(BodyItem::Parameter(parameter)) => {
-                            *index += 1;
-                            FrameStep::Argument(
-                                Rc::clone(&args[parameter as usize]),
-                                *trace,
-                                (*index == definition.body.len()).then(|| ArgumentParent {
-                                    definition: Rc::clone(definition),
-                                    key: *key,
-                                }),
-                            )
-                        }
-                        None => FrameStep::Pop,
-                    },
-                    Some(InputFrame::Argument {
-                        tokens,
-                        index,
-                        trace,
-                        ..
-                    }) => match tokens.get(*index).copied() {
-                        Some(mut token) => {
-                            *index += 1;
-                            token.origin.expansion = Some(*trace);
-                            FrameStep::Token {
-                                token,
-                                frozen: false,
-                                finished: *index == tokens.len(),
-                            }
-                        }
-                        None => FrameStep::Pop,
-                    },
-                    Some(InputFrame::Replay {
-                        tokens,
-                        index,
-                        frozen,
-                    }) => FrameStep::list_token(tokens, index, *frozen),
-                    Some(
-                        InputFrame::TokenList { tokens, index, .. }
-                        | InputFrame::Write { tokens, index }
-                        | InputFrame::BackedList { tokens, index },
-                    ) => FrameStep::list_token(tokens, index, false),
-                    Some(InputFrame::EndWrite(streams::WriteEnd::Exhausted)) => FrameStep::Pop,
-                    Some(InputFrame::EndWrite(end)) => {
-                        let streams::WriteEnd::Closing(origin) = *end else {
-                            return Ok(None);
-                        };
-                        *end = streams::WriteEnd::Marker;
+                    None => FrameStep::Pop,
+                },
+                Some(InputFrame::Argument {
+                    tokens,
+                    index,
+                    trace,
+                    ..
+                }) => match tokens.get(*index).copied() {
+                    Some(mut token) => {
+                        *index += 1;
+                        token.origin.expansion = Some(*trace);
                         FrameStep::Token {
-                            token: TexToken {
-                                kind: TexTokenKind::Character('}', CatCode::EndGroup),
-                                origin,
-                            },
+                            token,
                             frozen: false,
-                            finished: false,
+                            finished: *index == tokens.len(),
                         }
                     }
-                    Some(InputFrame::AlignmentTemplate {
-                        alignment,
-                        tokens,
-                        index,
-                        prefix,
-                        trace,
-                        end,
-                        emitted_end,
-                        origin,
-                    }) => match tokens.get(*index).copied() {
-                        Some(mut token) => {
-                            *index += 1;
-                            token.origin.expansion = Some(*trace);
-                            FrameStep::Token {
-                                token,
-                                frozen: false,
-                                finished: false,
-                            }
-                        }
-                        None if *prefix => FrameStep::AlignmentPrefixEnd(*alignment, *origin),
-                        None if !*emitted_end => {
-                            *emitted_end = true;
-                            let mut origin = *origin;
-                            origin.expansion = Some(*trace);
-                            FrameStep::Token {
-                                token: TexToken {
-                                    kind: TexTokenKind::Control(*end),
-                                    origin,
-                                },
-                                frozen: false,
-                                finished: false,
-                            }
-                        }
-                        // WEB end_token_list leaves align_state unchanged after
-                        // a discarded v_template. Only do_endv can finish the cell.
-                        None if self.runtime.active_error_recovery().is_some() => FrameStep::Pop,
-                        None => {
-                            return Err(self
-                                .source_map
-                                .error(
-                                    *origin,
-                                    "alignment end-template token was absorbed by another scanner",
-                                )
-                                .into());
-                        }
-                    },
-                    Some(InputFrame::Boundary) => unreachable!(),
-                    Some(InputFrame::File { .. }) => unreachable!(),
-                    Some(InputFrame::CloseFrontendGroup { .. }) => unreachable!(),
-                    Some(InputFrame::LatexReturn { .. }) => unreachable!(),
-                    Some(InputFrame::Noexpand { .. }) => unreachable!(),
-                    Some(InputFrame::BackedUp { .. }) => unreachable!(),
-                    None => {
-                        self.raw_frozen = false;
-                        if let Some(token) = self.scan_source()? {
-                            break Some(token);
-                        }
-                        if self.replay_end_of_file_hook()? {
-                            continue;
-                        }
-                        self.check_scanner_file_end(None)?;
-                        break None;
+                    None => FrameStep::Pop,
+                },
+                Some(InputFrame::Replay {
+                    tokens,
+                    index,
+                    frozen,
+                }) => FrameStep::list_token(tokens, index, *frozen),
+                Some(InputFrame::File { .. }) | None => {
+                    let nested = !self.frames.is_empty();
+                    self.raw_frozen = false;
+                    if let Some(token) = self.scan_source()? {
+                        break token;
                     }
-                };
-                match step {
-                    FrameStep::Token {
-                        token,
-                        frozen,
-                        finished,
-                    } => {
-                        if finished {
-                            self.diagnostic_frame = self.frames.pop();
-                        }
-                        self.raw_frozen = frozen;
-                        break Some(token);
+                    if self.finish_raw_input(nested)? {
+                        continue;
                     }
-                    FrameStep::Argument(tokens, trace, parent) => {
-                        if parent.is_some() {
-                            self.frames.pop();
-                        }
-                        if !tokens.is_empty() {
-                            if self.frames.len() >= MAX_EXPANSION_DEPTH {
-                                return Err(self
-                                    .source_map
-                                    .error(
-                                        Origin {
-                                            span: Span {
-                                                start: self.source_base + self.cursor,
-                                                end: self.source_base + self.cursor,
-                                            },
-                                            expansion: Some(trace),
-                                        },
-                                        "macro expansion depth exceeded",
-                                    )
-                                    .into());
-                            }
-                            self.frames.push(InputFrame::Argument {
-                                tokens,
-                                index: 0,
-                                trace,
-                                parent,
-                            });
-                        }
-                    }
-                    FrameStep::Pop => {
-                        self.frames.pop();
-                    }
-                    FrameStep::AlignmentPrefixEnd(id, origin) => {
-                        self.frames.pop();
-                        self.finish_alignment_prefix(id, origin)?;
-                    }
+                    return Ok(None);
                 }
+                _ => self.next_input_frame()?,
+            };
+            match step {
+                FrameStep::Token {
+                    token,
+                    frozen,
+                    finished,
+                } => {
+                    if finished {
+                        self.diagnostic_frame = self.frames.pop();
+                    }
+                    self.raw_frozen = frozen;
+                    break token;
+                }
+                FrameStep::Pop => {
+                    self.frames.pop();
+                }
+                FrameStep::Resume => {}
+                FrameStep::End => return Ok(None),
             }
-        };
-        let Some(token) = token else {
-            return Ok(None);
         };
         let token = self.check_outer_validity(token)?;
         self.raw_tokens += 1;
@@ -5608,6 +5371,230 @@ impl<'a> TexEngine<'a> {
             self.check_execution(token.origin)?;
         }
         Ok(Some(token))
+    }
+
+    #[inline(never)]
+    fn enter_macro_argument(&mut self, parameter: u8) -> Result<(), Box<CompileError>> {
+        let Some(InputFrame::Body {
+            key,
+            definition,
+            index,
+            args,
+            trace,
+        }) = self.frames.last_mut()
+        else {
+            unreachable!()
+        };
+        *index += 1;
+        let tokens = Rc::clone(&args[parameter as usize]);
+        let trace = *trace;
+        let parent = (*index == definition.body.len()).then(|| ArgumentParent {
+            definition: Rc::clone(definition),
+            key: *key,
+        });
+        if parent.is_some() {
+            self.frames.pop();
+        }
+        if !tokens.is_empty() {
+            if self.frames.len() >= MAX_EXPANSION_DEPTH {
+                return Err(self
+                    .source_map
+                    .error(
+                        Origin {
+                            span: Span {
+                                start: self.source_base + self.cursor,
+                                end: self.source_base + self.cursor,
+                            },
+                            expansion: Some(trace),
+                        },
+                        "macro expansion depth exceeded",
+                    )
+                    .into());
+            }
+            self.frames.push(InputFrame::Argument {
+                tokens,
+                index: 0,
+                trace,
+                parent,
+            });
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_raw_input(&mut self, nested: bool) -> Result<bool, Box<CompileError>> {
+        if self.replay_end_of_file_hook()? {
+            return Ok(true);
+        }
+        if !nested {
+            self.check_scanner_file_end(None)?;
+            return Ok(false);
+        }
+        self.finish_input_scope()?;
+        self.trace_input_eof()?;
+        let end = self.source_base + self.source_limit;
+        let Some(InputFrame::File {
+            source,
+            cursor,
+            limit,
+            base,
+            source_index,
+            line_state,
+            restore_at_catcode,
+            synthetic_endline_consumed,
+            input_line,
+            pseudo_input,
+        }) = self.frames.pop()
+        else {
+            unreachable!()
+        };
+        self.source = source;
+        self.cursor = cursor;
+        self.source_limit = limit;
+        self.source_base = base;
+        self.source_index = source_index;
+        self.line_state = line_state;
+        self.synthetic_endline_consumed = synthetic_endline_consumed;
+        self.input_line = input_line;
+        self.pseudo_input = pseudo_input;
+        if let Some(category) = restore_at_catcode {
+            self.set_catcode('@', category);
+        }
+        self.check_scanner_file_end(Some(end))?;
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn next_input_frame(&mut self) -> Result<FrameStep, Box<CompileError>> {
+        let step = match self.frames.last_mut() {
+            Some(InputFrame::Noexpand { token }) => {
+                let token = *token;
+                self.raw_noexpand = self.token_command_expandable(token.kind);
+                FrameStep::Token {
+                    token,
+                    frozen: false,
+                    finished: true,
+                }
+            }
+            Some(InputFrame::BackedUp { token, frozen }) => FrameStep::Token {
+                token: *token,
+                frozen: *frozen,
+                finished: true,
+            },
+            Some(InputFrame::Boundary) => FrameStep::End,
+            Some(InputFrame::LatexReturn { resource, origin }) => {
+                let (resource, origin) = (*resource, *origin);
+                if self.latex_callback_deferred() {
+                    return Ok(FrameStep::End);
+                }
+                self.frames.pop();
+                self.finish_latex(resource, origin)?;
+                FrameStep::Resume
+            }
+            Some(InputFrame::CloseFrontendGroup {
+                origin,
+                expected_depth,
+            }) => {
+                let (origin, expected_depth) = (*origin, *expected_depth);
+                self.frames.pop();
+                if self.group_depth() != expected_depth {
+                    return Err(self
+                        .source_map
+                        .error(
+                            origin,
+                            "environment end body did not restore its group depth",
+                        )
+                        .into());
+                }
+                self.end_group(GroupKind::Frontend, origin)?;
+                FrameStep::Resume
+            }
+            Some(InputFrame::OutputEnd { origin }) => {
+                return Err(self
+                    .source_map
+                    .error(*origin, "output routine ended without closing its group")
+                    .into());
+            }
+            Some(
+                InputFrame::Body { .. }
+                | InputFrame::Argument { .. }
+                | InputFrame::Replay { .. }
+                | InputFrame::File { .. },
+            )
+            | None => unreachable!(),
+            Some(
+                InputFrame::TokenList { tokens, index, .. }
+                | InputFrame::Write { tokens, index }
+                | InputFrame::BackedList { tokens, index },
+            ) => FrameStep::list_token(tokens, index, false),
+            Some(InputFrame::EndWrite(streams::WriteEnd::Exhausted)) => FrameStep::Pop,
+            Some(InputFrame::EndWrite(end)) => {
+                let streams::WriteEnd::Closing(origin) = *end else {
+                    return Ok(FrameStep::End);
+                };
+                *end = streams::WriteEnd::Marker;
+                FrameStep::Token {
+                    token: TexToken {
+                        kind: TexTokenKind::Character('}', CatCode::EndGroup),
+                        origin,
+                    },
+                    frozen: false,
+                    finished: false,
+                }
+            }
+            Some(InputFrame::AlignmentTemplate {
+                alignment,
+                tokens,
+                index,
+                prefix,
+                trace,
+                end,
+                emitted_end,
+                origin,
+            }) => match tokens.get(*index).copied() {
+                Some(mut token) => {
+                    *index += 1;
+                    token.origin.expansion = Some(*trace);
+                    FrameStep::Token {
+                        token,
+                        frozen: false,
+                        finished: false,
+                    }
+                }
+                None if *prefix => {
+                    let (id, origin) = (*alignment, *origin);
+                    self.frames.pop();
+                    self.finish_alignment_prefix(id, origin)?;
+                    FrameStep::Resume
+                }
+                None if !*emitted_end => {
+                    *emitted_end = true;
+                    let mut origin = *origin;
+                    origin.expansion = Some(*trace);
+                    FrameStep::Token {
+                        token: TexToken {
+                            kind: TexTokenKind::Control(*end),
+                            origin,
+                        },
+                        frozen: false,
+                        finished: false,
+                    }
+                }
+                // WEB end_token_list leaves align_state unchanged after
+                // a discarded v_template. Only do_endv can finish the cell.
+                None if self.runtime.active_error_recovery().is_some() => FrameStep::Pop,
+                None => {
+                    return Err(self
+                        .source_map
+                        .error(
+                            *origin,
+                            "alignment end-template token was absorbed by another scanner",
+                        )
+                        .into());
+                }
+            },
+        };
+        Ok(step)
     }
 
     fn frame_is_finished(&self) -> bool {

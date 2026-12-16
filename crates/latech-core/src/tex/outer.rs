@@ -190,12 +190,12 @@ impl TexEngine<'_> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn check_outer_validity(
         &mut self,
         token: TexToken,
     ) -> Result<TexToken, CompileError> {
-        let Some(context) = self.scanner_context else {
+        let Some(context) = &self.scanner_context else {
             return Ok(token);
         };
         // The dont_expand marker changes an outer call into temporary relax.
@@ -204,7 +204,7 @@ impl TexEngine<'_> {
         if self.raw_noexpand || self.raw_frozen || !self.is_outer_command(token) {
             return Ok(token);
         }
-        self.handle_forbidden_outer(token, context)
+        self.handle_forbidden_outer(token, *context)
     }
 
     #[cold]
