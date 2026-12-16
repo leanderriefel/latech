@@ -171,3 +171,37 @@ impl TexEngine<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_trace_limit_keeps_the_last_valid_record() {
+        let mut engine = TexEngine::new_initialization("");
+        let origin = engine.source_map.main_origin();
+        for index in 0..MAX_FORMAT_TRACE_ENTRIES {
+            assert_eq!(
+                engine.record_expansion_trace(origin, origin, 0).unwrap() as usize,
+                index
+            );
+        }
+        let error = engine
+            .record_expansion_trace(origin, origin, 0)
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            format!("expansion provenance limit exceeded ({MAX_FORMAT_TRACE_ENTRIES} entries)")
+        );
+        assert_eq!(engine.source_map.expansions.len(), MAX_FORMAT_TRACE_ENTRIES);
+        assert_eq!(
+            engine
+                .source_map
+                .expansions
+                .get(MAX_FORMAT_TRACE_ENTRIES - 1)
+                .unwrap()
+                .call,
+            origin
+        );
+    }
+}

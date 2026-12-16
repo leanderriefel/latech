@@ -379,11 +379,23 @@ fn capacity_plan(
     Ok(next)
 }
 
-#[derive(Clone, Default)]
+const RECENT_DEFINITIONS: usize = 512;
+
+#[derive(Clone)]
 pub(crate) struct DefinitionIndex {
     slots: Vec<u32>,
     sites: Vec<u32>,
-    recent: [u32; 32],
+    recent: [u32; RECENT_DEFINITIONS],
+}
+
+impl Default for DefinitionIndex {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            sites: Vec::new(),
+            recent: [0; RECENT_DEFINITIONS],
+        }
+    }
 }
 
 fn site_slot(call: PackedOrigin, name: u32) -> usize {
@@ -597,4 +609,41 @@ struct PackedDefinition {
 struct DefinitionKey {
     definition: PackedDefinition,
     end: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_calls_charge_a_row_each_and_survive_a_failed_append() {
+        let mut arena = Arena::default();
+        let mut lookup = DefinitionIndex::default();
+        let origin = Origin {
+            span: Span { start: 0, end: 1 },
+            expansion: None,
+        };
+        let trace = ExpansionTrace {
+            call: origin,
+            definition: origin,
+            name: 7,
+        };
+        let first = size_of::<TraceBlock>()
+            + size_of::<CompactTrace>()
+            + size_of::<PackedDefinition>()
+            + DefinitionIndex::slots_for(1) * size_of::<u32>();
+        let second = first + size_of::<CompactTrace>();
+        assert_eq!(
+            arena.push(trace, &mut lookup, first - 1),
+            Err(limit_error(first - 1))
+        );
+        assert_eq!(arena.push(trace, &mut lookup, first), Ok(0));
+        assert_eq!(
+            arena.push(trace, &mut lookup, second - 1),
+            Err(limit_error(second - 1))
+        );
+        assert_eq!(arena.len(), 1);
+        assert_eq!(arena.get(0).unwrap().call, origin);
+        assert_eq!(arena.push(trace, &mut lookup, second), Ok(1));
+    }
 }
