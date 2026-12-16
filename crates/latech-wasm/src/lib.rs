@@ -17,9 +17,9 @@
 use std::{cell::RefCell, sync::OnceLock};
 
 use latech_core::{
-    CompileError, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex, LintPolicy,
-    MathOptions, MemoryFiles, NodeKind, Origin, RasterMathOptions, RasterOptions, Severity,
-    SourceMap, SourceRun, Span, TokenKind, compile_with_provider, math_commands, parse,
+    CompileError, ControlNames, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex,
+    LintPolicy, MathOptions, MemoryFiles, NodeKind, Origin, RasterMathOptions, RasterOptions,
+    Severity, SourceMap, SourceRun, Span, TokenKind, compile_with_provider, math_commands, parse,
     render_math, render_math_raster, render_math_raster_with_font, render_math_with_font,
 };
 use latech_json::{JsonError, JsonErrorKind, Limits, Number, Object, OutputLimit, Value};
@@ -942,6 +942,15 @@ fn map_json_with_indexes<'a>(
     include_expansions: bool,
     indexes: &mut RangeIndexes<'a>,
 ) -> JsonResult<Object> {
+    map_json_with_name_offset(map, include_expansions, 0, indexes)
+}
+
+fn map_json_with_name_offset<'a>(
+    map: &'a SourceMap,
+    include_expansions: bool,
+    name_offset: usize,
+    indexes: &mut RangeIndexes<'a>,
+) -> JsonResult<Object> {
     let origin = |point: Origin| {
         if include_expansions {
             origin_json(map, point)
@@ -959,7 +968,7 @@ fn map_json_with_indexes<'a>(
         (
             "names",
             if include_expansions {
-                array(map.names.iter().map(|name| string(name)))?
+                array(map.names.iter().skip(name_offset).map(|name| string(name)))?
             } else {
                 Value::Array(Vec::new())
             },
@@ -1243,7 +1252,12 @@ impl BootstrapNames {
         static PREFIX: OnceLock<Option<BootstrapNames>> = OnceLock::new();
         PREFIX
             .get_or_init(|| {
-                let names = latech_core::TexEngine::new("").into_source_map().names;
+                let names: Vec<String> = latech_core::TexEngine::new("")
+                    .into_source_map()
+                    .names
+                    .iter()
+                    .cloned()
+                    .collect();
                 let value = array(names.iter().map(|name| string(name))).ok()?;
                 let json = latech_json::serialize(
                     &value,
@@ -1278,30 +1292,37 @@ impl MathNames {
         }
     }
 
-    fn abbreviate(&mut self, names: &mut Vec<String>) {
+    fn abbreviate(&mut self, names: &ControlNames) {
         if let Some(prefix) = BootstrapNames::get()
-            && names.starts_with(&prefix.names)
+            && names.len() >= prefix.names.len()
+            && names
+                .iter()
+                .zip(prefix.names.iter())
+                .all(|(name, shared)| name == shared)
         {
             self.shared = prefix.names.len();
             if self.omitted_count() != 0 {
-                names.drain(..self.shared);
                 // Keep the full JSON limit, including the comma before the first new name.
-                self.omitted_bytes = prefix.json_bytes + usize::from(!names.is_empty());
+                self.omitted_bytes = prefix.json_bytes + usize::from(names.len() > self.shared);
             }
         }
     }
 }
 
 fn math_map_json(
-    mut map: SourceMap,
+    map: SourceMap,
     input_offset: usize,
     definitions: Vec<Value>,
     math_names: Option<&mut MathNames>,
 ) -> JsonResult<Object> {
-    if let Some(names) = math_names {
-        names.abbreviate(&mut map.names);
-    }
-    let mut source_map = map_json(&map)?;
+    let name_offset = if let Some(names) = math_names {
+        names.abbreviate(&map.names);
+        names.omitted_count()
+    } else {
+        0
+    };
+    let mut source_map =
+        map_json_with_name_offset(&map, true, name_offset, &mut RangeIndexes::default())?;
     source_map.insert("inputOffset".into(), input_offset.into())?;
     source_map.insert("macroDefinitions".into(), Value::Array(definitions))?;
     Ok(source_map)

@@ -15,7 +15,13 @@ fn bundled_svg_matches_a_fresh_face_across_expressions() {
         let actual = render_math(source, options).unwrap();
         assert_eq!(actual.svg, expected.svg);
         assert_eq!(actual.mathml, expected.mathml);
-        assert_eq!(actual.source_map.names, expected.source_map.names);
+        assert!(
+            actual
+                .source_map
+                .names
+                .iter()
+                .eq(expected.source_map.names.iter())
+        );
         assert_eq!(
             (actual.width, actual.height, actual.depth),
             (expected.width, expected.height, expected.depth)
