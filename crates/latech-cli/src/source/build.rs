@@ -1,6 +1,9 @@
 //! Stock document builds. The project never participates in kernel capture.
 use super::{Config, Initialized};
-use crate::{native_format, texmf::TreePaths};
+use crate::{
+    native_format,
+    texmf::{TreePaths, cache_root},
+};
 use latech_core::{MAX_NATIVE_FORMAT_BYTES, SourceMap, TexFormat, TexInputMode};
 use std::{
     collections::HashSet,
@@ -152,77 +155,96 @@ pub(super) fn configure(
     }))
 }
 
-fn variable(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-}
-
-fn cache_root() -> Option<PathBuf> {
-    if env::var_os("LATECH_CACHE_DIR").is_some() {
-        return variable("LATECH_CACHE_DIR");
-    }
-    if cfg!(windows) {
-        variable("LOCALAPPDATA").map(|p| p.join("Latech/Cache"))
-    } else if cfg!(target_os = "macos") {
-        env::home_dir().map(|p| p.join("Library/Caches/latech"))
-    } else {
-        variable("XDG_CACHE_HOME")
-            .or_else(|| env::home_dir().map(|p| p.join(".cache")))
-            .map(|p| p.join("latech"))
-    }
+enum FormatInput<'a> {
+    Database(Option<(usize, DefaultHasher)>),
+    Source(Option<&'a [u8]>),
+    Binary(usize),
 }
 
 impl Stock {
     // The fingerprint is a freshness check. The engine independently verifies
     // the snapshot checksum, allocation limits, references and opcode table.
     fn fingerprint(&self, map: &SourceMap, paths: &TreePaths, capturing: bool) -> io::Result<u64> {
-        let mut hash = DefaultHasher::new();
-        "pdflatex-cache-v1".hash(&mut hash);
-        TexFormat::producer_id().hash(&mut hash);
-        paths.hash(&mut hash);
+        let mut hash = paths.stock_hasher();
+        // Never wait on the tree worker here. On a slow read, validate from disk.
+        let mut prefixes = if capturing {
+            Vec::new()
+        } else {
+            paths.take_prefixes()
+        }
+        .into_iter();
         let mut seen = HashSet::new();
-        let mut buf = Vec::new();
+        let mut buf = [0; 16 * 1024];
         let mut left = 128 * 1024 * 1024;
-        let mut check =
-            |path: &Path, original: Option<&[u8]>, len: Option<usize>| -> io::Result<()> {
-                if !path.is_absolute() || !paths.paths().any(|tree| path.starts_with(tree)) {
-                    return Err(io::Error::other(format!(
-                        "format input outside installation: {}",
-                        path.display()
-                    )));
-                }
-                if seen.contains(path) {
-                    return Ok(());
-                }
-                let canonical = fs::canonicalize(path)?;
-                let meta = fs::metadata(path)?;
-                if canonical != path
-                    || !meta.is_file()
-                    || len.is_some_and(|n| n as u64 != meta.len())
-                    || (capturing && meta.modified()? >= self.started)
-                {
-                    return Err(io::Error::other(format!(
-                        "format input changed: {}",
-                        path.display()
-                    )));
-                }
-                seen.insert(path.to_owned());
-                path.hash(&mut hash);
-                buf.clear();
-                fs::File::open(path)?.take(left + 1).read_to_end(&mut buf)?;
-                if buf.len() as u64 > left || original.is_some_and(|original| original != buf) {
-                    return Err(io::Error::other(format!(
-                        "format input changed or too large: {}",
-                        path.display()
-                    )));
-                }
-                left -= buf.len() as u64;
-                buf.hash(&mut hash);
-                Ok(())
+        let mut check = |path: &Path, input: FormatInput| -> io::Result<()> {
+            if !path.is_absolute() || !paths.paths().any(|tree| path.starts_with(tree)) {
+                return Err(io::Error::other(format!(
+                    "format input outside installation: {}",
+                    path.display()
+                )));
+            }
+            if seen.contains(path) {
+                return Ok(());
+            }
+            let canonical = fs::canonicalize(path)?;
+            let meta = fs::metadata(path)?;
+            if canonical != path
+                || !meta.is_file()
+                || matches!(input, FormatInput::Binary(n) if n as u64 != meta.len())
+                || (capturing && meta.modified()? >= self.started)
+            {
+                return Err(io::Error::other(format!(
+                    "format input changed: {}",
+                    path.display()
+                )));
+            }
+            seen.insert(path.to_owned());
+            let changed_input = || {
+                io::Error::other(format!(
+                    "format input changed or too large: {}",
+                    path.display()
+                ))
             };
+            if let FormatInput::Database(Some((size, prefix))) = input {
+                if size as u64 != meta.len() || size as u64 > left {
+                    return Err(changed_input());
+                }
+                left -= size as u64;
+                hash = prefix;
+                return Ok(());
+            }
+            let original = match input {
+                FormatInput::Source(bytes) => bytes,
+                _ => None,
+            };
+            path.hash(&mut hash);
+            let mut file = fs::File::open(path)?.take(left + 1);
+            // Keep the v1 byte-slice hash: one length prefix, then the payload.
+            let expected = original.map_or(meta.len(), |bytes| bytes.len() as u64);
+            (expected as usize).hash(&mut hash);
+            let mut size = 0;
+            let mut changed = false;
+            loop {
+                let n = match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                };
+                if let Some(bytes) = original {
+                    changed |= bytes.get(size..size + n) != Some(&buf[..n]);
+                }
+                hash.write(&buf[..n]);
+                size += n;
+            }
+            if size as u64 > left || size as u64 != expected || changed {
+                return Err(changed_input());
+            }
+            left -= size as u64;
+            Ok(())
+        };
         for root in paths.paths() {
-            check(&root.join("ls-R"), None, None)?;
+            check(&root.join("ls-R"), FormatInput::Database(prefixes.next()))?;
         }
         let scratch = self.driver.with_file_name("texsys.aux");
         for (i, file) in map.sources.iter().enumerate() {
@@ -232,11 +254,14 @@ impl Stock {
             {
                 continue;
             }
-            check(Path::new(&file.path), map.source_bytes(file.span), None)?;
+            check(
+                Path::new(&file.path),
+                FormatInput::Source(map.source_bytes(file.span)),
+            )?;
         }
         for file in &map.binary_sources {
             if file.path != "latech:device/windows/null" && file.path != "latech:device/unix/null" {
-                check(Path::new(&file.path), None, Some(file.byte_len))?;
+                check(Path::new(&file.path), FormatInput::Binary(file.byte_len))?;
             }
         }
         Ok(hash.finish())
@@ -334,5 +359,100 @@ impl Stock {
             diagnostics: 0,
             format_input,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use latech_core::{SourceFile, Span};
+    use std::time::Duration;
+
+    #[test]
+    fn stock_fingerprint_preserves_v1_hash_and_rejects_stale_sources() {
+        let root = env::temp_dir().join(format!("latech-stock-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let db = root.join("ls-R");
+        let driver = root.join("driver.tex");
+        let source = "0123456789".repeat(8193);
+        fs::write(&driver, &source).unwrap();
+        fs::write(&db, "% ls-R -- filename database for kpathsea; do not change this line.\n./tex/latex:\ndriver.tex\n").unwrap();
+        let mut paths = TreePaths::default();
+        paths.add_tree(Some(root.clone().into_os_string())).unwrap();
+        let stock = Stock {
+            driver: driver.clone(),
+            cache: None,
+            fresh: false,
+            started: SystemTime::now() + Duration::from_secs(60),
+        };
+        let mut expected = DefaultHasher::new();
+        "pdflatex-cache-v1".hash(&mut expected);
+        TexFormat::producer_id().hash(&mut expected);
+        paths.hash(&mut expected);
+        db.hash(&mut expected);
+        fs::read(&db).unwrap().hash(&mut expected);
+        let mut map = SourceMap::default();
+        assert_eq!(
+            stock.fingerprint(&map, &paths, false).unwrap(),
+            expected.finish()
+        );
+        map.sources.push(SourceFile {
+            path: driver.to_str().unwrap().to_owned(),
+            text: source.as_str().into(),
+            span: Span {
+                start: 0,
+                end: source.len(),
+            },
+            included_from: None,
+        });
+        driver.hash(&mut expected);
+        source.as_bytes().hash(&mut expected);
+        assert_eq!(
+            stock.fingerprint(&map, &paths, true).unwrap(),
+            expected.finish()
+        );
+        let file = fs::File::options().write(true).open(&driver).unwrap();
+        file.set_modified(stock.started + Duration::from_secs(60))
+            .unwrap();
+        drop(file);
+        assert_eq!(
+            stock.fingerprint(&map, &paths, false).unwrap(),
+            expected.finish()
+        );
+        assert_eq!(
+            stock
+                .fingerprint(&map, &paths, true)
+                .unwrap_err()
+                .to_string(),
+            format!("format input changed: {}", driver.display())
+        );
+        let mut changed = source.into_bytes();
+        changed[65536] = b'!';
+        fs::write(&driver, changed).unwrap();
+        assert_eq!(
+            stock
+                .fingerprint(&map, &paths, false)
+                .unwrap_err()
+                .to_string(),
+            format!("format input changed or too large: {}", driver.display())
+        );
+        fs::remove_file(&driver).unwrap();
+        assert_eq!(
+            stock.fingerprint(&map, &paths, false).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&db, &driver).unwrap();
+            assert_eq!(
+                stock
+                    .fingerprint(&map, &paths, false)
+                    .unwrap_err()
+                    .to_string(),
+                format!("format input changed: {}", driver.display())
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }

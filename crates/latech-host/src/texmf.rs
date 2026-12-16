@@ -1,12 +1,14 @@
 //! Explicit, immutable filename databases for the native LaTeX source profile.
 //! This is a bounded search policy, not an implementation of kpathsea.
+mod cache;
+
 use crate::{missing_input, same_identity};
 use latech_core::tex_input_candidates;
 use latech_pdf::IndexedPdfResource;
 use std::{
     borrow::Cow,
     fs,
-    hash::{BuildHasher, RandomState},
+    hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
@@ -212,7 +214,7 @@ impl TexLiveTree {
     /// Parsing is bounded to 32 MiB, 131072 directory sections, one million
     /// entries, 4096-byte paths, and 64 candidates for an indexed basename.
     pub fn from_directory(directory: &Path) -> Result<Self, String> {
-        Self::from_namespaces(directory, namespace)
+        Self::from_namespaces(directory, namespace, None)
     }
 
     /// Load a texmf-var or texmf-dist tree from a selected TeX Live installation.
@@ -225,12 +227,27 @@ impl TexLiveTree {
     }
 
     pub(crate) fn from_bibliography_directory(directory: &Path) -> Result<Self, String> {
-        Self::from_namespaces(directory, bibliography_namespace)
+        Self::from_namespaces(directory, bibliography_namespace, None)
+    }
+
+    /// Append the exact ls-R byte slice to the caller's format fingerprint.
+    /// The resulting digest also identifies this database in the private cache.
+    pub fn from_cached_directory(
+        directory: &Path,
+        ordered_tex_inputs: bool,
+        cache_root: &Path,
+        fingerprint: &mut DefaultHasher,
+    ) -> Result<Self, String> {
+        let mut tree =
+            Self::from_namespaces(directory, namespace, Some((cache_root, fingerprint)))?;
+        tree.ordered_tex_inputs = ordered_tex_inputs;
+        Ok(tree)
     }
 
     fn from_namespaces(
         directory: &Path,
-        namespace: impl Fn(&str) -> Option<Namespace>,
+        namespace: fn(&str) -> Option<Namespace>,
+        cache: Option<(&Path, &mut DefaultHasher)>,
     ) -> Result<Self, String> {
         let root = fs::canonicalize(directory)
             .map_err(|error| format!("cannot resolve TeX tree {}: {error}", directory.display()))?;
@@ -240,10 +257,13 @@ impl TexLiveTree {
         let database = fs::canonicalize(root.join("ls-R"))
             .map_err(|error| format!("cannot resolve {}/ls-R: {error}", root.display()))?;
         require_containment(&root, &database)?;
+        let file = fs::File::open(&database)
+            .map_err(|error| format!("cannot open {}: {error}", database.display()))?;
         let mut bytes = Vec::new();
-        fs::File::open(&database)
-            .map_err(|error| format!("cannot open {}: {error}", database.display()))?
-            .take(MAX_DATABASE_BYTES + 1)
+        if let Ok(meta) = file.metadata() {
+            let _ = bytes.try_reserve_exact(meta.len().min(MAX_DATABASE_BYTES) as usize + 1);
+        }
+        file.take(MAX_DATABASE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| format!("cannot read {}: {error}", database.display()))?;
         if bytes.len() as u64 > MAX_DATABASE_BYTES {
@@ -254,6 +274,13 @@ impl TexLiveTree {
         let mut lines = source.lines();
         if lines.next() != Some(HEADER) {
             return Err("TeX tree ls-R has no supported filename-database header".into());
+        }
+        let mut cache = cache.and_then(|(dir, fingerprint)| {
+            bytes.hash(fingerprint);
+            cache::Index::new(dir, &root, bytes.len(), fingerprint.finish())
+        });
+        if let Some(tree) = cache.as_ref().and_then(|index| index.load(&root, source)) {
+            return Ok(tree);
         }
         let mut directories = Vec::new();
         let mut files = FileIndex::new(bytes.len());
@@ -267,11 +294,7 @@ impl TexLiveTree {
                 continue;
             }
             // Most rows are simple ASCII filenames. Validate those in one pass.
-            let plain = line.len() <= MAX_PATH_BYTES
-                && !matches!(line, "." | "..")
-                && line
-                    .bytes()
-                    .all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'/' | b'\\' | b':'));
+            let plain = plain_name(line);
             if line.len() > MAX_PATH_BYTES || (!plain && line.chars().any(char::is_control)) {
                 return Err(fail("line is too long or contains a control character"));
             }
@@ -287,14 +310,10 @@ impl TexLiveTree {
                 if sections > MAX_DIRECTORIES {
                     return Err(fail("directory-section limit exceeded"));
                 }
-                let id = namespace(path).map(|namespace| {
-                    let id = directories.len() as u32;
-                    directories.push(Directory {
-                        path: path.to_owned(),
-                        namespace,
-                    });
-                    id
-                });
+                let id = add_directory(&mut directories, path, namespace);
+                if let Some(index) = &mut cache {
+                    index.directory(line);
+                }
                 current = Some((path, id));
                 continue;
             }
@@ -311,29 +330,52 @@ impl TexLiveTree {
             if entries > MAX_ENTRIES {
                 return Err(fail("filename-entry limit exceeded"));
             }
-            let Some(id) = id else { continue };
-            if !directories[id as usize].namespace.indexes(line) {
-                continue;
+            let indexed = id.filter(|&id| directories[id as usize].namespace.indexes(line));
+            if let Some(index) = &mut cache {
+                index.filename(line, indexed.is_some());
             }
-            files.insert(line, id, &directories).map_err(fail)?;
+            if let Some(id) = indexed {
+                files.insert(line, id, &directories).map_err(fail)?;
+            }
         }
         if sections == 0 {
             return Err("TeX tree ls-R contains no directory sections".into());
         }
+        if let Some(index) = cache {
+            index.save();
+        }
+        Ok(Self::parsed(
+            root,
+            directories,
+            files,
+            bytes.len(),
+            sections,
+            entries,
+        ))
+    }
+
+    fn parsed(
+        root: PathBuf,
+        directories: Vec<Directory>,
+        files: FileIndex,
+        database_bytes: usize,
+        sections: usize,
+        entries: usize,
+    ) -> Self {
         let statistics = TexLiveTreeStatistics {
-            database_bytes: bytes.len(),
+            database_bytes,
             directory_sections: sections,
             listed_entries: entries,
             indexed_entries: files.entries.len(),
             indexed_names: files.distinct,
         };
-        Ok(Self {
+        Self {
             root,
             directories: directories.into_boxed_slice(),
             files,
             statistics,
             ordered_tex_inputs: false,
-        })
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -508,6 +550,28 @@ impl TexLiveTree {
         }
         Ok(None)
     }
+}
+
+fn add_directory(
+    directories: &mut Vec<Directory>,
+    path: &str,
+    namespace: fn(&str) -> Option<Namespace>,
+) -> Option<u32> {
+    let namespace = namespace(path)?;
+    let id = directories.len() as u32;
+    directories.push(Directory {
+        path: path.to_owned(),
+        namespace,
+    });
+    Some(id)
+}
+
+fn plain_name(line: &str) -> bool {
+    line.len() <= MAX_PATH_BYTES
+        && !matches!(line, "." | "..")
+        && line
+            .bytes()
+            .all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'/' | b'\\' | b':'))
 }
 
 fn component(value: &str) -> bool {

@@ -1,14 +1,26 @@
 use latech_host::TexLiveTree;
 use std::{
+    env,
     ffi::OsString,
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Mutex,
 };
 
 /// TeX and BibTeX use different namespaces within the same ordered roots.
-#[derive(Default, Hash)]
-pub(super) struct TreePaths(Vec<(PathBuf, TreeSource)>);
+#[derive(Default)]
+pub(super) struct TreePaths {
+    roots: Vec<(PathBuf, TreeSource)>,
+    prefixes: Mutex<Vec<(usize, DefaultHasher)>>,
+}
+
+impl Hash for TreePaths {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.roots.hash(state);
+    }
+}
 
 #[derive(Hash)]
 enum TreeSource {
@@ -41,37 +53,62 @@ impl TreePaths {
 
     fn insert(&mut self, path: PathBuf, source: TreeSource) -> Result<(), String> {
         if !self.paths().any(|existing| existing == path) {
-            if self.0.len() == 16 {
+            if self.roots.len() == 16 {
                 return Err(
                     "at most 16 distinct TeX trees are allowed after expanding --texlive-root"
                         .into(),
                 );
             }
-            self.0.push((path, source));
+            self.roots.push((path, source));
         }
         Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.roots.is_empty()
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.0.iter().map(|(path, _)| path.as_path())
+        self.roots.iter().map(|(path, _)| path.as_path())
     }
 
     pub fn into_paths(self) -> Vec<PathBuf> {
-        self.0.into_iter().map(|(path, _)| path).collect()
+        self.roots.into_iter().map(|(path, _)| path).collect()
+    }
+
+    pub fn stock_hasher(&self) -> DefaultHasher {
+        let mut hash = DefaultHasher::new();
+        "pdflatex-cache-v1".hash(&mut hash);
+        latech_core::TexFormat::producer_id().hash(&mut hash);
+        self.hash(&mut hash);
+        hash
+    }
+
+    pub fn take_prefixes(&self) -> Vec<(usize, DefaultHasher)> {
+        std::mem::take(&mut *self.prefixes.lock().unwrap())
     }
 
     fn read(&self) -> Result<Vec<TexLiveTree>, String> {
-        self.0
-            .iter()
-            .map(|(path, source)| match source {
-                TreeSource::Standalone => TexLiveTree::from_directory(path),
-                TreeSource::Installation => TexLiveTree::from_installation_tree(path),
-            })
-            .collect()
+        let cache = cache_root().filter(|p| p.is_absolute());
+        let mut hash = self.stock_hasher();
+        let mut prefixes = Vec::new();
+        let mut trees = Vec::new();
+        for (path, source) in &self.roots {
+            let ordered = matches!(source, TreeSource::Installation);
+            let tree = if let Some(dir) = cache.as_deref() {
+                path.join("ls-R").hash(&mut hash);
+                let tree = TexLiveTree::from_cached_directory(path, ordered, dir, &mut hash)?;
+                prefixes.push((tree.statistics().database_bytes, hash.clone()));
+                tree
+            } else if ordered {
+                TexLiveTree::from_installation_tree(path)?
+            } else {
+                TexLiveTree::from_directory(path)?
+            };
+            trees.push(tree);
+        }
+        *self.prefixes.lock().unwrap() = prefixes;
+        Ok(trees)
     }
 
     pub fn load(&self) -> Result<Vec<Rc<TexLiveTree>>, String> {
@@ -84,14 +121,16 @@ impl TreePaths {
     ) -> Result<(Vec<Rc<TexLiveTree>>, T), String> {
         // Only completed indexes cross threads. Report tree errors first,
         // just as when loading serially.
-        std::thread::scope(|scope| {
+        let result = std::thread::scope(|scope| {
             let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, || self.read()) else {
                 return Ok((self.load()?, prepare()));
             };
             let result = prepare();
             let trees = worker.join().map_err(|_| "TeX tree loader panicked")??;
             Ok((trees.into_iter().map(Rc::new).collect(), result))
-        })
+        });
+        self.take_prefixes();
+        result
     }
 }
 
@@ -102,4 +141,25 @@ fn directory(path: &Path) -> Result<PathBuf, String> {
         return Err(format!("expected a TeX directory, got {}", path.display()));
     }
     Ok(canonical)
+}
+
+fn variable(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+pub(super) fn cache_root() -> Option<PathBuf> {
+    if env::var_os("LATECH_CACHE_DIR").is_some() {
+        return variable("LATECH_CACHE_DIR");
+    }
+    if cfg!(windows) {
+        variable("LOCALAPPDATA").map(|p| p.join("Latech/Cache"))
+    } else if cfg!(target_os = "macos") {
+        env::home_dir().map(|p| p.join("Library/Caches/latech"))
+    } else {
+        variable("XDG_CACHE_HOME")
+            .or_else(|| env::home_dir().map(|p| p.join(".cache")))
+            .map(|p| p.join("latech"))
+    }
 }

@@ -19,6 +19,20 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// The rename stays on the destination filesystem. An I/O failure retains the
 /// previous output and removes this call's temporary file when possible.
 pub fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic(path, bytes, &mut fs::OpenOptions::new())
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let options = &mut fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    write_atomic(path, bytes, options)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], options: &mut fs::OpenOptions) -> io::Result<()> {
     let filename = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "output path has no filename")
     })?;
@@ -31,11 +45,7 @@ pub fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let temporary = directory.join(temporary_name);
-        let mut file = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
+        let mut file = match options.write(true).create_new(true).open(&temporary) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
