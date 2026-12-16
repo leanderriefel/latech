@@ -894,13 +894,23 @@ impl Pdf {
         compression: PdfStreamCompression,
     ) -> Result<(), String> {
         if let Some(encoded) = compression.encode(bytes)? {
-            let mut filtered = entries.to_vec();
-            filtered.extend_from_slice(b" /Filter /FlateDecode");
-            self.stream_with_entries(number, &encoded, length1, &filtered);
+            self.compressed_stream(number, &encoded, length1, entries);
         } else {
             self.stream_with_entries(number, bytes, length1, entries);
         }
         Ok(())
+    }
+
+    fn compressed_stream(
+        &mut self,
+        number: u32,
+        encoded: &[u8],
+        length1: Option<usize>,
+        entries: &[u8],
+    ) {
+        let mut filtered = entries.to_vec();
+        filtered.extend_from_slice(b" /Filter /FlateDecode");
+        self.stream_with_entries(number, encoded, length1, &filtered);
     }
 
     fn stream_with_entries(

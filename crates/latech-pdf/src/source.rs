@@ -13,9 +13,9 @@ use crate::source_objects::{Dictionaries, NumberedObjects};
 use latech_core::pdf_objects::PdfEntries;
 use latech_core::{
     DEFAULT_PDF_ORIGIN_SP, Magnification, Origin, PdfGraphicsOperation, PdfInterwordSpaces,
-    PdfLiteralMode, PdfLiteralOp, PdfObjectCompression, ScaledTfm, ShippedForm,
-    ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage, Type1Font,
-    Type1Program,
+    PdfLiteralMode, PdfLiteralOp, PdfObjectCompression, PdfStreamCompression, ScaledTfm,
+    ShippedForm, ShippedGlyphComponent, ShippedItem, ShippedLayoutError, ShippedPage, SourceImage,
+    Type1Font, Type1Program,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -488,7 +488,24 @@ struct PreparedType1<'a> {
     cap_height: Option<f64>,
     file_id: u32,
     descriptor_id: u32,
-    write_program: bool,
+    stream: Option<ProgramStream<'a>>,
+}
+
+enum ProgramStream<'a> {
+    Raw(&'a [u8]),
+    Compressed(Vec<u8>),
+}
+
+impl ProgramStream<'_> {
+    fn compress(&mut self, compression: PdfStreamCompression) -> bool {
+        if let Self::Raw(bytes) = self
+            && let Ok(Some(encoded)) = compression.encode(bytes)
+        {
+            *self = Self::Compressed(encoded);
+            return true;
+        }
+        false
+    }
 }
 
 impl PreparedFont<'_> {
@@ -1015,7 +1032,8 @@ fn render_cached(
     pdf.object(2, &tree);
     rasters.write(&mut pdf)?;
     forms.write(&mut pdf)?;
-    for (id, font) in &prepared {
+    compress_programs(&mut prepared, pdf.final_compression);
+    for (id, font) in &mut prepared {
         let metrics = if matches!(font.program, FontProgram::Type1(_))
             && let Some(fonts) = native
             && font.keys.iter().any(|key| key.tex_slot.is_some())
@@ -1889,7 +1907,7 @@ fn prepare_type1<'a>(
         cap_height: cached.cap_height,
         file_id: cached.file_id,
         descriptor_id: cached.descriptor_id,
-        write_program,
+        stream: write_program.then(|| ProgramStream::Raw(face.program_bytes())),
     })
 }
 
@@ -1920,13 +1938,72 @@ fn transformed_bbox(bbox: [f64; 4], matrix: [f64; 6]) -> Result<[f64; 4], String
     Ok(result)
 }
 
+fn compress_programs(
+    fonts: &mut BTreeMap<u16, PreparedFont<'_>>,
+    compression: PdfStreamCompression,
+) {
+    const MIN_STREAMS: usize = 8;
+    const MIN_BYTES: usize = 256 * 1024;
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_STREAMS: usize = 64;
+
+    if cfg!(target_family = "wasm") || fonts.len() < MIN_STREAMS {
+        return;
+    }
+    let mut jobs = Vec::new();
+    let mut bytes = 0;
+    for font in fonts.values_mut() {
+        let FontProgram::Type1(program) = &mut font.program else {
+            continue;
+        };
+        let Some(stream) = &mut program.stream else {
+            continue;
+        };
+        let len = program.face.program_bytes().len();
+        if len > MAX_BYTES - bytes || jobs.len() == MAX_STREAMS {
+            break;
+        }
+        bytes += len;
+        jobs.push(stream);
+    }
+    if jobs.len() < MIN_STREAMS || bytes < MIN_BYTES {
+        return;
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    #[cfg(test)]
+    let workers = font_tests::WORKERS.get().unwrap_or(workers);
+    if workers == 1 || !jobs[0].compress(compression) {
+        return;
+    }
+    let encode = |chunk: &mut [&mut ProgramStream<'_>]| {
+        for stream in chunk {
+            stream.compress(compression);
+        }
+    };
+    std::thread::scope(|scope| {
+        let chunk_size = (jobs.len() - 1).div_ceil(workers);
+        let mut chunks = jobs[1..].chunks_mut(chunk_size);
+        let local = chunks.next().unwrap();
+        for chunk in chunks {
+            #[cfg(test)]
+            if let Some(n) = font_tests::REFUSED.get() {
+                font_tests::REFUSED.set(Some(n + 1));
+                continue;
+            }
+            // Unstarted chunks stay raw. The ordered writer handles them inline.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, move || encode(chunk));
+        }
+        encode(local);
+    });
+}
+
 fn embed_font(
     pdf: &mut Pdf,
-    font: &PreparedFont<'_>,
+    font: &mut PreparedFont<'_>,
     metrics: Option<&ScaledTfm>,
     objects: &NumberedObjects<'_>,
 ) -> Result<(), String> {
-    let entries = match &font.program {
+    let entries = match &mut font.program {
         FontProgram::Type1(face) => embed_type1(pdf, face, metrics)?,
         FontProgram::Bitmap(bitmap) => bitmap.write(pdf, font.attributes)?,
     };
@@ -2023,12 +2100,12 @@ fn embed_space_font(pdf: &mut Pdf, [id, glyph, cmap]: [u32; 3]) -> Result<(), St
 
 fn embed_type1(
     pdf: &mut Pdf,
-    font: &PreparedType1<'_>,
+    font: &mut PreparedType1<'_>,
     metrics: Option<&ScaledTfm>,
 ) -> Result<String, String> {
     let face = font.face;
     let name = pdf_name(face.postscript_name());
-    if font.write_program {
+    if let Some(stream) = font.stream.take() {
         let mut entries = Vec::new();
         put!(
             entries,
@@ -2036,13 +2113,21 @@ fn embed_type1(
             face.encrypted_len(),
             face.trailer_len()
         );
-        pdf.generated_stream(
-            font.file_id,
-            face.program_bytes(),
-            Some(face.clear_len()),
-            &entries,
-            pdf.final_compression,
-        )?;
+        let length1 = Some(face.clear_len());
+        match stream {
+            ProgramStream::Raw(bytes) => {
+                pdf.generated_stream(
+                    font.file_id,
+                    bytes,
+                    length1,
+                    &entries,
+                    pdf.final_compression,
+                )?;
+            }
+            ProgramStream::Compressed(encoded) => {
+                pdf.compressed_stream(font.file_id, &encoded, length1, &entries);
+            }
+        }
         let italic = face.italic_angle().unwrap_or(0.0);
         if !italic.is_finite() {
             return Err("Type 1 font has nonfinite ItalicAngle".into());
@@ -2653,6 +2738,11 @@ mod font_tests {
     use super::*;
     use latech_core::{MemoryFiles, TexEngine};
 
+    thread_local! {
+        pub(super) static WORKERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        pub(super) static REFUSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
     const CMR: &[u8] = include_bytes!("../../../conformance/fixtures/type1/cmr10.pfb");
 
     fn render(faces: &[&Type1Font], first_name: &str) -> Result<Vec<u8>, String> {
@@ -2756,6 +2846,63 @@ mod font_tests {
     }
 
     #[test]
+    fn mixed_font_streams_match_serial_bytes_when_workers_are_unavailable() {
+        let distinct = (0..9)
+            .map(|i| {
+                let mut bytes = CMR.to_vec();
+                let title = bytes.windows(8).position(|w| w == b"%%Title:").unwrap();
+                bytes[title + 9] = b'A' + i;
+                Type1Font::parse_pfb(&bytes).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut faces = distinct.iter().collect::<Vec<_>>();
+        faces.insert(1, &distinct[0]);
+        faces.push(&distinct[4]);
+        for level in [1, 6, 9] {
+            WORKERS.set(Some(1));
+            let serial = render_at_level(&faces, "A", level).unwrap();
+            assert_eq!(
+                serial.windows(8).filter(|w| *w == b"/Length2").count(),
+                distinct.len()
+            );
+            WORKERS.set(Some(4));
+            assert_eq!(serial, render_at_level(&faces, "A", level).unwrap());
+            REFUSED.set(Some(0));
+            assert_eq!(serial, render_at_level(&faces, "A", level).unwrap());
+            assert!(REFUSED.take().unwrap() > 0);
+        }
+        WORKERS.set(None);
+    }
+
+    #[test]
+    fn programs_past_the_batch_budget_still_embed_in_order() {
+        let distinct = vec![Type1Font::parse_pfb(CMR).unwrap(); 65];
+        let faces = distinct.iter().collect::<Vec<_>>();
+        WORKERS.set(Some(1));
+        let serial = render_at_level(&faces, "A", 9).unwrap();
+        WORKERS.set(Some(4));
+        assert_eq!(serial, render_at_level(&faces, "A", 9).unwrap());
+        WORKERS.set(None);
+        assert_eq!(
+            serial.windows(8).filter(|w| *w == b"/Length2").count(),
+            distinct.len()
+        );
+    }
+
+    #[test]
+    fn small_shared_and_uncompressed_fonts_do_not_start_workers() {
+        let distinct = vec![Type1Font::parse_pfb(CMR).unwrap(); 9];
+        let faces = distinct.iter().collect::<Vec<_>>();
+        WORKERS.set(Some(4));
+        REFUSED.set(Some(0));
+        render_at_level(&faces[..6], "A", 9).unwrap();
+        render_at_level(&[&distinct[0]; 12], "A", 9).unwrap();
+        render_at_level(&faces, "A", 0).unwrap();
+        assert_eq!(REFUSED.take(), Some(0));
+        WORKERS.set(None);
+    }
+
+    #[test]
     fn invalid_compression_level_reports_the_first_shipout() {
         let source = r"\catcode123=1 \catcode125=2 \pdfcompresslevel=10 \shipout\hbox{}\end";
         let mut engine = TexEngine::new_initialization(source);
@@ -2778,11 +2925,11 @@ mod font_tests {
         distinct[7] = bad;
         let faces = distinct.iter().collect::<Vec<_>>();
         assert_eq!(
-            render(&faces, "absent").unwrap_err(),
+            render_at_level(&faces, "absent", 9).unwrap_err(),
             "source font 1 glyph /absent: missing Type 1 glyph absent"
         );
         assert_eq!(
-            render(&faces, "A").unwrap_err(),
+            render_at_level(&faces, "A", 9).unwrap_err(),
             "source font 2 (CMR10): missing Type 1 encrypted closefile"
         );
     }
@@ -2795,7 +2942,7 @@ mod font_tests {
         let mut next = 7;
         let mut bind = |id, face: &Type1Font, decoded| {
             prepare_type1(id, face, &[], &mut programs, decoded, &mut next, &mut bytes)
-                .map(|p| (p.file_id, p.descriptor_id, p.write_program))
+                .map(|p| (p.file_id, p.descriptor_id, p.stream.is_some()))
         };
         assert_eq!(
             bind(1, &font, Some(font.decode_program())),
