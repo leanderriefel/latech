@@ -6,6 +6,30 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Control-name and font-state sharing at restore and fork on 2026-12-16
+
+Control names now live in shared immutable 128-name pages; appending detaches
+only the partial final page, and restoring/forking shares the page directory
+with copy-on-write semantics. Scaled font metrics are shared and parameter
+arrays detach on first write. The public `SourceMap.names` field now exposes
+`ControlNames` (indexing, `get`, `len`, `is_empty`, `push` and `iter` remain
+available). Format encoding still writes names by ID and font dimensions by
+value; budgets include page storage and reference headers.
+
+The accepted change is `a7b7346`, merged as `720b5fc`. On Linux KVM AMD
+EPYC-Rome with Rust 1.92 release builds pinned to core 4 and six alternating
+pairs, combined setup (`start_job_with_source` + checkpoint capture + resume)
+fell from 21.51 to 3.89 ms on rain-gauge (-80.4%, 6/6), 23.62 to 5.60 ms on
+research-paper (-77.1%, 6/6), and 28.33 to 9.38 ms on charging-slides (-68.2%,
+6/6). Job-start allocation requests dropped from 29,954 to 442; peak RSS fell
+3.7%, 11.3% and 12.4% respectively. Warm CLI wall wins were 5/6, 4/6 and 3/6
+respectively and remain inconclusive due host contention. All PDF/AUX/stdout/
+stderr hashes matched (`b4ca8159…`, `753a664b…`, `fd811ca2…`), nine pages matched
+extracted text and pixels at 72/144 dpi, 1,026 page-boundary synthetic append
+checks passed, and format round trips were byte-identical apart from producer
+headers. Remaining setup costs are expansion-provenance copies and name-index
+duplication at first new-name insertion.
+
 ## Preamble input journal replay on 2026-12-16
 
 The input journal now shares adjacent request strings and reserves bounded read
