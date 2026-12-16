@@ -6,6 +6,96 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Resolved TeX meaning dispatch on 2026-12-16
+
+The main token loop now carries one resolved copyable action from expansion
+into execution instead of repeatedly classifying tokens and cloning `Meaning`
+for each control token; only expanding macros clone `Rc<Macro>`. Mode-specific
+math, paragraph and alignment helpers retain their independent lookups. The
+accepted change is `6536bb7`, merged as `2cc2dea`.
+
+Seven alternating pinned release pairs against `8421ae8` measured primitive-
+heavy execution 462→367 ms (7/7, -18.93% paired median; 8.32→10.48 million raw
+tokens/s, cycles/token 371→298), macro-heavy 763→674 ms (7/7, -12.80%; 3.40→
+3.85 million tokens/s, cycles/token 862→749), rain-gauge 983→954 ms (5/7,
+-2.90%), research-paper 2000→1927 ms (5/7, -5.26%) and charging-slides
+4206→4028 ms (7/7, -4.59%). Fresh kernel capture was inconclusive (33629→34473
+ms, 2/5; user cycles -0.42%) because raw token reading remains 37.79% of
+kernel samples. All 3,135 differential executions matched (10,845 tokens,
+78,304 expansion records, 666 fatal errors), eight new dispatch tests passed
+against baseline, all PDFs/AUX/stdout/stderr and nine rendered pages matched,
+and fixed-clock kernel payload matched 466,881,287 initialization tokens with
+SHA-256 `d154fe2e…`.
+
+## Native and WASM math rendering on 2026-12-16
+
+Three changes landed: `3e9c666` caches exact SVG paths/bounds/points for bundled
+glyphs per immutable slot and indexes raster edge buckets by starting row
+(expiring after both boundaries, preserving vertices/samples/work charges);
+`1b461dd` adds optional `latech_execute_math_v1` prefix reuse for the verified
+1,045-entry bootstrap control-name prefix while keeping the original ABI,
+counting omitted bytes/nodes toward the full response limits and returning
+independently mutable name arrays; and `548ffe7` adapts the prefix serialization
+to the shared `ControlNames` snapshot storage.
+
+On AMD EPYC-Rome with Rust 1.92 release, Node 26.15, TypeScript 5.8.3 and
+HeadlessChrome 159, pinned alternating pairs on the 154-expression corpus gave:
+native SVG 29.752→19.091 ms (9/9, -35.97%), native RGBA 157.375→147.722 ms
+(9/9, -6.92%, ranges overlap), Node SVG 86.032→47.415 ms (11/11, -46.58%),
+Node RGBA 238.528→206.398 ms (10/11, -13.39%), Chromium SVG 92.1→51.7 ms
+(7/7, -43.87%) and Chromium RGBA 226.4→197.6 ms (6/7, -12.72%). Compact WASM
+responses fell from 4,131,786 to 2,152,885 bytes (-47.89%); JSON parse dropped
+14.254→4.062 ms (9/9) and execute including serialization 53.089→37.286 ms
+(9/9). All complete output hashes matched (`35954b38…` SVG, `0bd0c7d1…` RGBA);
+780 public-API paired comparisons, all bundled glyphs and 1,188 Type 1 renders
+matched exactly, and old/new bridge/WASM compatibility combinations matched.
+Remaining raster time is `outline_coverage` (55.7% of candidate samples), and
+the bundled glyph cache retains memory for the process/instance lifetime; cold
+first-call latency is not improved (and pays initialization in fresh modules).
+
+## DEFLATE match pruning for PDF streams on 2026-12-16
+
+The PDF DEFLATE encoder now stores spare metadata bits in existing hash entries
+to skip impossible match searches without changing search depth, compressed
+bytes, or memory limits. The accepted change is `1f51195`, merged as `683e5fc`.
+
+Five alternating pinned release pairs measured compression time: research-paper
+7.308→4.310 ms (5/5, -45.3%), thermal-ring 9.820→5.500 ms (5/5, -41.9%),
+charging-slides 3.543→1.994 ms (5/5, -43.1%), 36-font 22.823→13.950 ms (4/5,
+-37.7%) and 20-page 0.998→0.647 ms (5/5, -34.8%); image 8.405→7.860 ms (3/5,
+inconclusive). Four-core research-paper serialization fell 8.385→4.839 ms
+(5/5). Whole-build walls remained inconclusive (research-paper single-core
+1939→1930 ms, 3/5; four-core increased under concurrent load) because TeX
+execution dominates. All 160 measured builds matched PDF/AUX/stdout/stderr
+hashes, 4,500 differential codec cases matched, and 32 rendered pages matched
+text and pixels at 72/144 dpi. Serialization/compression remain bounded by
+single-core hash/match search and stream assembly.
+
+## Opt-in auxiliary generated-file fixed point cache on 2026-12-16
+
+`LATECH_BUILD_CACHE=1` enables a bounded, checksummed, private, atomically
+written cache of stable generated-file sets and exact input observations for
+native multi-pass builds (`334af26`, merged as `ace52d9`). On a validated hit
+it seeds pass 1 with the recorded fixed point and accepts the speculative pass
+only when the complete effective generated set and diagnostics match; any
+mismatch, unsupported environment, corrupt entry, clock/random ambiguity or
+validation failure discards state and runs the ordinary unseeded build. Default
+behavior is unchanged and records no project state to disk; WASM parity is not
+implemented.
+
+With the job clock frozen (stock kernel reads creation time down to seconds),
+six alternating release trials gave warm-cache wall medians: rain-gauge
+1029→872 ms (5/6, -14.4%), charging-slides 3977→2841 ms (6/6, -28.3%),
+research-paper 1936→1352 ms (6/6, -30.8%) and thermal-ring 2041→949 ms
+(6/6, -53.5%), with validation 38–80 ms and 2/3/3/2 executions reduced to 1.
+Cold recording added 0–43 ms. Under a real wall clock all four documents
+correctly missed because the kernel's second-resolution creation timestamp
+differs between runs, so this first version is useful for reproducible/fixed
+clock environments rather than ordinary repeated builds. All 72 measured
+processes succeeded with byte-identical PDFs/AUX/stdout/stderr, and 108 tests
+(including 12 cache integration tests) plus conformance smoke passed. Reusing
+ordinary real-time builds without weakening clock semantics remains open.
+
 ## Control-name and font-state sharing at restore and fork on 2026-12-16
 
 Control names now live in shared immutable 128-name pages; appending detaches
