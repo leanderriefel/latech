@@ -28,7 +28,7 @@ for SVG, MathML, or PNG output with a local static TrueType or CFF1 face.
 | Family | Implemented behavior |
 | --- | --- |
 | Atoms and scripts | Measured glyphs, groups, single-token arguments, sub/superscripts, style-dependent scaling, atom-class spacing |
-| Fractions | `frac`, `dfrac`, `tfrac`, `cfrac` (its optional alignment is unsupported); `binom`, `dbinom`, `tbinom` |
+| Fractions | `frac`, `dfrac`, `tfrac`, `cfrac` (optional `[l]`, `[c]`, or `[r]` numerator alignment); `binom`, `dbinom`, `tbinom` |
 | Radicals | `sqrt`, optional root index, stretched radical and native overbar |
 | Delimiters | `left`/`right`, `middle`, invisible dot, `big`/`Big`/`bigg`/`Bigg` and l/r/m variants, with OpenType MATH stretch when available |
 | Operators | Named functions, `operatorname` and starred form; sum/product/integral and other symbols, `limits`/`nolimits`/`displaylimits` |

@@ -1973,14 +1973,52 @@ impl Parser<'_, '_> {
         );
         Ok(Atom::new(value, Class::Ord))
     }
-    fn fraction(&mut self, name: &str, origin: Origin) -> Result<Atom, CompileError> {
+    fn continued_fraction_alignment(
+        &mut self,
+        origin: Origin,
+    ) -> Result<ColumnAlign, CompileError> {
+        let open = self
+            .tokens
+            .get(self.cursor)
+            .map_or(origin, |token| token.origin);
+        self.cursor += 1;
         self.skip_spaces();
-        if name == "cfrac" && self.peek_char('[') {
+        let token = self
+            .tokens
+            .get(self.cursor)
+            .copied()
+            .ok_or_else(|| self.error(open, "unclosed continued-fraction alignment option"))?;
+        let alignment = match token.kind {
+            TexTokenKind::Character(c, CatCode::Letter | CatCode::Other) => ColumnAlign::parse(c),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            self.error(
+                token.origin,
+                "continued-fraction alignment requires [l], [c] or [r]",
+            )
+        })?;
+        self.cursor += 1;
+        self.skip_spaces();
+        let Some(close) = self.tokens.get(self.cursor).copied() else {
+            return Err(self.error(open, "unclosed continued-fraction alignment option"));
+        };
+        if !matches!(close.kind, TexTokenKind::Character(']', CatCode::Other)) {
             return Err(self.error(
-                origin,
-                "continued-fraction optional alignment is unsupported",
+                close.origin,
+                "continued-fraction alignment requires [l], [c] or [r]",
             ));
         }
+        self.cursor += 1;
+        Ok(alignment)
+    }
+    fn fraction(&mut self, name: &str, origin: Origin) -> Result<Atom, CompileError> {
+        self.skip_spaces();
+        let alignment = if name == "cfrac" && self.peek_char('[') {
+            self.continued_fraction_alignment(origin)?
+        } else {
+            ColumnAlign::Center
+        };
         if matches!(name, "dfrac" | "dbinom" | "cfrac") {
             self.style = MathStyle::Display;
         }
@@ -1993,9 +2031,15 @@ impl Parser<'_, '_> {
         let binomial = name.ends_with("binom");
         let display = self.style == MathStyle::Display;
         let width = numerator.width.max(denominator.width) + em * 0.24;
+        let numalign = match alignment {
+            ColumnAlign::Left => " numalign=\"left\"",
+            ColumnAlign::Center => "",
+            ColumnAlign::Right => " numalign=\"right\"",
+        };
         let mathml = format!(
-            "<mfrac{}>{}{}</mfrac>",
+            "<mfrac{}{}>{}{}</mfrac>",
             if binomial { " linethickness=\"0\"" } else { "" },
+            numalign,
             numerator.mathml,
             denominator.mathml
         );
@@ -2008,7 +2052,11 @@ impl Parser<'_, '_> {
         let gap = em * if display { 0.16 } else { 0.1 };
         let ny = axis + gap + numerator.depth;
         let dy = axis - gap - denominator.height;
-        let nx = (width - numerator.width) / 2.0;
+        let nx = match alignment {
+            ColumnAlign::Left => 0.0,
+            ColumnAlign::Center => (width - numerator.width) / 2.0,
+            ColumnAlign::Right => width - numerator.width,
+        };
         let dx = (width - denominator.width) / 2.0;
         value.place(numerator, nx, ny);
         value.place(denominator, dx, dy);
