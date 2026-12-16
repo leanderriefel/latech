@@ -733,6 +733,17 @@ impl ScaledTfm {
         })
     }
 
+    pub(crate) fn has_glyph(&self, code: u8) -> bool {
+        self.tfm.info(code).is_some()
+    }
+
+    pub(crate) fn lig_kern_start_tag(&self, code: u8) -> Option<u16> {
+        match self.tfm.info(code)?.tag {
+            TfmGlyphTag::LigKern { start } => Some(start),
+            _ => None,
+        }
+    }
+
     /// e-TeX's fontchar dimensions inspect any in-range character-info slot,
     /// including a missing character (width index zero). The other indices in
     /// that slot can still refer to nonzero height, depth or italic entries.

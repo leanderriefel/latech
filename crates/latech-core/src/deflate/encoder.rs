@@ -214,6 +214,54 @@ const fn length_codes() -> [u8; MAX_MATCH + 1] {
 }
 const LENGTH_CODES: [u8; MAX_MATCH + 1] = length_codes();
 
+const fn reverse_bits(value: u16, width: u8) -> u16 {
+    let mut input = value;
+    let mut output = 0u16;
+    let mut remaining = width;
+    while remaining > 0 {
+        output = (output << 1) | (input & 1);
+        input >>= 1;
+        remaining -= 1;
+    }
+    output
+}
+
+const fn fixed_symbol_table() -> ([u16; 288], [u8; 288]) {
+    let mut codes = [0u16; 288];
+    let mut widths = [0u8; 288];
+    let mut value = 0usize;
+    while value < 288 {
+        let (code, width) = if value <= 143 {
+            ((0x30 + value) as u16, 8)
+        } else if value <= 255 {
+            ((0x190 + value - 144) as u16, 9)
+        } else if value <= 279 {
+            ((value - 256) as u16, 7)
+        } else {
+            ((0xc0 + value - 280) as u16, 8)
+        };
+        codes[value] = reverse_bits(code, width);
+        widths[value] = width;
+        value += 1;
+    }
+    (codes, widths)
+}
+
+const FIXED_SYMBOL_CODES: [u16; 288] = fixed_symbol_table().0;
+const FIXED_SYMBOL_WIDTHS: [u8; 288] = fixed_symbol_table().1;
+
+const fn distance_symbol_table() -> [u16; 30] {
+    let mut codes = [0u16; 30];
+    let mut code = 0usize;
+    while code < 30 {
+        codes[code] = reverse_bits(code as u16, 5);
+        code += 1;
+    }
+    codes
+}
+
+const DISTANCE_SYMBOL_CODES: [u16; 30] = distance_symbol_table();
+
 struct BitWriter {
     output: Vec<u8>,
     pending: u32,
@@ -221,6 +269,7 @@ struct BitWriter {
 }
 
 impl BitWriter {
+    #[inline(always)]
     fn write(&mut self, value: u16, count: u8) {
         self.pending |= u32::from(value) << self.bits;
         self.bits += count;
@@ -231,21 +280,12 @@ impl BitWriter {
         }
     }
 
-    fn huffman(&mut self, code: u16, width: u8) {
-        self.write(code.reverse_bits() >> (16 - width), width);
-    }
-
+    #[inline(always)]
     fn symbol(&mut self, value: usize) {
-        let (code, width) = match value {
-            0..=143 => (0x30 + value, 8),
-            144..=255 => (0x190 + value - 144, 9),
-            256..=279 => (value - 256, 7),
-            280..=287 => (0xc0 + value - 280, 8),
-            _ => unreachable!("fixed Huffman literal/length symbol"),
-        };
-        self.huffman(code as u16, width);
+        self.write(FIXED_SYMBOL_CODES[value], FIXED_SYMBOL_WIDTHS[value]);
     }
 
+    #[inline(always)]
     fn write_match(&mut self, length: usize, distance: usize) {
         let index = usize::from(LENGTH_CODES[length]);
         self.symbol(257 + index);
@@ -258,7 +298,7 @@ impl BitWriter {
             let high_bit = offset.ilog2();
             (2 * high_bit) as usize + (offset >> (high_bit - 1) & 1)
         };
-        self.huffman(code as u16, 5);
+        self.write(DISTANCE_SYMBOL_CODES[code], 5);
         let extra = (code as u8 / 2).saturating_sub(1);
         self.write((distance - DISTANCES[code]) as u16, extra);
     }

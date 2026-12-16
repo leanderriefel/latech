@@ -8,8 +8,8 @@
 
 use super::TexEngine;
 use super::boxes::{BoxNode, FontGlyph, KernKind};
-use super::hyphenation::HyphenationPoint;
 use super::paragraph::Language;
+use super::reconstitution::SourceLetter;
 use crate::{CompileError, Origin};
 
 const MAX_LETTERS: usize = 63;
@@ -21,12 +21,12 @@ const MAX_SCAN_WORK: usize = 2_000_000;
 /// that do not fit completely are excluded completely, rather than split.
 pub(super) struct Word {
     pub(super) font: u16,
-    pub(super) text: String,
     pub(super) origin: Origin,
-    pub(super) points: Vec<HyphenationPoint>,
+    pub(super) breaks: u64,
+    pub(super) first_origin: Origin,
     pub(super) start: usize,
     pub(super) end: usize,
-    pub(super) letters: Vec<FontGlyph>,
+    pub(super) letters: Vec<SourceLetter>,
     pub(super) initial: Option<FontGlyph>,
     pub(super) left_boundary: bool,
     pub(super) right_boundary: Option<u8>,
@@ -147,23 +147,18 @@ impl TexEngine<'_> {
         if left_min + right_min > MAX_LETTERS {
             return Ok(None);
         }
+        let codes = self.saved_lowercase_codes(language.language);
+        let lowercase = |character: char| match codes {
+            Some(codes) => codes.lowercase_code(character),
+            None => self.characters.lowercase_code(character),
+        };
 
-        let mut text = String::new();
-        text.try_reserve(MAX_LETTERS * 4).map_err(|_| {
-            self.source_map
-                .error(word_origin, "unable to allocate paragraph hyphenation word")
-        })?;
         let first = cursor;
         let mut end = cursor;
         let boundary = self.source_font_boundary_char(font);
         let mut right_boundary = None;
-        let mut letters = Vec::new();
-        letters.try_reserve(8).map_err(|_| {
-            self.source_map.error(
-                word_origin,
-                "unable to allocate original hyphenation letters",
-            )
-        })?;
+        let mut lowered = ['\0'; MAX_LETTERS];
+        let mut letter_count = 0usize;
         // A ligature commits its components only after every component passed
         // the lccode and 63-character checks. Font identity is the ligature's
         // font here, even though the initial search used its first component.
@@ -177,29 +172,24 @@ impl TexEngine<'_> {
                         }
                         let mut count = 0usize;
                         let mut complete = true;
+                        let base = letter_count;
                         for part in parts.iter() {
                             self.hyphenation_scan_step(work, word_origin)?;
-                            if letters.len() + count == MAX_LETTERS
-                                || self
-                                    .hyphenation_lowercase(language.language, part.character)
-                                    .is_none()
-                            {
+                            if base + count == MAX_LETTERS {
                                 complete = false;
                                 break;
                             }
+                            let Some(lowercase) = lowercase(part.character) else {
+                                complete = false;
+                                break;
+                            };
+                            lowered[base + count] = lowercase;
                             count += 1;
                         }
                         if !complete {
                             break;
                         }
-                        text.extend(parts.iter().map(|part| part.character));
-                        letters.try_reserve(count).map_err(|_| {
-                            self.source_map.error(
-                                word_origin,
-                                "unable to allocate original hyphenation letters",
-                            )
-                        })?;
-                        letters.extend(parts.iter().cloned());
+                        letter_count += count;
                         right_boundary = if glyph.right_boundary_hit {
                             boundary
                         } else {
@@ -207,21 +197,14 @@ impl TexEngine<'_> {
                         };
                     } else {
                         right_boundary = Some(self.hyphenation_character_code(glyph)?);
-                        if letters.len() == MAX_LETTERS
-                            || self
-                                .hyphenation_lowercase(language.language, glyph.character)
-                                .is_none()
-                        {
+                        if letter_count == MAX_LETTERS {
                             break;
                         }
-                        text.push(glyph.character);
-                        letters.try_reserve(1).map_err(|_| {
-                            self.source_map.error(
-                                word_origin,
-                                "unable to allocate original hyphenation letters",
-                            )
-                        })?;
-                        letters.push(glyph.clone());
+                        let Some(lowercase) = lowercase(glyph.character) else {
+                            break;
+                        };
+                        lowered[letter_count] = lowercase;
+                        letter_count += 1;
                         right_boundary = None;
                     }
                 }
@@ -236,7 +219,7 @@ impl TexEngine<'_> {
             cursor += 1;
             end = cursor;
         }
-        if letters.len() < left_min + right_min {
+        if letter_count < left_min + right_min {
             return Ok(None);
         }
 
@@ -269,14 +252,67 @@ impl TexEngine<'_> {
                 _ => return Ok(None),
             }
         }
-        let points = self
-            .hyphenation_points(i64::from(language.language), &text, left_min, right_min)
-            .map_err(|message| {
-                self.source_map.error(
-                    word_origin,
-                    format!("source paragraph hyphenation: {message}"),
-                )
-            })?;
+        let mut breaks = 0_u64;
+        let mut first_origin = word_origin;
+        self.match_hyphenation_letters(
+            language.language,
+            &lowered[..letter_count],
+            left_min,
+            right_min,
+            |position, origin| {
+                if breaks == 0 {
+                    first_origin = origin;
+                }
+                breaks |= 1_u64 << position;
+            },
+        );
+        if breaks == 0 {
+            return Ok(Some(Word {
+                font,
+                origin: word_origin,
+                breaks,
+                first_origin,
+                start: first,
+                end,
+                letters: Vec::new(),
+                initial: None,
+                left_boundary: false,
+                right_boundary: None,
+            }));
+        }
+        let mut letters = Vec::new();
+        letters.try_reserve_exact(letter_count).map_err(|_| {
+            self.source_map.error(
+                word_origin,
+                "unable to allocate original hyphenation letters",
+            )
+        })?;
+        for node in &nodes[first..end] {
+            match node {
+                BoxNode::Glyph(glyph) if glyph.font == font => {
+                    if let Some(parts) = glyph.ligature_components() {
+                        letters.extend(parts.iter().map(|part| SourceLetter {
+                            character: part.character,
+                            origin: part.origin,
+                            font: part.font,
+                            ligature: part.ligature_components().is_some(),
+                        }));
+                    } else {
+                        letters.push(SourceLetter {
+                            character: glyph.character,
+                            origin: glyph.origin,
+                            font: glyph.font,
+                            ligature: false,
+                        });
+                    }
+                }
+                BoxNode::Kern {
+                    kind: KernKind::Normal,
+                    ..
+                } => {}
+                _ => {}
+            }
+        }
         // A same-font punctuation predecessor participates in hu[0] and is
         // removed with the original word. A foreign-font predecessor remains,
         // but TeX restarts reconstruction at an implicit left boundary. Other
@@ -297,9 +333,9 @@ impl TexEngine<'_> {
         };
         Ok(Some(Word {
             font,
-            text,
             origin: word_origin,
-            points,
+            breaks,
+            first_origin,
             start,
             end,
             letters,

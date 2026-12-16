@@ -11,6 +11,7 @@ use super::format_io::{Decoder, Encoder, MAX_NATIVE_FORMAT_BYTES};
 use super::parameters::{LANGUAGE, SAVING_HYPH_CODES};
 use super::{CatCode, Key, Meaning, MissingNumber, Primitive, TexEngine, TexTokenKind};
 use crate::{CompileError, Origin};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::mem::size_of;
 use std::rc::Rc;
@@ -80,7 +81,50 @@ enum Trie {
     Decoded {
         nodes: Vec<Node<u32>>,
         edges: Vec<Edge>,
+        dense: Rc<OnceCell<Option<DenseEdges>>>,
     },
+}
+
+// A bounded ASCII transition cache for decoded nodes with wide edge lists.
+// Pattern tries keep their single- or few-edge nodes on the sorted-edge path.
+#[derive(Clone)]
+struct DenseEdges {
+    slots: Vec<u32>,
+    entries: Vec<u32>,
+}
+
+impl DenseEdges {
+    fn new(nodes: &[Node<u32>], edges: &[Edge]) -> Option<Self> {
+        if nodes.len() > 65_536 {
+            return None;
+        }
+        let mut slots = vec![u32::MAX; nodes.len()];
+        let mut entries = Vec::new();
+        for (node_index, node) in nodes.iter().enumerate() {
+            let end = node.edges as usize;
+            let start = if node_index == 0 {
+                0
+            } else {
+                nodes[node_index - 1].edges as usize
+            };
+            if end - start <= 8 {
+                continue;
+            }
+            let slot = entries.len() / 128;
+            if slot >= 256 {
+                break;
+            }
+            slots[node_index] = slot as u32;
+            entries.resize(entries.len() + 128, 0);
+            for &(character, child) in &edges[start..end] {
+                let code = character as u32;
+                if code < 128 {
+                    entries[slot * 128 + code as usize] = child + 1;
+                }
+            }
+        }
+        (!entries.is_empty()).then_some(Self { slots, entries })
+    }
 }
 
 impl Trie {
@@ -94,7 +138,7 @@ impl Trie {
     fn edges(&self, index: usize) -> &[Edge] {
         match self {
             Self::Building(nodes) => &nodes[index].edges,
-            Self::Decoded { nodes, edges } => {
+            Self::Decoded { nodes, edges, .. } => {
                 let start = if index == 0 {
                     0
                 } else {
@@ -337,7 +381,11 @@ impl State {
         }
         let saved_codes = Self::decode_saved_codes(d)?;
         Ok(Self {
-            trie: Rc::new(Trie::Decoded { nodes, edges }),
+            trie: Rc::new(Trie::Decoded {
+                nodes,
+                edges,
+                dense: Rc::new(OnceCell::new()),
+            }),
             exceptions,
             saved_codes,
             patterns,
@@ -363,14 +411,6 @@ impl State {
             previous = Some(language);
         }
         Ok(saved_codes)
-    }
-
-    fn child(&self, parent: usize, character: char) -> Option<usize> {
-        let edges = self.trie.edges(parent);
-        edges
-            .binary_search_by_key(&character, |&(character, _)| character)
-            .ok()
-            .map(|index| edges[index].1 as usize)
     }
 
     fn insert_edge(&mut self, parent: usize, character: char) -> Result<usize, &'static str> {
@@ -405,6 +445,21 @@ pub(super) fn language(value: i64) -> u8 {
     }
 }
 
+#[inline]
+fn find_edge(edges: &[Edge], character: char) -> Option<usize> {
+    match edges {
+        [] => None,
+        &[(only, child)] => (only == character).then_some(child as usize),
+        _ if edges.len() <= 8 => edges
+            .iter()
+            .find_map(|&(candidate, child)| (candidate == character).then_some(child as usize)),
+        _ => edges
+            .binary_search_by_key(&character, |&(candidate, _)| candidate)
+            .ok()
+            .map(|index| edges[index].1 as usize),
+    }
+}
+
 impl TexEngine<'_> {
     pub(super) fn register_hyphenation_primitives(&mut self) {
         for (name, command) in [
@@ -426,6 +481,14 @@ impl TexEngine<'_> {
             self.hyphenation.trie.len(),
             self.hyphenation.exceptions.len(),
         )
+    }
+
+    pub(super) fn saved_lowercase_codes(&self, language: u8) -> Option<&LowercaseSnapshot> {
+        self.hyphenation
+            .patterns_frozen
+            .then(|| self.hyphenation.saved_codes.get(&language))
+            .flatten()
+            .map(|codes| codes.as_ref())
     }
 
     pub(super) fn hyphenation_lowercase(&self, language: u8, character: char) -> Option<char> {
@@ -463,6 +526,139 @@ impl TexEngine<'_> {
         Ok(())
     }
 
+    /// Match already-lowercased letters with the language's active patterns.
+    /// Emits TeX character-boundary positions and the source that selected each.
+    pub(super) fn match_hyphenation_letters(
+        &self,
+        lang: u8,
+        letters: &[char],
+        left_minimum: usize,
+        right_minimum: usize,
+        mut emit: impl FnMut(usize, Origin),
+    ) {
+        let length = letters.len();
+        let left = left_minimum.clamp(1, MAX_WORD);
+        let right = right_minimum.clamp(1, MAX_WORD);
+        if length < left + right {
+            return;
+        }
+        let permitted = |position: usize| position >= left && length - position >= right;
+        if !self.hyphenation.exceptions.is_empty() {
+            let key = (lang, letters.to_vec());
+            if let Some(exception) = self.hyphenation.exceptions.get(&key) {
+                for &position in &exception.positions {
+                    if permitted(position) {
+                        emit(position, exception.origin);
+                    }
+                }
+                return;
+            }
+        }
+        let mut padded = ['\0'; MAX_WORD + 2];
+        padded[1..=length].copy_from_slice(letters);
+        let padded = &padded[..length + 2];
+        let mut scores = [0_u8; MAX_WORD + 3];
+        let mut weight_nodes = [0_u32; MAX_WORD + 3];
+        match &*self.hyphenation.trie {
+            Trie::Decoded {
+                nodes,
+                edges,
+                dense,
+            } => {
+                let Some(root) = find_edge(&edges[..nodes[0].edges as usize], char::from(lang))
+                else {
+                    return;
+                };
+                let table = dense.get_or_init(|| DenseEdges::new(nodes, edges));
+                for start in 0..padded.len() {
+                    let mut node = root;
+                    for &character in &padded[start..] {
+                        let begin = if node == 0 {
+                            0
+                        } else {
+                            nodes[node - 1].edges as usize
+                        };
+                        let end = nodes[node].edges as usize;
+                        let next = if end - begin <= 8 {
+                            find_edge(&edges[begin..end], character)
+                        } else if let Some(table) = table.as_ref() {
+                            let code = character as u32;
+                            if code < 128 {
+                                let slot = table.slots[node];
+                                if slot != u32::MAX {
+                                    let entry = table.entries[slot as usize * 128 + code as usize];
+                                    (entry != 0).then_some(entry as usize - 1)
+                                } else {
+                                    find_edge(&edges[begin..end], character)
+                                }
+                            } else {
+                                find_edge(&edges[begin..end], character)
+                            }
+                        } else {
+                            find_edge(&edges[begin..end], character)
+                        };
+                        let Some(child) = next else {
+                            break;
+                        };
+                        node = child;
+                        if let Some(weights) = nodes[node].weights.as_ref() {
+                            for (offset, &weight) in weights.values.as_slice().iter().enumerate() {
+                                if weight > scores[start + offset] {
+                                    scores[start + offset] = weight;
+                                    weight_nodes[start + offset] = node as u32;
+                                }
+                            }
+                        }
+                    }
+                }
+                for position in 0..=length {
+                    if permitted(position) && scores[position + 1] % 2 == 1 {
+                        let source = weight_nodes[position + 1];
+                        let origin = nodes[source as usize]
+                            .weights
+                            .as_ref()
+                            .expect("positive hyphen weight has a source")
+                            .origin;
+                        emit(position, origin);
+                    }
+                }
+            }
+            Trie::Building(nodes) => {
+                let Some(root) = find_edge(&nodes[0].edges, char::from(lang)) else {
+                    return;
+                };
+                for start in 0..padded.len() {
+                    let mut node = root;
+                    for &character in &padded[start..] {
+                        let Some(child) = find_edge(&nodes[node].edges, character) else {
+                            break;
+                        };
+                        node = child;
+                        if let Some(weights) = nodes[node].weights.as_ref() {
+                            for (offset, &weight) in weights.values.as_slice().iter().enumerate() {
+                                if weight > scores[start + offset] {
+                                    scores[start + offset] = weight;
+                                    weight_nodes[start + offset] = node as u32;
+                                }
+                            }
+                        }
+                    }
+                }
+                for position in 0..=length {
+                    if permitted(position) && scores[position + 1] % 2 == 1 {
+                        let source = weight_nodes[position + 1];
+                        let origin = nodes[source as usize]
+                            .weights
+                            .as_ref()
+                            .expect("positive hyphen weight has a source")
+                            .origin;
+                        emit(position, origin);
+                    }
+                }
+            }
+        }
+    }
+
     /// Match a letter word using the language's active hyphenation codes.
     /// This is a candidate query, not TeX's font/paragraph selection.
     /// Minima follow TeX's 1..63 normalization; results use original UTF-8 bytes.
@@ -474,68 +670,45 @@ impl TexEngine<'_> {
         right_minimum: usize,
     ) -> Result<Vec<HyphenationPoint>, &'static str> {
         let lang = language(language_value);
-        let mut letters = Vec::with_capacity(MAX_WORD);
-        let mut boundaries = Vec::with_capacity(MAX_WORD + 1);
+        let codes = self
+            .hyphenation
+            .patterns_frozen
+            .then(|| self.hyphenation.saved_codes.get(&lang))
+            .flatten()
+            .map(|codes| codes.as_ref());
+        let mut letters = ['\0'; MAX_WORD];
+        let mut boundaries = [0_usize; MAX_WORD + 1];
+        let mut length = 0;
         for (offset, character) in word.char_indices() {
-            if letters.len() == MAX_WORD {
+            if length == MAX_WORD {
                 return Err("hyphenation candidate exceeds 63 characters");
             }
-            let Some(lowercase) = self.hyphenation_lowercase(lang, character) else {
+            let lowercase = match codes {
+                Some(codes) => codes.lowercase_code(character),
+                None => self.characters.lowercase_code(character),
+            };
+            let Some(lowercase) = lowercase else {
                 return Err("hyphenation candidate contains a character with zero lccode");
             };
-            boundaries.push(offset);
-            letters.push(lowercase);
+            boundaries[length] = offset;
+            letters[length] = lowercase;
+            length += 1;
         }
-        boundaries.push(word.len());
-        let length = letters.len();
-        let left = left_minimum.clamp(1, MAX_WORD);
-        let right = right_minimum.clamp(1, MAX_WORD);
-        let permitted = |position: usize| position >= left && length - position >= right;
-        if let Some(exception) = self.hyphenation.exceptions.get(&(lang, letters.clone())) {
-            return Ok(exception
-                .positions
-                .iter()
-                .copied()
-                .filter(|&position| permitted(position))
-                .map(|position| HyphenationPoint {
+        boundaries[length] = word.len();
+        let mut points = Vec::new();
+        self.match_hyphenation_letters(
+            lang,
+            &letters[..length],
+            left_minimum,
+            right_minimum,
+            |position, origin| {
+                points.push(HyphenationPoint {
                     offset: boundaries[position],
-                    origin: exception.origin,
-                })
-                .collect());
-        }
-        let Some(root) = self.hyphenation.child(0, char::from(lang)) else {
-            return Ok(Vec::new());
-        };
-        let mut padded = Vec::with_capacity(MAX_WORD + 2);
-        padded.push('\0');
-        padded.extend(letters);
-        padded.push('\0');
-        let mut scores = [0_u8; MAX_WORD + 3];
-        let mut origins = [None; MAX_WORD + 3];
-        for start in 0..padded.len() {
-            let mut node = root;
-            for &character in &padded[start..] {
-                let Some(child) = self.hyphenation.child(node, character) else {
-                    break;
-                };
-                node = child;
-                if let Some(weights) = self.hyphenation.trie.weights(node) {
-                    for (offset, &weight) in weights.values.as_slice().iter().enumerate() {
-                        if weight > scores[start + offset] {
-                            scores[start + offset] = weight;
-                            origins[start + offset] = Some(weights.origin);
-                        }
-                    }
-                }
-            }
-        }
-        Ok((0..=length)
-            .filter(|&position| permitted(position) && scores[position + 1] % 2 == 1)
-            .map(|position| HyphenationPoint {
-                offset: boundaries[position],
-                origin: origins[position + 1].expect("positive hyphen weight has a source"),
-            })
-            .collect())
+                    origin,
+                });
+            },
+        );
+        Ok(points)
     }
 
     pub(super) fn execute_hyphenation(

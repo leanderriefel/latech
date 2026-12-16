@@ -1542,10 +1542,49 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Option<FontGlyph>, CompileError> {
         let id = self.fonts.current;
-        if !self.font_character_present(id, character, origin)? {
-            return Ok(None);
+        let (status, size, metrics) = {
+            let font = &self.fonts.fonts[usize::from(id)];
+            match &self.fonts.faces[font.face] {
+                Face::Null => (0, 0, None),
+                Face::Tfm(_) => {
+                    let code = u8::try_from(character as u32).map_err(|_| {
+                        self.source_map.error(
+                            origin,
+                            "TFM character codes are font-local bytes, not Unicode scalars",
+                        )
+                    })?;
+                    match font.scaled.as_ref().expect("TFM instance").glyph(code) {
+                        Some(glyph) => (1, font.size, Some(glyph)),
+                        None => (2, font.size, None),
+                    }
+                }
+                Face::Resident { .. } => (4, 0, None),
+            }
+        };
+        match status {
+            1 => {
+                let glyph = metrics.expect("TFM glyph metrics");
+                Ok(Some(FontGlyph {
+                    font: id,
+                    expansion: 0,
+                    character,
+                    width: glyph.width_sp,
+                    height: glyph.height_sp,
+                    depth: glyph.depth_sp,
+                    italic: glyph.italic_sp,
+                    size,
+                    origin,
+                    components: GlyphComponents::None,
+                    left_boundary_hit: false,
+                    right_boundary_hit: false,
+                }))
+            }
+            4 => self.font_glyph(id, character, origin).map(Some),
+            _ => {
+                self.report_missing_character(id, character, origin)?;
+                Ok(None)
+            }
         }
-        self.font_glyph(id, character, origin).map(Some)
     }
     pub(crate) fn font_character_present(
         &mut self,
@@ -1563,11 +1602,7 @@ impl TexEngine<'_> {
                         "TFM character codes are font-local bytes, not Unicode scalars",
                     )
                 })?;
-                font.scaled
-                    .as_ref()
-                    .expect("TFM instance")
-                    .glyph(code)
-                    .is_some()
+                font.scaled.as_ref().expect("TFM instance").has_glyph(code)
             }
             Face::Resident { .. } => true,
         };
@@ -1628,28 +1663,39 @@ impl TexEngine<'_> {
         else {
             return Ok(None);
         };
+        self.reconstitution_pair_tfm(font, left, right, budget, origin, budget_error)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconstitution_pair_tfm(
+        &self,
+        font: &ScaledTfm,
+        left: u16,
+        right: u16,
+        budget: &mut usize,
+        origin: Origin,
+        budget_error: &'static str,
+    ) -> Result<Option<(crate::TfmLigKernStep, i64)>, CompileError> {
         let tfm = font.tfm();
         let start = if left == 256 {
             tfm.boundary_program()
         } else {
             u8::try_from(left)
                 .ok()
-                .and_then(|code| match font.glyph(code)?.tag {
-                    crate::TfmGlyphTag::LigKern { start } => Some(start),
-                    _ => None,
-                })
+                .and_then(|code| font.lig_kern_start_tag(code))
         };
         let (Some(start), Ok(right)) = (start, u8::try_from(right)) else {
             return Ok(None);
         };
         let mut index = usize::from(start);
         let mut initial = left != 256;
+        let lig_kern = tfm.lig_kern();
         loop {
             if *budget == 0 {
                 return Err(self.source_map.error(origin, budget_error));
             }
             *budget -= 1;
-            let Some(&step) = tfm.lig_kern().get(index) else {
+            let Some(&step) = lig_kern.get(index) else {
                 return Ok(None);
             };
             if initial && step.skip > 128 {
@@ -1680,13 +1726,9 @@ impl TexEngine<'_> {
         };
         match &self.fonts.faces[font.face] {
             Face::Null => false,
-            Face::Tfm(_) => u8::try_from(character as u32).ok().is_some_and(|code| {
-                font.scaled
-                    .as_ref()
-                    .expect("TFM instance")
-                    .glyph(code)
-                    .is_some()
-            }),
+            Face::Tfm(_) => u8::try_from(character as u32)
+                .ok()
+                .is_some_and(|code| font.scaled.as_ref().expect("TFM instance").has_glyph(code)),
             Face::Resident { data, bundled, .. } => {
                 if let Some(face) = bundled {
                     face.glyph(character).is_some()
@@ -1913,11 +1955,11 @@ impl TexEngine<'_> {
             // program. An implicit boundary is allowed to use a missing code.
             let right = match &slots[cursor + 1] {
                 Slot::Boundary => tfm.tfm().boundary_char(),
-                slot => code(slot).filter(|&code| tfm.glyph(code).is_some()),
+                slot => code(slot).filter(|&code| tfm.has_glyph(code)),
             };
             let instruction = if let Some(right) = right {
-                self.source_font_reconstitution_pair(
-                    first.font,
+                self.reconstitution_pair_tfm(
+                    tfm,
                     code(&slots[cursor]).map_or(256, u16::from),
                     u16::from(right),
                     &mut instruction_budget,

@@ -1178,8 +1178,14 @@ impl TexEngine<'_> {
         if builder.word.is_empty() {
             return Ok(());
         }
-        let word = std::mem::take(&mut builder.word);
+        let mut word = std::mem::take(&mut builder.word);
         let shaped = self.box_shape_word(&word, left_boundary, right_boundary)?;
+        word.clear();
+        self.boxes
+            .active
+            .last_mut()
+            .expect("active glyph builder")
+            .word = word;
         for node in shaped {
             self.append_box_node_raw(node, origin)?;
         }

@@ -14,9 +14,19 @@ const NON_CHAR: u16 = 256;
 const MAX_WORK: usize = 2_000_000;
 const MAX_NODES: usize = 131_072;
 
+#[derive(Clone, Copy)]
+pub(super) struct SourceLetter {
+    pub(super) character: char,
+    pub(super) origin: Origin,
+    pub(super) font: u16,
+    /// Whether the source glyph carried ligature provenance that the
+    /// reconstruction validation rejects, matching `ligature_components`.
+    pub(super) ligature: bool,
+}
+
 pub(super) struct Request<'a> {
     pub(super) font: u16,
-    pub(super) letters: &'a [FontGlyph],
+    pub(super) letters: &'a [SourceLetter],
     /// TeX character boundaries: index zero and index n must be false.
     pub(super) breaks: &'a [bool],
     /// A same-font predecessor which is removed and reconstructed as hu[0].
@@ -73,9 +83,7 @@ impl TexEngine<'_> {
             || request.breaks[0]
             || request.breaks[n]
             || request.letters.iter().any(|letter| {
-                letter.font != request.font
-                    || letter.character as u32 > 255
-                    || letter.ligature_components().is_some()
+                letter.font != request.font || letter.character as u32 > 255 || letter.ligature
             })
             || request.initial.is_some_and(|glyph| {
                 glyph.font != request.font
@@ -111,9 +119,9 @@ impl TexEngine<'_> {
             code: initial.map_or(NON_CHAR, |glyph| glyph.character as u16),
             origin: initial.map_or(request.origin, |glyph| glyph.origin),
         });
-        input.extend(request.letters.iter().map(|glyph| Input {
-            code: glyph.character as u16,
-            origin: glyph.origin,
+        input.extend(request.letters.iter().map(|letter| Input {
+            code: letter.character as u16,
+            origin: letter.origin,
         }));
         let mut hyphens = [false; 64];
         hyphens[..=n].copy_from_slice(request.breaks);

@@ -1387,7 +1387,7 @@ impl TexEngine<'_> {
         let mut previous_end = 0;
         let mut remaining_work = MAX_RECONSTITUTION_WORK;
         for word in self.source_hyphenation_words(nodes, language)? {
-            if word.points.is_empty() {
+            if word.breaks == 0 {
                 continue;
             }
             if word.start < previous_end || word.start >= word.end || word.end > nodes.len() {
@@ -1396,20 +1396,8 @@ impl TexEngine<'_> {
                     .error(word.origin, "invalid overlapping hyphenation source ranges"));
             }
             let mut breaks = [false; 64];
-            for point in &word.points {
-                let index = word
-                    .text
-                    .get(..point.offset)
-                    .map(str::chars)
-                    .map(Iterator::count)
-                    .filter(|index| *index > 0 && *index < word.letters.len())
-                    .ok_or_else(|| {
-                        self.source_map.error(
-                            point.origin,
-                            "invalid original-character hyphenation boundary",
-                        )
-                    })?;
-                breaks[index] = true;
+            for (index, breakpoint) in breaks.iter_mut().enumerate().take(word.letters.len()) {
+                *breakpoint = word.breaks & (1_u64 << index) != 0;
             }
             let reconstructed = self
                 .source_reconstitute_word(
@@ -1430,7 +1418,7 @@ impl TexEngine<'_> {
                 )
                 .map_err(|mut error| {
                     error.notes.push(crate::TraceNote {
-                        span: word.points[0].origin.span,
+                        span: word.first_origin.span,
                         message: "hyphenation candidate defined here".into(),
                     });
                     error
