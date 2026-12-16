@@ -94,6 +94,7 @@ struct Matches {
     older: Vec<u32>,
     shift: u32,
     depth: usize,
+    filter_heads: bool,
 }
 
 impl Matches {
@@ -104,16 +105,32 @@ impl Matches {
             older: vec![0; if depth == 1 { 0 } else { size.min(WINDOW) }],
             shift: u32::BITS - buckets.trailing_zeros(),
             depth,
+            filter_heads: size <= u16::MAX as usize,
         }
     }
 
     fn remember(&mut self, current: usize, bytes: [u8; MIN_MATCH]) -> u32 {
         let head = &mut self.heads[hash(bytes, self.shift)];
-        let previous = std::mem::replace(head, current as u32 + 1);
-        if !self.older.is_empty() {
-            self.older[current % WINDOW] = previous;
+        let next = current as u32 + 1;
+        if self.older.is_empty() {
+            return std::mem::replace(head, next);
         }
-        previous
+        let link = &mut self.older[current % WINDOW];
+        if self.filter_heads {
+            // Short streams leave 16 bits for a first-byte membership mask.
+            // A miss skips this search, but later searches still need the link
+            // to count hash collisions against their exact depth budget.
+            let bit = 1u32 << (16 + (bytes[0] & 15));
+            let seen = *head & 0xffff_0000;
+            *link = *head & 0xffff;
+            *head = seen | bit | next;
+            if seen & bit == 0 {
+                return 0;
+            }
+        } else {
+            *link = std::mem::replace(head, next);
+        }
+        *link
     }
 
     fn longest(
@@ -301,5 +318,41 @@ impl BitWriter {
         self.write(DISTANCE_SYMBOL_CODES[code], 5);
         let extra = (code as u8 / 2).saturating_sub(1);
         self.write((distance - DISTANCES[code]) as u16, extra);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deflate::{InflateError, OutputSize, inflate_zlib};
+
+    #[test]
+    fn collision_preserves_the_older_match_at_level_two() {
+        let input = b"abcdBBAFCDCDabcdabcdabcdabcdabcdabcd";
+        assert_eq!(
+            encode_zlib_level(input, 2),
+            [
+                120, 94, 75, 76, 74, 78, 113, 114, 114, 116, 115, 118, 113, 118, 1, 177, 177, 97,
+                0, 228, 68, 12, 224,
+            ]
+        );
+    }
+
+    #[test]
+    fn streams_across_the_position_boundary_keep_their_output_limits() {
+        let input = (0..=u16::MAX).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        for size in [WINDOW, input.len() - 1, input.len()] {
+            for level in [1, 2, 9] {
+                let encoded = encode_zlib_level(&input[..size], level);
+                assert_eq!(
+                    inflate_zlib(&encoded, OutputSize::exact(size), false).unwrap(),
+                    input[..size]
+                );
+                assert!(matches!(
+                    inflate_zlib(&encoded, OutputSize::bounded(size - 1), false),
+                    Err(InflateError::Overrun)
+                ));
+            }
+        }
     }
 }

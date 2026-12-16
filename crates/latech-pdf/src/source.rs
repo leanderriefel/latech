@@ -2656,6 +2656,14 @@ mod font_tests {
     const CMR: &[u8] = include_bytes!("../../../conformance/fixtures/type1/cmr10.pfb");
 
     fn render(faces: &[&Type1Font], first_name: &str) -> Result<Vec<u8>, String> {
+        render_at_level(faces, first_name, 0)
+    }
+
+    fn render_at_level(
+        faces: &[&Type1Font],
+        first_name: &str,
+        level: u8,
+    ) -> Result<Vec<u8>, String> {
         // Minimal TFM for slot A with a half-em advance at a 10pt design size.
         let tfm = [14u16, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0]
             .into_iter()
@@ -2668,7 +2676,8 @@ mod font_tests {
             .collect::<Vec<_>>();
         let mut files = MemoryFiles::new();
         files.insert_binary("test.tfm", tfm).unwrap();
-        let mut source = String::from(r"\catcode123=1 \catcode125=2 \shipout\hbox{");
+        let mut source =
+            format!(r"\catcode123=1 \catcode125=2 \pdfcompresslevel={level} \shipout\hbox{{");
         for i in 0..faces.len() {
             source.push_str(&format!(r"\font\f=test at {}pt\f A", i + 10));
         }
@@ -2712,6 +2721,47 @@ mod font_tests {
         let pdf = render(&faces, "A").unwrap();
         assert_eq!(pdf.windows(8).filter(|w| *w == b"/Length2").count(), 8);
         assert_eq!(pdf, render(&faces, "A").unwrap());
+    }
+
+    #[test]
+    fn compressed_shared_font_keeps_object_order_and_xref_offsets() {
+        let font = Type1Font::parse_pfb(CMR).unwrap();
+        let faces = [&font, &font];
+        let pdf = render_at_level(&faces, "A", 9).unwrap();
+        assert_eq!(pdf, render_at_level(&faces, "A", 9).unwrap());
+        assert_eq!(pdf.windows(8).filter(|w| *w == b"/Length2").count(), 1);
+        let xref = pdf.windows(6).position(|w| w == b"\nxref\n").unwrap() + 1;
+        let table = std::str::from_utf8(&pdf[xref..]).unwrap();
+        let mut lines = table.lines();
+        assert_eq!(lines.next(), Some("xref"));
+        let size = lines
+            .next()
+            .unwrap()
+            .strip_prefix("0 ")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert_eq!(lines.next(), Some("0000000000 65535 f "));
+        let mut previous = 0;
+        for id in 1..size {
+            let offset = lines.next().unwrap()[..10].parse::<usize>().unwrap();
+            assert!(offset > previous);
+            assert!(pdf[offset..].starts_with(format!("{id} 0 obj\n").as_bytes()));
+            previous = offset;
+        }
+        let stream = pdf.windows(8).position(|w| w == b"\nstream\n").unwrap();
+        assert!(pdf[..stream].ends_with(b" /Filter /FlateDecode >>"));
+        assert_eq!(pdf[stream + 8..stream + 10], [0x78, 0xda]);
+        assert!(table.ends_with(&format!("startxref\n{xref}\n%%EOF\n")));
+    }
+
+    #[test]
+    fn invalid_compression_level_reports_the_first_shipout() {
+        let source = r"\catcode123=1 \catcode125=2 \pdfcompresslevel=10 \shipout\hbox{}\end";
+        let mut engine = TexEngine::new_initialization(source);
+        let error = crate::execute_source(&mut engine).err().unwrap().error;
+        assert_eq!(&source[error.span.start..error.span.end], r"\shipout");
+        assert!(error.message.contains(r"invalid \pdfcompresslevel 10"));
     }
 
     #[test]
