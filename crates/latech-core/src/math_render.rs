@@ -1,5 +1,5 @@
 //! Browser-oriented rendering with the same executed tokens and boxes as PDF.
-use std::{collections::BTreeMap, fmt::Write};
+use std::{borrow::Cow, collections::BTreeMap, fmt::Write, sync::OnceLock};
 
 use crate::math::{escape_xml, parse_with_display};
 use crate::tex::NativeMathCapture;
@@ -36,7 +36,9 @@ pub fn render_math(source: &str, options: MathOptions) -> Result<MathOutput, Com
         message: format!("bundled math font: {message}"),
         notes: Vec::new(),
     })?;
-    render_math_with_font(source, options, font)
+    static GLYPHS: OnceLock<Box<[OnceLock<SvgGlyph>]>> = OnceLock::new();
+    let cache = GLYPHS.get_or_init(|| (0..font.glyph_count()).map(|_| OnceLock::new()).collect());
+    render_svg(source, options, font, cache)
 }
 
 /// Reuse a parsed native TrueType font across expressions. Font permission,
@@ -45,6 +47,22 @@ pub fn render_math_with_font(
     source: &str,
     options: MathOptions,
     font: &Font<'_>,
+) -> Result<MathOutput, CompileError> {
+    render_svg(source, options, font, &[])
+}
+
+#[derive(Clone)]
+struct SvgGlyph {
+    points: usize,
+    bounds: Option<[f32; 4]>,
+    path: String,
+}
+
+fn render_svg(
+    source: &str,
+    options: MathOptions,
+    font: &Font<'_>,
+    cache: &[OnceLock<SvgGlyph>],
 ) -> Result<MathOutput, CompileError> {
     if source.len() > 8 * 1024 * 1024 {
         return Err(CompileError {
@@ -102,6 +120,13 @@ pub fn render_math_with_font(
         |run| run.origin,
     );
     let mut point_count = 0_usize;
+    let mut charge_points = |points| {
+        point_count += points;
+        if point_count > 2 * 1024 * 1024 {
+            return Err(source_map.error(fallback, "math SVG outline point limit exceeded"));
+        }
+        Ok(())
+    };
     let mut path_bytes = 0_usize;
     if value.rules.len() > 16_384 {
         return Err(source_map.error(fallback, "math SVG rule limit exceeded"));
@@ -111,25 +136,38 @@ pub fn render_math_with_font(
     }
     for piece in &value.pieces {
         if let std::collections::btree_map::Entry::Vacant(entry) = glyphs.entry(piece.glyph_id) {
-            let outline = font.outline(piece.glyph_id).map_err(|message| {
-                source_map.error(piece.origin, format!("math glyph outline: {message}"))
-            })?;
-            point_count += outline.point_count();
-            if point_count > 2 * 1024 * 1024 {
-                return Err(source_map.error(fallback, "math SVG outline point limit exceeded"));
-            }
-            let path = outline.svg_path();
-            path_bytes += path.len();
+            let slot = cache.get(usize::from(piece.glyph_id));
+            let glyph = if let Some(cached) = slot.and_then(OnceLock::get) {
+                charge_points(cached.points)?;
+                Cow::Borrowed(cached)
+            } else {
+                let outline = font.outline(piece.glyph_id).map_err(|message| {
+                    source_map.error(piece.origin, format!("math glyph outline: {message}"))
+                })?;
+                let points = outline.point_count();
+                charge_points(points)?;
+                let glyph = SvgGlyph {
+                    points,
+                    bounds: (!outline.is_empty()).then_some(outline.bounds),
+                    path: outline.svg_path(),
+                };
+                match slot {
+                    Some(slot) => Cow::Borrowed(slot.get_or_init(|| glyph)),
+                    None => Cow::Owned(glyph),
+                }
+            };
+            path_bytes += glyph.path.len();
             if path_bytes > 32 * 1024 * 1024 {
                 return Err(source_map.error(fallback, "math SVG path byte limit exceeded"));
             }
-            entry.insert((outline, path));
+            entry.insert(glyph);
         }
     }
     // Content-derived IDs allow multiple standalone SVGs and different fonts in
     // one HTML document without sharing a glyph definition accidentally.
     let mut signature = 0xcbf2_9ce4_8422_2325_u64;
-    for (id, (_, path)) in &glyphs {
+    for (id, glyph) in &glyphs {
+        let path = &glyph.path;
         for byte in id.to_le_bytes().into_iter().chain(path.bytes()) {
             signature = (signature ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
         }
@@ -140,12 +178,11 @@ pub fn render_math_with_font(
     let margin = 0.04;
     let (mut left, mut right, mut top, mut bottom) = (0.0_f32, width, 0.0_f32, total);
     for piece in &value.pieces {
-        let outline = &glyphs[&piece.glyph_id].0;
-        if !outline.is_empty() {
+        if let Some(bounds) = glyphs[&piece.glyph_id].bounds {
             let shear = if piece.italic { 0.2 } else { 0.0 };
             let bold = if piece.bold { piece.size * 0.0125 } else { 0.0 };
-            for x in [outline.bounds[0], outline.bounds[2]] {
-                for y in [outline.bounds[1], outline.bounds[3]] {
+            for x in [bounds[0], bounds[2]] {
+                for y in [bounds[1], bounds[3]] {
                     let ink_x = piece.x + (x + shear * y) * piece.size / units * piece.x_scale;
                     let ink_y = value.height - piece.y - y * piece.size * piece.y_scale / units;
                     // SVG's miter joins can extend up to four radii. The
@@ -177,7 +214,8 @@ pub fn render_math_with_font(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{svg_width:.5}em\" height=\"{svg_height:.5}em\" viewBox=\"{left:.5} {top:.5} {svg_width:.5} {svg_height:.5}\" role=\"img\" aria-label=\"{}\" style=\"vertical-align:-{:.5}em\"><defs>",
         escape_xml(source), bottom - value.height,
     ).expect("writing to String cannot fail");
-    for (id, (_, path)) in &glyphs {
+    for (id, glyph) in &glyphs {
+        let path = &glyph.path;
         write!(
             svg,
             "<path id=\"latech-{signature:016x}-{id}\" d=\"{path}\"/>"
@@ -219,7 +257,7 @@ pub fn render_math_with_font(
             String::new()
         };
         let scale = piece.size / units;
-        if !glyphs[&piece.glyph_id].0.is_empty() {
+        if glyphs[&piece.glyph_id].bounds.is_some() {
             write!(svg, "<use href=\"#latech-{signature:016x}-{}\" transform=\"translate(0.00000 0) scale({scale:.8} {:.8})\"{bold}/>", piece.glyph_id, -scale).expect("String write");
         }
         svg.push_str("</g>");

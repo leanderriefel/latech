@@ -1586,17 +1586,27 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     result.rgba.resize(width * height * 4, 0);
     let mut coverage = vec![0.0_f32; width];
     let mut crossings = Vec::<(f32, i32, Group)>::with_capacity(edge_count);
-    let mut row_edges = Vec::new();
+    let mut starts = vec![usize::MAX; height];
+    let mut pending = Vec::with_capacity(edge_count);
+    for (edge, group) in edges {
+        // Midpoints can round onto either row boundary. Start at the first
+        // row whose upper boundary reaches the edge, including equality.
+        let first = (edge.y0.min(edge.y1).ceil() - origin[1] - 1.0) as usize;
+        if let Some(head) = starts.get_mut(first) {
+            pending.push((edge, group, std::mem::replace(head, pending.len())));
+        }
+    }
+    let mut row_edges = Vec::<(&Edge, Group)>::new();
     let mut cuts = Vec::with_capacity(rows + 1);
     let mut vertices = critical.as_slice();
-    for row in 0..height {
+    for (row, mut head) in starts.into_iter().enumerate() {
         coverage.fill(0.0);
         let low = origin[1] + row as f32;
-        let high = low + 1.0;
-        row_edges.clear();
-        row_edges.extend(edges.clone().filter(|(edge, _)| {
-            (edge.y0 <= high && edge.y1 >= low) || (edge.y1 <= high && edge.y0 >= low)
-        }));
+        while let Some(&(edge, group, next)) = pending.get(head) {
+            row_edges.push((edge, group));
+            head = next;
+        }
+        row_edges.retain(|(edge, _)| edge.y0 >= low || edge.y1 >= low);
         // Both sample heights and vertices are ordered. Merge each vertex once.
         while let Some((&y, rest)) = vertices.split_first()
             && y <= low
@@ -1628,9 +1638,10 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             let y = (interval[0] + interval[1]) * 0.5;
             let weight = (interval[1] - interval[0]) * rows as f32;
             for &(edge, group) in &row_edges {
-                if (edge.y0 <= y && y < edge.y1) || (edge.y1 <= y && y < edge.y0) {
+                let ascending = edge.y0 <= y;
+                if ascending != (edge.y1 <= y) {
                     let x = edge.x0 + (y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0);
-                    crossings.push((x - origin[0], if edge.y1 > edge.y0 { 1 } else { -1 }, group));
+                    crossings.push((x - origin[0], if ascending { 1 } else { -1 }, group));
                 }
             }
             budget.charge(
