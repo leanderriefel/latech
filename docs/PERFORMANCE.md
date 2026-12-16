@@ -6,6 +6,35 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX hyphenation, glyph shaping and fixed-Huffman encoding on 2026-12-16
+
+The TeX layout path now reuses shaped-word buffers, avoids per-word glyph
+clones and hyphenation stack-array initialization, caches decoded wide trie
+transitions with a bounded ASCII table, uses lightweight reconstruction
+letters and break masks, avoids duplicate TFM glyph lookups and ligature
+lookup rebuilding, and precomputes DEFLATE fixed-Huffman symbols and inlines
+bit-writer paths. The accepted change is `5401f98`, merged as `47c40ce`.
+
+The worker benchmarked thin-LTO release binaries on core 1 with 7 alternating
+pairs. `thermal-ring` median wall time went from 2207.49 ms (range
+2106.23–2374.54) to 2144.43 ms (2085.61–2263.43), +76.08 ms median pair
+saving (+3.52%), 6/7 wins. A constructed 42-page layout workload went from
+2965.57 ms (2751.62–3418.38) to 2914.21 ms (2766.32–2995.14), +51.36 ms
+(+1.73%), 5/7 wins. `charging-slides` was inconclusive: 4161.37→4213.95 ms
+with overlapping ranges and 1/7 wins (-0.55%). All PDFs were byte-identical
+(`thermal-ring` `50627aa5…`, `charging-slides` `fd811ca2…`, heavy layout
+`51ca5048…`).
+
+An independent 5-pair rerun of the merged `47c40ce` binary against the frozen
+pre-change binary under much heavier concurrent agent load measured
+`thermal-ring` 2043.77→2045.49 ms (ranges 1996.23–2134.49 and 2013.38–2139.94,
+1/5 wins, median paired -1.29%); a separate same-output-path parity pair
+confirmed byte-identical PDF, stdout and stderr. The noisy rerun does not
+reproduce the small reported win and is recorded as inconclusive on this host;
+the worker's isolated thermal-ring/heavy measurements remain the positive
+evidence. The limiter is single-core interpreter/execution time, which
+dominates both workloads.
+
 ## TeX token dispatch and fast body frames on 2026-12-16
 
 The TeX execution engine now returns boxed errors from hot token readers so the
