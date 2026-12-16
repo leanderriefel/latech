@@ -182,8 +182,9 @@ candidate `4d0dcdc`. Complete SVG median per 154-item batch fell from 197.597 ms
 range 94.247–144.128 ms), 1.97x faster with 11/11 wins. Complete raster median
 fell from 324.326 ms (2106.012 µs/call, range 291.256–347.390 ms) to 224.996 ms
 (1461.016 µs/call, range 208.228–240.783 ms), 1.44x faster with 11/11 wins.
-An independent 7-pair rerun on the merged tree measured 205.607 to 108.234 ms
-for SVG (1.90x) and 324.845 to 235.052 ms for raster (1.38x). All 154 SVG/SHA-256
+An independent 7-pair rerun of the same candidate source/binary measured
+205.607 to 108.234 ms for SVG (1.90x) and 324.845 to 235.052 ms for raster
+(1.38x). All 154 SVG/SHA-256
 results matched (`35954b3863149e78643e8e809e9428de3da4dbe0fc76ffbfe30367695337f47e`);
 all 154 raster results matched (`0bd0c7d1305c55c26898bba42c21023a82bd2f01705f0b93ed10493f276d99a3`).
 The worker also checked 1,584 public API operations covering renderToString,
