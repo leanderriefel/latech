@@ -851,6 +851,67 @@ impl<'a> TexEngine<'a> {
     }
 
     fn from_source_text(source: SourceText) -> Self {
+        // Bootstrap names, bindings and parameter defaults are identical for
+        // every source. Clone one copy-on-write template, keeping clocks and
+        // random state on the constructing engine.
+        #[derive(Clone)]
+        struct Bootstrap {
+            names: Vec<String>,
+            name_ids: HashMap<Rc<str>, u32>,
+            bindings: bindings::Bindings,
+            counts: HashMap<u16, i64>,
+            primitive_labels: Vec<(Primitive, u32)>,
+            measurements: dimensions::State,
+        }
+        thread_local! {
+            static BOOTSTRAP: std::cell::RefCell<Option<Bootstrap>> = const { std::cell::RefCell::new(None) };
+        }
+        let Bootstrap {
+            names,
+            name_ids,
+            bindings,
+            counts,
+            primitive_labels,
+            measurements,
+        } = BOOTSTRAP.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                let engine = Self::from_source_text_uncached(SourceText::utf8(""));
+                *slot = Some(Bootstrap {
+                    names: engine.source_map.names,
+                    name_ids: engine.name_ids,
+                    bindings: engine.bindings,
+                    counts: engine.counts,
+                    primitive_labels: engine.primitive_labels,
+                    measurements: engine.measurements,
+                });
+            }
+            slot.as_ref().expect("bootstrap initialized").clone()
+        });
+        let mut engine = Self::empty_job(source, runtime::State::default());
+        engine.source_map.push_source(
+            "<memory>".into(),
+            engine.source.clone(),
+            Span {
+                start: 0,
+                end: engine.source.len(),
+            },
+            None,
+        );
+        engine.source_map.names = names;
+        engine.name_ids = name_ids;
+        engine.bindings = bindings;
+        engine.counts = counts;
+        engine.counts.extend(engine.runtime.job_clock_values());
+        engine.primitive_labels = primitive_labels;
+        engine.measurements = measurements;
+        engine.integer_parameters[3] = 0;
+        engine.integer_parameters[4] = 0;
+        engine.integer_parameters[5] = 0;
+        engine
+    }
+
+    fn from_source_text_uncached(source: SourceText) -> Self {
         let mut engine = Self::empty_job(source, runtime::State::default());
         engine.source_map.push_source(
             "<memory>".into(),
