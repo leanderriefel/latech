@@ -3885,3 +3885,17 @@ located invalid-option errors. CLI SVG and MathML runs reported numerator x
 positions 0.00000, 1.05000 and 2.10000 em for `[l]`, default and `[r]`, with
 `numalign="left"` and `numalign="right"` in MathML. PDFTeX with `amsmath`
 confirmed that only the numerator moves and that `[c]` is accepted.
+
+## Short Type 1 PFB zero padding, 2026-12-16
+
+A real-document differential audit against TeX Live 2025 found that
+`fibr84.pfb` from the `ibygrk` fonts has a 448-zero trailer padding, while the
+reader required at least 512 zeros. The trailer validator now accepts shorter
+zero runs and still requires a leading `cleartomark` token, tokenizes the
+trailer structure and preserves the existing size limits. The Type 1
+integration suites passed, including the synthetic short-padding case and the
+missing-`cleartomark` rejection. The minimized `fibr84` document now gets past
+font loading and stops at an explicit missing Unicode mapping for the font's
+custom `ksi` glyph name, which remains a separate compatibility gap. The
+`ibycus-babel-test` failure changed to the same Unicode-mapping boundary; it
+was not counted as a passing real-document build.
