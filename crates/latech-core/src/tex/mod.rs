@@ -409,6 +409,19 @@ enum Meaning {
     Undefined,
 }
 
+#[derive(Clone, Copy)]
+enum Dispatch {
+    Frozen,
+    Emit,
+    Primitive(Primitive),
+    MathCharacter(u16),
+    CharacterCode(u32),
+    Font(u16),
+    CountRegister(u16),
+    TokenRegister(u16),
+    MeasurementRegister(dimensions::RegisterKind, u16),
+}
+
 struct Macro {
     protected: bool,
     outer: bool,
@@ -1548,7 +1561,7 @@ impl<'a> TexEngine<'a> {
                 (capture.save)(PreamblePoint(self));
             }
             self.run_page_builder()?;
-            let Some((token, frozen)) = self.next_expanded_token()? else {
+            let Some((token, action)) = self.next_expanded_token_in(ExpansionMode::Normal)? else {
                 if let Some(group) = self.groups.last() {
                     return Err(self.source_map.error(group.origin, "unclosed TeX group"));
                 }
@@ -1567,6 +1580,7 @@ impl<'a> TexEngine<'a> {
                 self.finish_pdf_output(self.source_map.main_origin())?;
                 return Ok(None);
             };
+            let frozen = matches!(action, Dispatch::Frozen);
             // TeX's fin_align scans trailing assignments and $$ outside main_control.
             if self.command_trace >= TraceLevel::Execution && !self.alignment_display_waiting() {
                 self.trace_executed_command(token)?;
@@ -1589,33 +1603,28 @@ impl<'a> TexEngine<'a> {
                 self.alignment_increment_brace_depth();
                 continue;
             }
+            let typesets = self.typesets_paragraphs_here();
+            let in_math = self.in_source_math();
+            let in_list = typesets || self.in_box_builder() || in_math;
             if let Some(recovery) = self.runtime.active_error_recovery()
-                && ((!frozen
-                    && self
-                        .primitive_meaning(token.kind)
-                        .is_some_and(Primitive::is_last_item_query))
-                    || (matches!(token.kind, TexTokenKind::Character(_, CatCode::Parameter))
-                        && (self.typesets_paragraphs_here()
-                            || self.in_box_builder()
-                            || self.in_source_math())))
+                && (matches!(action, Dispatch::Primitive(p) if p.is_last_item_query())
+                    || (in_list
+                        && matches!(token.kind, TexTokenKind::Character(_, CatCode::Parameter))))
             {
                 self.box_execution_boundary(token.origin)?;
                 self.report_illegal_mode(token, recovery)?;
                 continue;
             }
-            if matches!(
-                token.kind,
-                TexTokenKind::Character(_, CatCode::AlignmentTab)
-            ) && (self.typesets_paragraphs_here()
-                || self.in_box_builder()
-                || self.in_source_math())
+            if in_list
+                && matches!(
+                    token.kind,
+                    TexTokenKind::Character(_, CatCode::AlignmentTab)
+                )
             {
                 self.recover_alignment_delimiter(token)?;
                 continue;
             }
-            if !frozen
-                && let Some(Primitive::Alignment(command)) = self.primitive_meaning(token.kind)
-            {
+            if let Dispatch::Primitive(Primitive::Alignment(command)) = action {
                 if command == alignments::Command::Halign
                     && (self.recover_display_alignment_group(token)?
                         || self.head_for_vertical_mode(token, Primitive::Alignment(command))?)
@@ -1623,8 +1632,8 @@ impl<'a> TexEngine<'a> {
                     continue;
                 }
                 if command == alignments::Command::Valign
-                    && !self.in_source_math()
-                    && self.typesets_paragraphs_here()
+                    && !in_math
+                    && typesets
                     && self
                         .boxes
                         .active
@@ -1646,185 +1655,66 @@ impl<'a> TexEngine<'a> {
             if self.prepare_source_paragraph_token(token, frozen)? {
                 continue;
             }
-            if !frozen {
-                if let Some(primitive) = self.primitive_meaning(token.kind) {
-                    self.check_native_primitive_callback(primitive, token.origin)?;
-                    if primitive == Primitive::Math(math_execution::Command::Nonscript) {
-                        return Err(self.source_map.error(token.origin, "Missing $ inserted"));
+            let origin = token.origin;
+            let mut output = token;
+            match action {
+                Dispatch::Primitive(primitive) => match primitive {
+                    Primitive::Math(math_execution::Command::Nonscript) => {
+                        return Err(self.source_map.error(origin, "Missing $ inserted"));
                     }
-                    // Frontends consume these commands by name. Resolve let
-                    // aliases here after source math has handled primitives.
-                    let canonical_name = match primitive {
-                        Primitive::ExplicitSpace => Some(" "),
-                        Primitive::Math(math_execution::Command::Choice) => Some("mathchoice"),
-                        _ => None,
-                    };
-                    if let Some(name) = canonical_name {
-                        let id = self.intern(name);
-                        if let Some(token) = self.emit_token(TexToken {
-                            kind: TexTokenKind::Control(id),
-                            origin: token.origin,
-                        })? {
-                            return Ok(Some(token));
-                        }
+                    Primitive::ExplicitSpace => {
+                        output.kind = TexTokenKind::Control(self.intern(" "))
+                    }
+                    Primitive::Math(math_execution::Command::Choice) => {
+                        output.kind = TexTokenKind::Control(self.intern("mathchoice"));
+                    }
+                    Primitive::Extra(primitives::Command::Char) => {
+                        let value = self.read_integer(origin)?;
+                        output.kind = TexTokenKind::Character(
+                            self.extra_character(value, origin)?,
+                            CatCode::Other,
+                        );
+                    }
+                    Primitive::Box(command)
+                        if command.executable()
+                            && self.execute_paragraph_primitive_here(command) =>
+                    {
+                        self.check_native_primitive_callback(primitive, origin)?;
+                        self.execute_box(command, token, false)?;
+                        self.complete_primitive_assignment(primitive)?;
                         continue;
                     }
-                }
-                if let Some(Primitive::Callback(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_callback(command, token.origin)?;
-                    continue;
-                }
-                if let Some(Primitive::Parameter(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_parameter(command, token, false)?;
-                    self.complete_primitive_assignment(Primitive::Parameter(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Runtime(command)) = self.primitive_meaning(token.kind) {
-                    if matches!(command, runtime::Command::End | runtime::Command::Dump) {
-                        if let Some(recovery) = self.runtime.active_error_recovery()
-                            && matches!(self.semantic_mode(), boxes::SemanticMode::InternalVertical)
-                        {
-                            self.report_illegal_mode(token, recovery)?;
-                            continue;
-                        }
-                        self.runtime.stop_token = Some(token);
-                    }
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_runtime(command, token.origin, false)?;
-                    self.complete_primitive_assignment(Primitive::Runtime(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Page(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_page(command, token.origin)?;
-                    self.complete_primitive_assignment(Primitive::Page(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Image(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_image(command, token.origin)?;
-                    continue;
-                }
-                if let Some(Primitive::PdfLink(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_pdf_link(command, token.origin)?;
-                    continue;
-                }
-                if let Some(Primitive::PdfGraphics(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_pdf_graphics(command, token.origin)?;
-                    continue;
-                }
-                if let Some(value) = self.math_character_meaning(token.kind) {
-                    if let Some(token) = self.emit_token(TexToken {
-                        kind: TexTokenKind::MathCharacter(value),
-                        origin: token.origin,
-                    })? {
-                        return Ok(Some(token));
-                    }
-                    continue;
-                }
-                if let Some(Primitive::Character(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_character(command, token.origin, false)?;
-                    self.complete_primitive_assignment(Primitive::Character(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Stream(command)) = self.primitive_meaning(token.kind)
-                    && command.executable()
-                {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_stream(command, token.origin, false)?;
-                    self.complete_primitive_assignment(Primitive::Stream(command))?;
-                    continue;
-                }
-                if let Some(id) = self.font_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.select_font(id, false, token.origin)?;
-                    self.complete_font_assignment()?;
-                    continue;
-                }
-                if let Some(Primitive::Font(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_font(command, token.origin, false)?;
-                    self.complete_primitive_assignment(Primitive::Font(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Box(command)) = self.primitive_meaning(token.kind)
-                    && command.executable()
-                    && self.execute_paragraph_primitive_here(command)
-                {
-                    self.execute_box(command, token, false)?;
-                    self.complete_primitive_assignment(Primitive::Box(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Insertion(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_insertion(command, token.origin)?;
-                    continue;
-                }
-                if let Some(Primitive::Mark(command)) = self.primitive_meaning(token.kind)
-                    && !command.expandable()
-                {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_mark(command, token.origin)?;
-                    continue;
-                }
-                if let Some(Primitive::Hyphenation(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_hyphenation(command, token.origin)?;
-                    self.complete_primitive_assignment(Primitive::Hyphenation(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Expansion(command)) = self.primitive_meaning(token.kind)
-                    && command.internal_integer()
-                {
-                    self.box_execution_boundary(token.origin)?;
-                    self.assign_expansion_parameter(command, false, token.origin)?;
-                    self.complete_primitive_assignment(Primitive::Expansion(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Dimension(command)) = self.primitive_meaning(token.kind)
-                    && command.executable()
-                {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_dimension(command, token.origin, false)?;
-                    self.complete_primitive_assignment(Primitive::Dimension(command))?;
-                    continue;
-                }
-                if let Some(Primitive::Latex(command)) = self.primitive_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.execute_latex(command, token.origin)?;
-                    continue;
-                }
-                let character = match self.primitive_meaning(token.kind) {
-                    Some(Primitive::Extra(primitives::Command::Char)) => {
-                        let value = self.read_integer(token.origin)?;
-                        Some(self.extra_character(value, token.origin)?)
-                    }
-                    Some(Primitive::Extra(command)) if command.executable() => {
-                        self.box_execution_boundary(token.origin)?;
-                        self.execute_extra(command, token, false)?;
-                        self.complete_primitive_assignment(Primitive::Extra(command))?;
+                    Primitive::Image(command) => {
+                        self.box_execution_boundary(origin)?;
+                        self.execute_image(command, origin)?;
                         continue;
                     }
-                    _ => self
-                        .character_code(token.kind)
-                        .map(|code| char::from_u32(code).expect("validated character code")),
-                };
-                if let Some(character) = character {
-                    if let Some(token) = self.emit_token(TexToken {
-                        kind: TexTokenKind::Character(character, CatCode::Other),
-                        origin: token.origin,
-                    })? {
-                        return Ok(Some(token));
+                    Primitive::Endcsname => {
+                        self.recover_extra_delimiter(primitive, origin, "unexpected \\endcsname")?;
+                        continue;
                     }
-                    continue;
-                }
-                if let Some(
-                    Primitive::Def
+                    Primitive::Stream(command) if !command.executable() => {}
+                    Primitive::Mark(command) if command.expandable() => {}
+                    Primitive::Expansion(command) if !command.internal_integer() => {}
+                    Primitive::Dimension(command) if !command.executable() => {}
+                    Primitive::Extra(command) if !command.executable() => {}
+                    Primitive::Callback(_)
+                    | Primitive::Parameter(_)
+                    | Primitive::Runtime(_)
+                    | Primitive::Page(_)
+                    | Primitive::PdfLink(_)
+                    | Primitive::PdfGraphics(_)
+                    | Primitive::Character(_)
+                    | Primitive::Stream(_)
+                    | Primitive::Font(_)
+                    | Primitive::Insertion(_)
+                    | Primitive::Mark(_)
+                    | Primitive::Hyphenation(_)
+                    | Primitive::Expansion(_)
+                    | Primitive::Dimension(_)
+                    | Primitive::Latex(_)
+                    | Primitive::Extra(_)
+                    | Primitive::Def
                     | Primitive::Gdef
                     | Primitive::Edef
                     | Primitive::Xdef
@@ -1850,57 +1740,75 @@ impl<'a> TexEngine<'a> {
                     | Primitive::Divide
                     | Primitive::Include
                     | Primitive::Makeatletter
-                    | Primitive::Makeatother,
-                ) = self.primitive_meaning(token.kind)
-                {
-                    let primitive = self
-                        .primitive_meaning(token.kind)
-                        .expect("matched primitive");
-                    self.execute_primitive(primitive, token, false)?;
-                    if keep_groups {
-                        let group = match primitive {
-                            Primitive::Begingroup => Some("begingroup"),
-                            Primitive::Endgroup => Some("endgroup"),
-                            _ => None,
-                        };
-                        if let Some(name) = group {
-                            return Ok(Some(TexToken {
-                                kind: TexTokenKind::Control(self.intern(name)),
-                                origin: token.origin,
-                            }));
+                    | Primitive::Makeatother => {
+                        if matches!(
+                            primitive,
+                            Primitive::Runtime(runtime::Command::End | runtime::Command::Dump)
+                        ) {
+                            if let Some(recovery) = self.runtime.active_error_recovery()
+                                && matches!(
+                                    self.semantic_mode(),
+                                    boxes::SemanticMode::InternalVertical
+                                )
+                            {
+                                self.report_illegal_mode(token, recovery)?;
+                                continue;
+                            }
+                            self.runtime.stop_token = Some(token);
                         }
+                        self.execute_primitive(primitive, token, false)?;
+                        if keep_groups {
+                            let group = match primitive {
+                                Primitive::Begingroup => Some("begingroup"),
+                                Primitive::Endgroup => Some("endgroup"),
+                                _ => None,
+                            };
+                            if let Some(name) = group {
+                                return Ok(Some(TexToken {
+                                    kind: TexTokenKind::Control(self.intern(name)),
+                                    origin,
+                                }));
+                            }
+                        }
+                        continue;
                     }
+                    _ => {}
+                },
+                Dispatch::MathCharacter(value) => output.kind = TexTokenKind::MathCharacter(value),
+                Dispatch::CharacterCode(code) => {
+                    output.kind = TexTokenKind::Character(
+                        char::from_u32(code).expect("validated character code"),
+                        CatCode::Other,
+                    );
+                }
+                Dispatch::Font(id) => {
+                    self.box_execution_boundary(origin)?;
+                    self.select_font(id, false, origin)?;
+                    self.complete_font_assignment()?;
                     continue;
                 }
-                if let Some(index) = self.count_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.assign_count(index, false, token.origin)?;
+                Dispatch::CountRegister(index) => {
+                    self.box_execution_boundary(origin)?;
+                    self.assign_count(index, false, origin)?;
                     self.complete_assignment()?;
                     continue;
                 }
-                if let Some(index) = self.tok_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
+                Dispatch::TokenRegister(index) => {
+                    self.box_execution_boundary(origin)?;
                     self.assign_toks(index, false, token)?;
                     self.complete_assignment()?;
                     continue;
                 }
-                if let Some((kind, index)) = self.measurement_meaning(token.kind) {
-                    self.box_execution_boundary(token.origin)?;
-                    self.assign_measurement(kind, index, false, token.origin)?;
+                Dispatch::MeasurementRegister(kind, index) => {
+                    self.box_execution_boundary(origin)?;
+                    self.assign_measurement(kind, index, false, origin)?;
                     self.complete_assignment()?;
                     continue;
                 }
-                if self.primitive_meaning(token.kind) == Some(Primitive::Endcsname) {
-                    self.recover_extra_delimiter(
-                        Primitive::Endcsname,
-                        token.origin,
-                        "unexpected \\endcsname",
-                    )?;
-                    continue;
-                }
+                Dispatch::Emit | Dispatch::Frozen => {}
             }
             if (!frozen || keep_groups)
-                && let TexTokenKind::Control(id) = token.kind
+                && let TexTokenKind::Control(id) = output.kind
             {
                 let name = self.name(id);
                 // Group markers were returned by execution above. An unresolved
@@ -1917,7 +1825,7 @@ impl<'a> TexEngine<'a> {
                         .error(token.origin, format!("unsupported TeX primitive \\{name}")));
                 }
             }
-            if let Some(token) = self.emit_token(token)? {
+            if let Some(token) = self.emit_token(output)? {
                 return Ok(Some(token));
             }
         }
@@ -2569,13 +2477,15 @@ impl<'a> TexEngine<'a> {
             && self.expand_after_depth == 0
     }
     fn next_expanded_token(&mut self) -> Result<Option<(TexToken, bool)>, Box<CompileError>> {
-        self.next_expanded_token_in(ExpansionMode::Normal)
+        Ok(self
+            .next_expanded_token_in(ExpansionMode::Normal)?
+            .map(|(token, action)| (token, matches!(action, Dispatch::Frozen))))
     }
 
     fn next_expanded_token_in(
         &mut self,
         mode: ExpansionMode,
-    ) -> Result<Option<(TexToken, bool)>, Box<CompileError>> {
+    ) -> Result<Option<(TexToken, Dispatch)>, Box<CompileError>> {
         if self.expanded_token_depth >= MAX_EXPANSION_DEPTH {
             let at = self.source_base + self.cursor;
             return Err(self
@@ -2605,42 +2515,46 @@ impl<'a> TexEngine<'a> {
     fn next_expanded_token_inner(
         &mut self,
         mode: ExpansionMode,
-    ) -> Result<Option<(TexToken, bool)>, Box<CompileError>> {
+    ) -> Result<Option<(TexToken, Dispatch)>, Box<CompileError>> {
         loop {
             let Some(token) = self.next_raw()? else {
                 return Ok(None);
             };
             if self.raw_frozen || self.raw_noexpand {
-                return Ok(Some((token, true)));
+                return Ok(Some((token, Dispatch::Frozen)));
             }
             let key = match token.kind {
-                TexTokenKind::Control(id) => Some(Key::Control(id)),
-                TexTokenKind::Active(ch) => Some(Key::Active(ch)),
-                _ => None,
-            };
-            let Some(key) = key else {
-                return Ok(Some((token, false)));
+                TexTokenKind::Control(id) => Key::Control(id),
+                TexTokenKind::Active(ch) => Key::Active(ch),
+                TexTokenKind::Font(id) => return Ok(Some((token, Dispatch::Font(id)))),
+                TexTokenKind::MathCharacter(code) => {
+                    return Ok(Some((token, Dispatch::MathCharacter(code))));
+                }
+                _ => return Ok(Some((token, Dispatch::Emit))),
             };
             if self.command_trace >= TraceLevel::Expansion {
                 self.trace_expansion(token, false)?;
             }
-            match self.bindings.get(&key).cloned() {
-                None | Some(Meaning::Undefined)
-                    if self.recover_undefined_control(token.origin)? => {}
+            match self.bindings.get(&key) {
+                None | Some(Meaning::Undefined) => {
+                    if !self.recover_undefined_control(token.origin)? {
+                        return Ok(Some((token, Dispatch::Emit)));
+                    }
+                }
                 Some(Meaning::Macro(definition)) => {
                     if definition.protected
                         && (mode == ExpansionMode::StopAtProtected
                             || self.collecting_definition_tokens())
                     {
-                        return Ok(Some((token, true)));
+                        return Ok(Some((token, Dispatch::Frozen)));
                     }
-                    self.expand(key, token.origin, definition)?;
+                    self.expand(key, token.origin, Rc::clone(definition))?;
                 }
-                Some(Meaning::Token(kind)) => {
+                Some(&Meaning::Token(kind)) => {
                     // Saved token lists retain the control token so later
                     // rebinding remains visible.
                     if self.collecting_definition_tokens() {
-                        return Ok(Some((token, true)));
+                        return Ok(Some((token, Dispatch::Frozen)));
                     }
                     self.converted_alias = Some((token, kind));
                     return Ok(Some((
@@ -2648,62 +2562,67 @@ impl<'a> TexEngine<'a> {
                             kind,
                             origin: token.origin,
                         },
-                        true,
+                        Dispatch::Frozen,
                     )));
                 }
-                Some(Meaning::Primitive(Primitive::Noexpand)) => {
+                Some(&Meaning::Primitive(Primitive::Noexpand)) => {
                     self.push_noexpand(token.origin)?;
                 }
-                Some(Meaning::Primitive(Primitive::Expandafter)) => {
+                Some(&Meaning::Primitive(Primitive::Expandafter)) => {
                     self.expand_after(token.origin)?
                 }
-                Some(Meaning::Primitive(Primitive::Csname)) => {
+                Some(&Meaning::Primitive(Primitive::Csname)) => {
                     let result = self.scan_csname(token.origin)?;
                     self.push_backed_token(result)?;
                 }
-                Some(Meaning::Primitive(Primitive::Unless)) => {
+                Some(&Meaning::Primitive(Primitive::Unless)) => {
                     self.start_unless_conditional(token.origin)?
                 }
-                Some(Meaning::Primitive(Primitive::Runtime(command))) if command.expandable() => {
+                Some(&Meaning::Primitive(Primitive::Runtime(command))) if command.expandable() => {
                     self.expand_runtime(command, token.origin)?
                 }
-                Some(Meaning::Primitive(Primitive::Utility(command))) => {
+                Some(&Meaning::Primitive(Primitive::Utility(command))) => {
                     self.expand_utility(command, token.origin)?
                 }
-                Some(Meaning::Primitive(Primitive::Mark(command))) if command.expandable() => {
+                Some(&Meaning::Primitive(Primitive::Mark(command))) if command.expandable() => {
                     self.expand_mark(command, token.origin)?
                 }
-                Some(Meaning::Primitive(alignments::END_TEMPLATE)) => {
-                    return Ok(Some((self.expanded_alignment_end(token.origin)?, false)));
+                Some(&Meaning::Primitive(alignments::END_TEMPLATE)) => {
+                    return Ok(Some((
+                        self.expanded_alignment_end(token.origin)?,
+                        Dispatch::Primitive(alignments::ENDV),
+                    )));
                 }
-                Some(Meaning::Primitive(Primitive::The)) => {
+                Some(&Meaning::Primitive(Primitive::The)) => {
                     self.expand_the(token.origin)?;
                 }
-                Some(Meaning::Primitive(Primitive::Latex(command))) if command.expandable() => {
+                Some(&Meaning::Primitive(Primitive::Latex(command))) if command.expandable() => {
                     self.execute_latex(command, token.origin)?;
                 }
-                Some(Meaning::Primitive(Primitive::Extra(command))) if command.expandable() => {
+                Some(&Meaning::Primitive(Primitive::Extra(command))) if command.expandable() => {
                     self.expand_extra(command, token.origin)?;
                 }
-                Some(Meaning::Primitive(Primitive::Expansion(command))) if command.expandable() => {
+                Some(&Meaning::Primitive(Primitive::Expansion(command)))
+                    if command.expandable() =>
+                {
                     self.expand_conversion(command, token.origin)?
                 }
-                Some(Meaning::Primitive(Primitive::Font(command))) if command.expandable() => {
+                Some(&Meaning::Primitive(Primitive::Font(command))) if command.expandable() => {
                     self.expand_fontname(token.origin)?
                 }
-                Some(Meaning::Primitive(Primitive::Number)) => {
+                Some(&Meaning::Primitive(Primitive::Number)) => {
                     self.expand_number(token.origin)?;
                 }
-                Some(Meaning::Primitive(Primitive::Input)) => self.expand_input(token)?,
-                Some(Meaning::Primitive(Primitive::Endinput)) => self.end_input(),
-                Some(Meaning::Primitive(Primitive::Scantokens)) => {
+                Some(&Meaning::Primitive(Primitive::Input)) => self.expand_input(token)?,
+                Some(&Meaning::Primitive(Primitive::Endinput)) => self.end_input(),
+                Some(&Meaning::Primitive(Primitive::Scantokens)) => {
                     self.expand_scantokens(token.origin)?
                 }
-                Some(Meaning::Primitive(primitive)) if conditionals::boolean_test(primitive) => {
+                Some(&Meaning::Primitive(primitive)) if conditionals::boolean_test(primitive) => {
                     self.start_conditional(primitive, token.origin)?
                 }
-                Some(Meaning::Primitive(Primitive::Ifcase)) => self.start_case(token.origin)?,
-                Some(Meaning::Primitive(
+                Some(&Meaning::Primitive(Primitive::Ifcase)) => self.start_case(token.origin)?,
+                Some(&Meaning::Primitive(
                     delimiter @ (Primitive::Or | Primitive::Else | Primitive::Fi),
                 )) => {
                     if let Some(relax) = self.expand_conditional_delimiter(delimiter, token)? {
@@ -2711,11 +2630,28 @@ impl<'a> TexEngine<'a> {
                         // scanner backs it up, the next read gets its own context.
                         self.diagnostic_frame = None;
                         self.diagnostic_backup = Some(SingleTokenContext::Inserted(relax));
-                        return Ok(Some((relax, false)));
+                        return Ok(Some((relax, Dispatch::Primitive(Primitive::Relax))));
                     }
                 }
-                Some(Meaning::Primitive(Primitive::Endcsname)) => return Ok(Some((token, false))),
-                _ => return Ok(Some((token, false))),
+                Some(&Meaning::Primitive(command)) => {
+                    return Ok(Some((token, Dispatch::Primitive(command))));
+                }
+                Some(&Meaning::MathCharacter(value)) => {
+                    return Ok(Some((token, Dispatch::MathCharacter(value))));
+                }
+                Some(&Meaning::CharacterCode(code)) => {
+                    return Ok(Some((token, Dispatch::CharacterCode(code))));
+                }
+                Some(&Meaning::Font(id)) => return Ok(Some((token, Dispatch::Font(id)))),
+                Some(&Meaning::CountRegister(index)) => {
+                    return Ok(Some((token, Dispatch::CountRegister(index))));
+                }
+                Some(&Meaning::TokenRegister(index)) => {
+                    return Ok(Some((token, Dispatch::TokenRegister(index))));
+                }
+                Some(&Meaning::MeasurementRegister(kind, index)) => {
+                    return Ok(Some((token, Dispatch::MeasurementRegister(kind, index))));
+                }
             }
         }
     }
