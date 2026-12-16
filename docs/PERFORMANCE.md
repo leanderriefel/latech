@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native format decode and validation on 2026-12-16
+
+The native v6 format decoder now reduces per-value overhead, reads format
+payloads with bounded reused buffers, speeds binding reconstruction and
+checksum scanning, and trims trace/format decode allocations while preserving
+exact checksum/acceptance checks, allocation limits, malformed-origin
+rejection and wire bytes. The accepted change is `603f26e`, merged as `6118be5`.
+
+On alternating pinned release pairs: stock format decode fell 63.86→52.77 ms
+(19/19, median paired -16.6%), stock CLI replay 98.54→85.39 ms (19/19,
+-12.33%), bindings reconstruction 24.91→17.30 ms (15/15), checksum
+6.59→5.80 ms (12/15), plain decode 1.38→1.29 ms (16/19) and source-PDF load
+170.46→162.44 ms (8/11, overlapping ranges). Cumulative allocation requests
+fell 90.79→80.64 MB; peak CLI RSS rose 288 KiB. Six new regression tests cover
+envelope limits, malformed/truncated payloads and round-trip identity;
+differential checks matched 1,663 lines including 1,486 rejection diagnostics,
+all format round-trips, PDFs, AUX files, output streams, rendered pixels and
+24 local conformance outcomes matched. Tiny formats showed inconclusive gains
+and about 1 µs higher job setup; bounded file reads, binding/trace packing and
+checksum remain the main costs. Linux release results; full upstream
+conformance was not rerun for this change.
+
 ## Layout word-shaping and paragraph scratch reuse on 2026-12-16
 
 Box word shaping and paragraph line breaking now reuse per-job scratch
