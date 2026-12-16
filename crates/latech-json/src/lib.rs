@@ -174,17 +174,158 @@ impl std::error::Error for JsonError {}
 
 /// A validated, exact JSON number lexeme. Equality compares lexemes, not their
 /// mathematical values: `1`, `1.0`, and `1e0` are distinct representations.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Number(String);
+#[derive(Clone)]
+pub struct Number(NumberRepr);
+
+const INLINE_NUMBER_BYTES: usize = 15;
+
+#[derive(Clone)]
+enum NumberRepr {
+    Inline {
+        bytes: [u8; INLINE_NUMBER_BYTES],
+        len: u8,
+    },
+    Heap(String),
+}
+
+#[inline(always)]
+fn inline_number(bytes: &[u8]) -> [u8; INLINE_NUMBER_BYTES] {
+    let mut out = [0u8; INLINE_NUMBER_BYTES];
+    if bytes.len() >= 8 {
+        let head: [u8; 8] = bytes[..8].try_into().unwrap();
+        out[..8].copy_from_slice(&head);
+        match &bytes[8..] {
+            [] => {}
+            [a] => out[8] = *a,
+            [a, b] => {
+                out[8] = *a;
+                out[9] = *b;
+            }
+            [a, b, c] => {
+                out[8] = *a;
+                out[9] = *b;
+                out[10] = *c;
+            }
+            [a, b, c, d] => {
+                out[8] = *a;
+                out[9] = *b;
+                out[10] = *c;
+                out[11] = *d;
+            }
+            [a, b, c, d, e] => {
+                out[8] = *a;
+                out[9] = *b;
+                out[10] = *c;
+                out[11] = *d;
+                out[12] = *e;
+            }
+            [a, b, c, d, e, f] => {
+                out[8] = *a;
+                out[9] = *b;
+                out[10] = *c;
+                out[11] = *d;
+                out[12] = *e;
+                out[13] = *f;
+            }
+            [a, b, c, d, e, f, g] => {
+                out[8] = *a;
+                out[9] = *b;
+                out[10] = *c;
+                out[11] = *d;
+                out[12] = *e;
+                out[13] = *f;
+                out[14] = *g;
+            }
+            _ => unreachable!("bounded inline number length"),
+        }
+    } else {
+        match bytes {
+            [] => {}
+            [a] => out[0] = *a,
+            [a, b] => {
+                out[0] = *a;
+                out[1] = *b;
+            }
+            [a, b, c] => {
+                out[0] = *a;
+                out[1] = *b;
+                out[2] = *c;
+            }
+            [a, b, c, d] => {
+                out[0] = *a;
+                out[1] = *b;
+                out[2] = *c;
+                out[3] = *d;
+            }
+            [a, b, c, d, e] => {
+                out[0] = *a;
+                out[1] = *b;
+                out[2] = *c;
+                out[3] = *d;
+                out[4] = *e;
+            }
+            [a, b, c, d, e, f] => {
+                out[0] = *a;
+                out[1] = *b;
+                out[2] = *c;
+                out[3] = *d;
+                out[4] = *e;
+                out[5] = *f;
+            }
+            [a, b, c, d, e, f, g] => {
+                out[0] = *a;
+                out[1] = *b;
+                out[2] = *c;
+                out[3] = *d;
+                out[4] = *e;
+                out[5] = *f;
+                out[6] = *g;
+            }
+            _ => unreachable!("bounded inline number length"),
+        }
+    }
+    out
+}
 
 impl Number {
+    fn from_text(text: &str, offset: usize) -> Result<Self, JsonError> {
+        let bytes = text.as_bytes();
+        if bytes.len() <= INLINE_NUMBER_BYTES {
+            Ok(Self(NumberRepr::Inline {
+                bytes: inline_number(bytes),
+                len: bytes.len() as u8,
+            }))
+        } else {
+            Ok(Self(NumberRepr::Heap(copy_string(text, offset)?)))
+        }
+    }
+
+    fn from_bounded_text(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        if bytes.len() <= INLINE_NUMBER_BYTES {
+            Self(NumberRepr::Inline {
+                bytes: inline_number(bytes),
+                len: bytes.len() as u8,
+            })
+        } else {
+            Self(NumberRepr::Heap(text.to_owned()))
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            NumberRepr::Inline { bytes, len } => &bytes[..usize::from(*len)],
+            NumberRepr::Heap(text) => text.as_bytes(),
+        }
+    }
+
     /// Accepts exactly one number, with no surrounding whitespace.
     pub fn from_lexeme(text: &str) -> Result<Self, JsonError> {
         let end = number_end(text.as_bytes(), 0)?;
         if end != text.len() {
             return Err(JsonError::new(JsonErrorKind::InvalidNumber, end));
         }
-        Ok(Self(copy_string(text, 0)?))
+        Self::from_text(text, 0)
     }
 
     /// Formats a finite binary64 value using Rust's round-trippable number
@@ -201,16 +342,21 @@ impl Number {
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            NumberRepr::Inline { bytes, len } => {
+                std::str::from_utf8(&bytes[..usize::from(*len)]).expect("validated number lexeme")
+            }
+            NumberRepr::Heap(text) => text,
+        }
     }
 
     pub fn as_i64(&self) -> Option<i64> {
-        self.0.parse().ok()
+        self.as_str().parse().ok()
     }
 
     /// A minus sign, including the lexeme `-0`, is rejected for unsigned access.
     pub fn as_u64(&self) -> Option<u64> {
-        self.0.parse().ok()
+        self.as_str().parse().ok()
     }
 
     pub fn as_i32(&self) -> Option<i32> {
@@ -224,16 +370,27 @@ impl Number {
     /// Approximate binary64 conversion; may round or underflow. Integral IDs
     /// should use the checked integer accessors instead.
     pub fn as_f64(&self) -> Option<f64> {
-        self.0.parse::<f64>().ok().filter(|value| value.is_finite())
+        self.as_str()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
     }
 }
 
 // A bounded stack sink keeps floating-point formatting allocation-free until
 // its complete, validated lexeme can be reserved through the fallible API.
-#[derive(Default)]
 struct NumberText {
-    bytes: [u8; 32],
+    bytes: [u8; 48],
     len: usize,
+}
+
+impl Default for NumberText {
+    fn default() -> Self {
+        Self {
+            bytes: [0; 48],
+            len: 0,
+        }
+    }
 }
 
 impl Write for NumberText {
@@ -243,6 +400,20 @@ impl Write for NumberText {
         target.copy_from_slice(text.as_bytes());
         self.len = end;
         Ok(())
+    }
+}
+
+impl PartialEq for Number {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for Number {}
+
+impl fmt::Debug for Number {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_tuple("Number").field(&self.as_str()).finish()
     }
 }
 
@@ -537,7 +708,11 @@ macro_rules! integer_conversions {
     ($($ty:ty),* $(,)?) => {$(
         impl From<$ty> for Number {
             fn from(value: $ty) -> Self {
-                Self(value.to_string())
+                let mut text = NumberText::default();
+                write!(text, "{value}").expect("bounded integer formatting");
+                let text = std::str::from_utf8(&text.bytes[..text.len])
+                    .expect("integer formatting is ASCII");
+                Self::from_bounded_text(text)
             }
         }
         impl From<$ty> for Value {
@@ -686,25 +861,48 @@ impl Parser<'_> {
     fn value(&mut self, depth: usize) -> Result<Value, JsonError> {
         self.node()?;
         match self.peek() {
-            Some(b'n') => self.literal(b"null", Value::Null),
-            Some(b't') => self.literal(b"true", Value::Bool(true)),
-            Some(b'f') => self.literal(b"false", Value::Bool(false)),
+            Some(b'n') => {
+                self.literal(b"null")?;
+                Ok(Value::Null)
+            }
+            Some(b't') => {
+                self.literal(b"true")?;
+                Ok(Value::Bool(true))
+            }
+            Some(b'f') => {
+                self.literal(b"false")?;
+                Ok(Value::Bool(false))
+            }
             Some(b'"') => self.string().map(Value::String),
             Some(b'[') => self.array(depth + 1),
             Some(b'{') => self.object(depth + 1),
-            Some(b'-' | b'0'..=b'9') => {
-                let start = self.cursor;
-                self.cursor = number_end(self.input.as_bytes(), start)?;
-                let text = &self.input[start..self.cursor];
-                self.allocation.charge(text.len(), start)?;
-                Ok(Value::Number(Number(copy_string(text, start)?)))
-            }
+            Some(b'-' | b'0'..=b'9') => self.number(),
             None => Err(JsonError::new(JsonErrorKind::UnexpectedEnd, self.cursor)),
             _ => Err(JsonError::new(JsonErrorKind::UnexpectedToken, self.cursor)),
         }
     }
 
-    fn literal(&mut self, text: &[u8], value: Value) -> Result<Value, JsonError> {
+    #[inline(always)]
+    fn number(&mut self) -> Result<Value, JsonError> {
+        let start = self.cursor;
+        let input = self.input.as_bytes();
+        let end = number_end(input, start)?;
+        self.cursor = end;
+        let bytes = &input[start..end];
+        self.allocation.charge(bytes.len(), start)?;
+        let number = if bytes.len() <= INLINE_NUMBER_BYTES {
+            Number(NumberRepr::Inline {
+                bytes: inline_number(bytes),
+                len: bytes.len() as u8,
+            })
+        } else {
+            let text = &self.input[start..end];
+            Number(NumberRepr::Heap(copy_string(text, start)?))
+        };
+        Ok(Value::Number(number))
+    }
+
+    fn literal(&mut self, text: &[u8]) -> Result<(), JsonError> {
         for &expected in text {
             match self.peek() {
                 Some(actual) if actual == expected => self.cursor += 1,
@@ -712,29 +910,70 @@ impl Parser<'_> {
                 _ => return Err(JsonError::new(JsonErrorKind::UnexpectedToken, self.cursor)),
             }
         }
-        Ok(value)
+        Ok(())
     }
 
     fn string(&mut self) -> Result<String, JsonError> {
         let start = self.cursor;
-        let mut decoded = 0usize;
+        let input = self.input;
+        let bytes = input.as_bytes();
         let remaining = self.limits.max_string_bytes - self.string_bytes;
-        let end = walk_string(self.input, start, |part| {
-            decoded = decoded
-                .checked_add(part.len())
-                .filter(|length| *length <= remaining)
-                .ok_or_else(|| JsonError::new(JsonErrorKind::StringLimit, start))?;
-            Ok(())
-        })?;
+        let mut decoded = 0usize;
+        let mut cursor = start + 1;
+        let mut raw_start = cursor;
+        let mut escaped = false;
+        let end;
+        loop {
+            cursor = scan_plain(bytes, cursor);
+            match bytes.get(cursor) {
+                Some(b'"') => {
+                    add_decoded(&mut decoded, cursor - raw_start, remaining, start)?;
+                    end = cursor + 1;
+                    break;
+                }
+                Some(b'\\') => {
+                    add_decoded(&mut decoded, cursor - raw_start, remaining, start)?;
+                    let (value, next) = escape(bytes, cursor)?;
+                    add_decoded(&mut decoded, value.len_utf8(), remaining, start)?;
+                    cursor = next;
+                    raw_start = cursor;
+                    escaped = true;
+                }
+                Some(0..=0x1f) => {
+                    return Err(JsonError::new(JsonErrorKind::UnescapedControl, cursor));
+                }
+                Some(_) => unreachable!("scan_plain stops at string delimiters or controls"),
+                None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, cursor)),
+            }
+        }
         self.allocation.charge(decoded, start)?;
         let mut result = String::new();
         result
             .try_reserve_exact(decoded)
             .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, start))?;
-        walk_string(self.input, start, |part| {
-            result.push_str(part);
-            Ok(())
-        })?;
+        if escaped {
+            let mut cursor = start + 1;
+            let mut raw_start = cursor;
+            loop {
+                cursor = scan_plain(bytes, cursor);
+                match bytes.get(cursor) {
+                    Some(b'"') => {
+                        result.push_str(&input[raw_start..cursor]);
+                        break;
+                    }
+                    Some(b'\\') => {
+                        result.push_str(&input[raw_start..cursor]);
+                        let (value, next) = escape(bytes, cursor)?;
+                        result.push(value);
+                        cursor = next;
+                        raw_start = cursor;
+                    }
+                    _ => unreachable!("validated string"),
+                }
+            }
+        } else {
+            result.push_str(&input[start + 1..end - 1]);
+        }
         self.string_bytes += decoded;
         self.cursor = end;
         Ok(result)
@@ -758,7 +997,17 @@ impl Parser<'_> {
                 self.limits.max_array_elements.min(self.limits.max_nodes),
                 self.cursor,
             )?;
-            values.push(self.value(depth)?);
+            match self.peek() {
+                Some(b'-' | b'0'..=b'9') => {
+                    self.node()?;
+                    values.push(self.number()?);
+                }
+                Some(b'"') => {
+                    self.node()?;
+                    values.push(Value::String(self.string()?));
+                }
+                _ => values.push(self.value(depth)?),
+            }
             self.whitespace();
             match self.peek() {
                 Some(b']') => {
@@ -831,6 +1080,7 @@ impl Parser<'_> {
     }
 }
 
+#[inline(always)]
 fn number_end(input: &[u8], start: usize) -> Result<usize, JsonError> {
     let mut cursor = start;
     if input.get(cursor) == Some(&b'-') {
@@ -844,16 +1094,12 @@ fn number_end(input: &[u8], start: usize) -> Result<usize, JsonError> {
             }
         }
         Some(b'1'..=b'9') => {
-            cursor += 1;
-            while matches!(input.get(cursor), Some(b'0'..=b'9')) {
-                cursor += 1;
-            }
+            cursor = skip_digits(input, cursor + 1);
         }
         _ => return Err(JsonError::new(JsonErrorKind::InvalidNumber, cursor)),
     }
     if input.get(cursor) == Some(&b'.') {
-        cursor += 1;
-        cursor = required_digits(input, cursor)?;
+        cursor = required_digits(input, cursor + 1)?;
     }
     if matches!(input.get(cursor), Some(b'e' | b'E')) {
         cursor += 1;
@@ -865,47 +1111,73 @@ fn number_end(input: &[u8], start: usize) -> Result<usize, JsonError> {
     Ok(cursor)
 }
 
-fn required_digits(input: &[u8], mut cursor: usize) -> Result<usize, JsonError> {
-    if !matches!(input.get(cursor), Some(b'0'..=b'9')) {
-        return Err(JsonError::new(JsonErrorKind::InvalidNumber, cursor));
-    }
-    while matches!(input.get(cursor), Some(b'0'..=b'9')) {
-        cursor += 1;
-    }
-    Ok(cursor)
-}
-
-// Walks a string without allocating. Raw runs are on valid UTF-8 boundaries:
-// the parser validated the entire input, and run endpoints are ASCII bytes.
-fn walk_string(
-    input: &str,
-    start: usize,
-    mut part: impl FnMut(&str) -> Result<(), JsonError>,
-) -> Result<usize, JsonError> {
-    let bytes = input.as_bytes();
-    let mut cursor = start + 1;
-    let mut raw_start = cursor;
-    loop {
-        match bytes.get(cursor) {
-            Some(b'"') => {
-                part(&input[raw_start..cursor])?;
-                return Ok(cursor + 1);
+#[inline]
+fn skip_digits(input: &[u8], start: usize) -> usize {
+    let mut cursor = start;
+    if let Some(tail) = input.get(start..) {
+        for &byte in tail {
+            if !byte.is_ascii_digit() {
+                break;
             }
-            Some(b'\\') => {
-                part(&input[raw_start..cursor])?;
-                let (value, end) = escape(bytes, cursor)?;
-                let mut buffer = [0; 4];
-                part(value.encode_utf8(&mut buffer))?;
-                cursor = end;
-                raw_start = cursor;
-            }
-            Some(0..=0x1f) => {
-                return Err(JsonError::new(JsonErrorKind::UnescapedControl, cursor));
-            }
-            Some(_) => cursor += 1,
-            None => return Err(JsonError::new(JsonErrorKind::UnexpectedEnd, cursor)),
+            cursor += 1;
         }
     }
+    cursor
+}
+
+fn required_digits(input: &[u8], cursor: usize) -> Result<usize, JsonError> {
+    match input.get(cursor) {
+        Some(b'0'..=b'9') => Ok(skip_digits(input, cursor + 1)),
+        _ => Err(JsonError::new(JsonErrorKind::InvalidNumber, cursor)),
+    }
+}
+
+// Finds the next quote, backslash, or control byte without touching every byte
+// separately. Raw runs end on valid UTF-8 boundaries because the delimiters are
+// ASCII and the parser validated the whole input.
+#[inline]
+fn scan_plain(bytes: &[u8], start: usize) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const QUOTE: u64 = 0x2222_2222_2222_2222;
+    const BACKSLASH: u64 = 0x5c5c_5c5c_5c5c_5c5c;
+    let mut cursor = start;
+    let len = bytes.len();
+    while len - cursor >= 8 {
+        let word = u64::from_le_bytes(bytes[cursor..cursor + 8].try_into().unwrap());
+        let below_control = !(word | HIGH).wrapping_sub(0x2020_2020_2020_2020) & !word & HIGH;
+        let quote = word ^ QUOTE;
+        let quote = quote.wrapping_sub(LOW) & !quote & HIGH;
+        let slash = word ^ BACKSLASH;
+        let slash = slash.wrapping_sub(LOW) & !slash & HIGH;
+        let mask = below_control | quote | slash;
+        if mask != 0 {
+            return cursor + (mask.trailing_zeros() as usize >> 3);
+        }
+        cursor += 8;
+    }
+    while cursor < len {
+        let byte = bytes[cursor];
+        if byte == b'"' || byte == b'\\' || byte < 0x20 {
+            break;
+        }
+        cursor += 1;
+    }
+    cursor
+}
+
+#[inline]
+fn add_decoded(
+    decoded: &mut usize,
+    length: usize,
+    remaining: usize,
+    start: usize,
+) -> Result<(), JsonError> {
+    *decoded = decoded
+        .checked_add(length)
+        .filter(|total| *total <= remaining)
+        .ok_or_else(|| JsonError::new(JsonErrorKind::StringLimit, start))?;
+    Ok(())
 }
 
 fn escape(input: &[u8], start: usize) -> Result<(char, usize), JsonError> {
@@ -980,16 +1252,15 @@ pub fn serialize(value: &Value, limit: OutputLimit) -> Result<Vec<u8>, JsonError
     output
         .try_reserve_exact(measure.bytes)
         .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, 0))?;
-    let mut sink = Output {
-        bytes: &mut output,
-        limit: measure.bytes,
-    };
+    let mut sink = Output { bytes: &mut output };
     emit_value(value, 0, &mut sink)?;
     Ok(output)
 }
 
 trait Sink {
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError>;
+    fn byte(&mut self, byte: u8) -> Result<(), JsonError>;
+    fn number_item(&mut self, bytes: &[u8], comma: bool) -> Result<(), JsonError>;
     fn node(&mut self) -> Result<(), JsonError>;
     fn depth(&self, depth: usize) -> Result<(), JsonError>;
 }
@@ -1001,6 +1272,7 @@ struct Measure {
 }
 
 impl Sink for Measure {
+    #[inline]
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError> {
         self.bytes = self
             .bytes
@@ -1010,6 +1282,26 @@ impl Sink for Measure {
         Ok(())
     }
 
+    #[inline]
+    fn byte(&mut self, _byte: u8) -> Result<(), JsonError> {
+        self.bytes = self
+            .bytes
+            .checked_add(1)
+            .filter(|total| *total <= self.limit.max_bytes)
+            .ok_or_else(|| JsonError::new(JsonErrorKind::OutputLimit, 0))?;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn number_item(&mut self, bytes: &[u8], comma: bool) -> Result<(), JsonError> {
+        if comma {
+            self.byte(b',')?;
+        }
+        self.node()?;
+        self.bytes(bytes)
+    }
+
+    #[inline]
     fn node(&mut self) -> Result<(), JsonError> {
         if self.nodes >= self.limit.max_nodes {
             return Err(JsonError::new(JsonErrorKind::NodeLimit, 0));
@@ -1018,6 +1310,7 @@ impl Sink for Measure {
         Ok(())
     }
 
+    #[inline]
     fn depth(&self, depth: usize) -> Result<(), JsonError> {
         if depth > self.limit.max_depth {
             return Err(JsonError::new(JsonErrorKind::DepthLimit, 0));
@@ -1028,28 +1321,85 @@ impl Sink for Measure {
 
 struct Output<'a> {
     bytes: &'a mut Vec<u8>,
-    limit: usize,
 }
 
 impl Sink for Output<'_> {
+    #[inline]
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError> {
-        let end = self
-            .bytes
-            .len()
-            .checked_add(bytes.len())
-            .filter(|end| *end <= self.limit)
-            .ok_or_else(|| JsonError::new(JsonErrorKind::OutputLimit, 0))?;
-        if end > self.bytes.capacity() {
-            return Err(JsonError::new(JsonErrorKind::AllocationLimit, 0));
+        // The measure pass already proved the exact total fits max_bytes and
+        // the reserved capacity, and both passes traverse the same immutable value.
+        match bytes {
+            [] => {}
+            [a] => self.bytes.extend_from_slice(&[*a]),
+            [a, b] => self.bytes.extend_from_slice(&[*a, *b]),
+            [a, b, c] => self.bytes.extend_from_slice(&[*a, *b, *c]),
+            [a, b, c, d] => self.bytes.extend_from_slice(&[*a, *b, *c, *d]),
+            [a, b, c, d, e] => self.bytes.extend_from_slice(&[*a, *b, *c, *d, *e]),
+            [a, b, c, d, e, f] => self.bytes.extend_from_slice(&[*a, *b, *c, *d, *e, *f]),
+            [a, b, c, d, e, f, g] => self.bytes.extend_from_slice(&[*a, *b, *c, *d, *e, *f, *g]),
+            [a, b, c, d, e, f, g, h] => self
+                .bytes
+                .extend_from_slice(&[*a, *b, *c, *d, *e, *f, *g, *h]),
+            _ => self.bytes.extend_from_slice(bytes),
         }
-        self.bytes.extend_from_slice(bytes);
         Ok(())
     }
 
+    #[inline]
+    fn byte(&mut self, byte: u8) -> Result<(), JsonError> {
+        self.bytes.push(byte);
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn number_item(&mut self, bytes: &[u8], comma: bool) -> Result<(), JsonError> {
+        if comma {
+            match bytes {
+                [a] => self.bytes.extend_from_slice(&[b',', *a]),
+                [a, b] => self.bytes.extend_from_slice(&[b',', *a, *b]),
+                [a, b, c] => self.bytes.extend_from_slice(&[b',', *a, *b, *c]),
+                [a, b, c, d] => self.bytes.extend_from_slice(&[b',', *a, *b, *c, *d]),
+                [a, b, c, d, e] => self.bytes.extend_from_slice(&[b',', *a, *b, *c, *d, *e]),
+                [a, b, c, d, e, f] => self
+                    .bytes
+                    .extend_from_slice(&[b',', *a, *b, *c, *d, *e, *f]),
+                [a, b, c, d, e, f, g] => self
+                    .bytes
+                    .extend_from_slice(&[b',', *a, *b, *c, *d, *e, *f, *g]),
+                [a, b, c, d, e, f, g, h] => self
+                    .bytes
+                    .extend_from_slice(&[b',', *a, *b, *c, *d, *e, *f, *g, *h]),
+                _ => {
+                    self.bytes.push(b',');
+                    self.bytes.extend_from_slice(bytes);
+                }
+            }
+        } else {
+            match bytes {
+                [a] => self.bytes.extend_from_slice(&[*a]),
+                [a, b] => self.bytes.extend_from_slice(&[*a, *b]),
+                [a, b, c] => self.bytes.extend_from_slice(&[*a, *b, *c]),
+                [a, b, c, d] => self.bytes.extend_from_slice(&[*a, *b, *c, *d]),
+                [a, b, c, d, e] => self.bytes.extend_from_slice(&[*a, *b, *c, *d, *e]),
+                [a, b, c, d, e, f] => self.bytes.extend_from_slice(&[*a, *b, *c, *d, *e, *f]),
+                [a, b, c, d, e, f, g] => {
+                    self.bytes.extend_from_slice(&[*a, *b, *c, *d, *e, *f, *g])
+                }
+                [a, b, c, d, e, f, g, h] => self
+                    .bytes
+                    .extend_from_slice(&[*a, *b, *c, *d, *e, *f, *g, *h]),
+                _ => self.bytes.extend_from_slice(bytes),
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
     fn node(&mut self) -> Result<(), JsonError> {
         Ok(())
     }
 
+    #[inline]
     fn depth(&self, _depth: usize) -> Result<(), JsonError> {
         Ok(())
     }
@@ -1063,69 +1413,84 @@ fn emit_value(value: &Value, depth: usize, sink: &mut impl Sink) -> Result<(), J
         Value::Null => sink.bytes(b"null"),
         Value::Bool(true) => sink.bytes(b"true"),
         Value::Bool(false) => sink.bytes(b"false"),
-        Value::Number(value) => sink.bytes(value.as_str().as_bytes()),
+        Value::Number(value) => sink.bytes(value.as_bytes()),
         Value::String(value) => emit_string(value, sink),
         Value::Array(values) => {
             sink.depth(depth + 1)?;
-            sink.bytes(b"[")?;
+            sink.byte(b'[')?;
             for (index, value) in values.iter().enumerate() {
-                if index != 0 {
-                    sink.bytes(b",")?;
+                match value {
+                    Value::Number(value) => {
+                        sink.number_item(value.as_bytes(), index != 0)?;
+                    }
+                    _ => {
+                        if index != 0 {
+                            sink.byte(b',')?;
+                        }
+                        match value {
+                            Value::String(value) => {
+                                sink.node()?;
+                                emit_string(value, sink)?;
+                            }
+                            _ => emit_value(value, depth + 1, sink)?,
+                        }
+                    }
                 }
-                emit_value(value, depth + 1, sink)?;
             }
-            sink.bytes(b"]")
+            sink.byte(b']')
         }
         Value::Object(object) => {
             sink.depth(depth + 1)?;
-            sink.bytes(b"{")?;
+            sink.byte(b'{')?;
             for (index, (name, value)) in object.iter().enumerate() {
                 if index != 0 {
-                    sink.bytes(b",")?;
+                    sink.byte(b',')?;
                 }
                 sink.node()?;
                 emit_string(name, sink)?;
-                sink.bytes(b":")?;
+                sink.byte(b':')?;
                 emit_value(value, depth + 1, sink)?;
             }
-            sink.bytes(b"}")
+            sink.byte(b'}')
         }
     }
 }
 
 fn emit_string(value: &str, sink: &mut impl Sink) -> Result<(), JsonError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    sink.bytes(b"\"")?;
+    sink.byte(b'"')?;
     let bytes = value.as_bytes();
     let mut start = 0;
-    for (cursor, &byte) in bytes.iter().enumerate() {
-        let escape: Option<&[u8]> = match byte {
-            b'"' => Some(b"\\\""),
-            b'\\' => Some(b"\\\\"),
-            b'\n' => Some(b"\\n"),
-            b'\r' => Some(b"\\r"),
-            b'\t' => Some(b"\\t"),
-            0x08 => Some(b"\\b"),
-            0x0c => Some(b"\\f"),
-            _ => None,
-        };
-        if escape.is_some() || byte < 0x20 {
-            sink.bytes(&bytes[start..cursor])?;
-            if let Some(escape) = escape {
-                sink.bytes(escape)?;
-            } else {
-                sink.bytes(&[
-                    b'\\',
-                    b'u',
-                    b'0',
-                    b'0',
-                    HEX[usize::from(byte >> 4)],
-                    HEX[usize::from(byte & 15)],
-                ])?;
-            }
-            start = cursor + 1;
+    loop {
+        let cursor = scan_plain(bytes, start);
+        if cursor == bytes.len() {
+            break;
         }
+        let byte = bytes[cursor];
+        if start != cursor {
+            sink.bytes(&bytes[start..cursor])?;
+        }
+        match byte {
+            b'"' => sink.bytes(b"\\\"")?,
+            b'\\' => sink.bytes(b"\\\\")?,
+            b'\n' => sink.bytes(b"\\n")?,
+            b'\r' => sink.bytes(b"\\r")?,
+            b'\t' => sink.bytes(b"\\t")?,
+            0x08 => sink.bytes(b"\\b")?,
+            0x0c => sink.bytes(b"\\f")?,
+            _ => sink.bytes(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[usize::from(byte >> 4)],
+                HEX[usize::from(byte & 15)],
+            ])?,
+        }
+        start = cursor + 1;
     }
-    sink.bytes(&bytes[start..])?;
-    sink.bytes(b"\"")
+    if start != bytes.len() {
+        sink.bytes(&bytes[start..])?;
+    }
+    sink.byte(b'"')
 }
