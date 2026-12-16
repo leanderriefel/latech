@@ -158,3 +158,42 @@ formatting-only change wraps `row_edges.extend` and removes its optional
 trailing argument comma; the measured runtime source remains pinned to
 `87521e3`. Executed timing-driver/helper sources are preserved separately from
 the additional thin-LTO setup helper.
+
+## WASM bootstrap reuse, 2026-12-16
+
+`TexEngine::from_source_text` now clones a thread-local copy-on-write template
+of the immutable source bootstrap names, bindings, counts, primitive labels and
+initial measurements instead of rebuilding and deduplicating them for every
+request. Each engine still gets its own runtime clock, creation date, random
+generator and mutable state. This benefits every new source engine, including
+the math renderer and WASM instance reuse.
+
+The probe used the public TypeScript API in Node 26.15.0 on Linux x86-64 with
+an AMD EPYC-Rome processor, Rust 1.92 release WASM and thin LTO. It rendered
+154 expressions: all 144 corpus expressions plus matrices, accents, text,
+macros, colors, aligned/cases environments, overbraces and limits. SVG timing
+covered complete `renderMath` output (SVG, MathML, dimensions and source map);
+raster timing covered complete 48 px/em, eight-subrow RGBA/PNG output and
+metadata. Runs used `taskset -c 7` with concurrent agents on other cores.
+
+The worker's 11 alternating baseline/candidate pairs compared `bf07139` with
+candidate `4d0dcdc`. Complete SVG median per 154-item batch fell from 197.597 ms
+(1283.099 µs/call, range 176.489–236.834 ms) to 100.235 ms (650.879 µs/call,
+range 94.247–144.128 ms), 1.97x faster with 11/11 wins. Complete raster median
+fell from 324.326 ms (2106.012 µs/call, range 291.256–347.390 ms) to 224.996 ms
+(1461.016 µs/call, range 208.228–240.783 ms), 1.44x faster with 11/11 wins.
+An independent 7-pair rerun on the merged tree measured 205.607 to 108.234 ms
+for SVG (1.90x) and 324.845 to 235.052 ms for raster (1.38x). All 154 SVG/SHA-256
+results matched (`35954b3863149e78643e8e809e9428de3da4dbe0fc76ffbfe30367695337f47e`);
+all 154 raster results matched (`0bd0c7d1305c55c26898bba42c21023a82bd2f01705f0b93ed10493f276d99a3`).
+The worker also checked 1,584 public API operations covering renderToString,
+raster dimensions/colors/subpixel rows, errors and invalid options, glyph
+rasterization, analysis and deterministic PDF/source-map bytes with exact
+matches.
+
+Remaining SVG time is dominated by WASM JSON serialization and JavaScript JSON
+parsing of the complete response, especially the source-map names array, plus
+outline decode and path formatting. Remaining raster time is dominated by
+`font_outline::outline_coverage`. Workspace formatting, Clippy, tests, WASM
+release build and TypeScript build passed. Results apply to these inputs,
+compiler flags and host; no whole-engine or cross-engine claim follows.
