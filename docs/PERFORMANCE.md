@@ -6,6 +6,35 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Parallel Type 1 program decoding on 2026-12-16
+
+PDF font preparation now decodes independent immutable Type 1 programs in a
+bounded scoped-thread pool (at most four cores, triggered at eight distinct
+programs, capped at 64 unique faces and 4 MiB of program bytes before bitmap
+or stroke fonts). Resource resolution, encoding and virtual-font dependencies,
+glyph validation, byte charges, error precedence and object allocation remain
+ordered; worker-creation failure falls back to inline decoding, and WASM
+stays sequential. The accepted change is `a469650`, merged as `6fb01ee`.
+
+Five alternating release pairs with four allowed cores (CPUs 4–7) on Linux
+x86-64 AMD EPYC-Rome measured: thermal-ring prepare 4.220→3.294 ms (5/5,
+-21.2%), paint 20.214→17.766 ms (5/5, -12.1%), publish 29.730→26.830 ms
+(5/5, -9.8%); research-paper prepare 3.356→2.939 ms (4/5, -14.8%), paint
+17.280→15.507 ms (4/5, -19.5%), publish 28.940→26.310 ms (5/5, -19.1%);
+charging-slides showed no consistent gain (six programs, below the trigger).
+A 36-font synthetic document improved prepare 9.322→7.241 ms (5/5, -26.7%)
+and isolated PDF serialization wall 30.924→25.383 ms (18/21 pairs); full
+build wall was inconclusive. Stock single-core (CPU 5) paired medians stayed
+within ±0.6%. An independent 5-pair merged-binary synthetic full-build check
+confirmed byte-identical PDF/stdout hashes (`19808ddd…`, `f530c4b4…`), while
+whole-process wall remained inconclusive (306.8→309.3 ms, 3/5 wins) because
+TeX execution dominates. Verification covered forced worker-creation failure,
+competing malformed programs, earlier glyph errors, embedded-font byte
+limits, ten page pixel/text comparisons and all workspace/frontend/conformance
+checks. The limiter is now TeX execution; the change trades multi-core CPU for
+font-stage wall time only on multi-font documents. TypeScript 5.9 hit an
+existing unrelated `BufferSource` type error; 5.8.3 passed.
+
 ## TeX Live index cache and streaming format validation on 2026-12-16
 
 The host now caches the parsed TeX Live `ls-R` directory/index structure in a
