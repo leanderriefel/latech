@@ -220,10 +220,9 @@ fn malformed_container_boundaries_are_errors_not_partial_fonts() {
         &container(clear(), b"123", trailer()),
         "requires clear text, encrypted data",
     );
-    rejected(
-        &container(clear(), cipher(), b"000\ncleartomark\n"),
-        "512 zero-padding",
-    );
+    let shorter_padding = container(clear(), cipher(), b"000\ncleartomark\n");
+    let font = Type1Font::parse_pfb(&shorter_padding).unwrap();
+    assert_eq!(font.trailer_len(), 16);
     let missing_cleartomark = replace_once(trailer(), b"cleartomark", b"(cleartomark) pop");
     rejected(
         &container(clear(), cipher(), &missing_cleartomark),

@@ -774,18 +774,14 @@ fn parse_encoding(tokens: &[Token<'_>], pos: &mut usize) -> Result<Type1Encoding
 
 fn validate_trailer(trailer: &[u8]) -> Result<(), String> {
     let mut pos = 0usize;
-    let mut zeros = 0usize;
     while let Some(byte) = trailer.get(pos) {
-        if *byte == b'0' {
-            zeros += 1;
-        } else if !whitespace(*byte) {
+        if *byte != b'0' && !whitespace(*byte) {
             break;
         }
         pos += 1;
     }
-    if zeros < 512 {
-        return Err("Type 1 PFB trailer requires at least 512 zero-padding digits".into());
-    }
+    // Real Type 1 programs predate the 512-zero padding recommendation and can
+    // contain shorter runs while still ending in a valid cleartomark trailer.
     let tokens = tokenize(&trailer[pos..])?;
     if !tokens
         .first()

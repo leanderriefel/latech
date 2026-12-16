@@ -53,7 +53,9 @@ geometry. This does not implement grid fitting.
 ## Current boundaries and verification
 
 The reader recognizes restricted real font-program dictionary constructions,
-not arbitrary executable PostScript or synthetic/hybrid fonts. Unknown or
+not arbitrary executable PostScript or synthetic/hybrid fonts. PFB trailers
+must end in `cleartomark`; shorter-than-512 zero padding is accepted because
+shipped TeX Live fonts such as `fibr84.pfb` use it. Unknown or
 multiple-master OtherSubrs, unsupported operators, malformed stacks, recursive
 composition and resource exhaustion produce explicit errors. Stroked PaintType 2
 and vertical-advance rasterization are rejected. Unusual continuation directly
