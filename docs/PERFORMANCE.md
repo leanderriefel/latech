@@ -6,6 +6,27 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Layout word-shaping and paragraph scratch reuse on 2026-12-16
+
+Box word shaping and paragraph line breaking now reuse per-job scratch
+structures with bounded retained capacity (64 KiB word-buffer cap, 256 KiB
+paragraph-buffer cap), moving glyph buffers instead of cloning and returning
+scratch state on every completion/error path. The accepted change is `8cb9f68`,
+merged as `b95544d`.
+
+Alternating pinned pairs on Linux x86-64 with Rust 1.92 release builds gave:
+allocation requests and requested bytes dropped on thermal-ring 18,368→3,781
+(-67.6%, stage 7.13→6.66 ms, 4/6 wins), research-paper 4,165→544 (-62.9%,
+1.93→1.67 ms, 6/6), 42-page text 273,894→58,926 (-71.2%, 67.93→59.49 ms, 6/6)
+and math/table 208,390→48,500 (-67.9%, 53.68→46.35 ms, 6/6). The 42-page full
+CLI wall improved 507→487 ms winning 20/22 pairs; math/table was 12/22 and both
+articles were inconclusive because token reading dominates. Isolated packing
+regressed 0.7 ms on the large fixture, within the lower overall paragraph
+time. All 64 pages matched byte-for-byte (PDFs, generated files, source maps,
+stdout, stderr, extracted text and raster output at both resolutions), 17
+injected allocation failures and 250 generated paragraphs passed isolation,
+and all 109 workspace tests plus conformance outcomes were preserved.
+
 ## Resolved TeX meaning dispatch on 2026-12-16
 
 The main token loop now carries one resolved copyable action from expansion
