@@ -295,6 +295,7 @@ interface NativeExports {
   latech_input_begin(length: number): number;
   latech_input_ptr(): number;
   latech_execute(): number;
+  latech_execute_math_v1?(knownNames: number): number;
   latech_output_ptr(): number;
   latech_output_len(): number;
   latech_binary_ptr(): number;
@@ -691,6 +692,7 @@ export class LatechMath {
   private readonly sourceCaptureNative: SourcePdfExports | undefined;
   private readonly sourceFormatNative: SourceFormatExports | undefined;
   private readonly sourceFormatUpload: SourceFormatUploadExports | undefined;
+  #mathNames: string[] = [];
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -780,6 +782,19 @@ export class LatechMath {
       }
     }
     this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
+    if ((request.operation === "renderMath" || request.operation === "rasterizeMath")
+        && typeof this.native.latech_execute_math_v1 === "function") {
+      const shared = this.native.latech_execute_math_v1(this.#mathNames.length);
+      const response = this.response<T & { sourceMap: SourceMap }>();
+      if (shared === 0) return response;
+      const map = response.result.sourceMap;
+      if (shared === this.#mathNames.length) {
+        map.names = this.#mathNames.concat(map.names);
+      } else {
+        this.#mathNames = map.names.slice(0, shared);
+      }
+      return response;
+    }
     this.native.latech_execute();
     return this.response<T>(request.operation === "makeSourceFormat" ? MAX_FORMAT_OUTPUT : MAX_OUTPUT);
   }

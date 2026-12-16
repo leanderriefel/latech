@@ -25,7 +25,7 @@ try {
   await mkdir(artifacts, { recursive: true });
   const wasm = await readFile(wasmPath);
   const module = await WebAssembly.compile(wasm);
-  const { createLatechMath } = await import(pathToFileURL(bridgePath).href);
+  const { createLatechMath, ParseError } = await import(pathToFileURL(bridgePath).href);
   engine = await createLatechMath(module);
   const names = ['main.tex', 'probe.sty', 'generated.tex'];
   const originals = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(join(fixtures, name), 'utf8')])));
@@ -118,6 +118,38 @@ try {
     const math = engine.renderMath('\\frac{a_1+b^2}{\\sqrt{x}}');
     check(math.width > 0 && math.height > 0 && /<path\b/.test(math.svg), 'math renderer returned no painted paths');
     check(math.mathml.includes('<mfrac>') && math.mathml.includes('<msqrt>'), 'accessible math structure lost its fraction or radical');
+    const options = { macros: { '\\word': '\\text{é λ}' } };
+    const source = '\\word + x';
+    const original = JSON.stringify(math);
+    math.sourceMap.names.fill('changed by caller');
+    const raster = engine.rasterizeMath(source, { ...options, pixelsPerEm: 48, subpixelRows: 8 });
+    const map = raster.sourceMap;
+    const trace = map.expansions.find(trace => map.names[trace.name] === 'word');
+    check(trace && trace.call.span.start === map.inputOffset && map.inputOffset === Buffer.byteLength('\\def\\word{\\text{é λ}}\n'), 'wrong UTF-8 macro origin');
+    check(map.names.includes('def') && !map.names.includes('changed by caller'), 'source map mutation leaked across calls');
+    check(JSON.stringify(map) === JSON.stringify(engine.renderMath(source, options).sourceMap), 'SVG and raster expansion maps differ');
+    let missing;
+    try { engine.renderMath('é+🌕'); } catch (error) { missing = error; }
+    check(missing instanceof ParseError && missing.code === 'compile' && missing.span.start === 3 && missing.span.end === 7
+      && missing.range.start.character === 2 && missing.range.end.character === 4, 'missing glyph lost its byte or UTF-16 range');
+    check(JSON.stringify(engine.renderMath('\\frac{a_1+b^2}{\\sqrt{x}}')) === original, 'later math output depends on earlier macros or errors');
+    const abi = new WebAssembly.Instance(module).exports;
+    if (typeof abi.latech_execute_math_v1 === 'function') {
+      const request = Buffer.from(JSON.stringify({ operation: 'renderMath', source, options }));
+      const execute = count => {
+        check(abi.latech_input_begin(request.length) === 1, 'math request allocation failed');
+        new Uint8Array(abi.memory.buffer, abi.latech_input_ptr(), request.length).set(request);
+        const shared = count === undefined ? abi.latech_execute() : abi.latech_execute_math_v1(count);
+        const json = Buffer.from(abi.memory.buffer, abi.latech_output_ptr(), abi.latech_output_len()).toString();
+        return { shared, json };
+      };
+      const full = execute();
+      const first = execute(0);
+      check(first.shared > 0 && first.json === full.json && execute(first.shared + 1).json === full.json, 'invalid math prefix negotiation');
+      const compact = execute(first.shared);
+      const suffix = JSON.parse(compact.json).result.sourceMap.names;
+      check(compact.shared === first.shared && JSON.stringify(suffix) === JSON.stringify(map.names.slice(first.shared)), 'compact response lost user-defined names');
+    }
     const raw = engine.analyze('\\documentclass{article}\\def\\Saved{\\special{literal}}\\begin{document}Valid.\\end{document}', { includeTokens: true });
     check(raw.mode === 'raw-source' && raw.tokens?.length > 0 && !raw.diagnostics.some(diagnostic => diagnostic.severity === 'error'), 'raw editor analysis failed for a dormant macro body');
     return { width: math.width, height: math.height, rawMode: raw.mode, rawTokens: raw.tokens.length };

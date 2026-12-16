@@ -14,7 +14,7 @@
 
 #![deny(unsafe_code)]
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::OnceLock};
 
 use latech_core::{
     CompileError, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex, LintPolicy,
@@ -161,13 +161,14 @@ fn fixed_error(state: &mut State, bytes: &[u8]) -> bool {
 }
 
 fn save_output(state: &mut State, value: JsonResult<Value>) -> bool {
-    save_output_with_binary_limit(state, value, MAX_OUTPUT)
+    save_output_with_limits(state, value, MAX_OUTPUT, None)
 }
 
-fn save_output_with_binary_limit(
+fn save_output_with_limits(
     state: &mut State,
     value: JsonResult<Value>,
     binary_limit: usize,
+    math_names: Option<&MathNames>,
 ) -> bool {
     let Ok(value) = value else {
         return fixed_error(state, SERIALIZATION_ERROR);
@@ -179,8 +180,8 @@ fn save_output_with_binary_limit(
     match latech_json::serialize(
         &value,
         OutputLimit {
-            max_bytes: MAX_OUTPUT,
-            max_nodes: MAX_OUTPUT,
+            max_bytes: MAX_OUTPUT - math_names.map_or(0, |names| names.omitted_bytes),
+            max_nodes: MAX_OUTPUT - math_names.map_or(0, |names| names.omitted_count()),
             ..OutputLimit::default()
         },
     ) {
@@ -340,6 +341,27 @@ pub extern "C" fn latech_input_byte(index: u32, byte: u32) -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute() -> u32 {
+    execute(None)
+}
+
+/// Returns the number of initial source-map names shared by math results.
+/// Pass zero for a full response. Passing the returned count back to this
+/// instance omits that prefix on success. Zero means no prefix was omitted.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_math_v1(known_names: usize) -> usize {
+    let mut names = MathNames {
+        known_names,
+        ..MathNames::default()
+    };
+    if execute(Some(&mut names)) == 1 {
+        names.shared
+    } else {
+        0
+    }
+}
+
+fn execute(mut math_names: Option<&mut MathNames>) -> u32 {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.binary.clear();
@@ -397,7 +419,7 @@ pub extern "C" fn latech_execute() -> u32 {
             return 0;
         }
         let bytes = source_input.as_ref().map(|upload| upload.bytes.as_slice());
-        let response = match dispatch(object, operation, &state, bytes) {
+        let response = match dispatch(object, operation, &state, bytes, math_names.as_deref_mut()) {
             Ok((response, binary)) => {
                 state.binary = binary;
                 Ok(response)
@@ -409,10 +431,11 @@ pub extern "C" fn latech_execute() -> u32 {
         } else {
             MAX_OUTPUT
         };
-        u32::from(save_output_with_binary_limit(
+        u32::from(save_output_with_limits(
             &mut state,
             response,
             binary_limit,
+            math_names.as_deref(),
         ))
     })
 }
@@ -680,6 +703,7 @@ fn dispatch(
     operation: &str,
     state: &State,
     source_input: Option<&[u8]>,
+    math_names: Option<&mut MathNames>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     if operation == "makeSourceFormat" {
         if state.source_format.is_some() {
@@ -803,11 +827,12 @@ fn dispatch(
         }
         "renderMath" => {
             known_fields(object, &["operation", "source", "options"])?;
-            render_request(source, object.get("options"), fonts).map(|value| (value, Vec::new()))
+            render_request(source, object.get("options"), fonts, math_names)
+                .map(|value| (value, Vec::new()))
         }
         "rasterizeMath" => {
             known_fields(object, &["operation", "source", "options"])?;
-            raster_request(source, object.get("options"), fonts)
+            raster_request(source, object.get("options"), fonts, math_names)
         }
         "compilePdf" => {
             known_fields(
@@ -1208,10 +1233,85 @@ fn macro_preamble(macros: Option<&Value>) -> Result<(String, Vec<Value>), Bridge
     Ok((preamble, definitions))
 }
 
+struct BootstrapNames {
+    names: Vec<String>,
+    json_bytes: usize,
+}
+
+impl BootstrapNames {
+    fn get() -> Option<&'static Self> {
+        static PREFIX: OnceLock<Option<BootstrapNames>> = OnceLock::new();
+        PREFIX
+            .get_or_init(|| {
+                let names = latech_core::TexEngine::new("").into_source_map().names;
+                let value = array(names.iter().map(|name| string(name))).ok()?;
+                let json = latech_json::serialize(
+                    &value,
+                    OutputLimit {
+                        max_bytes: MAX_OUTPUT,
+                        ..OutputLimit::default()
+                    },
+                )
+                .ok()?;
+                Some(Self {
+                    names,
+                    json_bytes: json.len() - 2,
+                })
+            })
+            .as_ref()
+    }
+}
+
+#[derive(Default)]
+struct MathNames {
+    known_names: usize,
+    shared: usize,
+    omitted_bytes: usize,
+}
+
+impl MathNames {
+    fn omitted_count(&self) -> usize {
+        if self.known_names == self.shared {
+            self.shared
+        } else {
+            0
+        }
+    }
+
+    fn abbreviate(&mut self, names: &mut Vec<String>) {
+        if let Some(prefix) = BootstrapNames::get()
+            && names.starts_with(&prefix.names)
+        {
+            self.shared = prefix.names.len();
+            if self.omitted_count() != 0 {
+                names.drain(..self.shared);
+                // Keep the full JSON limit, including the comma before the first new name.
+                self.omitted_bytes = prefix.json_bytes + usize::from(!names.is_empty());
+            }
+        }
+    }
+}
+
+fn math_map_json(
+    mut map: SourceMap,
+    input_offset: usize,
+    definitions: Vec<Value>,
+    math_names: Option<&mut MathNames>,
+) -> JsonResult<Object> {
+    if let Some(names) = math_names {
+        names.abbreviate(&mut map.names);
+    }
+    let mut source_map = map_json(&map)?;
+    source_map.insert("inputOffset".into(), input_offset.into())?;
+    source_map.insert("macroDefinitions".into(), Value::Array(definitions))?;
+    Ok(source_map)
+}
+
 fn render_request(
     source: &str,
     options: Option<&Value>,
     fonts: &[StoredFont],
+    math_names: Option<&mut MathNames>,
 ) -> Result<Value, BridgeError> {
     let empty = Object::new();
     let options = match options {
@@ -1238,9 +1338,7 @@ fn render_request(
         None => render_math(&effective_source, options),
     }
     .map_err(|error| compile_error(&effective_source, error, input_offset))?;
-    let mut source_map = map_json(&output.source_map)?;
-    source_map.insert("inputOffset".into(), input_offset.into())?;
-    source_map.insert("macroDefinitions".into(), Value::Array(definitions))?;
+    let source_map = math_map_json(output.source_map, input_offset, definitions, math_names)?;
     Ok(record([
         ("ok", Value::Bool(true)),
         (
@@ -1261,6 +1359,7 @@ fn raster_request(
     source: &str,
     options: Option<&Value>,
     fonts: &[StoredFont],
+    math_names: Option<&mut MathNames>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     let empty = Object::new();
     let options = match options {
@@ -1324,9 +1423,7 @@ fn raster_request(
         None => render_math_raster(&effective_source, raster),
     }
     .map_err(|error| compile_error(&effective_source, error, input_offset))?;
-    let mut source_map = map_json(&output.source_map)?;
-    source_map.insert("inputOffset".into(), input_offset.into())?;
-    source_map.insert("macroDefinitions".into(), Value::Array(definitions))?;
+    let source_map = math_map_json(output.source_map, input_offset, definitions, math_names)?;
     Ok((
         record([
             ("ok", Value::Bool(true)),

@@ -108,6 +108,15 @@ explicit upstream-compatibility boundary.
 
 For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), copy exactly that many bytes into `memory` at `latech_input_ptr()`, call `latech_execute()`, then read UTF-8 JSON at `latech_output_ptr()/latech_output_len()`. Successful responses are `{ok:true,result:...}`; errors are `{ok:false,error:...}`. PDF/RGBA bytes occupy `latech_binary_ptr()/latech_binary_len()`. Copy results before the next request, font mutation, or `latech_reset`, which invalidate pointers. Do not retain a linear-memory view across a call that can grow memory. Rust reads its own initialized buffers and accepts no arbitrary caller pointer. Export-name attributes alone have narrow unsafe-code lint allowances; the implementation contains no unsafe blocks.
 
+For repeated `renderMath` and `rasterizeMath` requests, the TypeScript bridge
+uses the optional `latech_execute_math_v1(knownNames)` export. Pass zero on the
+first call. The return value is the number of initial `sourceMap.names` entries
+you can reuse within this instance. If the returned count equals the nonzero
+count you passed, prepend those saved names to the returned array. Otherwise
+the response contains the full array on success. Check the JSON envelope for
+errors. The 32 MiB JSON limit applies to the complete result before the bridge
+omits any names. The original `latech_execute()` always returns full responses.
+
 The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
 ## Cross-browser qualification
