@@ -3863,3 +3863,25 @@ The same cached build also produced `charging-curve` (1 page, 239,454 bytes,
 `source-latex` (1 page, 105,052 bytes, 255 ms). The remaining journal examples
 were not built because acmart, REVTeX and elsarticle were not installed. These
 timings are single local observations, not comparative performance samples.
+After installing `texlive-publishers` and `cm-super` into that test
+installation, `lost-sample` (1 page), `thermal-ring` (2 pages) and
+`pulse-logger` (2 pages, three passes with in-memory BibTeX) also built.
+
+## pdfTeX string conversions and aligned continued fractions, 2026-12-16
+
+The opt-in pdfTeX string primitives `\pdfescapehex`, `\pdfunescapehex`,
+`\pdfescapename` and `\pdfescapestring` passed eight focused Rust integration
+tests and a saved-format CLI round-trip. The tests cover the complete 256-byte
+name and literal-string tables generated from pdfTeX 1.40.28, odd and non-hex
+unescape input, NUL and 8-bit bytes, argument expansion, escape characters,
+source error spans and the 1 MiB limit. Native format opcodes 533–536 round-trip
+through capture and restoration. The reference probe and Latech produced the
+same conversion events for hex, unescape, name and string cases.
+
+Native math now accepts `\cfrac[l]`, `\cfrac[c]` and `\cfrac[r]`. Six Rust tests
+verify the unchanged centered default, `[l]` and `[r]` numerator placement,
+explicit `[c]`, whitespace and grouping, display style, source origins and
+located invalid-option errors. CLI SVG and MathML runs reported numerator x
+positions 0.00000, 1.05000 and 2.10000 em for `[l]`, default and `[r]`, with
+`numalign="left"` and `numalign="right"` in MathML. PDFTeX with `amsmath`
+confirmed that only the numerator moves and that `[c]` is accepted.
