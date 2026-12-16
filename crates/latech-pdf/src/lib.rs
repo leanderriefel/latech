@@ -19,6 +19,98 @@ macro_rules! put {
     };
 }
 
+fn format_fixed<const P: usize>(value: f64, out: &mut [u8; 40]) -> Option<usize> {
+    if P > 8 || !value.is_finite() || value.abs() >= 1e15 {
+        return None;
+    }
+    let bits = value.to_bits();
+    let negative = bits >> 63 != 0;
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    let (mantissa, exponent2) = if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), exponent - 1023 - 52)
+    };
+    const POW5: [u128; 9] = [1, 5, 25, 125, 625, 3_125, 15_625, 78_125, 390_625];
+    const POW10: [u128; 9] = [
+        1,
+        10,
+        100,
+        1_000,
+        10_000,
+        100_000,
+        1_000_000,
+        10_000_000,
+        100_000_000,
+    ];
+    let scaled = u128::from(mantissa) * POW5[P];
+    let shift = exponent2 + P as i32;
+    let digits = if shift >= 0 {
+        if shift >= 128 {
+            return None;
+        }
+        scaled << shift
+    } else {
+        let k = (-shift) as u32;
+        if k >= 128 {
+            0
+        } else {
+            let quotient = scaled >> k;
+            let remainder = scaled & ((1_u128 << k) - 1);
+            let half = 1_u128 << (k - 1);
+            if remainder > half || (remainder == half && quotient & 1 != 0) {
+                quotient + 1
+            } else {
+                quotient
+            }
+        }
+    };
+    let scale = POW10[P];
+    let integer = (digits / scale) as u64;
+    let mut fractional = (digits % scale) as u32;
+    let mut pos = 0_usize;
+    if negative {
+        out[pos] = b'-';
+        pos += 1;
+    }
+    let mut integer_buffer = [0_u8; 20];
+    let mut cursor = 20_usize;
+    let mut integer = integer;
+    loop {
+        cursor -= 1;
+        integer_buffer[cursor] = b'0' + (integer % 10) as u8;
+        integer /= 10;
+        if integer == 0 {
+            break;
+        }
+    }
+    for &digit in &integer_buffer[cursor..] {
+        out[pos] = digit;
+        pos += 1;
+    }
+    out[pos] = b'.';
+    pos += 1;
+    let end = pos + P;
+    let mut cursor = end;
+    for _ in 0..P {
+        cursor -= 1;
+        out[cursor] = b'0' + (fractional % 10) as u8;
+        fractional /= 10;
+    }
+    Some(end)
+}
+
+#[inline]
+fn push_fixed<const P: usize>(out: &mut Vec<u8>, value: f64) {
+    let mut buffer = [0_u8; 40];
+    if let Some(length) = format_fixed::<P>(value, &mut buffer) {
+        out.extend_from_slice(&buffer[..length]);
+    } else {
+        let _ = write!(out, "{:.*}", P, value);
+    }
+}
+
 mod cff;
 mod dvips;
 mod execution;
@@ -56,24 +148,50 @@ struct CodedGlyph {
 
 struct GlyphCodes {
     plain: BTreeMap<char, u16>,
+    ascii_plain: [u16; 128],
     positioned: BTreeMap<GlyphKey, CodedGlyph>,
     actual_text: bool,
 }
 
 impl GlyphCodes {
+    #[inline]
+    fn plain_code(&self, character: char) -> u16 {
+        let code = character as u32;
+        if code < 128 {
+            let entry = self.ascii_plain[code as usize];
+            if entry != 0 {
+                return entry;
+            }
+        }
+        self.plain[&character]
+    }
+
     fn collect(document: &Document<'_>, font: &Font<'_>) -> Result<Self, String> {
         let mut keys = BTreeSet::new();
         let mut plain_glyphs = BTreeMap::new();
+        let mut ascii_seen = [false; 128];
         for page in &document.pages {
             for line in &page.lines {
                 if !line.positioned && line.runs.is_empty() {
-                    collect_plain_glyphs(&line.text, font, &mut plain_glyphs, &mut keys)?;
+                    collect_plain_glyphs(
+                        &line.text,
+                        font,
+                        &mut plain_glyphs,
+                        &mut ascii_seen,
+                        &mut keys,
+                    )?;
                     continue;
                 }
                 for cluster in glyph_clusters(line) {
                     let text = &line.text[cluster[0].range.start..cluster[0].range.end];
                     if cluster[0].glyph_id.is_none() {
-                        collect_plain_glyphs(text, font, &mut plain_glyphs, &mut keys)?;
+                        collect_plain_glyphs(
+                            text,
+                            font,
+                            &mut plain_glyphs,
+                            &mut ascii_seen,
+                            &mut keys,
+                        )?;
                         continue;
                     }
                     let character = text.chars().next().expect("validated positioned character");
@@ -116,7 +234,7 @@ impl GlyphCodes {
                 },
             );
         }
-        let plain = plain_glyphs
+        let plain: BTreeMap<char, u16> = plain_glyphs
             .into_iter()
             .map(|(character, glyph_id)| {
                 let code = positioned[&GlyphKey {
@@ -127,6 +245,13 @@ impl GlyphCodes {
                 (character, code)
             })
             .collect();
+        let mut ascii_plain = [0_u16; 128];
+        for (&character, &code) in &plain {
+            let index = character as u32;
+            if index < 128 {
+                ascii_plain[index as usize] = code;
+            }
+        }
 
         // Some readers cache ToUnicode by CFF CID. Preserve logical text when
         // distinct text codes select one CID.
@@ -134,6 +259,7 @@ impl GlyphCodes {
             && logical_count != logical_glyphs.len();
         Ok(Self {
             plain,
+            ascii_plain,
             positioned,
             actual_text,
         })
@@ -157,22 +283,31 @@ fn collect_plain_glyphs(
     text: &str,
     font: &Font<'_>,
     plain: &mut BTreeMap<char, u16>,
+    ascii_seen: &mut [bool; 128],
     keys: &mut BTreeSet<GlyphKey>,
 ) -> Result<(), String> {
     for character in text.chars() {
-        if let std::collections::btree_map::Entry::Vacant(entry) = plain.entry(character) {
-            let glyph = font
-                .glyph(character)
-                .ok_or_else(|| format!("font has no glyph for U+{:04X}", character as u32))?;
-            insert_glyph_key(
-                keys,
-                GlyphKey {
-                    text: Some(character),
-                    glyph_id: glyph.id,
-                },
-            )?;
-            entry.insert(glyph.id);
+        let code = character as u32;
+        if code < 128 {
+            let seen = &mut ascii_seen[code as usize];
+            if *seen {
+                continue;
+            }
+            *seen = true;
+        } else if plain.contains_key(&character) {
+            continue;
         }
+        let glyph = font
+            .glyph(character)
+            .ok_or_else(|| format!("font has no glyph for U+{:04X}", character as u32))?;
+        insert_glyph_key(
+            keys,
+            GlyphKey {
+                text: Some(character),
+                glyph_id: glyph.id,
+            },
+        )?;
+        plain.insert(character, glyph.id);
     }
     Ok(())
 }
@@ -222,10 +357,10 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
         if !codes.positioned.is_empty() {
             cidfont.extend_from_slice(b" 1 [");
             for glyph in codes.positioned.values() {
-                put!(
-                    cidfont,
-                    " {:.8}",
-                    f64::from(glyph.advance) * 1000.0 / f64::from(units)
+                cidfont.push(b' ');
+                push_fixed::<8>(
+                    &mut cidfont,
+                    f64::from(glyph.advance) * 1000.0 / f64::from(units),
                 );
             }
             cidfont.extend_from_slice(b" ]");
@@ -241,18 +376,24 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
         }
         let mut descriptor = Vec::new();
         let flags = if italic == 0.0 { 32 } else { 32 | 64 };
-        put!(
-            descriptor,
-            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{:.5} {:.5} {:.5} {:.5}] /ItalicAngle {:.5} /Ascent {:.5} /Descent {:.5} /CapHeight {:.5} /StemV 80 /FontFile2 6 0 R >>\n",
-            scaled(bbox[0]),
-            scaled(bbox[1]),
-            scaled(bbox[2]),
-            scaled(bbox[3]),
-            italic,
-            scaled(font.ascender()),
-            scaled(font.descender()),
-            scaled(font.cap_height())
-        );
+        descriptor.extend_from_slice(b"<< /Type /FontDescriptor /FontName /");
+        descriptor.extend_from_slice(name.as_bytes());
+        put!(descriptor, " /Flags {flags} /FontBBox [");
+        for (index, &value) in bbox.iter().enumerate() {
+            if index != 0 {
+                descriptor.push(b' ');
+            }
+            push_fixed::<5>(&mut descriptor, scaled(value));
+        }
+        descriptor.extend_from_slice(b"] /ItalicAngle ");
+        push_fixed::<5>(&mut descriptor, f64::from(italic));
+        descriptor.extend_from_slice(b" /Ascent ");
+        push_fixed::<5>(&mut descriptor, scaled(font.ascender()));
+        descriptor.extend_from_slice(b" /Descent ");
+        push_fixed::<5>(&mut descriptor, scaled(font.descender()));
+        descriptor.extend_from_slice(b" /CapHeight ");
+        push_fixed::<5>(&mut descriptor, scaled(font.cap_height()));
+        descriptor.extend_from_slice(b" /StemV 80 /FontFile2 6 0 R >>\n");
         pdf.object(5, &descriptor);
         pdf.stream(6, embedded.data(), Some(embedded.data().len()));
 
@@ -269,11 +410,13 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
         let page_id = 9 + index * 2;
         let content_id = page_id + 1;
         let mut page_object = Vec::new();
+        page_object.extend_from_slice(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ");
+        push_fixed::<5>(&mut page_object, f64::from(document.page_width));
+        page_object.push(b' ');
+        push_fixed::<5>(&mut page_object, f64::from(document.page_height));
         put!(
             page_object,
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.5} {:.5}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>\n",
-            document.page_width,
-            document.page_height
+            "] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>\n"
         );
         pdf.object(
             u32::try_from(page_id).expect("page count checked"),
@@ -292,18 +435,18 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
                 }
                 continue;
             }
-            put!(
-                content,
-                "BT /F1 {:.5} Tf 1 0 0 1 {:.5} {:.5} Tm ",
-                document.font_size,
-                line.x,
-                line.y
-            );
+            content.extend_from_slice(b"BT /F1 ");
+            push_fixed::<5>(&mut content, f64::from(document.font_size));
+            content.extend_from_slice(b" Tf 1 0 0 1 ");
+            push_fixed::<5>(&mut content, f64::from(line.x));
+            content.push(b' ');
+            push_fixed::<5>(&mut content, f64::from(line.y));
+            content.extend_from_slice(b" Tm ");
             if codes.actual_text {
                 actual_text_show(
                     &mut content,
                     &line.text,
-                    |ch| codes.plain[&ch],
+                    |ch| codes.plain_code(ch),
                     line.extra_space,
                     document.font_size,
                 );
@@ -313,21 +456,25 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
             if line.extra_space == 0.0 || !line.text.contains(' ') {
                 content.push(b'<');
                 for ch in line.text.chars() {
-                    hex_u16(&mut content, codes.plain[&ch]);
+                    hex_u16(&mut content, codes.plain_code(ch));
                 }
                 content.extend_from_slice(b"> Tj ET\n");
             } else {
+                let mut shift_buffer = [0_u8; 40];
+                let shift_length = format_fixed::<8>(
+                    -f64::from(line.extra_space) * 1000.0 / f64::from(document.font_size),
+                    &mut shift_buffer,
+                )
+                .expect("validated spacing formats as fixed decimal");
                 content.push(b'[');
                 content.push(b'<');
                 for ch in line.text.chars() {
-                    hex_u16(&mut content, codes.plain[&ch]);
+                    hex_u16(&mut content, codes.plain_code(ch));
                     if ch == ' ' {
                         // TJ displacements are in thousandths of text space; negative moves right.
-                        put!(
-                            content,
-                            "> {:.8} <",
-                            -f64::from(line.extra_space) * 1000.0 / f64::from(document.font_size)
-                        );
+                        content.extend_from_slice(b"> ");
+                        content.extend_from_slice(&shift_buffer[..shift_length]);
+                        content.extend_from_slice(b" <");
                     }
                 }
                 content.extend_from_slice(b">] TJ ET\n");
@@ -355,18 +502,25 @@ fn paint_positioned_line(out: &mut Vec<u8>, line: &Line, codes: &GlyphCodes) {
             if let Some(color) = run.color {
                 paint_color(out, color, run.bold);
             }
-            put!(
+            push_fixed::<5>(out, f64::from(run.size * 0.025));
+            out.extend_from_slice(b" w BT /F1 ");
+            push_fixed::<5>(out, f64::from(run.size));
+            out.extend_from_slice(b" Tf ");
+            out.push(if run.bold { b'2' } else { b'0' });
+            out.extend_from_slice(b" Tr ");
+            push_fixed::<5>(out, f64::from(run.x_scale));
+            out.extend_from_slice(b" 0 ");
+            push_fixed::<5>(
                 out,
-                "{:.5} w BT /F1 {:.5} Tf {} Tr {:.5} 0 {:.5} {:.5} {:.5} {:.5} Tm ",
-                run.size * 0.025,
-                run.size,
-                if run.bold { 2 } else { 0 },
-                run.x_scale,
-                if run.italic { 0.2 * run.x_scale } else { 0.0 },
-                run.y_scale,
-                line.x + run.x,
-                line.y + run.y
+                f64::from(if run.italic { 0.2 * run.x_scale } else { 0.0 }),
             );
+            out.push(b' ');
+            push_fixed::<5>(out, f64::from(run.y_scale));
+            out.push(b' ');
+            push_fixed::<5>(out, f64::from(line.x + run.x));
+            out.push(b' ');
+            push_fixed::<5>(out, f64::from(line.y + run.y));
+            out.extend_from_slice(b" Tm ");
             let positioned_code = run.glyph_id.map(|glyph_id| {
                 let key = GlyphKey {
                     text: if index == 0 {
@@ -378,19 +532,25 @@ fn paint_positioned_line(out: &mut Vec<u8>, line: &Line, codes: &GlyphCodes) {
                 };
                 codes.positioned[&key].code
             });
-            let code = |ch| positioned_code.unwrap_or_else(|| codes.plain[&ch]);
+            let code = |ch| positioned_code.unwrap_or_else(|| codes.plain_code(ch));
             if codes.actual_text && !assembled {
                 actual_text_show(out, text, code, line.extra_space, run.size);
             } else {
+                let mut shift_buffer = [0_u8; 40];
+                let shift_length = (line.extra_space > 0.0 && text.contains(' ')).then(|| {
+                    format_fixed::<8>(
+                        -f64::from(line.extra_space) * 1000.0 / f64::from(run.size),
+                        &mut shift_buffer,
+                    )
+                    .expect("validated spacing formats as fixed decimal")
+                });
                 out.extend_from_slice(b"[<");
                 for ch in text.chars() {
                     hex_u16(out, code(ch));
                     if ch == ' ' && line.extra_space > 0.0 {
-                        put!(
-                            out,
-                            "> {:.8} <",
-                            -f64::from(line.extra_space) * 1000.0 / f64::from(run.size)
-                        );
+                        out.extend_from_slice(b"> ");
+                        out.extend_from_slice(&shift_buffer[..shift_length.expect("space shift")]);
+                        out.extend_from_slice(b" <");
                     }
                 }
                 out.extend_from_slice(b">] TJ ");
@@ -418,6 +578,14 @@ fn actual_text_show(
     extra_space: f32,
     size: f32,
 ) {
+    let mut shift_buffer = [0_u8; 40];
+    let shift_length = (extra_space > 0.0 && text.contains(' ')).then(|| {
+        format_fixed::<8>(
+            -f64::from(extra_space) * 1000.0 / f64::from(size),
+            &mut shift_buffer,
+        )
+        .expect("validated spacing formats as fixed decimal")
+    });
     let mut remaining = text;
     while !remaining.is_empty() {
         // Even supplementary scalars stay below PDF's 65535-byte string limit.
@@ -431,11 +599,9 @@ fn actual_text_show(
         for ch in chunk.chars() {
             hex_u16(out, code(ch));
             if ch == ' ' && extra_space > 0.0 {
-                put!(
-                    out,
-                    "> {:.8} <",
-                    -f64::from(extra_space) * 1000.0 / f64::from(size)
-                );
+                out.extend_from_slice(b"> ");
+                out.extend_from_slice(&shift_buffer[..shift_length.expect("space shift")]);
+                out.extend_from_slice(b" <");
             }
         }
         out.extend_from_slice(b">] TJ EMC ");
@@ -445,9 +611,17 @@ fn actual_text_show(
 
 fn paint_color(content: &mut Vec<u8>, color: latech_core::RgbColor, stroke: bool) {
     let [red, green, blue] = color.channels().map(|channel| f64::from(channel) / 255.0);
-    put!(content, "{red:.8} {green:.8} {blue:.8} rg ");
+    let paint_rgb = |content: &mut Vec<u8>, operator: &[u8]| {
+        push_fixed::<8>(content, red);
+        content.push(b' ');
+        push_fixed::<8>(content, green);
+        content.push(b' ');
+        push_fixed::<8>(content, blue);
+        content.extend_from_slice(operator);
+    };
+    paint_rgb(content, b" rg ");
     if stroke {
-        put!(content, "{red:.8} {green:.8} {blue:.8} RG ");
+        paint_rgb(content, b" RG ");
     }
 }
 
@@ -456,12 +630,14 @@ fn paint_rule(content: &mut Vec<u8>, rule: &latech_core::Rule, x: f32, y: f32) {
         content.extend_from_slice(b"q ");
         paint_color(content, color, false);
     }
-    put!(
-        content,
-        "{x:.5} {y:.5} {:.5} {:.5} re f\n",
-        rule.width,
-        rule.height
-    );
+    push_fixed::<5>(content, f64::from(x));
+    content.push(b' ');
+    push_fixed::<5>(content, f64::from(y));
+    content.push(b' ');
+    push_fixed::<5>(content, f64::from(rule.width));
+    content.push(b' ');
+    push_fixed::<5>(content, f64::from(rule.height));
+    content.extend_from_slice(b" re f\n");
     if rule.color.is_some() {
         content.extend_from_slice(b"Q\n");
     }
@@ -903,4 +1079,76 @@ pub fn demo_pdf() -> Vec<u8> {
     pdf.stream(5, b"BT /F1 22 Tf 48 780 Td (Latech PDF backend) Tj ET\nBT /F1 12 Tf 48 748 Td (Rust workspace initialized. LaTeX typesetting is the next milestone.) Tj ET\n", None);
     pdf.finish()
         .expect("demo PDF is far below classic xref limit")
+}
+
+#[cfg(test)]
+mod fixed_format_verification {
+    use super::{format_fixed, push_fixed};
+
+    fn check<const P: usize>(value: f64) {
+        let expected = format!("{:.*}", P, value);
+        let mut out = Vec::new();
+        push_fixed::<P>(&mut out, value);
+        assert_eq!(String::from_utf8(out).unwrap(), expected, "value={value:?}");
+        let mut buffer = [0_u8; 40];
+        if let Some(length) = format_fixed::<P>(value, &mut buffer) {
+            assert_eq!(
+                std::str::from_utf8(&buffer[..length]).unwrap(),
+                expected,
+                "fast value={value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn matches_standard_fixed_formatting() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let f64_bits = next();
+            let value = f64::from_bits(f64_bits);
+            check::<5>(value);
+            check::<8>(value);
+            let f32_value = f32::from_bits(next() as u32);
+            check::<5>(f64::from(f32_value));
+            check::<8>(f64::from(f32_value));
+        }
+        for value in [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            1e-300,
+            -1e-300,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::from_bits(1_u64 << 63),
+            999_999_999_999_999.9,
+            -999_999_999_999_999.9,
+            1e15,
+            -1e15,
+            1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            check::<5>(value);
+            check::<8>(value);
+        }
+        for k in 0..2000 {
+            let tie5 = f64::from(k) / 64.0;
+            let tie8 = f64::from(k) / 512.0;
+            check::<5>(tie5);
+            check::<8>(tie5);
+            check::<5>(tie8);
+            check::<8>(tie8);
+            check::<5>(-tie5);
+            check::<8>(-tie8);
+        }
+    }
 }

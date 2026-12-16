@@ -69,6 +69,9 @@ struct Parser<'a, 'f> {
     source: &'a str,
     font: &'f Font<'f>,
     font_size_pt: f64,
+    measurement_size: i64,
+    measurement_scale: f32,
+    measurement_font_size: f64,
     last_measurement_size: Option<i64>,
     box_paint_nodes: usize,
     engine: TexEngine<'a>,
@@ -108,22 +111,42 @@ impl<'font> Parser<'_, 'font> {
             message,
         )
     }
+    #[inline]
     fn next(&mut self) -> Result<Option<TexToken>, CompileError> {
         self.next_with_explicit_groups(false)
     }
 
+    #[inline(never)]
+    fn refresh_measurement_size(&mut self) {
+        self.measurement_size =
+            (self.font_size_pt * f64::from(self.style.scale) * 65536.0).round() as i64;
+        self.measurement_scale = self.style.scale;
+        self.measurement_font_size = self.font_size_pt;
+    }
+
+    #[inline(never)]
+    fn select_measurement_font(&mut self) -> Result<(), CompileError> {
+        let size = self.measurement_size;
+        let ex = self.font.x_height().map(|height| {
+            (size as f64 * f64::from(height) / f64::from(self.font.units_per_em())).round() as i64
+        });
+        self.engine.select_measurement_font(size, ex)?;
+        self.last_measurement_size = Some(size);
+        Ok(())
+    }
+
+    #[inline]
     fn next_with_explicit_groups(
         &mut self,
         keep_groups: bool,
     ) -> Result<Option<TexToken>, CompileError> {
-        let size = (self.font_size_pt * f64::from(self.style.scale) * 65536.0).round() as i64;
-        if self.last_measurement_size != Some(size) {
-            let ex = self.font.x_height().map(|height| {
-                (size as f64 * f64::from(height) / f64::from(self.font.units_per_em())).round()
-                    as i64
-            });
-            self.engine.select_measurement_font(size, ex)?;
-            self.last_measurement_size = Some(size);
+        if self.style.scale != self.measurement_scale
+            || self.font_size_pt != self.measurement_font_size
+        {
+            self.refresh_measurement_size();
+        }
+        if self.last_measurement_size != Some(self.measurement_size) {
+            self.select_measurement_font()?;
         }
         let token = if self.lookahead.is_some() {
             self.lookahead.take()
@@ -133,6 +156,7 @@ impl<'font> Parser<'_, 'font> {
         self.restore_scopes();
         Ok(token)
     }
+    #[inline]
     fn restore_scopes(&mut self) {
         while self
             .styles
@@ -1390,6 +1414,9 @@ fn parser<'a, 'f>(source: &'a str, font: &'f Font<'f>, engine: TexEngine<'a>) ->
         source,
         font,
         font_size_pt: 10.0,
+        measurement_size: 10 * 65536,
+        measurement_scale: 1.0,
+        measurement_font_size: 10.0,
         last_measurement_size: None,
         box_paint_nodes: 0,
         engine,

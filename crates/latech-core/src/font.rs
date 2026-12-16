@@ -528,12 +528,20 @@ impl<'a> Font<'a> {
         let mut advances = Vec::with_capacity(count);
         for id in 0..self.glyph_count {
             advances.push(self.glyph_metrics(id)?.0);
-            inherited.push(metric_component(self.glyph_data(id)?, self.glyph_count)?);
+            let data = self.glyph_data(id)?;
+            let inherited_metric = if data.is_empty() || (data.len() >= 2 && data[0] < 0x80) {
+                None
+            } else {
+                metric_component(data, self.glyph_count)?
+            };
+            inherited.push(inherited_metric);
         }
         let mut state = vec![0_u8; count];
         let mut depths = vec![0_u8; count];
         for index in 0..count {
-            resolve_advance(index, &inherited, &mut advances, &mut state, &mut depths, 0)?;
+            if inherited[index].is_some() {
+                resolve_advance(index, &inherited, &mut advances, &mut state, &mut depths, 0)?;
+            }
         }
         self.advances = advances;
         Ok(())
@@ -660,6 +668,7 @@ impl<'a> Font<'a> {
         })
     }
 
+    #[inline]
     pub(crate) fn glyph_data(&self, id: u16) -> Result<&[u8], String> {
         if self.cff.is_some() {
             return Err("CFF glyphs do not contain TrueType glyf data".into());
@@ -682,6 +691,7 @@ impl<'a> Font<'a> {
             .ok_or_else(|| "invalid glyph location".into())
     }
 
+    #[inline]
     pub(crate) fn glyph_metrics(&self, id: u16) -> Result<(u16, i16), String> {
         if id >= self.glyph_count {
             return Err("glyph identifier outside font".into());
