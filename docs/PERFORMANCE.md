@@ -6,6 +6,39 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native article PDF serialization on 2026-12-16
+
+The native article writer now formats fixed-precision PDF numbers directly,
+caches ASCII glyph codes, reuses identical TJ space displacements, and avoids
+repeated font-size measurement work. The profile contained exact decimal
+formatting for `{:.5}` and `{:.8}` with a fallback to Rust formatting for
+out-of-range values, so the output contract remained byte-identical.
+
+The baseline was `bf07139`; the accepted change is `ac3edbb`. The fixtures
+`/tmp/opencode/perf-core4/plain160.tex` (179,203 bytes, 37 pages, 1,236,853-byte
+PDF) and `math_table.tex` (56,368 bytes, 15 pages, 570,265-byte PDF) were run on
+Linux x86-64 AMD EPYC-Rome with `taskset -c 4` and thin-LTO release builds.
+The worker ran 11 alternating pairs with concurrent agents on other cores. In
+the in-process harness, plain PDF render fell from 8.373 ms (range 7.730–13.342)
+to 2.236 ms (2.124–2.526), winning 11/11 pairs and reducing median paired time
+by 74.4%. Math/table PDF render fell from 4.293 ms (3.980–6.353) to 1.353 ms
+(1.249–1.664), 11/11 wins and 68.6% lower paired time. Isolated 30-iteration
+serialization gave 8.498 to 2.080 ms for plain and 4.589 to 1.256 ms for math
+(11/11 wins each). `Font::parse(BUNDLED_FONT)` fell from 53.42 to 46.66 µs
+(11/11 wins, 13.7% lower paired time). Complete in-process compile-plus-render
+medians fell from 45.1 to 37.3 ms for plain and 18.7 to 15.8 ms for math.
+
+An independent 7-pair CLI rerun under heavier concurrent load measured plain
+parse/layout 72.731→62.023 ms (6/7 faster, median paired −13.4%), PDF
+20.072→5.795 ms (7/7 faster, −70.6%), total 89.313→68.833 ms (−24.2%), and wall
+95.698→73.055 ms (−24.5%); math PDF 7.808→2.634 ms (7/7 faster, −65.2%) and
+total 32.140→26.944 ms (−15.0%). Both sides produced byte-identical PDF hashes
+for each fixture (`37a59502…40ab6` plain, `69027e98…0bc4d` math). The worker
+also checked 31 compile examples (13 byte-identical successes and 18 identical
+errors), two CFF fonts, Type 1 glyph PNGs, and a 20,000-value fixed-format unit
+test. Remaining render time is limited by content-stream hex encoding and
+vector assembly; complete compile time remains limited by TeX token streaming.
+
 ## Beamer preamble reuse on 2026-12-12
 
 The [five-page slide deck](../examples/charging-slides/main.tex) now
