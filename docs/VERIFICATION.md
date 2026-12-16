@@ -3899,3 +3899,51 @@ font loading and stops at an explicit missing Unicode mapping for the font's
 custom `ksi` glyph name, which remains a separate compatibility gap. The
 `ibycus-babel-test` failure changed to the same Unicode-mapping boundary; it
 was not counted as a passing real-document build.
+
+## Input extensions and generated-file stabilization, 2026-12-16
+
+The shared input resolver now follows TeX's default extension search: names
+ending in `.tex`, `.fd`, `.cls`, `.sty`, `.ldf`, `.clo`, `.def`, `.bbl` or
+`.aux` resolve only as written, while other names try `<name>.tex` before the
+bare name. This is applied consistently to local and indexed tree lookup,
+size/checksum/file-object queries, numbered read streams, staged inputs and
+in-memory files, while binary image and TFM lookups stay exact. Multi-pass
+jobs now carry forward generated files not rewritten by a later pass so the
+effective output set matches TeX's on-disk state; rewritten files replace the
+prior bytes and origins.
+
+New core, host and PDF tests passed, including extension suffix cases,
+no-append binary behavior, generated carry and changed/new file reruns. Both
+minimized real-document reproductions (`foo.ltd.tex` lookup and `gen.fd`
+generated-file stabilization) now succeed in two passes. PyMuPDF comparison
+with two-pass pdfLaTeX found identical page counts, boxes, normalized text and
+0.0 maximum mean absolute pixel difference for both reproductions, both
+`book-remarkbox` documents (10 pages each), and the six examples checked
+(`rain-gauge`, `charging-curve`, `charging-slides`, `research-paper`,
+`lost-sample`, `thermal-ring`, with 0.000000 pixel difference). Separate
+remaining font Unicode-mapping gaps in `teubner-doc` and `ibycus-babel-test`
+were still reported explicitly and were not counted as passes.
+
+## Raw source parser structural false positives, 2026-12-16
+
+The raw editor parser now performs verbatim-aware tokenization with protected
+macro/parameter/operand spans, supports custom verbatim environment
+declarations, handles character-token `\let` operands and brace depth,
+conservatively recognizes optional brackets with command-specific
+diagnostics, rejects `#` environment names, carries deferred `\end` across
+argument groups, and stops structural scanning after top-level `\endinput` or
+`\end{document}`. Twelve new `raw_syntax` regression tests cover the audit
+reproducers, preserved real errors, lossless token coverage and repository
+diagnostic fixtures.
+
+An audit of 8,544 TeX Live files reduced error-bearing files from 679 to 303
+(376 fixed, 0 newly error-bearing) and parsed Error diagnostics from 3,390 to
+1,393. The minimized reproducer corpus dropped from 55 Error diagnostics over
+42 files to 8 over 7 files. Known remaining false positives are non-UTF-8
+input (out of scope), conditional branches, category-code percent changes and
+discarded macro arguments. Repository fixtures preserved `examples/broken.tex`
+as the single `3:14 L0002` error, made `meanings.tex`/`tokens.tex` exit 0 with
+no Error diagnostics, and retained genuine errors in `dt-bahasa.def` and
+`footmisx.sty`. An independent framed LSP run later identified a two-pass
+verbatim performance regression; the raw-parser performance follow-up is
+recorded in [PERFORMANCE.md](PERFORMANCE.md).

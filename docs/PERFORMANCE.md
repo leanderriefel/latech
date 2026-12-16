@@ -6,6 +6,44 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX Live index cache and streaming format validation on 2026-12-16
+
+The host now caches the parsed TeX Live `ls-R` directory/index structure in a
+private versioned atomic file under the cache directory, keyed by the
+canonical tree root, host/package version, and exact `ls-R` length plus
+content hash. The cache stores only tagged record indices into the live
+database (no paths or filesystem observations); validation checks header
+identity, file size/type, source prefix hashes, record kinds, directory-entry
+limits, namespace indexing and insertion order, and falls back to ordinary
+parsing on any mismatch or corruption. The loader shares one `ls-R` read/hash
+with format freshness validation where possible, and `Stock::fingerprint`
+streams each retained format source in 16 KiB chunks with a reusable buffer
+instead of allocating full files.
+
+The accepted commit is `2dbff2b`, merged as `941a7b9`. On Linux x86-64
+AMD EPYC-Rome with Rust 1.92 release builds pinned to core 6, alternating
+baseline/candidate pairs after warmup gave:
+
+| Measurement | Baseline median (range) ms | Candidate median (range) ms | Wins |
+| --- | ---: | ---: | ---: |
+| Isolated tree loading | 4.24 (4.07–6.53) | 3.17 (3.03–4.31) | 17/17 |
+| Isolated stock fingerprint | 4.26 (4.02–6.66) | 2.89 (2.77–3.66) | 17/17 |
+| Combined isolated stages | 8.63 (8.09–13.19) | 6.12 (5.87–7.97) | 17/17 |
+| Saved-format fresh-process probe | 15.33 (13.76–24.85) | 14.23 (12.50–18.28) | 25/31 |
+
+An independent 7-pair rerun of the stage harness confirmed identical tree
+statistics and fingerprint output: tree loading 4.35→3.15 ms (7/7, median
+paired -25.2%), fingerprint 4.22→2.94 ms (7/7, -31.8%), combined 8.68→6.07 ms
+(7/7, -28.3%). `strace` counted four `ls-R` opens before and two after,
+saving 529,925 bytes of source reads while adding 65,310 bytes of index reads.
+The probe's output PDF/stdout hashes matched; no regression was found in
+negative diagnostic cases, malformed/over-limit `ls-R`, or reverse format
+compatibility. Whole-document wall time was inconclusive (rain-gauge
+1039→1031 ms, 4/9 wins; research-paper 2038→2039 ms, 5/14 wins) because these
+stages are under 1% of a warm build and concurrent agent load dominated wall
+jitter. The remaining fixed cost is format decoding and TeX execution; Linux
+only was measured.
+
 ## TeX hyphenation, glyph shaping and fixed-Huffman encoding on 2026-12-16
 
 The TeX layout path now reuses shaped-word buffers, avoids per-word glyph
