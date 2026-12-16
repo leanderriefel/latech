@@ -479,17 +479,16 @@ impl TexEngine<'_> {
         let staged_file = if self.streams.files.is_empty() {
             None
         } else {
-            let exact = self
-                .stream_output_path(name, origin)
-                .ok()
-                .and_then(|path| self.streams.file_ids.get(&path).copied());
-            exact.or_else(|| {
-                name.rsplit(['/', '\\'])
-                    .next()
-                    .filter(|part| !part.contains('.'))
-                    .and_then(|_| self.stream_output_path(&format!("{name}.tex"), origin).ok())
-                    .and_then(|path| self.streams.file_ids.get(&path).copied())
-            })
+            let mut staged = None;
+            for candidate in crate::tex_input_candidates(name) {
+                if let Ok(path) = self.stream_output_path(candidate.as_ref(), origin)
+                    && let Some(&file) = self.streams.file_ids.get(&path)
+                {
+                    staged = Some(file);
+                    break;
+                }
+            }
+            staged
         };
         let loaded = if let Some(file) = staged_file {
             Some(InputSnapshot {

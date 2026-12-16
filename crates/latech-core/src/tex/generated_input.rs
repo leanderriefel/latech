@@ -16,19 +16,11 @@ impl TexEngine<'_> {
         name: &str,
         origin: Origin,
     ) -> Result<Option<InputSource>, CompileError> {
-        if let Some(source) = self.staged_input_snapshot(name, origin)? {
-            return Ok(Some(source));
+        for candidate in crate::tex_input_candidates(name) {
+            if let Some(source) = self.staged_input_snapshot(candidate.as_ref(), origin)? {
+                return Ok(Some(source));
+            }
         }
-        // Match the native provider's extension rule. Output filenames without
-        // an extension receive .tex; an explicit extension stays significant.
-        if name
-            .rsplit(['/', '\\'])
-            .next()
-            .is_some_and(|filename| !filename.contains('.'))
-        {
-            self.staged_input_snapshot(&format!("{name}.tex"), origin)
-        } else {
-            Ok(None)
-        }
+        Ok(None)
     }
 }

@@ -741,6 +741,8 @@ fn run_job(
                 )
                 .into());
             }
+            let effective = passes.effective(&job.map.generated_files);
+            job.map.generated_files = effective;
             if !passes.stable(number, &job.map.generated_files)? {
                 drop(engine);
                 let initialization = include_initialization(&mut job.map, initialized.as_ref());

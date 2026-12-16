@@ -282,16 +282,8 @@ impl TexEngine<'_> {
         parent: usize,
         origin: Origin,
     ) -> Result<Rc<[u8]>, CompileError> {
-        let with_extension = name
-            .rsplit(['/', '\\'])
-            .next()
-            .filter(|part| !part.contains('.'))
-            .map(|_| format!("{name}.tex"));
-        for candidate in with_extension
-            .as_deref()
-            .into_iter()
-            .chain(std::iter::once(name))
-        {
+        for candidate in crate::tex_input_candidates(name) {
+            let candidate = candidate.as_ref();
             if let Some(bytes) = self.staged_output_bytes(candidate, origin)? {
                 return Ok(Rc::from(bytes));
             }

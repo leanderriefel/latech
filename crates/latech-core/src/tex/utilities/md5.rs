@@ -74,16 +74,8 @@ impl TexEngine<'_> {
                 .source_map
                 .error(origin, "MD5 filename exceeds 4096 bytes"));
         }
-        let with_extension = name
-            .rsplit(['/', '\\'])
-            .next()
-            .filter(|part| !part.contains('.'))
-            .map(|_| format!("{name}.tex"));
-        for candidate in with_extension
-            .as_deref()
-            .into_iter()
-            .chain(std::iter::once(name.as_str()).filter(|name| !name.is_empty()))
-        {
+        for candidate in crate::tex_input_candidates(&name) {
+            let candidate = candidate.as_ref();
             if let Some(bytes) = self.staged_output_bytes(candidate, origin)? {
                 return Ok(Some(digest(bytes)));
             }

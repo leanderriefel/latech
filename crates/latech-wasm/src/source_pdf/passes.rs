@@ -55,6 +55,10 @@ impl Passes {
         }))
     }
 
+    pub fn effective(&self, files: &[GeneratedFile]) -> Vec<GeneratedFile> {
+        self.state.effective(files, |a, b| a == b)
+    }
+
     pub fn stable(&self, number: usize, map: &SourceMap) -> Result<bool, BridgeError> {
         if let Some(file) = map
             .generated_files

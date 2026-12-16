@@ -1,7 +1,24 @@
 //! Filesystem-independent compiler inputs. Hosts own file access and policy.
 use crate::{CompileError, SourceMap, SourceText};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+
+const TEX_INPUT_EXTENSIONS: &[&str] =
+    &["tex", "fd", "cls", "sty", "ldf", "clo", "def", "bbl", "aux"];
+
+/// Filename candidates for TeX text input lookup, matching kpathsea's default
+/// extension search. A final component with a known TeX input suffix is
+/// searched only as written; other names try `<name>.tex` before `<name>`.
+pub fn tex_input_candidates<'a>(name: &'a str) -> impl Iterator<Item = Cow<'a, str>> + 'a {
+    let basename = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let known_suffix = basename
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| TEX_INPUT_EXTENSIONS.contains(&extension));
+    let appended = (!known_suffix).then(|| Cow::Owned(format!("{name}.tex")));
+    let exact = (!name.is_empty()).then_some(Cow::Borrowed(name));
+    appended.into_iter().chain(exact)
+}
 
 /// Host-provided civil date and minute of day, captured once for a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,10 +412,10 @@ impl InputProvider for MemoryFiles {
             format!("{directory}/{requested}")
         };
         let path = normalize_path(&joined)?;
-        for candidate in [path.clone(), format!("{path}.tex")] {
-            if let Some(text) = self.files.get(&candidate) {
+        for candidate in crate::tex_input_candidates(&path) {
+            if let Some(text) = self.files.get(candidate.as_ref()) {
                 return Ok(Some(InputSnapshot {
-                    path: candidate,
+                    path: candidate.into_owned(),
                     text: text.clone(),
                 }));
             }

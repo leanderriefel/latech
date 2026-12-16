@@ -90,6 +90,10 @@ impl<'a> Passes<'a> {
         }))
     }
 
+    pub fn effective(&self, files: &[GeneratedFile]) -> Vec<GeneratedFile> {
+        self.state.effective(files, same_path)
+    }
+
     pub fn stable(&self, number: usize, files: &[GeneratedFile]) -> Result<bool, String> {
         if files.is_empty()
             && self

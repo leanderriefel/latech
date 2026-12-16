@@ -2,10 +2,11 @@
 
 use latech_core::{
     BinaryFileInfo, BinaryInputSource, BinarySource, InputProvider, InputSnapshot, InputSource,
-    MAX_SOURCE_TEXT_BYTES, SourceMap, SourceText,
+    MAX_SOURCE_TEXT_BYTES, SourceMap, SourceText, tex_input_candidates,
 };
 use latech_pdf::{IndexedPdfResource, PdfResource};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
@@ -686,13 +687,21 @@ impl LocalFiles {
             }));
         }
         let requested_name = requested;
-        let requested = Path::new(requested);
-        for candidate in self.local_candidates(parent, requested) {
-            let mut alternatives = vec![candidate.clone()];
-            if candidate.extension().is_none() {
-                alternatives.push(candidate.with_extension("tex"));
+        let candidates: Vec<Cow<'_, str>> = if kind == TreeInputKind::Text {
+            tex_input_candidates(requested_name).collect()
+        } else {
+            vec![Cow::Borrowed(requested_name)]
+        };
+        let directory = Path::new(parent).parent().unwrap_or(Path::new("."));
+        let mut bases = vec![directory.to_path_buf()];
+        for root in &self.roots {
+            if !bases.iter().any(|old| old.as_os_str() == root.as_os_str()) {
+                bases.push(root.clone());
             }
-            for path in alternatives {
+        }
+        for base in bases {
+            for candidate in &candidates {
+                let path = lookup_path(&base, Path::new(candidate.as_ref()));
                 if let Some(source) = self.text_at(&path, allow_raw)? {
                     return Ok(Some(source));
                 }

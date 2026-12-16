@@ -31,8 +31,30 @@ impl SourcePasses {
         })
     }
 
+    /// Union this pass's writes with files carried from earlier passes. A
+    /// rewrite replaces its carried entry with the latest bytes and origin;
+    /// files not rewritten remain present, as they persist on disk in TeX.
+    pub fn effective(
+        &self,
+        files: &[GeneratedFile],
+        same_path: impl Fn(&str, &str) -> bool,
+    ) -> Vec<GeneratedFile> {
+        let mut effective = self.previous.clone();
+        for file in files {
+            if let Some(existing) = effective
+                .iter_mut()
+                .find(|old| same_path(&old.path, &file.path))
+            {
+                *existing = file.clone();
+            } else {
+                effective.push(file.clone());
+            }
+        }
+        effective
+    }
+
     /// Origins and file creation order can change as references resolve.
-    /// Only the set of file paths and their exact contents affect reruns.
+    /// Only the effective set of file paths and their exact contents affect reruns.
     pub fn stable(
         &self,
         number: usize,

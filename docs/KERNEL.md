@@ -723,9 +723,12 @@ text, and origins; `stream_sources` distinguishes data snapshots, while
 `generated_sources` identifies executed snapshots of this job's staged outputs.
 Closed generated sources shadow stale host contents and execute through normal
 input frames, lazy catcodes and EOF hooks. Rewrites retain earlier snapshots and
-macro origins. Lookup uses job-root output identity, exact names before an
-extensionless `.tex` alternative. Still-open output input fails explicitly,
-because host stdio buffering does not define a portable visible prefix.
+macro origins. Lookup uses job-root output identity and TeX's default input
+extension search: names ending in a known input suffix (`.tex`, `.fd`, `.cls`,
+`.sty`, `.ldf`, `.clo`, `.def`, `.bbl`, `.aux`) match only as written, while
+other names try `<name>.tex` before the exact name. Still-open output input
+fails explicitly, because host stdio buffering does not define a portable
+visible prefix.
 Native jobs validate every destination and stage all files before publication.
 A returned filesystem error triggers recovery of earlier outputs. Background
 editor compilation and trace are read-only. See
@@ -795,9 +798,11 @@ restored from a saved format.
 An optional case-insensitive `file` keyword selects raw file input. Both
 modes end the filename at the first NUL. Classic-byte mode strips double
 quotes and requires the resulting filename bytes to be valid UTF-8 for
-the host. Unicode mode passes quotes through to the host. For a name
-without an extension, the engine tries `.tex` before the bare name.
-Closed staged outputs supply the exact bytes that Latech would publish,
+the host. Unicode mode passes quotes through to the host. Input lookup follows the
+same known-suffix rule: names ending in `.tex`, `.fd`, `.cls`, `.sty`, `.ldf`,
+`.clo`, `.def`, `.bbl` or `.aux` stay exact, while other names try `<name>.tex`
+before the bare name. Closed staged outputs supply the exact bytes that Latech
+would publish,
 including its LF line endings. A still-open staged output raises a
 diagnostic. Missing files expand to no tokens. Empty files expand to the
 MD5 of zero bytes. Physical checksum reads count against the job's

@@ -1,8 +1,10 @@
 //! Explicit, immutable filename databases for the native LaTeX source profile.
 //! This is a bounded search policy, not an implementation of kpathsea.
 use crate::{missing_input, same_identity};
+use latech_core::tex_input_candidates;
 use latech_pdf::IndexedPdfResource;
 use std::{
+    borrow::Cow,
     fs,
     hash::{BuildHasher, RandomState},
     io::{ErrorKind, Read},
@@ -354,24 +356,20 @@ impl TexLiveTree {
         if !relative_path(requested) || requested.len() > MAX_PATH_BYTES {
             return Ok(None);
         }
-        if matches!(
-            kind,
-            TreeInputKind::Text | TreeInputKind::Image | TreeInputKind::Tfm
-        ) && metadata_kind(requested) != Some(kind)
-        {
-            return Ok(None);
-        }
-        let alternative = match kind {
-            TreeInputKind::Text if Path::new(requested).extension().is_none() => {
-                Some(format!("{requested}.tex"))
-            }
-            TreeInputKind::BitmapFont => requested
+        let mut names: Vec<Cow<'_, str>> = if kind == TreeInputKind::Text {
+            tex_input_candidates(requested).collect()
+        } else {
+            vec![Cow::Borrowed(requested)]
+        };
+        if kind == TreeInputKind::BitmapFont
+            && let Some(alternative) = requested
                 .strip_suffix("pk")
                 .and_then(|name| name.rsplit_once('.'))
                 .filter(|(_, dpi)| is_resolution(dpi))
-                .map(|(stem, dpi)| format!("dpi{dpi}/{stem}.pk")),
-            _ => None,
-        };
+                .map(|(stem, dpi)| format!("dpi{dpi}/{stem}.pk"))
+        {
+            names.push(Cow::Owned(alternative));
+        }
         let namespaces: &[Namespace] = match kind {
             TreeInputKind::Text | TreeInputKind::Image => &[Namespace::Latex, Namespace::Generic],
             TreeInputKind::Tfm => &[Namespace::Tfm],
@@ -386,7 +384,15 @@ impl TexLiveTree {
             TreeInputKind::DvipsHeader => &[Namespace::DvipsHeader],
         };
         for &namespace in namespaces {
-            for name in std::iter::once(requested).chain(alternative.as_deref()) {
+            for name in &names {
+                let name = name.as_ref();
+                if matches!(
+                    kind,
+                    TreeInputKind::Text | TreeInputKind::Image | TreeInputKind::Tfm
+                ) && metadata_kind(name) != Some(kind)
+                {
+                    continue;
+                }
                 let basename = name.rsplit('/').next().unwrap_or(name);
                 let mut matches = Vec::<PathBuf>::new();
                 for id in self.files.directories(basename) {

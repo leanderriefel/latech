@@ -299,9 +299,12 @@ must replace. Paths are relative to the main input's directory. The PDF,
 format, main source and ordinary binary resources cannot serve as replaceable
 auxiliary inputs.
 
-The command compares generated file names and contents after each TeX pass.
-A document that produces no files can finish in one pass. Otherwise two
-consecutive sets must match. Only the final pass paints the PDF. The default
+The command compares effective generated file names and contents after each
+TeX pass. Files written by an earlier pass remain in that set if a later pass
+does not rewrite them, matching TeX's on-disk state; a rewrite replaces the
+file with its latest bytes. A document that produces no files can finish in
+one pass. Otherwise two consecutive sets must match. Only the final pass
+paints the PDF. The default
 limit is six passes. `--max-passes N` enables reruns and sets a limit from 2
 through 16. The token budget applies separately to each pass. Stable files
 can still contain unresolved references, so check the final diagnostics.

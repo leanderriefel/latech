@@ -579,6 +579,8 @@ pub(super) fn compile(
                     format!("Pass {number} reported TeX errors"),
                 ));
             }
+            let effective = state.effective(&job.map.generated_files);
+            job.map.generated_files = effective;
             if !state.stable(number, &job.map)? {
                 drop(engine);
                 provider

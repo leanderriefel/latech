@@ -65,7 +65,7 @@ pub use pdf_input::{
 pub use pdf_version::PdfVersion;
 pub use project::{
     BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
-    MemoryFiles, ProjectError,
+    MemoryFiles, ProjectError, tex_input_candidates,
 };
 pub use raster::RasterImage;
 pub use raster_jpeg::{JpegColor, JpegImage};

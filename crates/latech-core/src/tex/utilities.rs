@@ -112,27 +112,16 @@ impl TexEngine<'_> {
                         "file metadata name must contain no NUL and be at most 4096 bytes",
                     ));
                 }
-                let mut candidates = Vec::with_capacity(2);
-                if !name.is_empty() {
-                    candidates.push(name.clone());
-                }
-                if name.is_empty()
-                    || !name
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .is_some_and(|part| part.contains('.'))
-                {
-                    candidates.push(format!("{name}.tex"));
-                }
-                for name in candidates {
-                    if let Some(size) = self.staged_output_size(&name, origin)? {
+                for candidate in crate::tex_input_candidates(&name) {
+                    let name = candidate.as_ref();
+                    if let Some(size) = self.staged_output_size(name, origin)? {
                         return self.utility_text(&size.to_string(), origin);
                     }
                     let root = &self.source_map.sources[self.source_map.main_source].path;
                     let captured_path = self
                         .provider
                         .as_mut()
-                        .and_then(|provider| provider.output_path(root, &name).ok());
+                        .and_then(|provider| provider.output_path(root, name).ok());
                     let captured = captured_path.and_then(|path| {
                         self.source_map
                             .sources
@@ -149,7 +138,7 @@ impl TexEngine<'_> {
                     } else {
                         match self.provider.as_mut() {
                             Some(provider) => provider
-                                .file_size(root, &name)
+                                .file_size(root, name)
                                 .map_err(|message| self.source_map.error(origin, message))?,
                             None => None,
                         }
