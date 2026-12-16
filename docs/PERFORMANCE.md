@@ -6,6 +6,27 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Parallel Type 1 PDF stream compression on 2026-12-16
+
+PDF serialization now compresses independent Type 1 font program streams on up
+to four bounded scoped workers, committing results in deterministic font order
+and falling back inline for small jobs (threshold eight unique programs and
+256 KiB), single-core, WASM and failed thread starts. Compression is capped at
+64 programs and 2 MiB per batch; serialization order and exact compressed bytes
+are unchanged. The accepted change is `4563cab`, merged as `6f2b277`.
+
+Five alternating four-core pairs measured compression wall time: 36-font
+synthetic 12.396→7.256 ms (5/5), research-paper 4.814→3.164 ms (4/5) and
+thermal-ring 5.998→3.831 ms (4/5), saving 50–55% wall time at 15–23% extra CPU.
+On the 36-font fixture serialization 13.958→9.385 ms, paint 28.647→23.172 ms
+and render-through-publication 34.300→28.570 ms all won 5/5. Whole-build wall
+time remained inconclusive because TeX token processing dominates. All 288
+builds matched output hashes/work counts, 187 compressed streams decoded
+exactly, 32 rendered pages matched text/pixels at 72/144 dpi, and forced total
+or partial thread-start failures preserved output. Formatting, strict Clippy,
+136 workspace tests, conformance smoke/verifier, WASM/TypeScript and 12
+frontend contracts passed.
+
 ## Native format decode and validation on 2026-12-16
 
 The native v6 format decoder now reduces per-value overhead, reads format
