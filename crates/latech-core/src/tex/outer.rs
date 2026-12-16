@@ -107,8 +107,11 @@ impl TexEngine<'_> {
 
     /// string, meaning, ifx, ifdefined and noexpand deliberately accept outer
     /// meanings as operands, including inside an expanded definition.
-    pub(super) fn next_raw_normal(&mut self) -> Result<Option<TexToken>, CompileError> {
-        self.scan_normal(|engine| engine.next_raw())
+    pub(super) fn next_raw_normal(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
+        let previous = self.scanner_context.take();
+        let result = self.next_raw();
+        self.scanner_context = previous;
+        result
     }
 
     pub(super) fn take_text_interruption(&mut self) -> bool {

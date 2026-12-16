@@ -549,3 +549,9 @@ impl fmt::Display for CompileError {
     }
 }
 impl Error for CompileError {}
+
+impl From<Box<CompileError>> for CompileError {
+    fn from(error: Box<CompileError>) -> Self {
+        *error
+    }
+}

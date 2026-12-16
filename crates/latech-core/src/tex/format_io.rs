@@ -413,24 +413,29 @@ impl<'a> Decoder<'a> {
         self.cursor = end;
         Ok(value)
     }
+    #[inline]
     pub(crate) fn u8(&mut self) -> Result<u8> {
         Ok(self.raw(1)?[0])
     }
+    #[inline]
     pub(crate) fn u16(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(
             self.raw(2)?.try_into().expect("fixed length"),
         ))
     }
+    #[inline]
     pub(crate) fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(
             self.raw(4)?.try_into().expect("fixed length"),
         ))
     }
+    #[inline]
     pub(crate) fn u64(&mut self) -> Result<u64> {
         Ok(u64::from_le_bytes(
             self.raw(8)?.try_into().expect("fixed length"),
         ))
     }
+    #[inline]
     pub(crate) fn i64(&mut self) -> Result<i64> {
         let value = i64::from_le_bytes(self.raw(8)?.try_into().expect("fixed length"));
         if !(-MAX_STORED_INTEGER..=MAX_STORED_INTEGER).contains(&value) {
@@ -438,10 +443,12 @@ impl<'a> Decoder<'a> {
         }
         Ok(value)
     }
+    #[inline]
     pub(crate) fn usize(&mut self) -> Result<usize> {
         usize::try_from(self.u64()?)
             .map_err(|_| "native format integer exceeds address space".into())
     }
+    #[inline]
     pub(crate) fn bool(&mut self) -> Result<bool> {
         match self.u8()? {
             0 => Ok(false),
@@ -449,11 +456,13 @@ impl<'a> Decoder<'a> {
             _ => self.fail("invalid boolean"),
         }
     }
+    #[inline]
     pub(crate) fn char(&mut self) -> Result<char> {
         char::from_u32(self.u32()?)
             .ok_or_else(|| "native format contains an invalid Unicode scalar".into())
     }
     // A numeric character code can be narrower than a source text scalar.
+    #[inline]
     pub(super) fn character_code(&mut self) -> Result<char> {
         let value = self.char()?;
         if self.code_limits.byte_character_codes() && value > '\u{ff}' {
@@ -468,9 +477,11 @@ impl<'a> Decoder<'a> {
         }
         Ok(count)
     }
+    #[inline]
     pub(crate) fn remaining(&self) -> usize {
         self.bytes.len() - self.cursor
     }
+    #[inline]
     pub(crate) fn claim(&mut self, bytes: usize) -> Result<()> {
         self.allocation = self
             .allocation
@@ -520,6 +531,7 @@ impl<'a> Decoder<'a> {
         let count = self.count(max, 1)?;
         self.raw(count)
     }
+    #[inline]
     pub(super) fn string_slice(&mut self) -> Result<&'a str> {
         let bytes = self.bytes(MAX_NATIVE_FORMAT_BYTES)?;
         std::str::from_utf8(bytes).map_err(|_| "native format contains invalid UTF-8".into())
@@ -546,6 +558,7 @@ impl<'a> Decoder<'a> {
         };
         Ok(Origin { span, expansion })
     }
+    #[inline]
     pub(crate) fn validate_origin(&self, value: Origin) -> Result<()> {
         if value
             .expansion
@@ -580,6 +593,7 @@ impl<'a> Decoder<'a> {
             .set(Some([found, recent.map_or(found, |[first, _]| first)]));
         true
     }
+    #[inline]
     pub(crate) fn origin(&mut self) -> Result<Origin> {
         let value = self.raw_origin()?;
         self.validate_origin(value)?;
@@ -803,6 +817,7 @@ impl<'a> Decoder<'a> {
         })
     }
 
+    #[inline]
     fn register_id(&mut self) -> Result<u16> {
         let value = self.u16()?;
         if value > self.code_limits.max_register_index() {

@@ -474,6 +474,12 @@ impl From<CompileError> for ArgumentError {
     }
 }
 
+impl From<Box<CompileError>> for ArgumentError {
+    fn from(error: Box<CompileError>) -> Self {
+        Self::Fatal(*error)
+    }
+}
+
 impl ArgumentError {
     fn strict(self, engine: &TexEngine<'_>) -> CompileError {
         match self {
@@ -2555,23 +2561,26 @@ impl<'a> TexEngine<'a> {
             && self.expanded_token_depth == self.definition_scanner_depth
             && self.expand_after_depth == 0
     }
-    fn next_expanded_token(&mut self) -> Result<Option<(TexToken, bool)>, CompileError> {
+    fn next_expanded_token(&mut self) -> Result<Option<(TexToken, bool)>, Box<CompileError>> {
         self.next_expanded_token_in(ExpansionMode::Normal)
     }
 
     fn next_expanded_token_in(
         &mut self,
         mode: ExpansionMode,
-    ) -> Result<Option<(TexToken, bool)>, CompileError> {
+    ) -> Result<Option<(TexToken, bool)>, Box<CompileError>> {
         if self.expanded_token_depth >= MAX_EXPANSION_DEPTH {
             let at = self.source_base + self.cursor;
-            return Err(self.source_map.error(
-                Origin {
-                    span: Span { start: at, end: at },
-                    expansion: None,
-                },
-                "nested expansion scanner depth exceeded",
-            ));
+            return Err(self
+                .source_map
+                .error(
+                    Origin {
+                        span: Span { start: at, end: at },
+                        expansion: None,
+                    },
+                    "nested expansion scanner depth exceeded",
+                )
+                .into());
         }
         self.expanded_token_depth += 1;
         let result = self.next_expanded_token_inner(mode);
@@ -2589,7 +2598,7 @@ impl<'a> TexEngine<'a> {
     fn next_expanded_token_inner(
         &mut self,
         mode: ExpansionMode,
-    ) -> Result<Option<(TexToken, bool)>, CompileError> {
+    ) -> Result<Option<(TexToken, bool)>, Box<CompileError>> {
         loop {
             let Some(token) = self.next_raw()? else {
                 return Ok(None);
@@ -3332,14 +3341,14 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn next_nonspace_expanded(&mut self) -> Result<Option<TexToken>, CompileError> {
+    fn next_nonspace_expanded(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
         self.next_nonspace_expanded_in(ExpansionMode::Normal)
     }
 
     fn next_nonspace_expanded_in(
         &mut self,
         mode: ExpansionMode,
-    ) -> Result<Option<TexToken>, CompileError> {
+    ) -> Result<Option<TexToken>, Box<CompileError>> {
         loop {
             match self.next_expanded_token_in(mode)? {
                 Some((
@@ -3354,7 +3363,7 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn next_nonspace_nonrelax(&mut self) -> Result<Option<TexToken>, CompileError> {
+    fn next_nonspace_nonrelax(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
         while let Some(token) = self.next_nonspace_expanded()? {
             if !self.raw_noexpand
                 && !matches!(
@@ -4788,7 +4797,7 @@ impl<'a> TexEngine<'a> {
         skip_spaces: bool,
         opening: Option<TexToken>,
         partial: &[TexToken],
-    ) -> Result<Option<TexToken>, CompileError> {
+    ) -> Result<Option<TexToken>, Box<CompileError>> {
         loop {
             let token = if skip_spaces {
                 self.next_nonspace_raw()?
@@ -5286,7 +5295,7 @@ impl<'a> TexEngine<'a> {
         self.raw_noexpand = false;
     }
 
-    fn next_nonspace_raw(&mut self) -> Result<Option<TexToken>, CompileError> {
+    fn next_nonspace_raw(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
         loop {
             match self.next_raw()? {
                 Some(TexToken {
@@ -5298,7 +5307,7 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn next_raw(&mut self) -> Result<Option<TexToken>, CompileError> {
+    fn next_raw(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
         loop {
             self.converted_alias = None;
             let Some(token) = self.next_raw_inner()? else {
@@ -5310,14 +5319,14 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn next_raw_inner(&mut self) -> Result<Option<TexToken>, CompileError> {
+    fn next_raw_inner(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
         self.raw_noexpand = false;
         self.diagnostic_frame = None;
         self.diagnostic_backup = None;
         if let Some(token) = self.lookahead.take() {
             self.diagnostic_backup = Some(SingleTokenContext::Reread(token));
             self.raw_frozen = self.lookahead_frozen;
-            return self.check_outer_validity(token).map(Some);
+            return Ok(Some(self.check_outer_validity(token)?));
         }
         let token = {
             loop {
@@ -5396,10 +5405,13 @@ impl<'a> TexEngine<'a> {
                     let expected_depth = *expected_depth;
                     self.frames.pop();
                     if self.group_depth() != expected_depth {
-                        return Err(self.source_map.error(
-                            origin,
-                            "environment end body did not restore its group depth",
-                        ));
+                        return Err(self
+                            .source_map
+                            .error(
+                                origin,
+                                "environment end body did not restore its group depth",
+                            )
+                            .into());
                     }
                     self.end_group(GroupKind::Frontend, origin)?;
                     continue;
@@ -5408,7 +5420,8 @@ impl<'a> TexEngine<'a> {
                     Some(InputFrame::OutputEnd { origin }) => {
                         return Err(self
                             .source_map
-                            .error(*origin, "output routine ended without closing its group"));
+                            .error(*origin, "output routine ended without closing its group")
+                            .into());
                     }
                     Some(InputFrame::Body {
                         key,
@@ -5518,10 +5531,13 @@ impl<'a> TexEngine<'a> {
                         // a discarded v_template. Only do_endv can finish the cell.
                         None if self.runtime.active_error_recovery().is_some() => FrameStep::Pop,
                         None => {
-                            return Err(self.source_map.error(
-                                *origin,
-                                "alignment end-template token was absorbed by another scanner",
-                            ));
+                            return Err(self
+                                .source_map
+                                .error(
+                                    *origin,
+                                    "alignment end-template token was absorbed by another scanner",
+                                )
+                                .into());
                         }
                     },
                     Some(InputFrame::Boundary) => unreachable!(),
@@ -5560,16 +5576,19 @@ impl<'a> TexEngine<'a> {
                         }
                         if !tokens.is_empty() {
                             if self.frames.len() >= MAX_EXPANSION_DEPTH {
-                                return Err(self.source_map.error(
-                                    Origin {
-                                        span: Span {
-                                            start: self.source_base + self.cursor,
-                                            end: self.source_base + self.cursor,
+                                return Err(self
+                                    .source_map
+                                    .error(
+                                        Origin {
+                                            span: Span {
+                                                start: self.source_base + self.cursor,
+                                                end: self.source_base + self.cursor,
+                                            },
+                                            expansion: Some(trace),
                                         },
-                                        expansion: Some(trace),
-                                    },
-                                    "macro expansion depth exceeded",
-                                ));
+                                        "macro expansion depth exceeded",
+                                    )
+                                    .into());
                             }
                             self.frames.push(InputFrame::Argument {
                                 tokens,
@@ -5624,7 +5643,7 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn scan_source(&mut self) -> Result<Option<TexToken>, CompileError> {
+    fn scan_source(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
         loop {
             let Some((ch, span, physical_endline)) = self.take_input_char() else {
                 return Ok(None);
@@ -5689,7 +5708,7 @@ impl<'a> TexEngine<'a> {
                         LineState::SkipBlanks => {}
                     }
                 }
-                CatCode::Escape => return self.scan_control(origin).map(Some),
+                CatCode::Escape => return Ok(Some(self.scan_control(origin)?)),
                 CatCode::Active => {
                     self.line_state = if physical_endline {
                         LineState::NewLine

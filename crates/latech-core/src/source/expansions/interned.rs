@@ -2,7 +2,6 @@ use super::{
     ExpansionTrace, MAX_FORMAT_TRACE_ENTRIES, MAX_TRACE_BYTES, Origin, PARENT_BITS, PARENT_MASK,
     PackedOrigin, Span, WIDE_END_BYTES, grow, limit_error,
 };
-use std::hash::{BuildHasher, RandomState};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -384,7 +383,6 @@ fn capacity_plan(
 pub(crate) struct DefinitionIndex {
     slots: Vec<u32>,
     sites: Vec<u32>,
-    hash: RandomState,
     recent: [u32; 32],
 }
 
@@ -454,7 +452,14 @@ impl DefinitionIndex {
 
     fn slot(&self, traces: &Arena, key: DefinitionKey) -> usize {
         let mask = self.slots.len() - 1;
-        let mut slot = self.hash.hash_one(key) as usize & mask;
+        let mut hash = u64::from(key.definition.origin.start)
+            | (u64::from(key.definition.origin.parent_and_width) << 32);
+        hash ^= u64::from(key.definition.name).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        hash ^= u64::from(key.end.unwrap_or(u32::MAX)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        hash ^= hash >> 31;
+        let mut slot = hash as usize & mask;
         loop {
             let Some(id) = self.slots[slot].checked_sub(1) else {
                 return slot;
