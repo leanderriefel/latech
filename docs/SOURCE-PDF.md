@@ -14,6 +14,8 @@ equation numbers and page output. Complete mathematics, document execution and
 backend specials remain open. The native `compile`
 article profile is a separate frontend.
 Successful editor scanning or semantic shipout does not establish PDF support.
+Release archives are packaged and verified with `scripts/package-release.py`;
+see [release packaging](RELEASES.md).
 
 Source lists retain `\leaders`, `\cleaders` and `\xleaders` as ordinary glue
 with an immutable box or rule pattern. Horizontal, vertical and math lists use
