@@ -2914,8 +2914,9 @@ one document. Single-pass execution and other compilers were outside its scope.
 
 The [memory check](../scripts/check-memory.py) compares each process's peak
 memory with a limit after exit. It leaves the compiler and allocator unchanged.
-From the repository root on Windows, run the seven bundled examples with
-Python 3 and an optimized CLI.
+From the repository root, run the seven bundled examples with Python 3 and an
+optimized CLI. Windows and Linux use fixed release defaults calibrated below;
+macOS requires an explicit `--rss-mib`.
 
 ```powershell
 cargo build --release --locked -p latech-cli
@@ -2937,7 +2938,10 @@ It compares each repeat's inputs and PDF bytes with the first run. A timeout,
 failed job, missing counter, output mismatch or budget overrun returns a nonzero
 exit code. Each invocation keeps its report, projects, logs and outputs under
 `target/memory` by default. Use `--binary` to select a frozen executable and
-`--timeout` to change the 30-second limit per process.
+`--timeout` to change the 30-second limit per process. Run
+`python scripts/test_check_memory.py` for the checker's contract tests covering
+default and override limits, passing runs, over-budget rejection, changed PDF
+detection and CLI validation errors.
 
 ### Windows measurements on 2026-12-12
 
@@ -2959,11 +2963,40 @@ The release executable's SHA-256 was
 The saved format's SHA-256 was
 `7042c09a3f4c7a206af7250944f95886f34f9acdc390055044caa16e2890bd6b`.
 
+### Linux measurements on 2026-12-17
+
+The release executable with SHA-256
+`069e9f2fa1ea538cda4204af76e056d05afdfdd836f826859eaae6b366088a82`
+passed all 45 default-budget jobs on Linux x86_64 (kernel
+7.0.0-38-generic, glibc 2.43). Linux reports peak resident memory through GNU
+`/usr/bin/time`. The fixed Linux defaults allow 25% above the measured maxima,
+rounded up to whole MiB, matching the Windows rule.
+
+| Profile | Counter | Median bytes | Range in bytes | Limit |
+| --- | --- | ---: | ---: | ---: |
+| 35 bundled compilations | Peak RSS | 9,502,720 | 9,162,752 to 9,728,000 | 12 MiB |
+| 10 restored builds | Peak RSS | 84,226,048 | 84,025,344 to 84,418,560 | 101 MiB |
+
+The restored builds used the profile 3 stock `pdflatex` format with SHA-256
+`1ba0fd6e567cc69a49ac11a0fe7c7815ae9bd40ef10a90eb4b37cfff0fb5c9d6`
+and a local TeX Live 2025 tree (`texmf-var` and `texmf-dist` `ls-R` SHA-256
+`023bc9ef6d0d352523b3209ed5f4c099f198f4b9355066a1cd5efe887ff385b4`
+and `7c152c12c769abd65bcbcc9c32ca0ef24acb233e8783c97f224c152a8bbf2acc`).
+All 35 compilation repeats produced one PDF hash per example, and all 10
+restored repeats produced one PDF hash per source, with matching inputs and
+generated streams. Two-run checks with `--rss-mib 8` for compilation and
+`--rss-mib 64` for restored builds failed every sample with an `outside 1..`
+error and exit status 1. `scripts/test_check_memory.py` passed its eight
+contract tests.
+
 Set `--rss-mib` to override the resident limit and `--commit-mib` to override
-the Windows private commit limit. Linux requires GNU `/usr/bin/time`. macOS
-uses its system `/usr/bin/time`. Both require an explicit `--rss-mib` and
-report only peak resident memory. These platforms lack calibrated limits
-for this workload.
+the Windows private commit limit. Linux requires GNU `/usr/bin/time`; macOS
+uses its system `/usr/bin/time`. Both report only peak resident memory, and
+`--commit-mib` is rejected outside Windows. Linux defaults are the calibrated
+limits above. macOS still requires an explicit `--rss-mib` and has no
+calibrated default for this workload. The defaults are fixed constants in the
+script, not values sampled from the active host. Recalibrate them when the
+saved format or measured corpus changes materially.
 
 ### Local allocation experiment
 
@@ -2985,8 +3018,16 @@ calibration maxima, rounded up to 100 requests and 64 KiB.
 
 The observer detected a forced one-byte limit on the article and a one-request
 limit on the book. Its separate Rust library implements `GlobalAlloc`, which
-requires unsafe code. The library stays outside this repository. A fresh
-checkout can verify peak memory. Reproducible allocation checks remain open.
+requires unsafe code. The library stays outside this repository because every
+native workspace crate forbids unsafe Rust, and the stock CLI exposes no
+allocation counters. The checked-in memory script measures OS peak RSS or
+working set only, so it cannot fail when allocation requests or cumulative
+requested bytes regress at the same peak. A fresh checkout can verify peak
+memory with `scripts/check-memory.py`, but reproducible allocation checks
+remain open. Closing that gap requires an audited in-repo observer target or
+build feature with an explicit unsafe-code exception, fixed calibration, and
+pass/fail checks for the article and book. No milestone closure is claimed
+from the local experiment.
 
 ## Paragraph solver measurements
 

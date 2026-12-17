@@ -3,8 +3,9 @@
 
 Default: bundled compile examples. Supply --format and --texlive-root together
 for restored article and book builds. Format capture is outside this measurement.
-Windows defaults are local release budgets. Linux (GNU time) and macOS (BSD time)
-require an explicit --rss-mib. Limits apply to each process after it finishes.
+Windows defaults cover working set and private commit; Linux (GNU time) defaults
+cover peak RSS. macOS (BSD time) requires an explicit --rss-mib. Limits apply to
+each process after it finishes.
 """
 import argparse
 import ctypes
@@ -32,6 +33,33 @@ STREAMS = {
                   b"Package journal: an expanded token list.\nCase table: uppercase a maps to 65.\n"),
     "expansion": ("expansion-generated.tex", b"\\def\\GeneratedText{the rewritten source snapshot}\n"),
 }
+# Allow 25% above the observed release peaks, rounded up to whole MiB.
+DEFAULT_BUDGETS = {
+    "win32": {
+        "compile": {"peakWorkingSetBytes": 10, "peakPrivateCommitBytes": 3},
+        "restore": {"peakWorkingSetBytes": 264, "peakPrivateCommitBytes": 264},
+    },
+    "linux": {
+        "compile": {"peakRssBytes": 12},
+        "restore": {"peakRssBytes": 101},
+    },
+}
+
+
+def selected_limits(os_name, restored, rss_mib=None, commit_mib=None):
+    profile = "restore" if restored else "compile"
+    defaults = DEFAULT_BUDGETS.get(os_name, {}).get(profile, {})
+    if os_name == "win32":
+        return {
+            "peakWorkingSetBytes": (rss_mib or defaults["peakWorkingSetBytes"]) * MIB,
+            "peakPrivateCommitBytes": (commit_mib or defaults["peakPrivateCommitBytes"]) * MIB,
+        }
+    if commit_mib:
+        raise ValueError("supply --rss-mib only, private commit is unavailable on this OS")
+    rss = rss_mib or defaults.get("peakRssBytes")
+    if not rss:
+        raise ValueError("supply --rss-mib only, private commit is unavailable on this OS")
+    return {"peakRssBytes": rss * MIB}
 
 
 def sha(path):
@@ -142,7 +170,7 @@ def run(args, directory, sample, baseline, limits):
         errors.append("input or PDF differs from the first run")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release" / ("latech.exe" if WINDOWS else "latech"))
     parser.add_argument("--format", type=Path, help="existing stock pdflatex .ltf snapshot")
@@ -152,7 +180,7 @@ def main():
     parser.add_argument("--rss-mib", type=int, help="peak resident memory (Windows working set)")
     parser.add_argument("--commit-mib", type=int, help="peak private commit (Windows only)")
     parser.add_argument("--output", type=Path, default=ROOT / "target/memory")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if bool(args.format) != bool(args.texlive_root):
         parser.error("supply --format and --texlive-root together")
     if sys.platform not in {"win32", "linux", "darwin"}:
@@ -161,14 +189,10 @@ def main():
         parser.error("at least two runs and a finite positive timeout are required")
     if any(n is not None and n <= 0 for n in (args.rss_mib, args.commit_mib)):
         parser.error("budgets must be positive MiB")
-    if WINDOWS:
-        # Allow 25% above the observed release peaks, rounded up to whole MiB.
-        limits = {"peakWorkingSetBytes": (args.rss_mib or (264 if args.format else 10)) * MIB,
-                  "peakPrivateCommitBytes": (args.commit_mib or (264 if args.format else 3)) * MIB}
-    else:
-        if not args.rss_mib or args.commit_mib:
-            parser.error("supply --rss-mib only, private commit is unavailable on this OS")
-        limits = {"peakRssBytes": args.rss_mib * MIB}
+    try:
+        limits = selected_limits(sys.platform, bool(args.format), args.rss_mib, args.commit_mib)
+    except ValueError as error:
+        parser.error(str(error))
 
     if (ROOT / "examples").resolve() in (args.output.resolve(), *args.output.resolve().parents):
         parser.error("keep measurement artifacts outside examples")
