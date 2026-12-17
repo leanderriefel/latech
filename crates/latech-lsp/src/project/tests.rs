@@ -114,3 +114,61 @@ fn valid_citations_do_not_consume_the_diagnostic_limit() {
         Range::new(Position::new(151, 21), Position::new(151, 28))
     );
 }
+
+#[test]
+fn citation_diagnostics_follow_database_case_rules_and_inline_conflicts() {
+    let directory = std::env::current_dir().unwrap();
+    let uri = output_uri(&directory.join("paper.tex"));
+    let bib = output_uri(&directory.join("works.bib"));
+    let mut project = Project::default();
+    let mut open = HashMap::from([(
+        bib,
+        Document::with_language(
+            "@book{Key,}\n@book{KEY,}\n@book{Other,}".into(),
+            1,
+            true,
+            Arc::new(()),
+        ),
+    )]);
+    let ambiguous = ("BIB003", DiagnosticSeverity::WARNING, 9, 12, 2);
+    let case = ("BIB004", DiagnosticSeverity::INFORMATION, 13, 18, 0);
+    let other = ("BIB002", DiagnosticSeverity::WARNING, 13, 18, 0);
+    let missing = ("BIB002", DiagnosticSeverity::WARNING, 19, 26, 0);
+    for (resource, extra, expected) in [
+        (r"\bibliography{works}", "", vec![ambiguous, case, missing]),
+        (
+            r"\bibliography{works}",
+            r"\input{missing-include}",
+            vec![ambiguous, case],
+        ),
+        (r"\addbibresource{works.bib}", "", vec![other, missing]),
+        (
+            r"\addbibresource{works.bib}",
+            r"\begin{thebibliography}{1}\bibitem{Key} Entry\end{thebibliography}",
+            vec![ambiguous, other, missing],
+        ),
+    ] {
+        let text = format!("{resource}\n😀 \\cite{{Key,other,missing}}\n{extra}");
+        open.insert(uri.clone(), Document::new(text, 1));
+        project.refresh(&open);
+        project.refresh_citations(&open);
+        let issues = project.citation_diagnostics(&uri, &open[&uri]);
+        assert_eq!(issues.len(), expected.len());
+        for (issue, (code, severity, start, end, related)) in issues.iter().zip(expected) {
+            assert_eq!(issue.code, Some(NumberOrString::String(code.into())));
+            assert_eq!(issue.severity, Some(severity));
+            assert_eq!(
+                issue.range,
+                Range::new(Position::new(1, start), Position::new(1, end))
+            );
+            assert_eq!(
+                issue
+                    .related_information
+                    .as_deref()
+                    .unwrap_or_default()
+                    .len(),
+                related
+            );
+        }
+    }
+}

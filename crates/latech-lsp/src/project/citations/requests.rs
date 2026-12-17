@@ -459,12 +459,49 @@ impl Bibliographies {
             }
         }
         let remaining = MAX_DIAGNOSTICS - issues.len();
+        let mut check = self.single_database_check(&uri);
         issues.extend(
             citation_keys(&source.analysis, true)
+                .filter(|&span| check.as_mut().is_none_or(|check| check(source.slice(span))))
                 .filter_map(|span| self.citation_issue(project, &uri, source, span))
                 .take(remaining),
         );
         issues
+    }
+
+    fn single_database_check(&self, uri: &str) -> Option<impl FnMut(&str) -> bool + '_> {
+        let [root] = self.memberships.get(uri)?.as_slice() else {
+            return None;
+        };
+        let catalog = &self.roots[*root];
+        if !catalog.inline.is_empty()
+            || !catalog.generated.is_empty()
+            || catalog.databases.len() != 1
+        {
+            return None;
+        }
+        let (identity, &classic) = catalog.databases.first_key_value()?;
+        let database = self.databases.get(identity)?;
+        let keys = database.keys(classic);
+        let mut folded = String::new();
+        Some(move |spelling: &str| {
+            if spelling.len() > MAX_KEY_BYTES {
+                return false;
+            }
+            let lookup = if classic {
+                folded.clear();
+                folded.push_str(spelling);
+                folded.make_ascii_lowercase();
+                folded.as_str()
+            } else {
+                spelling
+            };
+            let mut matching = keys.matching(lookup);
+            let Some(index) = matching.next() else {
+                return catalog.complete && catalog.applies();
+            };
+            database.spelling(database.entries[index].span) != spelling || matching.next().is_some()
+        })
     }
 
     fn citation_issue(
