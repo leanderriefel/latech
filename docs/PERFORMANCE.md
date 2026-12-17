@@ -6,6 +6,23 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Exact decimal PDF content operands on 2026-12-17
+
+PDF content-stream drawing now formats short decimal operands directly when
+they round-trip exactly, preserving signed zero and falling back to Rust
+formatting otherwise. The accepted change is `9854638`, merged as `c59235c`.
+
+Pinned release CPU pairs measured drawing stages: 11,200 image placements
+5.055→2.704 ms (7/7), mixed graphics 11.846→7.357 ms (7/7), colored table
+1.336→0.888 ms (7/7) and thermal-ring 0.528→0.489 ms (5/5). Whole-build wins
+remain inconclusive under concurrent load; charging-slides, research-paper and
+large PNG showed no clear drawing improvement, and DEFLATE remains the main
+PDF serialization cost. All 300 timed builds matched reference outputs; nine
+fixtures matched across 47 rendered pages, 459 PDF objects and 162 streams;
+14 additional CLI cases (8 expected errors), formatting, strict Clippy, 225
+workspace tests, WASM checks, smoke and the verifier passed. Allocation counts
+were effectively unchanged.
+
 ## Macro argument streaming and delimited-slice capture on 2026-12-17
 
 Argument replay now yields the first token directly, and delimited argument
