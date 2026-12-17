@@ -120,11 +120,16 @@ try {
     const exports = { ...new WebAssembly.Instance(module).exports };
     if (typeof exports.latech_execute_source_v1 === 'function') {
       delete exports.latech_execute_analysis_v1;
-      const tuples = new LatechMath({ exports: { ...exports } });
-      delete exports.latech_execute_source_v1;
-      const legacy = new LatechMath({ exports });
+      delete exports.latech_execute_pdf_v1;
+      const tuples = new LatechMath({ exports });
+      const full = { ...new WebAssembly.Instance(module).exports };
+      delete full.latech_execute_source_v1;
+      delete full.latech_execute_analysis_v1;
+      delete full.latech_execute_pdf_v1;
+      const legacy = new LatechMath({ exports: full });
       try {
         const original = JSON.stringify(legacy.compilePdf(originals['main.tex'], options));
+        check(JSON.stringify(tuples.compilePdf(originals['main.tex'], options)) === original, 'source tuples changed PDF');
         check(JSON.stringify(document) === original, 'first compact PDF differs from the original ABI');
         const copy = engine.compilePdf(originals['main.tex'], options);
         check(JSON.stringify(copy) === original, 'reused names or expansion traces changed the PDF response');
@@ -137,6 +142,14 @@ try {
         try { legacy.compilePdf(failingSource, options); } catch (error) { fullError = error; }
         check(failure.message === fullError.message && JSON.stringify(failure) === JSON.stringify(fullError),
           'compact execution changed error provenance');
+        const macros = '\\documentclass{article}\\begin{document}\\def\\a{abc}\\def\\b{\\a}\\b\\b\\end{document}';
+        const named = { ...options, path: 'café.tex' };
+        const compiled = engine.compilePdf(macros, named);
+        check(JSON.stringify(compiled) === JSON.stringify(legacy.compilePdf(macros, named)), 'nested macro origins changed');
+        const trace = compiled.sourceMap.expansions.at(-1);
+        const start = trace.call.span.start;
+        trace.call.localSpan.start = -1;
+        check(trace.call.span.start === start, 'local span aliases global span');
         for (const source of ['', '\\begin{test}😀é\\label{a}\\ref{a}\\cite{b,c}\\end{test}\r\n{',
           '\\section{α} \\begin{x} $x_i^2$ \\end{x}% text\n'.repeat(32)]) {
           for (const includeTokens of [false, true]) {
@@ -152,6 +165,7 @@ try {
           }
         }
       } finally {
+        tuples.dispose();
         legacy.dispose();
       }
     }

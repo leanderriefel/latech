@@ -381,6 +381,14 @@ pub extern "C" fn latech_execute_analysis_v1() -> u32 {
     }))
 }
 
+/// Like source_v1 for compilePdf, with source tuples and flat expansion rows for origins in the
+/// main source. The two origins carry expansion ID and span, followed by name.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_pdf_v1(known_names: usize) -> usize {
+    execute_compact(CompactAbi::Pdf, known_names)
+}
+
 fn execute_compact(abi: CompactAbi, known_names: usize) -> usize {
     let mut response = CompactResponse {
         abi,
@@ -454,6 +462,7 @@ fn execute(compact: Option<&mut CompactResponse>) -> u32 {
         let bytes = source_input.as_ref().map(|upload| upload.bytes.as_slice());
         let mut compact = compact.filter(|c| match c.abi {
             CompactAbi::Analysis => operation == "analyze",
+            CompactAbi::Pdf => operation == "compilePdf",
             CompactAbi::Math => matches!(operation, "renderMath" | "rasterizeMath"),
             CompactAbi::Source => matches!(operation, "compilePdf" | "analyze"),
         });
@@ -1013,30 +1022,36 @@ fn map_json_with_indexes<'a>(
         (
             "sources",
             array(map.sources.iter().enumerate().map(|(index, file)| {
-                record([
-                    ("path", string(&file.path)?),
-                    ("span", span_json(file.span)?),
-                    (
-                        "role",
-                        string(if map.pseudo_sources.binary_search(&index).is_ok() {
-                            "pseudo"
-                        } else if map.stream_sources.contains(&index) {
-                            "stream"
-                        } else if map.generated_sources.contains(&index) {
-                            "generated"
-                        } else {
-                            "executed"
-                        })?,
-                    ),
-                    ("managed", map.managed_sources.contains(&index).into()),
-                    (
-                        "includedFrom",
-                        match file.included_from {
-                            Some(included_from) => origin(included_from)?,
-                            None => Value::Null,
-                        },
-                    ),
-                ])
+                let role = if map.pseudo_sources.binary_search(&index).is_ok() {
+                    "pseudo"
+                } else if map.stream_sources.contains(&index) {
+                    "stream"
+                } else if map.generated_sources.contains(&index) {
+                    "generated"
+                } else {
+                    "executed"
+                };
+                let mut pdf = compact
+                    .as_deref_mut()
+                    .filter(|c| matches!(c.abi, CompactAbi::Pdf));
+                let included = match (file.included_from, pdf.as_deref_mut()) {
+                    (Some(point), Some(response)) => response.origin(map, point)?,
+                    (Some(point), None) => origin(point)?,
+                    (None, _) => Value::Null,
+                };
+                wire_record(
+                    pdf,
+                    [
+                        ("path", WireField::Value(string(&file.path)?)),
+                        ("span", WireField::Span(file.span)),
+                        ("role", WireField::Value(string(role)?)),
+                        (
+                            "managed",
+                            WireField::Value(map.managed_sources.contains(&index).into()),
+                        ),
+                        ("includedFrom", WireField::Value(included)),
+                    ],
+                )
             }))?,
         ),
         (
@@ -1066,18 +1081,9 @@ fn map_json_with_indexes<'a>(
             if include_expansions {
                 array(map.expansions.iter().map(|trace| {
                     if let Some(response) = compact.as_deref_mut()
-                        && matches!(response.abi, CompactAbi::Source)
+                        && matches!(response.abi, CompactAbi::Source | CompactAbi::Pdf)
                     {
-                        let call = response.origin(map, trace.call)?;
-                        let definition = response.origin(map, trace.definition)?;
-                        return wire_record(
-                            Some(response),
-                            [
-                                ("call", WireField::Value(call)),
-                                ("definition", WireField::Value(definition)),
-                                ("name", WireField::Value(trace.name.into())),
-                            ],
-                        );
+                        return response.expansion(map, trace);
                     }
                     record([
                         ("call", origin_json(map, trace.call)?),
@@ -1330,6 +1336,7 @@ enum CompactAbi {
     #[default]
     Math,
     Source,
+    Pdf,
     Analysis,
 }
 
@@ -1340,6 +1347,7 @@ struct CompactResponse {
     shared: usize,
     omitted_bytes: usize,
     omitted_nodes: usize,
+    main_path_bytes: Option<usize>,
 }
 
 enum WireField {
@@ -1390,7 +1398,86 @@ fn wire_record<const N: usize>(
     Ok(Value::Array(tuple))
 }
 
+const SPAN_MEMBERS: usize = 4;
+
+fn decimal_digits(n: usize) -> usize {
+    n.checked_ilog10().unwrap_or(0) as usize + 1
+}
+
+fn span_bytes(start: usize, end: usize) -> usize {
+    r#"{"end":,"start":}"#.len() + decimal_digits(start) + decimal_digits(end)
+}
+
 impl CompactResponse {
+    fn expansion(
+        &mut self,
+        map: &SourceMap,
+        trace: latech_core::ExpansionTrace,
+    ) -> JsonResult<Value> {
+        if matches!(self.abi, CompactAbi::Pdf)
+            && let Some(main) = map.sources.get(map.main_source)
+            && [trace.call, trace.definition].iter().all(|point| {
+                map.locate(point.span)
+                    .is_some_and(|(file, local)| std::ptr::eq(file, main) && local == point.span)
+            })
+        {
+            let path_bytes = match self.main_path_bytes {
+                Some(n) => n,
+                None => {
+                    let n =
+                        latech_json::serialize(&string(&main.path)?, OutputLimit::default())?.len();
+                    self.main_path_bytes = Some(n);
+                    n
+                }
+            };
+            return self.main_expansion(trace, path_bytes);
+        }
+        let call = self.origin(map, trace.call)?;
+        let definition = self.origin(map, trace.definition)?;
+        wire_record(
+            Some(self),
+            [
+                ("call", WireField::Value(call)),
+                ("definition", WireField::Value(definition)),
+                ("name", WireField::Value(trace.name.into())),
+            ],
+        )
+    }
+
+    fn main_expansion(
+        &mut self,
+        trace: latech_core::ExpansionTrace,
+        path_bytes: usize,
+    ) -> JsonResult<Value> {
+        let call = trace.call;
+        let definition = trace.definition;
+        let origin = |span: Span| {
+            r#"{"expansion":,"localSpan":,"path":,"span":{"end":,"start":}}"#.len() - ",,".len()
+                + path_bytes
+                + span_bytes(span.start, span.end)
+        };
+        self.omitted_bytes += r#"{"call":,"definition":,"name":}"#.len() - "[,,]".len()
+            + origin(call.span)
+            + origin(definition.span);
+        if self.omitted_bytes > MAX_OUTPUT {
+            return Err(JsonError {
+                kind: JsonErrorKind::OutputLimit,
+                offset: 0,
+            });
+        }
+        let origin_nodes = 1 + 4 * 2 + 2 * SPAN_MEMBERS;
+        self.omitted_nodes += 3 + 2 * (origin_nodes - 3);
+        array([
+            Ok(call.expansion.into()),
+            Ok(call.span.start.into()),
+            Ok(call.span.end.into()),
+            Ok(definition.expansion.into()),
+            Ok(definition.span.start.into()),
+            Ok(definition.span.end.into()),
+            Ok(trace.name.into()),
+        ])
+    }
+
     fn origin(&mut self, map: &SourceMap, point: Origin) -> JsonResult<Value> {
         let (path, local) = match map.locate(point.span) {
             Some((file, local)) => (
@@ -1958,7 +2045,6 @@ fn packed_syntax(
     include_tokens: bool,
     charge: &mut CompactResponse,
 ) -> JsonResult<(Value, Option<Value>, Vec<u8>)> {
-    const SPAN_MEMBERS: usize = 4;
     let children = tree
         .nodes
         .iter()
@@ -1981,7 +2067,6 @@ fn packed_syntax(
         .try_reserve_exact(bytes)
         .map_err(|_| allocation_error())?;
     let mut word = |n: usize| binary.extend_from_slice(&(n as u32).to_le_bytes());
-    let digits = |n: usize| n.checked_ilog10().unwrap_or(0) as usize + 1;
     let mut nodes = SyntaxLabels::new();
     word(tree.nodes.len());
     for node in &tree.nodes {
@@ -1999,15 +2084,15 @@ fn packed_syntax(
         word(node.token_range.start);
         word(node.token_range.end);
         word(node.children.len());
-        charge.omitted_bytes += r#"{"children":[],"kind":,"parent":,"span":{"end":,"start":},"tokenRange":{"end":,"start":}}"#.len()
-            + digits(node.span.start) + digits(node.span.end)
-            + node.parent.map_or("null".len(), digits)
-            + digits(node.token_range.start) + digits(node.token_range.end)
+        charge.omitted_bytes += r#"{"children":[],"kind":,"parent":,"span":,"tokenRange":}"#.len()
+            + span_bytes(node.span.start, node.span.end)
+            + node.parent.map_or("null".len(), decimal_digits)
+            + span_bytes(node.token_range.start, node.token_range.end)
             + node.children.len().saturating_sub(1);
         charge.omitted_nodes += 2 * 5 + 2 * SPAN_MEMBERS + node.children.len();
         for &child in &node.children {
             word(child);
-            charge.omitted_bytes += digits(child);
+            charge.omitted_bytes += decimal_digits(child);
         }
     }
     let tokens = if include_tokens {
@@ -2016,9 +2101,8 @@ fn packed_syntax(
             word(tokens.kind(&token.kind, charge)?);
             word(token.span.start);
             word(token.span.end);
-            charge.omitted_bytes += r#"{"kind":,"span":{"end":,"start":}}"#.len()
-                + digits(token.span.start)
-                + digits(token.span.end);
+            charge.omitted_bytes +=
+                r#"{"kind":,"span":}"#.len() + span_bytes(token.span.start, token.span.end);
             charge.omitted_nodes += 2 * 2 + SPAN_MEMBERS;
         }
         Some(Value::Array(tokens.labels))
@@ -2202,7 +2286,7 @@ mod tests {
     fn source_tuples_charge_expansion_origins_with_and_without_name_reuse() {
         let source =
             r"\documentclass{article}\begin{document}\def\sample{abc}\sample\end{document}";
-        let options = Object::new();
+        let options = fields([("path", string("é-main.tex").unwrap())]).unwrap();
         let compile = |compact: Option<&mut CompactResponse>| {
             compile_request(source, &options, &[], compact)
                 .ok()
@@ -2210,19 +2294,21 @@ mod tests {
                 .0
         };
         let full = compile(None);
-        let mut response = CompactResponse {
-            abi: CompactAbi::Source,
-            ..Default::default()
-        };
-        assert_same_charge(&full, &compile(Some(&mut response)), &response);
-        assert!(response.shared > 0);
-        let mut reused = CompactResponse {
-            abi: CompactAbi::Source,
-            known_names: response.shared,
-            ..Default::default()
-        };
-        assert_same_charge(&full, &compile(Some(&mut reused)), &reused);
-        assert!(reused.omitted_bytes > response.omitted_bytes);
+        for abi in [CompactAbi::Source, CompactAbi::Pdf] {
+            let mut response = CompactResponse {
+                abi,
+                ..Default::default()
+            };
+            assert_same_charge(&full, &compile(Some(&mut response)), &response);
+            assert!(response.shared > 0);
+            let mut reused = CompactResponse {
+                abi: response.abi,
+                known_names: response.shared,
+                ..Default::default()
+            };
+            assert_same_charge(&full, &compile(Some(&mut reused)), &reused);
+            assert!(reused.omitted_bytes > response.omitted_bytes);
+        }
 
         let map = SourceMap::default();
         let point = Origin {

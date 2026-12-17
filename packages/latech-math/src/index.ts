@@ -293,7 +293,13 @@ type CompactNode = [kind: string, start: number, end: number, parent: number | n
 type CompactToken = [kind: string, start: number, end: number];
 type CompactOrigin = [expansion: number | null, start: number, end: number]
   | [expansion: number | null, start: number, end: number, path: string, localStart: number, localEnd: number];
-type CompactExpansion = [call: CompactOrigin, definition: CompactOrigin, name: number];
+type CompactExpansion = [call: CompactOrigin, definition: CompactOrigin, name: number]
+  | [number | null, number, number, number | null, number, number, number];
+type CompactSource = [string, number, number, SourceFile["role"], boolean, CompactOrigin | null];
+type CompactMap = Omit<SourceMap, "sources" | "expansions"> & {
+  sources: (SourceFile | CompactSource)[];
+  expansions: CompactExpansion[];
+};
 
 type CompactPosition = [line: number, character: number];
 type CompactRange = [start: CompactPosition, end: CompactPosition] | null;
@@ -362,8 +368,24 @@ function expandOrigin(point: CompactOrigin): Origin {
     : { expansion: point[0], localSpan: { end: point[5], start: point[4] }, path: point[3], span };
 }
 
-function expandTrace([call, definition, name]: CompactExpansion): ExpansionTrace {
-  return { call: expandOrigin(call), definition: expandOrigin(definition), name };
+function mainOrigin(path: string, expansion: number | null, start: number, end: number): Origin {
+  return { expansion, localSpan: { end, start }, path, span: { end, start } };
+}
+
+function expandSource(source: SourceFile | CompactSource): SourceFile {
+  if (!Array.isArray(source)) return source;
+  const [path, start, end, role, managed, origin] = source;
+  return { includedFrom: origin ? expandOrigin(origin) : null, managed, path, role, span: { end, start } };
+}
+
+function expandTrace(trace: CompactExpansion, main: SourceFile): ExpansionTrace {
+  if (trace.length === 3) return { call: expandOrigin(trace[0]), definition: expandOrigin(trace[1]), name: trace[2] };
+  const { path } = main;
+  return {
+    call: mainOrigin(path, trace[0], trace[1], trace[2]),
+    definition: mainOrigin(path, trace[3], trace[4], trace[5]),
+    name: trace[6],
+  };
 }
 
 interface NativeExports {
@@ -376,6 +398,7 @@ interface NativeExports {
   latech_execute_math_v1?(knownNames: number): number;
   latech_execute_source_v1?(knownNames: number): number;
   latech_execute_analysis_v1?(): number;
+  latech_execute_pdf_v1?(knownNames: number): number;
   latech_output_ptr(): number;
   latech_output_len(): number;
   latech_binary_ptr(): number;
@@ -884,12 +907,14 @@ export class LatechMath {
       const tokens = result.tokens.map(([kind, start, end]) => ({ kind, span: { end, start } }));
       return { result: { ...result, nodes, tokens }, binary };
     }
-    if (request.operation === "compilePdf" && typeof executeSource === "function") {
-      const shared = executeSource(this.#bootstrapNames.length);
-      const { result, binary } = this.response<T & { sourceMap: { names: string[]; expansions: CompactExpansion[] } }>();
+    const executePdf = this.native.latech_execute_pdf_v1 ?? executeSource;
+    if (request.operation === "compilePdf" && typeof executePdf === "function") {
+      const shared = executePdf(this.#bootstrapNames.length);
+      const { result, binary } = this.response<T & { sourceMap: CompactMap }>();
       const map = result.sourceMap;
       this.#restoreNames(map, shared);
-      const sourceMap = { ...map, expansions: map.expansions.map(expandTrace) };
+      const sources = map.sources.map(expandSource);
+      const sourceMap = { ...map, sources, expansions: map.expansions.map(trace => expandTrace(trace, sources[map.mainSource]!)) };
       return { result: { ...result, sourceMap }, binary };
     }
     if ((request.operation === "renderMath" || request.operation === "rasterizeMath")
