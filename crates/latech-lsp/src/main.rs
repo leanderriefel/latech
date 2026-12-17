@@ -3366,22 +3366,24 @@ fn handle_request(
         ));
     };
     let params = &request.params;
+    let canonical = project::key(uri);
+    let document = project.document_by_key(documents, &canonical);
     if let Some(position) = position_param(params)
         && let Some(result) =
-            project.citation_request(documents, uri, position, &request.method, params)
+            project.citation_request(document, uri, position, &request.method, params)
     {
         return output.respond(match result {
             Ok(value) => Response::new_ok(request.id, value),
             Err(message) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, message),
         });
     }
-    let Some(document) = project.document(documents, uri) else {
+    let Some(document) = document else {
         return output.respond(Response::new_ok(request.id, Value::Null));
     };
     let result = match request.method.as_str() {
         "textDocument/hover" => position_param(params).map(|pos| {
             hover(document, pos, |index| {
-                project.hover_definition(documents, uri, index)
+                project.hover_definition(documents, &canonical, index)
             })
         }),
         "textDocument/completion" => {
@@ -3389,13 +3391,14 @@ fn handle_request(
                 .get("context")
                 .and_then(|context| context.get("triggerCharacter"))
                 .and_then(Value::as_str);
-            position_param(params).map(|pos| project.completion(documents, uri, pos, trigger))
+            position_param(params)
+                .map(|pos| project.completion(documents, &canonical, pos, trigger))
         }
         "textDocument/definition" => position_param(params).map(|pos| {
             documents
                 .get(uri)
                 .and_then(|root| source_profile::definition(versions, root, uri, pos))
-                .unwrap_or_else(|| project.definition(documents, uri, pos))
+                .unwrap_or_else(|| project.definition(documents, &canonical, pos))
         }),
         "textDocument/references" => {
             if let Some(pos) = position_param(params) {
@@ -3406,7 +3409,7 @@ fn handle_request(
                     .unwrap_or(false);
                 let frame = project.references(
                     documents,
-                    uri,
+                    &canonical,
                     pos,
                     include,
                     output.max_nodes(),
@@ -3417,10 +3420,10 @@ fn handle_request(
             None
         }
         "textDocument/rename" => position_param(params).and_then(|pos| {
-            Some(project.rename(documents, uri, pos, params.get("newName")?.as_str()?))
+            Some(project.rename(documents, &canonical, pos, params.get("newName")?.as_str()?))
         }),
         "textDocument/prepareRename" => {
-            position_param(params).map(|pos| project.prepare_rename(documents, uri, pos))
+            position_param(params).map(|pos| project.prepare_rename(documents, &canonical, pos))
         }
         "textDocument/documentLink" => Some(project.document_links(document, uri)),
         "textDocument/codeAction" => params

@@ -400,7 +400,7 @@ impl Project {
 
     pub(crate) fn citation_request(
         &self,
-        open: &HashMap<String, Document>,
+        document: Option<&Document>,
         uri: &str,
         position: Position,
         method: &str,
@@ -413,7 +413,7 @@ impl Project {
                 Some(Ok(bibliography.hover(site).unwrap_or(Value::Null)))
             }
             "textDocument/completion" => {
-                let document = self.document(open, uri)?;
+                let document = document?;
                 let offset = document.offset(position)?;
                 let context = completion_slot(document, offset)?;
                 Some(Ok(bibliography.completion(document, uri, offset, context)))

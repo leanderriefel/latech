@@ -91,28 +91,28 @@ impl Project {
         let Some(range) = document.range(slot.edit) else {
             return json!([]);
         };
-        let current = key(uri);
         let component = self.component(uri);
         let local_only = self.component_gap(&component) == Some(Gap::Inputs);
+        let files = component
+            .iter()
+            .copied()
+            .filter(|&file| file == uri || !local_only);
+        // Labels, unlike macros, can be referenced before their definition.
+        let mut found = HashMap::<&str, Option<Site<'_>>>::new();
+        self.each_declaration(open, files, SymbolKind::LabelDefinition, |site| {
+            let name = site.occurrence().name.as_str();
+            if slot.accepts(name) {
+                found
+                    .entry(name)
+                    .and_modify(|unique| *unique = None)
+                    .or_insert(Some(site));
+            }
+        });
         let mut matches = BTreeMap::new();
         let mut incomplete = false;
-        for (name, declarations) in self.declarations(open) {
-            if !slot.accepts(name) {
-                continue;
-            }
-            // Labels, unlike macros, can be referenced before their definition.
-            let mut candidates = declarations.iter().filter(|target| {
-                (target.uri == current || (!local_only && component.contains(&target.uri)))
-                    && self
-                        .document_by_key(open, &target.uri)
-                        .is_some_and(|source| {
-                            source.syntax.symbols[target.symbol].kind == SymbolKind::LabelDefinition
-                        })
-            });
-            if let Some(target) = candidates.next()
-                && candidates.next().is_none()
-            {
-                matches.insert(name, target);
+        for (name, site) in found {
+            if let Some(site) = site {
+                matches.insert(name, site);
                 if matches.len() > MAX_COMPLETIONS {
                     matches.pop_last();
                     incomplete = true;
@@ -121,11 +121,11 @@ impl Project {
         }
         let items: Vec<_> = matches
             .into_iter()
-            .map(|(name, target)| {
-                let detail = if target.uri == current {
+            .map(|(name, site)| {
+                let detail = if site.uri == uri {
                     "Document label".to_owned()
                 } else {
-                    let path = self.uri(&target.uri);
+                    let path = self.uri(site.uri);
                     format!(
                         "Project label in {}",
                         path.rsplit('/').next().unwrap_or(path)

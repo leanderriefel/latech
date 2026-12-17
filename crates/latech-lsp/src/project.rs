@@ -23,24 +23,167 @@ struct Edge {
     target: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub(super) struct Target {
-    uri: String,
+/// One symbol of a canonical document.
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    uri: &'a str,
     symbol: usize,
+    document: &'a Document,
 }
 
-struct Instance {
-    context: usize,
-    points: Vec<(usize, usize)>,
+impl<'a> Site<'a> {
+    fn occurrence(&self) -> &'a latech_core::SymbolOccurrence {
+        &self.document.syntax.symbols[self.symbol]
+    }
 }
 
-/// Source-order positions of each included file instance and its definitions.
-#[derive(Default)]
-struct Reading {
-    instances: HashMap<String, Vec<Instance>>,
-    definitions: HashMap<Target, Vec<(usize, usize)>>,
-    count: usize,
-    order: usize,
+impl PartialEq for Site<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.uri, self.symbol) == (other.uri, other.symbol)
+    }
+}
+
+/// How much of each file has been read, in every inclusion of one file, when
+/// reading arrives at `offset` in it. Only include positions matter, so this
+/// needs no pass over symbols.
+struct Reading<'a> {
+    edges: &'a HashMap<String, Vec<Edge>>,
+    uri: &'a str,
+    offset: usize,
+    read: HashMap<&'a str, usize>,
+    arrivals: Option<HashMap<&'a str, usize>>,
+}
+
+impl<'a> Reading<'a> {
+    /// Callers only ask about components without a gap. `reach` has therefore
+    /// visited the same instances within the limits and without a cycle.
+    fn visit(&mut self, uri: &'a str) {
+        let mut arriving = uri == self.uri;
+        for edge in self.edges.get(uri).into_iter().flatten() {
+            if arriving && edge.span.end > self.offset {
+                self.arrive();
+                arriving = false;
+            }
+            let read = self.read.entry(uri).or_default();
+            *read = (*read).max(edge.span.start + 1);
+            self.visit(&edge.target);
+        }
+        if arriving {
+            self.arrive();
+        }
+        self.read.insert(uri, usize::MAX);
+    }
+
+    fn arrive(&mut self) {
+        let Some(arrivals) = &mut self.arrivals else {
+            self.arrivals = Some(self.read.clone());
+            return;
+        };
+        arrivals.retain(|uri, end| {
+            let read = self.read.get(uri);
+            *end = read.map_or(0, |&read| read.min(*end));
+            read.is_some()
+        });
+    }
+}
+
+/// Bindings among connected files for one request. Nothing is kept for the next
+/// request, because an edit would invalidate it and few requests arrive between
+/// edits.
+struct Bindings<'a> {
+    project: &'a Project,
+    open: &'a HashMap<String, Document>,
+    component: HashSet<&'a str>,
+    gap: Option<Gap>,
+    candidates: Vec<(SymbolKind, &'a str, Vec<Site<'a>>)>,
+    /// The latest `Project::read_before` result, for a file and the number of
+    /// its includes that end before the offset.
+    read: Option<(&'a str, usize, HashMap<&'a str, usize>)>,
+}
+
+impl<'a> Bindings<'a> {
+    fn new(project: &'a Project, open: &'a HashMap<String, Document>, uri: &'a str) -> Self {
+        let component = project.component(uri);
+        let gap = project.component_gap(&component);
+        Self {
+            project,
+            open,
+            component,
+            gap,
+            candidates: Vec::new(),
+            read: None,
+        }
+    }
+
+    fn candidates(&mut self, kind: SymbolKind, name: &'a str) -> &[Site<'a>] {
+        let known = self
+            .candidates
+            .iter()
+            .position(|(cached, spelling, _)| *cached == kind && *spelling == name);
+        let index = known.unwrap_or_else(|| {
+            let mut found = Vec::new();
+            let uris = self.component.iter().copied();
+            self.project
+                .each_declaration(self.open, uris, kind, |site| {
+                    if site.occurrence().name == name {
+                        found.push(site);
+                    }
+                });
+            self.candidates.push((kind, name, found));
+            self.candidates.len() - 1
+        });
+        &self.candidates[index].2
+    }
+
+    fn visible(&mut self, uri: &'a str, offset: usize, target: Site<'a>) -> bool {
+        let edges = self.project.edges.get(uri).map_or(&[][..], Vec::as_slice);
+        let included = edges.partition_point(|edge| edge.span.end <= offset);
+        if !matches!(&self.read, Some((file, at, _)) if *file == uri && *at == included) {
+            let read = self.project.read_before(&self.component, uri, offset);
+            self.read = Some((uri, included, read));
+        }
+        self.read.as_ref().is_some_and(|(_, _, read)| {
+            read.get(target.uri)
+                .is_some_and(|&end| target.occurrence().span.start < end)
+        })
+    }
+
+    fn resolve(&mut self, site: Site<'a>) -> Option<Site<'a>> {
+        let occurrence = site.occurrence();
+        let kind = match occurrence.kind {
+            SymbolKind::MacroDefinition | SymbolKind::MacroReference => SymbolKind::MacroDefinition,
+            SymbolKind::EnvironmentDefinition | SymbolKind::EnvironmentReference => {
+                SymbolKind::EnvironmentDefinition
+            }
+            SymbolKind::LabelDefinition | SymbolKind::LabelReference => SymbolKind::LabelDefinition,
+            _ => return None,
+        };
+        let local = if is_definition(occurrence.kind) {
+            Some(site.symbol)
+        } else {
+            occurrence.target
+        }
+        .map(|symbol| Site { symbol, ..site });
+        if self.gap == Some(Gap::Inputs)
+            || (self.gap.is_some() && kind != SymbolKind::LabelDefinition)
+        {
+            return local;
+        }
+        let candidates = self.candidates(kind, &occurrence.name);
+        if kind == SymbolKind::LabelDefinition {
+            return (candidates.len() == 1).then(|| candidates[0]);
+        }
+        if let Some(local) = local {
+            let shadows = local.occurrence().scope != site.document.syntax.root;
+            return (shadows || candidates.iter().all(|found| found.uri == site.uri))
+                .then_some(local);
+        }
+        let &[target] = candidates else {
+            return None;
+        };
+        (target.uri != site.uri && self.visible(site.uri, occurrence.span.start, target))
+            .then_some(target)
+    }
 }
 
 /// Missing package definitions prevent command resolution and rename. Missing
@@ -64,7 +207,6 @@ struct SourceAnalysis {
     text: Arc<str>,
     dependencies: Vec<Dependency>,
     gap: Option<Gap>,
-    source_end: usize,
     declarations: Vec<usize>,
 }
 
@@ -79,7 +221,6 @@ impl SourceAnalysis {
             text: Arc::clone(&document.text),
             dependencies,
             gap,
-            source_end,
             declarations: declaration_indices(document, source_end),
         }
     }
@@ -94,17 +235,11 @@ pub(super) struct Project {
     edges: HashMap<String, Vec<Edge>>,
     previous_edges: HashMap<String, Vec<Edge>>,
     roots: Vec<String>,
-    // Requests and diagnostics that need no cross-file binding leave these
-    // unset. `refresh` clears both whenever a document they index changes.
-    declarations: OnceCell<HashMap<String, Vec<Target>>>,
-    reading: OnceCell<Reading>,
     incomplete: HashMap<String, Gap>,
-    source_ends: HashMap<String, usize>,
-    binding_sources: HashMap<String, Arc<str>>,
     citations: citations::Bibliographies,
 }
 
-fn key(uri: &str) -> String {
+pub(super) fn key(uri: &str) -> String {
     file_uri_path(uri)
         .ok()
         .map(|path| output_uri(&fs::canonicalize(&path).unwrap_or(path)))
@@ -199,7 +334,7 @@ impl Project {
         self.document_by_key(open, &key(uri))
     }
 
-    fn document_by_key<'a>(
+    pub(super) fn document_by_key<'a>(
         &'a self,
         open: &'a HashMap<String, Document>,
         canonical: &str,
@@ -217,15 +352,13 @@ impl Project {
     }
 
     pub(super) fn refresh(&mut self, open: &HashMap<String, Document>) {
-        let previous_aliases = std::mem::take(&mut self.aliases);
         self.aliases = open
             .iter()
             .filter(|(_, document)| !document.is_bibliography())
             .map(|(uri, _)| (key(uri), uri.clone()))
             .collect();
         self.previous_edges = std::mem::take(&mut self.edges);
-        let previous_incomplete = std::mem::take(&mut self.incomplete);
-        let previous_source_ends = std::mem::take(&mut self.source_ends);
+        self.incomplete.clear();
         let mut visited = HashSet::new();
         let mut reserved = HashSet::new();
         let mut bytes = 0;
@@ -279,7 +412,6 @@ impl Project {
                     .cloned()
                     .unwrap_or_else(|| Arc::new(SourceAnalysis::new(document)));
                 self.analysis.insert(uri.clone(), Arc::clone(&analysis));
-                self.source_ends.insert(uri.clone(), analysis.source_end);
                 let mut gap = analysis.gap;
                 visited.insert(uri.clone());
                 let Ok(parent) = file_uri_path(&uri) else {
@@ -349,390 +481,121 @@ impl Project {
         // Retain only the bounded traversal's current sources, never historical
         // revisions or every document ever opened in the workspace.
         self.analysis.retain(|uri, _| visited.contains(uri));
-        // Every dependency was resolved and loaded above, including newly
-        // created files and changed disk/overlay identities. Only the derived
-        // binding order can be reused when its complete inputs still match.
-        if self.aliases == previous_aliases
-            && self.edges == self.previous_edges
-            && self.incomplete == previous_incomplete
-            && self.source_ends == previous_source_ends
-            && self.binding_sources.len() == self.aliases.len() + self.cached.len()
-            && self.aliases.keys().chain(self.cached.keys()).all(|uri| {
-                self.binding_sources
-                    .get(uri)
-                    .zip(self.document_by_key(open, uri))
-                    .is_some_and(|(text, document)| {
-                        Arc::ptr_eq(text, &document.text) || *text == document.text
-                    })
-            })
-        {
-            return;
-        }
-        self.binding_sources = self
-            .aliases
-            .keys()
-            .chain(self.cached.keys())
-            .filter_map(|uri| {
-                Some((
-                    uri.clone(),
-                    Arc::clone(&self.document_by_key(open, uri)?.text),
-                ))
-            })
-            .collect();
-        self.declarations.take();
-        self.reading.take();
         let children: HashSet<_> = self
             .edges
             .values()
             .flatten()
-            .map(|edge| edge.target.clone())
+            .map(|edge| edge.target.as_str())
             .collect();
         let roots: Vec<_> = seeds
             .iter()
-            .filter(|uri| !children.contains(*uri))
+            .filter(|uri| !children.contains(uri.as_str()))
             .cloned()
             .collect();
         self.roots = if roots.is_empty() { seeds } else { roots };
         let mut count = 0;
-        for root in self.roots.clone() {
-            self.reach(open, &root, &mut count, &mut HashSet::new());
+        for root in &self.roots {
+            reach(
+                &self.edges,
+                &mut self.incomplete,
+                root,
+                &mut count,
+                &mut HashSet::new(),
+            );
         }
     }
 
-    /// Mark files whose include traversal stops at a cycle or a limit. This
-    /// visits the same instances as `read`, without indexing their symbols.
-    fn reach(
-        &mut self,
-        open: &HashMap<String, Document>,
-        uri: &str,
-        count: &mut usize,
-        active: &mut HashSet<String>,
-    ) {
-        if *count >= MAX_INSTANCES || active.len() >= MAX_DEPTH || !active.insert(uri.to_owned()) {
-            self.incomplete.insert(uri.to_owned(), Gap::Inputs);
-            return;
-        }
-        *count += 1;
-        if self.document_by_key(open, uri).is_some() {
-            let mut edges = self.edges.get(uri).cloned().unwrap_or_default();
-            edges.sort_by_key(|edge| edge.span.start);
-            for edge in &edges {
-                self.reach(open, &edge.target, count, active);
-            }
-        }
-        active.remove(uri);
-    }
-
-    fn declared<'a>(
+    /// Visit the declarations of one kind in `uris`, which must be canonical.
+    fn each_declaration<'a>(
         &'a self,
         open: &'a HashMap<String, Document>,
-    ) -> impl Iterator<Item = (&'a String, &'a Document, Cow<'a, [usize]>)> {
-        self.aliases
-            .keys()
-            .chain(self.cached.keys())
-            .filter_map(move |uri| {
-                let document = self.document_by_key(open, uri)?;
-                let indices = if let Some(analysis) = self
-                    .analysis
-                    .get(uri)
-                    .filter(|analysis| analysis.matches(document))
-                {
-                    Cow::Borrowed(analysis.declarations.as_slice())
-                } else {
-                    // Open documents beyond the traversal limits keep their prior
-                    // conservative declaration behavior without growing the cache.
-                    let source_end = self.source_ends.get(uri).copied();
-                    Cow::Owned(declaration_indices(
+        uris: impl IntoIterator<Item = &'a str>,
+        kind: SymbolKind,
+        mut visit: impl FnMut(Site<'a>),
+    ) {
+        for uri in uris {
+            let Some(document) = self.document_by_key(open, uri) else {
+                continue;
+            };
+            let analysis = self
+                .analysis
+                .get(uri)
+                .filter(|analysis| analysis.matches(document));
+            let indices = analysis.map_or_else(
+                // Open documents beyond the traversal limits have no analysis.
+                || Cow::Owned(declaration_indices(document, document.text.len())),
+                |analysis| Cow::Borrowed(analysis.declarations.as_slice()),
+            );
+            for &symbol in indices.iter() {
+                if document.syntax.symbols[symbol].kind == kind {
+                    visit(Site {
+                        uri,
+                        symbol,
                         document,
-                        source_end.unwrap_or(document.text.len()),
-                    ))
-                };
-                Some((uri, document, indices))
-            })
-    }
-
-    fn declarations(&self, open: &HashMap<String, Document>) -> &HashMap<String, Vec<Target>> {
-        self.declarations.get_or_init(|| {
-            let mut declarations = HashMap::<String, Vec<Target>>::new();
-            for (uri, document, indices) in self.declared(open) {
-                for &index in indices.iter() {
-                    let symbol = &document.syntax.symbols[index];
-                    let target = Target {
-                        uri: uri.clone(),
-                        symbol: index,
-                    };
-                    if let Some(targets) = declarations.get_mut(&symbol.name) {
-                        targets.push(target);
-                    } else {
-                        declarations.insert(symbol.name.clone(), vec![target]);
-                    }
+                    });
                 }
             }
-            declarations
-        })
-    }
-
-    fn reading(&self, open: &HashMap<String, Document>) -> &Reading {
-        self.reading.get_or_init(|| {
-            let mut reading = Reading::default();
-            for (context, root) in self.roots.iter().enumerate() {
-                reading.order = 0;
-                self.read(open, root, context, &mut HashSet::new(), &mut reading);
-            }
-            reading
-        })
-    }
-
-    fn read(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
-        context: usize,
-        active: &mut HashSet<String>,
-        reading: &mut Reading,
-    ) {
-        if reading.count >= MAX_INSTANCES
-            || active.len() >= MAX_DEPTH
-            || !active.insert(uri.to_owned())
-        {
-            return;
         }
-        reading.count += 1;
-        let Some(document) = self.document_by_key(open, uri) else {
-            active.remove(uri);
-            return;
+    }
+
+    /// The end of each file's text that every inclusion of `uri` has read
+    /// before `offset`.
+    fn read_before<'a>(
+        &'a self,
+        component: &HashSet<&str>,
+        uri: &'a str,
+        offset: usize,
+    ) -> HashMap<&'a str, usize> {
+        let mut reading = Reading {
+            edges: &self.edges,
+            uri,
+            offset,
+            read: HashMap::new(),
+            arrivals: None,
         };
-        let source_end = self
-            .source_ends
-            .get(uri)
-            .copied()
-            .unwrap_or(document.text.len());
-        let edges = self.edges.get(uri).map_or(&[][..], Vec::as_slice);
-        const NO_DEFINITION: usize = usize::MAX;
-        struct WalkEvent<'a> {
-            offset: usize,
-            definition: usize,
-            edge: Option<&'a Edge>,
-        }
-        let mut events: Vec<WalkEvent<'_>> = document
-            .syntax
-            .symbols
-            .iter()
-            .enumerate()
-            .filter(|(_, symbol)| symbol.span.start < source_end)
-            .map(|(index, symbol)| WalkEvent {
-                offset: symbol.span.start,
-                definition: if is_definition(symbol.kind) {
-                    index
-                } else {
-                    NO_DEFINITION
-                },
-                edge: None,
-            })
-            .collect();
-        for edge in edges {
-            events.push(WalkEvent {
-                offset: edge.span.start,
-                definition: NO_DEFINITION,
-                edge: Some(edge),
-            });
-        }
-        events.sort_by_key(|event| (event.offset, event.edge.is_some()));
-        let mut points = vec![(0, reading.order)];
-        for event in events {
-            reading.order += 1;
-            points.push((event.offset, reading.order));
-            if event.definition != NO_DEFINITION {
-                let order = reading.order;
-                reading
-                    .definitions
-                    .entry(Target {
-                        uri: uri.to_owned(),
-                        symbol: event.definition,
-                    })
-                    .or_default()
-                    .push((context, order));
-            }
-            if let Some(edge) = event.edge {
-                self.read(open, &edge.target, context, active, reading);
-                reading.order += 1;
-                points.push((edge.span.end, reading.order));
+        for root in &self.roots {
+            if component.contains(root.as_str()) {
+                reading.read.clear();
+                reading.visit(root);
             }
         }
-        points.sort_by_key(|point| point.0);
-        reading
-            .instances
-            .entry(uri.to_owned())
-            .or_default()
-            .push(Instance { context, points });
-        active.remove(uri);
+        reading.arrivals.unwrap_or_default()
     }
 
-    fn component(&self, uri: &str) -> HashSet<String> {
-        Self::component_in(&self.edges, uri)
+    fn component<'a>(&'a self, uri: &'a str) -> HashSet<&'a str> {
+        component_in(&self.edges, uri)
     }
 
-    fn component_gap(&self, component: &HashSet<String>) -> Option<Gap> {
+    fn component_gap(&self, component: &HashSet<&str>) -> Option<Gap> {
         component
             .iter()
-            .filter_map(|uri| self.incomplete.get(uri).copied())
+            .filter_map(|&uri| self.incomplete.get(uri).copied())
             .max()
     }
 
-    fn component_in(edges: &HashMap<String, Vec<Edge>>, uri: &str) -> HashSet<String> {
-        let mut found = HashSet::new();
-        let mut pending = vec![key(uri)];
-        while let Some(uri) = pending.pop() {
-            if !found.insert(uri.clone()) {
-                continue;
-            }
-            pending.extend(
-                edges
-                    .get(&uri)
-                    .into_iter()
-                    .flatten()
-                    .map(|edge| edge.target.clone()),
-            );
-            pending.extend(
-                edges
-                    .iter()
-                    .filter(|(_, edges)| edges.iter().any(|edge| edge.target == uri))
-                    .map(|(parent, _)| parent.clone()),
-            );
-        }
-        found
-    }
-
     pub(super) fn connected(&self, left: &str, right: &str) -> bool {
-        self.component(left).contains(&key(right))
-            || Self::component_in(&self.previous_edges, left).contains(&key(right))
-    }
-
-    fn visible(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
-        offset: usize,
-        target: &Target,
-    ) -> bool {
-        let reading = self.reading(open);
-        let Some(instances) = reading.instances.get(uri) else {
-            return false;
-        };
-        let Some(definitions) = reading.definitions.get(target) else {
-            return false;
-        };
-        !instances.is_empty()
-            && instances.iter().all(|instance| {
-                let at = instance.points.partition_point(|(byte, _)| *byte <= offset);
-                let order = instance.points[at.saturating_sub(1)].1;
-                definitions
-                    .iter()
-                    .any(|(context, defined)| *context == instance.context && *defined < order)
-            })
-    }
-
-    fn candidates(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
-        kind: SymbolKind,
-        name: &str,
-    ) -> Vec<Target> {
-        let component = self.component(uri);
-        self.declarations(open)
-            .get(name)
+        let (left, right) = (key(left), key(right));
+        [&self.edges, &self.previous_edges]
             .into_iter()
-            .flatten()
-            .filter(|target| {
-                component.contains(&target.uri)
-                    && self
-                        .document(open, &target.uri)
-                        .is_some_and(|doc| doc.syntax.symbols[target.symbol].kind == kind)
-            })
-            .cloned()
-            .collect()
+            .any(|edges| component_in(edges, &left).contains(right.as_str()))
     }
 
-    pub(super) fn resolve(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
-        symbol: usize,
-    ) -> Option<Target> {
-        let uri = key(uri);
-        let document = self.document(open, &uri)?;
-        let gap = self.component_gap(&self.component(&uri));
-        self.resolve_with(open, &uri, document, symbol, gap, |kind, name| {
-            self.candidates(open, &uri, kind, name)
-        })
-    }
-
-    fn resolve_with(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
-        document: &Document,
-        symbol: usize,
-        gap: Option<Gap>,
-        candidates: impl FnOnce(SymbolKind, &str) -> Vec<Target>,
-    ) -> Option<Target> {
-        let occurrence = document.syntax.symbols.get(symbol)?;
-        let kind = match occurrence.kind {
-            SymbolKind::MacroDefinition | SymbolKind::MacroReference => SymbolKind::MacroDefinition,
-            SymbolKind::EnvironmentDefinition | SymbolKind::EnvironmentReference => {
-                SymbolKind::EnvironmentDefinition
-            }
-            SymbolKind::LabelDefinition | SymbolKind::LabelReference => SymbolKind::LabelDefinition,
-            _ => return None,
-        };
-        let local = if is_definition(occurrence.kind) {
-            Some(symbol)
-        } else {
-            occurrence.target
-        };
-        if gap == Some(Gap::Inputs) || (gap.is_some() && kind != SymbolKind::LabelDefinition) {
-            return local.map(|symbol| Target {
-                uri: uri.to_owned(),
-                symbol,
-            });
-        }
-        let candidates = candidates(kind, &occurrence.name);
-        if kind == SymbolKind::LabelDefinition {
-            return (candidates.len() == 1).then(|| candidates[0].clone());
-        }
-        if let Some(local) = local {
-            if document.syntax.symbols[local].scope != document.syntax.root
-                || !candidates.iter().any(|candidate| candidate.uri != uri)
-            {
-                return Some(Target {
-                    uri: uri.to_owned(),
-                    symbol: local,
-                });
-            }
-            return None;
-        }
-        if candidates.len() != 1 || candidates[0].uri == uri {
-            return None;
-        }
-        let target = &candidates[0];
-        self.visible(open, uri, occurrence.span.start, target)
-            .then(|| target.clone())
-    }
-
-    pub(super) fn target_at(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
+    /// The symbol at `pos` of a canonical document, and what it refers to.
+    fn target_at<'a>(
+        &'a self,
+        open: &'a HashMap<String, Document>,
+        uri: &'a str,
         pos: Position,
-    ) -> Option<Target> {
-        let document = self.document(open, uri)?;
-        self.resolve(open, uri, document.symbol_at(document.offset(pos)?)?)
-    }
-
-    fn location(&self, open: &HashMap<String, Document>, target: &Target) -> Option<Value> {
-        let document = self.document(open, &target.uri)?;
-        super::location(document, self.uri(&target.uri), target.symbol)
+    ) -> Option<(Bindings<'a>, Site<'a>)> {
+        let document = self.document_by_key(open, uri)?;
+        let symbol = document.symbol_at(document.offset(pos)?)?;
+        let mut bindings = Bindings::new(self, open, uri);
+        let target = bindings.resolve(Site {
+            uri,
+            symbol,
+            document,
+        })?;
+        Some((bindings, target))
     }
 
     pub(super) fn document_links(&self, document: &Document, uri: &str) -> Value {
@@ -758,14 +621,19 @@ impl Project {
         uri: &str,
         symbol: usize,
     ) -> Option<(&'static str, String)> {
-        let target = self.resolve(open, uri, symbol)?;
-        let document = self.document_by_key(open, &target.uri)?;
-        let span = document.syntax.symbols[target.symbol].span;
+        let document = self.document_by_key(open, uri)?;
+        let target = Bindings::new(self, open, uri).resolve(Site {
+            uri,
+            symbol,
+            document,
+        })?;
+        let document = target.document;
+        let span = target.occurrence().span;
         let line = document.position(span.start)?.line + 1;
-        let location = if target.uri == key(uri) {
+        let location = if target.uri == uri {
             format!("Defined at line {line}")
         } else {
-            format!("Defined in `{}` at line {line}", self.uri(&target.uri))
+            format!("Defined in `{}` at line {line}", self.uri(target.uri))
         };
         Some((definition_category(document, span), location))
     }
@@ -776,7 +644,7 @@ impl Project {
         uri: &str,
         pos: Position,
     ) -> Value {
-        let Some(document) = self.document(open, uri) else {
+        let Some(document) = self.document_by_key(open, uri) else {
             return Value::Null;
         };
         let Some(offset) = document.offset(pos) else {
@@ -784,7 +652,7 @@ impl Project {
         };
         if let Some(edge) = self
             .edges
-            .get(&key(uri))
+            .get(uri)
             .into_iter()
             .flatten()
             .find(|edge| edge.span.start <= offset && offset <= edge.span.end)
@@ -792,7 +660,9 @@ impl Project {
             return json!({"uri":self.uri(&edge.target),"range":Range::new(Position::new(0,0),Position::new(0,0))});
         }
         self.target_at(open, uri, pos)
-            .and_then(|target| self.location(open, &target))
+            .and_then(|(_, target)| {
+                super::location(target.document, self.uri(target.uri), target.symbol)
+            })
             .unwrap_or(Value::Null)
     }
 
@@ -805,23 +675,19 @@ impl Project {
         max_nodes: usize,
         prepare: impl FnOnce(View<'_>) -> R,
     ) -> R {
-        let Some(target) = self.target_at(open, uri, pos) else {
+        let Some((mut bindings, target)) = self.target_at(open, uri, pos) else {
             return prepare(View::Array(&[]));
         };
-        let occurrences = self.occurrences(open, &target, declaration);
+        let occurrences = self.occurrences(&mut bindings, target, declaration);
         let found = occurrences
             .chunk_by(|a, b| a.uri == b.uri)
-            .filter_map(|group| {
-                let uri = &group[0].uri;
-                let document = self.document(open, uri)?;
-                let uri = self.uri(uri);
-                let mut range = document.ranges();
-                Some(group.iter().filter_map(move |target| {
-                    let span = document.syntax.symbols.get(target.symbol)?.span;
-                    Some((uri, range(span)?))
-                }))
-            })
-            .flatten();
+            .flat_map(|group| {
+                let uri = self.uri(group[0].uri);
+                let mut range = group[0].document.ranges();
+                group
+                    .iter()
+                    .filter_map(move |site| Some((uri, range(site.occurrence().span)?)))
+            });
         json::ranged_array(
             found,
             max_nodes,
@@ -830,65 +696,43 @@ impl Project {
         )
     }
 
-    fn occurrences(
-        &self,
-        open: &HashMap<String, Document>,
-        target: &Target,
+    fn occurrences<'a>(
+        &'a self,
+        bindings: &mut Bindings<'a>,
+        target: Site<'a>,
         declaration: bool,
-    ) -> Vec<Target> {
+    ) -> Vec<Site<'a>> {
+        let mut uris: Vec<_> = bindings.component.iter().copied().collect();
+        uris.sort_unstable();
+        let name = &target.occurrence().name;
         let mut found = Vec::new();
-        let Some(definition) = self
-            .document(open, &target.uri)
-            .and_then(|document| document.syntax.symbols.get(target.symbol))
-        else {
-            return found;
-        };
-        let component = self.component(&target.uri);
-        let gap = self.component_gap(&component);
-        for uri in component {
-            let canonical = key(&uri);
-            let Some(document) = self.document(open, &canonical) else {
+        for uri in uris {
+            let Some(document) = self.document_by_key(bindings.open, uri) else {
                 continue;
             };
-            // Every matching occurrence has the same name. At most three
-            // declaration namespaces can resolve it; reuse their candidates
-            // within this request instead of walking paths for every symbol.
-            let mut candidates: Vec<(SymbolKind, Vec<Target>)> = Vec::new();
             for (symbol, occurrence) in document.syntax.symbols.iter().enumerate() {
-                if occurrence.name == definition.name
+                let site = Site {
+                    uri,
+                    symbol,
+                    document,
+                };
+                if occurrence.name == *name
                     && (!is_definition(occurrence.kind) || declaration)
-                    && self
-                        .resolve_with(open, &canonical, document, symbol, gap, |kind, name| {
-                            if let Some((_, found)) =
-                                candidates.iter().find(|(cached, _)| *cached == kind)
-                            {
-                                return found.clone();
-                            }
-                            let found = self.candidates(open, &canonical, kind, name);
-                            candidates.push((kind, found.clone()));
-                            found
-                        })
-                        .as_ref()
-                        == Some(target)
+                    && bindings.resolve(site) == Some(target)
                 {
-                    found.push(Target {
-                        uri: uri.clone(),
-                        symbol,
-                    });
+                    found.push(site);
                 }
             }
         }
-        found.sort_by(|a, b| (&a.uri, a.symbol).cmp(&(&b.uri, b.symbol)));
         found
     }
 
-    fn uncertain_template_binding(
-        &self,
-        open: &HashMap<String, Document>,
-        target: &Target,
-        definition: &latech_core::SymbolOccurrence,
-        candidates: &[Target],
+    fn uncertain_template_binding<'a>(
+        &'a self,
+        bindings: &mut Bindings<'a>,
+        target: Site<'a>,
     ) -> bool {
+        let definition = target.occurrence();
         let reference = match definition.kind {
             SymbolKind::MacroDefinition => SymbolKind::MacroReference,
             SymbolKind::EnvironmentDefinition => SymbolKind::EnvironmentReference,
@@ -896,29 +740,28 @@ impl Project {
         };
         let mut delayed_reference = false;
         let mut other_binding = false;
-        for uri in self.component(&target.uri) {
-            let Some(document) = self.document_by_key(open, &uri) else {
+        for uri in bindings.component.clone() {
+            let Some(document) = self.document_by_key(bindings.open, uri) else {
                 return true;
             };
-            for (index, occurrence) in document.syntax.symbols.iter().enumerate() {
+            for (symbol, occurrence) in document.syntax.symbols.iter().enumerate() {
                 if occurrence.name != definition.name {
                     continue;
                 }
+                let site = Site {
+                    uri,
+                    symbol,
+                    document,
+                };
                 let delayed = document.regions.macro_bodies.contains_span(occurrence.span);
                 if occurrence.kind == definition.kind {
                     if delayed {
                         return true;
                     }
-                    other_binding |= uri != target.uri || index != target.symbol;
+                    other_binding |= site != target;
                 } else if occurrence.kind == reference && delayed {
                     delayed_reference = true;
-                    if self
-                        .resolve_with(open, &uri, document, index, None, |_, _| {
-                            candidates.to_vec()
-                        })
-                        .as_ref()
-                        != Some(target)
-                    {
+                    if bindings.resolve(site) != Some(target) {
                         return true;
                     }
                 }
@@ -933,16 +776,28 @@ impl Project {
         uri: &str,
         pos: Position,
     ) -> Value {
-        let Some(target) = self.target_at(open, uri, pos) else {
+        let Some((mut bindings, target)) = self.target_at(open, uri, pos) else {
             return Value::Null;
         };
-        let Some(target_document) = self.document(open, &target.uri) else {
-            return Value::Null;
-        };
-        let definition = &target_document.syntax.symbols[target.symbol];
-        if self.component_gap(&self.component(uri)).is_some() {
+        if !self.renamable(&mut bindings, target) {
             return Value::Null;
         }
+        let Some(document) = self.document_by_key(open, uri) else {
+            return Value::Null;
+        };
+        document
+            .offset(pos)
+            .and_then(|offset| document.symbol_at(offset))
+            .and_then(|symbol| document.range(document.syntax.symbols[symbol].span))
+            .map_or(Value::Null, |range| json!(range))
+    }
+
+    fn renamable<'a>(&'a self, bindings: &mut Bindings<'a>, target: Site<'a>) -> bool {
+        if bindings.gap.is_some() {
+            return false;
+        }
+        let target_document = target.document;
+        let definition = target.occurrence();
         if definition.kind != SymbolKind::LabelDefinition {
             let syntax = &target_document.syntax;
             let binding = binding_command(&target_document.text, syntax, definition.span);
@@ -952,7 +807,7 @@ impl Project {
                 || (binding == Some("\\DeclareMathOperator")
                     && !available_operator_name(definition.name.trim_start_matches('\\')))
             {
-                return Value::Null;
+                return false;
             }
             let renews_existing = |span| {
                 binding_command(&target_document.text, syntax, span).is_some_and(|command| {
@@ -965,23 +820,16 @@ impl Project {
                     && other.name == definition.name
                     && (other.scope == definition.scope || renews_existing(other.span))
             });
-            let candidates = self.candidates(open, uri, definition.kind, &definition.name);
             if renews_existing(definition.span)
                 || repeated
-                || (definition.scope == syntax.root && candidates.len() > 1)
-                || self.uncertain_template_binding(open, &target, definition, &candidates)
+                || (definition.scope == syntax.root
+                    && bindings.candidates(definition.kind, &definition.name).len() > 1)
+                || self.uncertain_template_binding(bindings, target)
             {
-                return Value::Null;
+                return false;
             }
         }
-        let Some(document) = self.document(open, uri) else {
-            return Value::Null;
-        };
-        document
-            .offset(pos)
-            .and_then(|offset| document.symbol_at(offset))
-            .and_then(|symbol| document.range(document.syntax.symbols[symbol].span))
-            .map_or(Value::Null, |range| json!(range))
+        true
     }
 
     pub(super) fn rename(
@@ -991,16 +839,14 @@ impl Project {
         pos: Position,
         new_name: &str,
     ) -> Value {
-        if self.prepare_rename(open, uri, pos).is_null() {
+        let Some((mut bindings, target)) = self.target_at(open, uri, pos) else {
+            return Value::Null;
+        };
+        if !self.renamable(&mut bindings, target) {
             return Value::Null;
         }
-        let Some(target) = self.target_at(open, uri, pos) else {
-            return Value::Null;
-        };
-        let Some(document) = self.document(open, &target.uri) else {
-            return Value::Null;
-        };
-        let symbol = &document.syntax.symbols[target.symbol];
+        let document = target.document;
+        let symbol = target.occurrence();
         let replacement = if symbol.kind == SymbolKind::MacroDefinition {
             let name = new_name.strip_prefix('\\').unwrap_or(new_name);
             let available = match binding_command(&document.text, &document.syntax, symbol.span) {
@@ -1028,8 +874,8 @@ impl Project {
         {
             return Value::Null;
         }
-        if self
-            .component(uri)
+        if bindings
+            .component
             .iter()
             .filter_map(|uri| self.document_by_key(open, uri))
             .any(|document| {
@@ -1043,11 +889,9 @@ impl Project {
             return Value::Null;
         }
         let mut changes = std::collections::BTreeMap::<String, Vec<Value>>::new();
-        for occurrence in self.occurrences(open, &target, true) {
-            let Some(document) = self.document(open, &occurrence.uri) else {
-                continue;
-            };
-            let symbol = &document.syntax.symbols[occurrence.symbol];
+        for site in self.occurrences(&mut bindings, target, true) {
+            let document = site.document;
+            let symbol = site.occurrence();
             // A comma is literal in a single key but splits a cleveref list.
             if symbol.kind == SymbolKind::LabelReference
                 && replacement.contains(',')
@@ -1060,7 +904,7 @@ impl Project {
             }
             if let Some(range) = document.range(symbol.span) {
                 changes
-                    .entry(self.uri(&occurrence.uri).to_owned())
+                    .entry(self.uri(site.uri).to_owned())
                     .or_default()
                     .push(json!({"range":range,"newText":replacement}));
             }
@@ -1073,11 +917,12 @@ impl Project {
         open: &HashMap<String, Document>,
         uri: &str,
     ) -> HashSet<Span> {
-        let component = self.component(uri);
+        let uri = key(uri);
+        let component = self.component(&uri);
         if self.component_gap(&component) == Some(Gap::Inputs) {
             return HashSet::new();
         }
-        let Some(document) = self.document(open, uri) else {
+        let Some(document) = self.document_by_key(open, &uri) else {
             return HashSet::new();
         };
         let unresolved = || {
@@ -1090,19 +935,11 @@ impl Project {
         let mut defined: HashMap<&str, bool> = unresolved()
             .map(|symbol| (symbol.name.as_str(), false))
             .collect();
-        for (uri, source, indices) in self.declared(open) {
-            if !component.contains(uri) {
-                continue;
+        self.each_declaration(open, component, SymbolKind::LabelDefinition, |site| {
+            if let Some(defined) = defined.get_mut(site.occurrence().name.as_str()) {
+                *defined = true;
             }
-            for &index in indices.iter() {
-                let symbol = &source.syntax.symbols[index];
-                if symbol.kind == SymbolKind::LabelDefinition
-                    && let Some(defined) = defined.get_mut(symbol.name.as_str())
-                {
-                    *defined = true;
-                }
-            }
-        }
+        });
         unresolved()
             .filter(|symbol| defined[symbol.name.as_str()])
             .map(|symbol| symbol.span)
@@ -1116,7 +953,7 @@ impl Project {
         pos: Position,
         trigger: Option<&str>,
     ) -> Value {
-        let Some(document) = self.document(open, uri) else {
+        let Some(document) = self.document_by_key(open, uri) else {
             return json!([]);
         };
         let Some(offset) = document.offset(pos) else {
@@ -1135,37 +972,84 @@ impl Project {
             if self.component_gap(&component).is_some() {
                 return;
             }
-            let current = key(uri);
-            for (name, declarations) in self.declarations(open) {
-                if !name.starts_with(prefix) {
-                    continue;
+            let others = component.iter().copied().filter(|&other| other != uri);
+            let mut found = HashMap::<&str, Option<Site<'_>>>::new();
+            self.each_declaration(open, others, kind, |site| {
+                let name = site.occurrence().name.as_str();
+                if name.starts_with(prefix) {
+                    found
+                        .entry(name)
+                        .and_modify(|unique| *unique = None)
+                        .or_insert(Some(site));
                 }
-                let mut candidates = declarations.iter().filter_map(|target| {
-                    if !component.contains(&target.uri) {
-                        return None;
-                    }
-                    let source = self.document_by_key(open, &target.uri)?;
-                    let symbol = &source.syntax.symbols[target.symbol];
-                    (symbol.kind == kind).then_some((target, source, symbol))
-                });
-                let Some((target, source, symbol)) = candidates.next() else {
-                    continue;
-                };
-                if target.uri == current
-                    || candidates.next().is_some()
-                    || !self.visible(open, &current, offset, target)
+            });
+            if found.is_empty() {
+                return;
+            }
+            self.each_declaration(open, [uri], kind, |site| {
+                found.remove(site.occurrence().name.as_str());
+            });
+            let read = self.read_before(&component, uri, offset);
+            for site in found.into_values().flatten() {
+                let symbol = site.occurrence();
+                if read
+                    .get(site.uri)
+                    .is_none_or(|&end| symbol.span.start >= end)
                 {
                     continue;
                 }
+                let name = &symbol.name;
                 let (item_kind, category) = if kind == SymbolKind::EnvironmentDefinition {
                     (7, "environment".to_owned())
                 } else {
-                    (3, definition_category(source, symbol.span).to_lowercase())
+                    (
+                        3,
+                        definition_category(site.document, symbol.span).to_lowercase(),
+                    )
                 };
-                items.push(json!({"label":name,"kind":item_kind,"detail":format!("Project {category} (raw source) in {}",self.uri(&target.uri)),"textEdit":{"range":range,"newText":name}}));
+                items.push(json!({"label":name,"kind":item_kind,"detail":format!("Project {category} (raw source) in {}",self.uri(site.uri)),"textEdit":{"range":range,"newText":name}}));
             }
         })
     }
+}
+
+/// Files connected to a canonical one by includes in either direction.
+fn component_in<'a>(edges: &'a HashMap<String, Vec<Edge>>, uri: &'a str) -> HashSet<&'a str> {
+    let mut found = HashSet::new();
+    let mut pending = vec![uri];
+    while let Some(uri) = pending.pop() {
+        if !found.insert(uri) {
+            continue;
+        }
+        let targets = edges.get(uri).into_iter().flatten();
+        pending.extend(targets.map(|edge| edge.target.as_str()));
+        pending.extend(
+            edges
+                .iter()
+                .filter(|(_, edges)| edges.iter().any(|edge| edge.target == uri))
+                .map(|(parent, _)| parent.as_str()),
+        );
+    }
+    found
+}
+
+/// Mark files whose include traversal stops at a cycle or a limit.
+fn reach<'a>(
+    edges: &'a HashMap<String, Vec<Edge>>,
+    incomplete: &mut HashMap<String, Gap>,
+    uri: &'a str,
+    count: &mut usize,
+    active: &mut HashSet<&'a str>,
+) {
+    if *count >= MAX_INSTANCES || active.len() >= MAX_DEPTH || !active.insert(uri) {
+        incomplete.insert(uri.to_owned(), Gap::Inputs);
+        return;
+    }
+    *count += 1;
+    for edge in edges.get(uri).into_iter().flatten() {
+        reach(edges, incomplete, &edge.target, count, active);
+    }
+    active.remove(uri);
 }
 
 fn declaration_indices(document: &Document, source_end: usize) -> Vec<usize> {

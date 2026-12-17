@@ -71,7 +71,7 @@ fn citation_duplicates_and_prefixes_follow_the_active_case_rules() {
         assert_eq!(duplicates, expected_duplicates);
         let response = project
             .citation_request(
-                &open,
+                open.get(&uri),
                 &uri,
                 Position::new(1, 11),
                 "textDocument/completion",
@@ -249,3 +249,94 @@ fn edited_projects_publish_the_same_diagnostics_as_fresh_projects() {
 
 /// The bibliography limit on diagnostics for one document.
 const MAX_PUBLISHED: usize = 128;
+
+#[test]
+fn included_definitions_resolve_only_where_every_inclusion_has_read_them() {
+    let directory = std::env::current_dir().unwrap();
+    let uri = |name: &str| output_uri(&directory.join(format!("binding-{name}.tex")));
+    let shared = "\\def\\shared{}";
+    let nested = "\\input{binding-defs}\n\\shared";
+    for (main, user, defs, expected) in [
+        (
+            r"\input{binding-defs}\input{binding-user}",
+            r"\shared",
+            shared,
+            true,
+        ),
+        (
+            r"\input{binding-user}\input{binding-defs}",
+            r"\shared",
+            shared,
+            false,
+        ),
+        // The first of two inclusions precedes the definition.
+        (
+            r"\input{binding-user}\input{binding-defs}\input{binding-user}",
+            r"\shared",
+            shared,
+            false,
+        ),
+        (
+            r"\input{binding-defs}\input{binding-user}\input{binding-defs}\input{binding-user}",
+            r"\shared",
+            shared,
+            true,
+        ),
+        (r"\def\shared{}\input{binding-user}", r"\shared", "", true),
+        (r"\input{binding-user}\def\shared{}", r"\shared", "", false),
+        (r"\input{binding-user}", nested, shared, true),
+        (
+            r"\input{binding-user}",
+            "\\shared\n\\input{binding-defs}",
+            shared,
+            false,
+        ),
+        (
+            r"\input{binding-user}",
+            nested,
+            r"\shared\def\shared{}\input{binding-main}",
+            false,
+        ),
+        (
+            r"\input{binding-defs}\input{binding-user}",
+            r"\shared",
+            "\\def\\shared{}\\def\\shared{}",
+            false,
+        ),
+    ] {
+        let open = HashMap::from([
+            (uri("main"), Document::new(main.into(), 1)),
+            (uri("user"), Document::new(user.into(), 1)),
+            (uri("defs"), Document::new(defs.into(), 1)),
+        ]);
+        let mut project = Project::default();
+        project.refresh(&open);
+        let document = &open[&uri("user")];
+        let offset = user.find("\\shared").unwrap();
+        let at = |offset| document.position(offset).unwrap();
+        let resolved = project.definition(&open, &uri("user"), at(offset + 1));
+        assert_eq!(!resolved.is_null(), expected, "{main} {user}");
+        let completions = project.completion(&open, &uri("user"), at(offset + 4), None);
+        assert_eq!(
+            labels(&completions).contains(&"\\shared"),
+            expected,
+            "{main} {user}"
+        );
+        let origin = if defs.is_empty() {
+            uri("main")
+        } else {
+            uri("defs")
+        };
+        let definition = open[&origin].text.find("\\shared").unwrap() + 1;
+        let definition = open[&origin].position(definition).unwrap();
+        let references = project.references(
+            &open,
+            &origin,
+            definition,
+            false,
+            1 << 16,
+            |found| matches!(found, View::Array(found) if !found.is_empty()),
+        );
+        assert_eq!(references, expected, "{main} {user}");
+    }
+}
