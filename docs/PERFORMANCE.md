@@ -6,6 +6,40 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Default build repeated-pass elimination on 2026-12-17
+
+Default `latech build` jobs with up-to-date auxiliary files now render pass 1
+and count the proven repeated pass without executing it again. The input
+journal now continues after the preamble checkpoint, bounded by the existing
+16,384 requests and 32 MiB. After pass 1, Latech repeats its requests in order
+against the provider prepared for pass 2; equal answers make pass 2 identical,
+while any mismatch, failed lookup, journal overflow, automatic random-seed
+read, interaction mode, `LATECH_BUILD_CACHE=1`, or non-`build` source job runs
+the normal second pass. Messages, pass counts, limits, BibTeX work and
+publication checks are unchanged; `LATECH_TIMINGS=1` adds a "Pass 2 repeats
+pass 1" line. The accepted change is `35273f9`, merged as `1dfdced`.
+
+Fifteen alternating pinned release pairs per project measured warm build wall
+medians: rain-gauge 686.3→580.6 ms (15/15, -16.0% paired median),
+research-paper 1112.3→893.2 ms (15/15, -20.1%), charging-slides
+2820.1→1965.0 ms (15/15, -29.7%) and thermal-ring 1040.6→628.9 ms (15/15,
+-39.1%), with matching CPU reductions and identical PDF/stdout/stderr hashes.
+Clean-directory builds showed no reliable change (rain-gauge -0.7% 9/15,
+research-paper +0.5% 5/15, charging-slides +0.1% 7/15, thermal-ring -1.9%
+11/15); retired instructions rose at most 0.08%, proving the differences were
+noise. Peak RSS stayed within about 1.5 MiB on clean builds and fell 4 MiB on
+warm charging-slides. A separate 3-pair check on the merged binary reproduced
+warm savings of 13.7%, 18.3%, 28.6% and 37.0% respectively (2/3 to 3/3 wins).
+
+A 125-case differential run compared exit codes, stdout, stderr and every
+output file hash/mode with the clock frozen: 0 differences, 42 cases skipping
+pass 2, and all negative cases (stale or missing AUX, edited sources, automatic
+random seed, BibTeX with missing BBL, broken bibliography, oscillating AUX,
+token limits, TeX errors, interaction mode, journal overflow and read-only or
+symlinked outputs) matched. Limits: clean directories do not benefit because
+`latech build` keeps its auxiliary files in memory; BibTeX projects need an
+existing BBL; only Linux was benchmarked.
+
 ## Workbench visible-line highlight blocks and worker-side syntax scopes on 2026-12-17
 
 The browser workbench now splits highlighted source into 16-line blocks and

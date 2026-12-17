@@ -4033,3 +4033,29 @@ absence of `nodes` on the compact result. `referenceSummary` retains a fallback
 for full analysis results. The final tree also passed formatting, 12/12 frontend
 contracts, strict smoke conformance (4 compatible passed, 1 expected rejection)
 and the 26-test conformance verifier (1 skipped).
+
+## Default build repeated-pass elimination verification, 2026-12-17
+
+The repeated-pass change records the whole first pass across the preamble
+checkpoint under one 16,384-request/32 MiB budget and replays body requests in
+order against a cloned next-pass provider, committing the clone only on full
+match. The two new journal tests cover shared checkpoint budgets and overflow,
+and prefix-versus-remaining provider commit/rollback behavior (before and after
+an external file change and missing AUX). Two new build integration tests cover
+warm pass skipping with prefix and open-stream cases, unchanged `"2 passes"`
+output, `--max-passes`, token limits, automatic versus explicit random seeds,
+clock reads, generated-size lookups, stale AUX and TeX failure; the earlier
+journal tests passed unchanged.
+
+A clock-frozen differential harness ran 125 baseline/final build and
+`source-pdf` cases comparing exit code, stdout, stderr and the hash/mode of
+every file: 0 differences, with 42 cases skipping pass 2. Cases included all
+repository examples warm/clean, stale or edited AUX, BibTeX with and without
+BBL, random/clock reads, generated files, oscillating counters, include trees,
+interaction mode, journal overflow, symlinked/read-only outputs, malformed
+inputs and TeX errors. Alternating pinned release pairs measured 15 pairs per
+project with identical combined PDF/stdout/stderr hashes; clean builds showed
+only noise. The merged tree passed formatting, strict workspace Clippy, all 318
+workspace tests, release CLI build, WASM/TypeScript build, 12/12 frontend
+contracts, strict smoke conformance (4 compatible passed, 1 expected rejection)
+and the 26-test conformance verifier (1 skipped).
