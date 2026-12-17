@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Glyph outline active-crossing reuse fourth wave on 2026-12-17
+
+Glyph rasterization now reuses active crossings across rows, retires spent
+edges and computes the last covered pixel more efficiently. The accepted
+change is `34fe841`, merged as `d8a289e`.
+
+Alternating pinned release pairs against `4d6e4c4` measured native RGBA
+105.21→100.15 ms (19/22, -4.20%), Node/WASM RGBA 151.49→146.32 ms (17/22,
+-2.13%), native all-glyphs 121.15→111.72 ms (11/11, -8.27%), native fractional
+66.88→63.31 ms (10/11, -5.84%) and Node fractional 101.06→94.84 ms (11/11,
+-5.58%); PNG 150.18→146.73 ms (14/22) was inconclusive. Native RGBA
+instructions fell 2.18% and cycles 4.91% (7/7 each); Node instructions fell
+2.43% (7/7). Coverage/span filling remains 68.31% of native and 54.95% of Node
+samples. Byte-identical outputs matched across all 154 expressions, 2,731
+glyphs, 1,188 Type 1 renders, extra math fonts/colors, 280,000 synthetic
+comparisons and bridge-limit recovery; formatting, strict Clippy, 230 tests,
+release WASM/TypeScript, 12 frontend contracts, smoke and conformance outcomes
+passed (existing unadapted/unsupported full-conformance gaps remain).
+
 ## Running-clock preamble cache verification on 2026-12-17
 
 Format startup now tracks on-request accesses to the startup timestamp
