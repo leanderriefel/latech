@@ -1057,6 +1057,7 @@ fn render_cached(
     let mut content = Vec::new();
     let mut native_pdf = Vec::new();
     let mut painted_slots = [None; 256];
+    let mut text_metrics = [None; 64];
     let mut text_font = None;
     let mut text_prefix = Vec::new();
     let mut text_baseline = None;
@@ -1090,7 +1091,11 @@ fn render_cached(
         let mut text_run = TextRun::default();
         let spaces = surface.interword_spaces(pages);
         let mut interword_enabled = spaces.initially_enabled;
-        let grouped = native.is_some() && geometry.digits.is_some();
+        let precision = geometry
+            .digits
+            .filter(|_| native.is_some())
+            .map(TextPrecision::new);
+        let grouped = precision.is_some();
         let is_page = matches!(surface, Surface::Page(_));
         if is_page {
             special_handler.begin_page(paint_page, &mut content)?;
@@ -1198,7 +1203,13 @@ fn render_cached(
                     };
                     let (bank, code) = (index / 256, face.code(index));
                     let font_id = face.banks[bank].0;
-                    resources.insert(font_id);
+                    if text_run
+                        .string
+                        .as_ref()
+                        .is_none_or(|s| s.font_id != font_id)
+                    {
+                        resources.insert(font_id);
+                    }
                     let size = geometry.length(*size_sp);
                     if !size.is_finite() || size <= 0.0 || size > f64::from(MAX_PAGE_POINTS) {
                         return Err(format!(
@@ -1216,8 +1227,19 @@ fn render_cached(
                     } else {
                         None
                     };
-                    if let Some(digits) = geometry.digits.filter(|_| grouped) {
-                        let mut metrics = TextMetrics::new(*size_sp, *advance_sp, *expansion)?;
+                    if let Some(precision) = precision {
+                        // A slot predicts reuse, but only identical dimensions and
+                        // expansion can share the rounded text-space advance.
+                        let entry = &mut text_metrics[code % 64];
+                        let key = (*size_sp, *advance_sp, *expansion);
+                        let mut metrics = match *entry {
+                            Some((previous, metrics)) if previous == key => metrics,
+                            _ => {
+                                let metrics = TextMetrics::new(*size_sp, *advance_sp, *expansion)?;
+                                *entry = Some((key, metrics));
+                                metrics
+                            }
+                        };
                         if let FontProgram::Bitmap(bitmap) = &face.program {
                             metrics.advance_sp =
                                 expanded_distance(bitmap.advance_sp(index), *expansion);
@@ -1226,7 +1248,7 @@ fn render_cached(
                             geometry.x_offset + *x_sp,
                             (y / geometry.sp_to_bp).round() as i64,
                             metrics,
-                            digits,
+                            precision,
                             minimum_space,
                             face.space,
                         );
@@ -1450,13 +1472,13 @@ fn render_cached(
                 } => {
                     let id = space_font_id()?;
                     resources.insert(id);
-                    if let Some(digits) = geometry.digits.filter(|_| grouped) {
+                    if let Some(precision) = precision {
                         let (_, y) = geometry.position(*x_sp, *y_sp)?;
                         let (movement, _) = text_run.native_position(
                             geometry.x_offset + *x_sp,
                             (y / geometry.sp_to_bp).round() as i64,
                             TextMetrics::new(SPACE_SIZE_SP, SPACE_ADVANCE_SP, 0)?,
-                            digits,
+                            precision,
                             None,
                             None,
                         );
@@ -2223,6 +2245,7 @@ const HUNDRED_BP: i64 = 6_578_176;
 
 // pdftex.web divide_scaled rounds ties away from zero and retains the
 // represented distance in scaled points for the next text adjustment.
+#[inline]
 fn scaled_ratio(value: i64, divisor: i64, scale: i64) -> (i64, i64) {
     // TeX dimensions fit in a signed word. Two such factors leave room
     // for the rounding bias in i64. Keep wide arithmetic for larger offsets.
@@ -2231,6 +2254,9 @@ fn scaled_ratio(value: i64, divisor: i64, scale: i64) -> (i64, i64) {
         .all(|&n| i32::try_from(n).is_ok())
     {
         let numerator = value * scale;
+        if numerator.abs() < (divisor + 1) / 2 {
+            return (0, 0);
+        }
         let rounded = (numerator + numerator.signum() * (divisor / 2)) / divisor;
         let residual = numerator - rounded * divisor;
         return (rounded, value - residual / scale);
@@ -2270,6 +2296,7 @@ fn text_distance(distance: i64, font_sp: i64, units: i64, expansion: i16) -> (i6
 
 // /Widths uses the first painted size. TJ corrections always use the current
 // size. Both round advances to ten-thousandths of an em.
+#[derive(Clone, Copy)]
 struct TextMetrics {
     font_size: i64,
     font_sp: i64,
@@ -2300,6 +2327,20 @@ impl TextMetrics {
             advance_sp,
             expansion,
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TextPrecision {
+    scale: i64,
+    min_step: i64,
+}
+
+impl TextPrecision {
+    fn new(digits: u8) -> Self {
+        let scale = 10_i64.pow(u32::from(digits));
+        let min_step = (HUNDRED_BP + 50 * scale) / (100 * scale);
+        Self { scale, min_step }
     }
 }
 
@@ -2409,7 +2450,7 @@ impl TextRun {
         x: i64,
         y: i64,
         metrics: TextMetrics,
-        digits: u8,
+        precision: TextPrecision,
         minimum_space: Option<i64>,
         encoded_space: Option<EncodedSpace>,
     ) -> (TextMove, bool) {
@@ -2417,8 +2458,7 @@ impl TextRun {
         let (adjust, distance) =
             text_distance(x - self.next_sp, metrics.font_sp, 1000, metrics.expansion);
         let dy = y - self.line_y_sp;
-        let scale = 10_i64.pow(u32::from(digits));
-        let min_step = (HUNDRED_BP + 50 * scale) / (100 * scale);
+        let TextPrecision { scale, min_step } = precision;
         let insert_space =
             self.object_open && dy.abs() < min_step && is_word_gap(distance, minimum_space);
         let movement = if !self.object_open
@@ -2745,15 +2785,7 @@ mod font_tests {
 
     const CMR: &[u8] = include_bytes!("../../../conformance/fixtures/type1/cmr10.pfb");
 
-    fn render(faces: &[&Type1Font], first_name: &str) -> Result<Vec<u8>, String> {
-        render_at_level(faces, first_name, 0)
-    }
-
-    fn render_at_level(
-        faces: &[&Type1Font],
-        first_name: &str,
-        level: u8,
-    ) -> Result<Vec<u8>, String> {
+    fn test_files() -> MemoryFiles {
         // Minimal TFM for slot A with a half-em advance at a 10pt design size.
         let tfm = [14u16, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 0]
             .into_iter()
@@ -2766,6 +2798,86 @@ mod font_tests {
             .collect::<Vec<_>>();
         let mut files = MemoryFiles::new();
         files.insert_binary("test.tfm", tfm).unwrap();
+        files
+    }
+
+    #[test]
+    fn native_text_and_graphics_keep_their_order_and_unicode() {
+        use latech_core::{InputProvider, encode_png_rgba};
+        let mut files = test_files();
+        files
+            .insert_binary("pdftex.map", b"test CMR10 <cmr10.pfb".as_slice())
+            .unwrap();
+        files.insert_binary("cmr10.pfb", CMR).unwrap();
+        files
+            .insert_binary("dot.png", encode_png_rgba(1, 1, &[1, 2, 3, 255]).unwrap())
+            .unwrap();
+        let source = r"\catcode123=1 \catcode125=2
+            \pdfdecimaldigits=3 \pdfcompresslevel=0 \pdfgentounicode=1
+            \pdfglyphtounicode{A}{0041 0301}
+            \font\f=test \font\larger=test at 12pt \f \pdfximage width 1pt {dot.png}
+            \shipout\hbox{AA\kern1pt A\pdfcolorstack 0 push{0.1 0.2 0.3 0.4 k 1 0 0 RG}A\pdfcolorstack 0 pop
+            \pdfliteral direct{0 0 m 2 3 l S}\vrule width 2pt height 3pt\pdfrefximage\pdflastximage\larger AA\f AA}\end";
+        let mut engine = TexEngine::initialization_with_provider(source, "job.tex", &mut files);
+        engine
+            .set_input_mode(latech_core::TexInputMode::ClassicBytes)
+            .unwrap();
+        engine.enable_pdftex_compatibility().unwrap();
+        let mut job = crate::execute_source(&mut engine).unwrap();
+        let data = job.prepare_render_data(&engine).unwrap();
+        drop(engine);
+        let result = crate::paint_source(
+            &mut job,
+            &data,
+            &crate::SourcePaintOptions::default(),
+            &mut files,
+            |files, _, resource, _| files.try_load_binary("job.tex", resource.filename()),
+        )
+        .map_err(|error| match error {
+            crate::SourcePaintError::Font(message)
+            | crate::SourcePaintError::Pdf { message, .. } => message,
+        })
+        .unwrap();
+        let pdf = String::from_utf8_lossy(&result.pdf);
+        assert!(pdf.contains("<00> <00410301>"));
+        assert!(pdf.contains("11.9552 Tf\n[<0000>] TJ\n/F7 9.9626 Tf\n[<0000>] TJ\n"));
+        assert!(pdf.contains("/XObject << /Im4 4 0 R >>"));
+        assert!(pdf.contains(concat!(
+            "BT 72 766.901 Td\n/F7 9.9626 Tf\n[<0000>-100<00>] TJ\n",
+            "0.1 0.2 0.3 0.4 k\n1 0 0 RG\n/F7 9.9626 Tf\n[<00>] TJ\n0 g\n0 G\nET\n",
+            "0 0 m 2 3 l S\n92.922 766.901 1.993 2.989 re f\n",
+            "q\n0.9963 0 0 0.9963 94.914 766.901 cm\n/Im4 Do\nQ\n",
+        )));
+    }
+
+    #[test]
+    fn text_adjustments_round_half_steps_away_from_zero() {
+        for sign in [-1, 1] {
+            for font_sp in [660_000, 660_001] {
+                assert_eq!(text_distance(sign * 329, font_sp, 1000, 0), (0, 0));
+                assert_eq!(
+                    text_distance(sign * 331, font_sp, 1000, 0),
+                    (sign, sign * 660)
+                );
+            }
+            assert_eq!(
+                text_distance(sign * 330, 660_000, 1000, 0),
+                (sign, sign * 660)
+            );
+            assert_eq!(text_distance(sign * 330, 660_001, 1000, 0), (0, 0));
+        }
+    }
+
+    fn render(faces: &[&Type1Font], first_name: &str) -> Result<Vec<u8>, String> {
+        render_at_level(faces, first_name, 0)
+    }
+
+    fn render_at_level(
+        faces: &[&Type1Font],
+        first_name: &str,
+        level: u8,
+    ) -> Result<Vec<u8>, String> {
+        let mut files = test_files();
         let mut source =
             format!(r"\catcode123=1 \catcode125=2 \pdfcompresslevel={level} \shipout\hbox{{");
         for i in 0..faces.len() {

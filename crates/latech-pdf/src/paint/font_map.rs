@@ -22,7 +22,7 @@ struct Location {
 
 struct Indexed {
     first: Location,
-    duplicate: Option<Location>,
+    duplicate: Option<Box<Location>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -74,9 +74,8 @@ fn tokens(mut line: &[u8]) -> impl Iterator<Item = Token<'_>> {
             }
             line = trim_map_space(line);
         }
-        let end = line.iter().position(|&b| b <= b' ').unwrap_or(line.len());
-        let word = &line[..end];
-        line = &line[end..];
+        let word = map_word(line);
+        line = &line[word.len()..];
         Some(if download {
             Token::Download {
                 encoding,
@@ -85,6 +84,21 @@ fn tokens(mut line: &[u8]) -> impl Iterator<Item = Token<'_>> {
         } else {
             Token::Name(word)
         })
+    })
+}
+
+fn map_word(line: &[u8]) -> &[u8] {
+    let end = line.iter().position(|&b| b <= b' ').unwrap_or(line.len());
+    &line[..end]
+}
+
+fn first_name(line: &[u8]) -> Option<&[u8]> {
+    if !matches!(line.first(), Some(b'<' | b'"')) {
+        return Some(map_word(line));
+    }
+    tokens(line).find_map(|token| match token {
+        Token::Name(name) => Some(name),
+        _ => None,
     })
 }
 
@@ -127,6 +141,9 @@ impl FontMaps {
         let data = Rc::clone(&source.data);
         self.bytes += data.len();
         self.files.push(source);
+        // TeX Live aggregate records average about 64 bytes. Bound the
+        // initial reservation even for a map consisting entirely of comments.
+        self.entries.reserve((data.len() / 64).min(4096));
         let mut start = 0;
         for (number, raw) in data.split_inclusive(|&byte| byte == b'\n').enumerate() {
             let line = raw.strip_suffix(b"\n").unwrap_or(raw);
@@ -134,10 +151,7 @@ impl FontMaps {
             if line
                 .first()
                 .is_some_and(|&byte| byte > b' ' && !b"*#;%".contains(&byte))
-                && let Some(key) = tokens(line).find_map(|token| match token {
-                    Token::Name(name) => Some(name),
-                    _ => None,
-                })
+                && let Some(key) = first_name(line)
             {
                 self.records += 1;
                 if self.records > MAX_RECORDS {
@@ -154,7 +168,9 @@ impl FontMaps {
                     self.entries
                         .entry(key.to_owned())
                         .and_modify(|entry| {
-                            entry.duplicate.get_or_insert_with(|| location.clone());
+                            entry
+                                .duplicate
+                                .get_or_insert_with(|| Box::new(location.clone()));
                         })
                         .or_insert(Indexed {
                             first: location,
@@ -371,5 +387,49 @@ impl MapBinding<'_> {
             ));
         }
         Ok(encoding)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(bytes: &[u8]) -> BinaryInputSource {
+        BinaryInputSource {
+            path: "fonts.map".into(),
+            data: bytes.into(),
+        }
+    }
+
+    #[test]
+    fn map_selection_preserves_line_numbers_and_token_boundaries() {
+        let map = FontMaps::indexed(Some(source(
+            b"% comment\r\n<first.pfb first First\r\nsecond\tSecond <second.pfb\n\
+              \"ignored\" first First <other.pfb\nwrong\0name <bad.pfb\n\xff <invalid.pfb\n",
+        )))
+        .unwrap();
+        assert_eq!(map.select("second").unwrap().unwrap().program, "second.pfb");
+        assert_eq!(
+            map.select("first").err().unwrap(),
+            "ambiguous dvips map entry \"first\": fonts.map:2 and fonts.map:4"
+        );
+        assert!(!map.contains("name"));
+        assert!(
+            map.select("wrong")
+                .err()
+                .unwrap()
+                .contains("fonts.map:5 (\"wrong\")")
+        );
+    }
+
+    #[test]
+    fn unused_duplicate_records_still_count_toward_the_limit() {
+        let bytes = b"unused\n".repeat(MAX_RECORDS + 1);
+        assert!(
+            FontMaps::indexed(Some(source(&bytes)))
+                .err()
+                .unwrap()
+                .contains("record budget")
+        );
     }
 }
