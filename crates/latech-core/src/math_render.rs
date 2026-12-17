@@ -209,27 +209,22 @@ fn render_svg(
     bottom += margin;
     let svg_width = right - left;
     let svg_height = bottom - top;
-    let mut svg = String::with_capacity(path_bytes + value.text.len() * 200 + 1024);
+    let mut svg = String::with_capacity(path_bytes + value.pieces.len() * 300 + 1024);
     write!(svg,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{svg_width:.5}em\" height=\"{svg_height:.5}em\" viewBox=\"{left:.5} {top:.5} {svg_width:.5} {svg_height:.5}\" role=\"img\" aria-label=\"{}\" style=\"vertical-align:-{:.5}em\"><defs>",
-        escape_xml(source), bottom - value.height,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}em\" height=\"{}em\" viewBox=\"{} {} {} {}\" role=\"img\" aria-label=\"{}\" style=\"vertical-align:-{}em\"><defs>",
+        Fixed::<5>(svg_width), Fixed::<5>(svg_height), Fixed::<5>(left), Fixed::<5>(top),
+        Fixed::<5>(svg_width), Fixed::<5>(svg_height), escape_xml(source), Fixed::<5>(bottom - value.height),
     ).expect("writing to String cannot fail");
+    let signature = format!("{signature:016x}");
     for (id, glyph) in &glyphs {
-        let path = &glyph.path;
-        write!(
-            svg,
-            "<path id=\"latech-{signature:016x}-{id}\" d=\"{path}\"/>"
-        )
-        .expect("String write");
+        write!(svg, "<path id=\"latech-{signature}-{id}\" d=\"").expect("String write");
+        svg.push_str(&glyph.path);
+        svg.push_str("\"/>");
     }
     svg.push_str("</defs><g fill=\"currentColor\">");
     for piece in &value.pieces {
         let origin = piece.origin;
         let call = call_origin(origin, &source_map);
-        let provenance = format!(
-            " data-source-start=\"{}\" data-source-end=\"{}\" data-origin-start=\"{}\" data-origin-end=\"{}\"",
-            call.span.start, call.span.end, origin.span.start, origin.span.end
-        );
         let shear = if piece.italic {
             -0.2 * piece.x_scale
         } else {
@@ -237,39 +232,40 @@ fn render_svg(
         };
         write!(
             svg,
-            "<g transform=\"matrix({:.5} 0 {shear:.5} {:.5} {:.5} {:.5})\"{provenance}",
-            piece.x_scale,
-            piece.y_scale,
-            piece.x,
-            value.height - piece.y
+            "<g transform=\"matrix({} 0 {} {} {} {})\" data-source-start=\"{}\" data-source-end=\"{}\" data-origin-start=\"{}\" data-origin-end=\"{}\"",
+            Fixed::<5>(piece.x_scale),
+            Fixed::<5>(shear),
+            Fixed::<5>(piece.y_scale),
+            Fixed::<5>(piece.x),
+            Fixed::<5>(value.height - piece.y),
+            call.span.start, call.span.end, origin.span.start, origin.span.end
         )
         .expect("String write");
         if let Some(color) = piece.color {
             write!(svg, " fill=\"{color}\" color=\"{color}\"").expect("String write");
         }
         svg.push('>');
-        let bold = if piece.bold {
-            format!(
-                " stroke=\"currentColor\" stroke-width=\"{:.5}\" stroke-linejoin=\"miter\" stroke-miterlimit=\"4\" paint-order=\"stroke fill\"",
-                units * 0.025
-            )
-        } else {
-            String::new()
-        };
-        let scale = piece.size / units;
         if glyphs[&piece.glyph_id].bounds.is_some() {
-            write!(svg, "<use href=\"#latech-{signature:016x}-{}\" transform=\"translate(0.00000 0) scale({scale:.8} {:.8})\"{bold}/>", piece.glyph_id, -scale).expect("String write");
+            let scale = piece.size / units;
+            write!(svg, "<use href=\"#latech-{signature}-{}\" transform=\"translate(0.00000 0) scale({} {})\"", piece.glyph_id, Fixed::<8>(scale), Fixed::<8>(-scale)).expect("String write");
+            if piece.bold {
+                write!(svg,
+                    " stroke=\"currentColor\" stroke-width=\"{}\" stroke-linejoin=\"miter\" stroke-miterlimit=\"4\" paint-order=\"stroke fill\"",
+                    Fixed::<5>(units * 0.025)
+                ).expect("String write");
+            }
+            svg.push_str("/>");
         }
         svg.push_str("</g>");
     }
     for rule in &value.rules {
         write!(
             svg,
-            "<rect x=\"{:.5}\" y=\"{:.5}\" width=\"{:.5}\" height=\"{:.5}\"",
-            rule.x,
-            value.height - rule.y - rule.height,
-            rule.width,
-            rule.height,
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
+            Fixed::<5>(rule.x),
+            Fixed::<5>(value.height - rule.y - rule.height),
+            Fixed::<5>(rule.width),
+            Fixed::<5>(rule.height),
         )
         .expect("writing to String cannot fail");
         if let Some(color) = rule.color {
@@ -299,4 +295,71 @@ fn call_origin(mut origin: Origin, map: &SourceMap) -> Origin {
         origin = trace.call;
     }
     origin
+}
+
+// Scaling a binary32 significand by 10^5 or 10^8 fits exactly in binary64.
+// Rust's fixed precision display rounds ties to even and preserves negative zero.
+struct Fixed<const DIGITS: usize>(f32);
+
+impl<const DIGITS: usize> std::fmt::Display for Fixed<DIGITS> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const {
+            assert!(DIGITS == 5 || DIGITS == 8);
+        }
+        let scaled =
+            (f64::from(self.0.abs()) * f64::from(10u32.pow(DIGITS as u32))).round_ties_even();
+        if !scaled.is_finite() || scaled > f64::from(u32::MAX) {
+            return write!(f, "{:.*}", DIGITS, self.0);
+        }
+        let mut n = scaled as u32;
+        let mut buf = [b'0'; 12];
+        let point = buf.len() - DIGITS - 1;
+        for digit in buf[point + 1..].iter_mut().rev() {
+            *digit += (n % 10) as u8;
+            n /= 10;
+        }
+        buf[point] = b'.';
+        let mut start = point;
+        loop {
+            start -= 1;
+            buf[start] += (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        if self.0.is_sign_negative() {
+            start -= 1;
+            buf[start] = b'-';
+        }
+        f.write_str(str::from_utf8(&buf[start..]).expect("decimal digits"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fixed;
+
+    #[test]
+    fn svg_decimal_matches_standard_rounding_across_exponents() {
+        for value in (0u32..=255)
+            .flat_map(|exp| {
+                [0, 1, 0x123456, 0x7fffff].map(|mantissa| f32::from_bits(exp << 23 | mantissa))
+            })
+            .chain([
+                0.015625,
+                0.046875,
+                0.001953125,
+                0.005859375,
+                42949.67,
+                42.94967,
+                0.000005,
+            ])
+        {
+            for x in [value, -value, value.next_up(), value.next_down()] {
+                assert_eq!(Fixed::<5>(x).to_string(), format!("{x:.5}"));
+                assert_eq!(Fixed::<8>(x).to_string(), format!("{x:.8}"));
+            }
+        }
+    }
 }
