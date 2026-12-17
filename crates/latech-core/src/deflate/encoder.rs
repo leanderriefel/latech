@@ -30,7 +30,11 @@ fn encode(input: &[u8], depth: usize, minimum: usize) -> Vec<u8> {
     let compressed = if (minimum..=u32::MAX as usize).contains(&input.len())
         && (input.len() <= 16 * 1024 || has_short_repeats(input))
     {
-        fixed_block(input, stored_size, depth)
+        if input.len() <= u16::MAX as usize && depth > 1 {
+            fixed_block::<true>(input, stored_size, depth)
+        } else {
+            fixed_block::<false>(input, stored_size, depth)
+        }
     } else {
         None
     };
@@ -53,7 +57,11 @@ fn stored_blocks(input: &[u8], capacity: usize) -> Vec<u8> {
     output
 }
 
-fn fixed_block(input: &[u8], stored_size: usize, depth: usize) -> Option<Vec<u8>> {
+fn fixed_block<const FILTER: bool>(
+    input: &[u8],
+    stored_size: usize,
+    depth: usize,
+) -> Option<Vec<u8>> {
     let mut writer = BitWriter {
         output: Vec::with_capacity(input.len().min(16 * 1024)),
         pending: 0,
@@ -62,10 +70,10 @@ fn fixed_block(input: &[u8], stored_size: usize, depth: usize) -> Option<Vec<u8>
     writer.output.extend_from_slice(&HEADER);
     writer.write(0b011, 3);
 
-    let mut matches = Matches::new(input.len(), depth);
+    let mut matches = Matches::<FILTER>::new(input.len(), depth);
     let mut current = 0;
     while let Some(bytes) = input[current..].first_chunk::<MIN_MATCH>() {
-        if writer.output.len() + 5 >= stored_size {
+        if writer.output.len() + usize::from(writer.bits / 8) + 5 >= stored_size {
             return None;
         }
         if let Some((length, distance)) = matches.longest(input, current, *bytes) {
@@ -83,48 +91,47 @@ fn fixed_block(input: &[u8], stored_size: usize, depth: usize) -> Option<Vec<u8>
         writer.symbol(usize::from(byte));
     }
     writer.symbol(END_OF_BLOCK);
-    if writer.bits != 0 {
-        writer.output.push(writer.pending as u8);
-    }
+    writer
+        .output
+        .extend_from_slice(&writer.pending.to_le_bytes()[..usize::from(writer.bits.div_ceil(8))]);
     (writer.output.len() + 4 < stored_size).then_some(writer.output)
 }
 
-struct Matches {
+struct Matches<const FILTER: bool> {
     heads: Vec<u32>,
     older: Vec<u32>,
     shift: u32,
     depth: usize,
-    filter_heads: bool,
 }
 
-impl Matches {
+impl<const FILTER: bool> Matches<FILTER> {
     fn new(size: usize, depth: usize) -> Self {
+        debug_assert!(!FILTER || (size <= u16::MAX as usize && depth > 1));
         let buckets = (size / 4).clamp(256, WINDOW).next_power_of_two();
         Self {
             heads: vec![0; buckets],
             older: vec![0; if depth == 1 { 0 } else { size.min(WINDOW) }],
             shift: u32::BITS - buckets.trailing_zeros(),
             depth,
-            filter_heads: size <= u16::MAX as usize,
         }
     }
 
     fn remember(&mut self, current: usize, bytes: [u8; MIN_MATCH]) -> u32 {
         let head = &mut self.heads[hash(bytes, self.shift)];
         let next = current as u32 + 1;
-        if self.older.is_empty() {
+        if !FILTER && self.older.is_empty() {
             return std::mem::replace(head, next);
         }
         let link = &mut self.older[current % WINDOW];
-        if self.filter_heads {
-            // Short streams leave 16 bits for a first-byte membership mask.
+        if FILTER {
+            // Short streams leave 16 bits for a two-byte prefix filter.
             // A miss skips this search, but later searches still need the link
             // to count hash collisions against their exact depth budget.
-            let bit = 1u32 << (16 + (bytes[0] & 15));
+            let mask = (1u32 << (16 + (bytes[0] & 15))) | (1u32 << (16 + (bytes[1] & 15)));
             let seen = *head & 0xffff_0000;
             *link = *head & 0xffff;
-            *head = seen | bit | next;
-            if seen & bit == 0 {
+            *head = seen | mask | next;
+            if seen & mask != mask {
                 return 0;
             }
         } else {
@@ -151,7 +158,10 @@ impl Matches {
             if offset > WINDOW {
                 break;
             }
-            if input[previous..previous + MIN_MATCH] == bytes {
+            // A tie keeps the nearer match. Reaching the end breaks the loop below.
+            if input[previous + best] == input[current + best]
+                && input[previous..previous + MIN_MATCH] == bytes
+            {
                 let length = match_length(input, previous, current);
                 if length > best {
                     best = length;
@@ -161,7 +171,7 @@ impl Matches {
                     }
                 }
             }
-            if self.older.is_empty() || offset == WINDOW {
+            if offset == WINDOW || (!FILTER && self.older.is_empty()) {
                 break;
             }
             candidate = self.older[previous % WINDOW];
@@ -281,19 +291,20 @@ const DISTANCE_SYMBOL_CODES: [u16; 30] = distance_symbol_table();
 
 struct BitWriter {
     output: Vec<u8>,
-    pending: u32,
+    pending: u64,
     bits: u8,
 }
 
 impl BitWriter {
     #[inline(always)]
     fn write(&mut self, value: u16, count: u8) {
-        self.pending |= u32::from(value) << self.bits;
+        self.pending |= u64::from(value) << self.bits;
         self.bits += count;
-        while self.bits >= 8 {
-            self.output.push(self.pending as u8);
-            self.pending >>= 8;
-            self.bits -= 8;
+        if self.bits >= 32 {
+            self.output
+                .extend_from_slice(&(self.pending as u32).to_le_bytes());
+            self.pending >>= 32;
+            self.bits -= 32;
         }
     }
 
@@ -325,6 +336,70 @@ impl BitWriter {
 mod tests {
     use super::*;
     use crate::deflate::{InflateError, OutputSize, inflate_zlib};
+
+    #[test]
+    fn fixed_stream_preserves_unaligned_literals_and_maximum_match() {
+        let mut input = [0, 144, 255, 1, 2, 3, 4, 5].repeat(34);
+        input.extend([4, 3, 2, 1]);
+        assert_eq!(
+            encode_zlib_level(&input, 9),
+            [
+                120, 218, 99, 152, 240, 159, 145, 137, 153, 133, 117, 148, 134, 132, 3, 11, 51, 19,
+                35, 0, 142, 142, 55, 7
+            ]
+        );
+    }
+
+    #[test]
+    fn random_and_repeated_streams_respect_block_and_output_limits() {
+        let mut seed = 1u32;
+        let noise = (0..=2 * STORED_BLOCK)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect::<Vec<_>>();
+        let mut repeated = noise.clone();
+        repeated[WINDOW..].fill(42);
+        repeated[WINDOW..WINDOW + MAX_MATCH].copy_from_slice(&noise[..MAX_MATCH]);
+        for size in [
+            0,
+            3,
+            4,
+            255,
+            256,
+            257,
+            258,
+            259,
+            WINDOW + MAX_MATCH,
+            STORED_BLOCK,
+            STORED_BLOCK + 1,
+            noise.len(),
+        ] {
+            for input in [&noise[..size], &repeated[..size]] {
+                for encoded in [encode_zlib(input), encode_zlib_level(input, 9)] {
+                    assert_eq!(
+                        inflate_zlib(&encoded, OutputSize::exact(size), false).unwrap(),
+                        input
+                    );
+                    assert!(
+                        inflate_zlib(
+                            &encoded[..encoded.len() - 1],
+                            OutputSize::bounded(usize::MAX),
+                            false
+                        )
+                        .is_err()
+                    );
+                    if size > 0 {
+                        assert!(matches!(
+                            inflate_zlib(&encoded, OutputSize::bounded(size - 1), false),
+                            Err(InflateError::Overrun)
+                        ));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn collision_preserves_the_older_match_at_level_two() {
