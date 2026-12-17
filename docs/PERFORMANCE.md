@@ -6,6 +6,23 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native format source-span validation streaming on 2026-12-17
+
+Native format restore now streamlines source-span validation/relocation while
+preserving cross-source origin checks. The accepted change is `91e3986`,
+merged as `8ec20fa`.
+
+Against `dfdc022`, stock decode medians were 50.33→49.03 ms (27/41) and the
+minimal CLI setup 78.63→78.43 ms (54/101); rain-gauge setup 82.90→81.08 ms
+(8/13), research-paper 79.81→80.51 ms (4/9) and charging-slides 80.57→85.61 ms
+(3/7) were mostly overlapping/inconclusive. The complete minimal CLI build
+retired 10.65 million fewer instructions in all 15 hardware-counter pairs;
+allocation counts/bytes were unchanged. Remaining setup cost is dominated by
+format decoding and reading the 38 MB snapshot. Formatting, strict Clippy, 286
+workspace tests, release builds, strict smoke, all 1,985 conformance outcomes
+and nine rendered example pages matched; added tests cover cross-source
+origins and damaged/stale cache inputs.
+
 ## BibTeX in-loop builtins and tail-call depth on 2026-12-17
 
 BibTeX builtins and variable accesses now execute directly in the interpreter
