@@ -6,6 +6,48 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## CFF font parsing and Type 2 charstring decoding on 2026-12-17
+
+CFF INDEX/DICT and Type 2 charstring decoding now use single-pass INDEX
+decoding, bounded duplicate-identifier bitsets and a separate fixed 48-slot
+operand stack from path construction. The accepted change is `09e248a`, merged
+as `c8fb605`.
+
+Eleven alternating pinned release pairs measured CFF parse 3.717→1.885 ms
+(11/11), font load 4.133→2.332 ms (11/11), Type 2 decode 260.534→126.424 ms
+(11/11) and complete load+outlines 316.126→175.805 ms (11/11, -44.4%).
+Combined allocation requests fell 3,418,016→471,222, cumulative requested bytes
+560,978,681→400,309,053. Whole CLI timings remained inconclusive (CFF PDF
+4.438→4.282 ms 13/21; Type 1 6.571→6.535 ms 9/21). Differential checks matched
+13,251 table mutations/truncations, 71,452 charstrings (51,804 errors), exact
+outline/metric hashes (`57240220…`), both PDFs/AUX/rendered pages/glyph
+PNG/SVG/WASM parity, 212 workspace tests, strict Clippy, native/WASM builds and
+conformance. Interpreter dispatch remains 48% of public-outline samples but
+only ~2.06% of a complete CFF compile; synthetic CID/custom-encoding coverage
+was used beyond installed name-keyed fonts.
+
+## TeX ligature-source ranges and shaping second pass on 2026-12-17
+
+Glyph shaping now tracks contiguous ligature source ranges as word indices,
+materializes surviving ligatures once and reuses decoded kern amounts; empty
+word flushes bypass shaping and box node appends retain checked arithmetic.
+Accepted commits `3134e84` and `9f596d3` were merged as `9fb8ba6` and
+`2be60a0` (an initial batching change that caused a research-paper slowdown
+was removed).
+
+Alternating pinned release pairs measured shaping-stage savings across 35/36
+pairs: 42-page text 13.991→10.028 ms (-24.1%), ligature-heavy 15.463→11.457 ms
+(-28.0%), math/table 7.957→5.979 ms (-22.4%), research-paper 0.632→0.509 ms
+(-17.0%), thermal-ring 1.274→1.044 ms and rain-gauge 0.466→0.388 ms. The
+follow-up research-paper full-CLI check against `17c6361` showed no
+reproduced wall regression (16 alternating pairs, median paired 0.034%
+saving; instructions -0.055% and branches -0.066% in 28/28 pairs), while a small
+cycle regression remained possible (+0.740%, 11/28) and branch-miss differences
+were inconclusive. Direct-boxing speedup disappeared after removing batching.
+All 193 workspace tests, formatting, strict Clippy, native/WASM/TypeScript,
+12 frontend contracts, all 1,985 conformance statuses, PDFs/source maps and 86
+rendered pages matched. `next_raw` remains the dominant LaTeX cost.
+
 ## Initialization provenance trace-ID index on 2026-12-17
 
 Format-initialization provenance now indexes origins by 8-byte trace-ID slots
