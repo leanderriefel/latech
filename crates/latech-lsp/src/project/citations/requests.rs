@@ -252,16 +252,16 @@ impl Bibliographies {
         Some(&self.databases.get(result?)?.uri)
     }
 
-    pub(super) fn completion(
-        &self,
+    pub(super) fn completion<'a>(
+        &'a self,
         document: &Document,
         uri: &str,
         offset: usize,
         context: KeyCompletion<'_>,
-    ) -> Value {
+    ) -> CompletionReply<'a> {
         let span = context.edit;
         let Some(range) = document.range(span) else {
-            return Value::Null;
+            return CompletionReply::Null;
         };
         let prefix = &document.text[span.start..offset];
         let uri = self.identity(uri);
@@ -275,9 +275,9 @@ impl Bibliographies {
             }
         }
         let (candidates, mut incomplete) = self.completion_keys(&uri, prefix);
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(candidates.len().min(MAX_COMPLETIONS));
         for key in candidates {
-            let Binding::Unique(definition) = self.bind(&uri, &key) else {
+            let Binding::Unique(definition) = self.bind(&uri, key) else {
                 continue;
             };
             if used.contains(&definition) {
@@ -290,23 +290,29 @@ impl Bibliographies {
                 incomplete = true;
                 break;
             }
-            let mut item =
-                json!({"label": label, "kind": 18, "textEdit": {"range": range, "newText": label}});
-            if let Definition::Database(identity, span) = &definition
-                && let Some(database) = self.databases.get(identity)
-                && let Some(detail) = database.summary(*span, " · ")
-            {
-                item.as_object_mut()
-                    .expect("citation completion object")
-                    .insert("detail".into(), Value::String(detail))
-                    .expect("citation detail allocation");
-            }
-            items.push(item);
+            let detail = match &definition {
+                Definition::Database(identity, span) => self
+                    .databases
+                    .get(identity)
+                    .and_then(|database| database.summary(*span, " · "))
+                    .map(CompletionText::Owned),
+                Definition::Inline(..) => None,
+            };
+            items.push(CompletionItem {
+                label: CompletionText::Borrowed(label),
+                kind: 18,
+                detail,
+                documentation: None,
+            });
         }
-        completion_list(items, incomplete)
+        CompletionReply::Items {
+            range,
+            items,
+            incomplete: Some(incomplete),
+        }
     }
 
-    fn completion_keys(&self, uri: &str, prefix: &str) -> (BTreeSet<String>, bool) {
+    fn completion_keys<'a>(&'a self, uri: &str, prefix: &str) -> (BTreeSet<&'a str>, bool) {
         let mut names = BTreeSet::new();
         let mut examined = 0;
         let folded_prefix = prefix.to_ascii_lowercase();
@@ -315,8 +321,11 @@ impl Bibliographies {
                 .into_iter()
                 .flat_map(|entries| {
                     entries
-                        .range(prefix.to_owned()..)
-                        .map(|(key, _)| key)
+                        .range::<str, _>((
+                            std::ops::Bound::Included(prefix),
+                            std::ops::Bound::Unbounded,
+                        ))
+                        .map(|(key, _)| key.as_str())
                         .take_while(|key| key.starts_with(prefix))
                 });
             for key in inline {
@@ -324,7 +333,7 @@ impl Bibliographies {
                 if examined > MAX_COMPLETION_CANDIDATES {
                     return (names, true);
                 }
-                names.insert(key.clone());
+                names.insert(key);
             }
             for (identity, classic) in &catalog.databases {
                 let Some(database) = self.databases.get(identity) else {
@@ -340,7 +349,7 @@ impl Bibliographies {
                     if examined > MAX_COMPLETION_CANDIDATES {
                         return (names, true);
                     }
-                    names.insert(database.spelling(database.entries[index].span).to_owned());
+                    names.insert(database.spelling(database.entries[index].span));
                 }
             }
         }

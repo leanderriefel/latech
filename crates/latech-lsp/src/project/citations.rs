@@ -398,6 +398,18 @@ impl Project {
         }) || self.citations.site_at(uri, position).is_some()
     }
 
+    pub(crate) fn citation_completion<'a>(
+        &'a self,
+        document: Option<&'a Document>,
+        uri: &str,
+        position: Position,
+    ) -> Option<CompletionReply<'a>> {
+        let document = document?;
+        let offset = document.offset(position)?;
+        let context = completion_slot(document, offset)?;
+        Some(self.citations.completion(document, uri, offset, context))
+    }
+
     pub(crate) fn citation_request(
         &self,
         document: Option<&Document>,
@@ -413,10 +425,8 @@ impl Project {
                 Some(Ok(bibliography.hover(site).unwrap_or(Value::Null)))
             }
             "textDocument/completion" => {
-                let document = document?;
-                let offset = document.offset(position)?;
-                let context = completion_slot(document, offset)?;
-                Some(Ok(bibliography.completion(document, uri, offset, context)))
+                let _ = document?;
+                None
             }
             "textDocument/definition" => {
                 let site = bibliography.site_at(uri, position)?;
@@ -462,7 +472,8 @@ struct Rebuild<'a> {
     project: &'a Project,
     open: &'a HashMap<String, Document>,
     overlay_names: HashMap<String, &'a str>,
-    overlays: LocalFiles,
+    database_overlays: LocalFiles,
+    overlays: OnceCell<LocalFiles>,
     lookup: &'a BibliographyLookup,
     databases: &'a mut Databases,
     previous: HashMap<String, Rc<Source>>,
@@ -483,19 +494,32 @@ impl Bibliographies {
             || open
                 .values()
                 .any(|doc| doc.is_bibliography() || relevant(doc.citations()))
-            || project.cached.values().any(|doc| relevant(doc.citations()));
+            || project
+                .cached
+                .values()
+                .any(|entry| relevant(entry.document.citations()));
         if !active {
             self.checked.get_mut().clear();
             self.databases.finish();
             return;
         }
-        let mut overlays = LocalFiles::new(Path::new("."));
+        let mut database_overlays = LocalFiles::new(Path::new("."));
         let mut overlay_names = HashMap::new();
         let mut open_databases = Vec::new();
         for (uri, document) in open {
             if let Ok(path) = file_uri_path(uri) {
-                let _ = overlays.overlay(&path, document.overlay_text());
-                overlay_names.insert(file_identity(&path), uri.as_str());
+                let _ = database_overlays.overlay(&path, "");
+                let id = project
+                    .open_keys
+                    .get(uri)
+                    .map(|canonical| {
+                        #[cfg(windows)]
+                        return canonical.to_ascii_lowercase();
+                        #[cfg(not(windows))]
+                        return canonical.clone();
+                    })
+                    .unwrap_or_else(|| file_identity(&path));
+                overlay_names.insert(id, uri.as_str());
             }
             if document.is_bibliography() {
                 open_databases.push((uri, document));
@@ -513,7 +537,8 @@ impl Bibliographies {
             project,
             open,
             overlay_names,
-            overlays,
+            database_overlays,
+            overlays: OnceCell::new(),
             lookup: &self.settings.lookup,
             databases: &mut self.databases,
             previous,
@@ -664,22 +689,44 @@ impl Rebuild<'_> {
     fn catalog(&mut self, root: &str, profile: Option<&ExplicitRoot>) -> Catalog {
         let root_path = file_uri_path(root).ok();
         let directory = root_path.as_deref().and_then(Path::parent);
-        let mut files = directory.map(|directory| self.overlays.for_root_with_overlays(directory));
-        if let Some(files) = &mut files {
-            if let Some(profile) = profile {
-                for directory in &profile.includes {
-                    files.add_root(directory.clone());
+        let mut files: Option<LocalFiles> = None;
+        fn open_files<'f>(
+            files: &'f mut Option<LocalFiles>,
+            overlays: &OnceCell<LocalFiles>,
+            open: &HashMap<String, Document>,
+            directory: Option<&Path>,
+            profile: Option<&ExplicitRoot>,
+        ) -> Option<&'f mut LocalFiles> {
+            let directory = directory?;
+            Some(files.get_or_insert_with(|| {
+                let base = overlays.get_or_init(|| {
+                    let mut overlays = LocalFiles::new(Path::new("."));
+                    for (uri, document) in open {
+                        if let Ok(path) = file_uri_path(uri) {
+                            let _ = overlays.overlay(&path, document.overlay_text());
+                        }
+                    }
+                    overlays
+                });
+                let mut local = base.for_root_with_overlays(directory);
+                if let Some(profile) = profile {
+                    for directory in &profile.includes {
+                        local.add_root(directory.clone());
+                    }
+                    for tree in &profile.trees {
+                        local.add_texmf_tree(Rc::clone(tree));
+                    }
                 }
-                for tree in &profile.trees {
-                    files.add_texmf_tree(Rc::clone(tree));
-                }
-            }
-            if self.project.document_by_key(self.open, root).is_none()
-                && let Some(path) = &root_path
-                && let Ok(source) = files.load(&path.to_string_lossy(), &path.to_string_lossy())
-            {
-                self.source(root, Some(&source.text));
-            }
+                local
+            }))
+        }
+        if self.project.document_by_key(self.open, root).is_none()
+            && let Some(path) = &root_path
+            && let Some(local) =
+                open_files(&mut files, &self.overlays, self.open, directory, profile)
+            && let Ok(source) = local.load(&path.to_string_lossy(), &path.to_string_lossy())
+        {
+            self.source(root, Some(&source.text));
         }
         enum Work {
             Enter(String, usize),
@@ -774,10 +821,10 @@ impl Rebuild<'_> {
                         target: resolved,
                     });
             }
-            let Some(files) = &mut files else {
+            if directory.is_none() {
                 catalog.complete &= source.dependencies.is_empty();
                 continue;
-            };
+            }
             let Ok(path) = file_uri_path(&uri) else {
                 catalog.complete = false;
                 continue;
@@ -788,7 +835,24 @@ impl Rebuild<'_> {
                     catalog.complete = false;
                     break;
                 }
-                match files.load(&path.to_string_lossy(), name) {
+                if profile.is_none()
+                    && let Some(target) = self.project.edge_target(&uri, directory, dependency.span)
+                {
+                    let target = target.to_owned();
+                    if self.source(&target, None).is_some() {
+                        pending.push(Work::Enter(target, depth + 1));
+                    } else {
+                        catalog.complete = false;
+                    }
+                    continue;
+                }
+                let Some(local) =
+                    open_files(&mut files, &self.overlays, self.open, directory, profile)
+                else {
+                    catalog.complete = false;
+                    continue;
+                };
+                match local.load(&path.to_string_lossy(), name) {
                     Ok(input) => {
                         let target = key(&output_uri(Path::new(&input.path)));
                         if self.source(&target, Some(&input.text)).is_some() {
@@ -820,7 +884,7 @@ impl Rebuild<'_> {
         };
         let path = self
             .lookup
-            .resolve_database(directory, name, Some(&self.overlays))
+            .resolve_database(directory, name, Some(&self.database_overlays))
             .map_err(|error| error.to_string())?
             .ok_or("bibliography file was not found")?;
         let identity = file_identity(&path);

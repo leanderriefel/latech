@@ -3,7 +3,7 @@
 //! unresolved, while compiler diagnostics use the execution engine separately.
 use super::*;
 use latech_core::InputProvider;
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, io::Read, path::Component};
 
 mod citations;
 mod labels;
@@ -87,13 +87,37 @@ impl<'a> Reading<'a> {
     }
 }
 
+/// Connected component of canonical document URIs (sorted).
+#[derive(Clone, Copy)]
+enum ComponentSet<'a> {
+    Slice(&'a [String]),
+    Single(&'a str),
+}
+
+impl<'a> ComponentSet<'a> {
+    fn iter(self) -> impl Iterator<Item = &'a str> + 'a {
+        let (slice, single) = match self {
+            Self::Slice(uris) => (uris, None),
+            Self::Single(uri) => (&[][..], Some(uri)),
+        };
+        slice.iter().map(String::as_str).chain(single)
+    }
+
+    fn contains(self, uri: &str) -> bool {
+        match self {
+            Self::Slice(uris) => uris.binary_search_by(|item| item.as_str().cmp(uri)).is_ok(),
+            Self::Single(single) => single == uri,
+        }
+    }
+}
+
 /// Bindings among connected files for one request. Nothing is kept for the next
 /// request, because an edit would invalidate it and few requests arrive between
 /// edits.
 struct Bindings<'a> {
     project: &'a Project,
     open: &'a HashMap<String, Document>,
-    component: HashSet<&'a str>,
+    component: ComponentSet<'a>,
     gap: Option<Gap>,
     candidates: Vec<(SymbolKind, &'a str, Vec<Site<'a>>)>,
     /// The latest `Project::read_before` result, for a file and the number of
@@ -104,7 +128,7 @@ struct Bindings<'a> {
 impl<'a> Bindings<'a> {
     fn new(project: &'a Project, open: &'a HashMap<String, Document>, uri: &'a str) -> Self {
         let component = project.component(uri);
-        let gap = project.component_gap(&component);
+        let gap = project.component_gap(component);
         Self {
             project,
             open,
@@ -122,7 +146,7 @@ impl<'a> Bindings<'a> {
             .position(|(cached, spelling, _)| *cached == kind && *spelling == name);
         let index = known.unwrap_or_else(|| {
             let mut found = Vec::new();
-            let uris = self.component.iter().copied();
+            let uris = self.component.iter();
             self.project
                 .each_declaration(self.open, uris, kind, |site| {
                     if site.occurrence().name == name {
@@ -139,7 +163,7 @@ impl<'a> Bindings<'a> {
         let edges = self.project.edges.get(uri).map_or(&[][..], Vec::as_slice);
         let included = edges.partition_point(|edge| edge.span.end <= offset);
         if !matches!(&self.read, Some((file, at, _)) if *file == uri && *at == included) {
-            let read = self.project.read_before(&self.component, uri, offset);
+            let read = self.project.read_before(self.component, uri, offset);
             self.read = Some((uri, included, read));
         }
         self.read.as_ref().is_some_and(|(_, _, read)| {
@@ -208,6 +232,7 @@ struct SourceAnalysis {
     dependencies: Vec<Dependency>,
     gap: Option<Gap>,
     declarations: Vec<usize>,
+    declaration_categories: std::sync::OnceLock<Vec<&'static str>>,
 }
 
 impl SourceAnalysis {
@@ -222,20 +247,244 @@ impl SourceAnalysis {
             dependencies,
             gap,
             declarations: declaration_indices(document, source_end),
+            declaration_categories: std::sync::OnceLock::new(),
         }
     }
+
+    fn declaration_categories(&self, document: &Document) -> &[&'static str] {
+        self.declaration_categories.get_or_init(|| {
+            let tokens = &document.syntax.tokens;
+            let mut before = 0usize;
+            self.declarations
+                .iter()
+                .map(|&symbol_index| {
+                    let symbol = &document.syntax.symbols[symbol_index];
+                    if symbol.kind != SymbolKind::MacroDefinition {
+                        return "";
+                    }
+                    let start = symbol.span.start;
+                    if before > tokens.len()
+                        || (before > 0 && tokens[before - 1].span.start >= start)
+                    {
+                        before = tokens.partition_point(|token| token.span.start < start);
+                    } else {
+                        while before < tokens.len() && tokens[before].span.start < start {
+                            before += 1;
+                        }
+                    }
+                    binding_category_lower_before(&document.text, tokens, before, symbol.span)
+                })
+                .collect()
+        })
+    }
+}
+
+const MAX_DISK_READ_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_VALIDATED_MISSING: usize = 512;
+
+pub(super) struct CachedDocument {
+    pub(super) document: Document,
+    stamp: Option<DiskStamp>,
+    settled: bool,
+}
+
+#[cfg(target_os = "linux")]
+struct ValidatedRefresh {
+    open: Vec<(String, u64)>,
+    open_paths: Vec<PathBuf>,
+    dirs: Vec<(PathBuf, PathBuf)>,
+    files: Vec<(PathBuf, DiskStamp)>,
+    missing: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+impl ValidatedRefresh {
+    fn matches(&self, open: &HashMap<String, Document>) -> bool {
+        if open.len() != self.open.len() {
+            return false;
+        }
+        for (uri, id) in &self.open {
+            if open.get(uri).is_none_or(|doc| doc.id != *id) {
+                return false;
+            }
+        }
+        for (dir, expected) in &self.dirs {
+            if fs::canonicalize(dir).ok().as_deref() != Some(expected.as_path()) {
+                return false;
+            }
+        }
+        for path in &self.open_paths {
+            if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+                return false;
+            }
+        }
+        for path in &self.missing {
+            if !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return false;
+            }
+        }
+        for (path, stamp) in &self.files {
+            if !fs::symlink_metadata(path)
+                .ok()
+                .is_some_and(|meta| meta.is_file() && DiskStamp::new(&meta) == Some(*stamp))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct ValidationRecorder {
+    valid: bool,
+    open_paths: HashSet<PathBuf>,
+    files: HashMap<PathBuf, DiskStamp>,
+    missing: HashSet<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+impl ValidationRecorder {
+    fn new() -> Self {
+        Self {
+            valid: true,
+            open_paths: HashSet::new(),
+            files: HashMap::new(),
+            missing: HashSet::new(),
+        }
+    }
+
+    fn record_open_path(&mut self, path: PathBuf) {
+        if self.valid {
+            self.open_paths.insert(path);
+        }
+    }
+
+    fn record_missing(&mut self, path: PathBuf) {
+        if !self.valid {
+            return;
+        }
+        if self.missing.len() >= MAX_VALIDATED_MISSING && !self.missing.contains(&path) {
+            self.valid = false;
+            return;
+        }
+        self.missing.insert(path);
+    }
+
+    fn record_file(&mut self, path: PathBuf, stamp: DiskStamp) {
+        if !self.valid {
+            return;
+        }
+        if let Some(&existing) = self.files.get(&path) {
+            if existing != stamp {
+                self.valid = false;
+            }
+        } else if self.files.len() >= MAX_FILES {
+            self.valid = false;
+        } else {
+            self.files.insert(path, stamp);
+        }
+    }
+
+    fn finish(
+        self,
+        open: &HashMap<String, Document>,
+        dirs: &CanonicalDirs,
+    ) -> Option<ValidatedRefresh> {
+        if !self.valid || dirs.dirs.len() > MAX_FILES {
+            return None;
+        }
+        Some(ValidatedRefresh {
+            open: open
+                .iter()
+                .map(|(uri, doc)| (uri.clone(), doc.id))
+                .collect(),
+            open_paths: self.open_paths.into_iter().collect(),
+            dirs: dirs
+                .dirs
+                .iter()
+                .map(|(dir, canon)| (dir.clone(), canon.clone()))
+                .collect(),
+            files: self.files.into_iter().collect(),
+            missing: self.missing.into_iter().collect(),
+        })
+    }
+}
+
+#[derive(Default)]
+struct CanonicalDirs {
+    #[cfg(target_os = "linux")]
+    dirs: HashMap<PathBuf, PathBuf>,
+}
+
+impl CanonicalDirs {
+    #[cfg(target_os = "linux")]
+    fn dir(&mut self, dir: &Path) -> Option<&Path> {
+        if !self.dirs.contains_key(dir) {
+            let canonical = fs::canonicalize(dir).ok()?;
+            self.dirs.insert(dir.to_path_buf(), canonical);
+        }
+        self.dirs.get(dir).map(PathBuf::as_path)
+    }
+
+    fn canonicalize(&mut self, path: &Path) -> (PathBuf, bool) {
+        #[cfg(target_os = "linux")]
+        if path.is_absolute()
+            && let Some(Component::Normal(file_name)) = path.components().next_back()
+            && let Some(parent) = path.parent()
+            && let Ok(meta) = fs::symlink_metadata(path)
+            && meta.is_file()
+            && let Some(canon_parent) = self.dir(parent)
+        {
+            return (canon_parent.join(file_name), true);
+        }
+        (
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            false,
+        )
+    }
+}
+
+enum FastLookup {
+    Open {
+        target: String,
+        text_len: usize,
+    },
+    Cached {
+        target: String,
+        text_len: usize,
+    },
+    Loaded {
+        target: String,
+        text: String,
+        stamp: Option<DiskStamp>,
+        settled: bool,
+    },
+    NotFound,
+    LimitOrError,
+    Fallback,
 }
 
 #[derive(Default)]
 pub(super) struct Project {
     pub(super) lint: LintPolicy,
-    cached: HashMap<String, Document>,
+    cached: HashMap<String, CachedDocument>,
     analysis: HashMap<String, Arc<SourceAnalysis>>,
     aliases: HashMap<String, String>,
+    open_keys: HashMap<String, String>,
     edges: HashMap<String, Vec<Edge>>,
+    edge_roots: HashMap<String, PathBuf>,
     previous_edges: HashMap<String, Vec<Edge>>,
+    previous_edges_same: bool,
+    components: Vec<Vec<String>>,
+    component_by_uri: HashMap<String, usize>,
     roots: Vec<String>,
     incomplete: HashMap<String, Gap>,
+    #[cfg(target_os = "linux")]
+    validated: Option<ValidatedRefresh>,
     citations: citations::Bibliographies,
 }
 
@@ -326,12 +575,19 @@ impl Project {
         Ok(changed)
     }
 
+    pub(super) fn key_for<'a>(&'a self, uri: &'a str) -> Cow<'a, str> {
+        self.open_keys.get(uri).map_or_else(
+            || Cow::Owned(key(uri)),
+            |canonical| Cow::Borrowed(canonical.as_str()),
+        )
+    }
+
     pub(super) fn document<'a>(
         &'a self,
         open: &'a HashMap<String, Document>,
         uri: &str,
     ) -> Option<&'a Document> {
-        self.document_by_key(open, &key(uri))
+        self.document_by_key(open, &self.key_for(uri))
     }
 
     pub(super) fn document_by_key<'a>(
@@ -342,7 +598,7 @@ impl Project {
         self.aliases
             .get(canonical)
             .and_then(|alias| open.get(alias))
-            .or_else(|| self.cached.get(canonical))
+            .or_else(|| self.cached.get(canonical).map(|entry| &entry.document))
     }
 
     fn uri<'a>(&'a self, canonical: &'a str) -> &'a str {
@@ -351,13 +607,216 @@ impl Project {
             .map_or(canonical, String::as_str)
     }
 
-    pub(super) fn refresh(&mut self, open: &HashMap<String, Document>) {
-        self.aliases = open
+    pub(super) fn edge_target(
+        &self,
+        uri: &str,
+        root_dir: Option<&Path>,
+        span: Span,
+    ) -> Option<&str> {
+        if self.edge_roots.get(uri).map(PathBuf::as_path) != root_dir {
+            return None;
+        }
+        self.edges
+            .get(uri)?
             .iter()
-            .filter(|(_, document)| !document.is_bibliography())
-            .map(|(uri, _)| (key(uri), uri.clone()))
-            .collect();
+            .find(|edge| edge.span == span)
+            .map(|edge| edge.target.as_str())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_dependency_fast(
+        &self,
+        parent: &Path,
+        seed_dir: &Path,
+        name: &str,
+        open: &HashMap<String, Document>,
+        open_by_path: &HashMap<PathBuf, &str>,
+        open_file_names: &HashSet<&std::ffi::OsStr>,
+        dirs: &mut CanonicalDirs,
+        recorder: &mut ValidationRecorder,
+        reserved: &HashSet<String>,
+        remaining_bytes: usize,
+        now: SystemTime,
+    ) -> FastLookup {
+        if name == "/dev/null" {
+            return FastLookup::Fallback;
+        }
+        let parent_dir = parent.parent().unwrap_or(Path::new("."));
+        let bases: [&Path; 2] = [parent_dir, seed_dir];
+        let base_count = if parent_dir.as_os_str() == seed_dir.as_os_str() {
+            1
+        } else {
+            2
+        };
+        for &base in &bases[..base_count] {
+            if !base.is_absolute() {
+                return FastLookup::Fallback;
+            }
+            for candidate_name in latech_core::tex_input_candidates(name) {
+                let rel = Path::new(candidate_name.as_ref());
+                let mut file_name = None;
+                let mut normal_only = true;
+                for component in rel.components() {
+                    match component {
+                        Component::Normal(part) => file_name = Some(part),
+                        _ => {
+                            normal_only = false;
+                            break;
+                        }
+                    }
+                }
+                let Some(file_name) = file_name.filter(|_| normal_only) else {
+                    return FastLookup::Fallback;
+                };
+                let candidate_path = base.join(rel);
+                match fs::symlink_metadata(&candidate_path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        if open_file_names.contains(file_name) {
+                            return FastLookup::Fallback;
+                        }
+                        recorder.record_missing(candidate_path);
+                        continue;
+                    }
+                    Ok(meta) if meta.is_file() => {
+                        let Some(candidate_parent) = candidate_path.parent() else {
+                            return FastLookup::Fallback;
+                        };
+                        let Some(canon_parent) = dirs.dir(candidate_parent) else {
+                            return FastLookup::Fallback;
+                        };
+                        let canonical_path = canon_parent.join(file_name);
+                        if let Some(&open_uri) = open_by_path.get(&canonical_path) {
+                            let doc = &open[open_uri];
+                            if doc.is_bibliography() {
+                                return FastLookup::Fallback;
+                            }
+                            let Some(target) = self.open_keys.get(open_uri) else {
+                                return FastLookup::Fallback;
+                            };
+                            recorder.record_open_path(candidate_path);
+                            return FastLookup::Open {
+                                target: target.clone(),
+                                text_len: doc.text.len(),
+                            };
+                        }
+                        if meta.len() > MAX_DISK_READ_BYTES as u64 {
+                            return FastLookup::LimitOrError;
+                        }
+                        let target = output_uri(&canonical_path);
+                        let stamp = DiskStamp::new(&meta);
+                        if let Some(cached) = self.cached.get(&target)
+                            && cached.settled
+                            && let Some(stamp) = stamp
+                            && cached.stamp == Some(stamp)
+                        {
+                            recorder.record_file(candidate_path, stamp);
+                            return FastLookup::Cached {
+                                target,
+                                text_len: cached.document.text.len(),
+                            };
+                        }
+                        if meta.len() > remaining_bytes as u64 && !reserved.contains(&target) {
+                            return FastLookup::LimitOrError;
+                        }
+                        let Ok(file) = fs::File::open(&canonical_path) else {
+                            return FastLookup::LimitOrError;
+                        };
+                        let mut text = String::with_capacity(meta.len() as usize);
+                        let read = (&file)
+                            .take(MAX_DISK_READ_BYTES as u64 + 1)
+                            .read_to_string(&mut text);
+                        if read.is_err() || text.len() > MAX_DISK_READ_BYTES {
+                            return FastLookup::LimitOrError;
+                        }
+                        let after = file.metadata().ok().as_ref().and_then(DiskStamp::new);
+                        let verified = (stamp == after).then_some(stamp).flatten();
+                        let settled = verified.is_some_and(|s| s.is_settled(now));
+                        if settled && let Some(s) = verified {
+                            recorder.record_file(candidate_path, s);
+                        } else {
+                            recorder.valid = false;
+                        }
+                        return FastLookup::Loaded {
+                            target,
+                            text,
+                            stamp: verified,
+                            settled,
+                        };
+                    }
+                    _ => return FastLookup::Fallback,
+                }
+            }
+        }
+        FastLookup::NotFound
+    }
+
+    pub(super) fn refresh(&mut self, open: &HashMap<String, Document>) {
+        #[cfg(target_os = "linux")]
+        if self
+            .validated
+            .as_ref()
+            .is_some_and(|validated| validated.matches(open))
+        {
+            self.previous_edges_same = true;
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let mut recorder = ValidationRecorder::new();
+        let mut dirs = CanonicalDirs::default();
+        self.aliases.clear();
+        self.open_keys.clear();
+        #[cfg(target_os = "linux")]
+        let mut open_by_path: HashMap<PathBuf, &str> = HashMap::with_capacity(open.len());
+        #[cfg(target_os = "linux")]
+        let mut open_file_names: HashSet<&std::ffi::OsStr> = HashSet::with_capacity(open.len());
+        #[cfg(target_os = "linux")]
+        let mut raw_open_paths: Vec<PathBuf> = Vec::with_capacity(open.len());
+        for (uri, document) in open {
+            if let Ok(path) = file_uri_path(uri) {
+                let (canonical_path, direct_file) = dirs.canonicalize(&path);
+                let canonical = output_uri(&canonical_path);
+                if !document.is_bibliography() {
+                    self.aliases.insert(canonical.clone(), uri.clone());
+                    self.open_keys.insert(uri.clone(), canonical);
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if direct_file {
+                        recorder.record_open_path(path.clone());
+                    } else {
+                        recorder.valid = false;
+                    }
+                    open_by_path.insert(canonical_path, uri.as_str());
+                    raw_open_paths.push(path);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = direct_file;
+            } else if !document.is_bibliography() {
+                #[cfg(target_os = "linux")]
+                {
+                    recorder.valid = false;
+                }
+                self.aliases.insert(uri.clone(), uri.clone());
+                self.open_keys.insert(uri.clone(), uri.clone());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            for path in &raw_open_paths {
+                if let Some(name) = path.file_name() {
+                    open_file_names.insert(name);
+                }
+            }
+            for path in open_by_path.keys() {
+                if let Some(name) = path.file_name() {
+                    open_file_names.insert(name);
+                }
+            }
+        }
         self.previous_edges = std::mem::take(&mut self.edges);
+        self.previous_edges_same = false;
+        self.edge_roots.clear();
         self.incomplete.clear();
         let mut visited = HashSet::new();
         let mut reserved = HashSet::new();
@@ -368,7 +827,7 @@ impl Project {
         seeds.sort_by_cached_key(|uri| {
             let article = self
                 .document_by_key(open, uri)
-                .is_some_and(|doc| doc.text.contains("\\documentclass"));
+                .is_some_and(|doc| doc.has_documentclass);
             (!article, uri.clone())
         });
         let overlays = LazyCell::new(|| {
@@ -380,6 +839,8 @@ impl Project {
             }
             overlays
         });
+        #[cfg(target_os = "linux")]
+        let now = SystemTime::now();
         for seed in &seeds {
             if visited.contains(seed) {
                 continue;
@@ -387,6 +848,7 @@ impl Project {
             let Ok(path) = file_uri_path(seed) else {
                 continue;
             };
+            let seed_dir = path.parent().unwrap_or(Path::new("."));
             let mut files = None;
             let mut pending = vec![(seed.clone(), 0)];
             while let Some((uri, depth)) = pending.pop() {
@@ -423,45 +885,135 @@ impl Project {
                         gap = Some(Gap::Inputs);
                         break;
                     }
-                    let files = files.get_or_insert_with(|| {
-                        overlays.for_root_with_overlays(path.parent().unwrap_or(Path::new(".")))
-                    });
                     let name = &dependency.name;
-                    let source = match files.try_load(&parent.to_string_lossy(), name) {
-                        Ok(Some(source)) => source,
-                        Ok(None) if latech_core::builtin_input(name).is_some() => {
-                            // Embedded resources are resolved by the compiler. They
-                            // have no editable physical file in this raw project.
+                    #[cfg(target_os = "linux")]
+                    let fast = self.resolve_dependency_fast(
+                        &parent,
+                        seed_dir,
+                        name,
+                        open,
+                        &open_by_path,
+                        &open_file_names,
+                        &mut dirs,
+                        &mut recorder,
+                        &reserved,
+                        MAX_BYTES.saturating_sub(bytes),
+                        now,
+                    );
+                    #[cfg(not(target_os = "linux"))]
+                    let fast = FastLookup::Fallback;
+                    let target = match fast {
+                        FastLookup::Open { target, text_len }
+                        | FastLookup::Cached { target, text_len } => {
+                            if text_len > MAX_BYTES.saturating_sub(bytes)
+                                && !reserved.contains(&target)
+                            {
+                                gap = Some(Gap::Inputs);
+                                continue;
+                            }
+                            if reserved.insert(target.clone()) {
+                                bytes += text_len;
+                            }
+                            target
+                        }
+                        FastLookup::Loaded {
+                            target,
+                            text,
+                            stamp,
+                            settled,
+                        } => {
+                            if text.len() > MAX_BYTES.saturating_sub(bytes)
+                                && !reserved.contains(&target)
+                            {
+                                gap = Some(Gap::Inputs);
+                                continue;
+                            }
+                            if reserved.insert(target.clone()) {
+                                bytes += text.len();
+                            }
+                            if !self.aliases.contains_key(&target) {
+                                if let Some(existing) = self.cached.get_mut(&target)
+                                    && existing.document.text.as_ref() == text.as_str()
+                                {
+                                    existing.stamp = stamp;
+                                    existing.settled = settled;
+                                } else {
+                                    self.cached.insert(
+                                        target.clone(),
+                                        CachedDocument {
+                                            document: Document::new(text, 0),
+                                            stamp,
+                                            settled,
+                                        },
+                                    );
+                                }
+                            }
+                            target
+                        }
+                        FastLookup::NotFound => {
+                            if latech_core::builtin_input(name).is_none() {
+                                gap = gap.max(Some(dependency.missing));
+                            }
                             continue;
                         }
-                        Ok(None) => {
-                            gap = gap.max(Some(dependency.missing));
-                            continue;
-                        }
-                        Err(_) => {
+                        FastLookup::LimitOrError => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                recorder.valid = false;
+                            }
                             gap = Some(Gap::Inputs);
                             continue;
                         }
+                        FastLookup::Fallback => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                recorder.valid = false;
+                            }
+                            let files = files
+                                .get_or_insert_with(|| overlays.for_root_with_overlays(seed_dir));
+                            let source = match files.try_load(&parent.to_string_lossy(), name) {
+                                Ok(Some(source)) => source,
+                                Ok(None) if latech_core::builtin_input(name).is_some() => {
+                                    // Embedded resources are resolved by the compiler. They
+                                    // have no editable physical file in this raw project.
+                                    continue;
+                                }
+                                Ok(None) => {
+                                    gap = gap.max(Some(dependency.missing));
+                                    continue;
+                                }
+                                Err(_) => {
+                                    gap = Some(Gap::Inputs);
+                                    continue;
+                                }
+                            };
+                            let target = output_uri(&dirs.canonicalize(Path::new(&source.path)).0);
+                            if source.text.len() > MAX_BYTES.saturating_sub(bytes)
+                                && !reserved.contains(&target)
+                            {
+                                gap = Some(Gap::Inputs);
+                                continue;
+                            }
+                            if reserved.insert(target.clone()) {
+                                bytes += source.text.len();
+                            }
+                            if !self.aliases.contains_key(&target)
+                                && self.cached.get(&target).is_none_or(|entry| {
+                                    entry.document.text.as_ref() != source.text.as_ref()
+                                })
+                            {
+                                self.cached.insert(
+                                    target.clone(),
+                                    CachedDocument {
+                                        document: Document::new(source.text.to_string(), 0),
+                                        stamp: None,
+                                        settled: false,
+                                    },
+                                );
+                            }
+                            target
+                        }
                     };
-                    let target = key(&output_uri(Path::new(&source.path)));
-                    if source.text.len() > MAX_BYTES.saturating_sub(bytes)
-                        && !reserved.contains(&target)
-                    {
-                        gap = Some(Gap::Inputs);
-                        continue;
-                    }
-                    if reserved.insert(target.clone()) {
-                        bytes += source.text.len();
-                    }
-                    if !self.aliases.contains_key(&target)
-                        && self
-                            .cached
-                            .get(&target)
-                            .is_none_or(|doc| doc.text.as_ref() != source.text.as_ref())
-                    {
-                        self.cached
-                            .insert(target.clone(), Document::new(source.text.to_string(), 0));
-                    }
                     edges.push(Edge {
                         span: dependency.span,
                         target: target.clone(),
@@ -473,6 +1025,7 @@ impl Project {
                 if let Some(gap) = gap {
                     self.incomplete.insert(uri.clone(), gap);
                 }
+                self.edge_roots.insert(uri.clone(), seed_dir.to_path_buf());
                 self.edges.insert(uri, edges);
             }
         }
@@ -502,6 +1055,58 @@ impl Project {
                 &mut count,
                 &mut HashSet::new(),
             );
+        }
+        self.rebuild_components();
+        #[cfg(target_os = "linux")]
+        {
+            self.validated = recorder.finish(open, &dirs);
+        }
+    }
+
+    fn rebuild_components(&mut self) {
+        self.components.clear();
+        self.component_by_uri.clear();
+        let mut reverse: HashMap<&str, Vec<&str>> = HashMap::with_capacity(self.edges.len());
+        for (parent, edges) in &self.edges {
+            for edge in edges {
+                reverse
+                    .entry(edge.target.as_str())
+                    .or_default()
+                    .push(parent.as_str());
+            }
+        }
+        let mut seen: HashSet<&str> = HashSet::with_capacity(self.edges.len());
+        let mut stack = Vec::new();
+        for start in self.edges.keys() {
+            let start = start.as_str();
+            if !seen.insert(start) {
+                continue;
+            }
+            let id = self.components.len();
+            let mut members = Vec::new();
+            stack.push(start);
+            while let Some(uri) = stack.pop() {
+                members.push(uri.to_owned());
+                if let Some(edges) = self.edges.get(uri) {
+                    for edge in edges {
+                        if seen.insert(edge.target.as_str()) {
+                            stack.push(edge.target.as_str());
+                        }
+                    }
+                }
+                if let Some(parents) = reverse.get(uri) {
+                    for &parent in parents {
+                        if seen.insert(parent) {
+                            stack.push(parent);
+                        }
+                    }
+                }
+            }
+            members.sort_unstable();
+            for member in &members {
+                self.component_by_uri.insert(member.clone(), id);
+            }
+            self.components.push(members);
         }
     }
 
@@ -542,7 +1147,7 @@ impl Project {
     /// before `offset`.
     fn read_before<'a>(
         &'a self,
-        component: &HashSet<&str>,
+        component: ComponentSet<'a>,
         uri: &'a str,
         offset: usize,
     ) -> HashMap<&'a str, usize> {
@@ -562,22 +1167,31 @@ impl Project {
         reading.arrivals.unwrap_or_default()
     }
 
-    fn component<'a>(&'a self, uri: &'a str) -> HashSet<&'a str> {
-        component_in(&self.edges, uri)
+    fn component<'a>(&'a self, uri: &'a str) -> ComponentSet<'a> {
+        self.component_by_uri
+            .get(uri)
+            .map_or(ComponentSet::Single(uri), |&id| {
+                ComponentSet::Slice(&self.components[id])
+            })
     }
 
-    fn component_gap(&self, component: &HashSet<&str>) -> Option<Gap> {
+    fn component_gap(&self, component: ComponentSet<'_>) -> Option<Gap> {
+        if self.incomplete.is_empty() {
+            return None;
+        }
         component
             .iter()
-            .filter_map(|&uri| self.incomplete.get(uri).copied())
+            .filter_map(|uri| self.incomplete.get(uri).copied())
             .max()
     }
 
     pub(super) fn connected(&self, left: &str, right: &str) -> bool {
-        let (left, right) = (key(left), key(right));
-        [&self.edges, &self.previous_edges]
-            .into_iter()
-            .any(|edges| component_in(edges, &left).contains(right.as_str()))
+        let (left, right) = (self.key_for(left), self.key_for(right));
+        if self.component(left.as_ref()).contains(right.as_ref()) {
+            return true;
+        }
+        !self.previous_edges_same
+            && component_in(&self.previous_edges, left.as_ref()).contains(right.as_ref())
     }
 
     /// The symbol at `pos` of a canonical document, and what it refers to.
@@ -601,7 +1215,7 @@ impl Project {
     pub(super) fn document_links(&self, document: &Document, uri: &str) -> Value {
         let mut links: Vec<_> = self
             .edges
-            .get(&key(uri))
+            .get(self.key_for(uri).as_ref())
             .into_iter()
             .flatten()
             .filter_map(|edge| {
@@ -702,11 +1316,9 @@ impl Project {
         target: Site<'a>,
         declaration: bool,
     ) -> Vec<Site<'a>> {
-        let mut uris: Vec<_> = bindings.component.iter().copied().collect();
-        uris.sort_unstable();
         let name = &target.occurrence().name;
         let mut found = Vec::new();
-        for uri in uris {
+        for uri in bindings.component.iter() {
             let Some(document) = self.document_by_key(bindings.open, uri) else {
                 continue;
             };
@@ -740,7 +1352,8 @@ impl Project {
         };
         let mut delayed_reference = false;
         let mut other_binding = false;
-        for uri in bindings.component.clone() {
+        let component = bindings.component;
+        for uri in component.iter() {
             let Some(document) = self.document_by_key(bindings.open, uri) else {
                 return true;
             };
@@ -917,12 +1530,12 @@ impl Project {
         open: &HashMap<String, Document>,
         uri: &str,
     ) -> HashSet<Span> {
-        let uri = key(uri);
-        let component = self.component(&uri);
-        if self.component_gap(&component) == Some(Gap::Inputs) {
+        let uri = self.key_for(uri);
+        let component = self.component(uri.as_ref());
+        if self.component_gap(component) == Some(Gap::Inputs) {
             return HashSet::new();
         }
-        let Some(document) = self.document_by_key(open, &uri) else {
+        let Some(document) = self.document_by_key(open, uri.as_ref()) else {
             return HashSet::new();
         };
         let unresolved = || {
@@ -935,29 +1548,34 @@ impl Project {
         let mut defined: HashMap<&str, bool> = unresolved()
             .map(|symbol| (symbol.name.as_str(), false))
             .collect();
-        self.each_declaration(open, component, SymbolKind::LabelDefinition, |site| {
-            if let Some(defined) = defined.get_mut(site.occurrence().name.as_str()) {
-                *defined = true;
-            }
-        });
+        self.each_declaration(
+            open,
+            component.iter(),
+            SymbolKind::LabelDefinition,
+            |site| {
+                if let Some(defined) = defined.get_mut(site.occurrence().name.as_str()) {
+                    *defined = true;
+                }
+            },
+        );
         unresolved()
             .filter(|symbol| defined[symbol.name.as_str()])
             .map(|symbol| symbol.span)
             .collect()
     }
 
-    pub(super) fn completion(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
+    pub(super) fn completion<'a>(
+        &'a self,
+        open: &'a HashMap<String, Document>,
+        uri: &'a str,
         pos: Position,
         trigger: Option<&str>,
-    ) -> Value {
+    ) -> CompletionReply<'a> {
         let Some(document) = self.document_by_key(open, uri) else {
-            return json!([]);
+            return CompletionReply::Empty;
         };
         let Some(offset) = document.offset(pos) else {
-            return json!([]);
+            return CompletionReply::Empty;
         };
         if let Some(slot) = labels::Slot::at(document, offset) {
             return self.label_completions(open, uri, document, slot);
@@ -965,32 +1583,66 @@ impl Project {
         // Citation slots have already been handled. Ordinary prose commas
         // should not trigger a scan for commands and environments.
         if trigger == Some(",") {
-            return json!([]);
+            return CompletionReply::Empty;
         }
-        super::completion(document, offset, |kind, prefix, range, items| {
+        super::completion(document, offset, |kind, prefix, items| {
             let component = self.component(uri);
-            if self.component_gap(&component).is_some() {
+            if self.component_gap(component).is_some() {
                 return;
             }
-            let others = component.iter().copied().filter(|&other| other != uri);
-            let mut found = HashMap::<&str, Option<Site<'_>>>::new();
-            self.each_declaration(open, others, kind, |site| {
-                let name = site.occurrence().name.as_str();
-                if name.starts_with(prefix) {
-                    found
-                        .entry(name)
-                        .and_modify(|unique| *unique = None)
-                        .or_insert(Some(site));
+            let others = component.iter().filter(|&other| other != uri);
+            let mut found = HashMap::<&'a str, Option<(Site<'a>, Option<&'static str>)>>::new();
+            for other_uri in others {
+                let Some(other_doc) = self.document_by_key(open, other_uri) else {
+                    continue;
+                };
+                let analysis = self
+                    .analysis
+                    .get(other_uri)
+                    .filter(|analysis| analysis.matches(other_doc));
+                let indices = analysis.map_or_else(
+                    || Cow::Owned(declaration_indices(other_doc, other_doc.text.len())),
+                    |analysis| Cow::Borrowed(analysis.declarations.as_slice()),
+                );
+                let mut categories: Option<&[&'static str]> = None;
+                for (decl_pos, &symbol) in indices.iter().enumerate() {
+                    let occurrence = &other_doc.syntax.symbols[symbol];
+                    if occurrence.kind != kind {
+                        continue;
+                    }
+                    let name = occurrence.name.as_str();
+                    if name.starts_with(prefix) {
+                        let category = if kind == SymbolKind::MacroDefinition {
+                            analysis.map(|analysis| {
+                                let cats = categories.get_or_insert_with(|| {
+                                    analysis.declaration_categories(other_doc)
+                                });
+                                cats[decl_pos]
+                            })
+                        } else {
+                            None
+                        };
+                        let site = Site {
+                            uri: other_uri,
+                            symbol,
+                            document: other_doc,
+                        };
+                        found
+                            .entry(name)
+                            .and_modify(|unique| *unique = None)
+                            .or_insert(Some((site, category)));
+                    }
                 }
-            });
+            }
             if found.is_empty() {
                 return;
             }
             self.each_declaration(open, [uri], kind, |site| {
                 found.remove(site.occurrence().name.as_str());
             });
-            let read = self.read_before(&component, uri, offset);
-            for site in found.into_values().flatten() {
+            let read = self.read_before(component, uri, offset);
+            let mut detail_cache: HashMap<(&'a str, &'static str), Rc<str>> = HashMap::new();
+            for (site, cached_category) in found.into_values().flatten() {
                 let symbol = site.occurrence();
                 if read
                     .get(site.uri)
@@ -998,16 +1650,37 @@ impl Project {
                 {
                     continue;
                 }
-                let name = &symbol.name;
                 let (item_kind, category) = if kind == SymbolKind::EnvironmentDefinition {
-                    (7, "environment".to_owned())
+                    (7, "environment")
                 } else {
-                    (
-                        3,
-                        definition_category(site.document, symbol.span).to_lowercase(),
-                    )
+                    let cat = cached_category.unwrap_or_else(|| {
+                        let before = site
+                            .document
+                            .syntax
+                            .tokens
+                            .partition_point(|token| token.span.start < symbol.span.start);
+                        binding_category_lower_before(
+                            &site.document.text,
+                            &site.document.syntax.tokens,
+                            before,
+                            symbol.span,
+                        )
+                    });
+                    (3, cat)
                 };
-                items.push(json!({"label":name,"kind":item_kind,"detail":format!("Project {category} (raw source) in {}",self.uri(site.uri)),"textEdit":{"range":range,"newText":name}}));
+                let detail =
+                    Rc::clone(detail_cache.entry((site.uri, category)).or_insert_with(|| {
+                        Rc::from(format!(
+                            "Project {category} (raw source) in {}",
+                            self.uri(site.uri)
+                        ))
+                    }));
+                items.push(CompletionItem {
+                    label: CompletionText::Borrowed(symbol.name.as_str()),
+                    kind: item_kind,
+                    detail: Some(CompletionText::Shared(detail)),
+                    documentation: None,
+                });
             }
         })
     }

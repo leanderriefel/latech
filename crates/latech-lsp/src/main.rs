@@ -7,9 +7,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use latech_core::{
@@ -1669,9 +1673,82 @@ struct Revision {
     semantic_token_identity: Arc<()>,
 }
 
+/// Metadata stamp for reusing unchanged closed disk snapshots. A stamp is only
+/// trusted once wall time has advanced past coarse filesystem clock granularity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DiskStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime_sec: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl DiskStamp {
+    const SETTLE_MARGIN: Duration = Duration::from_millis(50);
+
+    fn new(metadata: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                len: metadata.len(),
+                modified: metadata.modified().ok()?,
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                ctime_sec: metadata.ctime(),
+                ctime_nsec: metadata.ctime_nsec(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                len: metadata.len(),
+                modified: metadata.modified().ok()?,
+            })
+        }
+    }
+
+    fn is_settled(self, now: SystemTime) -> bool {
+        if !now
+            .duration_since(self.modified)
+            .is_ok_and(|elapsed| elapsed >= Self::SETTLE_MARGIN)
+        {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let Ok(sec) = u64::try_from(self.ctime_sec) else {
+                return false;
+            };
+            let Ok(nsec) = u32::try_from(self.ctime_nsec) else {
+                return false;
+            };
+            let Some(ctime) = std::time::UNIX_EPOCH.checked_add(Duration::new(sec, nsec)) else {
+                return false;
+            };
+            now.duration_since(ctime)
+                .is_ok_and(|elapsed| elapsed >= Self::SETTLE_MARGIN)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+}
+
+static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
+
 struct Document {
+    id: u64,
     revision: Option<Arc<Revision>>,
     regions: SyntaxRegions,
+    has_documentclass: bool,
     compiler_candidate: bool,
     bibliography_overlay: Option<Rc<str>>,
     workspace_declarations: OnceCell<Arc<workspace::Declarations>>,
@@ -1737,8 +1814,11 @@ impl Document {
                 let regions = SyntaxRegions::new(&syntax);
                 (syntax, regions, line_starts(&text))
             };
-        let compiler_candidate = project::literal_article_candidate(&text, &syntax);
+        let has_documentclass = text.contains("\\documentclass");
+        let compiler_candidate =
+            has_documentclass && project::literal_article_candidate(&text, &syntax);
         Self {
+            id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             revision: Some(Arc::new(Revision {
                 current: Mutex::new(true),
                 text,
@@ -1749,6 +1829,7 @@ impl Document {
                 semantic_token_identity,
             })),
             regions,
+            has_documentclass,
             compiler_candidate,
             bibliography_overlay,
             workspace_declarations: OnceCell::new(),
@@ -2591,11 +2672,13 @@ fn constructed_control(text: &str, span: Span) -> bool {
     text.as_bytes().get(span.start) != Some(&b'\\')
 }
 
-fn binding_command<'a>(text: &'a str, syntax: &SyntaxTree, span: Span) -> Option<&'a str> {
-    let before = syntax
-        .tokens
-        .partition_point(|token| token.span.start < span.start);
-    let mut previous = syntax.tokens[..before]
+fn binding_command_before<'a>(
+    text: &'a str,
+    tokens: &[latech_core::Token],
+    before: usize,
+    span: Span,
+) -> Option<&'a str> {
+    let mut previous = tokens[..before]
         .iter()
         .rev()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
@@ -2610,6 +2693,31 @@ fn binding_command<'a>(text: &'a str, syntax: &SyntaxTree, span: Span) -> Option
         token = previous.next()?;
     }
     (token.kind == TokenKind::Command).then(|| &text[token.span.start..token.span.end])
+}
+
+fn binding_command<'a>(text: &'a str, syntax: &SyntaxTree, span: Span) -> Option<&'a str> {
+    let before = syntax
+        .tokens
+        .partition_point(|token| token.span.start < span.start);
+    binding_command_before(text, &syntax.tokens, before, span)
+}
+
+fn binding_category_lower_before(
+    text: &str,
+    tokens: &[latech_core::Token],
+    before: usize,
+    span: Span,
+) -> &'static str {
+    match binding_command_before(text, tokens, before, span) {
+        Some("\\let") => "control sequence alias",
+        Some("\\def" | "\\gdef" | "\\edef" | "\\xdef") if constructed_control(text, span) => {
+            "constructed control sequence"
+        }
+        Some("\\font") => "font control sequence",
+        Some("\\newbox") => "box register",
+        Some("\\DeclareMathOperator") => "math operator",
+        _ => "control sequence",
+    }
 }
 
 fn binding_category(text: &str, syntax: &SyntaxTree, span: Span) -> &'static str {
@@ -2737,13 +2845,117 @@ fn suppressed_completion_region(document: &Document, offset: usize) -> bool {
     document.regions.suppressed.contains_offset(offset)
 }
 
-fn completion(
-    document: &Document,
+enum CompletionText<'a> {
+    Borrowed(&'a str),
+    Owned(String),
+    Shared(Rc<str>),
+}
+
+impl CompletionText<'_> {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(text) => text,
+            Self::Owned(text) => text,
+            Self::Shared(text) => text,
+        }
+    }
+}
+
+struct CompletionItem<'a> {
+    label: CompletionText<'a>,
+    kind: u32,
+    detail: Option<CompletionText<'a>>,
+    documentation: Option<&'static str>,
+}
+
+enum CompletionReply<'a> {
+    Items {
+        range: Range,
+        items: Vec<CompletionItem<'a>>,
+        incomplete: Option<bool>,
+    },
+    Empty,
+    Null,
+}
+
+impl CompletionReply<'_> {
+    fn view<R>(&self, prepare: impl FnOnce(View<'_>) -> R) -> R {
+        match self {
+            Self::Null => prepare(View::Value(&Value::Null)),
+            Self::Empty => prepare(View::Array(&[])),
+            Self::Items {
+                range,
+                items,
+                incomplete,
+            } => {
+                let start = [
+                    ("character", View::U32(range.start.character)),
+                    ("line", View::U32(range.start.line)),
+                ];
+                let end = [
+                    ("character", View::U32(range.end.character)),
+                    ("line", View::U32(range.end.line)),
+                ];
+                let range_fields = [("end", View::Object(&end)), ("start", View::Object(&start))];
+                let range_view = View::Object(&range_fields);
+                let text_edits: Vec<[(&str, View<'_>); 2]> = items
+                    .iter()
+                    .map(|item| {
+                        [
+                            ("newText", View::String(item.label.as_str())),
+                            ("range", range_view),
+                        ]
+                    })
+                    .collect();
+                let mut fields = Vec::with_capacity(items.len() * 5);
+                let mut ends = Vec::with_capacity(items.len());
+                for (item, text_edit) in items.iter().zip(&text_edits) {
+                    if let Some(detail) = &item.detail {
+                        fields.push(("detail", View::String(detail.as_str())));
+                    }
+                    if let Some(documentation) = item.documentation {
+                        fields.push(("documentation", View::String(documentation)));
+                    }
+                    fields.push(("kind", View::U32(item.kind)));
+                    fields.push(("label", View::String(item.label.as_str())));
+                    fields.push(("textEdit", View::Object(text_edit)));
+                    ends.push(fields.len());
+                }
+                let mut cursor = 0;
+                let objects: Vec<_> = ends
+                    .into_iter()
+                    .map(|end| View::Object(&fields[std::mem::replace(&mut cursor, end)..end]))
+                    .collect();
+                if let Some(is_incomplete) = *incomplete {
+                    let list = [
+                        ("isIncomplete", View::Bool(is_incomplete)),
+                        ("items", View::Array(&objects)),
+                    ];
+                    prepare(View::Object(&list))
+                } else {
+                    prepare(View::Array(&objects))
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn to_value(&self) -> Value {
+        let bytes = self
+            .view(|view| view.serialize(latech_json::OutputLimit::default()))
+            .expect("serialize test completion reply");
+        latech_json::parse(&bytes, latech_json::Limits::default())
+            .expect("parse test completion reply")
+    }
+}
+
+fn completion<'a>(
+    document: &'a Document,
     offset: usize,
-    add_imports: impl FnOnce(SymbolKind, &str, Range, &mut Vec<Value>),
-) -> Value {
+    add_imports: impl FnOnce(SymbolKind, &str, &mut Vec<CompletionItem<'a>>),
+) -> CompletionReply<'a> {
     if suppressed_completion_region(document, offset) {
-        return json!([]);
+        return CompletionReply::Empty;
     }
     let scope = LazyCell::new(|| scope_at(document, offset));
     let visible =
@@ -2765,10 +2977,12 @@ fn completion(
             })
         });
     let mut items = Vec::new();
+    let range;
     if let Some((prefix, span)) = command {
-        let Some(range) = document.range(span) else {
-            return json!([]);
+        let Some(found_range) = document.range(span) else {
+            return CompletionReply::Empty;
         };
+        range = found_range;
         let in_csname = constructed_control(&document.text, span);
         // Stable label deduplication keeps the most recent visible definition.
         for s in document.syntax.symbols.iter().rev() {
@@ -2783,37 +2997,55 @@ fn completion(
                 }
                 if name.starts_with(prefix) && visible(s.scope) {
                     let label = if in_csname {
-                        name.to_owned()
+                        CompletionText::Borrowed(name)
                     } else {
-                        s.name.clone()
+                        CompletionText::Borrowed(s.name.as_str())
                     };
-                    items.push(
-                        json!({"label": label, "kind": 3, "detail": format!("Document {} (raw source)", definition_category(document, s.span).to_lowercase()),
-                        "textEdit": {"range": range, "newText": label}}),
-                    );
+                    let detail = match definition_category(document, s.span) {
+                        "Control sequence alias" => "Document control sequence alias (raw source)",
+                        "Constructed control sequence" => {
+                            "Document constructed control sequence (raw source)"
+                        }
+                        "Font control sequence" => "Document font control sequence (raw source)",
+                        "Box register" => "Document box register (raw source)",
+                        "Math operator" => "Document math operator (raw source)",
+                        _ => "Document control sequence (raw source)",
+                    };
+                    items.push(CompletionItem {
+                        label,
+                        kind: 3,
+                        detail: Some(CompletionText::Borrowed(detail)),
+                        documentation: None,
+                    });
                 }
             }
         }
         if in_csname {
-            return sorted_completions(items);
+            return sorted_completions(range, items);
         }
         add_imports(
             SymbolKind::MacroDefinition,
             &document.text[span.start..offset],
-            range,
             &mut items,
         );
         for &(name, docs) in BUILTINS {
             if name.starts_with(prefix) {
-                let label = format!("\\{name}");
-                items.push(json!({"label": label, "kind": 3, "detail": "TeX / LaTeX command", "documentation": docs,
-                    "textEdit": {"range": range, "newText": label}}));
+                items.push(CompletionItem {
+                    label: CompletionText::Owned(format!("\\{name}")),
+                    kind: 3,
+                    detail: Some(CompletionText::Borrowed("TeX / LaTeX command")),
+                    documentation: Some(docs),
+                });
             }
         }
         for name in latech_core::math_commands() {
             if name.starts_with(prefix) && !BUILTINS.iter().any(|(builtin, _)| *builtin == name) {
-                let label = format!("\\{name}");
-                items.push(json!({"label":label,"kind":3,"detail":"Native math command","textEdit":{"range":range,"newText":label}}));
+                items.push(CompletionItem {
+                    label: CompletionText::Owned(format!("\\{name}")),
+                    kind: 3,
+                    detail: Some(CompletionText::Borrowed("Native math command")),
+                    documentation: None,
+                });
             }
         }
     } else {
@@ -2822,84 +3054,90 @@ fn completion(
             .iter()
             .filter_map(|marker| head.rfind(marker).map(|at| (at, *marker)))
             .max_by_key(|(at, _)| *at);
-        if let Some((at, marker)) = context {
-            // A matching string in a comment, escaped command, or verbatim
-            // body is not an actual environment command token.
-            let command_end = at + marker.len() - 1;
-            if !tokens
-                .get(tokens.partition_point(|token| token.span.start < at))
-                .is_some_and(|token| {
-                    token.kind == TokenKind::Command
-                        && token.span.start == at
-                        && token.span.end == command_end
-                })
+        let Some((at, marker)) = context else {
+            return CompletionReply::Empty;
+        };
+        // A matching string in a comment, escaped command, or verbatim
+        // body is not an actual environment command token.
+        let command_end = at + marker.len() - 1;
+        if !tokens
+            .get(tokens.partition_point(|token| token.span.start < at))
+            .is_some_and(|token| {
+                token.kind == TokenKind::Command
+                    && token.span.start == at
+                    && token.span.end == command_end
+            })
+        {
+            return CompletionReply::Empty;
+        }
+        let start = at + marker.len();
+        let prefix = &document.text[start..offset];
+        if prefix.contains('}') || prefix.contains('\r') || prefix.contains('\n') {
+            return CompletionReply::Empty;
+        }
+        let tail = &document.text[offset..];
+        let close = tail.find('}');
+        let line_end = tail.find(['\r', '\n']);
+        let end = match (close, line_end) {
+            (Some(close), Some(line_end)) if close < line_end => offset + close,
+            (Some(close), None) => offset + close,
+            _ => offset,
+        };
+        let Some(found_range) = document.range(Span { start, end }) else {
+            return CompletionReply::Empty;
+        };
+        range = found_range;
+        if "document".starts_with(prefix) {
+            items.push(CompletionItem {
+                label: CompletionText::Borrowed("document"),
+                kind: 7,
+                detail: None,
+                documentation: None,
+            });
+        }
+        for s in &document.syntax.symbols {
+            if s.kind == SymbolKind::EnvironmentDefinition
+                && s.name.starts_with(prefix)
+                && s.span.start < offset
+                && visible(s.scope)
             {
-                return json!([]);
+                items.push(CompletionItem {
+                    label: CompletionText::Borrowed(s.name.as_str()),
+                    kind: 7,
+                    detail: Some(CompletionText::Borrowed("Document environment")),
+                    documentation: None,
+                });
             }
-            let start = at + marker.len();
-            let prefix = &document.text[start..offset];
-            if !prefix.contains('}') && !prefix.contains('\r') && !prefix.contains('\n') {
-                let tail = &document.text[offset..];
-                let close = tail.find('}');
-                let line_end = tail.find(['\r', '\n']);
-                let end = match (close, line_end) {
-                    (Some(close), Some(line_end)) if close < line_end => offset + close,
-                    (Some(close), None) => offset + close,
-                    _ => offset,
-                };
-                if let Some(range) = document.range(Span { start, end }) {
-                    if "document".starts_with(prefix) {
-                        items.push(json!({"label": "document", "kind": 7,
-                            "textEdit": {"range": range, "newText": "document"}}));
-                    }
-                    for s in &document.syntax.symbols {
-                        if s.kind == SymbolKind::EnvironmentDefinition
-                            && s.name.starts_with(prefix)
-                            && s.span.start < offset
-                            && visible(s.scope)
-                        {
-                            items.push(json!({"label": s.name, "kind": 7,
-                                "detail": "Document environment",
-                                "textEdit": {"range": range, "newText": s.name}}));
-                        }
-                    }
-                    add_imports(SymbolKind::EnvironmentDefinition, prefix, range, &mut items);
-                    if marker == "\\end{" {
-                        for node in &document.syntax.nodes {
-                            if let NodeKind::Environment { name } = &node.kind
-                                && node.span.start < offset
-                                && offset <= node.span.end
-                                && name.starts_with(prefix)
-                            {
-                                items.push(json!({"label": name, "kind": 7,
-                                    "detail": "Open environment",
-                                    "textEdit": {"range": range, "newText": name}}));
-                            }
-                        }
-                    }
+        }
+        add_imports(SymbolKind::EnvironmentDefinition, prefix, &mut items);
+        if marker == "\\end{" {
+            for node in &document.syntax.nodes {
+                if let NodeKind::Environment { name } = &node.kind
+                    && node.span.start < offset
+                    && offset <= node.span.end
+                    && name.starts_with(prefix)
+                {
+                    items.push(CompletionItem {
+                        label: CompletionText::Borrowed(name.as_str()),
+                        kind: 7,
+                        detail: Some(CompletionText::Borrowed("Open environment")),
+                        documentation: None,
+                    });
                 }
             }
         }
     }
-    sorted_completions(items)
+    sorted_completions(range, items)
 }
 
-fn sorted_completions(mut items: Vec<Value>) -> Value {
-    items.sort_by(|a, b| {
-        a.get("label")
-            .and_then(Value::as_str)
-            .cmp(&b.get("label").and_then(Value::as_str))
-    });
-    items.dedup_by(|a, b| a.get("label") == b.get("label"));
-    Value::Array(items)
-}
-
-fn completion_list(items: Vec<Value>, incomplete: bool) -> Value {
-    Value::object([
-        ("isIncomplete".into(), Value::Bool(incomplete)),
-        ("items".into(), Value::Array(items)),
-    ])
-    .expect("completion list allocation")
+fn sorted_completions(range: Range, mut items: Vec<CompletionItem<'_>>) -> CompletionReply<'_> {
+    items.sort_by(|a, b| a.label.as_str().cmp(b.label.as_str()));
+    items.dedup_by(|a, b| a.label.as_str() == b.label.as_str());
+    CompletionReply::Items {
+        range,
+        items,
+        incomplete: None,
+    }
 }
 
 fn workspace_edit(uri: &str, edits: Value) -> Value {
@@ -2999,18 +3237,22 @@ fn selection_ranges(
     Some(Value::Array(selections))
 }
 
-fn folding_ranges(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
+fn folding_ranges<R>(
+    document: &Revision,
+    cancelled: &impl Fn() -> bool,
+    prepare: impl FnOnce(View<'_>) -> R,
+) -> R {
     let line_at = |offset| {
         document
             .line_starts
             .partition_point(|&start| start <= offset)
             - 1
     };
-    let mut folds = Vec::<(u32, u32, Option<&str>)>::new();
+    let mut folds = Vec::<(u32, u32, Option<&'static str>)>::new();
     let mut start = 0;
     for node in &document.syntax.nodes {
         if cancelled() {
-            return Value::Null;
+            return prepare(View::Value(&Value::Null));
         }
         let kind = match node.kind {
             NodeKind::Group
@@ -3047,7 +3289,7 @@ fn folding_ranges(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
     let mut next_heading = Vec::new();
     for section in sections {
         if cancelled() {
-            return Value::Null;
+            return prepare(View::Value(&Value::Null));
         }
         while next_heading
             .last()
@@ -3069,23 +3311,22 @@ fn folding_ranges(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
     }
     folds.sort_unstable();
     folds.dedup();
-    Value::Array(
-        folds
-            .into_iter()
-            .take_while(|_| !cancelled())
-            .map(|(start, end, kind)| {
-                let mut value = json!({"startLine": start, "endLine": end});
-                if let Some(kind) = kind {
-                    value
-                        .as_object_mut()
-                        .expect("folding range object")
-                        .insert("kind".into(), json!(kind))
-                        .expect("folding range allocation");
-                }
-                value
-            })
-            .collect::<Vec<_>>(),
-    )
+    let mut fields = Vec::with_capacity(folds.len() * 3);
+    let mut ends = Vec::with_capacity(folds.len());
+    for (start, end, kind) in folds.into_iter().take_while(|_| !cancelled()) {
+        fields.push(("endLine", View::U32(end)));
+        if let Some(kind) = kind {
+            fields.push(("kind", View::String(kind)));
+        }
+        fields.push(("startLine", View::U32(start)));
+        ends.push(fields.len());
+    }
+    let mut cursor = 0;
+    let objects: Vec<_> = ends
+        .into_iter()
+        .map(|end| View::Object(&fields[std::mem::replace(&mut cursor, end)..end]))
+        .collect();
+    prepare(View::Array(&objects))
 }
 
 fn significant_children<'a>(
@@ -3349,16 +3590,25 @@ fn handle_request(
         ));
     };
     let params = &request.params;
-    let canonical = project::key(uri);
+    let canonical = project.key_for(uri);
     let document = project.document_by_key(documents, &canonical);
-    if let Some(position) = position_param(params)
-        && let Some(result) =
+    if let Some(position) = position_param(params) {
+        if request.method == "textDocument/completion"
+            && let Some(reply) = project.citation_completion(document, uri, position)
+        {
+            let frame = reply.view(|view| output.prepare_result(&request.id, view))?;
+            return output.send_frame(frame);
+        }
+        if let Some(result) =
             project.citation_request(document, uri, position, &request.method, params)
-    {
-        return output.respond(match result {
-            Ok(value) => Response::new_ok(request.id, value),
-            Err(message) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, message),
-        });
+        {
+            return output.respond(match result {
+                Ok(value) => Response::new_ok(request.id, value),
+                Err(message) => {
+                    Response::new_err(request.id, ErrorCode::RequestFailed as i32, message)
+                }
+            });
+        }
     }
     let Some(document) = document else {
         return output.respond(Response::new_ok(request.id, Value::Null));
@@ -3370,12 +3620,16 @@ fn handle_request(
             })
         }),
         "textDocument/completion" => {
-            let trigger = params
-                .get("context")
-                .and_then(|context| context.get("triggerCharacter"))
-                .and_then(Value::as_str);
-            position_param(params)
-                .map(|pos| project.completion(documents, &canonical, pos, trigger))
+            if let Some(pos) = position_param(params) {
+                let trigger = params
+                    .get("context")
+                    .and_then(|context| context.get("triggerCharacter"))
+                    .and_then(Value::as_str);
+                let reply = project.completion(documents, &canonical, pos, trigger);
+                let frame = reply.view(|view| output.prepare_result(&request.id, view))?;
+                return output.send_frame(frame);
+            }
+            None
         }
         "textDocument/definition" => position_param(params).map(|pos| {
             documents
@@ -3559,13 +3813,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 output.respond(response)?;
                             }
                         } else {
-                            project.refresh(&documents);
-                            if project.citation_request_needs_refresh(
-                                &documents,
-                                &request.method,
-                                &request.params,
-                            ) {
-                                project.refresh_citations(&documents);
+                            let local_code_action = request.method == "textDocument/codeAction"
+                                && uri_param(&request.params).is_some_and(|uri| {
+                                    documents.get(uri).is_some_and(|doc| !doc.is_bibliography())
+                                });
+                            if !local_code_action {
+                                project.refresh(&documents);
+                                if project.citation_request_needs_refresh(
+                                    &documents,
+                                    &request.method,
+                                    &request.params,
+                                ) {
+                                    project.refresh_citations(&documents);
+                                }
                             }
                             handle_request(&documents, &project, &versions, request, &output)?;
                         }

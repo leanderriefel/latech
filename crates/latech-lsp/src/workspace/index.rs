@@ -26,6 +26,8 @@ struct IndexedFile {
     uri: String,
     text: Arc<str>,
     source: std::mem::Discriminant<Source>,
+    disk_stamp: Option<DiskStamp>,
+    settled: bool,
     symbols: Arc<[Symbol]>,
     name_bytes: usize,
     incomplete: bool,
@@ -103,6 +105,8 @@ impl IndexedFile {
             uri,
             text,
             source: std::mem::discriminant(source),
+            disk_stamp: None,
+            settled: false,
             symbols: symbols.into(),
             name_bytes,
             incomplete,
@@ -121,6 +125,7 @@ impl Index {
             previous: &self.files,
             current: HashMap::new(),
             search,
+            now: SystemTime::now(),
             incomplete: search.folders.incomplete,
             entries: MAX_ENTRIES,
             files: MAX_FILES,
@@ -137,6 +142,8 @@ impl Index {
                 overlay.uri.clone(),
                 Arc::clone(&overlay.text),
                 &overlay.source,
+                None,
+                false,
             );
         }
         for path in search.folders.roots.values() {
@@ -202,6 +209,7 @@ struct Scan<'a> {
     previous: &'a HashMap<String, IndexedFile>,
     current: HashMap<String, IndexedFile>,
     search: &'a Search,
+    now: SystemTime,
     incomplete: bool,
     entries: usize,
     files: usize,
@@ -219,7 +227,27 @@ impl Scan<'_> {
         self.search.cancelled()
     }
 
-    fn add(&mut self, key: String, uri: String, text: Arc<str>, source: &Source) {
+    fn insert_indexed(&mut self, key: String, file: IndexedFile) {
+        if file.symbols.len() > self.symbols || file.name_bytes > self.names {
+            self.incomplete = true;
+            self.symbols = 0;
+            return;
+        }
+        self.symbols -= file.symbols.len();
+        self.names -= file.name_bytes;
+        self.incomplete |= file.incomplete;
+        self.current.insert(key, file);
+    }
+
+    fn add(
+        &mut self,
+        key: String,
+        uri: String,
+        text: Arc<str>,
+        source: &Source,
+        disk_stamp: Option<DiskStamp>,
+        settled: bool,
+    ) {
         if self.search.cancelled() {
             return;
         }
@@ -229,6 +257,8 @@ impl Scan<'_> {
         }) {
             IndexedFile {
                 uri,
+                disk_stamp,
+                settled,
                 ..file.clone()
             }
         } else {
@@ -253,20 +283,15 @@ impl Scan<'_> {
                     return;
                 }
             };
-            let Some(file) = IndexedFile::new(uri, text, source, declarations, self.search) else {
+            let Some(mut file) = IndexedFile::new(uri, text, source, declarations, self.search)
+            else {
                 return;
             };
+            file.disk_stamp = disk_stamp;
+            file.settled = settled;
             file
         };
-        if file.symbols.len() > self.symbols || file.name_bytes > self.names {
-            self.incomplete = true;
-            self.symbols = 0;
-            return;
-        }
-        self.symbols -= file.symbols.len();
-        self.names -= file.name_bytes;
-        self.incomplete |= file.incomplete;
-        self.current.insert(key, file);
+        self.insert_indexed(key, file);
     }
 
     fn walk(&mut self, dir: &Path, depth: usize) {
@@ -319,12 +344,12 @@ impl Scan<'_> {
                     self.walk(&path, depth + 1);
                 }
             } else if metadata.is_file() {
-                self.visit(&path, metadata.len());
+                self.visit(&path, &metadata);
             }
         }
     }
 
-    fn visit(&mut self, path: &Path, length: u64) {
+    fn visit(&mut self, path: &Path, metadata: &fs::Metadata) {
         let Some(extension) = path.extension().and_then(|e| e.to_str()) else {
             return;
         };
@@ -338,6 +363,7 @@ impl Scan<'_> {
             return;
         }
         let uri = output_uri(path);
+        let length = metadata.len();
         if self.files == 0 || uri.len() > MAX_URI || length > MAX_FILE_BYTES.min(self.bytes) as u64
         {
             self.incomplete = true;
@@ -345,14 +371,36 @@ impl Scan<'_> {
         }
         self.files -= 1;
         self.bytes -= length as usize;
+        let stamp = DiskStamp::new(metadata);
+        if let Some(file) = self.previous.get(&key).filter(|file| {
+            file.source == std::mem::discriminant(&source)
+                && file.settled
+                && stamp.is_some()
+                && file.disk_stamp == stamp
+        }) {
+            self.insert_indexed(
+                key,
+                IndexedFile {
+                    uri,
+                    ..file.clone()
+                },
+            );
+            return;
+        }
+        let Ok(file) = fs::File::open(path) else {
+            self.incomplete = true;
+            return;
+        };
         let mut text = String::new();
-        let read =
-            fs::File::open(path).and_then(|file| file.take(length + 1).read_to_string(&mut text));
+        let read = (&file).take(length + 1).read_to_string(&mut text);
         if read.is_err() || text.len() as u64 != length {
             self.incomplete = true;
             return;
         }
-        self.add(key, uri, text.into(), &source);
+        let after = file.metadata().ok().as_ref().and_then(DiskStamp::new);
+        let verified = (stamp == after).then_some(stamp).flatten();
+        let settled = verified.is_some_and(|s| s.is_settled(self.now));
+        self.add(key, uri, text.into(), &source, verified, settled);
     }
 }
 

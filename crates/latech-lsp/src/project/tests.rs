@@ -15,7 +15,7 @@ fn command_completion_at_token_end_respects_nested_scope() {
     let document = Document::new(source.into(), 1);
     let at = |line| {
         let offset = document.offset(Position::new(line, 10)).unwrap();
-        super::super::completion(&document, offset, |_, _, _, _| {})
+        super::super::completion(&document, offset, |_, _, _| {}).to_value()
     };
     let inside = at(2);
     assert_eq!(labels(&inside), [r"\sampleInner", r"\sampleRoot"]);
@@ -70,15 +70,9 @@ fn citation_duplicates_and_prefixes_follow_the_active_case_rules() {
             .collect();
         assert_eq!(duplicates, expected_duplicates);
         let response = project
-            .citation_request(
-                open.get(&uri),
-                &uri,
-                Position::new(1, 11),
-                "textDocument/completion",
-                &Value::Null,
-            )
+            .citation_completion(open.get(&uri), &uri, Position::new(1, 11))
             .unwrap()
-            .unwrap();
+            .to_value();
         assert_eq!(labels(response.get("items").unwrap()), expected_labels);
         assert_eq!(response.get("isIncomplete"), Some(&Value::Bool(false)));
     }
@@ -316,7 +310,9 @@ fn included_definitions_resolve_only_where_every_inclusion_has_read_them() {
         let at = |offset| document.position(offset).unwrap();
         let resolved = project.definition(&open, &uri("user"), at(offset + 1));
         assert_eq!(!resolved.is_null(), expected, "{main} {user}");
-        let completions = project.completion(&open, &uri("user"), at(offset + 4), None);
+        let completions = project
+            .completion(&open, &uri("user"), at(offset + 4), None)
+            .to_value();
         assert_eq!(
             labels(&completions).contains(&"\\shared"),
             expected,
@@ -339,4 +335,91 @@ fn included_definitions_resolve_only_where_every_inclusion_has_read_them() {
         );
         assert_eq!(references, expected, "{main} {user}");
     }
+}
+
+#[test]
+fn cached_disk_dependencies_reflect_rapid_overwrites_and_shadowing() {
+    let dir = std::env::temp_dir().join(format!("latech-lsp-disk-refresh-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let sub = dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let root_path = dir.join("main.tex");
+    let child_path = sub.join("child.tex");
+    let leaf_path = dir.join("leaf.tex");
+    fs::write(&root_path, "\\input{sub/child}\n").unwrap();
+    fs::write(&child_path, "\\input{leaf}\n\\target\n").unwrap();
+    fs::write(&leaf_path, "\\def\\target{111}\n").unwrap();
+
+    let root_uri = output_uri(&root_path);
+    let child_uri = output_uri(&child_path);
+    let open = HashMap::from([
+        (
+            root_uri.clone(),
+            Document::new("\\input{sub/child}\n".into(), 1),
+        ),
+        (
+            child_uri.clone(),
+            Document::new("\\input{leaf}\n\\target\n".into(), 1),
+        ),
+    ]);
+    let mut project = Project::default();
+    let resolve = |project: &Project| {
+        let pos = open[&child_uri]
+            .position(open[&child_uri].text.find("\\target").unwrap() + 1)
+            .unwrap();
+        project.definition(&open, &project.key_for(&child_uri), pos)
+    };
+
+    project.refresh(&open);
+    assert!(
+        !resolve(&project).is_null(),
+        "initial definition from dir/leaf.tex resolves"
+    );
+
+    fs::write(&leaf_path, "\\def\\others{111}\n").unwrap();
+    project.refresh(&open);
+    assert!(
+        resolve(&project).is_null(),
+        "same-length immediate overwrite invalidates cached definition"
+    );
+
+    std::thread::sleep(Duration::from_millis(70));
+    project.refresh(&open);
+    assert!(
+        resolve(&project).is_null(),
+        "settled disk stamp retains overwritten state"
+    );
+    project.refresh(&open);
+    assert!(
+        resolve(&project).is_null(),
+        "validated refresh hit retains overwritten state"
+    );
+
+    let shadow_path = sub.join("leaf.tex");
+    fs::write(&shadow_path, "\\def\\target{222}\n").unwrap();
+    project.refresh(&open);
+    let def = resolve(&project);
+    assert_eq!(
+        def.get("uri").and_then(Value::as_str),
+        Some(output_uri(&fs::canonicalize(&shadow_path).unwrap()).as_str()),
+        "newly created shadowing file in sub/ takes precedence"
+    );
+
+    fs::remove_file(&shadow_path).unwrap();
+    project.refresh(&open);
+    assert!(
+        resolve(&project).is_null(),
+        "deleting shadowing file restores fallback to dir/leaf.tex"
+    );
+
+    fs::write(&leaf_path, "\\def\\target{333}\n").unwrap();
+    project.refresh(&open);
+    let def = resolve(&project);
+    assert_eq!(
+        def.get("uri").and_then(Value::as_str),
+        Some(output_uri(&fs::canonicalize(&leaf_path).unwrap()).as_str()),
+        "restoring definition in dir/leaf.tex is observed immediately"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

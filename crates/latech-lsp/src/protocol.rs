@@ -194,10 +194,9 @@ impl PublishDiagnosticsParams {
                     Some(NumberOrString::Number(number)) => Some(Value::from(*number)),
                     _ => None,
                 };
-                let severity = item.severity.map(|severity| severity.to_json());
                 let related = item.related_information.as_ref().map(ToJson::to_json);
                 let ends = [position(item.range.end), position(item.range.start)];
-                (ends, code, related, severity)
+                (ends, code, related)
             })
             .collect();
         let ranges: Vec<_> = rows
@@ -206,9 +205,7 @@ impl PublishDiagnosticsParams {
             .collect();
         let mut fields = Vec::with_capacity(6 * rows.len());
         let mut ends = Vec::with_capacity(rows.len());
-        for ((item, (_, code, related, severity)), range) in
-            self.diagnostics.iter().zip(&rows).zip(&ranges)
-        {
+        for ((item, (_, code, related)), range) in self.diagnostics.iter().zip(&rows).zip(&ranges) {
             let code = match &item.code {
                 Some(NumberOrString::String(text)) => Some(View::String(text)),
                 _ => code.as_ref().map(View::Value),
@@ -223,9 +220,9 @@ impl PublishDiagnosticsParams {
                     .map(|value| ("relatedInformation", View::Value(value))),
             );
             fields.extend(
-                severity
-                    .as_ref()
-                    .map(|value| ("severity", View::Value(value))),
+                item.severity
+                    .and_then(|severity| u32::try_from(severity.0).ok())
+                    .map(|severity| ("severity", View::U32(severity))),
             );
             fields.extend(source.map(|value| ("source", value)));
             ends.push(fields.len());

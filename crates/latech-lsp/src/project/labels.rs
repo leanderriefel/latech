@@ -81,24 +81,21 @@ impl<'a> Slot<'a> {
 }
 
 impl Project {
-    pub(super) fn label_completions(
-        &self,
-        open: &HashMap<String, Document>,
-        uri: &str,
-        document: &Document,
+    pub(super) fn label_completions<'a>(
+        &'a self,
+        open: &'a HashMap<String, Document>,
+        uri: &'a str,
+        document: &'a Document,
         slot: Slot<'_>,
-    ) -> Value {
+    ) -> CompletionReply<'a> {
         let Some(range) = document.range(slot.edit) else {
-            return json!([]);
+            return CompletionReply::Empty;
         };
         let component = self.component(uri);
-        let local_only = self.component_gap(&component) == Some(Gap::Inputs);
-        let files = component
-            .iter()
-            .copied()
-            .filter(|&file| file == uri || !local_only);
+        let local_only = self.component_gap(component) == Some(Gap::Inputs);
+        let files = component.iter().filter(|&file| file == uri || !local_only);
         // Labels, unlike macros, can be referenced before their definition.
-        let mut found = HashMap::<&str, Option<Site<'_>>>::new();
+        let mut found = HashMap::<&'a str, Option<Site<'a>>>::new();
         self.each_declaration(open, files, SymbolKind::LabelDefinition, |site| {
             let name = site.occurrence().name.as_str();
             if slot.accepts(name) {
@@ -119,26 +116,34 @@ impl Project {
                 }
             }
         }
+        let mut detail_cache: HashMap<&'a str, Rc<str>> = HashMap::new();
         let items: Vec<_> = matches
             .into_iter()
             .map(|(name, site)| {
                 let detail = if site.uri == uri {
-                    "Document label".to_owned()
+                    CompletionText::Borrowed("Document label")
                 } else {
-                    let path = self.uri(site.uri);
-                    format!(
-                        "Project label in {}",
-                        path.rsplit('/').next().unwrap_or(path)
-                    )
+                    let cached = Rc::clone(detail_cache.entry(site.uri).or_insert_with(|| {
+                        let path = self.uri(site.uri);
+                        Rc::from(format!(
+                            "Project label in {}",
+                            path.rsplit('/').next().unwrap_or(path)
+                        ))
+                    }));
+                    CompletionText::Shared(cached)
                 };
-                json!({"label": name, "kind": 18, "detail": detail,
-                "textEdit": {"range": range, "newText": name}})
+                CompletionItem {
+                    label: CompletionText::Borrowed(name),
+                    kind: 18,
+                    detail: Some(detail),
+                    documentation: None,
+                }
             })
             .collect();
-        if incomplete {
-            completion_list(items, true)
-        } else {
-            Value::Array(items)
+        CompletionReply::Items {
+            range,
+            items,
+            incomplete: incomplete.then_some(true),
         }
     }
 }

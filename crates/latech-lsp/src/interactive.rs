@@ -81,7 +81,7 @@ impl Job {
             Query::Selection(positions) => selection_ranges(&document, positions, &cancelled)
                 .map(|value| prepare(View::Value(&value)))
                 .ok_or((ErrorCode::InvalidParams, "invalid request parameters")),
-            Query::Folding => Ok(prepare(View::Value(&folding_ranges(&document, &cancelled)))),
+            Query::Folding => Ok(folding_ranges(&document, &cancelled, prepare)),
             Query::Tokens(previous) => cache
                 .result(&document, previous.as_deref(), &cancelled, prepare)
                 .map_err(|message| (ErrorCode::RequestFailed, message)),
