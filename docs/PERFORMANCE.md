@@ -6,6 +6,62 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP settled dependency validation and borrowed response streaming on 2026-12-17
+
+Project refresh now caches settled disk metadata (`len`, modified, device,
+inode, ctime) only after files are at least 50 ms old, validates unchanged
+open/disk/missing dependency sets through a bounded Linux `ValidatedRefresh`
+table (128 files, 512 missing), caches canonical parent directories, skips
+refresh for open-document code actions, reuses include edges for bibliography
+refresh, and stores sorted connected components. Workspace indexing reuses
+parsed file snapshots for matching settled metadata, and completions and
+folding ranges serialize directly through borrowed `View` values (with
+`latech-json` fast `bool`, `u32` and plain-string emission) instead of building
+owned JSON trees. The accepted commits are `7823f3c` and `7a17d35`, merged as
+`999b4be` and `0f34b2f`.
+
+Seven alternating pinned pairs on the 61-file project measured hover
+1.570→0.447 ms (7/7, -71.2% paired), second hover 1.301→0.222 ms (-82.6%),
+completion 3.671→1.313 ms (-64.1%), second completion 3.200→1.014 ms
+(-68.9%), label completion 1.823→0.593 ms (-67.7%) and 1.596→0.380 ms
+(-76.2%), references 1.754→0.720 ms (-59.2%) and 1.508→0.447 ms (-69.3%), and
+definition 1.564→0.450 ms (-72.0%) and 1.306→0.236 ms (-80.7%), all 7/7 with
+identical bodies. Hardware counters over 250 requests fell from 2,961M to
+1,369M instructions (-53.8%), 1,582M to 956M cycles (-39.5%), 582M to 279M
+branches (-52.0%) and 7.39M to 5.11M branch misses (-30.9%); warm hover
+syscalls fell 880→66 (0 `openat`, 0 file reads, 3 `readlink`). Workspace
+symbols improved 0.597→0.303 ms on 61 files (7/7, -49.5%) and 1.585→1.259 ms
+on the 12-file paper with 737 KB bibliography (7/7, -18.4%).
+
+Across the eight-fixture matrix, research-paper completion 0.624→0.227 ms
+(-63.6%), hover 0.496→0.185 ms (-57.6%), definition 0.449→0.139 ms (-68.9%),
+references 0.494→0.235 ms (-52.5%), folding 1.931→1.258 ms (-32.9%), edit1
+2.410→2.183 ms (6/7) and edit2 2.176→1.818 ms (6/7); dense completion
+1.361→0.804 ms (-41.7%); large folding 1.784→1.313 ms (-27.4%) and edit1
+2.919→2.311 ms (-15.9%); kernel folding 3.258→2.631 ms (-22.7%); AMS
+completion 0.421→0.309 ms (-27.0%) and symbols 1.342→1.063 ms (-20.8%); long
+completion 0.357→0.220 ms (-38.3%); Unicode completion 0.231→0.174 ms
+(-21.8%), edit1 1.482→1.196 ms and references 5.018→4.173 ms; warnings edit1
+2.194→1.743 ms and edit2 2.048→1.806 ms. Full 20-edit sessions improved
+research-paper 42.880→33.314 ms (7/7, -22.3%), warnings 49.017→41.877 ms
+(7/7, -14.6%) and large 56.156→53.171 ms (6/7, -5.3%), with dense overlapping
+(5/7). A separate merged-binary 3-pair check reproduced open-to-diagnostics
+22.332→20.001 ms (-18.5%), change-to-diagnostics 3.391→2.702 ms (-20.3%),
+folding 1.622→1.247 ms (-24.1%) and symbols 1.521→1.285 ms (-13.3%).
+
+All 13 focused/randomized differential harnesses matched byte-for-byte,
+including 100,002 bodies from random include graphs, 4,379 project-edit
+bodies, cancellation, UTF-16, limits, history and concurrency; 321 workspace
+tests and formatting/strict Clippy passed, along with 12/12 final-tree
+frontend contracts, release/WASM/TypeScript builds, strict smoke and the
+conformance verifier. Limits: the validated-refresh and canonical-directory
+fast paths are Linux-only (other targets fall back to normal provider
+validation while keeping indexing/serialization gains); recently modified
+files are re-read until timestamps are at least 50 ms settled; remaining
+61-file hover cost is mostly 62 `statx` metadata checks plus IPC, and
+completion cost is now dominated by `read_before`, item sorting and frame
+emission; host-load noise affects small unchanged operations.
+
 ## Fast Math scripts, tables and macro scopes on 2026-12-17
 
 Fast Math now fast-paths bare and braced script arguments (including

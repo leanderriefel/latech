@@ -4127,3 +4127,19 @@ DOM MathML and bounding-box checks; all output and error hashes matched and
 builds. The merged tree also passed `node --check`, the merged differential
 run and paired Node measurements reproducing the script/table/macro/error
 gains. Rust sources were unchanged by this wave.
+
+## LSP settled disk validation and borrowed response streaming verification, 2026-12-17
+
+The refresh and serialization wave passed all 13 focused/randomized LSP
+differential harnesses byte-for-byte against baseline, including 100,002
+random include-graph response bodies, 4,379 project-edit bodies, cancellation,
+UTF-16 edits, output limits, invalid batches, ranged edits, history and
+concurrent requests; the merged binary rechecked project edits (4 seeds, 1,609
+bodies) and include graphs (30 seeds, 20,961 bodies), plus a 3-pair harness
+reproduction with identical bodies. New tests cover borrowed `bool`/`u32`
+JSON boundary values and output limits, rapid same-length disk overwrites,
+settled validation reuse, newly created shadow files and restored fallbacks.
+The final tree passed formatting, strict workspace Clippy, all 321 workspace
+tests, release CLI/LSP builds, release WASM/TypeScript builds, 12/12 frontend
+contracts, strict smoke conformance (4 compatible passed, 1 expected
+rejection) and the 26-test conformance verifier (1 skipped).
