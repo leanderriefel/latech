@@ -322,3 +322,43 @@ fn final_argument_token_checks_limits_with_its_macro_context() {
         );
     }
 }
+
+#[test]
+fn an_outer_call_at_the_end_of_a_body_keeps_its_origin_during_recovery() {
+    let source =
+        r"\catcode123=1 \catcode125=2 \def\o{A}\def\emit{\o}\outer\def\o{B}\edef\x{\emit}\x\end";
+    let mut strict = TexEngine::new_initialization(source);
+    let error = strict.next().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains(r"forbidden outer control sequence \o")
+    );
+    assert_eq!(error.span.start, source.rfind(r"\emit").unwrap());
+    let original = source.find(r"\o}").unwrap();
+    assert_eq!(error.notes[0].span.start, original);
+
+    let mut recovering = TexEngine::new_initialization(source);
+    recovering
+        .enable_error_recovery(latech_core::TexInteractionMode::Nonstop)
+        .unwrap();
+    let scanned = tokens(&mut recovering);
+    let map = recovering.source_map();
+    assert_eq!(scanned.len(), 2);
+    assert_eq!(
+        scanned[0].kind,
+        TexTokenKind::Character('B', CatCode::Letter)
+    );
+    assert_eq!(scanned[1].kind, TexTokenKind::Space);
+    assert_eq!(scanned[1].origin.span, error.notes[0].span);
+    let trace = |token: TexToken| {
+        map.expansions
+            .get(token.origin.expansion.unwrap() as usize)
+            .unwrap()
+    };
+    assert_eq!(trace(scanned[0]).call.span, scanned[1].origin.span);
+    assert_eq!(
+        trace(scanned[1]).call.span.start,
+        source.rfind(r"\x").unwrap()
+    );
+}
