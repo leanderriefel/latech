@@ -116,9 +116,9 @@ The unchanged l3build `plain-pdftex.lvt` also has a reviewed, opt-in adapter for
 its complete 17-line `.tlg`, including its configuration-file check and both
 intentional diagnostic contexts. The LaTeX3 `m3plain002.lvt` adapter checks
 recovery from an explicit error and the five group-restoration records that
-follow it. One-pass source-format adapters cover seven more LaTeX3 cases.
-Reviewed two-pass adapters cover 18 LaTeX2e base cases and five AMSMath cases.
-The other 1,928 upstream entries still await execution
+follow it. One-pass source-format adapters cover 83 LaTeX3 macro cases.
+Reviewed two-pass adapters cover 61 LaTeX2e base cases and five AMSMath cases.
+The other 1,809 upstream entries still await execution
 adapters. TRIP and e-TRIP remain
 whole protocols: initialization, special fonts, restored runs, intentional
 errors, generated files and normalized DVI results all matter. Compiling one
@@ -277,15 +277,22 @@ error came from the extracted loader and that no document tokens remain.
 python scripts/conformance.py --suite upstream --filter upstream.latex3.m3plain002 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 60 --binary target/release/latech.exe
 ```
 
-The `l3build-latex3-format` adapter checks seven macro tests in a one-pass DVI
-source-format replay. It extracts expl3 with the pinned `l3.ins` and uses the
-LaTeX base, Unicode data, and regression support bundled in the same LaTeX3
-revision. The live pdfTeX oracle loads the pinned `latex.ini`. Latech loads the
-same `latex.ltx` with classic byte input. Each engine must exit zero with one
-complete log frame and match the original pdfTeX `.tlg` through the pinned
-normalizer. Native replay also checks for residual tokens and grants only the
-case's own auxiliary file where needed. A separate stock `pdflatex.ini` oracle
-run matched these same baselines.
+The `l3build-latex3-format` adapter checks 83 reviewed macro tests in a
+one-pass DVI source-format replay. It extracts expl3 with the pinned `l3.ins`
+and uses the LaTeX base, Unicode data, and regression support bundled in the
+same LaTeX3 revision. The live pdfTeX oracle loads the pinned `latex.ini`.
+Latech loads the same `latex.ltx` with classic byte input. Each engine workspace
+receives the reviewed l3kernel install-file copies, and native transcript
+extraction preserves TeX input file markers as well as message, write,
+diagnostic and recovered error events. Each engine must complete one log frame
+and match the original pdfTeX `.tlg` through the pinned normalizer. Cases
+reviewed as intentional diagnostics require nonzero exits from both engines and
+run native replay with `--interaction=nonstopmode`; other cases require exit
+zero. Native replay also checks for residual tokens and grants only the case's
+own auxiliary file where needed. A separate stock `pdflatex.ini` oracle run
+matched these baselines.
+
+The original seven checks cover:
 
 - `m3clist006` checks comma-list reversal, including empty and grouped items.
 - `m3fp-logic003` checks the stopping conditions of floating-point loops.
@@ -294,6 +301,11 @@ run matched these same baselines.
 - `m3seq009` checks seeded sequence shuffling and local and global scoping.
 - `m3str002` checks Unicode case folding and string category codes.
 - `m3tl014` checks token-list ranges, including negative indices.
+
+The 76 added cases cover further token-list, sequence, property-list,
+key-value, expression, regular-expression, file, error-recovery and
+regression-support behavior, including both successful and reviewed
+diagnostic-exit transcripts. The catalog records each exact reviewed path.
 
 ```powershell
 python scripts/conformance.py --suite upstream `
@@ -312,21 +324,30 @@ The [native TeX Live 2026 capture](NATIVE-FORMAT.md#build-the-tex-live-pdflatex-
 now reaches the stock `pdflatex.ini` dump with the installed PDF settings.
 With `--pdftex-compat`, an unmodified article and a two-page German
 document loading Babel, amsmath, and amssymb both select the pdfTeX driver.
-The seven pinned native comparisons above use the DVI replay path.
-`m3plain001` reached the expansion provenance limit while loading expl3.
-`m3file002` reached the end of the DVI replay but omitted the file-open
-markers at baseline line 7. These two fixtures remain unadapted.
+The pinned native comparisons above use the DVI replay path.
+`m3plain001` reached the expansion provenance limit while loading expl3, and
+`m3file002` did not satisfy the reviewed exit and frame contract in the live
+oracle. These two fixtures remain unadapted.
 
 The LaTeX2e base contracts are also explicitly opt-in. The adapter
 unpacks the pinned base and firstaid sources, uses that repository's pinned expl3,
 Unicode data and unchanged `test2e` support, and builds the real source format.
-It executes the actual two-pass protocol, comparing both native and live pdfTeX
-passes with the entire original `.tlg` through the pinned upstream normalizer.
-Every pass must exit zero with one complete log frame; native passes also require
-no residual document tokens. `tlb1498` checks a paragraph token in an option
-definition. `github-0795` checks command after-hooks when the original command
-closes a conditional. `tlb-ifundefined` checks the kernel's undefined-meaning
-test. `tlb-newinsert-001` checks insertion register allocation. The base suite
+It stages the reviewed l3build `checkinit` install-file set from the unpacked
+runtime and the pinned check-support files into each engine workspace without
+overwriting job-support files or the case input. Native transcript extraction
+for these reviewed one- and two-pass l3build suites preserves TeX input file
+markers as well as message, write, diagnostic and recovered error events, so
+complete `.tlg` frames compare through the pinned upstream normalizer. It
+executes the actual two-pass protocol, comparing both native and live pdfTeX
+passes with the entire original `.tlg`. Each pass must complete its exact frame
+and normalized transcript; cases reviewed as intentional diagnostics require
+nonzero exits from both engines, run native replay with
+`--interaction=nonstopmode`, and retain recovered diagnostic envelopes. Other
+cases require exit zero. Native passes also require no residual document tokens.
+`tlb1498` checks a paragraph token in an option definition. `github-0795` checks
+command after-hooks when the original command closes a conditional.
+`tlb-ifundefined` checks the kernel's undefined-meaning test.
+`tlb-newinsert-001` checks insertion register allocation. The base suite
 also checks the following original logs.
 
 - `github-0335` checks paragraph tokens and unexpanded content in log messages.
@@ -345,8 +366,17 @@ also checks the following original logs.
   cases run with `run-format --typeset` and have the same case-local auxiliary
   grant. The contract still compares their log output.
 
+The reviewed base suite now records 61 cases. The 43 additions cover diagnostic
+recovery, class and package loading, rollback, option handling, counters,
+callbacks and two typeset log replays; the catalog records each exact reviewed
+path and hash.
+
 The adapter fingerprints source files, licenses, and configuration before
-extraction and records them in the run's manifest.
+extraction and records them in the run's manifest. Fetching a fresh cache sets
+`core.autocrlf=true` and `core.safecrlf=false` in the cache repository so the
+catalog's byte counts and hashes reproduce the same checkout form on every
+host while each repository's `.gitattributes` still decides which files stay
+LF.
 
 ```powershell
 python scripts/conformance.py --suite upstream --filter upstream.latex2e.tlb1498 --strict --reference --reference-bin D:/texlive/2026/bin/windows --texmf-root D:/texlive/2026/texmf-dist --timeout 150 --binary target/release/latech.exe

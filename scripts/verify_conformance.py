@@ -2,6 +2,7 @@
 """Checks for false compatibility passes and owned-process termination."""
 import argparse
 import contextlib
+import copy
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -54,6 +56,97 @@ class RunnerContracts(unittest.TestCase):
             else:
                 os.kill(pid, signal.SIGKILL)
         self.assertFalse(live, f"owned descendant {pid} remained alive")
+
+    def test_l3build_event_channel_preserves_input_markers_and_recovered_errors(self):
+        stderr = (
+            "job.lvt:1:1: warning: TeX input: (./article.cls\n"
+            "article.cls:2:1: warning: TeX write (log): File: article.cls\n"
+            "job.lvt:4:1: error: TeX diagnostic: ! LaTeX Error: Bad.\n"
+            "For immediate help type H <return>.\n"
+            "l.4 \\bad\n"
+            "job.lvt:5:1: note: macro defined here\n"
+            "job.lvt:6:1: warning: TeX message: END\n"
+        )
+        self.assertEqual(runner.tex_event_transcript(stderr).splitlines(),
+                         ["File: article.cls", "END"])
+        self.assertEqual(runner.tex_event_transcript(stderr, include_input=True).splitlines(),
+                         ["(./article.cls", "File: article.cls", "END"])
+        self.assertEqual(
+            runner.tex_event_transcript(stderr, include_input=True, include_diagnostic_errors=True).splitlines(),
+            ["(./article.cls", "File: article.cls", "! LaTeX Error: Bad.",
+             "For immediate help type H <return>.", "l.4 \\bad", "END"])
+
+    def test_l3build_support_staging_copies_reviewed_install_files_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime, workspace = root / "runtime", root / "workspace"
+            for directory, files in {
+                "base": {"article.cls": "base-class", "hyphen.cfg": "patterns",
+                         "article.dtx": "source", "notes.txt": "skip"},
+                "firstaid": {"latex2e-first-aid-for-external-files.ltx": "firstaid",
+                             "firstaid.dtx": "skip"},
+                "expl3": {"expl3.sty": "expl3", "l3names.def": "names",
+                          "l3backend-pdftex.def": "backend", "l3doc.cls": "docclass",
+                          "expl3.dtx": "skip"},
+            }.items():
+                (runtime / directory).mkdir(parents=True)
+                for name, content in files.items():
+                    (runtime / directory / name).write_text(content)
+            workspace.mkdir()
+            (workspace / "hyphen.cfg").write_text("preserved support")
+            base = types.SimpleNamespace(suite=runner.Latex2eSuite("base", {}), runtime=runtime)
+            runner.Latex2eRuntime.stage_workspace(base, workspace)
+            self.assertEqual((workspace / "hyphen.cfg").read_text(), "preserved support")
+            self.assertEqual((workspace / "article.cls").read_text(), "base-class")
+            self.assertEqual((workspace / "latex2e-first-aid-for-external-files.ltx").read_text(), "firstaid")
+            self.assertFalse((workspace / "article.dtx").exists())
+            self.assertFalse((workspace / "notes.txt").exists())
+            l3_workspace = root / "l3workspace"
+            l3_workspace.mkdir()
+            l3 = types.SimpleNamespace(
+                suite=runner.Latex2eSuite("l3kernel", {}, upstream="latex3", checkruns=1), runtime=runtime)
+            runner.Latex2eRuntime.stage_workspace(l3, l3_workspace)
+            for name in ("expl3.sty", "l3names.def", "l3backend-pdftex.def", "l3doc.cls"):
+                self.assertTrue((l3_workspace / name).is_file())
+            self.assertFalse((l3_workspace / "expl3.dtx").exists())
+            self.assertFalse((l3_workspace / "article.cls").exists())
+
+    def test_l3build_diagnostic_exit_modes_are_explicit(self):
+        for diagnostics, exit_code, matches in [
+            (False, 0, True), (False, 1, False), (True, 1, True), (True, 0, False),
+        ]:
+            with self.subTest(diagnostics=diagnostics, exit_code=exit_code):
+                self.assertEqual(runner.l3build_exit_matches(exit_code, diagnostics), matches)
+
+    def test_l3build_review_rejects_unreviewed_protocol_modes_and_outputs(self):
+        profile = "l3build-latex3-format"
+        suite = runner.LATEX2E_SUITES[profile]
+        source = "l3kernel/testfiles/m3clist006.lvt"
+        review = suite.cases["m3clist006.lvt"]
+        base = {
+            "id": "reviewed-case", "profile": profile, "upstream": suite.upstream,
+            "catalogEntry": True, "adapted": True, "sourcePath": source,
+            "path": "target/conformance/upstream/latex3/" + source,
+            "expectedfile": "target/conformance/upstream/latex3/l3kernel/testfiles/m3clist006.tlg",
+            "expectedSha256": "0" * 64,
+            "l3build": {"checkruns": suite.checkruns, "configuration": suite.configuration},
+            "managed_outputs": list(review.managed_outputs),
+        }
+        args = argparse.Namespace(binary=Path(sys.executable), include_dir=[], timeout=1,
+                                  reference=True, texmf_root=Path("."))
+        result = {"id": base["id"]}
+        for field, value, message in [
+            ("typeset", True, "replay mode"),
+            ("diagnostics", True, "diagnostic-exit mode"),
+        ]:
+            case = copy.deepcopy(base)
+            case["l3build"][field] = value
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, message):
+                runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
+        case = copy.deepcopy(base)
+        case["managed_outputs"] = []
+        with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(runner.ContractError, "managed output grants"):
+            runner.execute_l3build_latex2e(case, args, Path(temporary), result, {})
 
     def test_document_tokens_cannot_be_semantic_pass(self):
         allowed = 'Space 1..2 expansion=None\nControl("par") 2..3 expansion=None\nCharacter(\'{\', BeginGroup) 3..4 expansion=None\n'

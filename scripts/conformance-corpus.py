@@ -32,9 +32,10 @@ class CorpusError(Exception):
     pass
 
 
-def write_json(path, value):
+def write_json(path, value, newline=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    with path.open("w", encoding="utf-8", newline=newline) as stream:
+        stream.write(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
 
 def contained(root, relative):
@@ -157,6 +158,11 @@ def repository(item, records, create=False):
         path.mkdir(parents=True)
         git(["init", "--quiet"], path, records, "init")
         git(["remote", "add", "origin", item["remote"]], path, records, "add-origin")
+        # Pin the checkout line endings explicitly: the catalog hashes and
+        # byte counts are defined on the Windows-autocrlf form, with each
+        # upstream repository's .gitattributes deciding which files stay LF.
+        git(["config", "core.autocrlf", "true"], path, records, "autocrlf")
+        git(["config", "core.safecrlf", "false"], path, records, "safecrlf")
     if not (path / ".git").is_dir() or (path / ".git").resolve().parent != path:
         raise CorpusError(f"cache must be its own ordinary Git checkout: {path}")
     top = Path(git(["rev-parse", "--show-toplevel"], path, records, "toplevel")).resolve()
@@ -235,7 +241,7 @@ def configuration_paths(directory, cache):
         parent = parent.parent
     files = {candidate for candidate in (cache / "build.lua", cache / "build-config.lua", module / "build.lua") if candidate.is_file()}
     files.update(candidate for candidate in module.glob("config*.lua") if candidate.is_file())
-    return module, sorted(files)
+    return module, sorted(files, key=lambda path: path.as_posix().lower())
 
 
 def case_id(upstream, path):
@@ -291,7 +297,8 @@ def add_latex2e_adapter(result, cache):
                      tree_metadata(cache / "required/firstaid", "firstaid"),
                      tree_metadata(cache / "texmf/tex/latex/l3kernel", "expl3"),
                      tree_metadata(cache / "texmf/tex/generic/unicode-data", "unicode"),
-                     tree_metadata(cache / "support", "job-support", ("test2e.tex", "regression-test.tex", "regression-test.cfg")),
+                     tree_metadata(cache / "support", "job-support",
+                                   ("*.cfg", "*.sty", "*.tex", "*.fd", "*.lua", "*.txt", "*.icc", "*.mkii")),
                      tree_metadata(cache / "base/testfiles/helpers", "job-support"),
                      tree_metadata(cache, "provenance", ("build-config.lua", "LICENSE")),
                      tree_metadata(CACHE / "l3build", "normalizer", ("l3build-check.lua", "l3build-async.lua", "l3build-variables.lua", "LICENSE"))]
@@ -307,6 +314,8 @@ def add_latex2e_adapter(result, cache):
             result["adapter"]["managed_outputs"] = list(review.managed_outputs)
         if review.typeset:
             result["adapter"]["l3build"]["typeset"] = True
+        if review.diagnostics:
+            result["adapter"]["l3build"]["diagnostics"] = True
         result["configuration"]["resolution"] = f"{resolution}; other configurations remain inventory-only"
         return
 
@@ -457,7 +466,7 @@ def inventory(items, records, output):
     result = {"version": 1, "lockSha256": lock_digest, "upstreams": upstreams,
               "configurations": [configs[key] for key in sorted(configs)], "cases": cases,
               "scope": "Pinned input inventory and explicit adapters; discovered or unadapted inputs are not compatibility passes"}
-    write_json(output, result)
+    write_json(output, result, newline="\r\n")
     print(f"WROTE {relative(output)}: {len(cases)} cases, {sum('adapter' in case for case in cases)} explicit adapters", flush=True)
     return result
 

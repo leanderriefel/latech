@@ -33,6 +33,20 @@ LATEX2E_ENVIRONMENT = {"max_print_line": "9999", "error_line": "79", "half_error
 class Latex2eCase(NamedTuple):
     managed_outputs: tuple[str, ...] = ()
     typeset: bool = False
+    diagnostics: bool = False
+
+
+BASE_INSTALL_PATTERNS = (
+    "*.cfg", "*.clo", "*.cls", "*.def", "*.dfu", "*.fd", "*.ltx", "*.lua", "*.sty",
+    "checkencodingsubset.tex", "docstrip.tex", "idx.tex", "lablst.tex", "lppl.tex",
+    "ltluatex.tex", "ltxcheck.tex", "nfssfont.tex", "sample2e.tex", "small2e.tex",
+    "testpage.tex", "glyphtounicode-cmex.tex",
+)
+FIRSTAID_INSTALL_PATTERNS = ("*.ltx", "*.sty", "*.tex")
+L3KERNEL_TEST_PATTERNS = (
+    "expl3.lua", "expl3.ltx", "*.cls", "*.sty", "*.tex",
+    "l3backend-*.def", "l3debug.def", "l3str-*.def", "l3backend*.lua", "l3names.def",
+)
 
 
 class Latex2ePackage(NamedTuple):
@@ -83,6 +97,49 @@ LATEX2E_SUITES = {
         "tlb2048.lvt": Latex2eCase(),
         "tlb4065.lvt": Latex2eCase(("tlb4065.aux",), typeset=True),
         "tlb4393.lvt": Latex2eCase(),
+        "github-0041.lvt": Latex2eCase(diagnostics=True),
+        "github-0043.lvt": Latex2eCase(),
+        "github-0085-1.lvt": Latex2eCase(),
+        "github-0085-2.lvt": Latex2eCase(),
+        "github-0109.lvt": Latex2eCase(),
+        "github-0109b.lvt": Latex2eCase(),
+        "github-0264.lvt": Latex2eCase(diagnostics=True),
+        "github-0479b.lvt": Latex2eCase(diagnostics=True),
+        "github-0513.lvt": Latex2eCase(),
+        "github-0580.lvt": Latex2eCase(),
+        "github-0613.lvt": Latex2eCase(),
+        "github-0645.lvt": Latex2eCase(),
+        "github-0870.lvt": Latex2eCase(),
+        "github-0932b.lvt": Latex2eCase(),
+        "github-1041.lvt": Latex2eCase(diagnostics=True),
+        "github-1185.lvt": Latex2eCase(diagnostics=True),
+        "github-1336.lvt": Latex2eCase(),
+        "github-1413.lvt": Latex2eCase(),
+        "github-robust-0123b.lvt": Latex2eCase(),
+        "tlb-article-0000.lvt": Latex2eCase(),
+        "tlb-callbacks-001.lvt": Latex2eCase(),
+        "tlb-callbacks-002.lvt": Latex2eCase(),
+        "tlb-ealloc-001.lvt": Latex2eCase(diagnostics=True),
+        "tlb-ealloc-004.lvt": Latex2eCase(diagnostics=True),
+        "tlb-extraprimitives-001.lvt": Latex2eCase(),
+        "tlb-ifundefined-2017.lvt": Latex2eCase(),
+        "tlb-isodate-001.lvt": Latex2eCase(),
+        "tlb-option-space-002.lvt": Latex2eCase(),
+        "tlb-remreset-002.lvt": Latex2eCase(diagnostics=True),
+        "tlb-remreset-003.lvt": Latex2eCase(diagnostics=True),
+        "tlb-remreset-004.lvt": Latex2eCase(diagnostics=True),
+        "tlb-rollback-001.lvt": Latex2eCase(diagnostics=True),
+        "tlb-rollback-002.lvt": Latex2eCase(),
+        "tlb-umath-001.lvt": Latex2eCase(),
+        "tlb0203.lvt": Latex2eCase(),
+        "tlb0372.lvt": Latex2eCase(diagnostics=True),
+        "tlb1026.lvt": Latex2eCase(diagnostics=True),
+        "tlb1634.lvt": Latex2eCase(diagnostics=True),
+        "tlb1873.lvt": Latex2eCase(),
+        "tlb2054.lvt": Latex2eCase(diagnostics=True),
+        "tlb3975.lvt": Latex2eCase(),
+        "vlatex07.lvt": Latex2eCase(typeset=True),
+        "vtl2e07.lvt": Latex2eCase(typeset=True),
     }),
     "l3build-latex2e-amsmath": Latex2eSuite("required/amsmath", {
         "github-0793.lvt": Latex2eCase(("github-0793.aux",), typeset=True),
@@ -104,6 +161,82 @@ LATEX2E_SUITES = {
         "m3seq009.lvt": Latex2eCase(("m3seq009.aux",)),
         "m3str002.lvt": Latex2eCase(),
         "m3tl014.lvt": Latex2eCase(),
+        "m3basics003.lvt": Latex2eCase(diagnostics=True),
+        "m3basics004.lvt": Latex2eCase(diagnostics=True),
+        "m3box003.lvt": Latex2eCase(("m3box003.aux",), diagnostics=True),
+        "m3box004.lvt": Latex2eCase(("m3box004.aux",), diagnostics=True),
+        "m3cctab001.lvt": Latex2eCase(),
+        "m3clist003.lvt": Latex2eCase(("m3clist003.aux",)),
+        "m3clist004.lvt": Latex2eCase(("m3clist004.aux",)),
+        "m3clist005.lvt": Latex2eCase(("m3clist005.aux",)),
+        "m3coffins002.lvt": Latex2eCase(("m3coffins002.aux",), diagnostics=True),
+        "m3debug001.lvt": Latex2eCase(("m3debug001.aux",), diagnostics=True),
+        "m3expan003.lvt": Latex2eCase(diagnostics=True),
+        "m3file003.lvt": Latex2eCase(),
+        "m3fp-basics001.lvt": Latex2eCase(("m3fp-basics001.aux",), diagnostics=True),
+        "m3fp-basics002.lvt": Latex2eCase(("m3fp-basics002.aux",), diagnostics=True),
+        "m3fp-basics003.lvt": Latex2eCase(("m3fp-basics003.aux",), diagnostics=True),
+        "m3fp-basics004.lvt": Latex2eCase(("m3fp-basics004.aux",), diagnostics=True),
+        "m3fp-convert001.lvt": Latex2eCase(("m3fp-convert001.aux",), diagnostics=True),
+        "m3fp-convert002.lvt": Latex2eCase(("m3fp-convert002.aux",)),
+        "m3fp-round001.lvt": Latex2eCase(("m3fp-round001.aux",)),
+        "m3fp-trig002.lvt": Latex2eCase(("m3fp-trig002.aux",), diagnostics=True),
+        "m3fp-trig003.lvt": Latex2eCase(("m3fp-trig003.aux",), diagnostics=True),
+        "m3fp-trig004.lvt": Latex2eCase(("m3fp-trig004.aux",), diagnostics=True),
+        "m3fp002.lvt": Latex2eCase(("m3fp002.aux",), diagnostics=True),
+        "m3ior003.lvt": Latex2eCase(("m3ior003.aux",), diagnostics=True),
+        "m3keys004.lvt": Latex2eCase(("m3keys004.aux",), diagnostics=True),
+        "m3keys005.lvt": Latex2eCase(("m3keys005.aux",), diagnostics=True),
+        "m3keyval001.lvt": Latex2eCase(("m3keyval001.aux",), diagnostics=True),
+        "m3keyval002.lvt": Latex2eCase(("m3keyval002.aux",), diagnostics=True),
+        "m3keyval003.lvt": Latex2eCase(("m3keyval003.aux",), diagnostics=True),
+        "m3keyval004.lvt": Latex2eCase(("m3keyval004.aux",)),
+        "m3legacy001.lvt": Latex2eCase(("m3legacy001.aux",)),
+        "m3msg001.lvt": Latex2eCase(("m3msg001.aux",), diagnostics=True),
+        "m3msg002.lvt": Latex2eCase(("m3msg002.aux",), diagnostics=True),
+        "m3prg003.lvt": Latex2eCase(("m3prg003.aux",), diagnostics=True),
+        "m3prg004.lvt": Latex2eCase(("m3prg004.aux",)),
+        "m3prop001.lvt": Latex2eCase(("m3prop001.aux",)),
+        "m3prop002.lvt": Latex2eCase(("m3prop002.aux",)),
+        "m3prop003.lvt": Latex2eCase(("m3prop003.aux",)),
+        "m3prop004.lvt": Latex2eCase(("m3prop004.aux",)),
+        "m3prop005.lvt": Latex2eCase(("m3prop005.aux",), diagnostics=True),
+        "m3regex003.lvt": Latex2eCase(("m3regex003.aux",), diagnostics=True),
+        "m3regex011.lvt": Latex2eCase(diagnostics=True),
+        "m3seq002.lvt": Latex2eCase(("m3seq002.aux",), diagnostics=True),
+        "m3seq003.lvt": Latex2eCase(("m3seq003.aux",)),
+        "m3seq004.lvt": Latex2eCase(("m3seq004.aux",)),
+        "m3seq006.lvt": Latex2eCase(("m3seq006.aux",)),
+        "m3seq007.lvt": Latex2eCase(("m3seq007.aux",)),
+        "m3seq008.lvt": Latex2eCase(("m3seq008.aux",)),
+        "m3skip004.lvt": Latex2eCase(("m3skip004.aux",), diagnostics=True),
+        "m3skip006.lvt": Latex2eCase(("m3skip006.aux",), diagnostics=True),
+        "m3sort002.lvt": Latex2eCase(("m3sort002.aux",)),
+        "m3str-convert003.lvt": Latex2eCase(("m3str-convert003.aux",)),
+        "m3str-convert005.lvt": Latex2eCase(("m3str-convert005.aux",)),
+        "m3str-convert006.lvt": Latex2eCase(("m3str-convert006.aux",)),
+        "m3str-format001.lvt": Latex2eCase(("m3str-format001.aux",), diagnostics=True),
+        "m3str001.lvt": Latex2eCase(("m3str001.aux",)),
+        "m3str004.lvt": Latex2eCase(("m3str004.aux",)),
+        "m3text-utils001.lvt": Latex2eCase(diagnostics=True),
+        "m3text004.lvt": Latex2eCase(),
+        "m3text006.lvt": Latex2eCase(),
+        "m3text007.lvt": Latex2eCase(),
+        "m3tl-build001.lvt": Latex2eCase(("m3tl-build001.aux",), diagnostics=True),
+        "m3tl002.lvt": Latex2eCase(("m3tl002.aux",)),
+        "m3tl003.lvt": Latex2eCase(("m3tl003.aux",)),
+        "m3tl004.lvt": Latex2eCase(("m3tl004.aux",)),
+        "m3tl006.lvt": Latex2eCase(("m3tl006.aux",)),
+        "m3tl007.lvt": Latex2eCase(("m3tl007.aux",)),
+        "m3tl008.lvt": Latex2eCase(("m3tl008.aux",)),
+        "m3tl009.lvt": Latex2eCase(("m3tl009.aux",)),
+        "m3tl010.lvt": Latex2eCase(),
+        "m3tl011.lvt": Latex2eCase(("m3tl011.aux",)),
+        "m3tl015.lvt": Latex2eCase(("m3tl015.aux",), diagnostics=True),
+        "m3token002.lvt": Latex2eCase(("m3token002.aux",), diagnostics=True),
+        "m3token003.lvt": Latex2eCase(("m3token003.aux",)),
+        "m3token005.lvt": Latex2eCase(("m3token005.aux",)),
+        "m3unicode001.lvt": Latex2eCase(("m3unicode001.aux",)),
     }, upstream="latex3", checkruns=1),
 }
 PROFILES = {"native-pdf", "source-initex", "source-format", "l3build-plain", *LATEX2E_SUITES}
@@ -504,6 +637,10 @@ def process_limit(process):
     return None
 
 
+def l3build_exit_matches(exit_code, diagnostics):
+    return exit_code != 0 if diagnostics else exit_code == 0
+
+
 def png_ink(path):
     """Count nonwhite pixels in noninterlaced 8-bit renderer PNGs using stdlib."""
     data = path.read_bytes()
@@ -587,11 +724,13 @@ def residual_tokens(stdout):
     return residual
 
 
-def tex_event_transcript(stderr, *, include_diagnostic_errors=False):
+def tex_event_transcript(stderr, *, include_diagnostic_errors=False, include_input=False):
     """Remove CLI diagnostic envelopes without changing TeX event contents."""
     lines = []
     active = False
     event = r"warning: TeX (?:message|write|diagnostic)(?: \(log\))?"
+    if include_input:
+        event += r"|warning: TeX input"
     if include_diagnostic_errors:
         event += r"|error: TeX diagnostic"
     envelope = re.compile(rf"(?:.+:[0-9]+:[0-9]+: )?(?:{event}): (.*)")
@@ -850,6 +989,25 @@ class Latex2eRuntime:
                                     TFMFONTS=os.pathsep.join(map(str, metrics)))
         self.roots = roots
 
+    def stage_workspace(self, workspace):
+        """Mirror the reviewed l3build checkinit copies from unpacked install files."""
+        if self.suite.upstream == "latex3":
+            copies = ((self.runtime / "expl3", L3KERNEL_TEST_PATTERNS),)
+        else:
+            copies = ((self.runtime / "base", BASE_INSTALL_PATTERNS),
+                      (self.runtime / "firstaid", FIRSTAID_INSTALL_PATTERNS))
+        for root, patterns in copies:
+            for pattern in patterns:
+                for path in sorted(root.glob(pattern)):
+                    if not path.is_file():
+                        continue
+                    destination = workspace / path.name
+                    if destination.exists():
+                        continue
+                    shutil.copyfile(path, destination)
+                    if hashlib.sha256(destination.read_bytes()).hexdigest() != hashlib.sha256(path.read_bytes()).hexdigest():
+                        raise ContractError("staged test support bytes changed during copy")
+
     def prepare(self, trees):
         self.runtime.mkdir(parents=True)
         evidence = {"runtimeManifest": str(self.runtime / "inputs.json"), "processes": []}
@@ -965,6 +1123,8 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
         raise ContractError("pinned LaTeX2e case has different managed output grants than its review")
     if config.get("typeset", False) is not review.typeset:
         raise ContractError("pinned LaTeX2e case has a different replay mode than its review")
+    if config.get("diagnostics", False) is not review.diagnostics:
+        raise ContractError("pinned LaTeX2e case has a different diagnostic-exit mode than its review")
     pinned_source = Path("target/conformance/upstream") / suite.upstream / source_path
     if (Path(case["path"]) != pinned_source
             or Path(case["expectedfile"]) not in (pinned_source.with_suffix(".tlg"), pinned_source.with_suffix(".pdftex.tlg"))):
@@ -1008,7 +1168,8 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
                          "scope": "complete normalized source-event transcript under pinned real kernel; no PDF contract",
                          "sourceSha256": case["sha256"], "baselineSha256": case["expectedSha256"],
                          "runtimeManifest": setup["runtimeManifest"],
-                         "managedOutputs": list(review.managed_outputs), "typeset": review.typeset}
+                         "managedOutputs": list(review.managed_outputs), "typeset": review.typeset,
+                         "diagnostics": review.diagnostics}
     processes = []
     result["upstreamRuntime"] = {"setup": str(runtime.report), "reusedSetup": reused, "processes": processes}
     if setup["status"] != "PASS":
@@ -1044,6 +1205,7 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
             if staged_package.exists():
                 raise ContractError(f"pinned package file collides with job support: {package_file.name}")
             shutil.copyfile(package_file, staged_package)
+        runtime.stage_workspace(workspace)
         staged = workspace / pinned_source.name
         if staged.exists():
             raise ContractError(f"pinned job support already contains the case input: {pinned_source.name}")
@@ -1061,19 +1223,21 @@ def execute_l3build_latex2e(case, args, directory, result, latex_runtimes):
                 command = [programs["pdftex"], "-fmt=" + str(runtime.reference_format), "-translate-file", "./ascii.tcx",
                            "-interaction=nonstopmode", "-no-shell-escape", "-jobname=" + pinned_source.stem, "\\input " + pinned_source.name]
             else:
+                interaction = ["--interaction=nonstopmode"] if review.diagnostics else []
                 command = [str(args.binary), "run-format", "--format", str(runtime.native_format),
-                           str(staged), *runtime.native_options, *job_options]
+                           str(staged), *interaction, *runtime.native_options, *job_options]
             process = run(command, workspace, label, runtime.tex_environment if role == "reference" else None)
             exits.append(process["exit"])
             if process_limit(process):
                 return dict(result, status=process_limit(process), reason=f"{role} pass {iteration} exceeded its process bound")
             raw = directory / (label + ".events.log")
             if role == "native":
-                raw.write_text(tex_event_transcript(process["stderr"]) + "\n", encoding="utf-8")
+                raw.write_text(tex_event_transcript(process["stderr"], include_diagnostic_errors=review.diagnostics,
+                                                    include_input=True) + "\n", encoding="utf-8")
             elif reference_log.is_file():
                 shutil.copyfile(reference_log, raw)
             text = raw.read_text(encoding="utf-8", errors="replace") if raw.is_file() else ""
-            if process["exit"] != 0 or not complete(text):
+            if not l3build_exit_matches(process["exit"], review.diagnostics) or not complete(text):
                 gap = role == "native" and re.search(r"unsupported|not (?:yet )?implemented|unavailable", process["stderr"], re.I)
                 return dict(result, status="UNSUPPORTED" if gap else "FAIL", reason=f"{role} pass {iteration} failed or did not complete its exact upstream frame")
             normalizer_process, actual = normalize(raw, label, exits)
