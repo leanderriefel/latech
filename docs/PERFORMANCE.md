@@ -6,6 +6,27 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Incremental LSP syntax reuse on 2026-12-17
+
+The LSP now reuses raw syntax when an edit preserves token/node boundaries,
+shifting spans with checked arithmetic, refreshing semantic analysis and
+falling back to full parsing whenever equivalence cannot be established. The
+accepted change is `4a2623b`, merged as `65b9141`.
+
+Pinned alternating release pairs against `bfbafbf` measured character-edit to
+diagnostics: mixed 301 kB 15.11→9.13 ms (9/9), expanded paper 8.71→6.73 ms
+(8/9) and 5,000-citation project 4.01→2.94 ms (9/9); a 15-pair confirmation
+measured direct reparse 8.22→2.77 ms (15/15) and 68-word batch 14.53→9.15 ms
+(15/15). Whole-line edits and both TeX package fixtures fell back to full
+parsing; broad replacement batches that forced fallback were 5.2% slower in a
+confirmation, and semantic-token/symbol requests showed no consistent gain.
+All 400,000 randomized comparisons and 16,904 corpus edit comparisons matched
+fresh parsing, all 8,544 audit files/45 reproducers retained identical CLI
+outcomes, 5,004 ordered differential response bodies matched, and 253
+workspace tests/7 LSP frontend contracts/formatting/strict Clippy/smoke/
+verifier passed. Citation extraction and symbol analysis remain the largest
+measured costs.
+
 ## WASM first-request compilation and allocation reduction on 2026-12-17
 
 Lazy WASM first-request code and name-list allocations were reduced without
