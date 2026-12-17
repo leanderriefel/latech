@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Local provider path resolution and input reads on 2026-12-17
+
+The Linux local provider now avoids redundant path-walk canonicalization for
+candidates already confirmed absent and reuses bounded read buffers, with no
+persistent resolution cache. The accepted change is `bd4c769`, merged as
+`7386ba3`.
+
+Eleven alternating pinned release pairs measured isolated provider wall
+245.41→177.26 ms (11/11, -30.48%) and CPU 244.55→176.47 ms (11/11); missing
+inputs 11.10→2.62 ms, indexed tree 27.29→19.02 ms, staged inputs 33.02→8.77 ms
+and journal replay 66.53→55.21 ms all improved 10–11/11. Whole-document wall
+remained inconclusive (rain-gauge 907.73→914.49 ms 3/6; research-paper
+1837.78→1812.81 ms 4/6; charging-slides 3628→3626 ms 2/6; thermal-ring
+1895→1872 ms 4/6). Charging-slides reduced `readlink` calls 23,260→17,613 and
+reads 3,088→1,495 with identical bytes/open order; thermal-ring added 64
+`statx` calls. Token execution remains the main limiter; warm preamble replay
+is 0.094–0.214% of whole-build time. All 209 workspace tests, formatting,
+strict Clippy, debug/release builds, smoke/conformance verifier, four PDF/AUX
+outputs and 11 rendered pages matched. Linux x86-64 only was measured.
+
 ## CFF font parsing and Type 2 charstring decoding on 2026-12-17
 
 CFF INDEX/DICT and Type 2 charstring decoding now use single-pass INDEX
