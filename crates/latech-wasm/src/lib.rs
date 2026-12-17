@@ -381,12 +381,34 @@ pub extern "C" fn latech_execute_analysis_v1() -> u32 {
     }))
 }
 
+/// Extends analysis_v1 with a binary suffix of diagnostic locations, symbol
+/// rows and the symbol count. Each location is a byte span and two UTF-16
+/// positions (line, character). Symbols add kind/name indices, scope, target
+/// and level. Missing ranges and targets use u32::MAX. Pass the previous
+/// mathCommands length on this instance to receive an empty array in its place.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_analysis_v2(known_commands: usize) -> u32 {
+    execute(Some(&mut CompactResponse {
+        abi: CompactAbi::AnalysisV2 { known_commands },
+        ..Default::default()
+    }))
+}
+
 /// Like source_v1 for compilePdf, with source tuples and flat expansion rows for origins in the
 /// main source. The two origins carry expansion ID and span, followed by name.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_pdf_v1(known_names: usize) -> usize {
     execute_compact(CompactAbi::Pdf, known_names)
+}
+
+/// Like pdf_v1. A numeric expansion repeats the preceding main-source
+/// expansion with the same call width and a new call start byte.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_pdf_v2(known_names: usize) -> usize {
+    execute_compact(CompactAbi::PdfV2(None), known_names)
 }
 
 fn execute_compact(abi: CompactAbi, known_names: usize) -> usize {
@@ -461,8 +483,8 @@ fn execute(compact: Option<&mut CompactResponse>) -> u32 {
         }
         let bytes = source_input.as_ref().map(|upload| upload.bytes.as_slice());
         let mut compact = compact.filter(|c| match c.abi {
-            CompactAbi::Analysis => operation == "analyze",
-            CompactAbi::Pdf => operation == "compilePdf",
+            CompactAbi::Analysis | CompactAbi::AnalysisV2 { .. } => operation == "analyze",
+            CompactAbi::Pdf | CompactAbi::PdfV2(_) => operation == "compilePdf",
             CompactAbi::Math => matches!(operation, "renderMath" | "rasterizeMath"),
             CompactAbi::Source => matches!(operation, "compilePdf" | "analyze"),
         });
@@ -1033,7 +1055,7 @@ fn map_json_with_indexes<'a>(
                 };
                 let mut pdf = compact
                     .as_deref_mut()
-                    .filter(|c| matches!(c.abi, CompactAbi::Pdf));
+                    .filter(|c| matches!(c.abi, CompactAbi::Pdf | CompactAbi::PdfV2(_)));
                 let included = match (file.included_from, pdf.as_deref_mut()) {
                     (Some(point), Some(response)) => response.origin(map, point)?,
                     (Some(point), None) => origin(point)?,
@@ -1081,7 +1103,10 @@ fn map_json_with_indexes<'a>(
             if include_expansions {
                 array(map.expansions.iter().map(|trace| {
                     if let Some(response) = compact.as_deref_mut()
-                        && matches!(response.abi, CompactAbi::Source | CompactAbi::Pdf)
+                        && matches!(
+                            response.abi,
+                            CompactAbi::Source | CompactAbi::Pdf | CompactAbi::PdfV2(_)
+                        )
                     {
                         return response.expansion(map, trace);
                     }
@@ -1337,7 +1362,11 @@ enum CompactAbi {
     Math,
     Source,
     Pdf,
+    PdfV2(Option<latech_core::ExpansionTrace>),
     Analysis,
+    AnalysisV2 {
+        known_commands: usize,
+    },
 }
 
 #[derive(Default)]
@@ -1414,7 +1443,7 @@ impl CompactResponse {
         map: &SourceMap,
         trace: latech_core::ExpansionTrace,
     ) -> JsonResult<Value> {
-        if matches!(self.abi, CompactAbi::Pdf)
+        if matches!(self.abi, CompactAbi::Pdf | CompactAbi::PdfV2(_))
             && let Some(main) = map.sources.get(map.main_source)
             && [trace.call, trace.definition].iter().all(|point| {
                 map.locate(point.span)
@@ -1431,6 +1460,9 @@ impl CompactResponse {
                 }
             };
             return self.main_expansion(trace, path_bytes);
+        }
+        if let CompactAbi::PdfV2(previous) = &mut self.abi {
+            *previous = None;
         }
         let call = self.origin(map, trace.call)?;
         let definition = self.origin(map, trace.definition)?;
@@ -1467,6 +1499,24 @@ impl CompactResponse {
         }
         let origin_nodes = 1 + 4 * 2 + 2 * SPAN_MEMBERS;
         self.omitted_nodes += 3 + 2 * (origin_nodes - 3);
+        if let CompactAbi::PdfV2(previous) = &mut self.abi
+            && let Some(last) = previous.replace(trace)
+            && last.name == trace.name
+            && last.definition == definition
+            && last.call.expansion == call.expansion
+            && last.call.span.end - last.call.span.start == call.span.end - call.span.start
+        {
+            let digits = |n: u32| decimal_digits(n as usize);
+            self.omitted_bytes += "[,,,,,,]".len()
+                + call.expansion.map_or("null".len(), digits)
+                + decimal_digits(call.span.end)
+                + definition.expansion.map_or("null".len(), digits)
+                + decimal_digits(definition.span.start)
+                + decimal_digits(definition.span.end)
+                + digits(trace.name);
+            self.omitted_nodes += 7;
+            return Ok(call.span.start.into());
+        }
         array([
             Ok(call.expansion.into()),
             Ok(call.span.start.into()),
@@ -2055,7 +2105,12 @@ fn packed_syntax(
     } else {
         0
     };
-    let bytes = 4 * (1 + tree.nodes.len() * 7 + children + token_words);
+    let metadata_words = if matches!(charge.abi, CompactAbi::AnalysisV2 { .. }) {
+        6 * tree.diagnostics.len() + 11 * tree.symbols.len() + 1
+    } else {
+        0
+    };
+    let bytes = 4 * (1 + tree.nodes.len() * 7 + children + token_words + metadata_words);
     if bytes > MAX_OUTPUT {
         return Err(JsonError {
             kind: JsonErrorKind::OutputLimit,
@@ -2165,6 +2220,99 @@ fn syntax_json(
     Ok((nodes, tokens))
 }
 
+fn command_charge() -> JsonResult<(usize, usize)> {
+    let commands = array(math_commands().map(string))?;
+    let bytes = latech_json::serialize(&commands, OutputLimit::default())?;
+    Ok((math_commands().count(), bytes.len() - 2))
+}
+
+fn analysis_commands(response: &mut CompactResponse, known: usize) -> JsonResult<Value> {
+    if known != 0 {
+        thread_local! {
+            static COMMANDS: Option<(usize, usize)> = command_charge().ok();
+        }
+        if let Some((count, bytes)) = COMMANDS.with(|commands| *commands)
+            && known == count
+        {
+            response.omitted_bytes += bytes;
+            response.omitted_nodes += count;
+            return Ok(Value::Array(Vec::new()));
+        }
+    }
+    array(math_commands().map(string))
+}
+
+fn packed_location(
+    index: &LineIndex<'_>,
+    span: Span,
+    word: &mut impl FnMut(usize),
+    charge: &mut CompactResponse,
+) {
+    word(span.start);
+    word(span.end);
+    charge.omitted_bytes += span_bytes(span.start, span.end);
+    charge.omitted_nodes += 1 + SPAN_MEMBERS;
+    if let (Some(start), Some(end)) = (index.position(span.start), index.position(span.end)) {
+        charge.omitted_bytes += r#"{"end":,"start":}"#.len();
+        charge.omitted_nodes += 1 + 2;
+        for point in [start, end] {
+            word(point.line as usize);
+            word(point.character as usize);
+            charge.omitted_bytes += r#"{"character":,"line":}"#.len()
+                + decimal_digits(point.line as usize)
+                + decimal_digits(point.character as usize);
+            charge.omitted_nodes += 1 + 2 * 2;
+        }
+    } else {
+        for _ in 0..4 {
+            word(usize::MAX);
+        }
+        charge.omitted_bytes += "null".len();
+        charge.omitted_nodes += 1;
+    }
+}
+
+fn packed_metadata(
+    tree: &latech_core::SyntaxTree,
+    index: &LineIndex<'_>,
+    charge: &mut CompactResponse,
+    binary: &mut Vec<u8>,
+) -> JsonResult<(Value, Value)> {
+    let mut word = |n: usize| binary.extend_from_slice(&(n as u32).to_le_bytes());
+    let diagnostics = array(tree.diagnostics.iter().map(|diagnostic| {
+        packed_location(index, diagnostic.span, &mut word, charge);
+        charge.omitted_bytes +=
+            r#"{"code":,"message":,"range":,"severity":,"span":}"#.len() - "[,,]".len();
+        charge.omitted_nodes += 5;
+        let severity = match diagnostic.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        array([
+            string(severity),
+            string(diagnostic.code),
+            string(&diagnostic.message),
+        ])
+    }))?;
+    let mut symbols = SyntaxLabels::new();
+    for symbol in &tree.symbols {
+        packed_location(index, symbol.span, &mut word, charge);
+        word(symbols.kind(&symbol.kind, charge)?);
+        word(symbols.insert(string(&symbol.name)?)?);
+        word(symbol.scope);
+        word(symbol.target.unwrap_or(usize::MAX));
+        word(symbol.level as usize);
+        charge.omitted_bytes +=
+            r#"{"kind":,"level":,"name":,"range":,"scope":,"span":,"target":}"#.len() - ",".len()
+                + decimal_digits(symbol.scope)
+                + symbol.target.map_or("null".len(), decimal_digits)
+                + decimal_digits(symbol.level as usize);
+        charge.omitted_nodes += 1 + 7 + 3;
+    }
+    word(tree.symbols.len());
+    Ok((diagnostics, Value::Array(symbols.labels)))
+}
+
 fn analyze_request(
     source: &str,
     include_tokens: bool,
@@ -2174,49 +2322,56 @@ fn analyze_request(
     let index = LineIndex::new(source);
     let mut tree = parse(source);
     lint.apply(&mut tree.diagnostics);
-    let (nodes, tokens, binary) = if let Some(response) = compact.as_deref_mut()
-        && matches!(response.abi, CompactAbi::Analysis)
-    {
+    let (nodes, tokens, mut binary) = if let Some(response) = compact.as_deref_mut()
+        && matches!(
+            response.abi,
+            CompactAbi::Analysis | CompactAbi::AnalysisV2 { .. }
+        ) {
         packed_syntax(&tree, include_tokens, response)?
     } else {
         let (nodes, tokens) = syntax_json(&tree, include_tokens, compact.as_deref_mut())?;
         (nodes, tokens, Vec::new())
     };
-    let mut packed = compact.filter(|c| matches!(c.abi, CompactAbi::Analysis));
+    let (commands, diagnostics, symbols) = if let Some(response) = compact.as_deref_mut()
+        && let CompactAbi::AnalysisV2 { known_commands } = response.abi
+    {
+        let commands = analysis_commands(response, known_commands)?;
+        let (diagnostics, symbols) = packed_metadata(&tree, &index, response, &mut binary)?;
+        (commands, diagnostics, symbols)
+    } else {
+        let mut packed = compact.filter(|c| matches!(c.abi, CompactAbi::Analysis));
+        let diagnostics = array(
+            tree.diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic_json(&index, diagnostic, packed.as_deref_mut())),
+        )?;
+        let symbols = array(tree.symbols.iter().map(|symbol| {
+            let range = wire_range(&index, symbol.span, packed.as_deref_mut())?;
+            wire_record(
+                packed.as_deref_mut(),
+                [
+                    (
+                        "kind",
+                        WireField::Value(Value::String(format!("{:?}", symbol.kind))),
+                    ),
+                    ("name", WireField::Value(string(&symbol.name)?)),
+                    ("span", WireField::Span(symbol.span)),
+                    ("range", WireField::Value(range)),
+                    ("scope", WireField::Value(symbol.scope.into())),
+                    ("target", WireField::Value(symbol.target.into())),
+                    ("level", WireField::Value(symbol.level.into())),
+                ],
+            )
+        }))?;
+        (array(math_commands().map(string))?, diagnostics, symbols)
+    };
     let mut result = fields([
         ("mode", string("raw-source")?),
         ("root", tree.root.into()),
-        ("mathCommands", array(math_commands().map(string))?),
+        ("mathCommands", commands),
         ("nodes", nodes),
-        (
-            "diagnostics",
-            array(
-                tree.diagnostics
-                    .iter()
-                    .map(|diagnostic| diagnostic_json(&index, diagnostic, packed.as_deref_mut())),
-            )?,
-        ),
-        (
-            "symbols",
-            array(tree.symbols.iter().map(|symbol| {
-                let range = wire_range(&index, symbol.span, packed.as_deref_mut())?;
-                wire_record(
-                    packed.as_deref_mut(),
-                    [
-                        (
-                            "kind",
-                            WireField::Value(Value::String(format!("{:?}", symbol.kind))),
-                        ),
-                        ("name", WireField::Value(string(&symbol.name)?)),
-                        ("span", WireField::Span(symbol.span)),
-                        ("range", WireField::Value(range)),
-                        ("scope", WireField::Value(symbol.scope.into())),
-                        ("target", WireField::Value(symbol.target.into())),
-                        ("level", WireField::Value(symbol.level.into())),
-                    ],
-                )
-            }))?,
-        ),
+        ("diagnostics", diagnostics),
+        ("symbols", symbols),
     ])?;
     if let Some(tokens) = tokens {
         result.insert("tokens".into(), tokens)?;
@@ -2268,7 +2423,15 @@ mod tests {
         ] {
             for tokens in [false, true] {
                 let full = analyze_request(source, tokens, LintPolicy::default(), None).unwrap();
-                for abi in [CompactAbi::Source, CompactAbi::Analysis] {
+                for abi in [
+                    CompactAbi::Source,
+                    CompactAbi::Analysis,
+                    CompactAbi::AnalysisV2 { known_commands: 0 },
+                    CompactAbi::AnalysisV2 { known_commands: 1 },
+                    CompactAbi::AnalysisV2 {
+                        known_commands: math_commands().count(),
+                    },
+                ] {
                     let mut response = CompactResponse {
                         abi,
                         ..Default::default()
@@ -2277,6 +2440,23 @@ mod tests {
                         analyze_request(source, tokens, LintPolicy::default(), Some(&mut response))
                             .unwrap();
                     assert_same_charge(&full.0, &compact.0, &response);
+                    let commands = |value: &Value| {
+                        value
+                            .get("result")
+                            .unwrap()
+                            .get("mathCommands")
+                            .unwrap()
+                            .as_array()
+                            .unwrap()
+                            .len()
+                    };
+                    if let CompactAbi::AnalysisV2 { known_commands } = response.abi {
+                        let count = commands(&full.0);
+                        assert_eq!(
+                            commands(&compact.0),
+                            if count == known_commands { 0 } else { count }
+                        );
+                    }
                 }
             }
         }
@@ -2284,8 +2464,7 @@ mod tests {
 
     #[test]
     fn source_tuples_charge_expansion_origins_with_and_without_name_reuse() {
-        let source =
-            r"\documentclass{article}\begin{document}\def\sample{abc}\sample\end{document}";
+        let source = r"\documentclass{article}\begin{document}\def\sample{abc}\sample\sample\sample\end{document}";
         let options = fields([("path", string("é-main.tex").unwrap())]).unwrap();
         let compile = |compact: Option<&mut CompactResponse>| {
             compile_request(source, &options, &[], compact)
@@ -2294,7 +2473,7 @@ mod tests {
                 .0
         };
         let full = compile(None);
-        for abi in [CompactAbi::Source, CompactAbi::Pdf] {
+        for abi in [CompactAbi::Source, CompactAbi::Pdf, CompactAbi::PdfV2(None)] {
             let mut response = CompactResponse {
                 abi,
                 ..Default::default()

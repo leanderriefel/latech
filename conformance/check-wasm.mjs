@@ -117,16 +117,17 @@ try {
         check(invalid instanceof TypeError && /valid Unicode/.test(invalid.message), 'accepted an unpaired surrogate');
       }
     }
-    const exports = { ...new WebAssembly.Instance(module).exports };
-    if (typeof exports.latech_execute_source_v1 === 'function') {
-      delete exports.latech_execute_analysis_v1;
-      delete exports.latech_execute_pdf_v1;
-      const tuples = new LatechMath({ exports });
-      const full = { ...new WebAssembly.Instance(module).exports };
-      delete full.latech_execute_source_v1;
-      delete full.latech_execute_analysis_v1;
-      delete full.latech_execute_pdf_v1;
-      const legacy = new LatechMath({ exports: full });
+    if (WebAssembly.Module.exports(module).some(item => item.name === 'latech_execute_source_v1')) {
+      const without = (...names) => {
+        const exports = { ...new WebAssembly.Instance(module).exports };
+        for (const name of names) delete exports[name];
+        return new LatechMath({ exports });
+      };
+      const v2 = ['latech_execute_analysis_v2', 'latech_execute_pdf_v2'];
+      const binary = [...v2, 'latech_execute_analysis_v1', 'latech_execute_pdf_v1'];
+      const packed = without(...v2);
+      const tuples = without(...binary);
+      const legacy = without(...binary, 'latech_execute_source_v1');
       try {
         const original = JSON.stringify(legacy.compilePdf(originals['main.tex'], options));
         check(JSON.stringify(tuples.compilePdf(originals['main.tex'], options)) === original, 'source tuples changed PDF');
@@ -142,29 +143,46 @@ try {
         try { legacy.compilePdf(failingSource, options); } catch (error) { fullError = error; }
         check(failure.message === fullError.message && JSON.stringify(failure) === JSON.stringify(fullError),
           'compact execution changed error provenance');
-        const macros = '\\documentclass{article}\\begin{document}\\def\\a{abc}\\def\\b{\\a}\\b\\b\\end{document}';
+        const macros = '\\documentclass{article}\\begin{document}\\def\\a{abc}\\def\\b{\\a}\\b\\b\\a\\a\\a\\end{document}';
         const named = { ...options, path: 'café.tex' };
         const compiled = engine.compilePdf(macros, named);
-        check(JSON.stringify(compiled) === JSON.stringify(legacy.compilePdf(macros, named)), 'nested macro origins changed');
+        const fullMacros = JSON.stringify(legacy.compilePdf(macros, named));
+        check(JSON.stringify(packed.compilePdf(macros, named)) === fullMacros, 'v1 PDF expansion origins changed');
+        check(JSON.stringify(compiled) === fullMacros, 'nested or repeated macro origins changed');
         const trace = compiled.sourceMap.expansions.at(-1);
+        const previous = compiled.sourceMap.expansions.at(-2);
+        const originalDefinition = previous.definition.span.start;
+        trace.definition.span.start = -1;
+        check(previous.definition.span.start === originalDefinition, 'repeated expansions share a mutable definition');
         const start = trace.call.span.start;
         trace.call.localSpan.start = -1;
         check(trace.call.span.start === start, 'local span aliases global span');
-        for (const source of ['', '\\begin{test}😀é\\label{a}\\ref{a}\\cite{b,c}\\end{test}\r\n{',
-          '\\section{α} \\begin{x} $x_i^2$ \\end{x}% text\n'.repeat(32)]) {
+        for (const source of [
+          '', '😀\\def\\foo{é}\r\n\\foo\\label{a}\\ref{a}}', '\\begin{test}😀é\\label{a}\\ref{a}\\cite{b,c}\\end{test}\r\n{',
+          '\\section{α} \\begin{x} $x_i^2$ \\end{x}% text\n'.repeat(32),
+        ]) {
           for (const includeTokens of [false, true]) {
             const expected = JSON.stringify(legacy.analyze(source, { includeTokens }));
             check(JSON.stringify(tuples.analyze(source, { includeTokens })) === expected, 'source tuples changed analysis');
+            check(JSON.stringify(packed.analyze(source, { includeTokens })) === expected, 'v1 binary analysis changed');
             const actual = engine.analyze(source, { includeTokens });
             engine.analyze('different input');
             check(JSON.stringify(actual) === expected, 'compact analysis changed field order, ranges or symbols');
+            actual.mathCommands.fill('changed by caller');
+            if (actual.symbols[0]?.range) actual.symbols[0].range.end.character = -1;
+            if (actual.diagnostics[0]?.range) actual.diagnostics[0].range.start.line = -1;
             actual.nodes[0].children.length = 0;
             actual.nodes[0].span.start = -1;
             if (actual.tokens?.length) actual.tokens[0].span.end = -1;
             check(JSON.stringify(engine.analyze(source, { includeTokens })) === expected, 'analysis arrays alias earlier results');
           }
         }
+        let tooLarge;
+        try { engine.analyze('a '.repeat(90000), { includeTokens: true }); } catch (error) { tooLarge = error; }
+        check(tooLarge instanceof ParseError && tooLarge.code === 'outputLimit', 'analysis missed its logical output limit');
+        check(JSON.stringify(engine.analyze('😀}')) === JSON.stringify(legacy.analyze('😀}')), 'analysis did not recover after rejection');
       } finally {
+        packed.dispose();
         tuples.dispose();
         legacy.dispose();
       }

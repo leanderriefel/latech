@@ -298,16 +298,23 @@ type CompactExpansion = [call: CompactOrigin, definition: CompactOrigin, name: n
 type CompactSource = [string, number, number, SourceFile["role"], boolean, CompactOrigin | null];
 type CompactMap = Omit<SourceMap, "sources" | "expansions"> & {
   sources: (SourceFile | CompactSource)[];
-  expansions: CompactExpansion[];
+  expansions: (CompactExpansion | number)[];
 };
 
 type CompactPosition = [line: number, character: number];
 type CompactRange = [start: CompactPosition, end: CompactPosition] | null;
-type PackedAnalysis = {
+type PackedSyntax = {
   nodes: (string | [kind: string, name: string])[];
   tokens?: string[];
+};
+type PackedAnalysisV1 = PackedSyntax & {
   diagnostics: [number, number, CompactRange, Diagnostic["severity"], string, string][];
   symbols: [string, string, number, number, CompactRange, number, number | null, number][];
+};
+type PackedAnalysisV2 = PackedSyntax & {
+  diagnostics: [Diagnostic["severity"], string, string][];
+  mathCommands: string[];
+  symbols: string[];
 };
 
 function expandRange(range: CompactRange): Range | null {
@@ -316,39 +323,68 @@ function expandRange(range: CompactRange): Range | null {
   return { end: { character: end[1], line: end[0] }, start: { character: start[1], line: start[0] } };
 }
 
-function unpackSyntax<T extends PackedAnalysis>(result: T, binary: Uint8Array) {
+function unpackAnalysis<T extends PackedAnalysisV2>(result: T, binary: Uint8Array) {
   const view = new DataView(binary.buffer, binary.byteOffset, binary.byteLength);
-  let offset = 0;
+  const count = view.getUint32(view.byteLength - 4, true);
+  const metadataWords = 1 + 11 * count + 6 * result.diagnostics.length;
+  const syntaxBytes = view.byteLength - 4 * metadataWords;
+  if (syntaxBytes < 4) throw new RangeError("Invalid Latech analysis row count");
+  let offset = syntaxBytes;
   const word = () => {
     const value = view.getUint32(offset, true);
     offset += 4;
     return value;
   };
-  const count = word();
-  const nodes: SyntaxNode[] = [];
-  for (let i = 0; i < count; i++) {
-    const label = result.nodes[word()]!;
-    const start = word(), end = word(), parentId = word();
-    const tokenStart = word(), tokenEnd = word(), childCount = word();
-    const children: number[] = [];
-    for (let j = 0; j < childCount; j++) children.push(word());
-    const span = { end, start };
-    const tokenRange = { end: tokenEnd, start: tokenStart };
-    const parent = parentId === 0xffffffff ? null : parentId;
-    nodes.push(typeof label === "string"
-      ? { children, kind: label, parent, span, tokenRange }
-      : { children, kind: label[0], name: label[1], parent, span, tokenRange });
-  }
-  const diagnostics = result.diagnostics.map(([start, end, range, severity, code, message]) =>
-    ({ code, message, range: expandRange(range), severity, span: { end, start } }));
-  const symbols = result.symbols.map(([kind, name, start, end, range, scope, target, level]) =>
-    ({ kind, level, name, range: expandRange(range), scope, span: { end, start }, target }));
-  if (!result.tokens) return { ...result, nodes, diagnostics, symbols };
-  const tokens: NonNullable<Analysis["tokens"]> = [];
-  while (offset < view.byteLength) {
-    const kind = result.tokens[word()]!;
+  const range = (): Range | null => {
+    const line = word(), character = word(), endLine = word(), endCharacter = word();
+    return line === 0xffffffff ? null : { end: { character: endCharacter, line: endLine }, start: { character, line } };
+  };
+  const diagnostics = result.diagnostics.map(([severity, code, message]) => {
     const start = word(), end = word();
-    tokens.push({ kind, span: { end, start } });
+    return { code, message, range: range(), severity, span: { end, start } };
+  });
+  const symbols = new Array<SymbolOccurrence>(count);
+  for (let i = 0; i < count; i++) {
+    const start = word(), end = word(), location = range();
+    const kind = result.symbols[word()]!, name = result.symbols[word()]!;
+    const scope = word(), target = word(), level = word();
+    symbols[i] = {
+      kind, level, name, range: location, scope, span: { end, start }, target: target === 0xffffffff ? null : target,
+    };
+  }
+  return unpackSyntax(result, binary.subarray(0, syntaxBytes), diagnostics, symbols);
+}
+
+function unpackSyntax<T extends PackedSyntax>(
+  result: T, binary: Uint8Array, diagnostics: Diagnostic[], symbols: SymbolOccurrence[],
+) {
+  const view = new DataView(binary.buffer, binary.byteOffset, binary.byteLength);
+  const count = view.getUint32(0, true);
+  const nodeBytes = 7 * 4, tokenBytes = 3 * 4;
+  let offset = 4;
+  if (count > (view.byteLength - offset) / nodeBytes) throw new RangeError("Invalid Latech node count");
+  const nodes = new Array<SyntaxNode>(count);
+  for (let i = 0; i < count; i++) {
+    const label = result.nodes[view.getUint32(offset, true)]!;
+    const span = { end: view.getUint32(offset + 8, true), start: view.getUint32(offset + 4, true) };
+    const parentId = view.getUint32(offset + 12, true);
+    const parent = parentId === 0xffffffff ? null : parentId;
+    const tokenRange = { end: view.getUint32(offset + 20, true), start: view.getUint32(offset + 16, true) };
+    const childCount = view.getUint32(offset + 24, true);
+    offset += nodeBytes;
+    if (childCount > (view.byteLength - offset) / 4) throw new RangeError("Invalid Latech child count");
+    const children = new Array<number>(childCount);
+    for (let j = 0; j < childCount; j++, offset += 4) children[j] = view.getUint32(offset, true);
+    nodes[i] = typeof label === "string"
+      ? { children, kind: label, parent, span, tokenRange }
+      : { children, kind: label[0], name: label[1], parent, span, tokenRange };
+  }
+  if (!result.tokens) return { ...result, nodes, diagnostics, symbols };
+  const tokens: NonNullable<Analysis["tokens"]> = new Array((view.byteLength - offset) / tokenBytes);
+  for (let i = 0; i < tokens.length; i++, offset += tokenBytes) {
+    const kind = result.tokens[view.getUint32(offset, true)]!;
+    const start = view.getUint32(offset + 4, true), end = view.getUint32(offset + 8, true);
+    tokens[i] = { kind, span: { end, start } };
   }
   return { ...result, nodes, tokens, diagnostics, symbols };
 }
@@ -388,6 +424,24 @@ function expandTrace(trace: CompactExpansion, main: SourceFile): ExpansionTrace 
   };
 }
 
+function expandTraces(rows: CompactMap["expansions"], main: SourceFile): ExpansionTrace[] {
+  const traces = new Array<ExpansionTrace>(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (typeof row !== "number") {
+      traces[i] = expandTrace(row, main);
+      continue;
+    }
+    const { call, definition, name } = traces[i - 1]!;
+    traces[i] = {
+      call: mainOrigin(main.path, call.expansion, row, row + (call.span.end - call.span.start)),
+      definition: mainOrigin(main.path, definition.expansion, definition.span.start, definition.span.end),
+      name,
+    };
+  }
+  return traces;
+}
+
 interface NativeExports {
   memory: WebAssembly.Memory;
   latech_abi_version(): number;
@@ -398,7 +452,9 @@ interface NativeExports {
   latech_execute_math_v1?(knownNames: number): number;
   latech_execute_source_v1?(knownNames: number): number;
   latech_execute_analysis_v1?(): number;
+  latech_execute_analysis_v2?(knownCommands: number): number;
   latech_execute_pdf_v1?(knownNames: number): number;
+  latech_execute_pdf_v2?(knownNames: number): number;
   latech_output_ptr(): number;
   latech_output_len(): number;
   latech_binary_ptr(): number;
@@ -799,6 +855,7 @@ export class LatechMath {
   private readonly sourceFormatNative: SourceFormatExports | undefined;
   private readonly sourceFormatUpload: SourceFormatUploadExports | undefined;
   #bootstrapNames: string[] = [];
+  #mathCommands: string[] = [];
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -893,10 +950,21 @@ export class LatechMath {
       }
     }
     this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
+    if (request.operation === "analyze" && typeof this.native.latech_execute_analysis_v2 === "function") {
+      this.native.latech_execute_analysis_v2(this.#mathCommands.length);
+      const { result, binary } = this.#readResponse<T & PackedAnalysisV2>();
+      if (result.mathCommands.length) this.#mathCommands = result.mathCommands.slice();
+      else result.mathCommands = this.#mathCommands.slice();
+      return { result: unpackAnalysis(result, binary), binary: new Uint8Array() };
+    }
     if (request.operation === "analyze" && typeof this.native.latech_execute_analysis_v1 === "function") {
       this.native.latech_execute_analysis_v1();
-      const { result, binary } = this.#readResponse<T & PackedAnalysis>();
-      return { result: unpackSyntax(result, binary), binary: new Uint8Array() };
+      const { result, binary } = this.#readResponse<T & PackedAnalysisV1>();
+      const diagnostics = result.diagnostics.map(([start, end, range, severity, code, message]) =>
+        ({ code, message, range: expandRange(range), severity, span: { end, start } }));
+      const symbols = result.symbols.map(([kind, name, start, end, range, scope, target, level]) =>
+        ({ kind, level, name, range: expandRange(range), scope, span: { end, start }, target }));
+      return { result: unpackSyntax(result, binary, diagnostics, symbols), binary: new Uint8Array() };
     }
     const executeSource = this.native.latech_execute_source_v1;
     if (request.operation === "analyze" && typeof executeSource === "function") {
@@ -907,14 +975,14 @@ export class LatechMath {
       const tokens = result.tokens.map(([kind, start, end]) => ({ kind, span: { end, start } }));
       return { result: { ...result, nodes, tokens }, binary };
     }
-    const executePdf = this.native.latech_execute_pdf_v1 ?? executeSource;
+    const executePdf = this.native.latech_execute_pdf_v2 ?? this.native.latech_execute_pdf_v1 ?? executeSource;
     if (request.operation === "compilePdf" && typeof executePdf === "function") {
       const shared = executePdf(this.#bootstrapNames.length);
       const { result, binary } = this.response<T & { sourceMap: CompactMap }>();
       const map = result.sourceMap;
       this.#restoreNames(map, shared);
       const sources = map.sources.map(expandSource);
-      const sourceMap = { ...map, sources, expansions: map.expansions.map(trace => expandTrace(trace, sources[map.mainSource]!)) };
+      const sourceMap = { ...map, sources, expansions: expandTraces(map.expansions, sources[map.mainSource]!) };
       return { result: { ...result, sourceMap }, binary };
     }
     if ((request.operation === "renderMath" || request.operation === "rasterizeMath")
