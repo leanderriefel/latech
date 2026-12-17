@@ -6,6 +6,35 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## PDF Flate decoding, streaming validation and predictor reuse on 2026-12-17
+
+PDF Flate decoding now builds compact two-level Huffman tables (10-bit
+literal/length root, 9-bit distance root, 128-entry code-length table) and
+decodes blocks through a fast 64-bit bit buffer with direct literal/length
+pair handling and 8/16-byte overlap copies. A per-import scratch cache reuses
+the tables and a 65,816-byte sliding window across xref and page streams;
+unpredicted Flate page-content validation streams through the window without
+materializing decoded bytes. PNG predictor reversal, xref-index decoding and
+Adler-32 update loops were also specialized. The accepted change is `06554c5`.
+
+Final-tree release CLI page imports, nine alternating pinned pairs against the
+previous main, all with identical PDF/stdout/stderr hashes: deck-packed
+22.86→21.73 ms (-8.32% paired, 7/9), deck-classic 21.35→19.65 ms (-9.62%,
+7/9), trans-packed 9.86→9.42 ms (-6.85%, 8/9), wide-packed 19.30→17.47 ms
+(-7.02%, 7/9) and heavy-classic 24.06→20.90 ms (-14.09%, 9/9); single-packed
+was -3.99% (5/9, noisy) and figures +2.35% (1/9, noisy). Seven-pair stage
+probes reproduced the decode gains: deck-packed select 8.10→6.48 ms (-20.0%,
+7/7), heavy-classic select 12.65→9.13 ms (-27.8%, 7/7), trans-packed tree
+183.9→148.1 µs (-19.5%, 7/7) and select 1026.7→849.7 µs (-17.2%, 7/7), and
+wide-packed select 13.62→11.16 ms (-18.1%, 7/7) with encode 22.25→20.40 ms
+(-8.3%, 6/7); every probe digest matched. Full handout and talk document
+builds were neutral within noise over five pairs (+1.69% and +2.67% medians,
+1/5 and 0/5 lower, identical outputs). Limits: `InflateScratch` retains about
+78 KiB (65,816-byte window plus 12 KiB of tables and bookkeeping) per active
+PDF import object, allocated lazily and dropped with the importer; the release
+CLI grew about 38 KiB (9,713,824→9,753,096 bytes). Error strings, work and
+decode budgets, and output bytes are unchanged.
+
 ## WebAssembly scalar glyph raster paths and bounded edge reuse on 2026-12-17
 
 Portable WebAssembly builds without `sse2`, `neon` or `simd128` now use the

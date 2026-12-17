@@ -4187,3 +4187,21 @@ passed formatting, strict workspace and wasm32 Clippy, workspace tests,
 release CLI/LSP builds, release WASM/TypeScript builds, 12/12 frontend
 contracts, strict smoke conformance (4 compatible passed, 1 expected rejection)
 and the 26-test conformance verifier (1 skipped).
+
+## PDF Flate decoding, streaming validation and predictor reuse verification, 2026-12-17
+
+The import wave passed 100 differential checks against baseline on the final
+merged stage harness: all fixture and real PDFs matched exactly, four
+fixtures passed exhaustive budget-limit sweeps, and 4,000-mutation fuzz and
+substitution seeds matched too (`ok=100 bad=0`). The extended suite matched
+all 34 checks across eight real fixtures, two seeds of 20,000 fuzz and 20,000
+substitution mutations each, plus limits and figure probes
+(`ok=34 bad=0`); the CLI error matrix matched 16/16 cases, and every paired
+import benchmark produced identical output, stdout and stderr hashes. New
+unit tests cover the deep Huffman subtable table bound, Adler-32 across
+chunk/alignment boundaries, streaming validation versus inflate, and shared
+scratch-table parity on corrupted checksums. The final tree passed formatting,
+strict workspace Clippy, workspace tests, release CLI/LSP builds, release
+WASM/TypeScript builds, 12/12 frontend contracts, strict smoke conformance
+(4 compatible passed, 1 expected rejection) and the 26-test conformance
+verifier (1 skipped).
