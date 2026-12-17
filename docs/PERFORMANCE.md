@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TFM metrics, scaling and font-name parsing on 2026-12-17
+
+TFM tables decode directly from byte slices, metric scaling uses exact integer
+shifts, and bundled TrueType/Adobe glyph-name parsing allocates less.
+The accepted change is `0305c6d`, merged as `17f7bda`.
+
+Nine alternating pinned release pairs against frozen `159d367` measured batch
+medians: TFM parsing 177.42→149.16 ms (8/9), TFM scaling 117.20→32.68 ms
+(9/9, 3.59×), ligature/kern query 134.16→116.09 ms (9/9), bundled TrueType
+parsing 110.33→80.97 ms (9/9) and Adobe glyph names 95.45→68.97 ms (9/9).
+Parsing 45 fonts dropped from 470 allocations/89,680 requested bytes to
+425/87,796. Whole-build fixture ranges overlapped and raw token scanning
+accounted for 24–33% of samples; standalone glyph lookup, CFF latency and
+actual shaping showed no attributable change. Differential checks matched
+2,932 TFMs, 5,320,809 scaled glyphs, 2,972,205 pair queries and 214,544
+mutations; all five PDFs, four AUX files, stdout/stderr, 14 rendered pages and
+frozen format round-trip matched. Formatting, strict workspace Clippy, 192
+workspace tests, WASM release and conformance smoke/verifier passed.
+
 ## LSP citation diagnostics and scanning on 2026-12-17
 
 Citation group scanning now searches forward from the current token sibling
