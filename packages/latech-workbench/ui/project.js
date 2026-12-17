@@ -115,12 +115,13 @@ export function fileName(path) {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-export function referenceSummary(source, {symbols}) {
+export function referenceSummary(source, {symbols, nodes}) {
   const labels = [];
   const inputs = [];
   let lines;
   for (const symbol of symbols) {
-    if (symbol.scopeKind !== "Document" && symbol.scopeKind !== "Environment") continue;
+    const scope = symbol.scopeKind ?? nodes?.[symbol.scope]?.kind;
+    if (scope !== "Document" && scope !== "Environment") continue;
     if (symbol.kind === "MacroReference" && /^\\(?:if\w*|includeonly|endinput)$/.test(symbol.name)) {
       return {source, labels: [], inputs: []};
     }
