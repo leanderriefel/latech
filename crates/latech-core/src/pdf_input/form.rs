@@ -1,7 +1,7 @@
 use super::page::{PageGeometry, PageRecord, SourceGroup};
 use super::syntax::{Dictionary, Entry, SourceRef, Value, separator};
 use super::xref::{Blob, Objects, object_error};
-use super::{Budget, MAX_JOB_STRUCTURE_BYTES, PageRequest, PdfResult};
+use super::{Budget, PageRequest, PdfResult};
 use crate::PdfVersion;
 use std::collections::HashMap;
 use std::io::Write;
@@ -389,7 +389,7 @@ impl Closure<'_> {
         };
         let slots = body.sources.len();
         if self.first_source + self.pending.len() + slots > MAX_FORM_OBJECTS
-            || body.retained + SLOT_CHARGE * slots > MAX_JOB_STRUCTURE_BYTES - self.budget.retained
+            || !self.budget.can_retain(body.retained + SLOT_CHARGE * slots)
         {
             return Ok(None);
         }

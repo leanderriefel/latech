@@ -150,10 +150,7 @@ impl<'a> Syntax<'a> {
         if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
             return Err(self.error(format_args!("expected {field}")));
         }
-        std::str::from_utf8(bytes)
-            .expect("ASCII digits")
-            .parse()
-            .map_err(|_| self.error(format_args!("{field} out of range")))
+        decimal(bytes).ok_or_else(|| self.error(format_args!("{field} out of range")))
     }
 
     pub fn value(&mut self, budget: &mut Budget) -> PdfResult<Value> {
@@ -228,44 +225,51 @@ impl<'a> Syntax<'a> {
     }
 
     fn number_or_reference(&mut self, bytes: &[u8], budget: &mut Budget) -> PdfResult<Value> {
-        let unsigned = bytes
-            .strip_prefix(b"+")
-            .or_else(|| bytes.strip_prefix(b"-"))
-            .unwrap_or(bytes);
-        if unsigned.is_empty()
-            || !unsigned.iter().any(u8::is_ascii_digit)
-            || unsigned
-                .iter()
-                .any(|byte| !byte.is_ascii_digit() && *byte != b'.')
-            || unsigned.iter().filter(|&&byte| byte == b'.').count() > 1
-        {
+        let (negative, unsigned) = match bytes {
+            [b'-', rest @ ..] => (true, rest),
+            [b'+', rest @ ..] => (false, rest),
+            _ => (false, bytes),
+        };
+        let digits = unsigned.iter().filter(|byte| byte.is_ascii_digit()).count();
+        let real = match unsigned.len() - digits {
+            0 => false,
+            1 => unsigned.contains(&b'.'),
+            _ => return Err(self.error("expected a PDF value")),
+        };
+        if digits == 0 || digits + usize::from(real) != unsigned.len() {
             return Err(self.error("expected a PDF value"));
         }
         if bytes.len() > 128 {
             return Err(self.error("PDF number exceeds 128 bytes"));
         }
-        let text = std::str::from_utf8(bytes).expect("ASCII number");
-        if bytes.contains(&b'.') {
+        if real {
             budget.retain(bytes.len())?;
             return Ok(Value::Real(Rc::from(bytes)));
         }
-        let integer = text
-            .parse::<i64>()
-            .map_err(|_| self.error("PDF integer out of range"))?;
+        let integer = decimal(unsigned)
+            .and_then(|magnitude| {
+                if negative {
+                    0_i64.checked_sub_unsigned(magnitude)
+                } else {
+                    i64::try_from(magnitude).ok()
+                }
+            })
+            .ok_or_else(|| self.error("PDF integer out of range"))?;
         let cursor = self.offset;
+        self.skip_space();
+        if !self.bytes.get(self.offset).is_some_and(u8::is_ascii_digit) {
+            self.offset = cursor;
+            return Ok(Value::Integer(integer));
+        }
         let generation = self.atom();
-        if !generation.is_empty()
-            && generation.iter().all(u8::is_ascii_digit)
-            && self.matches_keyword(b"R")
-        {
+        if generation.iter().all(u8::is_ascii_digit) && self.matches_keyword(b"R") {
             let number = u32::try_from(integer)
                 .ok()
                 .filter(|&value| value != 0 && unsigned.len() == bytes.len())
                 .ok_or_else(|| self.error("PDF reference object number out of range"))?;
-            let generation = std::str::from_utf8(generation)
-                .expect("ASCII digits")
-                .parse::<u16>()
-                .map_err(|_| self.error("PDF reference generation out of range"))?;
+            let generation = decimal(generation)
+                .and_then(|value| u16::try_from(value).ok())
+                .ok_or_else(|| self.error("PDF reference generation out of range"))?;
             return Ok(Value::Ref(SourceRef { number, generation }));
         }
         self.offset = cursor;
@@ -277,6 +281,18 @@ impl<'a> Syntax<'a> {
             return Err(self.error("expected a PDF dictionary name"));
         }
         self.offset += 1;
+        let rest = &self.bytes[self.offset..];
+        let length = rest
+            .iter()
+            .position(|&byte| separator(byte) || byte == b'#')
+            .unwrap_or(rest.len());
+        // Escapes and failing limits take the byte-at-a-time path below.
+        if rest.get(length) != Some(&b'#') && length <= MAX_NAME_BYTES && budget.can_retain(length)
+        {
+            budget.retain(length)?;
+            self.offset += length;
+            return Ok(Rc::from(&rest[..length]));
+        }
         let mut bytes = Vec::new();
         while let Some(&next) = self.bytes.get(self.offset) {
             if separator(next) {
@@ -419,6 +435,12 @@ impl<'a> Syntax<'a> {
         bytes.push(byte);
         Ok(())
     }
+}
+
+fn decimal(digits: &[u8]) -> Option<u64> {
+    digits.iter().try_fold(0_u64, |value, &digit| {
+        value.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+    })
 }
 
 pub(super) fn whitespace(byte: u8) -> bool {

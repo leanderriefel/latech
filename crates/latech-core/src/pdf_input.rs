@@ -67,8 +67,12 @@ impl Budget {
         Ok(Syntax::new(bytes, 0))
     }
 
+    fn can_retain(&self, bytes: usize) -> bool {
+        bytes <= MAX_JOB_STRUCTURE_BYTES - self.retained
+    }
+
     fn retain(&mut self, bytes: usize) -> PdfResult<()> {
-        if bytes > MAX_JOB_STRUCTURE_BYTES - self.retained {
+        if !self.can_retain(bytes) {
             return Err("PDF object and resource budget exceeded".into());
         }
         self.retained += bytes;
