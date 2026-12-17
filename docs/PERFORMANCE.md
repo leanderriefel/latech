@@ -6,6 +6,31 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX raw-run scanning for skipped branches and arguments on 2026-12-17
+
+Skipped conditional text and macro-argument scanning now offer plain tokens
+directly from the current macro-body or argument frame in a bounded run,
+falling back to `next_raw` at outer commands, parameters, frame boundaries,
+alignment, lookahead and paragraph-runaway checks. Parsing helpers avoid
+repeated token-to-key and paragraph-name lookups. The accepted change is
+`7f9408a`, merged as `f3de335`.
+
+Five alternating pinned release pairs on warm example builds measured wall
+medians: rain-gauge 598.7→564.2 ms (5/5, -2.28% paired), research-paper
+899.8→830.6 ms (5/5, -6.95%), charging-slides 1933.5→1868.6 ms (5/5, -5.28%)
+and thermal-ring 623.2→607.0 ms (4/5, -2.89%). Retired instructions fell
+12.12–13.09% and cycles 2.53–7.04% across all four (all 5/5); branch misses
+rose 1.05–8.76%, and peak RSS stayed within about 1 MiB. A separate 3-pair
+check on the merged binary confirmed wall savings of 10.24%, 5.13% and 7.78%
+on rain-gauge, research-paper and charging-slides (all 3/3) with identical PDF
+and stream hashes. The token-level differential runner matched 14,256
+executions including 6,622 fatal errors, 31,393 output tokens, 27,005
+expansion records and complete source/diagnostic records. Formatting, strict
+workspace Clippy, workspace tests, release/WASM/TypeScript builds, 12/12
+frontend contracts, strict smoke and the conformance verifier passed. Limits:
+saved instructions translate to smaller wall gains; only Linux warm examples
+were measured; branch misses increased even while cycles fell.
+
 ## LSP per-request project bindings and span-shift relocation on 2026-12-17
 
 The language server no longer builds full declaration and reading-order symbol

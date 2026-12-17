@@ -4083,3 +4083,17 @@ release WASM and TypeScript builds, 12/12 frontend contracts, strict smoke
 conformance (4 compatible passed, 1 expected rejection) and the 26-test
 conformance verifier (1 skipped). The near-32 MB stress case was not run
 because the baseline previously exceeded available memory.
+
+## TeX raw-run scanning verification, 2026-12-17
+
+The raw-run fast path was verified against the pre-change engine with a
+token-level differential runner: 14,256 executions, 6,622 fatal errors,
+31,393 output tokens, 27,005 expansion records and complete source-map and
+diagnostic records matched exactly (diff SHA-256 `072c9049…`). Warm example
+builds produced identical PDF, stdout and stderr hashes in every alternating
+pair, with five-pair measurements on rain-gauge, research-paper,
+charging-slides and thermal-ring plus a separate three-pair merged-binary
+check. Formatting, strict workspace Clippy, all workspace tests, release
+CLI and WASM/TypeScript builds, 12/12 frontend contracts, strict smoke
+conformance (4 compatible passed, 1 expected rejection) and the 26-test
+conformance verifier (1 skipped) passed on the final tree.
