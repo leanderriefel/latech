@@ -8,6 +8,7 @@
 use super::TexEngine;
 use super::boxes::{BoxNode, FontGlyph, GlyphComponents, KernKind};
 use crate::{CompileError, Origin};
+use std::rc::Rc;
 
 const NON_CHAR: u16 = 256;
 const MAX_WORK: usize = 2_000_000;
@@ -26,8 +27,7 @@ pub(super) struct SourceLetter {
 pub(super) struct Request<'a> {
     pub(super) font: u16,
     pub(super) letters: &'a [SourceLetter],
-    /// TeX character boundaries: index zero and index n must be false.
-    pub(super) breaks: &'a [bool],
+    pub(super) breaks: u64,
     /// A same-font predecessor which is removed and reconstructed as hu[0].
     pub(super) initial: Option<&'a FontGlyph>,
     /// Restart from the implicit left boundary when there is no predecessor.
@@ -69,6 +69,7 @@ pub(super) struct ReconstructionScratch {
     pre: Vec<BoxNode>,
     post: Vec<BoxNode>,
     replacement: Vec<BoxNode>,
+    empty: Option<Rc<[BoxNode]>>,
 }
 
 struct Translation {
@@ -94,9 +95,8 @@ impl TexEngine<'_> {
         let n = request.letters.len();
         if n == 0
             || n > 63
-            || request.breaks.len() != n + 1
-            || request.breaks[0]
-            || request.breaks[n]
+            || request.breaks & 1 != 0
+            || request.breaks >> n != 0
             || request.letters.iter().any(|letter| {
                 letter.font != request.font || letter.character as u32 > 255 || letter.ligature
             })
@@ -129,6 +129,7 @@ impl TexEngine<'_> {
             pre,
             post,
             replacement,
+            empty,
         } = scratch;
         input.clear();
         input.try_reserve_exact(n + 1).map_err(|_| {
@@ -146,7 +147,11 @@ impl TexEngine<'_> {
             origin: letter.origin,
         }));
         let mut hyphens = [false; 64];
-        hyphens[..=n].copy_from_slice(request.breaks);
+        let mut remaining = request.breaks;
+        while remaining != 0 {
+            hyphens[remaining.trailing_zeros() as usize] = true;
+            remaining &= remaining - 1;
+        }
         let right = request.right_boundary.map_or(NON_CHAR, u16::from);
         let font_boundary = self
             .source_font_boundary_char(request.font)
@@ -163,6 +168,14 @@ impl TexEngine<'_> {
         let initial_budget = request.work_limit.min(MAX_WORK);
         let mut work = initial_budget;
         let mut result = Vec::new();
+        result
+            .try_reserve_exact(n + request.breaks.count_ones() as usize)
+            .map_err(|_| {
+                self.source_map.error(
+                    request.origin,
+                    "unable to allocate hyphenation reconstruction nodes",
+                )
+            })?;
         loop {
             let mut l = j;
             let translated = Machine {
@@ -297,9 +310,9 @@ impl TexEngine<'_> {
                 } else {
                     reserve_node(self, &mut result, request.origin)?;
                     result.push(BoxNode::Discretionary {
-                        pre: pre.drain(..).collect(),
-                        post: post.drain(..).collect(),
-                        replace: replacement.drain(..).collect(),
+                        pre: take_fragment(pre, empty),
+                        post: take_fragment(post, empty),
+                        replace: take_fragment(replacement, empty),
                         origin: break_origin,
                     });
                 }
@@ -659,6 +672,14 @@ impl Machine<'_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+fn take_fragment(nodes: &mut Vec<BoxNode>, empty: &mut Option<Rc<[BoxNode]>>) -> Rc<[BoxNode]> {
+    if nodes.is_empty() {
+        Rc::clone(empty.get_or_insert_default())
+    } else {
+        nodes.drain(..).collect()
     }
 }
 

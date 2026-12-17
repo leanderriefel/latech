@@ -1013,6 +1013,93 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn discretionary_widths_and_penalties_survive_a_forced_break() {
+        let nodes = [
+            Widths {
+                width: 11,
+                shrink: 1,
+                ..Widths::ZERO
+            },
+            Widths {
+                width: 6,
+                stretch: [4, 0, 0, 0],
+                ..Widths::ZERO
+            },
+            Widths {
+                width: 3,
+                stretch: [0, 1, 0, 0],
+                ..Widths::ZERO
+            },
+        ];
+        let forced = Breakpoint {
+            at: 2,
+            next: 2,
+            pre: Widths::ZERO,
+            post: Widths::ZERO,
+            penalty: -10_000,
+            hyphenated: true,
+            final_break: false,
+        };
+        let breaks = [
+            Breakpoint {
+                at: 1,
+                next: 1,
+                penalty: 5,
+                post: Widths {
+                    width: 1,
+                    ..Widths::ZERO
+                },
+                ..forced
+            },
+            forced,
+            Breakpoint {
+                at: 3,
+                next: 3,
+                final_break: true,
+                ..forced
+            },
+        ];
+        let mut parameters = Parameters {
+            shape: LineShape::Constant { width: 10 },
+            threshold: 100,
+            final_pass: false,
+            adjacent_fitness_demerits: 7,
+            double_hyphen_demerits: 11,
+            final_hyphen_demerits: 13,
+            ..Parameters::default()
+        };
+        let mut scratch = SolverScratch::default();
+        let result = solve(&mut scratch, &nodes, &breaks, &parameters, None).unwrap();
+        let lines: Vec<_> = result
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    line.breakpoint,
+                    line.shortfall,
+                    line.badness,
+                    line.fitness,
+                    line.demerits,
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (0, -1, 100, Fitness::Tight, 10_025),
+                (1, 3, 42, Fitness::Loose, 1782),
+                (2, 7, 0, Fitness::Decent, 13),
+            ]
+        );
+        assert_eq!(result.total_demerits, 11_820);
+        parameters.threshold = 99;
+        assert_eq!(
+            solve(&mut scratch, &nodes, &breaks, &parameters, None).unwrap_err(),
+            LineBreakError::NoFeasibleSolution
+        );
+    }
+
+    #[test]
     fn cancelled_and_limited_passes_leave_the_next_paragraph_independent() {
         let mut scratch = SolverScratch::default();
         let width = |width| Widths {

@@ -73,7 +73,6 @@ struct ActiveParagraph {
 pub(super) struct ParagraphScratch {
     pub(super) widths: Vec<line_break::Widths>,
     pub(super) breaks: Vec<line_break::Breakpoint>,
-    next_start: Vec<usize>,
     pub(super) solver: line_break::SolverScratch,
 }
 
@@ -933,15 +932,9 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<(), CompileError> {
         use super::line_break::{Breakpoint, Widths};
-        let ParagraphScratch {
-            widths,
-            breaks,
-            next_start,
-            ..
-        } = scratch;
+        let ParagraphScratch { widths, breaks, .. } = scratch;
         widths.clear();
         breaks.clear();
-        next_start.clear();
         widths.try_reserve_exact(nodes.len()).map_err(|_| {
             self.source_map
                 .error(origin, "unable to allocate paragraph metrics")
@@ -993,18 +986,14 @@ impl TexEngine<'_> {
                     | BoxNode::MathBoundary { .. }
             )
         };
-        next_start.try_reserve_exact(nodes.len() + 1).map_err(|_| {
-            self.source_map
-                .error(origin, "unable to allocate paragraph metrics")
-        })?;
-        next_start.resize(nodes.len() + 1, nodes.len());
-        for index in (0..nodes.len()).rev() {
-            next_start[index] = if discardable(&nodes[index]) {
-                next_start[index + 1]
-            } else {
-                index
-            };
-        }
+        let mut start = 0;
+        let mut after_discardables = |index: usize| {
+            start = start.max(index + 1);
+            while nodes.get(start).is_some_and(discardable) {
+                start += 1;
+            }
+            start
+        };
         let mut push = |breakpoint| -> Result<(), CompileError> {
             breaks.try_reserve(1).map_err(|_| {
                 self.source_map
@@ -1027,7 +1016,7 @@ impl TexEngine<'_> {
                 push(Breakpoint {
                     at: index,
                     next: if post.is_empty() {
-                        next_start[index + 1]
+                        after_discardables(index)
                     } else {
                         index + 1
                     },
@@ -1045,9 +1034,12 @@ impl TexEngine<'_> {
                 })?;
                 continue;
             }
-            let previous_can_break = index > 0 && !discardable(&nodes[index - 1]);
             let penalty = match node {
-                BoxNode::Glue { .. } if auto_breaking && previous_can_break => Some(0),
+                BoxNode::Glue { .. }
+                    if auto_breaking && index > 0 && !discardable(&nodes[index - 1]) =>
+                {
+                    Some(0)
+                }
                 BoxNode::Kern {
                     kind: KernKind::Explicit,
                     ..
@@ -1068,7 +1060,7 @@ impl TexEngine<'_> {
             if let Some(penalty) = penalty {
                 push(Breakpoint {
                     at: index,
-                    next: next_start[index + 1],
+                    next: after_discardables(index),
                     pre: Widths::ZERO,
                     post: Widths::ZERO,
                     penalty,
@@ -1407,7 +1399,6 @@ impl TexEngine<'_> {
         line_break::clear_buffer(&mut scratch.solver.lines);
         line_break::clear_buffer(&mut scratch.breaks);
         line_break::clear_buffer(&mut scratch.widths);
-        line_break::clear_buffer(&mut scratch.next_start);
         self.boxes.paragraphs.scratch = scratch;
         Ok(last_line)
     }
@@ -1438,16 +1429,12 @@ impl TexEngine<'_> {
                     .source_map
                     .error(word.origin, "invalid overlapping hyphenation source ranges"));
             }
-            let mut breaks = [false; 64];
-            for (index, breakpoint) in breaks.iter_mut().enumerate().take(word.letters.len()) {
-                *breakpoint = word.breaks & (1_u64 << index) != 0;
-            }
             let reconstructed = self
                 .source_reconstitute_word(
                     super::reconstitution::Request {
                         font: word.font,
                         letters: &letters[word.letters.clone()],
-                        breaks: &breaks[..=word.letters.len()],
+                        breaks: word.breaks,
                         initial: word.initial,
                         left_boundary: word.left_boundary,
                         right_boundary: word.right_boundary,
@@ -1520,5 +1507,57 @@ impl TexEngine<'_> {
 impl State {
     pub(super) fn checkpoint_ready(&self) -> bool {
         self.active.is_empty() && self.suspended.is_none() && self.statistics.paragraphs == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consecutive_forced_breaks_discard_the_following_skip_only_once() {
+        let mut engine = TexEngine::new_initialization(
+            r"\hsize=10pt \vsize=100pt \parfillskip=0pt plus1fil
+              \noindent\vrule width10pt height1pt\penalty-10000\penalty-10000
+              \hskip12pt\vrule width5pt height1pt\par\end",
+        );
+        engine.enable_source_typesetting().unwrap();
+        assert!(engine.next().unwrap().is_none());
+        let stats = engine.paragraph_statistics();
+        assert_eq!(stats.lines, 3);
+        let items = engine.shipped_pages()[0].display_list().unwrap();
+        let positions: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                ShippedItem::Rule { x_sp, .. } => Some(*x_sp),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions, [0, 0]);
+        assert_eq!(stats.maximum_badness, 10_000);
+    }
+
+    #[test]
+    fn automatic_hyphenation_respects_both_minima() {
+        let mut engine = TexEngine::new_initialization(
+            r"\catcode123=1 \catcode125=2 \lccode97=97 \patterns{a1a} \hyphenchar\font=45
+              \lefthyphenmin=3 \righthyphenmin=3 \pretolerance=-1
+              \hsize=19pt \vsize=100pt \rightskip=0pt plus1fil
+              \noindent\hskip0pt aaaaaa\par\end",
+        );
+        let font = crate::Font::parse(crate::BUNDLED_FONT).unwrap();
+        engine.configure_resident_font(&font, 10 * 65_536).unwrap();
+        engine.enable_source_typesetting().unwrap();
+        assert!(engine.next().unwrap().is_none());
+        let items = engine.shipped_pages()[0].display_list().unwrap();
+        let glyphs: String = items
+            .iter()
+            .filter_map(|item| match item {
+                ShippedItem::Glyph { character, .. } => Some(*character),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glyphs, "aaa-aaa");
+        assert_eq!(engine.paragraph_statistics().lines, 2);
     }
 }
