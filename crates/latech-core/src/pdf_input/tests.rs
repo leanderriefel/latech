@@ -1,4 +1,5 @@
 use super::form::ImportSources;
+use super::syntax::SourceRef;
 use super::*;
 use std::fmt::Write;
 
@@ -262,4 +263,255 @@ fn forked_inputs_number_new_objects_independently() {
             .count(),
         4
     );
+}
+
+/// Objects 1 to 3 form a catalog and one page, object 4 holds its contents.
+/// `rows` writes the xref sections from the offsets of objects 1 to 4.
+fn with_index(contents: &str, rows: impl Fn(&[usize]) -> String) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.5\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R >>",
+        contents,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+    }
+    pdf.extend_from_slice(rows(&offsets).as_bytes());
+    pdf
+}
+
+fn first_error(bytes: &[u8]) -> Option<String> {
+    import(bytes, &[request(1, None)], 0, true)[0]
+        .0
+        .clone()
+        .err()
+}
+
+#[test]
+fn xref_rows_resolve_in_any_order_and_reject_repeats() {
+    let row = |offset: usize| format!("{offset:010} 00000 n \n");
+    let finish = |start: usize, rows: String| {
+        format!("{rows}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
+    };
+    let stream = "<< /Length 1 >>\nstream\nn\nendstream";
+    let start = with_index(stream, |_| String::new()).len();
+    let unordered = with_index(stream, |at| {
+        let rows = format!(
+            "xref\n3 2\n{}{}1 1\n{}2 1\n{}",
+            row(at[2]),
+            row(at[3]),
+            row(at[0]),
+            row(at[1])
+        );
+        finish(start, rows)
+    });
+    assert_eq!(first_error(&unordered), None);
+    for (rows, number) in [("3 2", 4), ("1 1", 3)] {
+        let repeated = with_index(stream, |at| {
+            let [a, b, c, d] = [at[0], at[1], at[2], at[3]].map(row);
+            let rows = if number == 4 {
+                format!("xref\n{rows}\n{c}{d}4 1\n{d}")
+            } else {
+                format!("xref\n4 1\n{d}3 1\n{c}{rows}\n{a}2 2\n{b}{c}")
+            };
+            finish(start, rows)
+        });
+        assert_eq!(
+            first_error(&repeated).unwrap(),
+            format!("duplicate PDF xref entry for object {number}")
+        );
+    }
+}
+
+#[test]
+fn newest_revision_wins_for_each_object() {
+    let old = "<< /Length 3 >>\nstream\nold\nendstream";
+    let mut pdf = with_index(old, |at| {
+        let rows: String = at.iter().map(|at| format!("{at:010} 00000 n \n")).collect();
+        format!("xref\n1 4\n{rows}trailer\n<< /Size 5 /Root 1 0 R >>\n")
+    });
+    let first = with_index(old, |_| String::new()).len();
+    pdf.extend_from_slice(format!("startxref\n{first}\n%%EOF\n").as_bytes());
+    let object = pdf.len();
+    pdf.extend_from_slice(b"4 0 obj\n<< /Length 3 >>\nstream\nnew\nendstream\nendobj\n");
+    let second = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref\n4 1\n{object:010} 00000 n \ntrailer\n\
+             << /Size 5 /Root 1 0 R /Prev {first} >>\nstartxref\n{second}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    let images = import(&pdf, &[request(1, None)], 0, true);
+    assert!(images[0].0.as_ref().unwrap()[0].ends_with("|new"));
+}
+
+#[test]
+fn object_stream_headers_report_the_first_malformed_member() {
+    let repeated = "duplicate PDF object stream number or unordered member offset";
+    for (header, expected) in [
+        ("1 0 2 5 2 99 ", "member offset out of range"),
+        ("1 0 1 5 x 9 ", repeated),
+        ("1 0 2 5 1 9 ", repeated),
+        ("1 0 2 9 3 5 ", repeated),
+        ("1 1 2 5 3 9 ", repeated),
+        ("1 0 2 5 3 9 4 ", "extra bytes in PDF object stream header"),
+    ] {
+        let mut pdf = b"%PDF-1.5\n4 0 obj\n".to_vec();
+        pdf.extend_from_slice(
+            format!(
+                "<< /Type /ObjStm /N 3 /First {} /Length {} >>\nstream\n{header}null null null \
+                 \nendstream\nendobj\n",
+                header.len(),
+                header.len() + 15
+            )
+            .as_bytes(),
+        );
+        let start = pdf.len();
+        pdf.extend_from_slice(
+            b"5 0 obj\n<< /Type /XRef /Size 6 /W [1 1 1] /Root 1 0 R /Length 18 >>\nstream\n",
+        );
+        for row in [[0; 3], [2, 4, 0], [2, 4, 1], [2, 4, 2], [1, 9, 0]] {
+            pdf.extend_from_slice(&row);
+        }
+        pdf.extend_from_slice(&[1, start as u8, 0]);
+        pdf.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").as_bytes(),
+        );
+        let error = first_error(&pdf).unwrap();
+        assert!(error.contains(expected), "{header:?}: {error}");
+    }
+}
+
+#[test]
+fn contents_validated_alone_can_still_be_joined() {
+    let data = crate::deflate::encode_zlib_level(b"0 0 9 9 re f", 6);
+    let mut pdf = b"%PDF-1.5\n".to_vec();
+    let mut rows = String::new();
+    let contents = [
+        format!(
+            "<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            data.len()
+        )
+        .as_bytes(),
+        &data,
+        b"\nendstream",
+    ]
+    .concat();
+    for (index, body) in [
+        b"<< /Type /Catalog /Pages 2 0 R >>".as_slice(),
+        b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 9 9] >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents [5 0 R 5 0 R] >>",
+        &contents,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        writeln!(rows, "{:010} 00000 n ", pdf.len()).unwrap();
+        pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let start = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n1 5\n{rows}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n")
+            .as_bytes(),
+    );
+    for order in [[1, 2], [2, 1]] {
+        let images = import(&pdf, &order.map(|page| request(page, None)), 0, true);
+        let joined = order.iter().position(|&page| page == 2).unwrap();
+        assert!(images[joined].0.as_ref().unwrap()[0].ends_with("|0 0 9 9 re f\\n0 0 9 9 re f"));
+        assert_eq!(images[1].1[2], 12, "one decoded copy is charged");
+    }
+}
+
+#[test]
+fn numbers_references_and_names_keep_their_boundaries() {
+    let parse = |text: &str| {
+        let mut syntax = Syntax::new(text.as_bytes(), 0);
+        syntax
+            .value(&mut Budget::default())
+            .map(|value| (value, syntax.offset))
+    };
+    let reference = |number, generation| Value::Ref(SourceRef { number, generation });
+    for (text, value, end) in [
+        ("-9223372036854775808", Value::Integer(i64::MIN), 20),
+        ("+9223372036854775807]", Value::Integer(i64::MAX), 20),
+        ("-0", Value::Integer(0), 2),
+        ("12 0 R", reference(12, 0), 6),
+        ("12 % note\n 65535 R>>", reference(12, 65535), 18),
+        ("12 0 RG", Value::Integer(12), 2),
+        ("12 0", Value::Integer(12), 2),
+        ("12 R", Value::Integer(12), 2),
+        ("+.5", Value::Real(b"+.5".as_slice().into()), 3),
+        ("7.", Value::Real(b"7.".as_slice().into()), 2),
+        ("/", Value::Name(b"".as_slice().into()), 1),
+        ("/A#42/C", Value::Name(b"AB".as_slice().into()), 5),
+        ("/Plain(x)", Value::Name(b"Plain".as_slice().into()), 6),
+    ] {
+        assert_eq!(parse(text), Ok((value, end)), "{text}");
+    }
+    let zeros = format!("{}1", "0".repeat(127));
+    assert_eq!(parse(&zeros), Ok((Value::Integer(1), 128)));
+    for (text, error) in [
+        ("9223372036854775808", "PDF integer out of range at byte 19"),
+        (
+            "-9223372036854775809",
+            "PDF integer out of range at byte 20",
+        ),
+        (
+            "99999999999999999999999",
+            "PDF integer out of range at byte 23",
+        ),
+        (
+            "0 0 R",
+            "PDF reference object number out of range at byte 5",
+        ),
+        (
+            "+1 0 R",
+            "PDF reference object number out of range at byte 6",
+        ),
+        (
+            "1 65536 R",
+            "PDF reference generation out of range at byte 9",
+        ),
+        ("1.2.3", "expected a PDF value at byte 5"),
+        ("1-", "expected a PDF value at byte 2"),
+        ("--1", "expected a PDF value at byte 3"),
+        (".", "expected a PDF value at byte 1"),
+        ("", "expected a PDF value at byte 0"),
+        ("/A#4", "truncated PDF name escape at byte 3"),
+        ("/A#00", "invalid PDF name escape at byte 3"),
+    ] {
+        assert_eq!(parse(text), Err(error.to_owned()), "{text}");
+    }
+    assert!(parse(&format!("/{}", "n".repeat(4096))).is_ok());
+    assert_eq!(
+        parse(&format!("/{}", "n".repeat(4097))),
+        Err("PDF name exceeds 4096 bytes at byte 4098".into())
+    );
+    assert_eq!(
+        parse(&format!("0{zeros}")),
+        Err("PDF number exceeds 128 bytes at byte 129".into())
+    );
+}
+
+#[test]
+fn name_charges_stop_at_the_exhausted_byte() {
+    for (remaining, left) in [(size_of::<Value>() + 4, 0), (size_of::<Value>() + 5, 0)] {
+        let mut budget = Budget {
+            retained: MAX_JOB_STRUCTURE_BYTES - remaining,
+            ..Budget::default()
+        };
+        let result = Syntax::new(b"/Names", 0).value(&mut budget);
+        assert_eq!(result.is_ok(), remaining == size_of::<Value>() + 5);
+        assert_eq!(MAX_JOB_STRUCTURE_BYTES - budget.retained, left);
+    }
 }
