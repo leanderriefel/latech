@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Cumulative warm-build progress on 2026-12-17
+
+A checkpointed cumulative comparison measured the frozen start-of-session
+baseline `0c6dc37` against merged `922843b` (all accepted engine/PDF/font/math
+wins, without `LATECH_BUILD_CACHE`) on core 0 with separate warmed format
+caches, identical output path and alternating pair order. Five pairs were run
+for three fixtures and three for charging-slides.
+
+| Workload | Baseline median (range) | Candidate median (range) | Paired saving | Wins |
+| --- | ---: | ---: | ---: | ---: |
+| Rain Gauge | 1047.94 ms (1027.24–1260.58) | 699.85 ms (682.31–779.99) | 33.22% | 5/5 |
+| Research Paper | 2052.58 ms (1995.33–2119.57) | 1342.10 ms (1308.17–1359.80) | 34.44% | 5/5 |
+| Charging Slides | 4155.42 ms (4125.55–4468.43) | 2899.78 ms (2837.42–2905.66) | 31.22% | 3/3 |
+| Thermal Ring | 2176.09 ms (2061.83–2250.39) | 1429.99 ms (1414.11–1468.26) | 33.86% | 5/5 |
+
+Every PDF hash matched baseline (`b4ca8159…`, `753a664b…`, `fd811ca2…`,
+`50627aa5…`) and stdout/stderr streams matched. This is the default-engine
+warm path; the separate opt-in cache measurements above remain additional.
+
 ## Glyph edge-start linkage while sorting vertices sixth wave on 2026-12-17
 
 Glyph rasterization now links edge starts while sorting vertex heights instead
