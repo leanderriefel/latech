@@ -71,9 +71,22 @@ fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
             .collect()
     };
     let spellings = commands(snapshot, &snapshot.source.clone());
+    let spans = |tree: &super::SyntaxTree| -> (Vec<_>, Vec<_>) {
+        (
+            tree.nodes.iter().map(|node| node.span).collect(),
+            tree.symbols.iter().map(|symbol| symbol.span).collect(),
+        )
+    };
+    let (mut node_spans, mut symbol_spans) = spans(snapshot);
     let preserved = snapshot.reparse(text.into());
     let fresh = parse(text);
-    if preserved {
+    if let Some(preserved) = preserved {
+        preserved.relocate(&mut node_spans);
+        assert_eq!(node_spans, spans(&fresh).0, "{text:?}");
+        if preserved.symbols {
+            preserved.relocate(&mut symbol_spans);
+            assert_eq!(symbol_spans, spans(&fresh).1, "{text:?}");
+        }
         let (tokens, nodes) = previous;
         assert!(
             tokens

@@ -14,7 +14,7 @@ use std::{
 
 use latech_core::{
     BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, LintPolicy, Node, NodeKind,
-    Severity, SourceMap, Span, SymbolKind, SyntaxSnapshot, SyntaxTree, TokenKind,
+    PreservedSyntax, Severity, SourceMap, Span, SymbolKind, SyntaxSnapshot, SyntaxTree, TokenKind,
     compile_with_cancellation, parse,
 };
 use latech_json::{Object as Map, Value, View};
@@ -1594,73 +1594,67 @@ impl SpanIndex {
 
 const SYMBOL_BLOCK: usize = 64;
 
-/// The nodes of one category, with their spans in the current revision.
-#[derive(Default)]
-struct Region {
-    nodes: Vec<usize>,
-    index: SpanIndex,
+fn symbol_bounds(syntax: &SyntaxTree) -> Vec<Span> {
+    let block = |block: &[latech_core::SymbolOccurrence]| {
+        block.iter().fold(block[0].span, |bounds, symbol| Span {
+            start: bounds.start.min(symbol.span.start),
+            end: bounds.end.max(symbol.span.end),
+        })
+    };
+    syntax.symbols.chunks(SYMBOL_BLOCK).map(block).collect()
 }
 
-impl Region {
-    fn locate(&mut self, nodes: &[Node]) {
-        let mut spans = std::mem::take(&mut self.index.spans);
-        spans.clear();
-        spans.extend(self.nodes.iter().map(|&node| nodes[node].span));
-        self.index = SpanIndex::new(spans);
-    }
-}
-
-impl std::ops::Deref for Region {
-    type Target = SpanIndex;
-
-    fn deref(&self) -> &SpanIndex {
-        &self.index
-    }
-}
-
+/// Source regions by category, and the extent of each block of symbols.
 #[derive(Default)]
 struct SyntaxRegions {
-    symbol_bounds: OnceCell<Vec<Span>>,
+    symbol_bounds: Vec<Span>,
     /// Tokens whose commands can affect project dependencies.
     dependency_commands: OnceCell<Vec<usize>>,
-    suppressed: Region,
-    macro_bodies: Region,
-    dependency_arguments: Region,
+    suppressed: SpanIndex,
+    macro_bodies: SpanIndex,
+    dependency_arguments: SpanIndex,
 }
 
 impl SyntaxRegions {
     fn new(syntax: &SyntaxTree) -> Self {
-        let mut regions = Self::default();
-        for (index, node) in syntax.nodes.iter().enumerate() {
+        let mut suppressed = Vec::new();
+        let mut macro_bodies = Vec::new();
+        let mut dependency_arguments = Vec::new();
+        for node in &syntax.nodes {
             match node.kind {
-                NodeKind::Comment | NodeKind::Verbatim => regions.suppressed.nodes.push(index),
+                NodeKind::Comment | NodeKind::Verbatim => suppressed.push(node.span),
                 NodeKind::MacroBody => {
-                    regions.macro_bodies.nodes.push(index);
-                    regions.dependency_arguments.nodes.push(index);
+                    macro_bodies.push(node.span);
+                    dependency_arguments.push(node.span);
                 }
                 NodeKind::Group | NodeKind::OptionalArgument => {
-                    regions.dependency_arguments.nodes.push(index);
+                    dependency_arguments.push(node.span);
                 }
                 _ => {}
             }
         }
-        regions.locate(syntax);
-        regions
+        Self {
+            symbol_bounds: symbol_bounds(syntax),
+            dependency_commands: OnceCell::new(),
+            suppressed: SpanIndex::new(suppressed),
+            macro_bodies: SpanIndex::new(macro_bodies),
+            dependency_arguments: SpanIndex::new(dependency_arguments),
+        }
     }
 
-    /// Follow an edit that preserved every token and node index.
-    fn relocate(&mut self, syntax: &SyntaxTree) {
-        self.symbol_bounds.take();
-        self.locate(syntax);
-    }
-
-    fn locate(&mut self, syntax: &SyntaxTree) {
-        for region in [
+    /// Follow an edit without reading the moved nodes and symbols again.
+    fn relocate(&mut self, syntax: &SyntaxTree, preserved: &PreservedSyntax) {
+        if preserved.symbols {
+            preserved.relocate(&mut self.symbol_bounds);
+        } else {
+            self.symbol_bounds = symbol_bounds(syntax);
+        }
+        for index in [
             &mut self.suppressed,
             &mut self.macro_bodies,
             &mut self.dependency_arguments,
         ] {
-            region.locate(&syntax.nodes);
+            preserved.relocate(&mut index.spans);
         }
     }
 }
@@ -1730,8 +1724,8 @@ impl Document {
         let (syntax, regions, (line_starts, ascii_lines)) =
             if let Some((old, mut regions, window)) = edited {
                 let mut syntax = old.syntax;
-                if syntax.reparse(source) {
-                    regions.relocate(&syntax);
+                if let Some(preserved) = syntax.reparse(source) {
+                    regions.relocate(&syntax, &preserved);
                 } else {
                     regions = SyntaxRegions::new(&syntax);
                 }
@@ -1772,19 +1766,8 @@ impl Document {
     }
 
     fn symbol_at(&self, offset: usize) -> Option<usize> {
-        let bounds = self.regions.symbol_bounds.get_or_init(|| {
-            self.syntax
-                .symbols
-                .chunks(SYMBOL_BLOCK)
-                .map(|block| {
-                    block.iter().fold(block[0].span, |bounds, symbol| Span {
-                        start: bounds.start.min(symbol.span.start),
-                        end: bounds.end.max(symbol.span.end),
-                    })
-                })
-                .collect()
-        });
-        bounds
+        self.regions
+            .symbol_bounds
             .iter()
             .enumerate()
             .filter(|(_, span)| span.start <= offset && offset < span.end)

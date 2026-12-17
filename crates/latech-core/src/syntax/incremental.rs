@@ -38,23 +38,40 @@ impl SyntaxSnapshot {
 
     /// Reuse the token sequence and any provably unchanged semantic results.
     ///
-    /// Returns true when token and node indexes still identify the same items:
-    /// every kind, token range and command spelling is unchanged. Byte spans,
-    /// other token text, symbols and diagnostics can still differ.
-    pub fn reparse(&mut self, source: Arc<str>) -> bool {
+    /// Returns a value when token and node indexes still identify the same
+    /// items: every kind, token range and command spelling is unchanged. Byte
+    /// spans, other token text, symbols and diagnostics can still differ.
+    pub fn reparse(&mut self, source: Arc<str>) -> Option<PreservedSyntax> {
         if self.source == source {
             self.source = source;
-            return true;
+            return Some(PreservedSyntax {
+                shifts: Shifts::default(),
+                symbols: true,
+            });
         }
-        let preserved = self.structure.as_mut().is_some_and(|structure| {
+        let preserved = self.structure.as_mut().and_then(|structure| {
             structure.update(&mut self.tree, &self.source, &source, &mut self.citations)
         });
-        if !preserved {
+        if preserved.is_none() {
             self.citations.take();
             self.structure = self.tree.rebuild(&source, true);
         }
         self.source = source;
         preserved
+    }
+}
+
+/// How the source moved under tokens and nodes that kept their indexes.
+pub struct PreservedSyntax {
+    shifts: Shifts,
+    /// The symbols are also the same, apart from their spans.
+    pub symbols: bool,
+}
+
+impl PreservedSyntax {
+    /// Move spans whose ends were node or symbol boundaries before the edit.
+    pub fn relocate(&self, spans: &mut [Span]) {
+        self.shifts.spans(spans);
     }
 }
 
@@ -128,10 +145,11 @@ impl Shifts {
             .expect("validated token offset")
     }
 
+    /// Move `tokens`, which start at or before the first changed token.
     fn tokens(&self, tokens: &mut [Token]) {
         let mut changes = self.0.iter().peekable();
         let mut delta = 0;
-        let mut start = 0;
+        let mut start = tokens.first().map_or(0, |token| token.span.start);
         for token in tokens {
             if let Some(&(_, shift)) = changes.next_if(|&&(end, _)| end == token.span.end) {
                 delta = shift;
@@ -146,6 +164,39 @@ impl Shifts {
         }
     }
 
+    /// Nodes are stored in token order, parents first. Only the nodes after the
+    /// first changed token and the ancestors of its last node reach past it.
+    fn nodes(&self, nodes: &mut [Node], first: usize) {
+        let after = nodes.partition_point(|node| node.token_range.start <= first);
+        let mut enclosing = after.checked_sub(1);
+        while let Some(index) = enclosing {
+            self.span(&mut nodes[index].span);
+            enclosing = nodes[index].parent;
+        }
+        self.spans(nodes[after..].iter_mut().map(|node| &mut node.span));
+    }
+
+    /// Move many spans. One edit usually makes one shift, which needs no search.
+    fn spans<'a>(&self, spans: impl IntoIterator<Item = &'a mut Span>) {
+        match *self.0 {
+            [] => {}
+            [(end, delta)] => {
+                let offset = |at: usize| {
+                    if at < end {
+                        at
+                    } else {
+                        at.wrapping_add_signed(delta)
+                    }
+                };
+                for span in spans {
+                    span.start = offset(span.start);
+                    span.end = offset(span.end);
+                }
+            }
+            _ => spans.into_iter().for_each(|span| self.span(span)),
+        }
+    }
+
     fn span(&self, span: &mut Span) {
         span.start = self.offset(span.start);
         span.end = self.offset(span.end);
@@ -155,12 +206,8 @@ impl Shifts {
         if self.0.is_empty() {
             return;
         }
-        for symbol in &mut tree.symbols {
-            self.span(&mut symbol.span);
-        }
-        for diagnostic in &mut tree.diagnostics {
-            self.span(&mut diagnostic.span);
-        }
+        self.spans(tree.symbols.iter_mut().map(|symbol| &mut symbol.span));
+        self.spans(tree.diagnostics.iter_mut().map(|entry| &mut entry.span));
         tree.reference_arguments = tree
             .reference_arguments
             .drain()
@@ -345,15 +392,15 @@ impl Structure {
         old: &str,
         source: &str,
         citations: &mut OnceLock<CitationSyntax>,
-    ) -> bool {
-        let Some((shifts, reuse)) = self.edits(&tree.tokens, old, source) else {
-            return false;
-        };
-        if !shifts.0.is_empty() {
-            shifts.tokens(&mut tree.tokens);
-            for span in &mut self.protection.opaque {
-                shifts.span(span);
-            }
+    ) -> Option<PreservedSyntax> {
+        let (shifts, symbols) = self.edits(&tree.tokens, old, source)?;
+        let first = shifts
+            .0
+            .first()
+            .map(|&(end, _)| tree.tokens.partition_point(|token| token.span.end < end));
+        if let Some(first) = first {
+            shifts.tokens(&mut tree.tokens[first..]);
+            shifts.spans(&mut self.protection.opaque);
             for offset in self
                 .protection
                 .body_opens
@@ -371,7 +418,7 @@ impl Structure {
                     ..
                 } = region
                 else {
-                    return false;
+                    return None;
                 };
                 shifts.span(span);
                 *begin_end = shifts.offset(*begin_end);
@@ -385,23 +432,15 @@ impl Structure {
         if self.protection != analyze_protection(&tree.tokens, source, &mates, &operands, commands)
             || self.text_opens != text_body_opens(&tree.tokens, source, &operands, commands)
         {
-            return false;
+            return None;
         }
-        if !shifts.0.is_empty() {
-            for node in &mut tree.nodes {
-                let range = &tree.tokens[node.token_range.clone()];
-                let (Some(first), Some(last)) = (range.first(), range.last()) else {
-                    return false;
-                };
-                node.span = Span {
-                    start: first.span.start,
-                    end: last.span.end,
-                };
-            }
+        if let Some(first) = first {
+            shifts.nodes(&mut tree.nodes, first);
         }
-        if reuse {
-            shifts.summaries(tree, citations);
-            return true;
+        let preserved = PreservedSyntax { shifts, symbols };
+        if symbols {
+            preserved.shifts.summaries(tree, citations);
+            return Some(preserved);
         }
         citations.take();
         tree.diagnostics.clear();
@@ -414,6 +453,6 @@ impl Structure {
             operands: &operands,
             command_indices: commands,
         });
-        true
+        Some(preserved)
     }
 }

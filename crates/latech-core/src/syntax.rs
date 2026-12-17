@@ -20,7 +20,7 @@ pub use citations::{
 };
 
 use incremental::Structure;
-pub use incremental::SyntaxSnapshot;
+pub use incremental::{PreservedSyntax, SyntaxSnapshot};
 
 pub type NodeId = usize;
 
