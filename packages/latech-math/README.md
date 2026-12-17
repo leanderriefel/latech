@@ -2,14 +2,20 @@
 
 An experimental native Rust renderer delivered as WebAssembly. The package has no third-party runtime dependencies. Math rendering, article-to-PDF compilation, and raw editor analysis share the Rust compiler core. It does **not** yet provide complete KaTeX or LaTeX compatibility; unsupported compiler commands produce explicit errors. See the repository's math and article compatibility documentation for the current surface.
 
-Build from the repository root (Rust's `wasm32-unknown-unknown` target and TypeScript are required):
+## Installation and packaging
+
+`@latech/math` is an ES module with no third-party runtime dependencies. It is not yet published to npm; use a local build or packed tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps) is complete. A packed package contains `dist/index.js`, `dist/index.d.ts` and their maps, `latech_wasm.wasm`, `README.md`, and `FONT-LICENSE.txt`.
+
+Build and serve the local demo from the repository root. Rust's `wasm32-unknown-unknown` target, PowerShell, and TypeScript are required; TypeScript is a build dependency only.
 
 ```powershell
 ./scripts/build-wasm.ps1 -InstallTarget
 node packages/latech-math/demo/serve.mjs
 ```
 
-Open `http://127.0.0.1:4173/`. The server reports its PID; stop it with Ctrl+C when finished. If TypeScript is unavailable, run `npm install` in this package first. TypeScript is a build dependency only. Generated JavaScript, declarations, and WASM are ignored by Git and rebuilt locally.
+Open `http://127.0.0.1:4173/`. The server reports its PID; stop it with Ctrl+C when finished. If TypeScript is unavailable, run `npm install` in this package first, or compile with an existing TypeScript installation using `tsc -p packages/latech-math/tsconfig.json`. Generated JavaScript, declarations, and WASM are ignored by Git and rebuilt locally.
+
+Run `python3 scripts/check-packages.py` from the repository root to pack the built packages, inspect both tarballs, and verify fresh Node imports of the extracted packages without network access. The [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md) lists the remaining publication blockers and required operator steps.
 
 ```typescript
 import { createLatechMath } from "@latech/math";
@@ -54,7 +60,7 @@ try {
 
 The optional `lint` object applies to one `analyze` call. The example reports
 duplicate labels as errors and hides unresolved references. Each
-[raw-source rule](../../docs/EDITOR.md#configure-raw-source-warnings) accepts
+[raw-source rule](https://github.com/leanderriefel/latech/blob/main/docs/EDITOR.md#configure-raw-source-warnings) accepts
 `off`, `warning` (default), or `error`. Syntax errors stay visible.
 
 PDF bytes are returned as an independent `Uint8Array` copy. With `includeLayout`, positioned runs include `xScale` and `yScale` so clients can reproduce stretched glyph geometry. A run's optional `glyphId` selects a physical glyph in the supplied font, while its range identifies the original text. Positioned runs and rules with explicit paint include a three-byte RGB color. When a line's `positioned` flag is true, its explicit runs/rules are authoritative even when its run array is empty; invisible phantom content must not fall back to drawing the plain text. Virtual main-file paths and dependency paths normalize separators and `.`/`..` segments to a common identity; paths escaping the project root fail. Virtual files are explicitly supplied; the WASM module cannot read files, make network requests, execute shell commands, or load installed TeX packages. `analyze` returns the recoverable raw-source syntax tree, symbols, lint diagnostics, and the native `mathCommands` registry under ordinary LaTeX category assumptions. Its `mathCommands` array exposes the native command registry without leading backslashes for completion tooling; glyph coverage still depends on the bundled font. It does not replace TeX's category-aware execution tokenizer or promise semantic compiler diagnostics; `compilePdf` runs that compiler separately.
@@ -103,7 +109,7 @@ use 1970-01-01 at minute zero because the module has no clock imports. TeX sourc
 can still assign these scoped integer parameters during execution.
 `sourceMap.warnings` contains nonfatal compiler messages with physical paths,
 file-local UTF-16 ranges, and expansion/include notes, including on a `ParseError`
-from a later fatal operation. See [kernel coverage](../../docs/KERNEL.md) for the
+from a later fatal operation. See [kernel coverage](https://github.com/leanderriefel/latech/blob/main/docs/KERNEL.md) for the
 explicit upstream-compatibility boundary.
 
 For direct ABI consumers, call `latech_input_begin(length)` (1 = allocated), copy exactly that many bytes into `memory` at `latech_input_ptr()`, call `latech_execute()`, then read UTF-8 JSON at `latech_output_ptr()/latech_output_len()`. Successful responses are `{ok:true,result:...}`; errors are `{ok:false,error:...}`. PDF/RGBA bytes occupy `latech_binary_ptr()/latech_binary_len()`. Copy results before the next request, font mutation, or `latech_reset`, which invalidate pointers. Do not retain a linear-memory view across a call that can grow memory. Rust reads its own initialized buffers and accepts no arbitrary caller pointer. Export-name attributes alone have narrow unsafe-code lint allowances; the implementation contains no unsafe blocks.
@@ -117,7 +123,7 @@ the response contains the full array on success. Check the JSON envelope for
 errors. The 32 MiB JSON limit applies to the complete result before the bridge
 omits any names. The original `latech_execute()` always returns full responses.
 
-The bundled Libertinus font is licensed under the SIL Open Font License; see `assets/fonts/OFL.txt` in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
+The bundled Libertinus font is licensed under the SIL Open Font License; see `FONT-LICENSE.txt` in this package, copied from [assets/fonts/OFL.txt](https://github.com/leanderriefel/latech/blob/main/assets/fonts/OFL.txt) in the repository. Keep that license when redistributing the generated WASM or SVGs containing its glyph outlines.
 
 ## Cross-browser qualification
 
@@ -160,7 +166,7 @@ B &= A^2
 }
 ```
 
-The [math reference](../../docs/MATH.md#matrices-and-aligned-equations)
+The [math reference](https://github.com/leanderriefel/latech/blob/main/docs/MATH.md#matrices-and-aligned-equations)
 lists matrix delimiters, right-braced cases, display-style arrays, and
 column limits. A row with too many cells raises a `ParseError`.
 
@@ -182,12 +188,12 @@ font and layout.
 ## Create and save a TeX format
 
 `engine.makeSourceFormat(request)` runs TeX initialization through `\dump` in
-WASM. It returns a [Latech snapshot](../../docs/NATIVE-FORMAT.md) in memory.
+WASM. It returns a [Latech snapshot](https://github.com/leanderriefel/latech/blob/main/docs/NATIVE-FORMAT.md) in memory.
 Pass the result directly to `engine.loadSourceFormat` or save its `bytes` for a
 later session. The engine never writes to the host filesystem.
 
 This Node example saves `init.ltf` and uses its macro to draw a rule on one page.
-The [browser example](../../docs/WEB.md#create-a-format-in-the-browser) downloads a snapshot.
+The [browser example](https://github.com/leanderriefel/latech/blob/main/docs/WEB.md#create-a-format-in-the-browser) downloads a snapshot.
 
 ```typescript
 import { writeFile } from "node:fs/promises";
@@ -267,7 +273,7 @@ its actual shipouts. Create the `.ltf` with `makeSourceFormat` or `latech make-f
 core revision. The format supplies its saved input mode and initialization state.
 The caller supplies the job's source, packages, font resources, and optional
 dvips headers and vector EPS figures through a virtual project. The format
-setup and supported operations are documented in the [source PDF guide](../../docs/SOURCE-PDF.md).
+setup and supported operations are documented in the [source PDF guide](https://github.com/leanderriefel/latech/blob/main/docs/SOURCE-PDF.md).
 
 The following example assumes the caller has loaded a matching LaTeX snapshot,
 the article's class and package inputs in `texFiles`, and the TFM, PFB and header
@@ -307,21 +313,21 @@ The targets in `fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`
 name exact resources relative to the virtual project root. For Type 1 fonts,
 supply a PFB binding and an encoding file where the slots require one.
 
-The native PDF backend also accepts [PK bitmap fonts](../../docs/SOURCE-PDF.md#pk-bitmap-fonts).
+The native PDF backend also accepts [PK bitmap fonts](https://github.com/leanderriefel/latech/blob/main/docs/SOURCE-PDF.md#pk-bitmap-fonts).
 For example, include `lhr10.tfm` and `lhr10.600pk` in `binaryFiles`.
 If there is no program binding, the driver looks for `lhr10.600pk` at 600 dpi
 and then `lhr10.pk`. To specify a different path, use
 `fontMap: { lhr10: "bitmap/test.600pk" }`. A missing explicit binding
 or malformed bitmap fails the build.
 
-For [virtual fonts](../../docs/SOURCE-PDF.md#tex-virtual-fonts), supply the
+For [virtual fonts](https://github.com/leanderriefel/latech/blob/main/docs/SOURCE-PDF.md#tex-virtual-fonts), supply the
 outer TFM, VF and local TFM bytes in `binaryFiles`. For example, `ptmr8t`
 uses `ptmr8t.tfm`, `ptmr8t.vf` and `ptmr8r.tfm`. The driver searches the
 main file's directory and then `searchRoots` for the VF and local metrics.
 Bind `ptmr8r` to its PFB and `8r.enc` using exact virtual paths. Use
 `unicodeMap` to bind a font to a UTF-8 glyph list, such as
 `{ cmex10: "fonts/cmex-symbols.txt" }`. Its bytes use the same format as the
-[CLI `--unicode-map` option](../../docs/SOURCE-PDF.md#font-bindings-and-text).
+[CLI `--unicode-map` option](https://github.com/leanderriefel/latech/blob/main/docs/SOURCE-PDF.md#font-bindings-and-text).
 The caller supplies every input and decides which outputs to persist.
 `sourceMap.generatedFiles` contains only the TeX text outputs.
 
@@ -380,8 +386,8 @@ module-level `compileSourcePdf` uses the engine loaded with `await init()`.
 
 ## Stock classes and packages
 
-The [PGFPlots paper](../../examples/charging-curve/main.tex) and
-[Beamer presentation](../../examples/charging-slides/main.tex) both ran
+The [PGFPlots paper](https://github.com/leanderriefel/latech/blob/main/examples/charging-curve/main.tex) and
+[Beamer presentation](https://github.com/leanderriefel/latech/blob/main/examples/charging-slides/main.tex) both ran
 with a retained `pdflatex.ltf`, `rerun: true` and `maxTokens: 160000000`.
 Both converged in two passes. The one-page paper and five-page slide deck
 matched the corresponding native PDFs byte for byte. A Chromium worker
@@ -445,7 +451,7 @@ Rust transforms the actual contours before antialiasing and paints fraction,
 radical and box rules; Canvas only uploads the finished pixels. Rasterization
 is unhinted, and synthetic bold/italic and stretched glyphs remain approximations
 to complete font selection and OpenType MATH typography. See
-[rendering bounds](../../docs/MATH.md).
+[rendering bounds](https://github.com/leanderriefel/latech/blob/main/docs/MATH.md).
 
 ```typescript
 const pixels = engine.rasterizeMath(String.raw`\frac{a}{b}`, {

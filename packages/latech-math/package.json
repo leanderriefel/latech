@@ -4,9 +4,19 @@
   "private": true,
   "type": "module",
   "description": "Native Rust math, PDF compilation, and source analysis through WebAssembly",
+  "types": "./dist/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leanderriefel/latech.git",
+    "directory": "packages/latech-math"
+  },
+  "homepage": "https://github.com/leanderriefel/latech/tree/main/packages/latech-math#readme",
+  "bugs": { "url": "https://github.com/leanderriefel/latech/issues" },
+  "publishConfig": { "access": "public" },
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./wasm": "./latech_wasm.wasm"
+    "./wasm": "./latech_wasm.wasm",
+    "./package.json": "./package.json"
   },
   "files": ["dist", "latech_wasm.wasm", "README.md", "FONT-LICENSE.txt"],
   "scripts": {

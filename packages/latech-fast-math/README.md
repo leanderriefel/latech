@@ -4,11 +4,28 @@ Render a supported TeX math expression to native browser MathML. The synchronous
 ES module has no runtime dependencies, web fonts, CSS bundle, or initialization
 step. The browser handles layout and drawing using its available math fonts.
 
+## Installation and packaging
+
+`@latech/fast-math` is not yet published to npm; use a local build or packed
+tarball until the [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md#release-blockers-and-operator-steps)
+is complete. A packed package contains `dist/index.js`, `dist/index.d.ts`,
+`README.md`, and `package.json`.
+
+Build from the repository root or from this package directory with TypeScript
+available:
+
 ```sh
 cd packages/latech-fast-math
 npm install
 npm run build
 ```
+
+If TypeScript is already available on `PATH`, run
+`tsc -p packages/latech-fast-math/tsconfig.json` from the repository root.
+Generated `dist/` files are ignored by Git. Run
+`python3 scripts/check-packages.py` from the repository root to pack both
+packages, inspect their tarballs, and verify fresh Node imports without network
+access.
 
 Use `dist/index.js` as a browser module, or import `@latech/fast-math` from an
 application linked to this package.
@@ -307,5 +324,5 @@ The JSON includes the exact inputs, exclusions, module hashes, normalized
 MathML, sample order and raw times. A mismatch stops the comparison and
 leaves the error available for download.
 
-See the [browser measurements](../../docs/PERFORMANCE.md#fast-math-in-browsers)
+See the [browser measurements](https://github.com/leanderriefel/latech/blob/main/docs/PERFORMANCE.md#fast-math-in-browsers)
 for the scope and timing method.

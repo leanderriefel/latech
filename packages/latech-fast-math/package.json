@@ -5,8 +5,18 @@
   "type": "module",
   "description": "Synchronous TeX math subset renderer for native browser MathML",
   "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leanderriefel/latech.git",
+    "directory": "packages/latech-fast-math"
+  },
+  "homepage": "https://github.com/leanderriefel/latech/tree/main/packages/latech-fast-math#readme",
+  "bugs": { "url": "https://github.com/leanderriefel/latech/issues" },
+  "publishConfig": { "access": "public" },
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./package.json": "./package.json"
   },
   "files": ["dist", "README.md"],
   "scripts": {

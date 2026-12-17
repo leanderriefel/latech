@@ -30,6 +30,8 @@ Safari has not been verified.
 `packages/latech-math` WASM and TypeScript artifacts.
 `node scripts/web.mjs build fast` builds the standalone Fast Math package.
 The build uses installed tools and Cargo's local cache.
+Package tarball contents, offline verification, and publish blockers are
+documented in [package builds and releases](PACKAGES.md).
 
 The preview serves the app files and their generated runtime modules on
 `127.0.0.1`. Its default port is 4173. Use `node scripts/web.mjs serve 4174`
