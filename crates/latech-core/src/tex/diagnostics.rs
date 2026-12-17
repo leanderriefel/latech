@@ -479,6 +479,7 @@ impl TexEngine<'_> {
         // tokens. A backed-up token, by contrast, must never execute twice.
         if let Some(
             frame @ (InputFrame::Body { .. }
+            | InputFrame::BodyMany { .. }
             | InputFrame::Argument { .. }
             | InputFrame::Replay { .. }
             | InputFrame::TokenList { .. }
@@ -3201,13 +3202,14 @@ impl TexEngine<'_> {
                     }
                     ("<argument> ".to_owned(), before, after)
                 }
-                InputFrame::AlignmentTemplate {
-                    tokens,
-                    index,
-                    prefix,
-                    emitted_end,
-                    ..
-                } => {
+                InputFrame::AlignmentTemplate(template) => {
+                    let super::AlignmentTemplateFrame {
+                        tokens,
+                        index,
+                        prefix,
+                        emitted_end,
+                        ..
+                    } = template.as_ref();
                     let mut before = String::new();
                     let mut after = String::new();
                     for (i, token) in tokens.iter().enumerate() {
@@ -3241,7 +3243,13 @@ impl TexEngine<'_> {
                     index,
                     key,
                     ..
-                } => self.macro_diagnostic_context(definition, *index, *key, origin)?,
+                }
+                | InputFrame::BodyMany {
+                    definition,
+                    index,
+                    key,
+                    ..
+                } => self.macro_diagnostic_context(definition, *index as usize, *key, origin)?,
                 InputFrame::Noexpand { token } | InputFrame::BackedUp { token, .. } => {
                     let frozen = matches!(frame, InputFrame::Noexpand { .. });
                     let mut token = self.converted_token(token.kind, true, !frozen);
@@ -3256,14 +3264,15 @@ impl TexEngine<'_> {
                         ("<to be read again> ".to_owned(), String::new(), token)
                     }
                 }
-                InputFrame::File {
-                    source: parent,
-                    cursor: parent_cursor,
-                    input_line: parent_line,
-                    synthetic_endline_consumed: parent_consumed,
-                    pseudo_input: parent_pseudo_input,
-                    ..
-                } => {
+                InputFrame::File(file) => {
+                    let super::FileFrame {
+                        source: parent,
+                        cursor: parent_cursor,
+                        input_line: parent_line,
+                        synthetic_endline_consumed: parent_consumed,
+                        pseudo_input: parent_pseudo_input,
+                        ..
+                    } = file.as_ref();
                     let Some(input) = pseudo_input else {
                         break;
                     };
@@ -3373,7 +3382,7 @@ impl TexEngine<'_> {
             let depth = self
                 .frames
                 .iter()
-                .filter(|frame| matches!(frame, InputFrame::File { .. }))
+                .filter(|frame| matches!(frame, InputFrame::File(_)))
                 .count()
                 + usize::from(self.streams.read_context.is_some());
             if depth >= self.control_contexts.len() {

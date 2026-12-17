@@ -2,7 +2,7 @@
 //! keep late definitions from allocating one full meaning for every earlier,
 //! unbound name. Only non-ASCII active characters need a hash table.
 
-use super::{Key, Meaning};
+use super::{CatCode, Key, Meaning, Primitive, TexTokenKind};
 use std::collections::HashMap;
 use std::ops::Index;
 use std::rc::Rc;
@@ -28,9 +28,12 @@ pub(super) struct Bindings {
     controls: Vec<Option<Rc<Page>>>,
     // Bits can collide or outlive a binding. Only a clear bit is conclusive.
     outer_controls: u64,
+    parameter_controls: u64,
+    conditional_controls: [u64; 4],
     ascii_active: Option<Rc<AsciiActive>>,
     unicode_active: HashMap<char, Meaning>,
-    pub(super) time_watch: std::cell::Cell<TimeWatch>,
+    watch_mask: std::cell::Cell<u64>,
+    time_watch: std::cell::Cell<TimeWatch>,
     watched: std::cell::Cell<Option<std::num::NonZeroU32>>,
 }
 
@@ -41,6 +44,22 @@ impl Meaning {
             Self::Macro(definition) => definition.outer,
             _ => false,
         }
+    }
+
+    fn is_parameter_alias(&self) -> bool {
+        matches!(
+            self,
+            Self::Token(TexTokenKind::Character(_, CatCode::Parameter))
+        )
+    }
+
+    fn is_conditional_or_delimiter(&self) -> bool {
+        matches!(
+            self,
+            Self::Primitive(p)
+                if super::conditionals::is_conditional(*p)
+                    || matches!(p, Primitive::Or | Primitive::Else | Primitive::Fi)
+        )
     }
 }
 
@@ -149,23 +168,73 @@ impl Bindings {
         }
     }
 
+    fn update_watch_mask(&self) {
+        let mut mask = 0u64;
+        if let Some(id) = self.watched.get() {
+            mask |= 1u64.wrapping_shl(id.get());
+        }
+        if let TimeWatch::Watching([a, b]) = self.time_watch.get() {
+            mask |= 1u64.wrapping_shl(a) | 1u64.wrapping_shl(b);
+        }
+        self.watch_mask.set(mask);
+    }
+
+    pub(super) fn set_time_watch(&self, watch: TimeWatch) {
+        self.time_watch.set(watch);
+        self.update_watch_mask();
+    }
+
+    pub(super) fn time_watch(&self) -> TimeWatch {
+        self.time_watch.get()
+    }
+
     pub(super) fn watch(&self, id: u32) {
         self.watched.set(std::num::NonZeroU32::new(id));
+        self.update_watch_mask();
     }
 
     pub(super) fn watched(&self) -> Option<u32> {
         self.watched.get().map(std::num::NonZeroU32::get)
     }
 
-    #[inline]
+    #[inline(always)]
+    pub(super) fn outer_or_watch_mask(&self) -> u64 {
+        self.outer_controls | self.watch_mask.get()
+    }
+
+    #[inline(always)]
+    pub(super) fn parameter_or_watch_mask(&self) -> u64 {
+        self.parameter_controls | self.watch_mask.get()
+    }
+
+    #[inline(always)]
+    pub(super) fn may_be_conditional_control(&self, id: u32) -> bool {
+        (self.conditional_controls[(id as usize >> 6) & 3] & (1u64 << (id & 63))) != 0
+    }
+
+    #[inline(always)]
     fn observe(&self, id: u32) {
+        if self.watch_mask.get() & 1u64.wrapping_shl(id) != 0 {
+            self.observe_slow(id);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn observe_slow(&self, id: u32) {
+        let mut changed = false;
         if self.watched.get().map_or(0, std::num::NonZeroU32::get) == id {
             self.watched.set(None);
+            changed = true;
         }
         if let TimeWatch::Watching(ids) = self.time_watch.get()
             && ids.contains(&id)
         {
             self.time_watch.set(TimeWatch::Observed);
+            changed = true;
+        }
+        if changed {
+            self.update_watch_mask();
         }
     }
 
@@ -178,6 +247,32 @@ impl Bindings {
             return false;
         }
         self.get(&key).is_some_and(Meaning::is_outer)
+    }
+
+    #[inline]
+    pub(super) fn parameter_alias(&self, id: u32) -> Option<char> {
+        if self.parameter_controls & 1u64.wrapping_shl(id) == 0 {
+            self.observe(id);
+            return None;
+        }
+        match self.get(&Key::Control(id)) {
+            Some(Meaning::Token(TexTokenKind::Character(ch, CatCode::Parameter))) => Some(*ch),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn conditional_primitive(&self, key: Key) -> Option<Primitive> {
+        if let Key::Control(id) = key
+            && !self.may_be_conditional_control(id)
+        {
+            self.observe(id);
+            return None;
+        }
+        match self.get(&key) {
+            Some(Meaning::Primitive(primitive)) => Some(*primitive),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -207,6 +302,12 @@ impl Bindings {
                 self.observe(id);
                 if meaning.is_outer() {
                     self.outer_controls |= 1u64.wrapping_shl(id);
+                }
+                if meaning.is_parameter_alias() {
+                    self.parameter_controls |= 1u64.wrapping_shl(id);
+                }
+                if meaning.is_conditional_or_delimiter() {
+                    self.conditional_controls[(id as usize >> 6) & 3] |= 1u64 << (id & 63);
                 }
                 let index = id as usize;
                 let page = index >> PAGE_BITS;

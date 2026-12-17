@@ -370,15 +370,6 @@ impl Meaning {
 }
 
 impl Key {
-    #[inline]
-    pub(super) fn from_token(kind: TexTokenKind) -> Option<Self> {
-        match kind {
-            TexTokenKind::Control(id) => Some(Self::Control(id)),
-            TexTokenKind::Active(ch) => Some(Self::Active(ch)),
-            _ => None,
-        }
-    }
-
     pub(super) fn token(self) -> TexTokenKind {
         match self {
             Self::Control(id) => TexTokenKind::Control(id),

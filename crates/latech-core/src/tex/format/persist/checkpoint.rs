@@ -354,6 +354,7 @@ impl TexPreamble {
         s.ascii_catcodes = t.ascii_catcodes;
         s.unicode_catcodes = t.unicode_catcodes;
         s.name_ids = t.name_ids;
+        s.par_control_id = s.name_ids.get("par").copied();
         s.bindings = t.bindings;
         s.counts = t.counts;
         observed.install(&mut s, clock);
@@ -483,8 +484,7 @@ impl TexPreamble {
             if observed.refresh_time {
                 let ids = refresh_time(&mut s, old, clock)?;
                 s.bindings
-                    .time_watch
-                    .set(crate::tex::bindings::TimeWatch::Watching(ids));
+                    .set_time_watch(crate::tex::bindings::TimeWatch::Watching(ids));
             }
             let id = refresh_date(&mut s, &previous, &current).ok_or("invalid timestamp macro")?;
             s.bindings.watch(id);

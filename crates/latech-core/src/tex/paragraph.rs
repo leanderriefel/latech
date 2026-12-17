@@ -20,17 +20,6 @@ const PAR_INDENT: u16 = 42000;
 const MAX_PAR_SHAPE: usize = 32_767;
 const MAX_RECONSTITUTION_WORK: usize = 16_000_000;
 
-pub(super) fn is_paragraph_kind(
-    name: Option<Key>,
-    names: &crate::ControlNames,
-    kind: TexTokenKind,
-) -> bool {
-    match name {
-        Some(key) => kind == key.token(),
-        None => matches!(kind, TexTokenKind::Control(id) if names[id as usize] == *"par"),
-    }
-}
-
 /// TeX's language whatsit payload and initial paragraph hyphenation state.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Language {
@@ -574,12 +563,17 @@ impl TexEngine<'_> {
         TexToken { kind, origin }
     }
 
+    #[inline]
+    pub(super) fn paragraph_token_kind(&self) -> Option<TexTokenKind> {
+        match self.boxes.paragraphs.token_name {
+            Some(key) => Some(key.token()),
+            None => self.par_control_id.map(TexTokenKind::Control),
+        }
+    }
+
+    #[inline]
     pub(super) fn is_paragraph_token(&self, kind: TexTokenKind) -> bool {
-        is_paragraph_kind(
-            self.boxes.paragraphs.token_name,
-            &self.source_map.names,
-            kind,
-        )
+        self.paragraph_token_kind() == Some(kind)
     }
 
     fn insert_paragraph_token_before(&mut self, token: TexToken) -> Result<(), CompileError> {

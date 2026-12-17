@@ -237,6 +237,7 @@ impl TexEngine<'_> {
         Ok(body)
     }
 
+    #[inline]
     pub(super) fn trace_conditional(
         &mut self,
         command: Primitive,
@@ -245,6 +246,16 @@ impl TexEngine<'_> {
         if self.count_value(parameters::TRACING_IFS) <= 0 {
             return Ok(());
         }
+        self.trace_conditional_slow(command, origin)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn trace_conditional_slow(
+        &mut self,
+        command: Primitive,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
         let mut body = self.command_trace_opening();
         let delimiter = match command {
             Primitive::Or => Some("or"),

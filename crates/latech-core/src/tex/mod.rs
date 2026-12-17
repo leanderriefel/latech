@@ -18,6 +18,7 @@ mod characters;
 mod command_tracing;
 use command_tracing::TraceLevel;
 mod conditionals;
+mod counts;
 mod diagnostics;
 mod end_of_file;
 mod error_help;
@@ -456,23 +457,8 @@ enum BodyItem {
 
 #[derive(Clone)]
 enum MacroArguments {
-    Empty,
-    One(Rc<[TexToken]>),
-    Two([Rc<[TexToken]>; 2]),
-    Many(Vec<Rc<[TexToken]>>),
-}
-
-impl std::ops::Deref for MacroArguments {
-    type Target = [Rc<[TexToken]>];
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Empty => &[],
-            Self::One(argument) => std::slice::from_ref(argument),
-            Self::Two(arguments) => arguments,
-            Self::Many(arguments) => arguments,
-        }
-    }
+    Inline([Option<Rc<[TexToken]>>; 2]),
+    Many(Box<[Rc<[TexToken]>]>),
 }
 
 enum ArgumentError {
@@ -516,31 +502,51 @@ enum SingleTokenContext {
     Inserted(TexToken),
 }
 
-// Keep the frame tag independent of the payload on the raw token path.
 #[derive(Clone)]
-#[repr(u8)]
+struct FileFrame {
+    source: SourceText,
+    cursor: usize,
+    limit: usize,
+    base: usize,
+    source_index: usize,
+    line_state: LineState,
+    restore_at_catcode: Option<CatCode>,
+    synthetic_endline_consumed: bool,
+    input_line: Option<InputLine>,
+    pseudo_input: Option<Box<pseudo_input::Input>>,
+}
+
+#[derive(Clone)]
+struct AlignmentTemplateFrame {
+    alignment: u64,
+    tokens: Rc<[TexToken]>,
+    index: usize,
+    prefix: bool,
+    trace: u32,
+    end: u32,
+    emitted_end: bool,
+    origin: Origin,
+}
+
+#[derive(Clone)]
 enum InputFrame {
     LatexReturn {
         resource: usize,
         origin: Origin,
     },
-    File {
-        source: SourceText,
-        cursor: usize,
-        limit: usize,
-        base: usize,
-        source_index: usize,
-        line_state: LineState,
-        restore_at_catcode: Option<CatCode>,
-        synthetic_endline_consumed: bool,
-        input_line: Option<InputLine>,
-        pseudo_input: Option<Box<pseudo_input::Input>>,
-    },
+    File(Box<FileFrame>),
     Body {
         key: Key,
         definition: Rc<Macro>,
-        index: usize,
-        args: MacroArguments,
+        index: u32,
+        args: [Option<Rc<[TexToken]>>; 2],
+        trace: u32,
+    },
+    BodyMany {
+        key: Key,
+        definition: Rc<Macro>,
+        index: u32,
+        args: Box<[Rc<[TexToken]>]>,
         trace: u32,
     },
     Argument {
@@ -568,16 +574,7 @@ enum InputFrame {
         tokens: Rc<[TexToken]>,
         index: usize,
     },
-    AlignmentTemplate {
-        alignment: u64,
-        tokens: Rc<[TexToken]>,
-        index: usize,
-        prefix: bool,
-        trace: u32,
-        end: u32,
-        emitted_end: bool,
-        origin: Origin,
-    },
+    AlignmentTemplate(Box<AlignmentTemplateFrame>),
     Noexpand {
         token: TexToken,
     },
@@ -595,6 +592,9 @@ enum InputFrame {
         origin: Origin,
     },
 }
+
+const _: () = assert!(std::mem::size_of::<InputFrame>() <= 64);
+const _: () = assert!(std::mem::size_of::<Option<InputFrame>>() <= 64);
 
 enum FrameStep {
     Token {
@@ -743,8 +743,9 @@ pub struct TexEngine<'a> {
     unicode_catcodes: HashMap<char, CatCode>,
     source_map: SourceMap,
     name_ids: Rc<HashMap<Rc<str>, u32>>,
+    par_control_id: Option<u32>,
     bindings: bindings::Bindings,
-    counts: RegisterMap<u16, i64>,
+    counts: counts::Counts,
     next_count: u16,
     toks: RegisterMap<u16, Rc<[TexToken]>>,
     next_toks: u16,
@@ -843,8 +844,9 @@ impl<'a> TexEngine<'a> {
             unicode_catcodes: HashMap::new(),
             source_map: SourceMap::default(),
             name_ids: Rc::default(),
+            par_control_id: None,
             bindings: bindings::Bindings::default(),
-            counts: RegisterMap::default(),
+            counts: counts::Counts::new(),
             next_count: 10,
             toks: RegisterMap::default(),
             next_toks: 10,
@@ -890,7 +892,7 @@ impl<'a> TexEngine<'a> {
             names: crate::ControlNames,
             name_ids: Rc<HashMap<Rc<str>, u32>>,
             bindings: bindings::Bindings,
-            counts: RegisterMap<u16, i64>,
+            counts: counts::Counts,
             primitive_labels: Vec<(Primitive, u32)>,
             measurements: dimensions::State,
         }
@@ -931,6 +933,7 @@ impl<'a> TexEngine<'a> {
         );
         engine.source_map.names = names;
         engine.name_ids = name_ids;
+        engine.par_control_id = engine.name_ids.get("par").copied();
         engine.bindings = bindings;
         engine.counts = counts;
         engine.counts.extend(engine.runtime.job_clock_values());
@@ -2095,7 +2098,7 @@ impl<'a> TexEngine<'a> {
         self.synthetic_endline_consumed
             && self.diagnostic_backup.is_none()
             && self.diagnostic_frame.is_none()
-            && matches!(self.frames.last(), None | Some(InputFrame::File { .. }))
+            && matches!(self.frames.last(), None | Some(InputFrame::File(_)))
     }
 
     fn host_filename(&self, name: String, origin: Origin) -> Result<String, CompileError> {
@@ -2156,13 +2159,10 @@ impl<'a> TexEngine<'a> {
     pub fn input_package(&mut self, name: &str, origin: Origin) -> Result<(), CompileError> {
         self.open_input(name, origin, false)?;
         let saved = self.catcode('@');
-        let Some(InputFrame::File {
-            restore_at_catcode, ..
-        }) = self.frames.last_mut()
-        else {
+        let Some(InputFrame::File(file)) = self.frames.last_mut() else {
             unreachable!("package input adds a file frame")
         };
-        *restore_at_catcode = Some(saved);
+        file.restore_at_catcode = Some(saved);
         self.set_catcode('@', CatCode::Letter);
         Ok(())
     }
@@ -2253,7 +2253,7 @@ impl<'a> TexEngine<'a> {
             }
         };
         if loaded.path == *current_path || self.frames.iter().any(|frame| {
-            matches!(frame, InputFrame::File { source_index, pseudo_input: None, .. } if self.source_map.sources[*source_index].path == loaded.path)
+            matches!(frame, InputFrame::File(file) if file.pseudo_input.is_none() && self.source_map.sources[file.source_index].path == loaded.path)
         }) {
             return Err(self.source_map.error(origin, format!("input cycle involving '{}'", loaded.path)));
         }
@@ -2272,7 +2272,7 @@ impl<'a> TexEngine<'a> {
         if self
             .frames
             .iter()
-            .filter(|frame| matches!(frame, InputFrame::File { .. }))
+            .filter(|frame| matches!(frame, InputFrame::File(_)))
             .count()
             >= MAX_INPUT_DEPTH
         {
@@ -2322,7 +2322,7 @@ impl<'a> TexEngine<'a> {
             self.push_replay(vec![token], false, origin)?;
         }
         self.begin_input_scope(origin)?;
-        self.frames.push(InputFrame::File {
+        self.frames.push(InputFrame::File(Box::new(FileFrame {
             source: self.source.clone(),
             cursor: self.cursor,
             limit: self.source_limit,
@@ -2333,7 +2333,7 @@ impl<'a> TexEngine<'a> {
             synthetic_endline_consumed: self.synthetic_endline_consumed,
             input_line: self.input_line,
             pseudo_input: std::mem::replace(&mut self.pseudo_input, pseudo_input),
-        });
+        })));
         self.input_bytes += loaded.text.len();
         self.source_base = self
             .source_map
@@ -3183,31 +3183,9 @@ impl<'a> TexEngine<'a> {
     ) -> Result<(Primitive, Origin), CompileError> {
         let mut depth = 0_usize;
         loop {
-            let mut delimiter = Primitive::Fi;
-            if let Some(token) = self.walk_raw_run(|view, token| {
-                if view.is_outer(token.kind) {
-                    return raw_runs::Step::Stop;
-                }
-                match view.primitive(token.kind) {
-                    Some(primitive) if conditionals::is_conditional(primitive) => {
-                        if depth == MAX_EXPANSION_DEPTH {
-                            return raw_runs::Step::Stop;
-                        }
-                        depth += 1;
-                    }
-                    Some(primitive @ (Primitive::Else | Primitive::Or | Primitive::Fi))
-                        if depth == 0 =>
-                    {
-                        delimiter = primitive;
-                        return raw_runs::Step::Finish;
-                    }
-                    Some(Primitive::Fi) => depth -= 1,
-                    _ => {}
-                }
-                raw_runs::Step::Take
-            }) {
-                self.trace_conditional(delimiter, token.origin)?;
-                return Ok((delimiter, token.origin));
+            if let Some((delimiter, token_origin)) = self.walk_conditional_skip(&mut depth) {
+                self.trace_conditional(delimiter, token_origin)?;
+                return Ok((delimiter, token_origin));
             }
             let token = self
                 .next_raw()?
@@ -3615,6 +3593,7 @@ impl<'a> TexEngine<'a> {
         }
     }
 
+    #[inline]
     fn count_value(&self, index: u16) -> i64 {
         let default = match index {
             parameters::PDF_MAJOR_VERSION => parameters::DEFAULT_PDF_MAJOR_VERSION,
@@ -3856,16 +3835,20 @@ impl<'a> TexEngine<'a> {
         result
     }
 
+    #[inline]
     fn parameter_marker(&self, kind: TexTokenKind) -> Option<char> {
-        let key = match kind {
-            TexTokenKind::Character(ch, CatCode::Parameter) => return Some(ch),
+        match kind {
+            TexTokenKind::Character(ch, CatCode::Parameter) => Some(ch),
             // A frozen list copies control sequences verbatim, even aliases of #.
-            TexTokenKind::Control(id) if !self.raw_frozen => Key::Control(id),
-            TexTokenKind::Active(ch) if !self.raw_frozen => Key::Active(ch),
-            _ => return None,
-        };
-        match self.bindings.get(&key) {
-            Some(Meaning::Token(TexTokenKind::Character(ch, CatCode::Parameter))) => Some(*ch),
+            TexTokenKind::Control(id) if !self.raw_frozen => self.bindings.parameter_alias(id),
+            TexTokenKind::Active(ch) if !self.raw_frozen => {
+                match self.bindings.get(&Key::Active(ch)) {
+                    Some(Meaning::Token(TexTokenKind::Character(ch, CatCode::Parameter))) => {
+                        Some(*ch)
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -4011,11 +3994,22 @@ impl<'a> TexEngine<'a> {
         origin: Origin,
     ) -> Result<(Vec<TexToken>, TexToken), CompileError> {
         let mut body = Vec::new();
-        let close = self.scan_body(origin, |_, token| {
+        let mut depth = 0_usize;
+        loop {
+            if let Some(close) = self.walk_balanced_body(&mut depth, &mut body) {
+                return Ok((body, close));
+            }
+            let token = self.next_body_token(origin, false)?;
+            match token.kind {
+                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
+                    return Ok((body, token));
+                }
+                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                _ => {}
+            }
             body.push(token);
-            Ok(())
-        })?;
-        Ok((body, close))
+        }
     }
 
     fn scan_body(
@@ -4075,7 +4069,7 @@ impl<'a> TexEngine<'a> {
     ) -> Result<Vec<BodyItem>, CompileError> {
         use expansion::DisplayToken;
         let mut body = Vec::new();
-        let visit = |engine: &mut Self, token: TexToken, depth| {
+        let visit = |engine: &mut Self, body: &mut Vec<BodyItem>, token: TexToken, depth| {
             if engine.parameter_marker(token.kind).is_none() {
                 engine.record_definition_token(DisplayToken::Token(token.kind));
                 body.push(BodyItem::Token(token));
@@ -4126,11 +4120,33 @@ impl<'a> TexEngine<'a> {
             body.push(item);
             Ok(())
         };
-        let scan = |engine: &mut Self| engine.scan_body_tokens(origin, expanded, visit);
         if expanded {
-            self.with_expanded_list(origin, false, scan)?;
+            self.with_expanded_list(origin, false, |engine| {
+                engine.scan_body_tokens(origin, true, |engine, token, depth| {
+                    visit(engine, &mut body, token, depth)
+                })
+            })?;
         } else {
-            self.scan_balanced(origin, scan)?;
+            self.scan_balanced(origin, |engine| {
+                let mut depth = 0_usize;
+                loop {
+                    if !engine.recording_definition_preview()
+                        && engine.walk_replacement_body(&mut depth, &mut body)
+                    {
+                        return Ok(());
+                    }
+                    let token = engine.next_body_token(origin, false)?;
+                    match token.kind {
+                        TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                        TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
+                            return Ok(());
+                        }
+                        TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                        _ => {}
+                    }
+                    visit(engine, &mut body, token, depth)?;
+                }
+            })?;
         }
         Ok(body)
     }
@@ -4601,7 +4617,7 @@ impl<'a> TexEngine<'a> {
             self.trace_macro_call(key, &definition, call)?;
         }
         let args = if definition.params == 0 && definition.prefix.is_empty() {
-            MacroArguments::Empty
+            MacroArguments::Inline([None, None])
         } else {
             let status = outer::ScannerStatus::MacroArgument(key, outer::ArgumentState::Scanning);
             let args = self.scan_restricted(status, call, |engine| {
@@ -4640,13 +4656,23 @@ impl<'a> TexEngine<'a> {
                 .error(call, "macro expansion depth exceeded"));
         }
         self.back_up_lookahead();
-        self.frames.push(InputFrame::Body {
-            key,
-            definition,
-            index: 0,
-            args,
-            trace,
-        });
+        let frame = match args {
+            MacroArguments::Inline(args) => InputFrame::Body {
+                key,
+                definition,
+                index: 0,
+                args,
+                trace,
+            },
+            MacroArguments::Many(args) => InputFrame::BodyMany {
+                key,
+                definition,
+                index: 0,
+                args,
+                trace,
+            },
+        };
+        self.frames.push(frame);
         Ok(())
     }
 
@@ -4712,17 +4738,17 @@ impl<'a> TexEngine<'a> {
             for parameter in 0..count {
                 scan(parameter)?;
             }
-            return Ok(MacroArguments::Empty);
+            return Ok(MacroArguments::Inline([None, None]));
         }
         Ok(match count {
-            1 => MacroArguments::One(scan(0)?),
-            2 => MacroArguments::Two([scan(0)?, scan(1)?]),
+            1 => MacroArguments::Inline([Some(scan(0)?), None]),
+            2 => MacroArguments::Inline([Some(scan(0)?), Some(scan(1)?)]),
             _ => {
                 let mut arguments = Vec::with_capacity(count);
                 for parameter in 0..count {
                     arguments.push(scan(parameter)?);
                 }
-                MacroArguments::Many(arguments)
+                MacroArguments::Many(arguments.into_boxed_slice())
             }
         })
     }
@@ -4849,25 +4875,7 @@ impl<'a> TexEngine<'a> {
         let preview = !CAPTURE && self.runtime.active_error_recovery().is_some();
         let mut depth = 0_usize;
         loop {
-            let check_paragraph = self.argument_rejects_paragraph(long);
-            let closed = self.walk_raw_run(|view, token| {
-                if view.is_outer(token.kind) || (check_paragraph && view.is_paragraph(token.kind)) {
-                    return raw_runs::Step::Stop;
-                }
-                match token.kind {
-                    TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                    TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
-                        return raw_runs::Step::Finish;
-                    }
-                    TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
-                    _ => {}
-                }
-                if CAPTURE || (preview && tokens.len() < diagnostics::RUNAWAY_PREVIEW_TOKENS) {
-                    tokens.push(token);
-                }
-                raw_runs::Step::Take
-            });
-            if closed.is_some() {
+            if self.walk_grouped_argument::<CAPTURE>(long, preview, &mut depth, tokens) {
                 break;
             }
             let token = self
@@ -4976,34 +4984,17 @@ impl<'a> TexEngine<'a> {
                 TexTokenKind::Character(_, CatCode::BeginGroup)
             );
         loop {
-            if matched == 0 {
-                let check_paragraph = self.argument_rejects_paragraph(long);
-                let closed = self.walk_raw_run(|view, token| {
-                    if view.is_outer(token.kind) {
-                        return raw_runs::Step::Stop;
-                    }
-                    if depth == 0 {
-                        if token.kind == delimiter[0] {
-                            return if single {
-                                raw_runs::Step::Finish
-                            } else {
-                                raw_runs::Step::Stop
-                            };
-                        }
-                        if matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
-                            return raw_runs::Step::Stop;
-                        }
-                    }
-                    if check_paragraph && view.is_paragraph(token.kind) {
-                        return raw_runs::Step::Stop;
-                    }
-                    track_group(token.kind, &mut depth, &mut first_group_end, tokens.len());
-                    tokens.push(token);
-                    raw_runs::Step::Take
-                });
-                if closed.is_some() {
-                    break;
-                }
+            if matched == 0
+                && self.walk_delimited_argument(
+                    delimiter[0],
+                    single,
+                    long,
+                    &mut depth,
+                    &mut first_group_end,
+                    tokens,
+                )
+            {
+                break;
             }
             let token = self
                 .next_argument_token(false, None, &tokens[..tokens.len() - matched])?
@@ -5305,6 +5296,9 @@ impl<'a> TexEngine<'a> {
         let id = u32::try_from(self.source_map.names.len()).expect("name limit exceeds u32");
         self.source_map.names.push(name.to_owned());
         Rc::make_mut(&mut self.name_ids).insert(Rc::from(name), id);
+        if name == "par" {
+            self.par_control_id = Some(id);
+        }
         id
     }
 
@@ -5388,19 +5382,27 @@ impl<'a> TexEngine<'a> {
         }
         let mut token = loop {
             let step = match self.frames.last_mut() {
-                Some(InputFrame::Body {
-                    definition,
-                    index,
-                    trace,
-                    ..
-                }) => match definition.body.get(*index) {
+                Some(
+                    InputFrame::Body {
+                        definition,
+                        index,
+                        trace,
+                        ..
+                    }
+                    | InputFrame::BodyMany {
+                        definition,
+                        index,
+                        trace,
+                        ..
+                    },
+                ) => match definition.body.get(*index as usize) {
                     Some(&BodyItem::Token(mut token)) => {
                         *index += 1;
                         token.origin.expansion = Some(*trace);
                         FrameStep::Token {
                             token,
                             frozen: false,
-                            finished: *index == definition.body.len(),
+                            finished: *index as usize == definition.body.len(),
                         }
                     }
                     Some(&BodyItem::Parameter(parameter)) => {
@@ -5434,7 +5436,7 @@ impl<'a> TexEngine<'a> {
                     index,
                     frozen,
                 }) => FrameStep::list_token(tokens, index, *frozen),
-                Some(InputFrame::File { .. }) | None => {
+                Some(InputFrame::File(_)) | None => {
                     let nested = !self.frames.is_empty();
                     self.raw_frozen = false;
                     if let Some(token) = self.scan_source()? {
@@ -5479,23 +5481,45 @@ impl<'a> TexEngine<'a> {
         &mut self,
         parameter: u8,
     ) -> Result<Option<TexToken>, Box<CompileError>> {
-        let Some(InputFrame::Body {
-            key,
-            definition,
-            index,
-            args,
-            trace,
-        }) = self.frames.last_mut()
-        else {
-            unreachable!()
+        let (tokens, trace, parent) = match self.frames.last_mut() {
+            Some(InputFrame::Body {
+                key,
+                definition,
+                index,
+                args,
+                trace,
+            }) => {
+                *index += 1;
+                let tokens = Rc::clone(
+                    args[parameter as usize]
+                        .as_ref()
+                        .expect("macro argument captured"),
+                );
+                let trace = *trace;
+                let parent = (*index as usize == definition.body.len()).then(|| ArgumentParent {
+                    definition: Rc::clone(definition),
+                    key: *key,
+                });
+                (tokens, trace, parent)
+            }
+            Some(InputFrame::BodyMany {
+                key,
+                definition,
+                index,
+                args,
+                trace,
+            }) => {
+                *index += 1;
+                let tokens = Rc::clone(&args[parameter as usize]);
+                let trace = *trace;
+                let parent = (*index as usize == definition.body.len()).then(|| ArgumentParent {
+                    definition: Rc::clone(definition),
+                    key: *key,
+                });
+                (tokens, trace, parent)
+            }
+            _ => unreachable!(),
         };
-        *index += 1;
-        let tokens = Rc::clone(&args[parameter as usize]);
-        let trace = *trace;
-        let parent = (*index == definition.body.len()).then(|| ArgumentParent {
-            definition: Rc::clone(definition),
-            key: *key,
-        });
         if parent.is_some() {
             self.frames.pop();
         }
@@ -5545,7 +5569,10 @@ impl<'a> TexEngine<'a> {
         self.finish_input_scope()?;
         self.trace_input_eof()?;
         let end = self.source_base + self.source_limit;
-        let Some(InputFrame::File {
+        let Some(InputFrame::File(file)) = self.frames.pop() else {
+            unreachable!()
+        };
+        let FileFrame {
             source,
             cursor,
             limit,
@@ -5556,10 +5583,7 @@ impl<'a> TexEngine<'a> {
             synthetic_endline_consumed,
             input_line,
             pseudo_input,
-        }) = self.frames.pop()
-        else {
-            unreachable!()
-        };
+        } = *file;
         self.source = source;
         self.cursor = cursor;
         self.source_limit = limit;
@@ -5629,9 +5653,10 @@ impl<'a> TexEngine<'a> {
             }
             Some(
                 InputFrame::Body { .. }
+                | InputFrame::BodyMany { .. }
                 | InputFrame::Argument { .. }
                 | InputFrame::Replay { .. }
-                | InputFrame::File { .. },
+                | InputFrame::File(_),
             )
             | None => unreachable!(),
             Some(
@@ -5654,66 +5679,74 @@ impl<'a> TexEngine<'a> {
                     finished: false,
                 }
             }
-            Some(InputFrame::AlignmentTemplate {
-                alignment,
-                tokens,
-                index,
-                prefix,
-                trace,
-                end,
-                emitted_end,
-                origin,
-            }) => match tokens.get(*index).copied() {
-                Some(mut token) => {
-                    *index += 1;
-                    token.origin.expansion = Some(*trace);
-                    FrameStep::Token {
-                        token,
-                        frozen: false,
-                        finished: false,
+            Some(InputFrame::AlignmentTemplate(template)) => {
+                let AlignmentTemplateFrame {
+                    alignment,
+                    tokens,
+                    index,
+                    prefix,
+                    trace,
+                    end,
+                    emitted_end,
+                    origin,
+                } = template.as_mut();
+                match tokens.get(*index).copied() {
+                    Some(mut token) => {
+                        *index += 1;
+                        token.origin.expansion = Some(*trace);
+                        FrameStep::Token {
+                            token,
+                            frozen: false,
+                            finished: false,
+                        }
+                    }
+                    None if *prefix => {
+                        let (id, origin) = (*alignment, *origin);
+                        self.frames.pop();
+                        self.finish_alignment_prefix(id, origin)?;
+                        FrameStep::Resume
+                    }
+                    None if !*emitted_end => {
+                        *emitted_end = true;
+                        let mut origin = *origin;
+                        origin.expansion = Some(*trace);
+                        FrameStep::Token {
+                            token: TexToken {
+                                kind: TexTokenKind::Control(*end),
+                                origin,
+                            },
+                            frozen: false,
+                            finished: false,
+                        }
+                    }
+                    // WEB end_token_list leaves align_state unchanged after
+                    // a discarded v_template. Only do_endv can finish the cell.
+                    None if self.runtime.active_error_recovery().is_some() => FrameStep::Pop,
+                    None => {
+                        return Err(self
+                            .source_map
+                            .error(
+                                *origin,
+                                "alignment end-template token was absorbed by another scanner",
+                            )
+                            .into());
                     }
                 }
-                None if *prefix => {
-                    let (id, origin) = (*alignment, *origin);
-                    self.frames.pop();
-                    self.finish_alignment_prefix(id, origin)?;
-                    FrameStep::Resume
-                }
-                None if !*emitted_end => {
-                    *emitted_end = true;
-                    let mut origin = *origin;
-                    origin.expansion = Some(*trace);
-                    FrameStep::Token {
-                        token: TexToken {
-                            kind: TexTokenKind::Control(*end),
-                            origin,
-                        },
-                        frozen: false,
-                        finished: false,
-                    }
-                }
-                // WEB end_token_list leaves align_state unchanged after
-                // a discarded v_template. Only do_endv can finish the cell.
-                None if self.runtime.active_error_recovery().is_some() => FrameStep::Pop,
-                None => {
-                    return Err(self
-                        .source_map
-                        .error(
-                            *origin,
-                            "alignment end-template token was absorbed by another scanner",
-                        )
-                        .into());
-                }
-            },
+            }
         };
         Ok(step)
     }
 
     fn frame_is_finished(&self) -> bool {
         match self.frames.last() {
-            Some(InputFrame::Body {
-                definition, index, ..
-            }) => *index == definition.body.len(),
+            Some(
+                InputFrame::Body {
+                    definition, index, ..
+                }
+                | InputFrame::BodyMany {
+                    definition, index, ..
+                },
+            ) => *index as usize == definition.body.len(),
             Some(InputFrame::Argument { tokens, index, .. }) => *index == tokens.len(),
             Some(
                 InputFrame::Replay { tokens, index, .. }
@@ -5721,9 +5754,9 @@ impl<'a> TexEngine<'a> {
                 | InputFrame::Write { tokens, index }
                 | InputFrame::BackedList { tokens, index },
             ) => *index == tokens.len(),
-            Some(InputFrame::AlignmentTemplate { .. }) => false,
+            Some(InputFrame::AlignmentTemplate(_)) => false,
             Some(InputFrame::Boundary | InputFrame::EndWrite(_)) => false,
-            Some(InputFrame::File { .. }) => false,
+            Some(InputFrame::File(_)) => false,
             Some(InputFrame::CloseFrontendGroup { .. }) => false,
             Some(InputFrame::OutputEnd { .. }) => false,
             Some(InputFrame::LatexReturn { .. }) => false,

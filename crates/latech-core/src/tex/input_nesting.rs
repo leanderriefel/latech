@@ -172,7 +172,10 @@ impl TexEngine<'_> {
             if self.streams.read_context.is_none()
                 && self.lookahead.is_none()
                 && self.diagnostic_backup.is_none()
-                && matches!(frame, Some(InputFrame::Body { .. }))
+                && matches!(
+                    frame,
+                    Some(InputFrame::Body { .. } | InputFrame::BodyMany { .. })
+                )
             {
                 text.push('\n');
             }

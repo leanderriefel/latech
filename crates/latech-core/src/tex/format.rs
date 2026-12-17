@@ -39,7 +39,7 @@ pub struct TexFormat {
     source_map: SourceMap,
     name_ids: Rc<HashMap<Rc<str>, u32>>,
     bindings: bindings::Bindings,
-    counts: RegisterMap<u16, i64>,
+    counts: counts::Counts,
     next_count: u16,
     toks: RegisterMap<u16, Rc<[TexToken]>>,
     next_toks: u16,
@@ -151,6 +151,7 @@ impl TexFormat {
         );
         engine.input_bytes = self.input_bytes + source_len;
         engine.name_ids = self.name_ids.clone();
+        engine.par_control_id = engine.name_ids.get("par").copied();
         engine.bindings = self.bindings.clone();
         engine.restore_missing_primitives();
         engine.counts = self.counts.clone();

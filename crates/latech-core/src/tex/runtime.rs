@@ -525,7 +525,7 @@ impl TexEngine<'_> {
                 self.runtime
                     .observed_clock
                     .set(self.runtime.observed_clock.get() & !TIME);
-                self.bindings.time_watch.set(TimeWatch::Watching(ids));
+                self.bindings.set_time_watch(TimeWatch::Watching(ids));
             }
             self.bindings.watch(id);
             self.runtime.stored_date = Some(self.runtime.creation_date.clone());
@@ -549,7 +549,7 @@ impl TexEngine<'_> {
 
     fn clock_mask(&self) -> u8 {
         self.runtime.observed_clock.get()
-            | match self.bindings.time_watch.get() {
+            | match self.bindings.time_watch() {
                 TimeWatch::Observed => TIME,
                 _ => 0,
             }
@@ -991,7 +991,7 @@ impl State {
             w.bool(
                 isolated
                     && mask & TIME == 0
-                    && matches!(engine.bindings.time_watch.get(), TimeWatch::Watching(_)),
+                    && matches!(engine.bindings.time_watch(), TimeWatch::Watching(_)),
             )?;
         }
         w.u8(mask)?;

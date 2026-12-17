@@ -761,9 +761,11 @@ impl TexEngine<'_> {
         while self.frame_is_finished() {
             self.frames.pop();
         }
-        let valid_input = matches!(self.frames.last(), Some(InputFrame::AlignmentTemplate {
-            alignment, tokens, index, prefix: false, emitted_end: true, ..
-        }) if *alignment == frame.id && *index == tokens.len());
+        let valid_input = matches!(self.frames.last(), Some(InputFrame::AlignmentTemplate(template))
+            if template.alignment == frame.id
+                && !template.prefix
+                && template.emitted_end
+                && template.index == template.tokens.len());
         if !valid_input || frame.phase != Phase::Suffix || self.alignments.raw_state < 500_000 {
             return Err(self
                 .source_map
@@ -1571,16 +1573,18 @@ impl TexEngine<'_> {
         let name = self.intern(label);
         let trace = self.macro_expansion_trace(call, definition, name)?;
         let end = self.alignment_end_template();
-        self.frames.push(InputFrame::AlignmentTemplate {
-            alignment,
-            tokens,
-            index: 0,
-            prefix,
-            trace,
-            end,
-            emitted_end: false,
-            origin: call,
-        });
+        self.frames.push(InputFrame::AlignmentTemplate(Box::new(
+            super::AlignmentTemplateFrame {
+                alignment,
+                tokens,
+                index: 0,
+                prefix,
+                trace,
+                end,
+                emitted_end: false,
+                origin: call,
+            },
+        )));
         Ok(())
     }
 }

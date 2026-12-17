@@ -165,6 +165,18 @@ impl TexEngine<'_> {
         self.raw_frozen && matches!(kind, TexTokenKind::Control(id) if self.name(id) == name)
     }
 
+    #[inline]
+    pub(super) fn recording_definition_preview(&self) -> bool {
+        matches!(
+            self.scanner_context,
+            Some(ScannerContext {
+                status: ScannerStatus::DefiningMacro { preview_start, .. },
+                ..
+            }) if self.definition_preview.len() - preview_start
+                < super::diagnostics::RUNAWAY_PREVIEW_TOKENS
+        )
+    }
+
     pub(super) fn record_definition_token(&mut self, token: super::expansion::DisplayToken) {
         if let Some(ScannerContext {
             status: ScannerStatus::DefiningMacro { preview_start, .. },

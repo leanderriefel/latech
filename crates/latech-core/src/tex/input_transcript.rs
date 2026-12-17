@@ -89,11 +89,7 @@ impl TexEngine<'_> {
     pub(super) fn trace_input_end_job(&mut self) -> Result<(), CompileError> {
         let current = (self.source_index, self.pseudo_input.as_deref());
         let parents = self.frames.iter().rev().filter_map(|frame| match frame {
-            InputFrame::File {
-                source_index,
-                pseudo_input,
-                ..
-            } => Some((*source_index, pseudo_input.as_deref())),
+            InputFrame::File(file) => Some((file.source_index, file.pseudo_input.as_deref())),
             _ => None,
         });
         let origins: Vec<_> = std::iter::once(current)

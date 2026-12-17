@@ -126,6 +126,7 @@ impl TexEngine<'_> {
             unicode_catcodes: self.unicode_catcodes.clone(),
             source_map: self.source_map.clone(),
             name_ids: self.name_ids.clone(),
+            par_control_id: self.par_control_id,
             name_buffer: String::new(),
             preamble: None,
             bindings: self.bindings.clone(),

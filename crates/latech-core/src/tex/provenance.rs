@@ -258,14 +258,20 @@ impl TexEngine<'_> {
                 index,
                 trace: active,
                 ..
-            } => *index < definition.body.len() && *active == trace,
+            }
+            | InputFrame::BodyMany {
+                definition,
+                index,
+                trace: active,
+                ..
+            } => (*index as usize) < definition.body.len() && *active == trace,
             InputFrame::Argument {
                 tokens,
                 index,
                 trace: active,
                 ..
             } => *index < tokens.len() && *active == trace,
-            InputFrame::AlignmentTemplate { trace: active, .. } => *active == trace,
+            InputFrame::AlignmentTemplate(template) => template.trace == trace,
             InputFrame::Replay { tokens, index, .. }
             | InputFrame::TokenList { tokens, index, .. }
             | InputFrame::Write { tokens, index }
@@ -280,7 +286,7 @@ impl TexEngine<'_> {
             InputFrame::LatexReturn { origin, .. }
             | InputFrame::CloseFrontendGroup { origin, .. }
             | InputFrame::OutputEnd { origin } => refers(*origin),
-            InputFrame::Boundary | InputFrame::File { .. } => false,
+            InputFrame::Boundary | InputFrame::File(_) => false,
         })
     }
 }

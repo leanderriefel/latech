@@ -876,6 +876,7 @@ impl TexEngine<'_> {
                         Some(
                             InputFrame::TokenList { .. }
                                 | InputFrame::Body { .. }
+                                | InputFrame::BodyMany { .. }
                                 | InputFrame::Argument { .. }
                                 | InputFrame::Replay { .. }
                                 | InputFrame::BackedList { .. }

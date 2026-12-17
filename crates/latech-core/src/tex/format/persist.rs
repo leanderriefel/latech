@@ -145,11 +145,11 @@ impl TexFormat {
         let mut counts: Vec<_> = self
             .counts
             .iter()
-            .filter(|(index, _)| !(40020..=40023).contains(*index))
+            .filter(|(index, _)| !(40020..=40023).contains(index))
             .collect();
-        counts.sort_unstable_by_key(|(index, _)| **index);
+        counts.sort_unstable_by_key(|(index, _)| *index);
         writer.usize(counts.len())?;
-        for (&index, &value) in counts {
+        for (index, value) in counts {
             writer.u16(index)?;
             writer.i64(value)?;
         }
@@ -286,6 +286,7 @@ impl TexFormat {
             previous = Some(index);
             counts.insert(index, read_integer(reader)?);
         }
+        let counts = counts::Counts::from_map(counts);
         let next_count = read_allocator(reader)?;
         let count = reader.count(65_536, 6)?;
         let mut toks = reader.map(count)?;
