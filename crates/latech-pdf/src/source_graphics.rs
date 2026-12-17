@@ -1,6 +1,7 @@
 use crate::source_objects::{Dictionaries, NumberedObjects};
 use latech_core::pdf_objects::LiteralResource;
 use latech_core::{PdfDeviceColor, PdfGraphicsOperation, PdfLiteralMode, PdfLiteralOp};
+use std::fmt;
 use std::io::Write;
 
 type Matrix = [f64; 6];
@@ -193,25 +194,96 @@ impl<'a> PdfGraphicsState<'a> {
 
     fn concatenate(&mut self, operand: Matrix, content: &mut Vec<u8>) -> Result<(), String> {
         self.update_matrix(operand)?;
-        let [a, b, c, d, e, f] = operand;
+        let [a, b, c, d, e, f] = operand.map(Decimal);
         put!(content, "{a} {b} {c} {d} {e} {f} cm\n");
         Ok(())
     }
 }
 
+// At these magnitudes neighboring four-place decimals are farther apart
+// than one ulp. A round trip therefore identifies the shortest spelling
+// once trailing zeros are removed, even after subtracting a matrix origin.
+pub(super) struct Decimal<T>(pub(super) T);
+
+impl fmt::Display for Decimal<f64> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let value = self.0.abs();
+        let units = (value * 10_000. + 0.5) as u32;
+        if value == f64::from(units) / 10_000. {
+            write_decimal(out, units, self.0.is_sign_negative())
+        } else {
+            self.0.fmt(out)
+        }
+    }
+}
+
+impl fmt::Display for Decimal<f32> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let value = self.0.abs();
+        let units = (value * 10_000. + 0.5) as u32;
+        if value <= 1. && value == units as f32 / 10_000. {
+            write_decimal(out, units, self.0.is_sign_negative())
+        } else {
+            self.0.fmt(out)
+        }
+    }
+}
+
+fn write_decimal(out: &mut fmt::Formatter<'_>, units: u32, negative: bool) -> fmt::Result {
+    let mut buffer = *b"00000000.0000";
+    let mut end = 8;
+    let mut fraction = units % 10_000;
+    if fraction != 0 {
+        for i in (9..13).rev() {
+            buffer[i] = b'0' + (fraction % 10) as u8;
+            fraction /= 10;
+        }
+        end = 13;
+        while buffer[end - 1] == b'0' {
+            end -= 1;
+        }
+    }
+    let mut start = 8;
+    let mut integer = units / 10_000;
+    loop {
+        start -= 1;
+        buffer[start] = b'0' + (integer % 10) as u8;
+        integer /= 10;
+        if integer == 0 {
+            break;
+        }
+    }
+    if negative {
+        start -= 1;
+        buffer[start] = b'-';
+    }
+    out.write_str(std::str::from_utf8(&buffer[start..end]).expect("ASCII decimal"))
+}
+
 fn write_color(content: &mut Vec<u8>, color: PdfDeviceColor, stroke: bool) {
     match color {
-        PdfDeviceColor::Gray(g) => put!(content, "{g} {}\n", if stroke { "G" } else { "g" }),
-        PdfDeviceColor::Rgb([r, g, b]) => put!(
+        PdfDeviceColor::Gray(g) => put!(
             content,
-            "{r} {g} {b} {}\n",
-            if stroke { "RG" } else { "rg" }
+            "{} {}\n",
+            Decimal(g),
+            if stroke { "G" } else { "g" }
         ),
-        PdfDeviceColor::Cmyk([c, m, y, k]) => put!(
-            content,
-            "{c} {m} {y} {k} {}\n",
-            if stroke { "K" } else { "k" }
-        ),
+        PdfDeviceColor::Rgb(rgb) => {
+            let [r, g, b] = rgb.map(Decimal);
+            put!(
+                content,
+                "{r} {g} {b} {}\n",
+                if stroke { "RG" } else { "rg" }
+            )
+        }
+        PdfDeviceColor::Cmyk(cmyk) => {
+            let [c, m, y, k] = cmyk.map(Decimal);
+            put!(
+                content,
+                "{c} {m} {y} {k} {}\n",
+                if stroke { "K" } else { "k" }
+            )
+        }
     }
 }
 
@@ -226,4 +298,35 @@ fn concatenate(outer: Matrix, inner: Matrix) -> Matrix {
         a * k + c * l + e,
         b * k + d * l + f,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Decimal;
+
+    #[test]
+    fn decimal_operands_match_rust_including_adjacent_values_and_signed_zero() {
+        for units in 0..=10_000 {
+            let channel = units as f32 / 10_000.;
+            for value in [channel, -channel, channel.next_up(), channel.next_down()] {
+                assert_eq!(Decimal(value).to_string(), value.to_string());
+            }
+        }
+        let mut units = u32::MAX;
+        for _ in 0..10_000 {
+            let coordinate = f64::from(units) / 10_000.;
+            for value in [
+                coordinate,
+                -coordinate,
+                coordinate.next_up(),
+                coordinate.next_down(),
+            ] {
+                assert_eq!(Decimal(value).to_string(), value.to_string());
+            }
+            units = units.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        }
+        for value in [0., -0., 0.3 - 0.1, 0.00001, 1e6, f64::from(f32::MAX)] {
+            assert_eq!(Decimal(value).to_string(), value.to_string());
+        }
+    }
 }

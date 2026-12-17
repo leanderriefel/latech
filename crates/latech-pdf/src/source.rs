@@ -7,7 +7,7 @@ use crate::paint::bitmap::BitmapFont;
 use crate::paint::virtual_fonts::{FontWarnings, Packets};
 use crate::pdfmark::{MarkWriter, SourcePdfMarks, structure::AttachmentInputs};
 use crate::raster::RasterImages;
-use crate::source_graphics::PdfGraphicsState;
+use crate::source_graphics::{Decimal, PdfGraphicsState};
 use crate::source_images::{FormImports, PageImages};
 use crate::source_objects::{Dictionaries, NumberedObjects};
 use latech_core::pdf_objects::PdfEntries;
@@ -2410,8 +2410,13 @@ impl TextRun {
                     out.extend_from_slice(b"BT ");
                     self.object_open = true;
                 }
+                let (x, y) = (Decimal(x), Decimal(y));
                 if let Some(expansion) = matrix {
-                    put!(out, "{} 0 0 1 {x} {y} Tm\n", horizontal_scale(expansion));
+                    put!(
+                        out,
+                        "{} 0 0 1 {x} {y} Tm\n",
+                        Decimal(horizontal_scale(expansion))
+                    );
                 } else {
                     put!(out, "{x} {y} Td\n");
                 }
@@ -2426,7 +2431,11 @@ impl TextRun {
         };
         if self.string.as_ref() != Some(&string) {
             self.end_string(out);
-            put!(out, "/F{font_id} {} Tf\n", self.font_size as f64 / 10_000.);
+            put!(
+                out,
+                "/F{font_id} {} Tf\n",
+                Decimal(self.font_size as f64 / 10_000.)
+            );
             if suppress_text {
                 out.extend_from_slice(b"/Span << /ActualText () >> BDC\n");
             }
@@ -2584,7 +2593,7 @@ impl fmt::Display for PdfNumber {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Host(value) => write!(out, "{value:.10}"),
-            Self::Decimal(value) => write!(out, "{value}"),
+            Self::Decimal(value) => Decimal(value).fmt(out),
         }
     }
 }
@@ -2801,8 +2810,7 @@ mod font_tests {
         files
     }
 
-    #[test]
-    fn native_text_and_graphics_keep_their_order_and_unicode() {
+    fn paint_graphics(source: &str) -> Result<Vec<u8>, String> {
         use latech_core::{InputProvider, encode_png_rgba};
         let mut files = test_files();
         files
@@ -2812,12 +2820,9 @@ mod font_tests {
         files
             .insert_binary("dot.png", encode_png_rgba(1, 1, &[1, 2, 3, 255]).unwrap())
             .unwrap();
-        let source = r"\catcode123=1 \catcode125=2
-            \pdfdecimaldigits=3 \pdfcompresslevel=0 \pdfgentounicode=1
-            \pdfglyphtounicode{A}{0041 0301}
-            \font\f=test \font\larger=test at 12pt \f \pdfximage width 1pt {dot.png}
-            \shipout\hbox{AA\kern1pt A\pdfcolorstack 0 push{0.1 0.2 0.3 0.4 k 1 0 0 RG}A\pdfcolorstack 0 pop
-            \pdfliteral direct{0 0 m 2 3 l S}\vrule width 2pt height 3pt\pdfrefximage\pdflastximage\larger AA\f AA}\end";
+        files
+            .insert_binary("alpha.png", encode_png_rgba(1, 1, &[1, 2, 3, 128]).unwrap())
+            .unwrap();
         let mut engine = TexEngine::initialization_with_provider(source, "job.tex", &mut files);
         engine
             .set_input_mode(latech_core::TexInputMode::ClassicBytes)
@@ -2826,7 +2831,7 @@ mod font_tests {
         let mut job = crate::execute_source(&mut engine).unwrap();
         let data = job.prepare_render_data(&engine).unwrap();
         drop(engine);
-        let result = crate::paint_source(
+        crate::paint_source(
             &mut job,
             &data,
             &crate::SourcePaintOptions::default(),
@@ -2837,8 +2842,19 @@ mod font_tests {
             crate::SourcePaintError::Font(message)
             | crate::SourcePaintError::Pdf { message, .. } => message,
         })
-        .unwrap();
-        let pdf = String::from_utf8_lossy(&result.pdf);
+        .map(|paint| paint.pdf)
+    }
+
+    #[test]
+    fn native_text_and_graphics_keep_their_order_and_unicode() {
+        let source = r"\catcode123=1 \catcode125=2
+            \pdfdecimaldigits=3 \pdfcompresslevel=0 \pdfgentounicode=1
+            \pdfglyphtounicode{A}{0041 0301}
+            \font\f=test \font\larger=test at 12pt \f \pdfximage width 1pt {dot.png}
+            \shipout\hbox{AA\kern1pt A\pdfcolorstack 0 push{0.1 0.2 0.3 0.4 k 1 0 0 RG}A\pdfcolorstack 0 pop
+            \pdfliteral direct{0 0 m 2 3 l S}\vrule width 2pt height 3pt\pdfrefximage\pdflastximage\larger AA\f AA}\end";
+        let bytes = paint_graphics(source).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
         assert!(pdf.contains("<00> <00410301>"));
         assert!(pdf.contains("11.9552 Tf\n[<0000>] TJ\n/F7 9.9626 Tf\n[<0000>] TJ\n"));
         assert!(pdf.contains("/XObject << /Im4 4 0 R >>"));
@@ -2848,6 +2864,50 @@ mod font_tests {
             "0 0 m 2 3 l S\n92.922 766.901 1.993 2.989 re f\n",
             "q\n0.9963 0 0 0.9963 94.914 766.901 cm\n/Im4 Do\nQ\n",
         )));
+    }
+
+    #[test]
+    fn clipped_curve_and_reused_transparent_image_keep_their_resources() {
+        let bytes = paint_graphics(r"\catcode123=1 \catcode125=2
+            \pdfdecimaldigits=4 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+            \immediate\pdfobj{<< /Type /ExtGState /ca .75 >>}
+            \def\space{ }\edef\setup{\pdfpageresources={/ExtGState << /Fade \the\pdflastobj\space 0 R >>}}
+            \setup
+            \pdfximage width 1pt {alpha.png}
+            \shipout\hbox{\pdfcolorstack 0 push{/Fade gs .25 g .25 .5 .75 RG}
+            \pdfliteral direct{q 0 0 8 8 re W n 0 1 m 2 3 4 5 7 6 c h B Q}
+            \pdfcolorstack 0 pop
+            \pdfrefximage\pdflastximage\pdfrefximage\pdflastximage}\end").unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.contains(concat!(
+            "/Fade gs\n0.25 g\n0.25 0.5 0.75 RG\n",
+            "q 0 0 8 8 re W n 0 1 m 2 3 4 5 7 6 c h B Q\n0 g\n0 G\n",
+        )));
+        assert!(pdf.contains("/Group << /Type /Group /S /Transparency"));
+        assert!(pdf.contains("/SMask "));
+        let (_, resources) = pdf.split_once("/XObject << /Im").unwrap();
+        let (id, rest) = resources.split_once(' ').unwrap();
+        assert!(rest.starts_with(&format!("{id} 0 R >>")));
+        assert_eq!(pdf.matches(&format!("/Im{id} Do\n")).count(), 2);
+    }
+
+    #[test]
+    fn invalid_paths_and_excessive_graphics_transforms_fail() {
+        for (literal, message) in [
+            ("1 2 l S", "invalid path"),
+            ("1 2 m W", "unfinished path"),
+            ("/Absent gs", "missing PDF literal resources"),
+            (
+                "100000000000000000000 0 0 1 0 0 cm 100000000000000000000 0 0 1 0 0 cm",
+                "exceeds the supported PDF real range",
+            ),
+        ] {
+            let source = format!(
+                r"\catcode123=1 \catcode125=2 \shipout\hbox{{\pdfliteral direct{{{literal}}}}}\end"
+            );
+            let error = paint_graphics(&source).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
     }
 
     #[test]
