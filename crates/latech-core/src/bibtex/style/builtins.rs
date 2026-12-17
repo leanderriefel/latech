@@ -147,7 +147,7 @@ impl Machine<'_> {
                 {
                     value.push(b'.');
                 }
-                self.new_text(value, location)
+                self.new_text(&value, location)
             }
             CallType => {
                 let entry = &self.row(location)?.input;
@@ -164,7 +164,7 @@ impl Machine<'_> {
                 self.charge(value.len(), location)?;
                 let result = text::change_case(&value, &mode)
                     .map_err(|error| Failure::syntax(location.clone(), error))?;
-                self.new_text(result, location)
+                self.new_text(&result, location)
             }
             ChrToInt => {
                 let value = self.string(location)?;
@@ -179,7 +179,7 @@ impl Machine<'_> {
             }
             Cite => {
                 let key = self.row(location)?.input.key.clone();
-                self.new_text(key, location)
+                self.new_text(&key, location)
             }
             Duplicate => {
                 let value = self
@@ -207,7 +207,7 @@ impl Machine<'_> {
                 self.charge(value.len() + format.len(), location)?;
                 let formatted = names::format_name(&value, index, &format)
                     .map_err(|error| Failure::syntax(location.clone(), error))?;
-                self.new_text(formatted, location)
+                self.new_text(&formatted, location)
             }
             If => {
                 let otherwise = self.reference(location)?;
@@ -223,11 +223,11 @@ impl Machine<'_> {
                     .ok_or_else(|| {
                         Failure::syntax(location.clone(), "BST character code is outside 0..=127")
                     })?;
-                self.new_text([byte], location)
+                self.new_text(&[byte], location)
             }
             IntToStr => {
                 let value = self.integer(location)?;
-                self.new_text(value.to_string().into_bytes(), location)
+                self.new_text(value.to_string().as_bytes(), location)
             }
             Missing => {
                 let _ = self.row(location)?;
@@ -265,14 +265,14 @@ impl Machine<'_> {
                 for preamble in &entries.preambles {
                     value.extend_from_slice(preamble.as_bytes());
                 }
-                self.new_text(value, location)
+                self.new_text(&value, location)
             }
             Purify => {
                 let value = self.string(location)?;
                 self.charge(value.len(), location)?;
-                self.new_text(text::purify(&value), location)
+                self.new_text(&text::purify(&value), location)
             }
-            Quote => self.new_text([b'"'], location),
+            Quote => self.new_text(b"\"", location),
             Skip => Ok(()),
             Stack => {
                 while !self.stack.is_empty() {
@@ -301,7 +301,7 @@ impl Machine<'_> {
                 let count = self.integer(location)?;
                 let value = self.string(location)?;
                 self.charge(value.len(), location)?;
-                self.new_text(text::prefix(&value, count), location)
+                self.new_text(&text::prefix(&value, count), location)
             }
             Top => self.print_top(location),
             Type => {
@@ -311,7 +311,7 @@ impl Machine<'_> {
                 } else {
                     Vec::new()
                 };
-                self.new_text(value, location)
+                self.new_text(&value, location)
             }
             Warning => {
                 let value = self.string(location)?;

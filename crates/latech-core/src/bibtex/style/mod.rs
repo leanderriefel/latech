@@ -692,8 +692,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn new_text(&mut self, bytes: impl AsRef<[u8]>, location: &Location) -> ScanResult<()> {
-        let bytes = bytes.as_ref();
+    fn new_text(&mut self, bytes: &[u8], location: &Location) -> ScanResult<()> {
         self.charge_text(bytes.len(), location)?;
         self.push(Literal::String(Arc::from(bytes)), location)
     }
