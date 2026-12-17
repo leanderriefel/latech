@@ -2,6 +2,7 @@
 //! Replay host calls and publication checks for each intermediate overlay,
 //! then execute and paint the final pass with a private provider.
 
+mod checkpoint;
 mod observations;
 mod sha256;
 mod store;
@@ -39,6 +40,8 @@ impl BibInputs {
 
 pub(super) struct Cache {
     store: Store,
+    checkpoint_store: Option<Store>,
+    restored: bool,
     history: Record,
     prefix: Option<Observations>,
     timestamp: [u8; 32],
@@ -82,17 +85,10 @@ impl Cache {
         key.text(env::consts::ARCH)?;
         key.text(env::current_dir().ok()?.to_str()?)?;
         key.text(config.input.to_str()?)?;
-        key.identity(&config.input.metadata().ok()?)?;
-        key.content(source.text.as_bytes())?;
+        key.text(config.input.canonicalize().ok()?.to_str()?)?;
         key.text(format)?;
         key.number(*size)?;
-        let identity = init.format.stored_identity().or_else(|| {
-            // A just-captured stock format has not passed through its decoder yet.
-            TexFormat::from_bytes(&init.format.to_bytes().ok()?)
-                .ok()?
-                .stored_identity()
-        })?;
-        key.text(&identity)?;
+        key.text(&init.format.checkpoint_identity().ok()?)?;
         key.text(&format!(
             "{:?}/{:?}",
             init.format.input_mode(),
@@ -100,9 +96,6 @@ impl Cache {
         ))?;
         key.number(config.limits.tokens?)?;
         key.number(config.passes.limit.unwrap_or(6))?;
-        for value in [clock.year(), clock.month(), clock.day(), clock.time()] {
-            key.raw(&value.to_le_bytes())?;
-        }
         // Include all option spellings, including namespace selection, grants and paint options.
         key.number(env::args_os().skip(1).len())?;
         for arg in env::args_os().skip(1) {
@@ -117,10 +110,18 @@ impl Cache {
             key.text(tree.root().to_str()?)?;
             key.disk(&tree.root().join("ls-R"))?;
         }
+        let checkpoint_store = Store::open(root.clone(), &source.path, digest(&key.0), true);
+        key.identity(&config.input.metadata().ok()?)?;
+        key.content(source.text.as_bytes())?;
+        for value in [clock.year(), clock.month(), clock.day(), clock.time()] {
+            key.raw(&value.to_le_bytes())?;
+        }
         key.disk(&config.input.with_extension("bbl"))?;
-        let store = Store::open(root, &source.path, digest(&key.0))?;
+        let store = Store::open(root, &source.path, digest(&key.0), false)?;
         Some(Self {
             store,
+            checkpoint_store,
+            restored: false,
             history: Record::default(),
             prefix: None,
             timestamp: digest(format!("{clock:?}").as_bytes()),
@@ -139,6 +140,7 @@ impl Cache {
     }
 
     pub fn checkpoint(&mut self, trace: &Trace) {
+        self.restored = false;
         self.prefix = trace.0.borrow().clone();
     }
 
@@ -223,6 +225,7 @@ impl Cache {
             return None;
         }
         let expected = reader.bytes()?;
+        let mut fresh = provider.clone();
         replay(&mut provider, &source.path, expected)?;
         let final_set = reader.raw(36)?;
         if !reader.0.is_empty() {
@@ -235,18 +238,30 @@ impl Cache {
             );
         }
         let execution_started = started.map(|_| Instant::now());
-        let trace = Self::trace(Some(self), false);
+        let restored =
+            self.read_checkpoint(config, source, init, clock, &mut fresh, started.is_some());
+        let trace = if let Some((_, _, observations)) = &restored {
+            provider = fresh;
+            Trace(RefCell::new(Some(observations.clone())))
+        } else {
+            Self::trace(Some(self), false)
+        };
         let mut observed = trace.provider(&mut provider);
-        let mut engine = init
-            .format
-            .start_job_with_source(source.clone(), &mut observed)
-            .ok()?;
-        if let Some(mode) = config.input_mode {
-            engine.set_input_mode(mode).ok()?;
-        }
-        config.limits.set_token_budget(&mut engine).ok()?;
-        engine.set_job_clock(clock);
-        engine.enable_source_typesetting().ok()?;
+        let mut engine = if let Some((state, _, _)) = restored {
+            state.resume(&mut observed)
+        } else {
+            let mut engine = init
+                .format
+                .start_job_with_source(source.clone(), &mut observed)
+                .ok()?;
+            if let Some(mode) = config.input_mode {
+                engine.set_input_mode(mode).ok()?;
+            }
+            config.limits.set_token_budget(&mut engine).ok()?;
+            engine.set_job_clock(clock);
+            engine.enable_source_typesetting().ok()?;
+            engine
+        };
         let mut job = execute_source(&mut engine).ok()?;
         if job.diagnostics != 0
             || engine.read_automatic_seed()

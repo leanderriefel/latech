@@ -36,7 +36,10 @@ fell from 46.1 to 1.46 ms and 160 selections from 29.4 to 1.75 ms.
 A [follow-up Beamer run](docs/PERFORMANCE.md#beamer-preamble-reuse-on-2026-12-12)
 cut the median from 7.00 to 5.69 seconds. Each comparison uses two
 Latech releases. The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
-can resume a checked preamble within a multi-pass job. Use
+can resume a checked preamble within a multi-pass job. Linux builds can
+also [reuse eligible preambles across processes](docs/SOURCE-PDF.md#reuse-preambles-across-native-builds)
+with `LATECH_BUILD_CACHE=1`. The stock kernel reads the creation timestamp,
+so reuse normally requires a fixed clock. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).

@@ -86,6 +86,40 @@ a snapshot. The preamble and validation times are part of the pass time.
 The total includes intermediate work such as BibTeX and excludes process
 startup and shutdown.
 
+### Reuse preambles across native builds
+
+On Linux, `LATECH_BUILD_CACHE=1` also enables a private `preamble` directory
+beside the [auxiliary cache](#reuse-stable-auxiliary-files-across-builds).
+It holds up to 16 checkpoints of 96 MiB each, including the input journal.
+These files can contain source text, macro definitions, paths and diagnostics.
+Use a cache root you own. Delete the directory to clear the checkpoints.
+Default builds keep project state in memory.
+
+A checkpoint resumes the existing job. It preserves pending notices, deferred
+writes, document hooks, source origins, consumed tokens and other work limits.
+It never replays `\everyjob`. The current main source occupies its original
+file slot. Latech compares the exact prefix through the physical line at the
+saved cursor, then adjusts all later source addresses for changes in body
+length. A body edit on the same line as the checkpoint can force a miss.
+
+Each hit checks the format identity, engine version, options, roots and tree
+order, then repeats the prefix's input requests against a fresh provider.
+Clock registers that the preamble neither reads nor assigns receive fresh
+values. A read or assignment requires that register's initial value to match.
+Reading the creation date requires an exact timestamp match, including seconds.
+The stock kernel does this in ordinary jobs. With a running clock a later
+build usually pays the cost of a new capture without a hit. Automatic random
+reads prevent capture. Explicit random sequences resume at the saved draw.
+
+Open groups, active macro or file frames, open streams, earlier generated
+files, raster images, PDF forms and unfinished output operations can make
+the state ineligible. Supported PDF page registrations are rebuilt from the
+validated binary inputs. A corrupt, stale, unsupported or oversized entry
+silently falls back to execution from the format. A checkpoint can be used
+on the first pass of an edited build or the final pass of an auxiliary hit.
+`LATECH_TIMINGS=1` reports checkpoint capture, validation and decode times.
+The same command and backend restrictions as the auxiliary cache apply.
+
 ### Reuse stable auxiliary files across builds
 
 On Linux, set `LATECH_BUILD_CACHE=1` to let `latech build` save project

@@ -409,3 +409,173 @@ fn size_only_probe_validates_content_and_private_entry_permissions() {
     assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     p.hit();
 }
+
+impl Project {
+    fn prefix(&self, before: &str, body: &str) {
+        self.document(&format!(
+            "\\catcode35=6 \\def\\begin#1{{\\message{{Warning: begin #1}}}}\n{before}\n\\begin{{document}}\n{body}\n{WRITE}"
+        ));
+    }
+    fn checkpoint(&self) -> PathBuf {
+        let mut files = fs::read_dir(self.0.join("cache/preamble")).unwrap();
+        let path = files.next().unwrap().unwrap().path();
+        assert!(files.next().is_none());
+        path
+    }
+    fn check_prefix(&self, args: &[&str], hit: bool) {
+        let result = self.timed(args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        assert_eq!(stderr.contains("Preamble cache hit"), hit, "{stderr}");
+        if !hit {
+            assert!(stderr.contains("Preamble cache saved"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn checkpoint_replays_observations_and_relocates_diagnostics_after_body_edits() {
+    let p = Project::new();
+    p.write("included.tex", r"\def\answer{a}\message{Warning: included}");
+    let before = "\\input included.tex\n\\openin0=absent.tex\n\\closein0";
+    p.prefix(before, r"\message{Warning: first}");
+    let cold = p.build().output().unwrap();
+    assert!(cold.status.success());
+    assert!(!p.0.join("cache/preamble").exists());
+    p.check_prefix(&[], false);
+    p.check_prefix(&[], true);
+    assert_eq!(
+        cold,
+        p.build().env("LATECH_BUILD_CACHE", "1").output().unwrap()
+    );
+    for body in [r"\message{Warning: second, longer \answer}", r"\relax"] {
+        p.prefix(before, body);
+        let normal = p.build().output().unwrap();
+        let pdf = fs::read(p.0.join("main.pdf")).unwrap();
+        p.check_prefix(&[], true);
+        assert_eq!(pdf, fs::read(p.0.join("main.pdf")).unwrap());
+        assert_eq!(
+            normal,
+            p.build().env("LATECH_BUILD_CACHE", "1").output().unwrap()
+        );
+    }
+    p.write("included.tex", r"\def\answer{b}\message{Warning: included}");
+    p.check_prefix(&[], false);
+    p.write("absent.tex", r"\relax");
+    p.check_prefix(&[], false);
+    p.prefix(&format!("\\relax\n{before}"), "");
+    p.check_prefix(&[], false);
+    p.check_prefix(&["-o", "alternate.pdf"], false);
+    p.check_prefix(&["-o", "alternate.pdf"], true);
+    p.write(
+        "init.tex",
+        r"\catcode123=1 \catcode125=2 \def\changed{a}\dump",
+    );
+    assert!(
+        p.command()
+            .args(["make-format", "init.tex", "-o", "init.ltf"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    p.check_prefix(&["-o", "alternate.pdf"], false);
+}
+
+#[test]
+fn checkpoint_rejects_bad_envelopes_and_unsafe_permissions() {
+    let p = Project::new();
+    p.prefix(r"\message{Warning: once}", "");
+    p.check_prefix(&[], false);
+    let path = p.checkpoint();
+    let bytes = fs::read(&path).unwrap();
+    let inner = bytes.windows(5).position(|w| w == b"LTCHK").unwrap();
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    for offset in [
+        0,
+        8,
+        inner,
+        inner + 8,
+        inner + 12,
+        inner + 60,
+        bytes.len() - 33,
+        bytes.len() - 1,
+    ] {
+        let mut bad = bytes.clone();
+        bad[offset] ^= 1;
+        fs::write(&path, bad).unwrap();
+        for entry in p.entries() {
+            fs::remove_file(entry).unwrap();
+        }
+        p.check_prefix(&[], false);
+    }
+    for size in [0, 42, 96 * 1024 * 1024 + 1] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        for entry in p.entries() {
+            fs::remove_file(entry).unwrap();
+        }
+        p.check_prefix(&[], false);
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    for entry in p.entries() {
+        fs::remove_file(entry).unwrap();
+    }
+    p.check_prefix(&[], false);
+    p.check_prefix(&[], true);
+}
+
+#[test]
+fn automatically_seeded_prefix_does_not_persist() {
+    let p = Project::new();
+    p.prefix(r"\message{\the\randomseed}\setrandomseed 4", "");
+    p.run(&[], "Pass 2 execution");
+    assert!(
+        fs::read_dir(p.0.join("cache/preamble"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn checkpoint_validates_tree_order_limits_and_negative_size_queries() {
+    let p = Project::new();
+    for tree in ["one", "two"] {
+        fs::create_dir_all(p.0.join(tree).join("tex/latex/pkg")).unwrap();
+        p.write(&format!("{tree}/ls-R"),"% ls-R -- filename database for kpathsea; do not change this line.\n./tex/latex/pkg:\nchoice.tex\n");
+        p.write(
+            &format!("{tree}/tex/latex/pkg/choice.tex"),
+            &format!("\\message{{Warning: {tree}}}"),
+        );
+    }
+    p.prefix(
+        "\\input choice.tex\n\\message{Warning: \\pdffilesize{data.bin}}",
+        "",
+    );
+    let first = ["--texmf-tree", "one", "--texmf-tree", "two"];
+    let second = ["--texmf-tree", "two", "--texmf-tree", "one"];
+    p.check_prefix(&first, false);
+    p.check_prefix(&first, true);
+    p.check_prefix(&second, false);
+    p.write("data.bin", "new");
+    p.check_prefix(&second, false);
+    p.write("data.bin", "same length changed");
+    p.check_prefix(&second, false);
+    p.write("data.bin", "same length CHANGED");
+    p.check_prefix(&second, false);
+    let limited = [
+        "--texmf-tree",
+        "two",
+        "--texmf-tree",
+        "one",
+        "--max-tokens",
+        "4096",
+    ];
+    p.check_prefix(&limited, false);
+    p.check_prefix(&limited, true);
+}

@@ -208,6 +208,12 @@ fn missing_input(error: &io::Error, path: &Path) -> bool {
                 .eq_ignore_ascii_case("//?/NUL"))
 }
 impl LocalFiles {
+    /// Retrieve a binary already loaded during successful input replay.
+    /// No new lookup or filesystem access is performed.
+    pub fn cached_binary(&self, path: &str) -> Option<Rc<[u8]>> {
+        self.binary_cache.get(Path::new(path)).cloned()
+    }
+
     pub fn new(root: &Path) -> Self {
         Self {
             roots: vec![root.to_owned()],

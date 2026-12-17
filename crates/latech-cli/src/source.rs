@@ -663,6 +663,11 @@ fn run_job(
         })
         .flatten();
     let mut preamble: Option<(latech_core::TexPreamble, PrefixInputs)> = None;
+    if capture_at.is_some()
+        && let (Some(cache), Some(init), Some(clock)) = (&mut cache, &initialized, job_clock)
+    {
+        preamble = cache.restore(&config, &source, init, clock, &mut files, timings);
+    }
     if let Some(started) = build_started {
         eprintln!(
             "Build setup in {:.2} ms",
@@ -679,7 +684,7 @@ fn run_job(
         let checkpoint = capture_at.filter(|_| number == 1 || preamble.is_some());
         let resume = preamble
             .as_ref()
-            .is_some_and(|(_, inputs)| inputs.matches(provider));
+            .is_some_and(|(_, inputs)| number == 1 || inputs.matches(provider));
         let trace = Cache::trace(cache.as_ref(), resume);
         let mut observed;
         let input: &mut dyn latech_core::InputProvider = if cache.is_some() {
@@ -825,7 +830,9 @@ fn run_job(
                     }
                 };
                 drop(engine);
-                drop(preamble);
+                if cache.is_none() {
+                    drop(preamble.take());
+                }
                 let painted = paint_source(
                     &mut job,
                     &render_data,
@@ -877,6 +884,9 @@ fn run_job(
         )?;
         if repeatable && let (Some(cache), Some(passes)) = (cache, passes.as_ref()) {
             let start = timings.then(std::time::Instant::now);
+            if let (Some((state, _)), Some(init)) = (&preamble, &initialized) {
+                cache.save_checkpoint(state, init, timings);
+            }
             if cache
                 .save(number, trace, passes, &job.map, timestamp)
                 .is_some()

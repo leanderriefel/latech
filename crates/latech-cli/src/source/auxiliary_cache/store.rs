@@ -88,6 +88,8 @@ fn bounded_read(path: &Path, limit: usize) -> Option<Vec<u8>> {
 pub(super) struct Store {
     path: PathBuf,
     key: [u8; 32],
+    limit: usize,
+    header: &'static [u8],
 }
 
 #[cfg(target_os = "linux")]
@@ -98,7 +100,7 @@ fn private(meta: &fs::Metadata, mask: u32) -> bool {
 
 impl Store {
     #[cfg(target_os = "linux")]
-    pub fn open(root: PathBuf, input: &str, key: [u8; 32]) -> Option<Self> {
+    pub fn open(root: PathBuf, input: &str, key: [u8; 32], prefix: bool) -> Option<Self> {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
             .recursive(true)
@@ -109,7 +111,18 @@ impl Store {
         if !meta.is_dir() || !private(&meta, 0o022) {
             return None;
         }
-        let dir = root.join("build");
+        let (name, extension, slots, limit, header) = if prefix {
+            (
+                "preamble",
+                "checkpoint",
+                16,
+                96 * 1024 * 1024,
+                b"LTPRE\0\x01\0" as &[u8],
+            )
+        } else {
+            ("build", "aux-cache", 64, MAX_BYTES, HEADER)
+        };
+        let dir = root.join(name);
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return None,
             _ => {}
@@ -119,16 +132,33 @@ impl Store {
             return None;
         }
         // Direct mapping bounds the number of entries even with concurrent writers.
-        let slot = digest(input.as_bytes())[0] % 64;
+        let slot = digest(input.as_bytes())[0] % slots;
         Some(Self {
-            path: dir.join(format!("{slot:02}.aux-cache")),
+            path: dir.join(format!("{slot:02}.{extension}")),
+            limit,
+            header,
             key,
         })
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub fn open(_: PathBuf, _: &str, _: [u8; 32]) -> Option<Self> {
+    pub fn open(_: PathBuf, _: &str, _: [u8; 32], _: bool) -> Option<Self> {
         None
+    }
+
+    fn checksum(&self, body: &[u8]) -> Option<[u8; 32]> {
+        // Checkpoint payloads have their own bounded, checksummed envelope.
+        // Bind the key, journal and that complete header together.
+        let protected = if self.header == HEADER {
+            body
+        } else {
+            let mut reader = Reader(body);
+            reader.raw(self.header.len() + 32)?;
+            reader.bytes()?;
+            reader.raw(latech_core::TexPreamble::CHECKPOINT_HEADER_BYTES)?;
+            &body[..body.len() - reader.0.len()]
+        };
+        Some(digest(protected))
     }
 
     pub fn read(&self) -> Option<Vec<u8>> {
@@ -140,11 +170,11 @@ impl Store {
         if !private(&meta, 0o077) {
             return None;
         }
-        let mut bytes = bounded_read(&self.path, MAX_BYTES)?;
+        let mut bytes = bounded_read(&self.path, self.limit)?;
         let (body, checksum) = bytes.split_last_chunk::<32>()?;
-        if !body.starts_with(HEADER)
+        if !body.starts_with(self.header)
             || body.get(HEADER.len()..)?.get(..32)? != self.key
-            || digest(body) != *checksum
+            || self.checksum(body)? != *checksum
         {
             return None;
         }
@@ -154,11 +184,36 @@ impl Store {
     }
 
     pub fn save(&self, data: &[u8]) -> Option<()> {
-        let mut entry = Record::default();
-        entry.raw(HEADER)?;
-        entry.raw(&self.key)?;
-        entry.raw(data)?;
-        entry.raw(&digest(&entry.0))?;
+        self.write(data, &[])
+    }
+
+    pub fn save_checkpoint(&self, journal: &[u8], state: &[u8]) -> Option<()> {
+        self.write(journal, state)
+    }
+
+    fn write(&self, data: &[u8], state: &[u8]) -> Option<()> {
+        let size = data
+            .len()
+            .checked_add(HEADER.len() + 64)?
+            .checked_add(state.len())?;
+        if size > self.limit {
+            return None;
+        }
+        let mut entry = Vec::with_capacity(
+            data.len() + HEADER.len() + 32 + latech_core::TexPreamble::CHECKPOINT_HEADER_BYTES,
+        );
+        entry.extend_from_slice(self.header);
+        entry.extend_from_slice(&self.key);
+        entry.extend_from_slice(data);
+        let payload = if state.is_empty() {
+            state
+        } else {
+            let (header, payload) =
+                state.split_at_checked(latech_core::TexPreamble::CHECKPOINT_HEADER_BYTES)?;
+            entry.extend_from_slice(header);
+            payload
+        };
+        let checksum = self.checksum(&entry)?;
         let temporary = self
             .path
             .with_extension(format!("{}.tmp", std::process::id()));
@@ -169,7 +224,11 @@ impl Store {
             options.mode(0o600);
         }
         let mut file = options.write(true).create_new(true).open(&temporary).ok()?;
-        let result = file.write_all(&entry.0).and_then(|_| file.sync_all());
+        let result = file
+            .write_all(&entry)
+            .and_then(|_| file.write_all(payload))
+            .and_then(|_| file.write_all(&checksum))
+            .and_then(|_| file.sync_all());
         drop(file);
         if result
             .and_then(|_| fs::rename(&temporary, &self.path))

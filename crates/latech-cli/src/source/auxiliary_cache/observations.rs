@@ -208,6 +208,25 @@ macro_rules! lookups {
         }
 
         pub(super) fn replay(files: &mut LocalFiles, main: &str, expected: &[u8]) -> Option<HashSet<String>> {
+            Some(replay_requests(files, main, expected, None)?.0)
+        }
+
+        pub(super) fn replay_prefix(
+            files: &mut LocalFiles,
+            main: &str,
+            expected: &[u8],
+        ) -> Option<(Observations, latech_host::PrefixInputs)> {
+            let journal = latech_host::InputJournal::default();
+            let (_, trace) = replay_requests(files, main, expected, Some(&journal))?;
+            Some((trace, journal.finish()?))
+        }
+
+        fn replay_requests(
+            files: &mut LocalFiles,
+            main: &str,
+            expected: &[u8],
+            journal: Option<&latech_host::InputJournal>,
+        ) -> Option<(HashSet<String>, Observations)> {
             let mut destinations = HashSet::new();
             let mut map = SourceMap::default();
             map.sources.push(SourceFile {
@@ -220,14 +239,21 @@ macro_rules! lookups {
                 let tag = reader.raw(1)?[0];
                 let parent = reader.text()?;
                 let name = reader.text()?;
-                let mut provider = trace.provider(files);
+                let mut observed = trace.provider(files);
+                let mut recording;
+                let provider: &mut dyn InputProvider = if let Some(journal) = journal {
+                    recording = journal.record(&mut observed);
+                    &mut recording
+                } else {
+                    &mut observed
+                };
                 match tag {
                     0 => { provider.job_clock(); }
                     1 => { provider.managed_output(name).ok()?; }
                     2 => { provider.same_output_identity(parent, name); }
                     3 => { destinations.insert(provider.output_path(parent, name).ok()?); }
                     $($tag => { provider.$method(parent, name).ok()?; })*
-                    16..=32 => {
+                    16..=32 if journal.is_none() => {
                         use IndexedPdfResource::*;
                         let kind = [PdftexMap, DvipsMap, VirtualFont(name), FontMetric(name),
                             FontProgram(name), BitmapFont(name), Encoding(name), DvipsHeader(name)];
@@ -247,7 +273,7 @@ macro_rules! lookups {
                 }
                 reader = Reader(expected.get(actual.len()..)?);
             }
-            Some(destinations)
+            Some((destinations, trace.0.into_inner()?))
         }
     };
 }
