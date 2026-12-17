@@ -4,6 +4,8 @@ These repository defaults apply on every machine. Read them through [the model p
 
 The release preference is `follow-family`. Follow verified successors within each approved model series and existing access tier. Exact task choices and persistent version pins remain available. Inherit native reasoning effort and speed except where a role specifies guidance below.
 
+**Owner override (2026-12-17):** Code, verification, and review work in this repository uses DeepSeek workers only (OpenCode provider, `opencode-go/deepseek-v4.1-flash`). Do not spawn Claude, Codex, Gemini, Grok, or other model workers, and do not use them as fallbacks. If DeepSeek is unavailable, stop and report instead of substituting another provider. This override supersedes the model tiers and routing tables below.
+
 ## Model tiers
 
 - **Main frontier models.** Anthropic Claude Opus (`claudeAgent`), OpenAI GPT Sol (`codex`), OpenAI GPT Astra (`codex`, bounded short work only because usage is substantial), and Google Gemini Neon (`antigravity`).

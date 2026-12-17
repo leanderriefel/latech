@@ -27,9 +27,9 @@ private inputs, credentials and transient process details out of Git.
   blockers appear. Increase parallelism while it improves throughput and
   quality. There is no fixed worker count. Coordinate shared files, builds
   and benchmarks so measurements stay meaningful and the desktop stays usable.
-- Prefer GPT-6.3 Astra for nontrivial work when available. Reserve Luna for
-  bounded exploration. Use the strongest available suitable implementation
-  model if the preferred model is unavailable. Use isolated worktrees or
+- Use DeepSeek workers for all coding, verification, and review work; do not
+  route work to other model providers. If DeepSeek is unavailable, stop and
+  report rather than substituting another provider. Use isolated worktrees or
   scratch patches as needed and retire only clean worktrees we own.
 - Build the compiler, fonts, PDF renderer and analysis stack from scratch in
   Rust. Keep runtime dependencies within this workspace. Document any
