@@ -1596,7 +1596,7 @@ struct RowEdge<'a, Group> {
 
 fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     result: &mut RasterGlyph,
-    edges: impl Clone + Iterator<Item = (&'a Edge, Group)>,
+    edges: impl Iterator<Item = (&'a Edge, Group)>,
     edge_count: usize,
     options: RasterOptions,
     budget: &mut RasterBudget,
@@ -1609,16 +1609,41 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     // Charge both ends as before, even when adjacent edges share a vertex.
     let endpoints = edge_count * 2;
     budget.charge(sort_work(endpoints))?;
+    // Every nonhorizontal edge has one start. Keep its index with the
+    // height through sorting so the sweep needs no per-edge binary search.
+    // The endpoint work charge bounds the edge count below u32::MAX.
+    const NO_EDGE: u32 = u32::MAX;
     let mut critical = Vec::with_capacity(endpoints);
-    for (edge, _) in edges.clone() {
-        if critical.last() != Some(&edge.y0) {
-            critical.push(edge.y0);
+    let mut pending = Vec::with_capacity(edge_count);
+    for (edge, group) in edges {
+        let index = pending.len() as u32;
+        pending.push((edge, group, NO_EDGE));
+        if edge.y0 < edge.y1 {
+            // Replace a shared end, but keep both starts at a local minimum.
+            if critical.last() == Some(&(edge.y0, NO_EDGE)) {
+                critical.pop();
+            }
+            critical.push((edge.y0, index));
+            critical.push((edge.y1, NO_EDGE));
+        } else {
+            if critical.last().is_none_or(|&(y, _)| y != edge.y0) {
+                critical.push((edge.y0, NO_EDGE));
+            }
+            critical.push((edge.y1, index));
         }
-        critical.push(edge.y1);
     }
-    // Heights are finite, and dedup treats the two signed zeros as equal.
-    critical.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    critical.dedup();
+    critical.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Merge starts into one linked list per distinct cut, including ±0.
+    critical.dedup_by(|(y, start), (last, head)| {
+        if *y != *last {
+            return false;
+        }
+        if *start != NO_EDGE {
+            pending[*start as usize].2 = std::mem::replace(head, *start);
+        }
+        true
+    });
     // Assembly work counts a full row scan plus the edges touching each row.
     let edge_scans = if ASSEMBLY {
         Some(height)
@@ -1633,22 +1658,11 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     budget.charge(scan_work)?;
     result.rgba.resize(width * height * 4, 0);
     let mut coverage = vec![0.0_f32; width];
-    let mut starts = vec![usize::MAX; critical.len()];
-    let mut pending = Vec::with_capacity(edge_count);
-    let mut touch_deltas = if ASSEMBLY {
-        vec![0_isize; height]
-    } else {
-        Vec::new()
-    };
-    for (edge, group) in edges {
-        let start = if edge.y0 < edge.y1 { edge.y0 } else { edge.y1 };
-        let index = critical.partition_point(|&v| v < start);
-        pending.push((
-            edge,
-            group,
-            std::mem::replace(&mut starts[index], pending.len()),
-        ));
-        if ASSEMBLY {
+    let mut touch_deltas = Vec::new();
+    if ASSEMBLY {
+        touch_deltas.resize(height, 0_isize);
+        for &(edge, _, _) in &pending {
+            let start = edge.y0.min(edge.y1);
             // Assembly work includes edges that only touch the row boundary.
             let first = (start.ceil() - origin[1] - 1.0) as usize;
             let after = (edge.y0.max(edge.y1).floor() - origin[1] + 1.0) as usize;
@@ -1670,7 +1684,6 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     let mut cuts = Vec::with_capacity(rows + 1);
     let mut vertices = critical.as_slice();
     let mut changes = vertices;
-    let mut starts = starts.into_iter();
     let mut next_change = f32::NEG_INFINITY;
     let mut crossing_work = 0;
 
@@ -1678,7 +1691,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         coverage.fill(0.0);
         let low = origin[1] + row as f32;
         // Both sample heights and vertices are ordered. Merge each vertex once.
-        while let Some((&y, rest)) = vertices.split_first()
+        while let Some((&(y, _), rest)) = vertices.split_first()
             && y <= low
         {
             vertices = rest;
@@ -1688,7 +1701,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         cuts.push(low);
         for &offset in sample_offsets.iter() {
             let y = low + offset;
-            while let Some((&vertex, rest)) = vertices.split_first()
+            while let Some((&(vertex, _), rest)) = vertices.split_first()
                 && vertex < y
             {
                 cuts.push(vertex);
@@ -1714,11 +1727,10 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             // the sampled height, skipping edges whose end was also reached.
             if next_change <= y {
                 row_edges.retain(|item| item.edge.y0 > y || item.edge.y1 > y);
-                while let Some((&v, rest)) = changes.split_first()
+                while let Some((&(v, mut head), rest)) = changes.split_first()
                     && v <= y
                 {
-                    let mut head = starts.next().expect("one start list per vertex height");
-                    while let Some(&(edge, group, next)) = pending.get(head) {
+                    while let Some(&(edge, group, next)) = pending.get(head as usize) {
                         if edge.y0 > y || edge.y1 > y {
                             row_edges.push(RowEdge {
                                 edge,
@@ -1731,7 +1743,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
                     }
                     changes = rest;
                 }
-                next_change = changes.first().copied().unwrap_or(f32::INFINITY);
+                next_change = changes.first().map(|v| v.0).unwrap_or(f32::INFINITY);
                 crossing_work = sort_work(row_edges.len());
             }
             let crossings = row_edges.as_mut_slice();
@@ -1749,10 +1761,12 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             for item in crossings.iter_mut() {
                 item.x = item.edge.crossing(y) - origin[0];
             }
+            // Intersections are finite. Equal x values (including signed
+            // zeros) have no span between them, so ties need no ordering.
             if crossings.len() <= 8 {
                 for i in 1..crossings.len() {
                     let mut j = i;
-                    while j > 0 && crossings[j].x.total_cmp(&crossings[j - 1].x).is_lt() {
+                    while j > 0 && crossings[j].x < crossings[j - 1].x {
                         crossings.swap(j - 1, j);
                         j -= 1;
                     }
@@ -2052,6 +2066,82 @@ mod tests {
                 "native raster work limit exceeded"
             );
         }
+    }
+
+    #[test]
+    fn split_stems_match_unsplit_coverage_across_shared_vertex_orders() {
+        let options = RasterOptions {
+            color: [11, 33, 96, 192],
+            ..Default::default()
+        };
+        let mut whole = stem(0.125, 0.875);
+        whole.edges.extend(stem(1.25, 1.75).edges);
+        let mut split = PreparedOutline {
+            edges: Vec::new(),
+            bounds: whole.bounds,
+        };
+        for edge in &whole.edges {
+            split.edges.push(Edge { y1: 0.375, ..*edge });
+            split.edges.push(Edge { y0: 0.375, ..*edge });
+        }
+        split.edges[0].y0 = -0.0;
+        for subpixel_rows in [1, 3, 8, 16] {
+            let options = RasterOptions {
+                subpixel_rows,
+                ..options
+            };
+            let expected = whole
+                .rasterize(options, &mut RasterBudget::new(MAX_WORK))
+                .unwrap();
+            let mut work = None;
+            for _ in 0..split.edges.len() {
+                let mut budget = RasterBudget::new(MAX_WORK);
+                let actual = split.rasterize(options, &mut budget).unwrap();
+                assert_eq!(actual.rgba, expected.rgba);
+                assert_eq!(budget.remaining, *work.get_or_insert(budget.remaining));
+                split.edges.rotate_left(1);
+            }
+        }
+    }
+
+    #[test]
+    fn coincident_starts_across_parts_preserve_union_and_work_cutoff() {
+        let options = RasterOptions {
+            subpixel_rows: 3,
+            ..Default::default()
+        };
+        let mut parts: Vec<_> = (0..10)
+            .map(|i| {
+                let x = i as f32 * 0.125;
+                if i % 2 == 0 {
+                    stem_between(x, x + 0.875, -0.0, 1.0)
+                } else {
+                    stem(x + 0.875, x)
+                }
+            })
+            .collect();
+        let render = |parts: &[PreparedOutline], budget: &mut RasterBudget| {
+            PreparedOutline::rasterize_assembly(parts.iter(), options, budget, 2, 2)
+        };
+        let mut budget = RasterBudget::new(MAX_WORK);
+        let image = render(&parts, &mut budget).unwrap();
+        assert_eq!(
+            image.rgba,
+            stem(0.0, 2.0)
+                .rasterize(options, &mut RasterBudget::new(MAX_WORK))
+                .unwrap()
+                .rgba
+        );
+        let work = MAX_WORK - budget.remaining;
+        parts.reverse();
+        assert_eq!(
+            render(&parts, &mut RasterBudget::new(work)).unwrap().rgba,
+            image.rgba
+        );
+        assert_eq!(
+            render(&parts, &mut RasterBudget::new(work - 1)).unwrap_err(),
+            "native raster work limit exceeded"
+        );
     }
 
     #[test]
