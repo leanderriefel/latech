@@ -77,6 +77,7 @@ pub use preamble::{PreamblePoint, TexPreamble};
 mod primitives;
 mod provenance;
 mod pseudo_input;
+mod raw_runs;
 mod reconstitution;
 mod restore_trace;
 mod runtime;
@@ -3180,6 +3181,32 @@ impl<'a> TexEngine<'a> {
     ) -> Result<(Primitive, Origin), CompileError> {
         let mut depth = 0_usize;
         loop {
+            let mut delimiter = Primitive::Fi;
+            if let Some(token) = self.walk_raw_run(|view, token| {
+                if view.is_outer(token.kind) {
+                    return raw_runs::Step::Stop;
+                }
+                match view.primitive(token.kind) {
+                    Some(primitive) if conditionals::is_conditional(primitive) => {
+                        if depth == MAX_EXPANSION_DEPTH {
+                            return raw_runs::Step::Stop;
+                        }
+                        depth += 1;
+                    }
+                    Some(primitive @ (Primitive::Else | Primitive::Or | Primitive::Fi))
+                        if depth == 0 =>
+                    {
+                        delimiter = primitive;
+                        return raw_runs::Step::Finish;
+                    }
+                    Some(Primitive::Fi) => depth -= 1,
+                    _ => {}
+                }
+                raw_runs::Step::Take
+            }) {
+                self.trace_conditional(delimiter, token.origin)?;
+                return Ok((delimiter, token.origin));
+            }
             let token = self
                 .next_raw()?
                 .ok_or_else(|| self.source_map.error(origin, "unclosed TeX conditional"))?;
@@ -4820,6 +4847,27 @@ impl<'a> TexEngine<'a> {
         let preview = !CAPTURE && self.runtime.active_error_recovery().is_some();
         let mut depth = 0_usize;
         loop {
+            let check_paragraph = self.argument_rejects_paragraph(long);
+            let closed = self.walk_raw_run(|view, token| {
+                if view.is_outer(token.kind) || (check_paragraph && view.is_paragraph(token.kind)) {
+                    return raw_runs::Step::Stop;
+                }
+                match token.kind {
+                    TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
+                    TexTokenKind::Character(_, CatCode::EndGroup) if depth == 0 => {
+                        return raw_runs::Step::Finish;
+                    }
+                    TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                    _ => {}
+                }
+                if CAPTURE || (preview && tokens.len() < diagnostics::RUNAWAY_PREVIEW_TOKENS) {
+                    tokens.push(token);
+                }
+                raw_runs::Step::Take
+            });
+            if closed.is_some() {
+                break;
+            }
             let token = self
                 .next_argument_token(false, Some(opening), tokens)?
                 .ok_or_else(|| {
@@ -4884,6 +4932,17 @@ impl<'a> TexEngine<'a> {
         // Keep a prefix length rather than rechecking every accumulated
         // suffix: repeated prefixes then take linear time, without storing
         // a second per-token top-level flag array.
+        let track_group = |kind, depth: &mut usize, first_end: &mut Option<usize>, index| match kind
+        {
+            TexTokenKind::Character(_, CatCode::BeginGroup) => *depth += 1,
+            TexTokenKind::Character(_, CatCode::EndGroup) => {
+                *depth -= 1;
+                if *depth == 0 && first_end.is_none() {
+                    *first_end = Some(index + 1);
+                }
+            }
+            _ => {}
+        };
         debug_assert!(!delimiter.is_empty());
         let mut short = [0_usize; 8];
         let mut long_prefixes;
@@ -4908,7 +4967,42 @@ impl<'a> TexEngine<'a> {
         let mut matched = 0_usize;
         let mut depth = 0_usize;
         let mut first_group_end = None;
+        // A one-token delimiter other than #{ has no state left to settle.
+        let single = delimiter.len() == 1
+            && !matches!(
+                delimiter[0],
+                TexTokenKind::Character(_, CatCode::BeginGroup)
+            );
         loop {
+            if matched == 0 {
+                let check_paragraph = self.argument_rejects_paragraph(long);
+                let closed = self.walk_raw_run(|view, token| {
+                    if view.is_outer(token.kind) {
+                        return raw_runs::Step::Stop;
+                    }
+                    if depth == 0 {
+                        if token.kind == delimiter[0] {
+                            return if single {
+                                raw_runs::Step::Finish
+                            } else {
+                                raw_runs::Step::Stop
+                            };
+                        }
+                        if matches!(token.kind, TexTokenKind::Character(_, CatCode::EndGroup)) {
+                            return raw_runs::Step::Stop;
+                        }
+                    }
+                    if check_paragraph && view.is_paragraph(token.kind) {
+                        return raw_runs::Step::Stop;
+                    }
+                    track_group(token.kind, &mut depth, &mut first_group_end, tokens.len());
+                    tokens.push(token);
+                    raw_runs::Step::Take
+                });
+                if closed.is_some() {
+                    break;
+                }
+            }
             let token = self
                 .next_argument_token(false, None, &tokens[..tokens.len() - matched])?
                 .ok_or_else(|| {
@@ -4940,16 +5034,7 @@ impl<'a> TexEngine<'a> {
                 continue;
             }
             self.check_argument_token(token, long, None, tokens)?;
-            match token.kind {
-                TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                TexTokenKind::Character(_, CatCode::EndGroup) => {
-                    depth -= 1;
-                    if depth == 0 && first_group_end.is_none() {
-                        first_group_end = Some(tokens.len() + 1);
-                    }
-                }
-                _ => {}
-            }
+            track_group(token.kind, &mut depth, &mut first_group_end, tokens.len());
             tokens.push(token);
         }
         // Strip braces only when a single group spans the whole argument.
@@ -4974,12 +5059,15 @@ impl<'a> TexEngine<'a> {
         tokens: &[TexToken],
     ) -> Result<(), ArgumentError> {
         // The runaway check compares the current paragraph token by identity.
-        if (!long || self.argument_state() != outer::ArgumentState::Scanning)
-            && self.is_paragraph_token(token.kind)
-        {
+        if self.argument_rejects_paragraph(long) && self.is_paragraph_token(token.kind) {
             return Err(self.runaway_argument(token, group, tokens));
         }
         Ok(())
+    }
+
+    #[inline]
+    fn argument_rejects_paragraph(&self, long: bool) -> bool {
+        !long || self.argument_state() != outer::ArgumentState::Scanning
     }
 
     #[cold]
