@@ -6,6 +6,29 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Raw token dispatch and macro-origin second wave on 2026-12-17
+
+Raw frame dispatch was simplified and token results forwarded through outer
+checks, while initialization macro expansion now hashes compact exact origins
+instead of retaining large identity keys. Accepted commits `871874b`,
+`01f5a45` and `8553b0a` were merged as `b97a6a7`, `426e349` and `a5e3113`.
+
+Pinned release pairs against `19d2ecb` measured macro-heavy expansion
+672→590 ms and 748.9→643.5 cycles/token (7/7, -19.69% paired cycle saving),
+with median peak memory down 44.9% from 109,520 to 60,388 KiB. Primitive,
+scanner, rain-gauge, research-paper, charging-slides and fresh-kernel
+cycles/token changes were small/inconclusive (-0.93% to +1.46%), but
+instructions decreased in all 47 measured pairs (including -3.39% kernel
+capture and about -2% warm projects). All 8,850 differential executions
+matched (5,500 errors), fixed-clock capture matched 466,881,287 tokens and the
+38,009,203-byte format payload with SHA-256 `d154fe2e…`, three projects
+produced identical PDFs/AUX/diagnostics, and all nine rendered pages matched
+text/pixels at two resolutions. Formatting, strict Clippy, 186 workspace
+tests, WASM release, smoke and diagnostic cases passed. Remaining limiter is
+`next_raw` at 33.60% of kernel samples. The explicit frame tag adds eight
+bytes per frame within the existing 128-frame depth limit; the provenance win
+applies to initialization mode.
+
 ## Paragraph scan reduction and shared hyphenation fragments on 2026-12-17
 
 Paragraph processing removes redundant scans, passes hyphenation masks
