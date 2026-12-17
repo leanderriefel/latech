@@ -14,7 +14,7 @@
 
 #![deny(unsafe_code)]
 
-use std::{cell::RefCell, sync::OnceLock};
+use std::cell::RefCell;
 
 use latech_core::{
     CompileError, ControlNames, Diagnostic, Font, FontOutlineFormat, JobClock, Lexer, LineIndex,
@@ -1243,36 +1243,26 @@ fn macro_preamble(macros: Option<&Value>) -> Result<(String, Vec<Value>), Bridge
 }
 
 struct BootstrapNames {
-    names: Vec<String>,
+    names: ControlNames,
     json_bytes: usize,
 }
 
 impl BootstrapNames {
-    fn get() -> Option<&'static Self> {
-        static PREFIX: OnceLock<Option<BootstrapNames>> = OnceLock::new();
-        PREFIX
-            .get_or_init(|| {
-                let names: Vec<String> = latech_core::TexEngine::new("")
-                    .into_source_map()
-                    .names
-                    .iter()
-                    .cloned()
-                    .collect();
-                let value = array(names.iter().map(|name| string(name))).ok()?;
-                let json = latech_json::serialize(
-                    &value,
-                    OutputLimit {
-                        max_bytes: MAX_OUTPUT,
-                        ..OutputLimit::default()
-                    },
-                )
-                .ok()?;
-                Some(Self {
-                    names,
-                    json_bytes: json.len() - 2,
-                })
-            })
-            .as_ref()
+    fn new() -> Option<Self> {
+        let names = latech_core::TexEngine::new("").into_source_map().names;
+        let value = array(names.iter().map(|name| string(name))).ok()?;
+        let json = latech_json::serialize(
+            &value,
+            OutputLimit {
+                max_bytes: MAX_OUTPUT,
+                ..OutputLimit::default()
+            },
+        )
+        .ok()?;
+        Some(Self {
+            names,
+            json_bytes: json.len() - 2,
+        })
     }
 }
 
@@ -1293,19 +1283,20 @@ impl MathNames {
     }
 
     fn abbreviate(&mut self, names: &ControlNames) {
-        if let Some(prefix) = BootstrapNames::get()
-            && names.len() >= prefix.names.len()
-            && names
-                .iter()
-                .zip(prefix.names.iter())
-                .all(|(name, shared)| name == shared)
-        {
-            self.shared = prefix.names.len();
-            if self.omitted_count() != 0 {
-                // Keep the full JSON limit, including the comma before the first new name.
-                self.omitted_bytes = prefix.json_bytes + usize::from(names.len() > self.shared);
-            }
+        thread_local! {
+            static PREFIX: Option<BootstrapNames> = BootstrapNames::new();
         }
+        PREFIX.with(|prefix| {
+            if let Some(prefix) = prefix
+                && names.starts_with(&prefix.names)
+            {
+                self.shared = prefix.names.len();
+                if self.omitted_count() != 0 {
+                    // Keep the full JSON limit, including the comma before the first new name.
+                    self.omitted_bytes = prefix.json_bytes + usize::from(names.len() > self.shared);
+                }
+            }
+        });
     }
 }
 
@@ -1854,4 +1845,61 @@ fn analyze_request(source: &str, include_tokens: bool, lint: LintPolicy) -> Json
         )?;
     }
     record([("ok", Value::Bool(true)), ("result", Value::Object(result))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_math_map_charges_full_bytes_and_nodes_with_and_without_suffix() {
+        let bootstrap = latech_core::TexEngine::new("").into_source_map().names;
+        for extra in [0, 1, 150] {
+            let mut names = bootstrap.clone();
+            for id in 0..extra {
+                names.push(format!("é\"{id}"));
+            }
+            let mut math = MathNames {
+                known_names: bootstrap.len(),
+                ..Default::default()
+            };
+            math.abbreviate(&names);
+            let name_bytes = |skip| {
+                let array = array(names.iter().skip(skip).map(|name| string(name))).unwrap();
+                latech_json::serialize(&array, OutputLimit::default())
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!(math.omitted_count(), bootstrap.len());
+            assert_eq!(
+                name_bytes(math.omitted_count()) + math.omitted_bytes,
+                name_bytes(0)
+            );
+            assert_eq!(names.len() - math.omitted_count(), extra);
+        }
+    }
+
+    #[test]
+    fn different_name_in_a_complete_or_partial_page_keeps_the_full_map() {
+        let bootstrap = latech_core::TexEngine::new("").into_source_map().names;
+        for changed in [0, bootstrap.len() - 1] {
+            let mut names = ControlNames::default();
+            for (id, name) in bootstrap.iter().enumerate() {
+                names.push(if id == changed {
+                    format!("{name}!")
+                } else {
+                    name.clone()
+                });
+            }
+            let mut math = MathNames {
+                known_names: bootstrap.len(),
+                ..Default::default()
+            };
+            math.abbreviate(&names);
+            assert_eq!(
+                (math.shared, math.omitted_count(), math.omitted_bytes),
+                (0, 0, 0)
+            );
+        }
+    }
 }

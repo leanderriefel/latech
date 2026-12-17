@@ -29,6 +29,15 @@ impl ControlNames {
         (0..self.len()).map(|id| &self[id])
     }
 
+    pub fn starts_with(&self, prefix: &Self) -> bool {
+        self.len() >= prefix.len()
+            && self
+                .pages
+                .iter()
+                .zip(&prefix.pages)
+                .all(|(page, first)| Rc::ptr_eq(page, first) || page.starts_with(first))
+    }
+
     pub fn push(&mut self, name: String) {
         if self.pages.last().is_none_or(|last| last.len() == PAGE_LEN) {
             self.pages.push(Rc::new(Vec::with_capacity(PAGE_LEN)));
