@@ -67,6 +67,7 @@ fn read_and_unexpanded_prefixes_shield_structural_tokens() {
 fn macro_parameter_text_and_following_brackets_are_delimiters() {
     assert_clean("\\def\\foo#1\\end{bar}\n");
     assert_clean("\\def\\foo#1$#2{x}\n");
+    assert_clean("\\def\\foo#1] ${%\n}\n");
     assert_clean("\\owneroftoc[\\def\\reserved@a]{#3}\\relax\n");
     assert_clean(
         "\\KOMAoptionOf[\\expandafter\\edef\\expandafter\\@tempa\\@firstofone]%\n{foo}{bar}\n",

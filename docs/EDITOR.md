@@ -453,7 +453,10 @@ custom verbatim environments also stay opaque. Top-level `\endinput` and
 `\end{document}` end structural scanning, and unclosed optional brackets are
 reported only for recognized optional-argument commands. The server reparses
 the whole open buffer after every accepted change, despite using incremental
-LSP edits.
+LSP edits. Built-in verbatim regions are speculatively collapsed during
+tokenization and verified against protected-context boundaries; custom
+verbatim definitions or protected region starts fall back to the full
+protected scan.
 Direct literal `\hbox{...}`, `\vbox{...}`, `\vtop{...}`, `\vcenter{...}`, `\vadjust{...}`,
 `\vadjust pre{...}`, `\halign{...}` and `\valign{...}` bodies have independent raw
 math-delimiter nests. An
