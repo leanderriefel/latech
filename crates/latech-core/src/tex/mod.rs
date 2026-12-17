@@ -4708,13 +4708,16 @@ impl<'a> TexEngine<'a> {
     fn collect_argument(
         &mut self,
         capture: bool,
-        scan: impl FnOnce(&mut Self, &mut Vec<TexToken>) -> Result<(), ArgumentError>,
+        scan: impl FnOnce(
+            &mut Self,
+            &mut Vec<TexToken>,
+        ) -> Result<std::ops::Range<usize>, ArgumentError>,
     ) -> Result<Rc<[TexToken]>, ArgumentError> {
         // Own the buffer across raw reads so a nested scan can use its own.
         let mut tokens = std::mem::take(&mut self.argument_buffer);
-        let result = scan(self, &mut tokens).map(|()| {
+        let result = scan(self, &mut tokens).map(|range| {
             if capture {
-                self.capture_argument(&tokens)
+                self.capture_argument(&tokens[range])
             } else {
                 Rc::clone(&self.empty_argument)
             }
@@ -4737,7 +4740,7 @@ impl<'a> TexEngine<'a> {
         })
     }
 
-    #[inline]
+    #[inline(always)]
     fn next_argument_token(
         &mut self,
         skip_spaces: bool,
@@ -4786,7 +4789,8 @@ impl<'a> TexEngine<'a> {
         if CAPTURE {
             return self
                 .collect_argument(true, |engine, tokens| {
-                    engine.scan_grouped_argument::<true>(first, long, tokens)
+                    engine.scan_grouped_argument::<true>(first, long, tokens)?;
+                    Ok(0..tokens.len())
                 })
                 .map(Some);
         }
@@ -4860,7 +4864,7 @@ impl<'a> TexEngine<'a> {
         delimiter: &[TexTokenKind],
         long: bool,
         tokens: &mut Vec<TexToken>,
-    ) -> Result<(), ArgumentError> {
+    ) -> Result<std::ops::Range<usize>, ArgumentError> {
         // Only unmatched input belongs to the argument. In particular, TeX
         // permits \par in a non-long macro's delimiter, and it also permits
         // a formerly matched \par when a partial delimiter is abandoned.
@@ -4890,6 +4894,7 @@ impl<'a> TexEngine<'a> {
         }
         let mut matched = 0_usize;
         let mut depth = 0_usize;
+        let mut first_group_end = None;
         loop {
             let token = self
                 .next_argument_token(false, None, &tokens[..tokens.len() - matched])?
@@ -4902,15 +4907,15 @@ impl<'a> TexEngine<'a> {
                     matched = prefixes[matched - 1];
                 }
                 if token.kind == delimiter[matched] {
-                    tokens.push(token);
-                    matched += 1;
-                    if matched == delimiter.len() {
+                    if matched + 1 == delimiter.len() {
                         if matches!(token.kind, TexTokenKind::Character(_, CatCode::BeginGroup)) {
                             self.alignment_back_token(token);
                         }
-                        tokens.truncate(tokens.len() - delimiter.len());
+                        tokens.truncate(tokens.len() - matched);
                         break;
                     }
+                    tokens.push(token);
+                    matched += 1;
                     continue;
                 }
             }
@@ -4924,40 +4929,27 @@ impl<'a> TexEngine<'a> {
             self.check_argument_token(token, long, None, tokens)?;
             match token.kind {
                 TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
+                TexTokenKind::Character(_, CatCode::EndGroup) => {
+                    depth -= 1;
+                    if depth == 0 && first_group_end.is_none() {
+                        first_group_end = Some(tokens.len() + 1);
+                    }
+                }
                 _ => {}
             }
             tokens.push(token);
         }
-        if tokens.len() >= 2
+        // Strip braces only when a single group spans the whole argument.
+        if first_group_end == Some(tokens.len())
             && matches!(
                 tokens[0].kind,
                 TexTokenKind::Character(_, CatCode::BeginGroup)
             )
-            && matches!(
-                tokens[tokens.len() - 1].kind,
-                TexTokenKind::Character(_, CatCode::EndGroup)
-            )
         {
-            let mut depth = 0_usize;
-            let mut all_one_group = true;
-            for (index, token) in tokens.iter().enumerate() {
-                match token.kind {
-                    TexTokenKind::Character(_, CatCode::BeginGroup) => depth += 1,
-                    TexTokenKind::Character(_, CatCode::EndGroup) => depth -= 1,
-                    _ => {}
-                }
-                if depth == 0 && index + 1 < tokens.len() {
-                    all_one_group = false;
-                    break;
-                }
-            }
-            if all_one_group {
-                tokens.remove(0);
-                tokens.pop();
-            }
+            Ok(1..tokens.len() - 1)
+        } else {
+            Ok(0..tokens.len())
         }
-        Ok(())
     }
 
     #[inline]
@@ -5308,7 +5300,10 @@ impl<'a> TexEngine<'a> {
                         }
                     }
                     Some(&BodyItem::Parameter(parameter)) => {
-                        self.enter_macro_argument(parameter)?;
+                        if let Some(token) = self.enter_macro_argument(parameter)? {
+                            self.raw_frozen = false;
+                            break token;
+                        }
                         continue;
                     }
                     None => FrameStep::Pop,
@@ -5376,7 +5371,10 @@ impl<'a> TexEngine<'a> {
     }
 
     #[inline(never)]
-    fn enter_macro_argument(&mut self, parameter: u8) -> Result<(), Box<CompileError>> {
+    fn enter_macro_argument(
+        &mut self,
+        parameter: u8,
+    ) -> Result<Option<TexToken>, Box<CompileError>> {
         let Some(InputFrame::Body {
             key,
             definition,
@@ -5397,30 +5395,38 @@ impl<'a> TexEngine<'a> {
         if parent.is_some() {
             self.frames.pop();
         }
-        if !tokens.is_empty() {
-            if self.frames.len() >= MAX_EXPANSION_DEPTH {
-                return Err(self
-                    .source_map
-                    .error(
-                        Origin {
-                            span: Span {
-                                start: self.source_base + self.cursor,
-                                end: self.source_base + self.cursor,
-                            },
-                            expansion: Some(trace),
+        let Some(mut token) = tokens.first().copied() else {
+            return Ok(None);
+        };
+        if self.frames.len() >= MAX_EXPANSION_DEPTH {
+            return Err(self
+                .source_map
+                .error(
+                    Origin {
+                        span: Span {
+                            start: self.source_base + self.cursor,
+                            end: self.source_base + self.cursor,
                         },
-                        "macro expansion depth exceeded",
-                    )
-                    .into());
-            }
-            self.frames.push(InputFrame::Argument {
-                tokens,
-                index: 0,
-                trace,
-                parent,
-            });
+                        expansion: Some(trace),
+                    },
+                    "macro expansion depth exceeded",
+                )
+                .into());
         }
-        Ok(())
+        token.origin.expansion = Some(trace);
+        let finished = tokens.len() == 1;
+        let frame = InputFrame::Argument {
+            tokens,
+            index: 1,
+            trace,
+            parent,
+        };
+        if finished {
+            self.diagnostic_frame = Some(frame);
+        } else {
+            self.frames.push(frame);
+        }
+        Ok(Some(token))
     }
 
     #[inline(never)]
