@@ -246,3 +246,128 @@ fn symlinked_parents_preserve_overlay_identity_and_output_policy() {
     symlink("target", &output).unwrap();
     assert!(!inputs.matches(&mut files.for_pass(&[]).unwrap()));
 }
+
+#[cfg(unix)]
+#[test]
+fn missing_candidates_still_allow_lexical_fallback_and_staged_aliases() {
+    use latech_core::{GeneratedFile, Origin, Span};
+    use std::os::unix::fs::symlink;
+    let project = Project::new("fallback");
+    let parent = project.main();
+    let dir = project.0.join("chapter");
+    fs::create_dir(&dir).unwrap();
+    symlink("chapter", project.0.join("link")).unwrap();
+    fs::write(project.0.join("part.tex"), [0xff, b'\n']).unwrap();
+    let mut files = project.files();
+    files.keep_intermediates_in_memory();
+    let output = GeneratedFile {
+        path: dir.join("part.aux").to_str().unwrap().to_owned(),
+        text: "staged".into(),
+        origin: Origin {
+            span: Span { start: 0, end: 0 },
+            expansion: None,
+        },
+    };
+    let pass = || files.for_pass(std::slice::from_ref(&output)).unwrap();
+    let mut provider = pass();
+    let journal = InputJournal::default();
+    let mut recording = journal.record(&mut provider);
+    let stream = recording
+        .try_load_read_stream(&parent, "absent/../part")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stream.text.as_bytes(), [0xff, b'\n']);
+    for name in ["link/part.aux", "chapter/part.aux", &output.path] {
+        let source = recording.try_load_source(&parent, name).unwrap().unwrap();
+        assert_eq!(source.path, output.path);
+        assert_eq!(source.text.as_bytes(), b"staged");
+        let info = recording.file_size(&parent, name).unwrap().unwrap();
+        assert_eq!(info.path, output.path);
+        assert_eq!(info.byte_len, 6);
+        let binary = recording.load_binary(&parent, name).unwrap();
+        assert_eq!(binary.path, output.path);
+        assert_eq!(&*binary.data, b"staged");
+    }
+    assert!(recording.managed_output(&output.path).unwrap());
+    let prefix = journal.finish().unwrap();
+    assert!(prefix.matches(&mut pass()));
+    fs::remove_file(project.0.join("link")).unwrap();
+    assert!(!prefix.matches(&mut pass()));
+}
+
+#[cfg(unix)]
+#[test]
+fn local_symlink_shadows_tree_even_when_contents_match() {
+    use latech_host::TexLiveTree;
+    use std::{os::unix::fs::symlink, rc::Rc};
+    let project = Project::new("shadow");
+    let root = project.0.join("tree");
+    let package = root.join("tex/latex/pkg");
+    fs::create_dir_all(&package).unwrap();
+    let header = "% ls-R -- filename database for kpathsea; do not change this line.";
+    fs::write(
+        root.join("ls-R"),
+        format!("{header}\n./tex/latex/pkg:\npart.sty\n"),
+    )
+    .unwrap();
+    fs::write(package.join("part.sty"), "same").unwrap();
+    let mut files = project.files();
+    files.add_texmf_tree(Rc::new(TexLiveTree::from_directory(&root).unwrap()));
+    let parent = project.main();
+    let journal = InputJournal::default();
+    let mut recording = journal.record(&mut files);
+    let stream = recording
+        .try_load_read_stream(&parent, "part.sty")
+        .unwrap()
+        .unwrap();
+    assert_eq!(PathBuf::from(stream.path), package.join("part.sty"));
+    let prefix = journal.finish().unwrap();
+    assert!(prefix.matches(&mut files.for_pass(&[]).unwrap()));
+    let link = project.0.join("part.sty");
+    symlink("other", &link).unwrap();
+    assert!(prefix.matches(&mut files.for_pass(&[]).unwrap()));
+    fs::write(project.0.join("other"), "same").unwrap();
+    assert!(!prefix.matches(&mut files.for_pass(&[]).unwrap()));
+    assert_eq!(
+        PathBuf::from(files.load(&parent, "part.sty").unwrap().path),
+        project.0.join("other")
+    );
+    fs::remove_file(&link).unwrap();
+    fs::create_dir(&link).unwrap();
+    assert!(files.try_load_source(&parent, "part.sty").is_err());
+    assert!(!prefix.matches(&mut files.for_pass(&[]).unwrap()));
+}
+
+#[test]
+fn cached_inputs_still_resolve_after_removal_and_enforce_fresh_read_limits() {
+    let project = Project::new("cached");
+    let parent = project.main();
+    let name = "part.tex";
+    let path = project.0.join(name);
+    let mut files = project.files();
+    fs::write(&path, "small").unwrap();
+    let journal = InputJournal::default();
+    let mut recording = journal.record(&mut files);
+    recording.load(&parent, name).unwrap();
+    recording.load_binary(&parent, name).unwrap();
+    let prefix = journal.finish().unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(files.try_load_source(&parent, name).unwrap().is_none());
+    assert!(files.try_load_binary(&parent, name).unwrap().is_none());
+    assert!(files.file_size(&parent, name).unwrap().is_none());
+
+    let bytes = 16 * 1024 * 1024 + 1;
+    fs::File::create(path).unwrap().set_len(bytes).unwrap();
+    let mut fresh = files.for_pass(&[]).unwrap();
+    assert!(!prefix.matches(&mut fresh));
+    let info = fresh.file_size(&parent, name).unwrap().unwrap();
+    assert_eq!(info.byte_len, bytes as usize);
+    assert_eq!(
+        fresh.try_load_source(&parent, name).unwrap_err(),
+        "input file exceeds 16 MiB"
+    );
+    assert_eq!(
+        fresh.load_binary(&parent, name).unwrap_err(),
+        "binary input exceeds 16 MiB"
+    );
+}

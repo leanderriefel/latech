@@ -116,11 +116,9 @@ impl PrefixInputs {
             return false;
         }
         let mut next = provider.clone();
-        next.replaying = true;
         if !self.replay(&mut next) {
             return false;
         }
-        next.replaying = false;
         *provider = next;
         true
     }

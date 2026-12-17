@@ -88,7 +88,6 @@ pub struct LocalFiles {
     roots: Vec<PathBuf>,
     lint_scope: Option<(PathBuf, u64)>,
     texmf_trees: Vec<Rc<TexLiveTree>>,
-    replaying: bool,
     cache: HashMap<PathBuf, SourceText>,
     overlays: HashMap<PathBuf, SourceText>,
     binary_cache: HashMap<PathBuf, Rc<[u8]>>,
@@ -219,7 +218,6 @@ impl LocalFiles {
             roots: vec![root.to_owned()],
             lint_scope: None,
             texmf_trees: Vec::new(),
-            replaying: false,
             cache: HashMap::new(),
             overlays: HashMap::new(),
             binary_cache: HashMap::new(),
@@ -315,7 +313,6 @@ impl LocalFiles {
             initialization_outputs: self.initialization_outputs.clone(),
             intermediate_root: self.intermediate_root.clone(),
             previous_outputs: HashSet::new(),
-            replaying: false,
             cache: HashMap::new(),
             binary_cache: HashMap::new(),
         };
@@ -459,22 +456,50 @@ impl LocalFiles {
     }
 
     fn overlay_identity(&self, path: &Path) -> Option<PathBuf> {
-        let InputPath { path, canonical } = resolve_local(path, self.replaying).ok()?;
+        let InputPath { path, canonical } = self.resolve_input(path).ok()??;
         let name = path.file_name()?;
         if canonical {
             return Some(path);
         }
         // A staged file can live below an aliased parent. Resolving the parent
         // cannot change an ordinary final component.
-        if Path::new(name).file_name() == Some(name)
-            && !self.overlays.keys().any(|key| {
-                key.file_name()
-                    .is_some_and(|other| same_identity(Path::new(other), Path::new(name)))
-            })
-        {
+        if !self.may_match_overlay_name(name) {
             return None;
         }
         resolve_output_parent(&path).ok()
+    }
+
+    fn may_match_overlay_name(&self, name: &std::ffi::OsStr) -> bool {
+        Path::new(name).file_name() != Some(name)
+            || self.overlays.keys().any(|key| {
+                key.file_name()
+                    .is_some_and(|other| same_identity(Path::new(other), Path::new(name)))
+            })
+    }
+
+    fn resolve_input(&self, candidate: &Path) -> Result<Option<InputPath>, String> {
+        // Linux realpath walks every component even for a missing leaf.
+        // Cached names only skip the extra probe. Always resolve them afresh.
+        if cfg!(target_os = "linux")
+            && candidate.is_absolute()
+            && !self.cache.contains_key(candidate)
+            && !self.binary_cache.contains_key(candidate)
+            && matches!(fs::symlink_metadata(candidate), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            // Cleaning .. can reveal a file, and an aliased parent can
+            // lead to a staged file with the same name.
+            if !candidate
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+                && candidate
+                    .file_name()
+                    .is_some_and(|name| !self.may_match_overlay_name(name))
+            {
+                return Ok(None);
+            }
+            return Ok(Some(InputPath::unresolved(candidate)));
+        }
+        resolve_identity(candidate).map(Some)
     }
 
     fn binary_at_path(
@@ -525,7 +550,7 @@ impl LocalFiles {
             if metadata.len() > limit as u64 {
                 return Err(exceeds_limit());
             }
-            let mut data = Vec::new();
+            let mut data = Vec::with_capacity(metadata.len() as usize + 1);
             fs::File::open(&path)
                 .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut data))
                 .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -583,7 +608,10 @@ impl LocalFiles {
                 }
             }
         } else {
-            resolve_local(candidate, self.replaying)?
+            let Some(path) = self.resolve_input(candidate)? else {
+                return Ok(None);
+            };
+            path
         };
         self.text_at_path(path, allow_raw)
     }
@@ -637,10 +665,7 @@ impl LocalFiles {
                     .ok_or("lint input exceeds remaining source budget")?;
                 SourceText::utf8(text)
             } else if allow_raw {
-                let mut bytes = Vec::new();
-                if self.replaying {
-                    bytes.reserve_exact(metadata.len() as usize + 1);
-                }
+                let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
                 fs::File::open(&path)
                     .and_then(|file| {
                         file.take(MAX_SOURCE_TEXT_BYTES as u64 + 1)
@@ -744,8 +769,8 @@ impl LocalFiles {
         let requested_name = requested;
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
-            if let Some(source) =
-                self.binary_at_path(resolve_local(&candidate, self.replaying)?, lookup, None)?
+            if let Some(path) = self.resolve_input(&candidate)?
+                && let Some(source) = self.binary_at_path(path, lookup, None)?
             {
                 return Ok(Some(source));
             }
@@ -848,7 +873,9 @@ impl InputProvider for LocalFiles {
         let requested_name = requested;
         let requested = Path::new(requested);
         for candidate in self.local_candidates(parent, requested) {
-            if let Some(info) = self.size_at_path(resolve_local(&candidate, self.replaying)?)? {
+            if let Some(path) = self.resolve_input(&candidate)?
+                && let Some(info) = self.size_at_path(path)?
+            {
                 return Ok(Some(info));
             }
         }
@@ -933,6 +960,23 @@ struct InputPath {
 }
 
 impl InputPath {
+    fn unresolved(absolute: &Path) -> Self {
+        let mut clean = PathBuf::new();
+        for part in absolute.components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    clean.pop();
+                }
+                part => clean.push(part.as_os_str()),
+            }
+        }
+        Self {
+            path: clean,
+            canonical: false,
+        }
+    }
+
     fn canonical(path: PathBuf) -> Self {
         Self {
             path,
@@ -946,10 +990,6 @@ fn identity(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn resolve_identity(path: &Path) -> Result<InputPath, String> {
-    resolve_local(path, false)
-}
-
-fn resolve_local(path: &Path, replaying: bool) -> Result<InputPath, String> {
     // GetFullPathNameW via std normalizes even absent ordinary destinations.
     // Explicit verbatim paths retain their exact suffixes and components.
     #[cfg(windows)]
@@ -962,13 +1002,7 @@ fn resolve_local(path: &Path, replaying: bool) -> Result<InputPath, String> {
             .map_err(|e| e.to_string())?
             .join(path)
     };
-    // Linux realpath walks every component even for an absent leaf. Check
-    // each replay candidate afresh, including overlay retries. Only ENOENT
-    // takes the usual unresolved path. A final symlink still needs realpath.
-    let absent = replaying
-        && cfg!(target_os = "linux")
-        && matches!(fs::symlink_metadata(&absolute), Err(e) if e.kind() == io::ErrorKind::NotFound);
-    if !absent && let Ok(canonical) = fs::canonicalize(&absolute) {
+    if let Ok(canonical) = fs::canonicalize(&absolute) {
         return Ok(InputPath::canonical(canonical));
     }
     #[cfg(windows)]
@@ -977,20 +1011,5 @@ fn resolve_local(path: &Path, replaying: bool) -> Result<InputPath, String> {
         canonical: false,
     });
     #[cfg(not(windows))]
-    {
-        let mut clean = PathBuf::new();
-        for part in absolute.components() {
-            match part {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    clean.pop();
-                }
-                part => clean.push(part.as_os_str()),
-            }
-        }
-        Ok(InputPath {
-            path: clean,
-            canonical: false,
-        })
-    }
+    Ok(InputPath::unresolved(&absolute))
 }
