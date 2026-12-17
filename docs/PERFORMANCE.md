@@ -6,6 +6,30 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Second-wave math raster coverage and SVG emission on 2026-12-17
+
+Glyph coverage now accumulates simple spans directly and reuses sample
+offsets, SVG coordinates/origins are written with exact fixed-precision
+formatting instead of generic formatters, and WASM math-map compaction checks
+shared control-name pages while omitting verified prefixes. The accepted
+commits are `196fea8`, `cb29a0a` and `43e0778`, merged as `2b52ca0`, `c968097`
+and `5b8d646`.
+
+Warm alternating pinned pairs against the frozen pre-change baseline measured:
+native SVG 10.90→8.55 ms (9/9, -22.00%), native RGBA 138.35→124.01 ms (8/9,
+-10.79%), native glyphs 78.89→67.61 ms (9/9, -13.35%), Node SVG 33.31→26.05 ms
+(11/11, -19.38%), Node RGBA 174.61→163.87 ms (11/11, -6.32%), Node glyphs
+94.99→86.08 ms (11/11, -10.15%), Chromium SVG 32.43→26.23 ms (9/9, -16.31%)
+and Chromium RGBA 184.30→181.47 ms (7/9, -3.02%). All measured output hashes
+matched, including 2,731 bundled glyphs, 1,188 Type 1 renders, colored raster
+and PNG results; legacy bridge combinations and the 32 MiB logical output
+boundary matched. Formatting, strict Clippy, 148 workspace tests, release
+WASM/TypeScript, 12 frontend contracts and strict smoke passed. Coverage and
+span composition remain the principal raster cost (58.8% of Node samples);
+SVG response/JSON work remains significant, and the WASM artifact grew 3,625
+bytes. Strict full upstream conformance remains incomplete with existing
+coverage gaps.
+
 ## Raw TeX frame advancement on 2026-12-16
 
 Raw frame advancement is unified across body/argument/replay/token-list frames,
