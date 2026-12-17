@@ -1586,6 +1586,13 @@ fn outline_coverage(
     )
 }
 
+struct RowEdge<'a, Group> {
+    edge: &'a Edge,
+    group: Group,
+    direction: i32,
+    x: f32,
+}
+
 fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     result: &mut RasterGlyph,
     edges: impl Clone + Iterator<Item = (&'a Edge, Group)>,
@@ -1625,7 +1632,6 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     budget.charge(scan_work)?;
     result.rgba.resize(width * height * 4, 0);
     let mut coverage = vec![0.0_f32; width];
-    let mut crossings = Vec::<(f32, i32, Group)>::with_capacity(edge_count);
     let mut starts = vec![usize::MAX; height];
     let mut pending = Vec::with_capacity(edge_count);
     for (edge, group) in edges {
@@ -1636,7 +1642,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             pending.push((edge, group, std::mem::replace(head, pending.len())));
         }
     }
-    let mut row_edges = Vec::<(&Edge, Group)>::new();
+    let mut row_edges = Vec::with_capacity(edge_count.min(8));
     let mut offsets = [0.0; 16];
     let sample_offsets = &mut offsets[..rows];
     for (i, y) in sample_offsets.iter_mut().enumerate() {
@@ -1644,20 +1650,27 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     }
     let mut cuts = Vec::with_capacity(rows + 1);
     let mut vertices = critical.as_slice();
+
     for (row, mut head) in starts.into_iter().enumerate() {
         coverage.fill(0.0);
         let low = origin[1] + row as f32;
         while let Some(&(edge, group, next)) = pending.get(head) {
-            row_edges.push((edge, group));
+            row_edges.push(RowEdge {
+                edge,
+                group,
+                direction: if edge.y0 < edge.y1 { 1 } else { -1 },
+                x: 0.0,
+            });
             head = next;
         }
-        row_edges.retain(|(edge, _)| edge.y0 >= low || edge.y1 >= low);
+        row_edges.retain(|item| item.edge.y0 >= low || item.edge.y1 >= low);
         // Both sample heights and vertices are ordered. Merge each vertex once.
         while let Some((&y, rest)) = vertices.split_first()
             && y <= low
         {
             vertices = rest;
         }
+        let mut changes = vertices;
         cuts.clear();
         cuts.push(low);
         for &offset in sample_offsets.iter() {
@@ -1675,56 +1688,61 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         if ASSEMBLY {
             budget.charge(cuts.len().saturating_sub(1).saturating_mul(row_edges.len()))?;
         }
+        let mut active = 0;
+        let mut next_change = f32::NEG_INFINITY;
         for interval in cuts.windows(2) {
             let y = (interval[0] + interval[1]) * 0.5;
             let weight = (interval[1] - interval[0]) * rows as f32;
-            if !ASSEMBLY
-                && let [(a, _), (b, _)] = row_edges.as_slice()
-                && (a.y0 <= y) != (a.y1 <= y)
-                && (b.y0 <= y) != (b.y1 <= y)
-                && (a.y0 <= y) != (b.y0 <= y)
-            {
-                let x = a.crossing(y) - origin[0];
-                let other = b.crossing(y) - origin[0];
-                budget.charge(sort_work(2))?;
-                add_span(&mut coverage, x.min(other), x.max(other), weight, budget)?;
-                continue;
-            }
-            crossings.clear();
-            for &(edge, group) in &row_edges {
-                let ascending = edge.y0 <= y;
-                if ascending != (edge.y1 <= y) {
-                    let x = edge.crossing(y);
-                    crossings.push((x - origin[0], if ascending { 1 } else { -1 }, group));
+            // A midpoint may round onto the next vertex. Compare the sampled
+            // height itself before reusing the active prefix.
+            if y >= next_change {
+                while changes.first().is_some_and(|&v| v <= y) {
+                    changes = &changes[1..];
+                }
+                next_change = changes.first().copied().unwrap_or(f32::INFINITY);
+                active = 0;
+                for i in 0..row_edges.len() {
+                    let edge = row_edges[i].edge;
+                    if (edge.y0 <= y) != (edge.y1 <= y) {
+                        row_edges.swap(active, i);
+                        active += 1;
+                    }
                 }
             }
+            let crossings = &mut row_edges[..active];
             budget.charge(sort_work(crossings.len()))?;
             if !ASSEMBLY
-                && let &[(x, a, _), (other, b, _)] = crossings.as_slice()
-                && a != b
+                && let [a, b] = crossings
+                && a.direction != b.direction
             {
+                let x = a.edge.crossing(y) - origin[0];
+                let other = b.edge.crossing(y) - origin[0];
                 add_span(&mut coverage, x.min(other), x.max(other), weight, budget)?;
                 continue;
+            }
+
+            for item in crossings.iter_mut() {
+                item.x = item.edge.crossing(y) - origin[0];
             }
             if crossings.len() <= 8 {
                 for i in 1..crossings.len() {
                     let mut j = i;
-                    while j > 0 && crossings[j].0.total_cmp(&crossings[j - 1].0).is_lt() {
+                    while j > 0 && crossings[j].x.total_cmp(&crossings[j - 1].x).is_lt() {
                         crossings.swap(j - 1, j);
                         j -= 1;
                     }
                 }
             } else {
-                crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                crossings.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
             }
             let mut inside = false;
             let mut start = 0.0_f32;
-            for &(x, direction, group) in &crossings {
+            for item in crossings {
                 if inside {
-                    add_span(&mut coverage, start, x, weight, budget)?;
+                    add_span(&mut coverage, start, item.x, weight, budget)?;
                 }
-                inside = update_winding(group, direction);
-                start = x;
+                inside = update_winding(item.group, item.direction);
+                start = item.x;
             }
             if inside {
                 return Err("unbalanced glyph raster winding".into());
@@ -1855,6 +1873,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tiny_quadratic_preserves_fractional_area_between_sample_rows() {
+        let arch = GlyphOutline::from_contours(
+            vec![GlyphContour {
+                points: vec![
+                    GlyphPoint::new(0.0, 0.0, true),
+                    GlyphPoint::new(1.0, 2.0, false),
+                    GlyphPoint::new(2.0, 0.0, true),
+                ],
+            }],
+            2.0,
+        )
+        .unwrap();
+        for subpixel_rows in [1, 3, 8, 16] {
+            let options = RasterOptions {
+                subpixel_rows,
+                color: [11, 33, 96, 240],
+                ..Default::default()
+            };
+            for (scale, alpha) in [(0.25, 19), (0.375, 42), (0.5, 79)] {
+                let image = raster(&arch, scale, options).unwrap();
+                assert_eq!((image.width, image.height), (1, 1));
+                assert_eq!(image.rgba, [11, 33, 96, alpha]);
+            }
+        }
+    }
+
+    #[test]
+    fn crossing_edges_reorder_between_vertices_and_preserve_span_charges() {
+        let mut bow = stem(0.0, 2.0);
+        bow.edges[0].x1 = 2.0;
+        bow.edges[1].x0 = 0.0;
+        let bar = stem(0.5, 1.5);
+        let mut combined = stem(0.5, 1.5);
+        combined.edges.extend_from_slice(&bow.edges);
+        let options = RasterOptions {
+            color: [11, 33, 96, 240],
+            subpixel_rows: 8,
+            ..Default::default()
+        };
+        let work = 32 + 44 + 36 + 8 * 12 + 24;
+        let image = combined
+            .rasterize(options, &mut RasterBudget::new(work))
+            .unwrap();
+        assert_eq!(image.rgba, [11, 33, 96, 105, 11, 33, 96, 105]);
+        assert_eq!(
+            combined
+                .rasterize(options, &mut RasterBudget::new(work - 1))
+                .unwrap_err(),
+            "native raster work limit exceeded"
+        );
+        let union = PreparedOutline::rasterize_assembly(
+            [&bow, &bar].into_iter(),
+            options,
+            &mut RasterBudget::new(work),
+            2,
+            2,
+        )
+        .unwrap();
+        assert_eq!(union.rgba, [11, 33, 96, 150, 11, 33, 96, 150]);
     }
 
     #[test]
