@@ -113,7 +113,8 @@ pub(super) struct Objects {
     /// Parsed objects at their index positions.
     objects: Vec<Option<Rc<Object>>>,
     streams: HashMap<SourceRef, Rc<ObjectStream>>,
-    content: HashMap<SourceRef, Blob>,
+    /// Decoded page contents, or only their validation when nothing read them.
+    content: HashMap<SourceRef, Option<Blob>>,
     loading: Vec<SourceRef>,
 }
 
@@ -195,34 +196,59 @@ impl Objects {
         object: &Object,
         budget: &mut Budget,
     ) -> PdfResult<Blob> {
-        if let Some(content) = self.content.get(&reference) {
-            return Ok(content.clone());
+        let mut charged = Budget::default();
+        let budget = match self.content.get(&reference) {
+            Some(Some(content)) => return Ok(content.clone()),
+            // The validating pass already charged the job for these bytes.
+            Some(None) => &mut charged,
+            None => budget,
+        };
+        let content = match self.decode_stream(object, budget)? {
+            (stream, Cow::Borrowed(_)) => stream.clone(),
+            (_, Cow::Owned(bytes)) => Blob::from_bytes(bytes),
+        };
+        self.content.insert(reference, Some(content.clone()));
+        Ok(content)
+    }
+
+    /// Check that a page content stream decodes without keeping its bytes.
+    pub fn validate_content(
+        &mut self,
+        reference: SourceRef,
+        object: &Object,
+        budget: &mut Budget,
+    ) -> PdfResult<()> {
+        if !self.content.contains_key(&reference) {
+            self.decode_stream(object, budget)?;
+            self.content.insert(reference, None);
         }
+        Ok(())
+    }
+
+    fn decode_stream<'a>(
+        &mut self,
+        object: &'a Object,
+        budget: &mut Budget,
+    ) -> PdfResult<(&'a Blob, Cow<'a, [u8]>)> {
         let stream = object
             .stream
             .as_ref()
             .ok_or("expected PDF page content stream")?;
         let decoded = self.decode(stream, object.dictionary()?, budget)?;
         budget.retain(size_of::<SourceRef>() + size_of::<Blob>())?;
-        self.content.insert(reference, decoded.clone());
-        Ok(decoded)
+        Ok((stream, decoded))
     }
 
-    fn decode(
+    fn decode<'a>(
         &mut self,
-        stream: &Blob,
+        stream: &'a Blob,
         dictionary: &Dictionary<SourceRef>,
         budget: &mut Budget,
-    ) -> PdfResult<Blob> {
+    ) -> PdfResult<Cow<'a, [u8]>> {
         let filters = self.stream_filters(dictionary, budget)?;
-        Ok(
-            match filters::decode(stream.bytes(), &filters, None, budget, |value, budget| {
-                self.resolve(value, budget)
-            })? {
-                Cow::Borrowed(_) => stream.clone(),
-                Cow::Owned(bytes) => Blob::from_bytes(bytes),
-            },
-        )
+        filters::decode(stream.bytes(), &filters, None, budget, |value, budget| {
+            self.resolve(value, budget)
+        })
     }
 
     fn get(&mut self, reference: SourceRef, budget: &mut Budget) -> PdfResult<Option<Rc<Object>>> {
@@ -329,8 +355,8 @@ impl Objects {
         let end = stream
             .members
             .get(index + 1)
-            .map_or(stream.data.bytes().len(), |next| next.offset);
-        let mut syntax = Syntax::new(&stream.data.bytes()[..end], member.offset);
+            .map_or(stream.data.len(), |next| next.offset);
+        let mut syntax = Syntax::new(&stream.data[..end], member.offset);
         let value = syntax.value(budget)?;
         if !syntax.at_end() {
             return Err(syntax.error(format_args!(
@@ -365,36 +391,23 @@ impl Objects {
                 "PDF object stream member count out of range",
             ));
         }
-        let data = self.decode(stream, dictionary, budget)?;
+        let data = self.decode(stream, dictionary, budget)?.into_owned();
         let header = data
-            .bytes()
             .get(..first)
             .ok_or("PDF object stream /First out of range")?;
         budget.retain(count * (size_of::<Member>() + size_of::<u32>()))?;
         let mut syntax = Syntax::new(header, 0);
         let mut members = Vec::with_capacity(count);
-        let mut seen = HashSet::with_capacity(count);
-        for entry in 0..count {
-            let number =
-                positive_object_number(syntax.unsigned("PDF object stream object number")?)?;
-            let relative = syntax.unsigned("PDF object stream object offset")?;
-            let offset = usize::try_from(relative)
-                .ok()
-                .and_then(|offset| first.checked_add(offset))
-                .filter(|&offset| offset < data.bytes().len())
-                .ok_or("PDF object stream member offset out of range")?;
-            if !seen.insert(number)
-                || (entry == 0 && relative != 0)
-                || members
-                    .last()
-                    .is_some_and(|last: &Member| last.offset >= offset)
-            {
-                return Err(object_error(
-                    reference,
-                    "duplicate PDF object stream number or unordered member offset",
-                ));
-            }
-            members.push(Member { number, offset });
+        let parsed = parse_members(&mut syntax, first, data.len(), count, &mut members);
+        // A repeated number precedes any later malformed entry.
+        let mut numbers: Vec<_> = members.iter().map(|member| member.number).collect();
+        numbers.sort_unstable();
+        let unique = numbers.windows(2).all(|pair| pair[0] != pair[1]);
+        if !unique || !parsed? {
+            return Err(object_error(
+                reference,
+                "duplicate PDF object stream number or unordered member offset",
+            ));
         }
         if !syntax.at_end() {
             return Err(object_error(
@@ -414,8 +427,33 @@ struct Member {
     offset: usize,
 }
 
+/// Read `count` header entries. False means an unordered offset.
+fn parse_members(
+    syntax: &mut Syntax<'_>,
+    first: usize,
+    length: usize,
+    count: usize,
+    members: &mut Vec<Member>,
+) -> PdfResult<bool> {
+    for entry in 0..count {
+        let number = positive_object_number(syntax.unsigned("PDF object stream object number")?)?;
+        let relative = syntax.unsigned("PDF object stream object offset")?;
+        let offset = usize::try_from(relative)
+            .ok()
+            .and_then(|offset| first.checked_add(offset))
+            .filter(|&offset| offset < length)
+            .ok_or("PDF object stream member offset out of range")?;
+        if (entry == 0 && relative != 0) || members.last().is_some_and(|last| last.offset >= offset)
+        {
+            return Ok(false);
+        }
+        members.push(Member { number, offset });
+    }
+    Ok(true)
+}
+
 struct ObjectStream {
-    data: Blob,
+    data: Vec<u8>,
     members: Box<[Member]>,
 }
 
