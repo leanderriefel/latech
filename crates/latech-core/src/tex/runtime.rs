@@ -288,6 +288,13 @@ impl Command {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Startup {
+    Inactive,
+    Watch,
+    Probe,
+}
+
 pub(super) struct State {
     pub(super) initialization: bool,
     pub(super) finished: bool,
@@ -305,6 +312,8 @@ pub(super) struct State {
     // The creation date retains the precision and zone supplied by the host.
     creation_date: String,
     read_creation_date: bool,
+    pub(super) startup: Startup,
+    pub(super) stored_date: Option<String>,
     observed_clock: std::cell::Cell<u8>,
     clock_values: [i64; 4],
     random: random::JobRandom,
@@ -332,6 +341,8 @@ impl Default for State {
             error_recovery: None,
             creation_date,
             read_creation_date: false,
+            startup: Startup::Inactive,
+            stored_date: None,
             observed_clock: Default::default(),
             clock_values,
             random: random::JobRandom::with_seed(seed),
@@ -377,6 +388,8 @@ impl State {
             error_recovery: self.error_recovery,
             creation_date: self.creation_date.clone(),
             read_creation_date: self.read_creation_date,
+            startup: Startup::Inactive,
+            stored_date: self.stored_date.clone(),
             observed_clock: self.observed_clock.clone(),
             clock_values: self.clock_values,
             random: self.random.clone_for_preamble(|| Self::default().random)?,
@@ -489,7 +502,36 @@ impl TexEngine<'_> {
         self.runtime.read_creation_date
     }
 
+    /// Track whether a creation date stored by the format is ever consulted
+    /// after startup. Cross-clock reuse also requires checking both startups.
+    pub fn watch_startup_date(&mut self) {
+        if self.raw_tokens == 0 && !self.frames.is_empty() {
+            self.runtime.startup = Startup::Watch;
+        }
+    }
+
+    pub(super) fn finish_startup(&mut self) -> bool {
+        if std::mem::replace(&mut self.runtime.startup, Startup::Inactive) == Startup::Probe {
+            return true;
+        }
+        if self.cursor == 0
+            && self.runtime.read_creation_date
+            && let Some(&id) = self.name_ids.get("c_sys_timestamp_str")
+        {
+            self.bindings.watch(id);
+            self.runtime.stored_date = Some(self.runtime.creation_date.clone());
+        }
+        false
+    }
+
+    /// The timestamp of the startup that established the untouched binding.
+    pub fn unobserved_startup_date(&self) -> Option<&str> {
+        self.bindings.watched()?;
+        self.runtime.stored_date.as_deref()
+    }
+
     pub fn set_job_clock(&mut self, clock: crate::JobClock) {
+        self.runtime.stored_date = None;
         self.runtime.clock_values = [clock.year(), clock.month(), clock.day(), clock.time()];
         self.runtime.creation_date = clock.pdf_date();
         self.counts.extend(self.runtime.job_clock_values());
@@ -812,6 +854,7 @@ impl TexEngine<'_> {
                 return self.push_decimal(value, origin);
             }
             Command::Creationdate => {
+                self.runtime.stored_date = None;
                 self.runtime.read_creation_date = true;
                 self.runtime.creation_date.clone()
             }

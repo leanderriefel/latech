@@ -20,6 +20,7 @@ pub(super) struct Bindings {
     controls: Vec<Option<Rc<Page>>>,
     ascii_active: Option<Rc<AsciiActive>>,
     unicode_active: HashMap<char, Meaning>,
+    watched: std::cell::Cell<Option<std::num::NonZeroU32>>,
 }
 
 impl Bindings {
@@ -114,10 +115,26 @@ impl Bindings {
         Ok(bindings)
     }
 
+    pub(super) fn watch(&self, id: u32) {
+        self.watched.set(std::num::NonZeroU32::new(id));
+    }
+
+    pub(super) fn watched(&self) -> Option<u32> {
+        self.watched.get().map(std::num::NonZeroU32::get)
+    }
+
+    #[inline]
+    fn observe(&self, id: u32) {
+        if self.watched.get().map_or(0, std::num::NonZeroU32::get) == id {
+            self.watched.set(None);
+        }
+    }
+
     #[inline]
     pub(super) fn get(&self, key: &Key) -> Option<&Meaning> {
         match *key {
             Key::Control(id) => {
+                self.observe(id);
                 let index = id as usize;
                 self.controls.get(index >> PAGE_BITS)?.as_deref()?[index & (PAGE_LEN - 1)].as_ref()
             }
@@ -137,6 +154,7 @@ impl Bindings {
     pub(super) fn insert(&mut self, key: Key, meaning: Meaning) -> Option<Meaning> {
         match key {
             Key::Control(id) => {
+                self.observe(id);
                 let index = id as usize;
                 let page = index >> PAGE_BITS;
                 if self.controls.len() <= page {
@@ -159,6 +177,7 @@ impl Bindings {
     pub(super) fn remove(&mut self, key: &Key) -> Option<Meaning> {
         match *key {
             Key::Control(id) => {
+                self.observe(id);
                 let index = id as usize;
                 let page = self.controls.get_mut(index >> PAGE_BITS)?;
                 let entries = Rc::make_mut(page.as_mut()?);

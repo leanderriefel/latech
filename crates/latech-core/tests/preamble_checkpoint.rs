@@ -196,3 +196,40 @@ fn timestamp_observations_include_seconds_and_offset_and_assignments_survive() {
         expected
     );
 }
+
+fn dated_format(hook: &str) -> TexFormat {
+    let source = format!(
+        r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode95=11
+        \everyjob{{\edef\c_sys_timestamp_str{{\pdfcreationdate}}{hook}}}
+        \def\begin#1{{\message{{begin #1}}}}\dump"
+    );
+    let mut files = MemoryFiles::new();
+    let mut init = TexEngine::initialization_with_provider(&source, "init.tex", &mut files);
+    init.enable_format_capture().unwrap();
+    init.run_format_initialization().unwrap();
+    TexFormat::from_bytes(&init.capture_format().unwrap().to_bytes().unwrap()).unwrap()
+}
+
+#[test]
+fn startup_date_observation_includes_aliases_comparisons_and_redefinitions() {
+    let format = dated_format("");
+    for (input, untouched) in [
+        (r"\message{\the\time}", true),
+        (r"\message{\creationdate}", false),
+        (r"\message{\meaning\c_sys_timestamp_str}", false),
+        (r"\let\alias\c_sys_timestamp_str", false),
+        (r"\ifx\c_sys_timestamp_str\relax\fi", false),
+        (r"\def\c_sys_timestamp_str{new}", false),
+        (r"\message{\csname c_sys_timestamp_str\endcsname}", false),
+    ] {
+        let mut job = format.start_job(input, "main.tex").unwrap();
+        job.watch_startup_date();
+        while job.next().unwrap().is_some() {}
+        assert!(job.read_creation_date());
+        assert_eq!(
+            job.unobserved_startup_date().is_some(),
+            untouched,
+            "{input}"
+        );
+    }
+}

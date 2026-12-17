@@ -1556,6 +1556,12 @@ impl<'a> TexEngine<'a> {
             if self.runtime.finished {
                 return Ok(None);
             }
+            if self.runtime.startup != runtime::Startup::Inactive
+                && self.frames.is_empty()
+                && self.finish_startup()
+            {
+                return Ok(None);
+            }
             if let Some(request) = &self.preamble
                 && self.source_index == self.source_map.main_source
                 && self.cursor >= request.offset
