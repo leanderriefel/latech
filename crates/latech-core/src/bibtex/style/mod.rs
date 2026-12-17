@@ -479,13 +479,53 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    fn evaluate<'code>(
+    fn evaluate(
         &mut self,
-        mut symbol: Symbol,
-        mut location: &'code Location,
+        symbol: Symbol,
+        location: &Location,
+        depth: usize,
+        functions: &[Function],
+    ) -> ScanResult<()> {
+        let code = self.call(symbol, location, depth, functions)?;
+        self.execute(code, depth, functions)
+    }
+
+    fn execute<'code>(
+        &mut self,
+        mut code: &'code [Instruction],
         depth: usize,
         functions: &'code [Function],
     ) -> ScanResult<()> {
+        while let Some((instruction, rest)) = code.split_first() {
+            code = rest;
+            let location = &instruction.location;
+            match &instruction.operation {
+                Operation::Push(literal) => {
+                    self.charge(1, location)?;
+                    self.push(literal.clone(), location)?;
+                }
+                Operation::Call(symbol) => {
+                    let call_depth = depth + usize::from(!rest.is_empty());
+                    let body = self.call(*symbol, location, call_depth, functions)?;
+                    if rest.is_empty() {
+                        code = body;
+                    } else if !body.is_empty() {
+                        self.execute(body, call_depth, functions)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn call<'code>(
+        &mut self,
+        mut symbol: Symbol,
+        location: &Location,
+        depth: usize,
+        functions: &'code [Function],
+    ) -> ScanResult<&'code [Instruction]> {
         if depth == MAX_CALL_DEPTH {
             return Err(Failure::limit(
                 location.clone(),
@@ -506,27 +546,12 @@ impl<'a> Machine<'a> {
                         self.builtin_calls[builtin as usize] += 1;
                     }
                     let Some(next) = self.builtin(builtin, location, depth, functions)? else {
-                        return Ok(());
+                        return Ok(&[]);
                     };
                     symbol = next;
                     continue;
                 }
-                Symbol::Function(index) => {
-                    let code = &functions[index];
-                    let Some((last, prefix)) = code.split_last() else {
-                        return Ok(());
-                    };
-                    for instruction in prefix {
-                        self.execute_instruction(instruction, depth, functions)?;
-                    }
-                    // A final call has no caller instructions left to resume.
-                    if let Operation::Call(next) = &last.operation {
-                        symbol = *next;
-                        location = &last.location;
-                        continue;
-                    }
-                    return self.execute_instruction(last, depth, functions);
-                }
+                Symbol::Function(index) => return Ok(&functions[index]),
                 Symbol::Field(index) => self
                     .row(location)?
                     .input
@@ -545,24 +570,8 @@ impl<'a> Machine<'a> {
                     Literal::String(Arc::clone(&self.row(location)?.strings[index]))
                 }
             };
-            return self.push(value, location);
-        }
-    }
-
-    fn execute_instruction(
-        &mut self,
-        instruction: &Instruction,
-        depth: usize,
-        functions: &[Function],
-    ) -> ScanResult<()> {
-        match &instruction.operation {
-            Operation::Call(symbol) => {
-                self.evaluate(*symbol, &instruction.location, depth + 1, functions)
-            }
-            Operation::Push(literal) => {
-                self.charge(1, &instruction.location)?;
-                self.push(literal.clone(), &instruction.location)
-            }
+            self.push(value, location)?;
+            return Ok(&[]);
         }
     }
 
