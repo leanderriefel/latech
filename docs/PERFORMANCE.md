@@ -85,6 +85,26 @@ cases matched. Formatting, strict Clippy, 290 workspace tests, release
 WASM/TypeScript, 12 frontend contracts and strict smoke passed; full
 conformance retains 33 skips/1,928 unadapted/one unsupported case.
 
+## LSP semantic token storage reuse and batched integers on 2026-12-17
+
+Semantic-token caches now reuse token storage across edits, retain displaced
+words for historical results and batch small JSON integers, preserving
+eviction/output limits. The accepted change is `e622461`, merged as `782e5ae`.
+
+Pinned alternating release pairs versus `3179c37` measured 301 kB post-edit
+delta 1.102→0.462 ms (13/13), expanded paper delta 0.533→0.302 ms (11/13),
+citation-heavy delta 0.341→0.246 ms (12/13), repeated full 1.004→0.750 ms
+(30/30), dense replacement 0.883→0.729 ms (26/30) and 20-edit session
+127.994→123.667 ms (8/13, mixed). Each edit/delta requested 2.30 MB fewer
+bytes at unchanged allocation count; minor faults fell 360→0 on first delta
+and 113→0 on subsequent deltas. The Unicode session was initially slower then
+improved in 16/21 quieter pairs; symbols/references were neutral. Formatting,
+strict Clippy, 293 workspace tests, 7/7 LSP frontend contracts, smoke/verifier
+and 3,146 timed + 8,628 differential replay bodies per binary matched (delta
+SHA-256 `3c0e6b8d…`, repeated-full `2928135b…`). Parsing, dependency discovery
+and document rebuilding remain the largest session costs; historical IDs
+across multiple length-changing edits can require one full reconstruction.
+
 ## Compact TeX body reads through expanded list scanning on 2026-12-17
 
 The TeX execution engine now eliminates intermediate token copies during macro
