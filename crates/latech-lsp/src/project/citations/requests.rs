@@ -459,17 +459,46 @@ impl Bibliographies {
             }
         }
         let remaining = MAX_DIAGNOSTICS - issues.len();
-        let mut check = self.single_database_check(&uri);
+        let issue = |span| self.citation_issue(project, &uri, source, span);
+        let keys = citation_keys(&source.analysis, true);
+        let mut checked = self.checked.borrow_mut();
+        let Some((database, mut check)) = self.single_database_check(&uri) else {
+            checked.remove(&uri);
+            issues.extend(keys.filter_map(issue).take(remaining));
+            return issues;
+        };
+        let keys: Vec<_> = keys.collect();
+        let mut clean = match checked.get(&uri) {
+            Some(previous) if previous.database == database => previous.reuse(source, &keys),
+            _ => vec![false; keys.len()],
+        };
+        // Keys after the diagnostic limit stay unchecked for the next revision.
         issues.extend(
-            citation_keys(&source.analysis, true)
-                .filter(|&span| check.as_mut().is_none_or(|check| check(source.slice(span))))
-                .filter_map(|span| self.citation_issue(project, &uri, source, span))
+            keys.iter()
+                .zip(&mut clean)
+                .filter_map(|(&span, clean)| {
+                    *clean = *clean || !check(source.slice(span));
+                    if *clean { None } else { issue(span) }
+                })
                 .take(remaining),
+        );
+        let source = Rc::clone(source);
+        checked.insert(
+            uri,
+            Checked {
+                database,
+                source,
+                keys,
+                clean,
+            },
         );
         issues
     }
 
-    fn single_database_check(&self, uri: &str) -> Option<impl FnMut(&str) -> bool + '_> {
+    fn single_database_check(
+        &self,
+        uri: &str,
+    ) -> Option<(CheckedDatabase, impl FnMut(&str) -> bool + '_)> {
         let [root] = self.memberships.get(uri)?.as_slice() else {
             return None;
         };
@@ -483,8 +512,14 @@ impl Bibliographies {
         let (identity, &classic) = catalog.databases.first_key_value()?;
         let database = self.databases.get(identity)?;
         let keys = database.keys(classic);
+        let reports_missing = catalog.complete && catalog.applies();
+        let checked = CheckedDatabase {
+            revision: database.revision,
+            classic,
+            reports_missing,
+        };
         let mut folded = String::new();
-        Some(move |spelling: &str| {
+        let check = move |spelling: &str| {
             if spelling.len() > MAX_KEY_BYTES {
                 return false;
             }
@@ -498,10 +533,11 @@ impl Bibliographies {
             };
             let mut matching = keys.matching(lookup);
             let Some(index) = matching.next() else {
-                return catalog.complete && catalog.applies();
+                return reports_missing;
             };
             database.spelling(database.entries[index].span) != spelling || matching.next().is_some()
-        })
+        };
+        Some((checked, check))
     }
 
     fn citation_issue(

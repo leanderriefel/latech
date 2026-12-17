@@ -76,7 +76,8 @@ impl Contents {
 
 pub(super) struct Database {
     origin: Origin,
-    revision: u64,
+    /// Unique to these contents for the lifetime of the server.
+    pub(super) revision: u64,
     contents: Contents,
     pub(super) uri: String,
     pub(super) entries: Vec<Entry>,

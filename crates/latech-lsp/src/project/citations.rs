@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
 };
@@ -41,6 +42,41 @@ pub(super) struct Bibliographies {
     roots: Vec<Catalog>,
     memberships: HashMap<String, Vec<usize>>,
     previous_memberships: HashMap<String, Vec<usize>>,
+    checked: RefCell<HashMap<String, Checked>>,
+}
+
+/// Keys of one source that its only database resolved without an issue.
+struct Checked {
+    database: CheckedDatabase,
+    source: Rc<Source>,
+    keys: Vec<Span>,
+    clean: Vec<bool>,
+}
+
+/// Everything besides its spelling that decides whether a key has an issue.
+#[derive(PartialEq, Eq)]
+struct CheckedDatabase {
+    revision: u64,
+    classic: bool,
+    reports_missing: bool,
+}
+
+impl Checked {
+    /// Pair equal spellings from both ends, so an inserted or removed key only
+    /// loses the results between the first and last difference.
+    fn reuse(&self, source: &Source, keys: &[Span]) -> Vec<bool> {
+        let same = |(old, new): &(&Span, &Span)| self.source.slice(**old) == source.slice(**new);
+        let head = self.keys.iter().zip(keys).take_while(same).count();
+        let tail = (self.keys[head..].iter().rev())
+            .zip(keys[head..].iter().rev())
+            .take_while(same)
+            .count();
+        let mut clean = Vec::with_capacity(keys.len());
+        clean.extend_from_slice(&self.clean[..head]);
+        clean.resize(keys.len() - tail, false);
+        clean.extend_from_slice(&self.clean[self.clean.len() - tail..]);
+        clean
+    }
 }
 
 #[derive(Default)]
@@ -449,6 +485,7 @@ impl Bibliographies {
                 .any(|doc| doc.is_bibliography() || relevant(doc.citations()))
             || project.cached.values().any(|doc| relevant(doc.citations()));
         if !active {
+            self.checked.get_mut().clear();
             self.databases.finish();
             return;
         }
@@ -515,6 +552,10 @@ impl Bibliographies {
         }
         self.sources = rebuild.sources;
         self.databases.finish();
+        let sources = &self.sources;
+        self.checked
+            .get_mut()
+            .retain(|uri, _| sources.contains_key(uri));
     }
 
     fn add_catalog(

@@ -172,3 +172,80 @@ fn citation_diagnostics_follow_database_case_rules_and_inline_conflicts() {
         }
     }
 }
+
+#[test]
+fn edited_projects_publish_the_same_diagnostics_as_fresh_projects() {
+    let directory = std::env::current_dir().unwrap();
+    let uri = |name: &str| output_uri(&directory.join(name));
+    let (main, part, bib) = (uri("paper.tex"), uri("open-part.tex"), uri("works.bib"));
+    let keys = r"\cite{one} 😀\cite{Two} \cite{three}\cite{none}";
+    let mut open = HashMap::from([
+        (
+            main.clone(),
+            Document::new(
+                format!(
+                    "\\input{{open-part}}\n\\ref{{far}}\\ref{{lost}}\n{keys}\n\\bibliography{{works}}"
+                ),
+                1,
+            ),
+        ),
+        (
+            part.clone(),
+            Document::new("\\label{far}\\newcommand{\\foo}{x}\n".into(), 1),
+        ),
+        (
+            bib.clone(),
+            Document::with_language("@book{one,}\n@book{two,}".into(), 1, true, Arc::new(())),
+        ),
+    ]);
+    let mut project = Project::default();
+    let mut version = 1;
+    let mut check = |changed: &str, text: String| {
+        version += 1;
+        let change = TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text,
+        };
+        let document = open.get_mut(changed).unwrap();
+        assert!(apply_changes(document, version, &[change], 1 << 20));
+        let mut fresh = Project::default();
+        let mut counts = Vec::new();
+        for current in [&mut project, &mut fresh] {
+            current.refresh(&open);
+            current.refresh_citations(&open);
+        }
+        for uri in [&main, &part] {
+            let found = raw_diagnostics(&open[uri], uri, &open, &project);
+            assert_eq!(found, raw_diagnostics(&open[uri], uri, &open, &fresh));
+            assert_eq!(
+                found,
+                raw_diagnostics(&open[uri], uri, &open, &project),
+                "reused results"
+            );
+            counts.push(found.len());
+        }
+        (counts[0], counts[1])
+    };
+    let source = |body: &str| {
+        format!("\\input{{open-part}}\n\\ref{{far}}\\ref{{lost}}\n{body}\n\\bibliography{{works}}")
+    };
+    // One undefined label, one unusual capitalization and two unknown keys.
+    assert_eq!(check(&main, source(keys)), (4, 0));
+    assert_eq!(check(&main, source(&format!("β\r\n{keys}"))), (4, 0));
+    let inserted = source(&format!(r"\cite{{new}}{keys}\cite{{one}}"));
+    assert_eq!(check(&main, inserted), (5, 0));
+    assert_eq!(check(&main, source(r"\cite{one}\cite{two}")), (1, 0));
+    let entries = "@book{two,}\n@book{Two,}\n@book{one,}";
+    assert_eq!(check(&bib, entries.into()), (2, 0));
+    assert_eq!(check(&bib, "@book{one,}@book{two,}".into()), (1, 0));
+    assert_eq!(check(&part, "\\label{lost}\\input{paper}".into()), (2, 0));
+    assert_eq!(check(&part, "\\label{lost}\\label{far}".into()), (0, 0));
+    let many = r"\cite{unknown}".repeat(200);
+    assert_eq!(check(&main, source(&many)), (MAX_PUBLISHED, 0));
+    let many = many.replacen("unknown", "one", 150);
+    assert_eq!(check(&main, source(&many)), (50, 0));
+}
+
+/// The bibliography limit on diagnostics for one document.
+const MAX_PUBLISHED: usize = 128;
