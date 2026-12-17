@@ -79,10 +79,12 @@ mod provenance;
 mod pseudo_input;
 mod raw_runs;
 mod reconstitution;
+mod register_map;
 mod restore_trace;
 mod runtime;
 pub use runtime::{TexCodeLimits, TexInteractionMode};
 mod scoping;
+use register_map::RegisterMap;
 use scoping::{SavedKey, SavedValue};
 mod shipout;
 pub use shipout::{
@@ -742,9 +744,9 @@ pub struct TexEngine<'a> {
     source_map: SourceMap,
     name_ids: Rc<HashMap<Rc<str>, u32>>,
     bindings: bindings::Bindings,
-    counts: HashMap<u16, i64>,
+    counts: RegisterMap<u16, i64>,
     next_count: u16,
-    toks: HashMap<u16, Rc<[TexToken]>>,
+    toks: RegisterMap<u16, Rc<[TexToken]>>,
     next_toks: u16,
     definition_depth: usize,
     expanded_token_depth: usize,
@@ -842,9 +844,9 @@ impl<'a> TexEngine<'a> {
             source_map: SourceMap::default(),
             name_ids: Rc::default(),
             bindings: bindings::Bindings::default(),
-            counts: HashMap::new(),
+            counts: RegisterMap::default(),
             next_count: 10,
-            toks: HashMap::new(),
+            toks: RegisterMap::default(),
             next_toks: 10,
             definition_depth: 0,
             expanded_token_depth: 0,
@@ -888,7 +890,7 @@ impl<'a> TexEngine<'a> {
             names: crate::ControlNames,
             name_ids: Rc<HashMap<Rc<str>, u32>>,
             bindings: bindings::Bindings,
-            counts: HashMap<u16, i64>,
+            counts: RegisterMap<u16, i64>,
             primitive_labels: Vec<(Primitive, u32)>,
             measurements: dimensions::State,
         }

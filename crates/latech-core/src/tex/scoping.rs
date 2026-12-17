@@ -7,9 +7,10 @@ use super::dimensions::{RegisterKind, SavedMeasurement};
 use super::fonts::MathFontSize;
 use super::paragraph::PenaltyKind;
 use super::parameters::{TRACING_ASSIGNS, TRACING_RESTORES};
+use super::register_map::RegisterMap;
 use super::{CatCode, Key, Meaning, TexCodeLimits, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -149,7 +150,7 @@ pub(super) struct GroupBoundary {
 
 #[derive(Clone, Default)]
 pub(super) struct SaveStack {
-    local_levels: HashMap<SavedKey, usize>,
+    local_levels: RegisterMap<SavedKey, usize>,
     dense: Vec<SaveEntry>,
     sparse: Vec<EquivalentSave>,
 }

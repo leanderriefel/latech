@@ -6,7 +6,13 @@ use super::{
     TexTokenKind,
     runtime::{PDFTEX_EXTENSIONS, PDFTEX_IDENTITY, pdftex_primitives},
 };
-use std::{cell::Cell, collections::HashMap, hash::Hash, mem::size_of, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    hash::{BuildHasher, Hash},
+    mem::size_of,
+    rc::Rc,
+};
 
 mod opcodes;
 
@@ -531,7 +537,10 @@ impl<'a> Decoder<'a> {
             .map_err(|_| "could not allocate decoded native format vector")?;
         Ok(value)
     }
-    pub(crate) fn map<K: Eq + Hash, V>(&mut self, count: usize) -> Result<HashMap<K, V>> {
+    pub(crate) fn map<K: Eq + Hash, V, S: BuildHasher + Default>(
+        &mut self,
+        count: usize,
+    ) -> Result<HashMap<K, V, S>> {
         let entry = size_of::<K>()
             .checked_add(size_of::<V>())
             .and_then(|n| n.checked_add(2 * size_of::<usize>()))
@@ -543,7 +552,7 @@ impl<'a> Decoder<'a> {
                 .and_then(|n| n.checked_mul(2))
                 .ok_or("native format map allocation overflow")?,
         )?;
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         map.try_reserve(count)
             .map_err(|_| "could not allocate native format map")?;
         Ok(map)

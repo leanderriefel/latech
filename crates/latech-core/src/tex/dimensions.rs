@@ -7,12 +7,13 @@ use super::expressions::Expression;
 use super::parameters::{
     DEFAULT_MAG, MAG, PDF_H_ORIGIN, PDF_LINK_MARGIN, PDF_PAGE_HEIGHT, PDF_PAGE_WIDTH, PDF_V_ORIGIN,
 };
+use super::register_map::RegisterMap;
 use super::{
     CatCode, InputFrame, Key, Meaning, MissingNumber, Primitive, SavedKey, SavedValue, TexEngine,
     TexToken, TexTokenKind,
 };
 use crate::{CompileError, Origin};
-use std::{collections::HashMap, num::NonZeroU32};
+use std::num::NonZeroU32;
 
 const UNITY: i64 = 65_536;
 pub(super) const MAX_DIMENSION: i64 = 1_073_741_823;
@@ -263,9 +264,9 @@ impl SavedMeasurement {
 
 #[derive(Clone)]
 pub(super) struct State {
-    dimen: HashMap<u16, i64>,
-    skip: HashMap<u16, RegisterGlue>,
-    muskip: HashMap<u16, RegisterGlue>,
+    dimen: RegisterMap<u16, i64>,
+    skip: RegisterMap<u16, RegisterGlue>,
+    muskip: RegisterMap<u16, RegisterGlue>,
     pub(super) last_glue_id: NonZeroU32,
     next: [u16; 3],
     scanner_depth: usize,
@@ -278,8 +279,8 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            dimen: HashMap::from([(40012, 0), (40013, MAX_DIMENSION)]),
-            skip: HashMap::from([
+            dimen: RegisterMap::from_iter([(40012, 0), (40013, MAX_DIMENSION)]),
+            skip: RegisterMap::from_iter([
                 (
                     40010,
                     RegisterGlue {
@@ -295,7 +296,7 @@ impl Default for State {
                     },
                 ),
             ]),
-            muskip: HashMap::new(),
+            muskip: RegisterMap::default(),
             last_glue_id: NonZeroU32::new(3).unwrap(),
             next: [10; 3],
             scanner_depth: 0,
@@ -427,7 +428,7 @@ impl State {
             }
         }
         let mut specs: Vec<RegisterGlue> = Vec::new();
-        let mut tables = [HashMap::new(), HashMap::new()];
+        let mut tables = [RegisterMap::default(), RegisterMap::default()];
         for (slot, table) in tables.iter_mut().enumerate() {
             let kind = if slot == 0 {
                 RegisterKind::Skip
@@ -542,7 +543,7 @@ fn valid_format_register(kind: RegisterKind, index: u16, max_register: u16) -> b
 fn format_map<V>(
     d: &mut super::format_io::Decoder<'_>,
     count: usize,
-) -> super::format_io::Result<HashMap<u16, V>> {
+) -> super::format_io::Result<RegisterMap<u16, V>> {
     let buckets = if count == 0 {
         0
     } else {
@@ -558,7 +559,7 @@ fn format_map<V>(
             .and_then(|bytes| bytes.checked_add(16))
             .ok_or("measurement-map allocation overflow")?,
     )?;
-    let mut values = HashMap::new();
+    let mut values = RegisterMap::default();
     values
         .try_reserve(count)
         .map_err(|_| "could not allocate measurement map")?;

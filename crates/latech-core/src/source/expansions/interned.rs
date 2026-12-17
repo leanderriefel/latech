@@ -379,13 +379,13 @@ fn capacity_plan(
     Ok(next)
 }
 
-const RECENT_DEFINITIONS: usize = 512;
+const RECENT_DEFINITIONS: usize = 4096;
 
 #[derive(Clone)]
 pub(crate) struct DefinitionIndex {
     slots: Vec<u32>,
     sites: Vec<u32>,
-    recent: [u32; RECENT_DEFINITIONS],
+    recent: Box<[u32]>,
 }
 
 impl Default for DefinitionIndex {
@@ -393,7 +393,7 @@ impl Default for DefinitionIndex {
         Self {
             slots: Vec::new(),
             sites: Vec::new(),
-            recent: [0; RECENT_DEFINITIONS],
+            recent: vec![0; RECENT_DEFINITIONS].into(),
         }
     }
 }
