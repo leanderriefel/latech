@@ -1142,7 +1142,7 @@ impl TexEngine<'_> {
         }
         let mut pending: VecDeque<WorkNode> = list.into_iter().map(WorkNode::from).collect();
         let mut components = Vec::new();
-        let mut converted: Vec<Converted> = Vec::new();
+        let mut converted: Vec<Converted> = Vec::with_capacity(pending.len());
         let mut style = initial_style;
         let mut previous = None;
         let mut has_fences = false;
@@ -1513,8 +1513,13 @@ impl TexEngine<'_> {
                                 {
                                     delta = 0;
                                 }
-                                let mut nodes = vec![BoxNode::Glyph(glyph)];
-                                if subscript.empty() && delta != 0 {
+                                let italic_kern = subscript.empty() && delta != 0;
+                                let script = !superscript.empty() || !subscript.empty();
+                                let mut nodes = Vec::with_capacity(
+                                    1 + usize::from(italic_kern) + usize::from(script),
+                                );
+                                nodes.push(BoxNode::Glyph(glyph));
+                                if italic_kern {
                                     nodes.push(BoxNode::Kern {
                                         width: delta,
                                         kind: KernKind::Normal,
@@ -1666,7 +1671,11 @@ impl TexEngine<'_> {
                     class
                 });
             }
-            output.extend(item.nodes);
+            if output.is_empty() {
+                output = item.nodes;
+            } else {
+                output.extend(item.nodes);
+            }
             if penalties && item.next_allows_penalty {
                 let index = match item.class {
                     Some(MathClass::Bin) => Some(41009),

@@ -129,6 +129,7 @@ struct Cell {
     start: usize,
     columns: usize,
     value: Rc<TexBox>,
+    nodes_unchanged: bool,
     origin: Origin,
 }
 
@@ -815,12 +816,14 @@ impl TexEngine<'_> {
                     .source_map
                     .error(origin, "alignment entry has an unfinished semantic list"));
             }
+            let entry_len = builder.nodes.len();
             let value = Rc::new(self.pack_box(
                 builder,
                 Packing::Natural,
                 orientation.entry_max_depth(),
                 origin,
             )?);
+            let packed_len = value.nodes.len();
             let migrated = if orientation == Orientation::Halign {
                 self.collect_box_adjustments(value, origin)?
             } else {
@@ -873,6 +876,8 @@ impl TexEngine<'_> {
                 start: span_start,
                 columns: count,
                 value: Rc::clone(&migrated.value),
+                nodes_unchanged: entry_len == packed_len
+                    && packed_len == migrated.value.nodes.len(),
                 origin,
             });
             let after = frame.columns[column].after;
@@ -1043,6 +1048,7 @@ impl TexEngine<'_> {
         let mut prototype =
             alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
         prototype.mode_entry = self.boxes.active[frame.list_builder].mode_entry;
+        prototype.nodes.reserve_exact(1 + 2 * frame.columns.len());
         prototype
             .nodes
             .push(tabskip_node(frame.initial_skip, frame.origin));
@@ -1070,7 +1076,9 @@ impl TexEngine<'_> {
         )?;
         let mut replacements = BTreeMap::new();
         for row in frame.rows {
-            let mut nodes = vec![tabskip_node(frame.initial_skip, row.provisional.origin)];
+            let columns = row.cells.last().map_or(0, |cell| cell.start + cell.columns);
+            let mut nodes = Vec::with_capacity(1 + 2 * columns);
+            nodes.push(tabskip_node(frame.initial_skip, row.provisional.origin));
             for cell in row.cells {
                 alignment_work(&mut self.alignments.work, &self.source_map, cell.origin)?;
                 let first_width = frame.columns[cell.start]
@@ -1102,17 +1110,28 @@ impl TexEngine<'_> {
                     });
                 }
                 let target = self.alignment_dimension(target, cell.origin)?;
-                let mut builder =
-                    alignment_builder(orientation.entry_kind(), self.group_depth(), IGNORE_DEPTH);
-                builder.nodes = cell.value.nodes.to_vec();
-                // WEB sets the glue in the unset cell without another pack.
-                let mut value = self.layout_box(
-                    builder,
-                    Packing::To(target),
-                    orientation.entry_max_depth(),
-                    PackingContext::UnsetCell,
-                    cell.origin,
-                )?;
+                // A natural fit already has the right glue. Repack if direction
+                // repair appended markers, adjustments moved out or tails can change.
+                let mut value = if cell.nodes_unchanged
+                    && target == orientation.extent(&cell.value)
+                    && self.alignment_tails.is_empty()
+                {
+                    (*cell.value).clone()
+                } else {
+                    let mut builder = alignment_builder(
+                        orientation.entry_kind(),
+                        self.group_depth(),
+                        IGNORE_DEPTH,
+                    );
+                    builder.nodes = cell.value.nodes.to_vec();
+                    self.layout_box(
+                        builder,
+                        Packing::To(target),
+                        orientation.entry_max_depth(),
+                        PackingContext::UnsetCell,
+                        cell.origin,
+                    )?
+                };
                 orientation.set_extent(&mut value, first_width);
                 orientation.set_cross_dimensions(&mut value, &row.provisional);
                 nodes.push(BoxNode::Box {
@@ -1139,7 +1158,7 @@ impl TexEngine<'_> {
         let previous_depth = builder.prevdepth;
         let spacefactor = builder.spacefactor;
         let length = builder.nodes.len();
-        let mut finished = Vec::new();
+        let mut finished = Vec::with_capacity(length);
         for (index, node) in builder.nodes.into_iter().enumerate() {
             let node = match node {
                 BoxNode::Box {
