@@ -1546,8 +1546,9 @@ fn add_span(
     let to = x.min(coverage.len() as f32);
     if to > from {
         let first = from as u32 as usize;
-        let end = to as u32;
-        let last = (end + u32::from(to > end as f32)) as usize;
+        // For this positive, bounded endpoint the preceding float belongs
+        // to the last covered pixel, even at an exact integer boundary.
+        let last = f32::from_bits(to.to_bits() - 1) as u32 as usize + 1;
         budget.charge(last - first)?;
         match &mut coverage[first..last] {
             [only] => *only += (to - from) * weight,
@@ -1650,6 +1651,9 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     }
     let mut cuts = Vec::with_capacity(rows + 1);
     let mut vertices = critical.as_slice();
+    let mut changes = vertices;
+    let mut next_change = f32::NEG_INFINITY;
+    let mut active = 0;
 
     for (row, mut head) in starts.into_iter().enumerate() {
         coverage.fill(0.0);
@@ -1663,14 +1667,20 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             });
             head = next;
         }
-        row_edges.retain(|item| item.edge.y0 >= low || item.edge.y1 >= low);
+
+        if ASSEMBLY {
+            // Assembly work counts edges touching either boundary, even if no
+            // sample crosses them. Keep those edges until the next row.
+            row_edges.retain(|item| item.edge.y0 >= low || item.edge.y1 >= low);
+            next_change = f32::NEG_INFINITY;
+        }
         // Both sample heights and vertices are ordered. Merge each vertex once.
         while let Some((&y, rest)) = vertices.split_first()
             && y <= low
         {
             vertices = rest;
         }
-        let mut changes = vertices;
+
         cuts.clear();
         cuts.push(low);
         for &offset in sample_offsets.iter() {
@@ -1688,8 +1698,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         if ASSEMBLY {
             budget.charge(cuts.len().saturating_sub(1).saturating_mul(row_edges.len()))?;
         }
-        let mut active = 0;
-        let mut next_change = f32::NEG_INFINITY;
+
         for interval in cuts.windows(2) {
             let y = (interval[0] + interval[1]) * 0.5;
             let weight = (interval[1] - interval[0]) * rows as f32;
@@ -1701,12 +1710,20 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
                 }
                 next_change = changes.first().copied().unwrap_or(f32::INFINITY);
                 active = 0;
-                for i in 0..row_edges.len() {
+                let mut i = 0;
+                while i < row_edges.len() {
                     let edge = row_edges[i].edge;
+                    if !ASSEMBLY && edge.y0 <= y && edge.y1 <= y {
+                        row_edges.swap_remove(i);
+                        continue;
+                    }
                     if (edge.y0 <= y) != (edge.y1 <= y) {
-                        row_edges.swap(active, i);
+                        if active != i {
+                            row_edges.swap(active, i);
+                        }
                         active += 1;
                     }
+                    i += 1;
                 }
             }
             let crossings = &mut row_edges[..active];
@@ -1935,6 +1952,97 @@ mod tests {
         )
         .unwrap();
         assert_eq!(union.rgba, [11, 33, 96, 150, 11, 33, 96, 150]);
+    }
+
+    #[test]
+    fn hole_opens_and_closes_at_row_boundaries_between_continuous_edges() {
+        let mut frame = stem(0.0, 2.0);
+        frame.edges[0].y1 = 3.0;
+        frame.edges[1].y0 = 3.0;
+        frame.bounds = Some([0.0, 0.0, 2.0, 3.0]);
+        let mut hole = stem(1.75, 0.25);
+        for edge in &mut hole.edges {
+            edge.y0 += 1.0;
+            edge.y1 += 1.0;
+        }
+        frame.edges.extend(hole.edges);
+        for subpixel_rows in [1, 7, 8, 16] {
+            let options = RasterOptions {
+                subpixel_rows,
+                color: [11, 33, 96, 240],
+                ..Default::default()
+            };
+            let image = frame
+                .rasterize(options, &mut RasterBudget::new(MAX_WORK))
+                .unwrap();
+            let alpha: Vec<_> = image.rgba.chunks_exact(4).map(|p| p[3]).collect();
+            assert_eq!(alpha, [240, 240, 60, 60, 240, 240]);
+        }
+    }
+
+    #[test]
+    fn adjacent_assembly_rows_charge_touching_edges_and_union_opposite_windings() {
+        let mut upper = stem(0.0, 1.0);
+        for edge in &mut upper.edges {
+            edge.y0 -= 1.0;
+            edge.y1 -= 1.0;
+        }
+        upper.bounds = Some([0.0, -1.0, 2.0, 0.0]);
+        let lower = stem(1.0, 2.0);
+        let mut middle = stem(1.5, 0.5);
+        middle.edges[0].y0 = -1.0;
+        middle.edges[1].y1 = -1.0;
+        middle.bounds = Some([0.0, -1.0, 2.0, 1.0]);
+        let render = |work| {
+            PreparedOutline::rasterize_assembly(
+                [&upper, &lower, &middle].into_iter(),
+                RasterOptions {
+                    subpixel_rows: 1,
+                    color: [11, 33, 96, 240],
+                    ..Default::default()
+                },
+                &mut RasterBudget::new(work),
+                2,
+                4,
+            )
+        };
+        // All six edges touch both rows. Only four cross each sample.
+        let work = 48 + 12 + 2 * (4 + 6 + 12 + 3);
+        let image = render(work).unwrap();
+        assert_eq!((image.width, image.height, image.top), (2, 2, 1));
+        assert_eq!(
+            image.rgba,
+            [
+                11, 33, 96, 240, 11, 33, 96, 120, 11, 33, 96, 120, 11, 33, 96, 240
+            ]
+        );
+        assert_eq!(
+            render(work - 1).unwrap_err(),
+            "native raster work limit exceeded"
+        );
+    }
+
+    #[test]
+    fn fractional_span_charges_pixels_even_when_their_alpha_rounds_to_zero() {
+        let options = RasterOptions {
+            subpixel_rows: 1,
+            ..Default::default()
+        };
+        for (right, pixels, alpha) in [
+            (0.0_f32.next_up(), 1, 0),
+            (1.0_f32.next_down(), 1, 255),
+            (1.0, 1, 255),
+            (1.0_f32.next_up(), 2, 255),
+        ] {
+            let outline = stem(0.0, right);
+            let work = 12 + 8 + 4 + 4 + pixels;
+            let render = |limit| outline.rasterize(options, &mut RasterBudget::new(limit));
+            assert_eq!(render(work).unwrap().rgba, [0, 0, 0, alpha, 0, 0, 0, 0]);
+            assert_eq!(
+                render(work - 1).unwrap_err(),
+                "native raster work limit exceeded"
+            );
+        }
     }
 
     #[test]
