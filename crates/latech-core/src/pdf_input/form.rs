@@ -4,7 +4,6 @@ use super::xref::{Blob, Objects, object_error};
 use super::{Budget, PageRequest, PdfResult};
 use crate::PdfVersion;
 use std::collections::HashMap;
-use std::io::Write;
 use std::rc::Rc;
 
 const MAX_FORM_OBJECTS: usize = 65_536;
@@ -410,13 +409,13 @@ impl Closure<'_> {
             Value::Real(value) => Value::Real(Rc::clone(value)),
             Value::Name(value) => Value::Name(Rc::clone(value)),
             Value::String(value) => Value::String(Rc::clone(value)),
-            Value::Array(values) => Value::Array(
-                values
-                    .iter()
-                    .map(|value| self.value(value))
-                    .collect::<PdfResult<Vec<_>>>()?
-                    .into(),
-            ),
+            Value::Array(values) => {
+                let mut items = Vec::with_capacity(values.len());
+                for value in values.iter() {
+                    items.push(self.value(value)?);
+                }
+                Value::Array(items.into())
+            }
             Value::Dict(dictionary) => Value::Dict(self.dictionary(dictionary, false)?),
             Value::Ref(reference) => {
                 let source = self.sources.index(*reference);
@@ -433,7 +432,7 @@ impl Closure<'_> {
         stream: bool,
     ) -> PdfResult<Dictionary<Link>> {
         check_paint_dictionary(dictionary, stream)?;
-        let mut entries = Vec::new();
+        let mut entries = Vec::with_capacity(dictionary.entries().len());
         for (key, value) in dictionary.entries() {
             if stream && key.as_ref() == b"Length" {
                 continue;
@@ -470,25 +469,26 @@ impl Closure<'_> {
 }
 
 fn check_paint_dictionary(dictionary: &Dictionary<SourceRef>, stream: bool) -> PdfResult<()> {
-    for name in [
-        b"Catalog".as_slice(),
-        b"Pages",
-        b"Page",
-        b"Annot",
-        b"Action",
-        b"Filespec",
-        b"EmbeddedFile",
-        b"ObjStm",
-        b"XRef",
-        b"OCG",
-        b"OCMD",
-    ] {
-        if dictionary.is_name(b"Type", name) {
-            return Err(format!(
-                "unsupported PDF paint object /Type /{}",
-                String::from_utf8_lossy(name)
-            ));
-        }
+    if let Some(Value::Name(name)) = dictionary.get(b"Type")
+        && matches!(
+            name.as_ref(),
+            b"Catalog"
+                | b"Pages"
+                | b"Page"
+                | b"Annot"
+                | b"Action"
+                | b"Filespec"
+                | b"EmbeddedFile"
+                | b"ObjStm"
+                | b"XRef"
+                | b"OCG"
+                | b"OCMD"
+        )
+    {
+        return Err(format!(
+            "unsupported PDF paint object /Type /{}",
+            String::from_utf8_lossy(name)
+        ));
     }
     if stream {
         if dictionary.is_name(b"Subtype", b"PS") {
@@ -556,7 +556,12 @@ pub(super) fn encode_value<R>(
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),
         Value::Bool(false) => out.extend_from_slice(b"false"),
-        Value::Integer(value) => write!(out, "{value}").expect("write to Vec"),
+        Value::Integer(value) => {
+            if *value < 0 {
+                out.push(b'-');
+            }
+            encode_decimal(value.unsigned_abs(), out);
+        }
         Value::Real(value) => out.extend_from_slice(value),
         Value::Name(value) => encode_name(value, out),
         Value::String(value) => {
@@ -583,10 +588,25 @@ pub(super) fn encode_value<R>(
         }
         Value::Ref(slot) => {
             let id = resolve(slot)?;
-            write!(out, "{id} 0 R").expect("write to Vec");
+            encode_decimal(u64::from(id), out);
+            out.extend_from_slice(b" 0 R");
         }
     }
     Ok(())
+}
+
+fn encode_decimal(mut value: u64, out: &mut Vec<u8>) {
+    let mut digits = [0; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&digits[start..]);
 }
 
 fn encode_name(bytes: &[u8], out: &mut Vec<u8>) {
