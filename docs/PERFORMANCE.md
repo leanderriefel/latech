@@ -6,6 +6,29 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Single-core Type 1 parsing and glyph decoding on 2026-12-17
+
+Type 1 PFB parsing and glyph decoding now eliminate redundant dictionary
+scans and charstring copies, process encrypted bytes in pairs, and reduce
+per-glyph allocation overhead. The accepted change is `08dcec4`, merged as
+`96acc6b`.
+
+Single-core alternating pinned release pairs against `c4ed979` measured: 36-font
+PFB parse 1.115→0.926 ms (9/9), program decode 7.605→5.601 ms (9/9), combined
+parse+decode 9.202→6.728 ms (9/9, -26.9%), 4,752 glyph outlines 6.920→5.720 ms
+(8/9), PDF font preparation 11.041→7.473 ms (9/9), PDF paint 35.350→28.575 ms
+(8/9) and direct `source-pdf` 24.153→21.689 ms (19/21). Research-paper font
+preparation improved 3.315→2.599 ms (5/5) and thermal-ring 4.063→3.186 ms
+(4/5). Combined allocation calls fell 44,230→31,793 and heap-total bytes
+7,564,550→5,791,643 with unchanged peak heap (stack peak +4,000 bytes). Full
+warm LaTeX builds and rasterization remained inconclusive because TeX
+execution and raster coverage dominate. All 151 workspace tests, strict
+Clippy, conformance smoke/verifier, native/WASM/TypeScript, 12 frontend
+contracts, 1,327 installed PFB files plus 5,502 malformed probes and 5,965
+glyph comparisons matched baseline, and seven rendered pages matched text and
+pixels. The bundled math renderer uses a separate TrueType path; no WASM
+speedup is claimed.
+
 ## Second-wave math raster coverage and SVG emission on 2026-12-17
 
 Glyph coverage now accumulates simple spans directly and reuses sample
