@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Running-clock preamble cache verification on 2026-12-17
+
+Format startup now tracks on-request accesses to the startup timestamp
+binding in a format so the opt-in cache can verify isolated startup states at
+the old and new timestamps, refresh the literal timestamp macro while
+preserving origins, and invalidate eligibility if the timestamp is accessed
+again later. The accepted changes are `3a07aeb` and `8309845`, merged as
+`695e0ab` and `ffdf570`.
+
+Five alternating pinned release pairs per example on running wall clocks gave
+median wall time (baseline→candidate, cache opt-in): rain-gauge 1,301→569 ms
+(5/5), research-paper 2,361→861 ms (5/5), charging-slides 4,288→1,673 ms (5/5,
+4/5 hits) and thermal-ring 2,297→968 ms (4/5, 4/5 hits); CPU medians fell
+1,148→475, 2,166→768, 4,097→1,563 and 2,141→893 ms. Both caches hit 18/20
+times versus zero baseline hits; all 20 fixed-clock pairs hit. PDF/AUX/
+generated/stdout/stderr hashes matched. Cache-disabled probes added 0.24%
+(macro) and 0.36% (slides) instructions, with cycle changes −0.09% and −1.25%.
+Formatting, strict Clippy, 223 workspace tests, strict smoke and all 1,985
+conformance outcomes matched. The cache remains opt-in (`LATECH_BUILD_CACHE=1`)
+and limited to the same UTC minute; minute-boundary misses and cold/fixed-clock
+wall variance remain.
+
 ## Hyphenation exception keys and unreachable pattern starts on 2026-12-17
 
 The hyphenation matcher now borrows exception keys, skips trie starts beyond
