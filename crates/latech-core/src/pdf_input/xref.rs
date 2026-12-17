@@ -19,6 +19,61 @@ enum Entry {
     Packed { stream: u32, index: usize },
 }
 
+/// Xref rows in ascending object order.
+#[derive(Clone, Default)]
+struct Index(Vec<(u32, Entry)>);
+
+impl Index {
+    fn position(&self, number: u32) -> Option<usize> {
+        let rows = &self.0;
+        // Most files number their objects without gaps.
+        let guess = number.checked_sub(rows.first()?.0)? as usize;
+        if rows.get(guess).is_some_and(|row| row.0 == number) {
+            return Some(guess);
+        }
+        rows.binary_search_by_key(&number, |row| row.0).ok()
+    }
+
+    fn get(&self, number: u32) -> Option<Entry> {
+        self.position(number).map(|at| self.0[at].1)
+    }
+}
+
+/// One section's rows. Files normally list them in order, so stragglers wait
+/// in a tree until the section is complete.
+#[derive(Default)]
+struct Rows {
+    ordered: Vec<(u32, Entry)>,
+    stragglers: BTreeMap<u32, Entry>,
+}
+
+impl Rows {
+    fn insert(&mut self, number: u32, entry: Entry) -> PdfResult<()> {
+        let fresh = if self.ordered.last().is_none_or(|row| row.0 < number) {
+            self.ordered.push((number, entry));
+            true
+        } else {
+            self.ordered
+                .binary_search_by_key(&number, |row| row.0)
+                .is_err()
+                && self.stragglers.insert(number, entry).is_none()
+        };
+        if fresh {
+            Ok(())
+        } else {
+            Err(format!("duplicate PDF xref entry for object {number}"))
+        }
+    }
+
+    fn finish(mut self) -> Index {
+        if !self.stragglers.is_empty() {
+            self.ordered.extend(self.stragglers);
+            self.ordered.sort_by_key(|row| row.0);
+        }
+        Index(self.ordered)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Blob {
     bytes: Rc<[u8]>,
@@ -54,11 +109,12 @@ impl Object {
 #[derive(Clone)]
 pub(super) struct Objects {
     bytes: Rc<[u8]>,
-    index: HashMap<u32, Entry>,
-    objects: HashMap<SourceRef, Rc<Object>>,
+    index: Index,
+    /// Parsed objects at their index positions.
+    objects: Vec<Option<Rc<Object>>>,
     streams: HashMap<SourceRef, Rc<ObjectStream>>,
     content: HashMap<SourceRef, Blob>,
-    loading: HashSet<SourceRef>,
+    loading: Vec<SourceRef>,
 }
 
 impl Objects {
@@ -72,11 +128,11 @@ impl Objects {
         Ok((
             Self {
                 bytes,
+                objects: vec![None; index.0.len()],
                 index,
-                objects: HashMap::new(),
                 streams: HashMap::new(),
                 content: HashMap::new(),
-                loading: HashSet::new(),
+                loading: Vec::new(),
             },
             root,
             version,
@@ -170,31 +226,33 @@ impl Objects {
     }
 
     fn get(&mut self, reference: SourceRef, budget: &mut Budget) -> PdfResult<Option<Rc<Object>>> {
-        if let Some(object) = self.objects.get(&reference) {
-            return Ok(Some(Rc::clone(object)));
-        }
-        let entry = match self.index.get(&reference.number).copied() {
-            Some(entry @ Entry::Plain { generation, .. }) if generation == reference.generation => {
-                entry
-            }
-            Some(entry @ Entry::Packed { .. }) if reference.generation == 0 => entry,
+        let Some(position) = self.index.position(reference.number) else {
+            return Ok(None);
+        };
+        let entry = match self.index.0[position].1 {
+            entry @ Entry::Plain { generation, .. } if generation == reference.generation => entry,
+            entry @ Entry::Packed { .. } if reference.generation == 0 => entry,
             _ => return Ok(None),
         };
-        if self.loading.len() == MAX_REFERENCE_DEPTH || !self.loading.insert(reference) {
+        if let Some(object) = &self.objects[position] {
+            return Ok(Some(Rc::clone(object)));
+        }
+        if self.loading.len() == MAX_REFERENCE_DEPTH || self.loading.contains(&reference) {
             return Err(object_error(
                 reference,
                 "cyclic or over-deep PDF stream dependency",
             ));
         }
+        self.loading.push(reference);
         let object = match entry {
             Entry::Plain { offset, .. } => self.plain_object(reference, offset, budget),
             Entry::Packed { stream, index } => self.packed_object(reference, stream, index, budget),
             Entry::Free => unreachable!("checked PDF xref entry"),
         };
-        self.loading.remove(&reference);
+        self.loading.pop();
         let object = Rc::new(object.map_err(|error| object_error(reference, error))?);
         budget.retain(size_of::<Object>() + size_of::<SourceRef>() * 2)?;
-        self.objects.insert(reference, Rc::clone(&object));
+        self.objects[position] = Some(Rc::clone(&object));
         Ok(Some(object))
     }
 
@@ -242,14 +300,6 @@ impl Objects {
         index: usize,
         budget: &mut Budget,
     ) -> PdfResult<Object> {
-        if !matches!(
-            self.index.get(&number),
-            Some(Entry::Plain { generation: 0, .. })
-        ) {
-            return Err(format!(
-                "missing or non-standalone PDF object stream {number} 0"
-            ));
-        }
         let stream_ref = SourceRef {
             number,
             generation: 0,
@@ -257,6 +307,14 @@ impl Objects {
         let stream = if let Some(stream) = self.streams.get(&stream_ref) {
             Rc::clone(stream)
         } else {
+            if !matches!(
+                self.index.get(number),
+                Some(Entry::Plain { generation: 0, .. })
+            ) {
+                return Err(format!(
+                    "missing or non-standalone PDF object stream {number} 0"
+                ));
+            }
             let stream = Rc::new(self.object_stream(stream_ref, budget)?);
             self.streams.insert(stream_ref, Rc::clone(&stream));
             stream
@@ -405,7 +463,9 @@ struct XrefSection {
     size: u64,
     kind: XrefKind,
     trailer: Dictionary<SourceRef>,
-    entries: HashMap<u32, Entry>,
+    entries: Index,
+    /// Rows of an /XRefStm stream, searched after `entries`.
+    supplement: Index,
 }
 
 struct Companion {
@@ -422,7 +482,7 @@ struct XrefReader<'a> {
     rows: usize,
 }
 
-fn read_index(bytes: &[u8], budget: &mut Budget) -> PdfResult<(HashMap<u32, Entry>, SourceRef)> {
+fn read_index(bytes: &[u8], budget: &mut Budget) -> PdfResult<(Index, SourceRef)> {
     let mut reader = XrefReader {
         bytes,
         budget,
@@ -438,10 +498,11 @@ fn read_index(bytes: &[u8], budget: &mut Budget) -> PdfResult<(HashMap<u32, Entr
         ));
     };
     let root = *root;
-    let mut index = HashMap::new();
+    let mut rows = Vec::new();
     loop {
         let previous = current.pointer(b"Prev", bytes.len())?;
-        merge_missing(&mut index, current.entries);
+        append_older(&mut rows, current.entries);
+        append_older(&mut rows, current.supplement);
         let Some(previous) = previous else {
             break;
         };
@@ -460,16 +521,17 @@ fn read_index(bytes: &[u8], budget: &mut Budget) -> PdfResult<(HashMap<u32, Entr
             companion.table_entry.or(companion.stream_entry),
         )?;
     }
-    Ok((index, root))
+    // The stable sort keeps the newest row of each object first.
+    rows.sort_by_key(|row| row.0);
+    rows.dedup_by_key(|row| row.0);
+    Ok((Index(rows), root))
 }
 
-fn merge_missing(index: &mut HashMap<u32, Entry>, entries: HashMap<u32, Entry>) {
-    if index.is_empty() {
-        *index = entries;
+fn append_older(rows: &mut Vec<(u32, Entry)>, Index(mut older): Index) {
+    if rows.is_empty() {
+        *rows = older;
     } else {
-        for (number, entry) in entries {
-            index.entry(number).or_insert(entry);
-        }
+        rows.append(&mut older);
     }
 }
 
@@ -515,11 +577,7 @@ impl XrefReader<'_> {
         let mut section = self.read_section(offset)?;
         match section.kind {
             XrefKind::Stream(reference) => {
-                check_stream_entry(
-                    reference,
-                    offset,
-                    section.entries.get(&reference.number).copied(),
-                )?;
+                check_stream_entry(reference, offset, section.entries.get(reference.number))?;
             }
             XrefKind::Table => {
                 if let Some(companion) = section.pointer(b"XRefStm", self.bytes.len())? {
@@ -551,7 +609,7 @@ impl XrefReader<'_> {
                 let companion = saved.insert(Companion {
                     reference,
                     size: stream.size,
-                    stream_entry: stream.entries.get(&reference.number).copied(),
+                    stream_entry: stream.entries.get(reference.number),
                     table_entry: None,
                 });
                 (companion, Some(stream.entries))
@@ -564,9 +622,9 @@ impl XrefReader<'_> {
             ));
         }
         // Incremental trailers can copy /XRefStm. The oldest linked table owns its index row.
-        companion.table_entry = section.entries.get(&companion.reference.number).copied();
+        companion.table_entry = section.entries.get(companion.reference.number);
         if let Some(entries) = entries {
-            merge_missing(&mut section.entries, entries);
+            section.supplement = entries;
         }
         Ok(())
     }
@@ -581,7 +639,7 @@ impl XrefReader<'_> {
         self.budget.retain(size_of::<usize>())?;
         self.offsets.insert(offset);
         let mut syntax = Syntax::new(self.bytes, offset);
-        let mut entries = HashMap::new();
+        let mut entries = Rows::default();
         let (kind, trailer) = if syntax.exact_keyword(b"xref") {
             (
                 XrefKind::Table,
@@ -602,7 +660,12 @@ impl XrefReader<'_> {
             ));
         }
         let size = xref_size(&trailer, offset)?;
-        if entries.keys().any(|&number| u64::from(number) >= size) {
+        let entries = entries.finish();
+        if entries
+            .0
+            .last()
+            .is_some_and(|&(number, _)| u64::from(number) >= size)
+        {
             return Err(format!("invalid PDF xref /Size at byte {offset}"));
         }
         Ok(XrefSection {
@@ -611,6 +674,7 @@ impl XrefReader<'_> {
             kind,
             trailer,
             entries,
+            supplement: Index::default(),
         })
     }
 
@@ -639,13 +703,14 @@ fn xref_size(trailer: &Dictionary<SourceRef>, offset: usize) -> PdfResult<u64> {
 
 fn classic_index(
     syntax: &mut Syntax<'_>,
-    index: &mut HashMap<u32, Entry>,
+    rows: &mut Rows,
     reader: &mut XrefReader<'_>,
 ) -> PdfResult<Dictionary<SourceRef>> {
     while !syntax.matches_keyword(b"trailer") {
         let first = syntax.unsigned("PDF xref subsection first object number")?;
         let count = syntax.unsigned("PDF xref subsection entry count")?;
         let range = reader.number_range(first, count)?;
+        rows.ordered.reserve(count as usize);
         for number in range {
             let offset = syntax.unsigned("PDF xref object offset")?;
             let generation = generation(syntax.unsigned("PDF xref generation")?)?;
@@ -654,7 +719,7 @@ fn classic_index(
                 b"f" => Entry::Free,
                 _ => return Err(syntax.error("invalid classic PDF xref entry")),
             };
-            insert_entry(index, number as u32, entry)?;
+            rows.insert(number as u32, entry)?;
         }
     }
     match syntax.value(reader.budget)? {
@@ -665,7 +730,7 @@ fn classic_index(
 
 fn stream_index(
     syntax: &mut Syntax<'_>,
-    index: &mut HashMap<u32, Entry>,
+    rows: &mut Rows,
     reader: &mut XrefReader<'_>,
 ) -> PdfResult<(SourceRef, Dictionary<SourceRef>)> {
     let stream_offset = syntax.offset;
@@ -737,6 +802,7 @@ fn stream_index(
         |value, _| direct_xref_value(value),
     )
     .map_err(|error| object_error(reference, error))?;
+    rows.ordered.reserve(total);
     for (number, fields) in sections
         .into_iter()
         .flatten()
@@ -766,7 +832,7 @@ fn stream_index(
             },
             _ => return Err(syntax.error(format_args!("unsupported PDF xref entry type {kind}"))),
         };
-        insert_entry(index, number, entry)?;
+        rows.insert(number, entry)?;
     }
     Ok((reference, dictionary))
 }
@@ -776,13 +842,6 @@ fn direct_xref_value(value: &Value) -> PdfResult<Value> {
         return Err("PDF xref stream bootstrap fields must be direct".into());
     }
     Ok(value.clone())
-}
-
-fn insert_entry(index: &mut HashMap<u32, Entry>, number: u32, entry: Entry) -> PdfResult<()> {
-    if index.insert(number, entry).is_some() {
-        return Err(format!("duplicate PDF xref entry for object {number}"));
-    }
-    Ok(())
 }
 
 fn plain_entry(number: u32, offset: u64, generation: u16, bytes: &[u8]) -> PdfResult<Entry> {
