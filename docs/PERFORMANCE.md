@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX outer control lookup filtering and scanned-name reuse on 2026-12-17
+
+Outer control lookups now skip impossible binding searches with a conservative
+64-bit filter, reuse bounded `\ifcsname` buffers and avoid temporary
+active-character strings while preserving watched clock/timestamp reads,
+binding restoration and serialized state. The accepted change is `25b816f`,
+merged as `a24785f`.
+
+Alternating release pairs measured wide binding lookup 188.08→176.94
+cycles/token (9/9, -5.22% paired cycles; wall 506→476 ms), warm research-paper
+190.94→185.63 cycles/token (5/5 wall 1682→1627 ms) and warm slides
+200.36→197.65 (4/5); primitive-heavy 267.39→265.73 (4/7), macro 430.35→416.92
+(4/7), fresh kernel 183.52→182.28 (3/5) and rain-gauge neutral (2/5) were
+inconclusive, though every real-document pair retired fewer instructions.
+Formatting, strict Clippy, 255 workspace tests, release CLI/WASM, 10,377
+differential executions, 1,486 malformed-format rejections, 1,985 conformance
+outcomes, nine rendered pages and byte-identical kernel payload
+`d154fe2e…`/cross-envelope re-encoding passed.
+
 ## Fast Math macro expansion third wave on 2026-12-17
 
 Fast Math now optimizes macro tokenization/lookup, single-token groups and
