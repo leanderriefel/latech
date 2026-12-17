@@ -6,6 +6,31 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## BibTeX value/concatenation buffers and byte-slice style strings on 2026-12-17
+
+BibTeX database/name parsing now reuses value and concatenation buffers and
+reduces name allocations, with a single borrowed byte-slice path for style
+strings replacing extra generic `new_text` specializations. Accepted commits
+`d86484b`, `308da8c` and `f857303` were merged as `8591606`, `2b84061` and
+`482fa43`.
+
+Against `7a6d6ad`, paired release measurements improved 2,750-entry plain
+107.41→102.31 ms (23/33), abbrv 106.11→98.03 ms (13/17), unsrt 78.16→75.03 ms
+(12/17), alpha 127.09→116.49 ms (14/17), 3,850-entry plain 151.25→136.05 ms
+(12/13) and isolated 110-entry 3.559→3.359 ms (15/15, -6.45%); 2,750 isolated
+improved 6.87% (14/15) and 3,850 isolated 10.30% (11/11) in the final follow-up.
+Plain allocation requests fell 36% (734,641→468,587). The initial small-build
+regression from code-placement/branch-prediction shifts was traced to three
+`new_text` specializations; sharing one byte-slice path cut 1,456 executable
+bytes and changed branch misses from +4.01% to −0.24% with 0.217% fewer
+instructions across 50 counter pairs. The final 110-entry full-build paired
+95% interval spans −1.40% to +1.17% (356.43→357.47 ms, 70/136 wins), so no
+whole-paper speedup is claimed; style dispatch remains 47.74% of bibliography
+cycles and TeX execution dominates complete builds. Formatting, strict Clippy,
+270 workspace tests, release/WASM builds, 877 differential cases, 1,985
+conformance outcomes, exact BBL/BLG/AUX/PDF/stdout/stderr hashes and 12
+rendered pages matched.
+
 ## PDF 16-bit stencil packing and indexed palette emission on 2026-12-17
 
 PDF image embedding now specializes 16-bit grayscale/RGB color-key stencil
