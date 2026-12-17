@@ -59,6 +59,7 @@ fn capture(format: &TexFormat, input: &InputSnapshot, clock: JobClock) -> (Strin
         .windows(6)
         .position(|w| w == br"\begin")
         .unwrap();
+    job.watch_startup_date();
     job.capture_preamble_at(offset, |point| saved = point.capture());
     let result = run(job);
     (result, saved.unwrap().checkpoint_bytes(format).unwrap())
@@ -231,5 +232,76 @@ fn startup_date_observation_includes_aliases_comparisons_and_redefinitions() {
             untouched,
             "{input}"
         );
+    }
+}
+
+#[test]
+fn refreshed_startup_date_matches_fresh_body_origins_writes_and_errors() {
+    let format = dated_format("");
+    let old = JobClock::from_unix_seconds(1_800_000_001).unwrap();
+    let now = JobClock::from_unix_seconds(1_800_000_058).unwrap();
+    let before = r"\setrandomseed 42 \message{\uniformdeviate10}";
+    let (_, mut bytes) = capture(&format, &source(before, ""), old);
+    for body in [
+        r"\message{\c_sys_timestamp_str/\pdfcreationdate/\the\time/\uniformdeviate10}",
+        r"\edef\x{\c_sys_timestamp_str}\message{\x}\undefined",
+        r"\immediate\openout1=main.aux \immediate\write1{\c_sys_timestamp_str}\immediate\closeout1",
+    ] {
+        let changed = source(before, body);
+        let fresh = capture(&format, &changed, now).0;
+        let restored = load(&bytes, &format, &changed, now).unwrap();
+        assert_eq!(run(restored.resume(&mut files())), fresh);
+    }
+    let input = source(before, "");
+    assert!(
+        load(
+            &bytes,
+            &format,
+            &input,
+            JobClock::from_unix_seconds(1_800_000_061).unwrap()
+        )
+        .is_err()
+    );
+    let index = bytes
+        .windows(17)
+        .position(|w| w.starts_with(b"D:2027"))
+        .unwrap();
+    bytes[index + 14] ^= 1;
+    assert!(load(&bytes, &format, &input, now).is_err());
+}
+
+#[test]
+fn startup_replay_rejects_other_date_effects_and_later_consumers() {
+    let old = JobClock::from_unix_seconds(1_800_000_001).unwrap();
+    let now = JobClock::from_unix_seconds(1_800_000_058).unwrap();
+    for hook in [
+        r"\message{\c_sys_timestamp_str}",
+        r"\let\other\c_sys_timestamp_str",
+        r"\edef\other{\c_sys_timestamp_str}",
+        r"\edef\match{\detokenize{D:20270115080001Z}}\ifx\match\c_sys_timestamp_str\count4=2 \fi",
+        r"\input input.tex ",
+    ] {
+        let format = dated_format(hook);
+        let input = source(r"\message{ready}", "");
+        let (_, bytes) = capture(&format, &input, old);
+        assert!(load(&bytes, &format, &input, now).is_err(), "{hook}");
+    }
+    let format = dated_format("");
+    for prefix in [
+        r"\message{\pdfcreationdate}",
+        r"\let\other\c_sys_timestamp_str",
+        r"\edef\other{\c_sys_timestamp_str}",
+        r"\ifx\c_sys_timestamp_str\relax\count4=1 \fi",
+        r"\def\c_sys_timestamp_str{new}",
+    ] {
+        let input = source(&format!(r"{prefix}\message{{ready}}"), "");
+        let (expected, bytes) = capture(&format, &input, old);
+        assert_eq!(
+            run(load(&bytes, &format, &input, old)
+                .unwrap()
+                .resume(&mut files())),
+            expected
+        );
+        assert!(load(&bytes, &format, &input, now).is_err(), "{prefix}");
     }
 }

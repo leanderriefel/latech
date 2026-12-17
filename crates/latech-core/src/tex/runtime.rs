@@ -945,6 +945,7 @@ impl State {
         w.bool(self.read_creation_date)?;
         if self.read_creation_date {
             w.string(&self.creation_date)?;
+            w.bool(engine.unobserved_startup_date().is_some())?;
         }
         w.u8(self.observed_clock.get())?;
         for (index, initial) in self.job_clock_values() {
@@ -972,6 +973,7 @@ impl State {
 
 pub(super) struct Clock {
     date: bool,
+    pub(super) stored: Option<String>,
     mask: u8,
     values: [i64; 4],
 }
@@ -982,8 +984,14 @@ impl Clock {
         clock: crate::JobClock,
     ) -> Result<Self, String> {
         let date = d.bool()?;
-        if date && d.string_slice()? != clock.pdf_date() {
-            return d.fail("changed creation date");
+        let mut stored = None;
+        if date {
+            let previous = d.string_slice()?;
+            if d.bool()? && previous.len() <= 23 {
+                stored = Some(previous.to_owned());
+            } else if previous != clock.pdf_date() {
+                return d.fail("changed creation date");
+            }
         }
         let mask = d.u8()?;
         if mask > 15 {
@@ -998,13 +1006,24 @@ impl Clock {
                 *value = d.i64()?;
             }
         }
-        Ok(Self { date, mask, values })
+        Ok(Self {
+            date,
+            stored,
+            mask,
+            values,
+        })
     }
 
-    pub(super) fn install(self, engine: &mut TexEngine<'_>, clock: crate::JobClock) {
+    pub(super) fn install(&self, engine: &mut TexEngine<'_>, clock: crate::JobClock) {
         engine.set_job_clock(clock);
         engine.runtime.read_creation_date = self.date;
         engine.runtime.observed_clock.set(self.mask);
         engine.counts.extend((40020..=40023).zip(self.values));
+    }
+}
+
+impl State {
+    pub(super) fn normalize_date(&mut self, clock: crate::JobClock) {
+        self.creation_date = clock.pdf_date();
     }
 }

@@ -38,8 +38,8 @@ cut the median from 7.00 to 5.69 seconds. Each comparison uses two
 Latech releases. The [build driver](docs/SOURCE-PDF.md#preamble-reuse-and-timings)
 can resume a checked preamble within a multi-pass job. Linux builds can
 also [reuse eligible preambles across processes](docs/SOURCE-PDF.md#reuse-preambles-across-native-builds)
-with `LATECH_BUILD_CACHE=1`. The stock kernel reads the creation timestamp,
-so reuse normally requires a fixed clock. Use
+with `LATECH_BUILD_CACHE=1`. Eligible stock LaTeX builds can reuse the
+cache across seconds within the same UTC minute. Use
 `LATECH_TIMINGS=1` to see where time goes.
 
 **Render gallery.** Compare [16 PDFs from four engines](docs/showcase/README.md).

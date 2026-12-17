@@ -38,6 +38,29 @@ impl BibInputs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Timestamp {
+    Unread,
+    Startup([u8; 32]),
+    Exact,
+}
+
+impl Timestamp {
+    pub(super) fn of(engine: &latech_core::TexEngine<'_>) -> Self {
+        if let Some(date) = engine.unobserved_startup_date() {
+            Self::Startup(digest(date.as_bytes()))
+        } else if engine.read_creation_date() {
+            Self::Exact
+        } else {
+            Self::Unread
+        }
+    }
+
+    fn combine(self, other: Self) -> Self {
+        if self == other { self } else { Self::Exact }
+    }
+}
+
 pub(super) struct Cache {
     store: Store,
     checkpoint_store: Option<Store>,
@@ -45,7 +68,7 @@ pub(super) struct Cache {
     history: Record,
     prefix: Option<Observations>,
     timestamp: [u8; 32],
-    needs_timestamp: bool,
+    dependency: Option<Timestamp>,
 }
 
 pub(super) struct Hit<'a> {
@@ -125,7 +148,7 @@ impl Cache {
             history: Record::default(),
             prefix: None,
             timestamp: digest(format!("{clock:?}").as_bytes()),
-            needs_timestamp: false,
+            dependency: None,
         })
     }
 
@@ -144,8 +167,16 @@ impl Cache {
         self.prefix = trace.0.borrow().clone();
     }
 
-    pub fn intermediate(&mut self, trace: Trace, map: &SourceMap, timestamp: bool) -> Option<()> {
-        self.needs_timestamp |= timestamp;
+    pub fn intermediate(
+        &mut self,
+        trace: Trace,
+        map: &SourceMap,
+        timestamp: Timestamp,
+    ) -> Option<()> {
+        self.dependency = Some(
+            self.dependency
+                .map_or(timestamp, |old| old.combine(timestamp)),
+        );
         self.history.bytes(&trace.0.into_inner()?.data.0)?;
         write_files(&mut self.history, &map.generated_files)?;
         write_protections(&mut self.history, map)
@@ -157,7 +188,7 @@ impl Cache {
         trace: Trace,
         passes: &Passes<'_>,
         map: &SourceMap,
-        timestamp: bool,
+        timestamp: Timestamp,
     ) -> Option<()> {
         if count < 2 || map.generated_files.is_empty() {
             return None;
@@ -167,10 +198,15 @@ impl Cache {
         let mut final_set = Record::default();
         write_files(&mut final_set, &map.generated_files)?;
         self.history.content(&final_set.0)?;
-        self.history.raw(if timestamp || self.needs_timestamp {
-            &self.timestamp
-        } else {
+        let dependency = self.dependency?.combine(timestamp);
+        self.history.raw(match &dependency {
+            Timestamp::Startup(date) => date,
+            _ => &[0; 32],
+        })?;
+        self.history.raw(if dependency == Timestamp::Unread {
             &[0; 32]
+        } else {
+            &self.timestamp
         })?;
         self.history.number(count)?;
         self.store.save(&self.history.0)
@@ -192,7 +228,9 @@ impl Cache {
             return None;
         }
         let (data, timestamp) = data.split_last_chunk::<32>()?;
-        if *timestamp != [0; 32] && *timestamp != self.timestamp {
+        let (data, startup) = data.split_last_chunk::<32>()?;
+        let changed = *timestamp != [0; 32] && *timestamp != self.timestamp;
+        if changed && *startup == [0; 32] {
             return None;
         }
         let mut reader = Reader(data);
@@ -240,6 +278,9 @@ impl Cache {
         let execution_started = started.map(|_| Instant::now());
         let restored =
             self.read_checkpoint(config, source, init, clock, &mut fresh, started.is_some());
+        if changed && restored.is_none() {
+            return None;
+        }
         let trace = if let Some((_, _, observations)) = &restored {
             provider = fresh;
             Trace(RefCell::new(Some(observations.clone())))
@@ -265,7 +306,8 @@ impl Cache {
         let mut job = execute_source(&mut engine).ok()?;
         if job.diagnostics != 0
             || engine.read_automatic_seed()
-            || (engine.read_creation_date() && *timestamp != self.timestamp)
+            || (changed && Timestamp::of(&engine) != Timestamp::Startup(*startup))
+            || (*timestamp == [0; 32] && engine.read_creation_date())
         {
             return None;
         }

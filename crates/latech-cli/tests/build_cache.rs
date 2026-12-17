@@ -579,3 +579,83 @@ fn checkpoint_validates_tree_order_limits_and_negative_size_queries() {
     p.check_prefix(&limited, false);
     p.check_prefix(&limited, true);
 }
+
+#[test]
+fn startup_only_date_allows_cross_second_hits_until_a_pass_uses_it() {
+    let p = Project::new();
+    p.write(
+        "init.tex",
+        r"\catcode123=1 \catcode125=2 \catcode95=11
+        \everyjob{\edef\c_sys_timestamp_str{\pdfcreationdate}}\dump",
+    );
+    assert!(
+        p.command()
+            .args(["make-format", "init.tex", "-o", "init.ltf"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let before = r"\message{Warning: \the\year/\the\month/\the\day/\the\time}";
+    p.prefix(before, "");
+    p.run(&[], "Build cache saved");
+    let across_second = || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let result = p.timed(&[]);
+        let log = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{log}");
+        log
+    };
+    let mut log = across_second();
+    if log.contains("Build cache saved") {
+        log = across_second();
+    }
+    assert!(
+        log.contains("Build cache hit, 1 execution") && log.contains("Preamble cache hit"),
+        "{log}"
+    );
+    p.prefix(
+        before,
+        r"\message{Warning: \c_sys_timestamp_str/\pdfcreationdate}",
+    );
+    p.run(&[], "Build cache saved");
+    log = across_second();
+    if !log.contains("Preamble cache hit") {
+        log = across_second();
+    }
+    assert!(
+        log.contains("Preamble cache hit") && log.contains("Pass 2 execution"),
+        "{log}"
+    );
+    let dates: Vec<_> = log.split("D:").skip(1).map(|date| &date[..15]).collect();
+    assert!(
+        dates.len() >= 2 && dates.iter().all(|d| *d == dates[0]),
+        "{log}"
+    );
+    p.prefix(
+        r"\edef\other{\c_sys_timestamp_str}",
+        r"\message{Warning: \other}",
+    );
+    p.run(&[], "Build cache saved");
+    log = across_second();
+    assert!(
+        !log.contains("Preamble cache hit") && log.contains("Pass 2 execution"),
+        "{log}"
+    );
+    p.prefix(
+        before,
+        r"\openin0=main.aux
+        \ifeof0\message{Warning: first pass \c_sys_timestamp_str}\fi
+        \closein0",
+    );
+    p.run(&[], "Build cache saved");
+    log = across_second();
+    assert!(log.contains("Pass 2 execution"), "{log}");
+    p.prefix(r"\message{\the\randomseed}\setrandomseed 4", "");
+    let result = p.timed(&[]);
+    let log = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success() && !log.contains("cache saved") && log.contains("Pass 2 execution"),
+        "{log}"
+    );
+}

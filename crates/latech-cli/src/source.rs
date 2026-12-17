@@ -738,6 +738,9 @@ fn run_job(
                 engine.set_job_clock(clock);
             }
             engine.enable_source_typesetting()?;
+            if cache.is_some() {
+                engine.watch_startup_date();
+            }
             if let Some(offset) = checkpoint {
                 engine.capture_preamble_at(offset, |point| {
                     if let Some(cache) = &mut cache {
@@ -773,7 +776,7 @@ fn run_job(
             );
         }
         let repeatable = !engine.read_automatic_seed();
-        let timestamp = engine.read_creation_date();
+        let timestamp = auxiliary_cache::Timestamp::of(&engine);
         if let Some(init) = &initialized {
             job.diagnostics += init.diagnostics;
             if number == 1 {

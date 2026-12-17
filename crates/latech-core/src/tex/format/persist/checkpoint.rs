@@ -6,7 +6,7 @@ use crate::{JobClock, TexLogMessage, TexPreamble, TraceNote};
 use std::collections::HashSet;
 
 const MAGIC: &[u8; 8] = b"LTCHK\0\r\n";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const PROFILE: u32 = 1;
 const LIMIT: usize = 96 * 1024 * 1024;
 
@@ -448,9 +448,25 @@ impl TexPreamble {
         s.pdf_input_budget
             .restore_checkpoint([d.usize()?, d.usize()?, d.usize()?, d.usize()?])?;
         d.finish()?;
-        s.source_map = d.source_map;
+        s.source_map = std::mem::take(&mut d.source_map);
+        drop(d);
         if !s.checkpoint_ready() {
             return Err("invalid restored state".into());
+        }
+        if let Some(previous) = observed.stored {
+            let current = clock.pdf_date();
+            if previous != current {
+                let old = earlier_clock(clock, &previous).ok_or("changed creation date")?;
+                let mut before = startup(format, source, old, token_budget)?;
+                let mut after = startup(format, source, clock, token_budget)?;
+                before.0.bindings.omit_shared_pages(&mut after.0.bindings);
+                if before.checkpoint_bytes(format)? != after.checkpoint_bytes(format)? {
+                    return Err("changed startup state".into());
+                }
+            }
+            let id = refresh_date(&mut s, &previous, &current).ok_or("invalid timestamp macro")?;
+            s.bindings.watch(id);
+            s.runtime.stored_date = Some(previous);
         }
         Ok(Self(Box::new(s)))
     }
@@ -502,4 +518,106 @@ fn read_error(d: &mut Decoder<'_>) -> Result<CompileError, String> {
         message,
         notes,
     })
+}
+
+fn earlier_clock(clock: JobClock, previous: &str) -> Option<JobClock> {
+    let second = previous.get(14..16)?.parse().ok()?;
+    let old = clock.with_seconds_and_offset(second, 0).ok()?;
+    (old.pdf_date() == previous && clock.pdf_date().ends_with('Z')).then_some(old)
+}
+
+fn refresh_date(engine: &mut TexEngine<'_>, previous: &str, current: &str) -> Option<u32> {
+    let id = *engine.name_ids.get("c_sys_timestamp_str")?;
+    let key = Key::Control(id);
+    let Meaning::Macro(mut definition) = engine.bindings.remove(&key)? else {
+        return None;
+    };
+    let value = Rc::get_mut(&mut definition)?;
+    if value.params != 0
+        || !value.prefix.is_empty()
+        || value.body.len() != previous.len()
+        || current.len() != previous.len()
+    {
+        return None;
+    }
+    for (item, (old, new)) in Rc::get_mut(&mut value.body)?
+        .iter_mut()
+        .zip(previous.chars().zip(current.chars()))
+    {
+        let BodyItem::Token(token) = item else {
+            return None;
+        };
+        if token.kind != TexTokenKind::Character(old, CatCode::Other) {
+            return None;
+        }
+        token.kind = TexTokenKind::Character(new, CatCode::Other);
+    }
+    engine.bindings.insert(key, Meaning::Macro(definition));
+    Some(id)
+}
+
+struct NoStartupInputs(std::cell::Cell<bool>);
+
+impl InputProvider for NoStartupInputs {
+    fn load(&mut self, _: &str, _: &str) -> Result<crate::InputSource, String> {
+        self.0.set(true);
+        Err("startup input".into())
+    }
+    fn load_binary(&mut self, _: &str, _: &str) -> Result<crate::BinaryInputSource, String> {
+        self.0.set(true);
+        Err("startup binary".into())
+    }
+    fn output_path(&mut self, _: &str, _: &str) -> Result<String, String> {
+        self.0.set(true);
+        Err("startup output".into())
+    }
+    fn managed_output(&mut self, _: &str) -> Result<bool, String> {
+        self.0.set(true);
+        Err("startup output".into())
+    }
+    fn managed_output_path(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
+        self.0.set(true);
+        Err("startup output".into())
+    }
+    fn same_output_identity(&self, _: &str, _: &str) -> bool {
+        self.0.set(true);
+        false
+    }
+}
+
+fn startup(
+    format: &TexFormat,
+    source: &InputSnapshot,
+    clock: JobClock,
+    budget: usize,
+) -> Result<TexPreamble, String> {
+    let mut host = NoStartupInputs(false.into());
+    let mut job = format
+        .start_job_with_source(source.clone(), &mut host)
+        .map_err(|e| e.message)?;
+    job.set_job_clock(clock);
+    job.set_execution_token_budget(budget.min(16384))?;
+    job.enable_source_typesetting().map_err(|e| e.message)?;
+    job.runtime.startup = runtime::Startup::Probe;
+    if job.next().map_err(|e| e.message)?.is_some()
+        || job.runtime.startup != runtime::Startup::Inactive
+        || job.cursor != 0
+        || !job.read_creation_date()
+    {
+        return Err("unsupported startup boundary".into());
+    }
+    // With no pending page work or lookahead, the next raw scan clears this frame.
+    job.diagnostic_frame = None;
+    let canonical = clock.with_seconds_and_offset(0, 0)?;
+    refresh_date(&mut job, &clock.pdf_date(), &canonical.pdf_date())
+        .ok_or("unsupported startup date")?;
+    job.runtime.normalize_date(canonical);
+    let state = PreamblePoint(&job)
+        .capture()
+        .ok_or("unsupported startup state")?;
+    drop(job);
+    if host.0.get() {
+        return Err("startup accessed host".into());
+    }
+    Ok(state)
 }

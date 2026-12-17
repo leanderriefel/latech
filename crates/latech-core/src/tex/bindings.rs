@@ -115,6 +115,19 @@ impl Bindings {
         Ok(bindings)
     }
 
+    // Only for comparing two disposable startups. Identical immutable pages
+    // inherited from the format cannot distinguish the two continuations.
+    pub(super) fn omit_shared_pages(&mut self, other: &mut Self) {
+        for (left, right) in self.controls.iter_mut().zip(&mut other.controls) {
+            if let (Some(a), Some(b)) = (&*left, &*right)
+                && Rc::ptr_eq(a, b)
+            {
+                *left = None;
+                *right = None;
+            }
+        }
+    }
+
     pub(super) fn watch(&self, id: u32) {
         self.watched.set(std::num::NonZeroU32::new(id));
     }

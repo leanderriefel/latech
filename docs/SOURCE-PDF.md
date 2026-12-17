@@ -97,7 +97,7 @@ Default builds keep project state in memory.
 
 A checkpoint resumes the existing job. It preserves pending notices, deferred
 writes, document hooks, source origins, consumed tokens and other work limits.
-It never replays `\everyjob`. The current main source occupies its original
+The resumed job skips `\everyjob`. The current main source occupies its original
 file slot. Latech compares the exact prefix through the physical line at the
 saved cursor, then adjusts all later source addresses for changes in body
 length. A body edit on the same line as the checkpoint can force a miss.
@@ -106,10 +106,15 @@ Each hit checks the format identity, engine version, options, roots and tree
 order, then repeats the prefix's input requests against a fresh provider.
 Clock registers that the preamble neither reads nor assigns receive fresh
 values. A read or assignment requires that register's initial value to match.
-Reading the creation date requires an exact timestamp match, including seconds.
-The stock kernel does this in ordinary jobs. With a running clock a later
-build usually pays the cost of a new capture without a hit. Automatic random
-reads prevent capture. Explicit random sequences resume at the saved draw.
+The stock LaTeX kernel stores the creation date in `\c_sys_timestamp_str`
+during `\everyjob`. If only the UTC seconds changed, Latech runs startup
+in isolation at both timestamps. It checks that the two states agree after
+normalizing the clock and the literal date in that one macro. A hit updates
+the saved macro and preserves its token origins. Host file access during
+startup, any later use or redefinition of the macro before the checkpoint,
+or another creation date read requires an exact timestamp match. The body
+can use the refreshed timestamp. Automatic random reads prevent capture.
+Explicit random sequences resume at the saved draw.
 
 Open groups, active macro or file frames, open streams, earlier generated
 files, raster images, PDF forms and unfinished output operations can make
@@ -140,11 +145,11 @@ execution fails, Latech starts again with the original inputs. The cache
 never publishes intermediate files. The reported pass count and
 `--max-passes` use the ordinary build's convergence count.
 
-The cache requires the same UTC date and minute. If TeX reads
-`\pdfcreationdate` or `\creationdate`, the second must also match.
-The stock LaTeX kernel can read this timestamp in `\everyjob`, even if
-the document displays no date. Such builds usually miss with a running
-clock. Reading an automatic random seed disables reuse.
+The cache requires the same UTC date and minute. Reuse across seconds
+after a startup date read requires a verified preamble checkpoint from
+the same startup. If any pass reads `\pdfcreationdate` or `\creationdate`
+after startup, or consults the stored timestamp, the second must also
+match. Reading an automatic random seed disables reuse.
 
 Use `LATECH_TIMINGS=1` to see validation time and actual execution count.
 An empty `LATECH_CACHE_DIR` disables the cache. Latech also bypasses it
