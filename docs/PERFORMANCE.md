@@ -6,6 +6,23 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native BibTeX style execution on 2026-12-17
+
+The native BibTeX interpreter now borrows compiled style functions and source
+locations, avoids redundant symbol allocations and inlines stack operations
+in optimized builds. The accepted change is `8384380`, merged as `6f8c887`.
+
+On large 2,750-entry databases, alternating release pairs measured plain style
+121.14→105.96 ms (28/33 wins), abbrv 115.53→103.68 ms (26/33) and unsrt
+84.38→74.11 ms (29/33), roughly 10–12% faster. Small-document bibliography
+stage 8.687→8.649 ms was near noise, research-paper bibliography
+1.150→1.131 ms (4/7), and full-build wall results remained inconclusive
+(research-paper 1909.5→1900.7 ms 3/7; 110-entry document 414.4→433.9 ms 4/9)
+because TeX execution dominates and the two bibliography calls are ~0.06% of
+the three-pass paper. All 705 differential jobs matched including failures,
+AUX/BBL/BLG/PDF/stdout/stderr hashes matched, and 12 rendered pages matched
+text/pixels at 72/144 dpi. Workspace tests and conformance checks passed.
+
 ## Native LSP semantic span reuse and symbol lookup index on 2026-12-17
 
 Semantic-token deltas now reuse verified token spans and layout metadata up
