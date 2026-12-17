@@ -147,7 +147,8 @@ export function checkPathAvailable(files, path, current) {
   for (const existing of files.keys()) {
     if (existing === current) continue;
     if (existing === path) throw new Error("A file already uses this path.");
-    if (existing.startsWith(path + "/") || path.startsWith(existing + "/")) {
+    if ((existing[path.length] === "/" && existing.startsWith(path)) ||
+        (path[existing.length] === "/" && path.startsWith(existing))) {
       throw new Error("A file and a folder cannot use the same path.");
     }
   }

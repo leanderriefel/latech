@@ -23,13 +23,18 @@ const paths = {
   book: '<path d="M12 6v14m0-14c-2-2-5-2-9-2v14c4 0 7 0 9 2m0-14c2-2 5-2 9-2v14c-4 0-7 0-9 2"/>',
 };
 
+const templates = new Map();
+
 export function icon(name) {
+  const template = templates.get(name);
+  if (template) return template.cloneNode(true);
   const graphic = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   graphic.setAttribute("viewBox", "0 0 24 24");
   graphic.setAttribute("aria-hidden", "true");
   graphic.setAttribute("focusable", "false");
   graphic.classList.add("icon");
   graphic.innerHTML = paths[name];
+  if (Object.hasOwn(paths, name)) templates.set(name, graphic.cloneNode(true));
   return graphic;
 }
 

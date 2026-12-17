@@ -33,6 +33,7 @@ try {
   project = await openProject(examples[0].id);
 }
 const collapsedFolders = new Set();
+const treeButtons = new Map();
 const referenceSummaries = new Map();
 let workerModule;
 let engine;
@@ -248,9 +249,11 @@ function openFile(path, focus) {
   if (!project.files.has(path)) return;
   setPane("source");
   if (project.active !== path) {
+    treeButtons.get(project.active)?.removeAttribute("aria-current");
     project.active = path;
+    treeButtons.get(path)?.setAttribute("aria-current", "true");
     if (!project.tabs.includes(path)) project.tabs.push(path);
-    renderProject();
+    renderActiveFile();
     scheduleAnalysis();
     storeProject();
   }
@@ -326,7 +329,7 @@ function treeFile({path, name}) {
     select.addEventListener("click", () => download(path, new Blob([figure])));
   } else {
     select.append(fileIcon(path));
-    if (path === project.active) select.setAttribute("aria-current", "true");
+    treeButtons.set(path, select);
     select.addEventListener("click", () => openFile(path, true));
   }
   select.append(textNode("span", name, "tree-name"));
@@ -370,19 +373,25 @@ function treeList(tree, parent = "") {
 function renderTree() {
   const entries = new Map([...project.files, ...project.figures]);
   byId("file-count").textContent = entries.size + (entries.size === 1 ? " file" : " files");
+  treeButtons.clear();
   byId("file-tree").replaceChildren(treeList(fileTree(entries)));
+  treeButtons.get(project.active)?.setAttribute("aria-current", "true");
 }
 
 function renderProject() {
   byId("project-name").textContent = project.name;
   renderTree();
-  byId("active-path").textContent = project.active;
-  byId("active-path").title = project.active;
   byId("delete-file").disabled = project.files.size < 2;
   const options = Array.from(project.files.keys()).sort().map(path => new Option(path, path));
   rootSelect.replaceChildren(...options);
   rootSelect.value = project.root;
   profileSelect.value = project.profile;
+  renderActiveFile();
+}
+
+function renderActiveFile() {
+  byId("active-path").textContent = project.active;
+  byId("active-path").title = project.active;
   editor.open(project.active, project.files.get(project.active));
   renderTabs();
 }

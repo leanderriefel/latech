@@ -1,5 +1,5 @@
 // This colors visible source. The raw analyzer and execution tokenizer live in Rust.
-const visibleToken = /\\(?:[a-zA-Z@]+|[^\n])|%[^\n]*|\$\$?|[{}]/g;
+const visibleToken = /(\\(?:[a-zA-Z@]+|[^\n])|%[^\n]*|\$\$?|[{}])/;
 const directives = new Set(["\\documentclass", "\\usepackage", "\\begin", "\\end", "\\input", "\\include"]);
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -11,23 +11,42 @@ function colorClass(token) {
   return "group";
 }
 
-function displaySource(view, text) {
-  if (text.length > 100_000) {
-    view.textContent = text;
-    return;
+function displaySource(view, text, previous) {
+  // Captured tokens occupy odd slots. Even slots hold the uncolored text between them.
+  const parts = text.length > 100_000 ? [text] : text.split(visibleToken);
+  let first = 0;
+  let start = view.firstChild;
+  while (first < parts.length && parts[first] === previous[first]) {
+    if (parts[first]) start = start.nextSibling;
+    first++;
+  }
+  let last = parts.length;
+  let oldLast = previous.length;
+  let after = null;
+  while (last > first && oldLast > first && parts[last - 1] === previous[oldLast - 1]) {
+    last--;
+    oldLast--;
+    if (parts[last]) after = after ? after.previousSibling : view.lastChild;
+  }
+  while (start !== after) {
+    const next = start.nextSibling;
+    start.remove();
+    start = next;
   }
   const fragment = document.createDocumentFragment();
-  let end = 0;
-  for (const match of text.matchAll(visibleToken)) {
-    if (match.index > end) fragment.append(text.slice(end, match.index));
-    const token = document.createElement("span");
-    token.className = "tok-" + colorClass(match[0]);
-    token.textContent = match[0];
-    fragment.append(token);
-    end = match.index + match[0].length;
+  for (let index = first; index < last; index++) {
+    if (!parts[index]) continue;
+    if (index % 2 === 0) {
+      fragment.append(parts[index]);
+    } else {
+      const token = document.createElement("span");
+      token.className = "tok-" + colorClass(parts[index]);
+      token.textContent = parts[index];
+      fragment.append(token);
+    }
   }
-  if (end < text.length) fragment.append(text.slice(end));
-  view.replaceChildren(fragment);
+  view.insertBefore(fragment, after);
+  return parts;
 }
 
 function findLine(starts, offset) {
@@ -53,6 +72,7 @@ export function attachEditor(onChange) {
   let starts = [0];
   let animation = 0;
   let needsHighlight = true;
+  let highlighted = [];
   let gutterRange = "";
 
   function indexSource() {
@@ -69,7 +89,7 @@ export function attachEditor(onChange) {
     animation = requestAnimationFrame(() => {
       animation = 0;
       if (needsHighlight) {
-        displaySource(highlight, source.value);
+        highlighted = displaySource(highlight, source.value, highlighted);
         needsHighlight = false;
       }
       const {lineHeight, paddingTop} = getComputedStyle(source);
