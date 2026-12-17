@@ -4059,3 +4059,27 @@ only noise. The merged tree passed formatting, strict workspace Clippy, all 318
 workspace tests, release CLI build, WASM/TypeScript build, 12/12 frontend
 contracts, strict smoke conformance (4 compatible passed, 1 expected rejection)
 and the 26-test conformance verifier (1 skipped).
+
+## LSP per-request bindings and span shifts verification, 2026-12-17
+
+The per-request binding model was checked by a new project test over ten
+include-order cases covering duplicate definitions, definitions before, after
+and between inclusions, nested includes, same-file definitions and duplicate
+definitions in one file; it asserted identical definition, completion label and
+reference visibility. A randomized include-graph differential compared 150
+seeds / 100,002 response bodies per binary across hover, completion,
+definition, references and rename, and the project differential compared
+4,379 bodies per binary; both had zero differences. The 13 focused LSP
+scripts (cancellation, stale versions, boundary/overflow output, invalid
+batches, ranged edits, multi-file, history, varied history, project diff and
+include graph) passed byte-for-byte. The merged binary also matched 13,344
+include-graph bodies and 1,609 project-edit bodies in a spot run.
+
+Snapshot tests compare relocated node and symbol spans against a fresh parse
+for every preserved edit; the shift mapping returns `PreservedSyntax` and the
+LSP relocates region indexes and symbol bounds from it. The final tree passed
+formatting, strict workspace Clippy, workspace tests, release CLI/LSP builds,
+release WASM and TypeScript builds, 12/12 frontend contracts, strict smoke
+conformance (4 compatible passed, 1 expected rejection) and the 26-test
+conformance verifier (1 skipped). The near-32 MB stress case was not run
+because the baseline previously exceeded available memory.

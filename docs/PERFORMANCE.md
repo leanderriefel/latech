@@ -6,6 +6,49 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP per-request project bindings and span-shift relocation on 2026-12-17
+
+The language server no longer builds full declaration and reading-order symbol
+indexes on the first request after an edit. Project bindings are resolved per
+request by scanning the component's stored declarations for the requested
+names, deriving cross-file visibility from include positions alone, sharing
+candidate and reading-limit work within one request, and canonicalizing the
+requested path once. When an edit preserves token and node indexes, the syntax
+snapshot now returns a `PreservedSyntax` shift mapping; nodes, syntax regions
+and symbol lookup bounds move with the edit, and only nodes reaching past the
+first changed token are revisited. The accepted commits are `638d3a3` and
+`e2c891f`, merged as `9084508` and `29a3696`.
+
+Alternating pinned release pairs against `a16ff66` measured first requests
+after an edit: large completion 0.342→0.225 ms (7/7, -34%), large hover
+0.311→0.157 ms (7/7, -50%), kernel hover 0.260→0.158 ms (5/5, -39%), paper
+section hover 0.634→0.581 ms (5/5, -8%), paper hover 1.175→0.620 ms (5/5,
+-47%), paper definition 1.002→0.470 ms (5/5, -53%), 61-file hover
+3.398→1.517 ms (7/7, -55%), 61-file completion 5.141→1.520 ms (7/7, -32%) and
+61-file references 3.971→1.778 ms (7/7, -55%). Edit-to-diagnostics improved
+on large 3.251→2.350 ms (7/7, -28%), Unicode 2.032→1.285 ms (7/7, -37%),
+research paper 2.965→2.300 ms (5/5, -22%), long lines 0.654→0.578 ms (6/7,
+-12%) and kernel 38.318→36.747 ms (5/5, -4%); dense, warnings and AMS edits
+were neutral. Some single-sample rows were noisy (for example long/Unicode
+semantic-token delta and selection ranges), while a 20-edit sequence showed
+the Unicode delta faster in 9/9 pairs; selection ranges were not resampled.
+On a project over the 8 MiB limit, peak memory stayed 752→710 MB with equal
+response bodies. A separate 3-pair check on the merged binary reproduced the
+first-use gains (large hover -50%, paper hover -48%, paper definition -45%)
+and 20–28% edit-to-diagnostics reductions.
+
+Response bodies matched the baseline byte-for-byte across all 13 focused
+scripts, including cancellation, UTF-16, limits, history and project
+differentials: 100,002 bodies from random include graphs and 4,379 bodies from
+project edits matched, and an additional merged-binary spot run matched 13,344
+include-graph bodies and 1,609 project-edit bodies. Formatting, strict Clippy,
+workspace tests, 12/12 frontend contracts, release/WASM/TypeScript builds,
+strict smoke and the conformance verifier passed. Limits: kernel edits still
+reparse the whole file (~37 ms); repeated requests in multi-file projects are
+mostly unchanged because disk refresh dominates; the near-32 MB stress case
+was not run (baseline previously exceeded available memory); the baseline's
+gap resolving `\newcommand` from included files was left unchanged.
+
 ## Default build repeated-pass elimination on 2026-12-17
 
 Default `latech build` jobs with up-to-date auxiliary files now render pass 1
