@@ -98,23 +98,38 @@ const enum CommandKind {
   Expansion,
 }
 
-type TableEnvironment = readonly [layout: TableLayout, opening?: string, closing?: string];
+type TableEnvironment = { layout: TableLayout; cellStyle: MathStyle; prefix: string; suffix: string };
+
+function tableEnvironment(
+  layout: TableLayout, cellStyle: MathStyle, opening = "", closing = "",
+): TableEnvironment {
+  const small = cellStyle === MathStyle.Script;
+  const display = cellStyle === MathStyle.Display;
+  const tableStyle = layout === TableLayout.AlignedAt ? ' style="border-collapse:collapse"' :
+    layout === TableLayout.Array ? ' style="border-spacing:0"' : small ? ' style="border-spacing:0 0.1em"' : "";
+  const table = '<mtable scriptlevel="' + (small ? 1 : 0) + '" displaystyle="' + display + '"' + tableStyle + ">";
+  const prefix = opening ? "<mrow>" + fence(opening, "prefix") + table : table;
+  const suffix = opening ? "</mtable>" + fence(closing, "postfix") + "</mrow>" : "</mtable>";
+  return { layout, cellStyle, prefix, suffix };
+}
 
 const tableEnvironments = new Map<string, TableEnvironment>([
-  ["cases", [TableLayout.Cases, "{"]],
-  ["aligned", [TableLayout.Aligned]],
-  ["alignedat", [TableLayout.AlignedAt]],
-  ["gathered", [TableLayout.Gathered]],
-  ["array", [TableLayout.Array]],
-  ["darray", [TableLayout.Array]],
+  ["cases", tableEnvironment(TableLayout.Cases, MathStyle.Text, "{")],
+  ["aligned", tableEnvironment(TableLayout.Aligned, MathStyle.Display)],
+  ["alignedat", tableEnvironment(TableLayout.AlignedAt, MathStyle.Display)],
+  ["gathered", tableEnvironment(TableLayout.Gathered, MathStyle.Display)],
+  ["array", tableEnvironment(TableLayout.Array, MathStyle.Text)],
+  ["darray", tableEnvironment(TableLayout.Array, MathStyle.Display)],
 ]);
 
 for (const [prefix, opening, closing] of [
   ["", "", ""], ["p", "(", ")"], ["b", "[", "]"], ["B", "{", "}"], ["v", "∣", "∣"], ["V", "∥", "∥"],
 ] satisfies [string, string, string][]) {
+  const matrix = tableEnvironment(TableLayout.Matrix, MathStyle.Text, opening, closing);
+  const small = tableEnvironment(TableLayout.SmallMatrix, MathStyle.Script, opening, closing);
   for (const suffix of ["", "*"]) {
-    tableEnvironments.set(prefix + "matrix" + suffix, [TableLayout.Matrix, opening, closing]);
-    tableEnvironments.set(prefix + "smallmatrix" + suffix, [TableLayout.SmallMatrix, opening, closing]);
+    tableEnvironments.set(prefix + "matrix" + suffix, matrix);
+    tableEnvironments.set(prefix + "smallmatrix" + suffix, small);
   }
 }
 
@@ -144,6 +159,16 @@ const rulePointsPerUnit = new Map([
   ["ex", 4.31], ["mu", 10 / 18], ["px", 72.27 / 72], ["sp", 1 / 65536],
   ["dd", 1238 / 1157], ["cc", 14856 / 1157], ["nd", 685 / 642], ["nc", 1370 / 107],
 ]);
+
+function scriptTags(spacing: string) {
+  return {
+    sup: "<msup" + spacing + ">", sub: "<msub" + spacing + ">", both: "<msubsup" + spacing + ">",
+    over: "<mover" + spacing + ">", under: "<munder" + spacing + ">", limits: "<munderover" + spacing + ">",
+  };
+}
+
+const plainScripts = scriptTags("");
+const functionScripts = scriptTags(' style="margin-inline:0.166667em"');
 
 type LimitPlacement = "side" | "movable" | "fixed";
 
@@ -722,15 +747,6 @@ class MacroExpander {
 
   private matches(delimiter: readonly MacroToken[]): boolean {
     const length = delimiter.length;
-    if (length === 0) return true;
-    if (length === 1) {
-      const next = this.pending[this.pending.length - 1];
-      if (!next) return false;
-      this.charge(next.text.length, next.position);
-      if (next.text !== delimiter[0]!.text) return false;
-      this.pending.pop();
-      return true;
-    }
     for (let i = 0; i < length; i++) {
       const next = this.pending[this.pending.length - 1 - i];
       if (!next) return false;
@@ -745,9 +761,17 @@ class MacroExpander {
     const argument: MacroToken[] = [];
     let depth = 0;
     let units = 0;
-    while (depth || !this.matches(delimiter)) {
+    const single = delimiter.length === 1 ? delimiter[0]!.text : undefined;
+    for (;;) {
+      if (!depth && single === undefined && this.matches(delimiter)) break;
       const token = this.take();
-      if (depth === 0) units++;
+      if (depth === 0) {
+        if (single !== undefined) {
+          this.charge(token.text.length, token.position);
+          if (token.text === single) break;
+        }
+        units++;
+      }
       if (token.text === "{") {
         if (++depth > MAX_DEPTH) {
           throw new ParseError("Macro argument nesting exceeds " + MAX_DEPTH, token.position);
@@ -1450,19 +1474,19 @@ class Parser {
       placement = style === MathStyle.Display ? "fixed" : "side";
     }
     const base = argumentMarkup(atom);
-    const spacing = op?.kind === "function" ? ' style="margin-inline:0.166667em"' : "";
+    const tags = op?.kind === "function" ? functionScripts : plainScripts;
     if (placement === "side") {
-      if (sub === undefined) return "<msup" + spacing + ">" + base + sup + "</msup>";
-      if (sup === undefined) return "<msub" + spacing + ">" + base + sub + "</msub>";
-      return "<msubsup" + spacing + ">" + base + sub + sup + "</msubsup>";
+      if (sub === undefined) return tags.sup + base + sup + "</msup>";
+      if (sup === undefined) return tags.sub + base + sub + "</msub>";
+      return tags.both + base + sub + sup + "</msubsup>";
     }
     if (sub === undefined) {
-      return (fixedMark ? '<mover accent="false">' : "<mover" + spacing + ">") + base + sup + "</mover>";
+      return (fixedMark ? '<mover accent="false">' : tags.over) + base + sup + "</mover>";
     }
     if (sup === undefined) {
-      return (fixedMark ? '<munder accentunder="false">' : "<munder" + spacing + ">") + base + sub + "</munder>";
+      return (fixedMark ? '<munder accentunder="false">' : tags.under) + base + sub + "</munder>";
     }
-    const opening = fixedMark ? '<munderover accent="false" accentunder="false">' : "<munderover" + spacing + ">";
+    const opening = fixedMark ? '<munderover accent="false" accentunder="false">' : tags.limits;
     return opening + base + sub + sup + "</munderover>";
   }
 
@@ -1740,7 +1764,7 @@ class Parser {
     return delimiter;
   }
 
-  private readEnvironmentName(): string {
+  private readEnvironmentName(expected?: string): string {
     if (this.skipSpace() !== Code.OpenBrace) {
       throw new ParseError("Expected a braced environment name", this.position);
     }
@@ -1748,6 +1772,11 @@ class Parser {
     const { source } = this;
     const length = source.length;
     let position = this.position;
+    if (expected && source.startsWith(expected, position) &&
+      source.charCodeAt(position + expected.length) === Code.CloseBrace) {
+      this.position = position + expected.length + 1;
+      return expected;
+    }
     let name = "";
     let segment = position;
     while (position < length) {
@@ -1781,7 +1810,7 @@ class Parser {
     const environment = tableEnvironments.get(name);
     if (!environment) throw new ParseError("Unsupported environment " + JSON.stringify(shortName(name)), start);
 
-    const [layout, opening = "", closing = ""] = environment;
+    const { layout, cellStyle } = environment;
     const { source } = this;
     const alignedAt = layout === TableLayout.AlignedAt;
     const gathered = layout === TableLayout.Gathered;
@@ -1789,8 +1818,6 @@ class Parser {
     const array = layout === TableLayout.Array;
     const matrix = layout === TableLayout.Matrix;
     const small = layout === TableLayout.SmallMatrix;
-    const display = aligned || name === "darray";
-    const cellStyle = small ? MathStyle.Script : display ? MathStyle.Display : MathStyle.Text;
     let matrixStyle = "";
     if (name.endsWith("*")) {
       let alignment: Alignment = "c";
@@ -1822,6 +1849,7 @@ class Parser {
     let width = 0;
     const cells: TableCell[] = [];
     let column = 0;
+    let cellCount = 0;
     for (;;) {
       let spanning = false;
       if (array || matrix) {
@@ -1833,18 +1861,22 @@ class Parser {
             source.charCodeAt(this.position + 1) === 109 && this.atControl("multicolumn");
         }
       }
-      const cell = spanning ? this.readSpanningCell(maxColumns - column, depth, cellStyle) : {
-        body: this.readList(End.Cell, depth, !array && roman, cellStyle),
-        style: columns?.[column] ?? matrixStyle,
-        span: 1,
-      };
-      if (spanning && matrix && !strut) cell.body = TABLE_ROW_STRUT + row(cell.body);
+      let cell = cells[cellCount];
+      if (spanning) {
+        cell = this.readSpanningCell(maxColumns - column, depth, cellStyle);
+        if (matrix && !strut) cell.body = TABLE_ROW_STRUT + row(cell.body);
+      } else {
+        cell ??= { body: "", style: "", span: 1 };
+        cell.body = this.readList(End.Cell, depth, !array && roman, cellStyle);
+        cell.style = columns?.[column] ?? matrixStyle;
+        cell.span = 1;
+      }
       const separator = this.position;
       const code = source.charCodeAt(separator);
       if (separator >= source.length) throw new ParseError("Expected \\end{" + name + "}", separator);
       const nextColumn = column + cell.span;
       const hasCell = column > 0 || cell.body || spanning;
-      cells.push(cell);
+      cells[cellCount++] = cell;
       if (code === Code.Ampersand) {
         if (nextColumn >= maxColumns) {
           const message = layout === TableLayout.Cases
@@ -1868,7 +1900,7 @@ class Parser {
       }
       if ((!closesTable && !crcr) || hasCell || (!rows.length && layout === TableLayout.Aligned)) {
         let markup = alignedAt && rows.length ? '<mtr style="border-top:0.3em solid transparent">' : "<mtr>";
-        for (let i = 0; i < cells.length; i++) {
+        for (let i = 0; i < cellCount; i++) {
           const cell = cells[i]!;
           if (!spacing && !cell.style && cell.span === 1) {
             if (layout === TableLayout.Matrix || layout === TableLayout.Gathered) {
@@ -1886,28 +1918,25 @@ class Parser {
         width = Math.max(width, nextColumn);
       }
       if (closesTable) {
-        const closingName = this.readEnvironmentName();
+        const closingName = this.readEnvironmentName(name);
         if (closingName !== name) {
           throw new ParseError("Expected \\end{" + name + "}, got \\end{" +
             shortName(closingName) + "}", separator);
         }
         break;
       }
-      cells.length = 0;
+      cellCount = 0;
       column = 0;
     }
 
     const ruleWidth = columns?.length ?? Math.max(1, width);
     this.remainingTableSlots -= ruleWidth * rows.length;
     if (this.remainingTableSlots < 0) throw new ParseError("Table layout exceeds " + MAX_TABLE_SLOTS + " slots", start);
-    const tableStyle = alignedAt ? ' style="border-collapse:collapse"' :
-      array ? ' style="border-spacing:0"' : small ? ' style="border-spacing:0 0.1em"' : "";
-    let table = '<mtable scriptlevel="' + (small ? 1 : 0) + '" displaystyle="' + display + '"' + tableStyle + ">";
+    let table = environment.prefix;
     for (const entry of rows) {
       table += typeof entry === "string" ? entry : ruleRow(entry, ruleWidth);
     }
-    table += "</mtable>";
-    return opening ? row(fence(opening, "prefix") + table + fence(closing, "postfix")) : table;
+    return table + environment.suffix;
   }
 
   private readSpanningCell(available: number, depth: number, cellStyle: MathStyle): TableCell {

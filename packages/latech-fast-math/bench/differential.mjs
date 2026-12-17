@@ -1,0 +1,96 @@
+import { deepStrictEqual, ok } from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import * as candidate from "../dist/index.js";
+import { workloads } from "./corpus.mjs";
+
+if (!process.argv[2]) throw new Error("Usage: node bench/differential.mjs <frozen-renderer.mjs>");
+const baseline = await import(pathToFileURL(process.argv[2]));
+ok(baseline.renderToString !== candidate.renderToString, "Supply a separate baseline build");
+
+function result(api, source, displayMode) {
+  try {
+    return { mathml: api.renderToString(source, { displayMode }) };
+  } catch (error) {
+    if (!(error instanceof api.ParseError)) throw error;
+    return { name: error.name, message: error.message, position: error.position };
+  }
+}
+
+function* expressions() {
+  for (const { source } of Object.values(workloads).flat()) yield source;
+  for (const size of [32767, 32768, 32769]) {
+    yield "x".padEnd(size);
+    yield "\\text{😀}".padStart(size);
+    yield "\\def\\a{" + "x".repeat(size >> 1) + "}\\a\\a" + (size % 2 ? "+" : "");
+  }
+  for (const depth of [62, 63, 64, 65, 66]) {
+    const group = "{".repeat(depth) + "x" + "}".repeat(depth);
+    yield group;
+    yield "\\def\\a#1{#1}\\a{" + group + "}";
+    yield "x^" + group;
+  }
+  for (const calls of [4095, 4096, 4097]) yield "\\def\\a{}" + "\\a".repeat(calls);
+  for (const size of [28, 29]) yield "\\def\\f#1{\\f{#1}}\\f{" + "x".repeat(size) + "}";
+  for (const columns of [999, 1000, 1001]) {
+    yield "\\begin{matrix}" + "x&".repeat(columns - 1) + "x\\end{matrix}";
+  }
+  for (const rows of [511, 512, 513]) {
+    yield "\\begin{array}{*{512}{c}}" + "x\\\\".repeat(rows) + "\\end{array}";
+  }
+  yield "\\begin{array}{|l|r|c|}\\multicolumn{2}{c}{x}&y\\\\a&b&c\\\\d\\\\e&f\\end{array}";
+  yield "\\renewcommand{\\arraystretch}{1.5}\\begin{pmatrix}a&b\\\\[2pt]c&d\\end{pmatrix}";
+  for (const end of ["matrix", "matrix*", "mat%comment\r\nrix", "matrix%comment\n", "matrix{", ""]) {
+    yield "\\begin{matrix}x\\end {" + end + "}";
+  }
+  for (const op of ["\\sin", "\\lim", "\\sum", "\\overbrace{x}", "\\underbracket{x}"]) {
+    for (const script of ["_i", "^2", "_i^2", "\\limits_i^2", "\\nolimits_i"]) yield op + script;
+  }
+  yield "\\def\\a:#1;{#1}\\a:{x;y};";
+  yield "\\def\\a#1\\stop{#1}\\a{a\\stop b}\\stop";
+  yield "\\def\\a#1ab#2;{#2+#1}\\a{ab}ab{c;};";
+  yield "\\def\\a#1,#2;{#2+#1}\\a{x,y},z;";
+  yield "\\def\\a#1{#1}\\a{\\unknown}";
+  yield "\\newcommand{\\pair}[2][n]{#1+#2}\\pair[{a]b}]{x}";
+  yield "\\def\\f#1{#1}\\def\\g#1#2{#2+#1}\\g{\\f{y}}{\\f{x}}";
+
+  let state = 0x243f6a88;
+  function pick(items) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return items[Math.floor(state * items.length / 2 ** 32)];
+  }
+  const terms = ["x", "1.25", "π", "∞", "\\sum_{k=1}^n", "x_i^2", "a''", "\\text{A \\& β😀}",
+    "\\sqrt{a}", "\\sin^2 x", "\\frac12", "\\text{\ud800}", "\\unknown", "x^^", "}", "{", ""];
+  for (let i = 0; i < 2048; i++) {
+    const a = pick(terms);
+    const b = pick(terms);
+    const gap = pick(["", " ", "%c\r\n", "\t"]);
+    const environment = pick(["pmatrix", "matrix*", "smallmatrix", "aligned", "cases", "gathered"]);
+    yield "\\begin{" + environment + "}" + a + "&" + b + "\\\\" + gap + "c\\end{" + environment + "}";
+    yield "\\def\\a#1{#1^2}\\a" + gap + "{" + a + "}+\\a{" + b + "}";
+    yield "\\newcommand{\\f}[2][x]{#1+#2}\\f[" + a + "]" + gap + "{" + b + "}";
+    yield a + gap + pick(["^", "_", "'", "\\over ", "\\", "\\limits", "+"]) + b;
+  }
+}
+
+const outputs = createHash("sha256");
+const errors = createHash("sha256");
+let rendered = 0;
+let rejected = 0;
+for (const source of expressions()) {
+  for (const displayMode of [false, true]) {
+    const expected = result(baseline, source, displayMode);
+    const actual = result(candidate, source, displayMode);
+    deepStrictEqual(actual, expected, JSON.stringify({
+      source: source.slice(0, 160), length: source.length, displayMode,
+    }));
+    if ("mathml" in actual) {
+      outputs.update(JSON.stringify(actual.mathml) + "\n");
+      rendered++;
+    } else {
+      errors.update(JSON.stringify(actual) + "\n");
+      rejected++;
+    }
+  }
+}
+console.log({ rendered, rejected, mathml: outputs.digest("hex"), errors: errors.digest("hex") });

@@ -268,6 +268,20 @@ Use the separate LaTech compiler for documents and broader TeX execution.
 Native MathML spacing and glyph metrics can vary by browser and installed math
 fonts.
 
+## Compare two Fast Math builds
+
+Before editing the renderer, build the package and copy `dist/index.js` to
+a separate `.mjs` file. Rebuild after the change. From the package directory,
+run the comparison with the saved module.
+
+```sh
+node bench/differential.mjs /path/to/baseline.mjs
+```
+
+The script compares exact MathML or the parse error name, message, and UTF-16
+offset in both display modes. It covers the benchmark corpus, resource limits,
+and deterministic combinations of macros, tables, scripts, and malformed input.
+
 ## Compare MathML in local browsers
 
 Build the package as above. Supply a trusted local KaTeX 0.19.1 package
