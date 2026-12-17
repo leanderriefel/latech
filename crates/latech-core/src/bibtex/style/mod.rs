@@ -144,6 +144,7 @@ struct Machine<'a> {
     messages: Vec<Vec<u8>>,
     steps: usize,
     text_bytes: usize,
+    concat: Vec<u8>,
 }
 
 impl<'a> Machine<'a> {
@@ -179,6 +180,7 @@ impl<'a> Machine<'a> {
             messages: Vec::new(),
             steps: 0,
             text_bytes: 0,
+            concat: Vec::new(),
         }
     }
 
@@ -690,7 +692,8 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn new_text(&mut self, bytes: Vec<u8>, location: &Location) -> ScanResult<()> {
+    fn new_text(&mut self, bytes: impl AsRef<[u8]>, location: &Location) -> ScanResult<()> {
+        let bytes = bytes.as_ref();
         self.charge_text(bytes.len(), location)?;
         self.push(Literal::String(Arc::from(bytes)), location)
     }

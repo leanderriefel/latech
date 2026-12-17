@@ -163,6 +163,7 @@ struct DatabaseReader<'a> {
     macros: HashMap<Vec<u8>, Arc<[u8]>>,
     preambles: Vec<Value>,
     expanded: usize,
+    value_buffer: Vec<u8>,
     stored_fields: usize,
 }
 
@@ -186,6 +187,7 @@ impl<'a> DatabaseReader<'a> {
             macros: HashMap::new(),
             preambles: Vec::new(),
             expanded: 0,
+            value_buffer: Vec::new(),
             stored_fields: 0,
         }
     }
@@ -367,8 +369,9 @@ impl<'a> DatabaseReader<'a> {
         mut source: Option<&mut DatabaseSource<'_>>,
     ) -> ScanResult<Option<Value>> {
         let mut location: Option<Location> = None;
-        let mut bytes = Vec::new();
-        scanner.value_atoms(close, |atom| {
+        let mut bytes = std::mem::take(&mut self.value_buffer);
+        bytes.clear();
+        let parsed = scanner.value_atoms(close, |atom| {
             if store {
                 let part = match &atom {
                     Atom::Text(part) | Atom::Macro(part) => part,
@@ -409,14 +412,16 @@ impl<'a> DatabaseReader<'a> {
                 }
             }
             Ok(())
-        })?;
+        });
+        self.value_buffer = bytes;
+        parsed?;
         let Some(location) = location else {
             return Ok(None);
         };
-        self.expanded += bytes.len();
+        self.expanded += self.value_buffer.len();
         Ok(Some(Value {
             location,
-            bytes: Arc::from(bytes),
+            bytes: Arc::from(self.value_buffer.as_slice()),
         }))
     }
 
@@ -442,6 +447,8 @@ impl<'a> DatabaseReader<'a> {
         text: &[u8],
         location: &Location,
     ) -> ScanResult<()> {
+        let limit = MAX_VALUE_BYTES.min(MAX_EXPANDED_BYTES - self.expanded);
+        output.reserve(text.len().min(limit - output.len()));
         for &byte in text {
             let byte = if white(byte) {
                 if output.last() == Some(&b' ') {
@@ -451,7 +458,9 @@ impl<'a> DatabaseReader<'a> {
             } else {
                 byte
             };
-            self.check_expansion(output.len() + 1, location)?;
+            if output.len() == limit {
+                return self.check_expansion(limit + 1, location);
+            }
             output.push(byte);
         }
         Ok(())

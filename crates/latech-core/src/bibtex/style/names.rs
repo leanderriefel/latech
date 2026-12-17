@@ -22,11 +22,12 @@ impl<'a> Iterator for NameList<'a> {
                 cursor = group_end(value, cursor).0;
                 continue;
             }
-            if cursor > 0
+            if matches!(value[cursor], b'a' | b'A')
+                && cursor > 0
                 && cursor + 3 < value.len()
                 && horizontal_space(value[cursor - 1])
                 && horizontal_space(value[cursor + 3])
-                && value[cursor..cursor + 3].eq_ignore_ascii_case(b"and")
+                && value[cursor + 1..cursor + 3].eq_ignore_ascii_case(b"nd")
             {
                 self.0 = &value[cursor + 3..];
                 return Some(&value[..cursor]);
@@ -71,15 +72,19 @@ impl<'a> Name<'a> {
             return Err(NameSyntaxError::TrailingComma);
         }
         let mut words = Vec::new();
-        let mut commas = Vec::with_capacity(2);
+        let mut first_comma = None;
+        let mut second_comma = None;
         let mut cursor = 0;
         let mut previous_separator = None;
         while let Some(&byte) = value.get(cursor) {
             if byte == b',' {
-                if commas.len() == 2 {
+                if first_comma.is_none() {
+                    first_comma = Some(words.len());
+                } else if second_comma.is_none() {
+                    second_comma = Some(words.len());
+                } else {
                     return Err(NameSyntaxError::TooManyCommas);
                 }
-                commas.push(words.len());
                 previous_separator = Some(b',');
                 cursor += 1;
             } else if separator(byte) {
@@ -104,10 +109,10 @@ impl<'a> Name<'a> {
         }
 
         let words_end = words.len();
-        let last_end = commas.first().copied().unwrap_or(words_end);
-        let junior_end = commas.get(1).copied().unwrap_or(last_end);
+        let last_end = first_comma.unwrap_or(words_end);
+        let junior_end = second_comma.unwrap_or(last_end);
         let before_last = last_end.saturating_sub(1);
-        let (first, von_start, last_start) = if commas.is_empty() {
+        let (first, von_start, last_start) = if first_comma.is_none() {
             if let Some(von) = words[..before_last]
                 .iter()
                 .position(|word| lowercase(word.text))
@@ -202,7 +207,7 @@ pub(super) fn format_name(value: &[u8], index: i32, format: &[u8]) -> Result<Vec
             }
         }
     })?;
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(raw.len().min(64));
     let mut cursor = 0;
     while let Some(&byte) = format.get(cursor) {
         match byte {

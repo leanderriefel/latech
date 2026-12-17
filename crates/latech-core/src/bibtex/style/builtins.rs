@@ -129,10 +129,10 @@ impl Machine<'_> {
                 let right = self.string(location)?;
                 let left = self.string(location)?;
                 self.charge_text(left.len() + right.len(), location)?;
-                let mut value = Vec::with_capacity(left.len() + right.len());
-                value.extend_from_slice(&left);
-                value.extend_from_slice(&right);
-                self.push(Literal::String(Arc::from(value)), location)
+                self.concat.clear();
+                self.concat.extend_from_slice(&left);
+                self.concat.extend_from_slice(&right);
+                self.push(Literal::String(Arc::from(self.concat.as_slice())), location)
             }
             Assign => self.assign(location),
             AddPeriod => {
@@ -223,7 +223,7 @@ impl Machine<'_> {
                     .ok_or_else(|| {
                         Failure::syntax(location.clone(), "BST character code is outside 0..=127")
                     })?;
-                self.new_text(vec![byte], location)
+                self.new_text([byte], location)
             }
             IntToStr => {
                 let value = self.integer(location)?;
@@ -272,7 +272,7 @@ impl Machine<'_> {
                 self.charge(value.len(), location)?;
                 self.new_text(text::purify(&value), location)
             }
-            Quote => self.new_text(vec![b'"'], location),
+            Quote => self.new_text([b'"'], location),
             Skip => Ok(()),
             Stack => {
                 while !self.stack.is_empty() {
@@ -284,7 +284,7 @@ impl Machine<'_> {
                 let length = self.integer(location)?;
                 let start = self.integer(location)?;
                 let value = self.string(location)?;
-                self.new_text(text::substring(&value, start, length).to_vec(), location)
+                self.new_text(text::substring(&value, start, length), location)
             }
             Swap => {
                 let top = self.pop(location)?;
