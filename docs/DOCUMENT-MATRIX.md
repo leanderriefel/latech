@@ -1,0 +1,164 @@
+# Local document and package matrix
+
+`scripts/check-document-matrix.py` runs a bounded local matrix of representative
+LaTeX documents, installed base classes, package examples, native compiler
+documents and deliberate rejections. It compiles each case with an explicit
+release binary, inspects the actual PDF, and compares the output with a local
+reference engine when one is available. It never builds a binary, downloads
+inputs or starts a scheduled or CI job. The matrix is a bounded compatibility
+check, not a complete package ecosystem or journal-template audit.
+
+## Quick local run
+
+Python 3.10+ and PyMuPDF are required for PDF inspection, matching the local
+gallery and benchmark scripts. A release binary must already exist.
+
+```sh
+python scripts/check-document-matrix.py \
+  --binary target/release/latech \
+  --texlive-root /path/to/texlive \
+  --reference-bin /path/to/pdflatex \
+  --output target/document-matrix
+python scripts/verify_document_matrix.py
+```
+
+`--binary` is required and is never built implicitly. `--reference-bin` selects
+the `pdflatex` executable; when omitted, `pdflatex` is used if it is on `PATH`
+and otherwise reference cases are reported as `SKIP` with that reason. The
+report records the binary and reference paths, SHA-256 hashes and the reference
+version. `--texlive-root` passes an explicit TeX Live root to `build` cases.
+Use repeatable `--texmf-tree` options for split installations where fonts or
+classes live in an additional indexed tree. `latech build` can reuse its
+normal warm format cache; set `LATECH_CACHE_DIR` to isolate it.
+
+Selection and bounds are explicit:
+
+- `--case <id>` selects exact case IDs and may be repeated.
+- `--filter <substring>` filters over case ID, group and description.
+- `--limit <count>` bounds the selected cases.
+- `--timeout <seconds>` caps every compiler or reference process.
+- `--render-dpi <dpi>` selects the raster comparison resolution, default 72.
+- `--strict` makes any skipped case return a nonzero status.
+- `--quiet` suppresses per-case progress lines while keeping the summary.
+- `--output <directory>` receives `report.json`, `summary.txt` and per-case
+  PDFs and logs under `cases/<id>/`; work directories are removed after each
+  case. The default is `target/document-matrix`.
+
+The command returns 0 when no case fails, 1 when a case fails or `--strict`
+rejects a skip, and 2 for a missing or malformed manifest, missing input,
+missing explicit tools or an invalid selection. Manifest and input checks run
+before any case executes. A filtered or limited report records the manifest
+total, selected count and selection options so a subset cannot imply complete
+matrix coverage.
+
+## Manifest
+
+`conformance/document-matrix.json` is the tracked manifest, with fixture
+sources and a small PNG asset under `conformance/fixtures/document-matrix/`.
+It uses schema version 1: `{ "version": 1, "description": "...", "cases": [...] }`.
+Paths are repository-relative POSIX paths. Every case names a `.tex` source
+directly inside an existing workspace directory; workspaces must not contain
+symlinks. Unknown keys, duplicate IDs, invalid regexes, malformed geometry,
+reserved runner options and missing inputs are manifest errors.
+
+A case contains:
+
+- `id`: unique identifier using letters, digits, periods, hyphens and
+  underscores.
+- `group`: coverage group such as `real-document`, `base-class`, `package`,
+  `native-document` or `rejection`.
+- `profile`: `build` or `compile`. `build` invokes the prebuilt `latech build`
+  driver with the selected TeX Live inputs; `compile` invokes the native
+  article compiler.
+- `path` and `workspace`: the source and its copied job directory.
+- `expect`: explicit output expectations. Successful cases require `pages`
+  and one or more `text` fragments. They may also declare `geometry`
+  (`page_size_pt`, `page_sizes_pt` or `rotations`), exact `links`,
+  `bookmarks` and `fonts_embedded` checks, required stdout/stderr `patterns`,
+  or an exact output `sha256`. Rejection cases declare `exit: "nonzero"` and
+  at least one diagnostic `patterns` entry; exit alone never counts as a
+  rejection pass.
+- `reference` (optional): `engine: "pdflatex"`, bounded `passes` (1 through
+  8, default 2), optional `bibtex`, optional rejection `expect_exit` and
+  `patterns`, and optional `ignore` entries mapping a comparison check to a
+  written reason.
+- Optional `description`, `options`, `timeout` and `skip`. Options are argument
+  lists without shell interpretation and cannot override runner-controlled
+  output, TeX tree or format flags. `skip` requires a nonempty reason.
+
+## What a result proves
+
+For every successful compilation the runner requires a readable, unrepaired,
+unencrypted PDF with at least one page. It then checks the actual page count,
+extracted text fragments, requested page geometry and rotations, embedded
+fonts, link and bookmark counts, and any pinned SHA-256 output hash. Text
+fragments are compared after whitespace normalization. Native `compile` cases
+pin exact output hashes because their inputs and bundled fonts need no external
+TeX tree; changing compiler output intentionally requires reviewing and updating
+that expectation.
+
+Reference cases run `pdflatex -no-shell-escape -interaction=nonstopmode
+-halt-on-error` in a separate copied workspace for the declared number of
+passes, with optional `bibtex` steps between passes. Reference builds set a
+fixed `SOURCE_DATE_EPOCH` and `FORCE_SOURCE_DATE=1` so repeated reference runs
+are deterministic. The runner observes the reference PDF with the same rules
+and compares page count, page boxes and rotations, normalized page text,
+normalized link rectangles and destinations, outline entries, font names and
+embedding, and decoded RGB renders at the selected resolution. Comparison
+tolerances are small numeric tolerances for page geometry, link rectangles and
+destinations.
+
+An `ignore` entry is not silent: the runner still computes and records the
+difference, fails when any non-ignored check differs, lists the ignored check
+and reason in the case result, summary and reference counts, and treats the
+reference result as matched-with-ignored rather than a plain match. The current manifest uses that mechanism only for the documented REVTeX
+text-extraction difference in `document-thermal-ring`; its geometry, fonts,
+links, bookmarks and rendered pixels are still compared.
+
+Statuses are counted explicitly:
+
+| Status | Meaning |
+| --- | --- |
+| `PASS` | Compilation and every declared check matched; required reference comparison matched or matched with an explicitly ignored difference |
+| `REJECTED` | Invalid or obsolete input failed with the declared diagnostic, and a declared reference rejection matched |
+| `SKIP` | Manifest skip, unavailable optional reference tool, unavailable PDF inspection tool or missing reference BibTeX tool, with the exact reason |
+| `FAIL` | Timeout, log limit, nonzero exit, invalid PDF, missing output, unexpected expectation mismatch or unexpected reference difference |
+
+The report also counts individual reference comparisons (`matched`,
+`matched-with-ignored`, `rejected`, `different`, `failed`, `skipped`,
+`ignored-checks`) and provides per-group totals. Logs are bounded and process
+timeouts stop the owned process group. Reports record the actual output PDF
+hash; a document that embeds the job clock, such as the ACM XMP creation date,
+can change raw PDF bytes between runs while every checked page, text, geometry,
+link, font and render observation stays identical.
+
+## Current coverage and limits
+
+The tracked manifest contains 30 cases:
+
+- 8 real documents from `examples/`: a multi-file research article, microtype
+  note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
+  deck and standalone TikZ graph.
+- 6 installed base classes: `article`, `report`, `book`, `letter`, `proc` and
+  `minimal`.
+- 9 package families: AMS math and symbols, `array`, Babel English, Booktabs
+  with `siunitx`, `geometry`, `graphicx` with a local PNG, `hyperref`,
+  `longtable` and `xcolor`.
+- 5 native compiler documents covering a hello document, the two-page article
+  profile, a multi-file project, a custom class with local packages and
+  mathematics.
+- 2 rejection cases: an undefined native command and the obsolete `amstex`
+  package rejected by both drivers.
+
+Each case runs in an isolated copy of its workspace and takes seconds on a
+warm format cache. Missing catalog or input files fail before execution, and
+an unexpected PDF, text, geometry, link, outline, font, render or hash
+difference fails the run with recorded artifacts for inspection.
+
+This matrix does not establish complete LaTeX or package compatibility. Full
+upstream transcript adapters, TRIP/e-TRIP, complete package-family coverage
+including Cyrillic/encoding jobs that need locally generated metrics, arbitrary
+class options, complex multi-pass bibliographies and cross-platform runs remain
+separate work in the conformance suite and tracker. Do not update expected
+hashes or add ignore reasons to make a run green without reviewing the actual
+PDF difference.

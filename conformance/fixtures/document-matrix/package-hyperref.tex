@@ -1,0 +1,9 @@
+\documentclass{article}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Hyperref Matrix Sample}}
+\begin{document}
+\section{Linked section}\label{sec:linked}
+See Section~\ref{sec:linked} and \href{https://example.org/matrix}{the matrix page}.
+\section{Second}\label{sec:second}
+\hyperref[sec:linked]{Internal link to section one}.
+\end{document}

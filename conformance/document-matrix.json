@@ -1,0 +1,612 @@
+{
+  "version": 1,
+  "description": "Bounded local full-document, base-class, package, native-compiler and rejection matrix.",
+  "cases": [
+    {
+      "id": "document-research-paper",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/research-paper/main.tex",
+      "workspace": "examples/research-paper",
+      "description": "Multi-file article with amsmath, siunitx, hyperref, a figure and BibTeX.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "How many lines does a wider column save?",
+          "We report the four measurements",
+          "Reproducing the measurements"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "links": 7,
+        "bookmarks": 3,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 3, "bibtex": true}
+    },
+    {
+      "id": "document-rain-gauge",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/rain-gauge/main.tex",
+      "workspace": "examples/rain-gauge",
+      "description": "Two-page microtype article with math, a hyperlink and pdf metadata.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "The Clock at the Rain Gauge",
+          "A tipping bucket measures rainfall",
+          "The two counts can cancel."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "links": 1,
+        "bookmarks": 0,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "document-thermal-ring",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/thermal-ring/main.tex",
+      "workspace": "examples/thermal-ring",
+      "description": "REVTeX article with bibliography, picture drawing and hyperref.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "How fast does a temperature pulse spread around a ring?",
+          "Thermal Transport Group, West Quay Laboratory"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "links": 11,
+        "bookmarks": 7,
+        "fonts_embedded": true
+      },
+      "reference": {
+        "engine": "pdflatex",
+        "passes": 3,
+        "bibtex": true,
+        "ignore": {
+          "text": "REVTeX delimiter, accent and diagram extraction differs as documented in the class/package coverage note; geometry, fonts, links, bookmarks and rendered pixels are still compared."
+        }
+      }
+    },
+    {
+      "id": "document-pulse-logger",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/pulse-logger/main.tex",
+      "workspace": "examples/pulse-logger",
+      "description": "Elsevier preprint with two affiliations, biboptions and BibTeX.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Detecting short pulses with a periodic logger",
+          "Department of Physics, North Lake Institute"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "links": 4,
+        "bookmarks": 3,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 3, "bibtex": true}
+    },
+    {
+      "id": "document-lost-sample",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/lost-sample/main.tex",
+      "workspace": "examples/lost-sample",
+      "description": "ACM sigconf article with equations, XMP metadata and inline bibliography.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "What a Lost Sample Costs",
+          "A failed sensor leaves a gap"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "links": 7,
+        "bookmarks": 6,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "document-charging-curve",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/charging-curve/main.tex",
+      "workspace": "examples/charging-curve",
+      "description": "PGFPlots article reading two data series from a CSV file.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Charging an RC circuit",
+          "Normalized voltage at one-second intervals",
+          "PGFPlots"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "links": 2,
+        "bookmarks": 1,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "document-charging-slides",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/charging-slides/main.tex",
+      "workspace": "examples/charging-slides",
+      "description": "Five-page Beamer deck with TikZ overlays, navigation links and two passes.",
+      "expect": {
+        "exit": 0,
+        "pages": 5,
+        "text": [
+          "How a capacitor charges",
+          "capacitor reaches about 63 percent",
+          "What sets the timescale?"
+        ],
+        "geometry": {"page_size_pt": [453.543, 255.118]},
+        "links": 84,
+        "bookmarks": 0,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "document-tikz-standalone",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/tikz.tex",
+      "workspace": "examples/source-latex",
+      "description": "Standalone TikZ graph with filled areas, labels and custom page dimensions.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A round trip in eight seconds",
+          "Total area gives distance."
+        ],
+        "geometry": {"page_size_pt": [338.518, 246.661]},
+        "links": 0,
+        "bookmarks": 0,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-article",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-article.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Standard article class with title, abstract, list, footnote, table and subsection.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A Bounded Article Matrix",
+          "The article class sets a title, a section and an itemized list.",
+          "Footnote text for the article check."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-report",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-report.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Report class with chapters, title page and a display equation.",
+      "expect": {
+        "exit": 0,
+        "pages": 3,
+        "text": [
+          "Quarterly Instrument Report",
+          "The report class uses chapters and sections.",
+          "The second page keeps chapter styling and page numbers."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-book",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-book.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Two-sided book class with front matter, table of contents, chapters and a list.",
+      "expect": {
+        "exit": 0,
+        "pages": 7,
+        "text": [
+          "A Two-Sided Book Sample",
+          "First Chapter",
+          "The second chapter closes the bounded book sample."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-letter",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-letter.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Letter class with sender address, recipient address, opening, closing and fixed date.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Measurement Lab",
+          "8 June 2026",
+          "Dear Editor,",
+          "Matrix Correspondent"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-proc",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-proc.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Proceedings class with title block and numbered section.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Proceedings Sample",
+          "formats a proceedings paper"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "class-minimal",
+      "group": "base-class",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/class-minimal.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Minimal class with ordinary text and inline math.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A minimal class paragraph with x + y = z."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-amsmath",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-amsmath.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "AMS math and symbols with inline symbols, aligned equations and an equation number.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Math sample",
+          "An inline symbol",
+          "a = b + c,"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-array",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-array.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Array package with a custom fixed-width ragged-right column type.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Array sample",
+          "A longer description in a fixed width column"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-babel",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-babel.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Babel English language support with hyphenation.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "A short report",
+          "English paragraph with hyphenation tests"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-booktabs-siunitx",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-booktabs-siunitx.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Booktabs rules and siunitx quantities, numbers and units.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Measurements",
+          "A speed of 12.5",
+          "Length 12.34"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-geometry",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-geometry.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Geometry package changing the text block margins.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Margin check",
+          "The geometry package changes the text block and margin placement."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-graphicx",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-graphicx.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Graphicx image inclusion, rotation and text scaling using a local PNG asset.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Graphics sample",
+          "Below is a scaled and rotated image.",
+          "scaled text."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-hyperref",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-hyperref.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Hyperref internal references, external link, PDF metadata and two bookmarks.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Linked section",
+          "Internal link to section one."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "links": 3,
+        "bookmarks": 2,
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "package-longtable",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-longtable.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Longtable spanning two pages with a repeated head and continuation footer.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Long table",
+          "Row 60 3600",
+          "Continued on next page"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 3}
+    },
+    {
+      "id": "package-xcolor",
+      "group": "package",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/package-xcolor.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Xcolor named colors, colorbox, fcolorbox and explicit RGB text.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Color sample",
+          "Blue text",
+          "Custom RGB text."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "native-hello",
+      "group": "native-document",
+      "profile": "compile",
+      "path": "examples/hello.tex",
+      "workspace": "examples",
+      "description": "Bundled native article compiler hello document with a pinned output hash.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Hello from Latech.",
+          "embedded serif font."
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "sha256": "902ac04cff1a9c53ed621b8e9399439af59e65a3b6fd029f6395368582d5d467",
+        "fonts_embedded": true
+      }
+    },
+    {
+      "id": "native-article",
+      "group": "native-document",
+      "profile": "compile",
+      "path": "examples/article.tex",
+      "workspace": "examples",
+      "description": "Two-page native article profile document with A4 geometry and a pinned output hash.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Latech now compiles",
+          "Western Latin text"
+        ],
+        "geometry": {"page_size_pt": [595.276, 841.89]},
+        "sha256": "892c190288851867a532236cdedd0ceb2fb3fcb1c5fde992a5630b68993a11fd",
+        "fonts_embedded": true
+      }
+    },
+    {
+      "id": "native-project",
+      "group": "native-document",
+      "profile": "compile",
+      "path": "examples/project/main.tex",
+      "workspace": "examples/project",
+      "description": "Native multi-file project with a local package, chapter and math, pinned by output hash.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Native Rust Typesetting",
+          "Shared mathematical layout"
+        ],
+        "geometry": {"page_size_pt": [595.276, 841.89]},
+        "sha256": "2050c6600cb60d8de0e55f2a2b6918c5adba0e47bd43ed8b078f2a1c0f8267d2",
+        "fonts_embedded": true
+      }
+    },
+    {
+      "id": "native-kernel",
+      "group": "native-document",
+      "profile": "compile",
+      "path": "examples/kernel/main.tex",
+      "workspace": "examples/kernel",
+      "description": "Native custom class and two local packages with option forwarding, pinned by output hash.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Source-Executed Classes and Packages",
+          "Research class loaded."
+        ],
+        "geometry": {"page_size_pt": [595.276, 841.89]},
+        "sha256": "720f1d0fc2d1de0e60bf2e3c84ad6899534f437ca8fc7c2730b548ccb5643069",
+        "fonts_embedded": true
+      }
+    },
+    {
+      "id": "native-mathematics",
+      "group": "native-document",
+      "profile": "compile",
+      "path": "examples/mathematics.tex",
+      "workspace": "examples",
+      "description": "Native mathematics document covering fractions, roots, limits, matrices and alignments.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "Native mathematics",
+          "Fractions, roots, limits and fences",
+          "Matrices and alignment"
+        ],
+        "geometry": {"page_size_pt": [612.0, 792.0]},
+        "sha256": "f0d8fac1e065d357f6a488900d706ffe6d9c4272193dc6129e86af01f0f0f49f",
+        "fonts_embedded": true
+      }
+    },
+    {
+      "id": "reject-undefined-command",
+      "group": "rejection",
+      "profile": "compile",
+      "path": "conformance/fixtures/undefined.tex",
+      "workspace": "conformance/fixtures",
+      "description": "Native compiler rejects an undefined control sequence with a diagnostic.",
+      "expect": {
+        "exit": "nonzero",
+        "patterns": [
+          "undefined or unsupported command|undefined control sequence|unsupported command"
+        ]
+      }
+    },
+    {
+      "id": "reject-obsolete-amstex",
+      "group": "rejection",
+      "profile": "build",
+      "path": "conformance/fixtures/document-matrix/reject-obsolete-amstex.tex",
+      "workspace": "conformance/fixtures/document-matrix",
+      "description": "Both the native build driver and the reference reject the obsolete amstex package.",
+      "expect": {
+        "exit": "nonzero",
+        "patterns": [
+          "obsolete|Package amstex Error"
+        ]
+      },
+      "reference": {
+        "engine": "pdflatex",
+        "expect_exit": "nonzero",
+        "patterns": [
+          "obsolete|Package amstex Error"
+        ]
+      }
+    }
+  ]
+}
