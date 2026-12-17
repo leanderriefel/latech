@@ -116,3 +116,102 @@ fn vertical_alignment_starts_the_paragraph_before_its_first_template() {
         .collect::<Vec<_>>();
     assert_eq!(payloads, [b"paragraph".as_slice(), b"a", b"b"]);
 }
+
+#[test]
+fn outer_aliases_survive_format_loading_and_local_rebinding() {
+    let mut init = TexEngine::new_initialization(
+        r"\catcode123=1 \catcode125=2 \catcode33=13 \catcode233=13
+\outer\def\guard{G}\let\alias=\guard\let!=\alias\leté=\alias\dump",
+    );
+    init.enable_format_capture().unwrap();
+    init.run_format_initialization().unwrap();
+    let bytes = init.capture_format().unwrap().to_bytes().unwrap();
+    let restored = latech_core::TexFormat::from_bytes(&bytes).unwrap();
+    for control in [r"\guard", r"\alias", "!", "é"] {
+        let source = format!(
+            r"\begingroup\def{control}{{L}}\def\use{{{control}}}\use\endgroup\def\bad{{{control}}}\end"
+        );
+        let mut job = restored.start_job(&source, "job.tex").unwrap();
+        assert_eq!(
+            job.next().unwrap().unwrap().kind,
+            TexTokenKind::Character('L', CatCode::Letter)
+        );
+        let error = job.next().unwrap_err();
+        assert!(error.message.contains("forbidden outer control sequence"));
+        assert_eq!(job.source_map().source_slice(error.span), Some(control));
+    }
+    let mut job = restored
+        .start_job(
+            r"\begingroup\global\let\alias=\missing\endgroup\ifdefined\alias X\else Y\fi\def\ok{\alias}\def\alias{Z}\ok\end",
+            "other.tex",
+        )
+        .unwrap();
+    assert_eq!(text(&mut job), "YZ");
+    assert_eq!(restored.to_bytes().unwrap(), bytes);
+}
+
+#[test]
+fn nested_name_tests_leave_missing_names_uninterned() {
+    let mut engine = TexEngine::new_initialization(
+        r"\catcode123=1 \catcode125=2 \def\inner{ner}\def\winner{W}\relax
+\ifcsname win\csname inner\endcsname\endcsname A\fi
+\ifcsname absent\endcsname X\else B\fi
+\begingroup\let\winner=\undefined\ifcsname winner\endcsname X\else C\fi\endgroup
+\csname winner\endcsname\end",
+    );
+    assert_eq!(text(&mut engine), "ABCW");
+    assert!(
+        !engine
+            .source_map()
+            .names
+            .iter()
+            .any(|name| name == "absent")
+    );
+}
+
+#[test]
+fn active_calls_use_the_printed_control_id_without_sharing_meanings() {
+    let source = r"\catcode123=1 \catcode125=2 \catcode33=13 \catcode233=13
+\def\!{P}\def\é{Q}\def!{A}\defé{B}!\!é\é\end";
+    let mut engine = TexEngine::new_initialization(source);
+    assert_eq!(text(&mut engine), "APBQ");
+    let map = engine.source_map();
+    let calls: Vec<_> = map.expansions.iter().map(|trace| trace.name).collect();
+    assert_eq!(calls.len(), 4);
+    for (pair, name) in calls.chunks_exact(2).zip(["!", "é"]) {
+        assert_eq!(pair[0], pair[1]);
+        assert_eq!(map.names[pair[0] as usize], name);
+    }
+}
+
+#[test]
+fn outer_checks_distinguish_many_aliases_and_frozen_tokens() {
+    let mut source = String::from(r"\catcode123=1 \catcode125=2 \outer\def\guard{A}");
+    for i in 0..130 {
+        let name = format!(
+            "alias{}{}",
+            char::from(b'a' + i / 26),
+            char::from(b'a' + i % 26)
+        );
+        source.push_str(&format!(r"\let\{name}=\guard\let\{name}=\relax"));
+    }
+    source.push_str(
+        r"\def\pass{\aliasaa\aliasez}\pass\edef\saved{\noexpand\guard}\def\guard{B}\saved\end",
+    );
+    let mut engine = TexEngine::new_initialization(&source);
+    assert_eq!(text(&mut engine), "B");
+    let limit = engine.execution_token_count();
+    for budget in [limit - 1, limit] {
+        let mut job = TexEngine::new_initialization(&source);
+        job.set_execution_token_budget(budget).unwrap();
+        assert_eq!(
+            job.next().unwrap().unwrap().kind,
+            TexTokenKind::Character('B', CatCode::Letter)
+        );
+        if budget < limit {
+            assert_eq!(job.next().unwrap_err().message, "TeX token budget exceeded");
+        } else {
+            assert!(job.next().unwrap().is_none());
+        }
+    }
+}

@@ -18,9 +18,21 @@ pub(super) struct Bindings {
     // limits bound their names; an unbound name costs only a directory slot
     // per PAGE_LEN IDs, rather than a complete Meaning slot per ID.
     controls: Vec<Option<Rc<Page>>>,
+    // Bits can collide or outlive a binding. Only a clear bit is conclusive.
+    outer_controls: u64,
     ascii_active: Option<Rc<AsciiActive>>,
     unicode_active: HashMap<char, Meaning>,
     watched: std::cell::Cell<Option<std::num::NonZeroU32>>,
+}
+
+impl Meaning {
+    fn is_outer(&self) -> bool {
+        match self {
+            Self::Primitive(super::alignments::END_TEMPLATE) => true,
+            Self::Macro(definition) => definition.outer,
+            _ => false,
+        }
+    }
 }
 
 impl Bindings {
@@ -144,6 +156,17 @@ impl Bindings {
     }
 
     #[inline]
+    pub(super) fn is_outer(&self, key: Key) -> bool {
+        if let Key::Control(id) = key
+            && self.outer_controls & 1u64.wrapping_shl(id) == 0
+        {
+            self.observe(id);
+            return false;
+        }
+        self.get(&key).is_some_and(Meaning::is_outer)
+    }
+
+    #[inline]
     pub(super) fn get(&self, key: &Key) -> Option<&Meaning> {
         match *key {
             Key::Control(id) => {
@@ -168,6 +191,9 @@ impl Bindings {
         match key {
             Key::Control(id) => {
                 self.observe(id);
+                if meaning.is_outer() {
+                    self.outer_controls |= 1u64.wrapping_shl(id);
+                }
                 let index = id as usize;
                 let page = index >> PAGE_BITS;
                 if self.controls.len() <= page {
@@ -208,7 +234,7 @@ impl Bindings {
         }
     }
 
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Key, &mut Meaning) -> bool) {
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Key, &Meaning) -> bool) {
         for (page_index, page) in self.controls.iter_mut().enumerate() {
             let Some(entries) = page else {
                 continue;
@@ -216,7 +242,7 @@ impl Bindings {
             for (slot, entry) in Rc::make_mut(entries).iter_mut().enumerate() {
                 let id = ((page_index << PAGE_BITS) | slot) as u32;
                 if entry
-                    .as_mut()
+                    .as_ref()
                     .is_some_and(|meaning| !keep(&Key::Control(id), meaning))
                 {
                     *entry = None;
@@ -230,7 +256,7 @@ impl Bindings {
         if let Some(table) = &mut self.ascii_active {
             for (index, entry) in Rc::make_mut(table).iter_mut().enumerate() {
                 if entry
-                    .as_mut()
+                    .as_ref()
                     .is_some_and(|meaning| !keep(&Key::Active(char::from(index as u8)), meaning))
                 {
                     *entry = None;

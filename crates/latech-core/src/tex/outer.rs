@@ -4,7 +4,7 @@
 //! even an unexpanded argument or skipped branch must reject an outer call.
 //! Inspection and dont_expand operands explicitly suspend that restriction.
 
-use super::{Key, Meaning, TexEngine, TexToken, TexTokenKind};
+use super::{Key, TexEngine, TexToken, TexTokenKind};
 use crate::{CompileError, Origin, TraceNote};
 
 #[derive(Clone, Copy)]
@@ -183,11 +183,7 @@ impl TexEngine<'_> {
             TexTokenKind::Active(character) => Key::Active(character),
             _ => return false,
         };
-        match self.bindings.get(&key) {
-            Some(Meaning::Primitive(super::alignments::END_TEMPLATE)) => true,
-            Some(Meaning::Macro(definition)) => definition.outer,
-            _ => false,
-        }
+        self.bindings.is_outer(key)
     }
 
     #[inline(always)]

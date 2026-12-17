@@ -2953,9 +2953,9 @@ impl<'a> TexEngine<'a> {
             Primitive::Iffontchar => self.font_character_condition(origin)?,
             Primitive::Ifcsname => {
                 let name = self.scan_csname_text(origin)?;
-                self.name_ids
-                    .get(name.as_str())
-                    .and_then(|id| self.bindings.get(&Key::Control(*id)))
+                let id = self.name_ids.get(name.as_str()).copied();
+                self.recycle_name_buffer(name);
+                id.and_then(|id| self.bindings.get(&Key::Control(id)))
                     .is_some_and(|meaning| !matches!(meaning, Meaning::Undefined))
             }
             Primitive::Ifdefined => {
@@ -4558,7 +4558,7 @@ impl<'a> TexEngine<'a> {
         }
         let name = match key {
             Key::Control(id) => id,
-            Key::Active(ch) => self.intern(&ch.to_string()),
+            Key::Active(ch) => self.intern(ch.encode_utf8(&mut [0; 4])),
         };
         let trace_macros = self.count_value(parameters::TRACING_MACROS) > 0;
         if trace_macros {
@@ -5732,15 +5732,19 @@ impl<'a> TexEngine<'a> {
         }
     }
 
-    fn intern_scanned_name(&mut self, mut name: String) -> u32 {
+    fn intern_scanned_name(&mut self, name: String) -> u32 {
         let id = self.intern(&name);
+        self.recycle_name_buffer(name);
+        id
+    }
+
+    fn recycle_name_buffer(&mut self, mut name: String) {
         if name.capacity() <= MAX_REUSABLE_NAME_BYTES
             && name.capacity() > self.name_buffer.capacity()
         {
             name.clear();
             self.name_buffer = name;
         }
-        id
     }
 
     fn scan_control(&mut self, escape: Origin) -> Result<TexToken, CompileError> {
