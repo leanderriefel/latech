@@ -129,7 +129,7 @@ pub(super) struct State {
     files: Vec<OutputFile>,
     file_ids: HashMap<String, usize>,
     bytes: usize,
-    captured_traces: HashSet<u32>,
+    pub(super) captured_traces: HashSet<u32>,
     trace_lines: HashMap<usize, (usize, i64)>,
     output_expansion_depth: usize,
 }
@@ -1278,5 +1278,16 @@ impl TexEngine<'_> {
                 origin: file.origin,
             })
             .collect()
+    }
+}
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.inputs.iter().all(Option::is_none)
+            && self.outputs.iter().all(Option::is_none)
+            && self.files.is_empty()
+            && self.file_ids.is_empty()
+            && self.bytes == 0
+            && self.output_expansion_depth == 0
     }
 }

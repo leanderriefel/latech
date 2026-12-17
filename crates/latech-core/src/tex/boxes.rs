@@ -604,7 +604,7 @@ pub(super) struct State {
     /// Once emitted, a marker can outlive the group enabling TeX--XeT.
     pub(super) has_direction_nodes: bool,
     output: VecDeque<Rc<TexBox>>,
-    node_work: usize,
+    pub(super) node_work: usize,
     scanner_depth: usize,
     pub(super) closed_insertion: Option<super::insertions::GroupSettings>,
     sfcodes: HashMap<char, i64>,
@@ -3501,7 +3501,7 @@ fn nonzero_glue(value: Glue) -> bool {
 /// not manufacture an exponential shipout or ligature-component walk.
 /// Stored integer measurements retain their full representation: internal
 /// quantities can bypass the literal scanners' narrower numeric ranges.
-mod format {
+pub(super) mod format {
     use super::*;
     use crate::tex::format::CaptureProfile;
     use crate::tex::format_io::{Decoder, Encoder, Result, SharedKind};
@@ -3644,7 +3644,7 @@ mod format {
         Ok(name)
     }
 
-    fn validate_tokens(tokens: &[TexToken]) -> Result<()> {
+    pub(in crate::tex) fn validate_tokens(tokens: &[TexToken]) -> Result<()> {
         if tokens.len() > MAX_WHATSIT_TOKENS {
             return Err("native format whatsit token limit exceeded".into());
         }
@@ -3706,7 +3706,7 @@ mod format {
         Ok(())
     }
 
-    fn encode_deferred(
+    pub(in crate::tex) fn encode_deferred(
         encoder: &mut Encoder,
         value: &super::super::streams::DeferredOutput,
     ) -> Result<()> {
@@ -3748,7 +3748,9 @@ mod format {
         }
     }
 
-    fn decode_deferred(decoder: &mut Decoder<'_>) -> Result<super::super::streams::DeferredOutput> {
+    pub(in crate::tex) fn decode_deferred(
+        decoder: &mut Decoder<'_>,
+    ) -> Result<super::super::streams::DeferredOutput> {
         use super::super::streams::DeferredOutput;
         Ok(match decoder.u8()? {
             0 => {
@@ -4820,5 +4822,13 @@ mod format {
                 sfcodes,
             })
         }
+    }
+}
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.split_discards.is_empty()
+            && self.closed_insertion.is_none()
+            && self.paragraphs.checkpoint_ready()
     }
 }

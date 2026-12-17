@@ -122,3 +122,52 @@ impl Fractions {
         }
     }
 }
+
+impl JobRandom {
+    pub(super) fn encode(&self, w: &mut crate::tex::format_io::Encoder) -> Result<(), String> {
+        match self.source.get() {
+            SeedSource::Automatic => return w.bool(false),
+            SeedSource::AutomaticRead => return Err("automatic random read".into()),
+            SeedSource::Explicit => w.bool(true)?,
+        }
+        w.i64(self.seed)?;
+        w.bool(self.fractions.is_some())?;
+        if let Some(table) = &self.fractions {
+            w.usize(table.remaining)?;
+            for value in table.values {
+                w.i64(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        d: &mut crate::tex::format_io::Decoder<'_>,
+    ) -> Result<(), String> {
+        if !d.bool()? {
+            return Ok(());
+        }
+        let seed = d.i64()?;
+        if seed < 0 {
+            return d.fail("invalid random seed");
+        }
+        self.reseed(seed);
+        if d.bool()? {
+            d.claim(size_of::<Fractions>())?;
+            let mut table = Box::new(Fractions::from_seed(seed));
+            table.remaining = d.usize()?;
+            if table.remaining >= TABLE_SIZE {
+                return d.fail("invalid random cursor");
+            }
+            for value in &mut table.values {
+                *value = d.i64()?;
+                if !(0..FRACTION_ONE).contains(value) {
+                    return d.fail("invalid random fraction");
+                }
+            }
+            self.fractions = Some(table);
+        }
+        Ok(())
+    }
+}

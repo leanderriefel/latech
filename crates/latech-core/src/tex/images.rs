@@ -666,3 +666,166 @@ fn scale(value: i64, numerator: i64, denominator: i64) -> i64 {
     let magnitude = value.abs() * numerator;
     (magnitude + denominator / 2) / denominator * value.signum()
 }
+
+impl State {
+    pub(super) fn write_checkpoint(&self, w: &mut super::format_io::Encoder) -> Result<(), String> {
+        if self.last_id as usize != self.registered.len()
+            || self.last_link != 0
+            || !self.shipped_objects.is_empty()
+            || !self.font_attributes.is_empty()
+            || self.object_tokens != 0
+            || !self.pending_forms.is_empty()
+            || !self.shipped_forms.is_empty()
+            || self.last_form != 0
+            || self.decoded_bytes != 0
+        {
+            return Err("unsupported image registry".into());
+        }
+        let mut files = std::collections::HashSet::new();
+        w.usize(self.registered.len())?;
+        for (i, (id, reg)) in self.registered.iter().enumerate() {
+            if *id as usize != i + 1 {
+                return Err("non-contiguous PDF registrations".into());
+            }
+            let image = match reg {
+                Registration::Graphic(image) => {
+                    w.u8(1)?;
+                    image
+                }
+                Registration::Object(Object::Reserved) => {
+                    w.u8(0)?;
+                    continue;
+                }
+                _ => return Err("unsupported PDF object".into()),
+            };
+            let Graphic::Image(SourceImage::Pdf(page)) = &image.graphic else {
+                return Err("expected PDF page".into());
+            };
+            let (path, request) = self
+                .loaded
+                .iter()
+                .find_map(|(path, file)| match file {
+                    LoadedImage::Pdf(pdf) => {
+                        pdf.checkpoint_request(page).map(|request| (path, request))
+                    }
+                    _ => None,
+                })
+                .ok_or("missing PDF page")?;
+            w.bool(request.attributes.transparency)?;
+            w.u8(match request.attributes.interpolate {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            })?;
+            files.insert(path);
+            w.string(path)?;
+            w.u32(request.number.get())?;
+            w.u8(PageBox::OPTIONS
+                .iter()
+                .position(|(b, _)| *b == request.page_box)
+                .ok_or("invalid page box")? as u8)?;
+            for value in [image.width, image.height, image.depth] {
+                w.i64(value)?;
+            }
+        }
+        for n in [self.last_object, self.last_image, self.last_pages] {
+            w.u32(n)?;
+        }
+        if files.len() != self.loaded.len() {
+            return Err("untracked images".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_checkpoint(
+        &mut self,
+        d: &mut super::format_io::Decoder<'_>,
+        budget: &mut crate::pdf_input::Budget,
+        binary: &impl Fn(&str) -> Option<Rc<[u8]>>,
+    ) -> Result<(), String> {
+        let count = d.count(MAX_REGISTRATIONS, 1)?;
+        self.registered = d.vector(count)?;
+        if count > 0 {
+            d.claim(128 * 1024 * 1024 + count * 256)?;
+        }
+        for _ in 0..count {
+            match d.u8()? {
+                0 => {
+                    let id = self.next_id();
+                    self.last_object = id;
+                    self.registered
+                        .push((id, Registration::Object(Object::Reserved)));
+                    continue;
+                }
+                1 => {}
+                _ => return d.fail("unknown PDF registration"),
+            }
+            let attributes = ImageAttributes {
+                transparency: d.bool()?,
+                interpolate: match d.u8()? {
+                    0 => None,
+                    1 => Some(false),
+                    2 => Some(true),
+                    _ => return d.fail("invalid image interpolation"),
+                },
+            };
+            let path = d.string()?;
+            let number = NonZeroU32::new(d.u32()?).ok_or("invalid PDF page")?;
+            let page_box = PageBox::OPTIONS
+                .get(d.u8()? as usize)
+                .ok_or("invalid PDF page box")?
+                .0;
+            let [width, height, depth] = [d.i64()?, d.i64()?, d.i64()?];
+            if width < 0
+                || height + depth < 0
+                || [width, height, depth, height + depth]
+                    .iter()
+                    .any(|v| v.abs() > MAX_DIMENSION)
+            {
+                return d.fail("invalid image extent");
+            }
+            let loaded = match self.loaded.entry(path) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let bytes = binary(e.key()).ok_or("missing validated image")?;
+                    if !d
+                        .source_map
+                        .binary_sources
+                        .iter()
+                        .skip(d.source_map.binary_main)
+                        .any(|s| s.path == *e.key() && s.byte_len == bytes.len())
+                    {
+                        return d.fail("unknown image source");
+                    }
+                    let pdf = PdfInput::read(bytes, budget).map_err(|e| e.to_string())?;
+                    e.insert(LoadedImage::Pdf(Rc::new(pdf)))
+                }
+            };
+            let LoadedImage::Pdf(pdf) = loaded else {
+                return d.fail("unknown image type");
+            };
+            let request = PageRequest {
+                number,
+                page_box,
+                attributes,
+            };
+            let page = pdf.page(request, budget).map_err(|e| e.to_string())?;
+            self.last_pages = pdf.page_count();
+            let id = self.next_id();
+            self.last_image = id;
+            self.registered.push((
+                id,
+                Registration::Graphic(Rc::new(RegisteredImage {
+                    graphic: Graphic::Image(SourceImage::Pdf(page)),
+                    width,
+                    height,
+                    depth,
+                })),
+            ));
+        }
+        if [self.last_object, self.last_image, self.last_pages] != [d.u32()?, d.u32()?, d.u32()?] {
+            return d.fail("inconsistent PDF counters");
+        }
+        Ok(())
+    }
+}

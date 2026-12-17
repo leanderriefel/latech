@@ -283,3 +283,9 @@ impl TexEngine<'_> {
         Ok(())
     }
 }
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.split.is_empty() && self.page.is_empty() && self.captured_traces.is_empty()
+    }
+}

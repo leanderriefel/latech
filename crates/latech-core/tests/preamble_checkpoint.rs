@@ -1,0 +1,169 @@
+use latech_core::{InputSnapshot, JobClock, MemoryFiles, TexEngine, TexFormat, TexPreamble};
+
+const LIMIT: usize = 4096;
+
+fn format() -> TexFormat {
+    let mut files = MemoryFiles::new();
+    let mut init = TexEngine::initialization_with_provider(
+        r"\catcode123=1 \catcode125=2 \catcode35=6
+        \everyjob{\advance\count0 by1 \message{everyjob}}
+        \def\begin#1{\message{begin #1}}\dump",
+        "init.tex",
+        &mut files,
+    );
+    init.enable_format_capture().unwrap();
+    init.run_format_initialization().unwrap();
+    TexFormat::from_bytes(&init.capture_format().unwrap().to_bytes().unwrap()).unwrap()
+}
+
+fn source(prefix: &str, body: &str) -> InputSnapshot {
+    InputSnapshot {
+        path: "main.tex".into(),
+        text: latech_core::SourceText::utf8(format!(
+            "\\input input.tex\n{prefix}\n\\begin{{document}}% tail\r\n{body}\n\\end"
+        )),
+    }
+}
+fn files() -> MemoryFiles {
+    let mut files = MemoryFiles::new();
+    files
+        .insert("input.tex", r"\def\word{saved}\message{Warning: \word}")
+        .unwrap();
+    files
+}
+
+fn run(mut job: TexEngine<'_>) -> String {
+    let error = loop {
+        match job.next() {
+            Ok(Some(_)) => continue,
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+    let tokens = job.execution_token_count();
+    let map = job.take_source_map();
+    format!("{tokens} {error:?} {map:?}")
+}
+fn capture(format: &TexFormat, input: &InputSnapshot, clock: JobClock) -> (String, Vec<u8>) {
+    let mut provider = files();
+    let mut saved = None;
+    let mut job = format
+        .start_job_with_source(input.clone(), &mut provider)
+        .unwrap();
+    job.set_job_clock(clock);
+    job.set_execution_token_budget(LIMIT).unwrap();
+    job.enable_source_typesetting().unwrap();
+    let offset = input
+        .text
+        .as_bytes()
+        .windows(6)
+        .position(|w| w == br"\begin")
+        .unwrap();
+    job.capture_preamble_at(offset, |point| saved = point.capture());
+    let result = run(job);
+    (result, saved.unwrap().checkpoint_bytes(format).unwrap())
+}
+fn load(
+    bytes: &[u8],
+    format: &TexFormat,
+    input: &InputSnapshot,
+    clock: JobClock,
+) -> Result<TexPreamble, String> {
+    TexPreamble::restore_checkpoint(bytes, format, input, clock, LIMIT, |_| None)
+}
+
+#[test]
+fn body_changes_preserve_everyjob_hooks_origins_budgets_and_sibling_isolation() {
+    let format = format();
+    let clock = JobClock::new(2026, 1, 1, 15).unwrap();
+    let before = r"\setrandomseed 23 \message{\uniformdeviate100}\def\inprefix{\word}";
+    let initial = source(before, r"\message{first \inprefix}");
+    let (fresh, bytes) = capture(&format, &initial, clock);
+    let point = load(&bytes, &format, &initial, clock).unwrap();
+    assert_eq!(run(point.resume(&mut files())), fresh);
+    for body in [
+        r"\message{\the\count0/\inprefix/\the\time/\uniformdeviate100}",
+        r"\message{\word}\undefined",
+        r"\def\word{other}\message{\inprefix}",
+        &r"\relax ".repeat(LIMIT),
+    ] {
+        let changed = source(before, body);
+        let now = JobClock::new(2027, 2, 2, 17).unwrap();
+        let expected = capture(&format, &changed, now).0;
+        let restored = load(&bytes, &format, &changed, now).unwrap();
+        assert_eq!(run(restored.resume(&mut files())), expected);
+    }
+    assert_eq!(run(point.resume(&mut files())), fresh);
+    assert!(
+        TexPreamble::restore_checkpoint(&bytes, &format, &initial, clock, LIMIT + 1, |_| None)
+            .is_err()
+    );
+    let mut changed = initial.clone();
+    changed.text = latech_core::SourceText::utf8(
+        String::from_utf8(initial.text.as_bytes().to_vec())
+            .unwrap()
+            .replace("tail", "TAIL"),
+    );
+    assert!(load(&bytes, &format, &changed, clock).is_err());
+}
+
+#[test]
+fn observed_clock_and_corrupted_or_foreign_states_are_rejected() {
+    let format = format();
+    let clock = JobClock::new(2026, 1, 1, 15).unwrap();
+    let later = JobClock::new(2027, 2, 2, 17).unwrap();
+    for read in [
+        r"\the\year",
+        r"\the\month",
+        r"\the\day",
+        r"\the\time",
+        r"\pdfcreationdate",
+    ] {
+        let input = source(&format!("\\message{{{read}}}"), "");
+        let (expected, mut bytes) = capture(&format, &input, clock);
+        assert_eq!(
+            run(load(&bytes, &format, &input, clock)
+                .unwrap()
+                .resume(&mut files())),
+            expected
+        );
+        assert!(load(&bytes, &format, &input, later).is_err());
+        assert!(TexFormat::from_bytes(&bytes).is_err());
+        for len in [0, 7, 60, 75, bytes.len() - 1] {
+            assert!(load(&bytes[..len], &format, &input, clock).is_err());
+        }
+        for index in [0, 8, 12, 16, 48, 60, bytes.len() - 1] {
+            bytes[index] ^= 1;
+            assert!(load(&bytes, &format, &input, clock).is_err());
+            bytes[index] ^= 1;
+        }
+    }
+}
+
+#[test]
+fn timestamp_observations_include_seconds_and_offset_and_assignments_survive() {
+    let format = format();
+    let clock = JobClock::new(2026, 1, 1, 15).unwrap();
+    let now = clock.with_seconds_and_offset(2, 30).unwrap();
+    let dated = source(r"\message{\pdfcreationdate}", "");
+    let (_, bytes) = capture(&format, &dated, now);
+    for changed in [
+        clock.with_seconds_and_offset(3, 30).unwrap(),
+        clock.with_seconds_and_offset(2, -30).unwrap(),
+    ] {
+        assert!(load(&bytes, &format, &dated, changed).is_err());
+    }
+    let assigned = source(
+        r"\year=1999 \advance\time by 1 ",
+        r"\message{\the\year/\the\time/\pdfcreationdate}",
+    );
+    let (_, bytes) = capture(&format, &assigned, now);
+    let refreshed = clock.with_seconds_and_offset(59, 0).unwrap();
+    let expected = capture(&format, &assigned, refreshed).0;
+    assert_eq!(
+        run(load(&bytes, &format, &assigned, refreshed)
+            .unwrap()
+            .resume(&mut files())),
+        expected
+    );
+}

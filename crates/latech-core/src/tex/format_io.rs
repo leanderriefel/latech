@@ -348,6 +348,7 @@ pub(crate) struct Decoder<'a> {
     allocation_limit: usize,
     shared_objects: usize,
     pub(crate) source_map: SourceMap,
+    pub(super) replacement: Option<(Span, usize)>,
     recent_sources: Cell<Option<[Span; 2]>>,
     font_count: usize,
     tokens: Vec<Option<Rc<[TexToken]>>>,
@@ -371,6 +372,7 @@ impl<'a> Decoder<'a> {
             allocation_limit: MAX_DECODE_ALLOCATION,
             shared_objects: 0,
             source_map: SourceMap::default(),
+            replacement: None,
             recent_sources: Cell::new(None),
             font_count: 0,
             tokens: Vec::new(),
@@ -573,11 +575,33 @@ impl<'a> Decoder<'a> {
             (self.usize()?, self.usize()?, self.u32()?)
         };
         Ok(Origin {
-            span: Span { start, end },
+            span: self.relocate(Span { start, end })?,
             expansion: (id != u32::MAX).then_some(id),
         })
     }
     #[inline]
+    pub(super) fn relocate(&self, span: Span) -> Result<Span> {
+        let Some((old, new_end)) = self.replacement else {
+            return Ok(span);
+        };
+        if span.start > old.end {
+            let shift = |offset: usize| {
+                offset
+                    .checked_sub(old.end)
+                    .and_then(|n| new_end.checked_add(n))
+                    .ok_or("invalid checkpoint address")
+            };
+            Ok(Span {
+                start: shift(span.start)?,
+                end: shift(span.end)?,
+            })
+        } else if span.end > old.start {
+            self.fail("origin outside the captured prefix")
+        } else {
+            Ok(span)
+        }
+    }
+
     pub(crate) fn validate_origin(&self, value: Origin) -> Result<()> {
         if value
             .expansion

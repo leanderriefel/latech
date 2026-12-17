@@ -1516,3 +1516,9 @@ impl TexEngine<'_> {
         Ok(true)
     }
 }
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.active.is_empty() && self.suspended.is_none() && self.statistics.paragraphs == 0
+    }
+}

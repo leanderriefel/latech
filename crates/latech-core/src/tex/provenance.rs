@@ -26,7 +26,7 @@ const RECENT_SLOTS: usize = 2048;
 pub(super) struct State {
     identities: HashMap<Identity, u32>,
     recent: Vec<Option<(Identity, u32)>>,
-    definitions: DefinitionIndex,
+    pub(super) definitions: DefinitionIndex,
 }
 
 impl State {

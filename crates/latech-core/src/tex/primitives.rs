@@ -815,6 +815,7 @@ impl TexEngine<'_> {
         self.name_ids
             .get(format!("c@{name}").as_str())
             .and_then(|id| self.count_meaning(TexTokenKind::Control(*id)))
+            .inspect(|&index| self.runtime.observe_clock(index))
             .ok_or_else(|| {
                 self.source_map
                     .error(origin, format!("undefined counter '{name}'"))

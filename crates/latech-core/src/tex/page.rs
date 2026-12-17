@@ -305,7 +305,7 @@ pub(super) struct State {
     pub(super) prev_graf: i64,
     pub(super) output_prev_graf: i64,
     output_prevdepth: i64,
-    dead_cycles: i64,
+    pub(super) dead_cycles: i64,
     shipped: Vec<ShippedPage>,
     page_refs: std::collections::BTreeMap<usize, (u32, Origin)>,
     pub(super) pdf_links: pdf_links::State,
@@ -1558,5 +1558,30 @@ impl TexEngine<'_> {
             })?;
         }
         Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        !self.output_active
+            && self.output_nodes.is_empty()
+            && self.held_insertions.is_empty()
+            && self.shipped.is_empty()
+            && self.builder.checkpoint_ready()
+            && self.suspended_math.is_none()
+            && !self.build_requested
+            && self.prev_graf == 0
+            && self.output_prev_graf == 0
+            && self.output_prevdepth == IGNORE_DEPTH
+            && self.page_refs.is_empty()
+            && self.pdf_links.checkpoint_ready()
+            && !self.interword_enabled
+            && self.pdf_precision.is_none()
+            && self.pdf_pk_resolution == DEFAULT_PK_DPI as u16
+            && self.dvi_magnification.is_none()
+            && self.shipout_work == 0
+            && self.direction_work == 0
+            && self.special_bytes == 0
+            && self.colors.checkpoint_ready()
     }
 }

@@ -2179,3 +2179,108 @@ fn format_date(date: u32) -> String {
         date % 100
     )
 }
+
+impl State {
+    pub(super) fn encode_notices(&self, w: &mut Encoder) -> FormatResult<()> {
+        let n = &self.notices;
+        for value in [
+            n.drained,
+            n.warnings,
+            n.log_writes,
+            n.bytes,
+            n.pending.len(),
+        ] {
+            w.usize(value)?;
+        }
+        for notice in &n.pending {
+            w.u8(match notice.kind {
+                NoticeKind::Warning => 0,
+                NoticeKind::Terminal => 1,
+                NoticeKind::LogOnly => 2,
+                NoticeKind::Input(mode) => 3 + mode,
+            })?;
+            w.origin(notice.origin)?;
+            let diagnostic = &notice.diagnostic;
+            w.usize(diagnostic.message.capacity())?;
+            w.string(&diagnostic.message)?;
+            w.origin(Origin {
+                span: diagnostic.span,
+                expansion: None,
+            })?;
+            w.usize(diagnostic.notes.len())?;
+            for note in &diagnostic.notes {
+                w.origin(Origin {
+                    span: note.span,
+                    expansion: None,
+                })?;
+                w.string(&note.message)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode_notices(&mut self, d: &mut Decoder<'_>) -> FormatResult<()> {
+        let n = &mut self.notices;
+        n.drained = d.usize()?;
+        n.warnings = d.usize()?;
+        n.log_writes = d.usize()?;
+        n.bytes = d.usize()?;
+        let limit = MAX_NOTICE_BYTES / size_of::<QueuedNotice>();
+        if n.bytes > MAX_NOTICE_BYTES
+            || n.warnings > MAX_WARNINGS
+            || n.log_writes > MAX_LOG_WRITES
+            || n.drained > limit
+        {
+            return d.fail("invalid notice budget");
+        }
+        let count = d.count(limit - n.drained, 57)?;
+        n.pending = d.vector(count)?;
+        for _ in 0..count {
+            let kind = match d.u8()? {
+                0 => NoticeKind::Warning,
+                1 => NoticeKind::Terminal,
+                2 => NoticeKind::LogOnly,
+                tag @ 3..=6 => NoticeKind::Input(tag - 3),
+                _ => return d.fail("unknown notice kind"),
+            };
+            let origin = d.origin()?;
+            let capacity = d.usize()?;
+            let text = d.string_slice()?;
+            if capacity > MAX_NOTICE_BYTES || capacity < text.len() {
+                return d.fail("invalid notice capacity");
+            }
+            if let NoticeKind::Input(mode) = kind {
+                let prefix = if mode == 0 {
+                    "TeX input (log): "
+                } else {
+                    "TeX input: "
+                };
+                if !text.starts_with(prefix) {
+                    return d.fail("invalid input notice");
+                }
+            }
+            d.claim(capacity)?;
+            let mut message = String::with_capacity(capacity);
+            message.push_str(text);
+            let span = d.origin()?.span;
+            let len = d.count(MAX_COLLECTION, 28)?;
+            let mut notes = d.vector(len)?;
+            for _ in 0..len {
+                notes.push(crate::TraceNote {
+                    span: d.origin()?.span,
+                    message: d.string()?,
+                });
+            }
+            n.pending.push(QueuedNotice {
+                kind,
+                origin,
+                diagnostic: CompileError {
+                    span,
+                    message,
+                    notes,
+                },
+            });
+        }
+        Ok(())
+    }
+}

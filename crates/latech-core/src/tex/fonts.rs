@@ -2282,3 +2282,9 @@ impl TexEngine<'_> {
         })
     }
 }
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.fonts.iter().all(|f| f.microtype.checkpoint_ready())
+    }
+}

@@ -266,7 +266,7 @@ pub(super) struct State {
     dimen: HashMap<u16, i64>,
     skip: HashMap<u16, RegisterGlue>,
     muskip: HashMap<u16, RegisterGlue>,
-    last_glue_id: NonZeroU32,
+    pub(super) last_glue_id: NonZeroU32,
     next: [u16; 3],
     scanner_depth: usize,
     frozen_magnification: Option<Magnification>,
@@ -1881,4 +1881,10 @@ pub(super) fn print_scaled(value: i64) -> String {
         }
     }
     result
+}
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.frozen_magnification.is_none()
+    }
 }

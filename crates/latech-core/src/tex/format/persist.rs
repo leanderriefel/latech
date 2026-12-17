@@ -7,6 +7,8 @@ use crate::{
     source::{DefinitionIndex, MAX_FORMAT_TRACE_ENTRIES},
 };
 
+mod checkpoint;
+
 // Native snapshots start directly with the input mode (0 or 1). Profile 3
 // prefixes that byte only when capture selected narrower numeric bounds.
 const TEX82_LIMITS_TAG: u8 = 2;
@@ -35,7 +37,7 @@ impl TexFormat {
     pub fn to_bytes_with_limit(&self, limit: usize) -> Result<Vec<u8>, String> {
         let mut writer = Encoder::with_byte_limit(limit);
         writer.raw(&[0; envelope::HEADER_BYTES])?;
-        self.encode_payload(&mut writer)?;
+        self.encode_state(&mut writer, None)?;
         let mut bytes = writer.finish();
         self.metadata.write(&mut bytes);
         Ok(bytes)
@@ -70,7 +72,7 @@ impl TexFormat {
         allocation_limit: usize,
     ) -> Result<Self, String> {
         let (metadata, mut reader) = envelope::read(bytes, intent, allocation_limit)?;
-        let mut format = Self::decode_payload(&mut reader, metadata)?;
+        let mut format = Self::decode_state(&mut reader, metadata, None)?;
         reader.finish()?;
         format.source_map.expansions.freeze_format();
         Ok(format)
@@ -82,7 +84,11 @@ impl TexFormat {
         self.metadata.identity()
     }
 
-    fn encode_payload(&self, writer: &mut Encoder) -> Result<(), String> {
+    fn encode_state(
+        &self,
+        writer: &mut Encoder,
+        checkpoint: Option<checkpoint::Capture<'_>>,
+    ) -> Result<(), String> {
         match (self.metadata.capture_profile(), self.code_limits()) {
             (_, TexCodeLimits::Native) => {}
             (CaptureProfile::Profile3, TexCodeLimits::Tex82) => writer.u8(TEX82_LIMITS_TAG)?,
@@ -95,7 +101,7 @@ impl TexFormat {
             TexInputMode::Unicode => 0,
             TexInputMode::ClassicBytes => 1,
         })?;
-        write_source_map(writer, &self.source_map)?;
+        write_source_map(writer, &self.source_map, checkpoint)?;
         // Fonts establish the ID space used by tokens, meanings and box glyphs.
         self.fonts.encode_format(writer)?;
         self.characters.encode_format(writer)?;
@@ -180,9 +186,10 @@ impl TexFormat {
             .encode_format(writer, &self.primitive_labels)
     }
 
-    fn decode_payload(
+    fn decode_state(
         reader: &mut Decoder<'_>,
         metadata: envelope::Metadata,
+        mut checkpoint: Option<&mut checkpoint::Restore<'_>>,
     ) -> Result<Self, String> {
         let capture = metadata.capture_profile();
         let (limits, input_tag) = match (capture, reader.u8()?) {
@@ -196,7 +203,7 @@ impl TexFormat {
             _ => return reader.fail("unknown stored input character mode"),
         };
         reader.set_code_limits(limits);
-        read_source_map(reader)?;
+        read_source_map(reader, checkpoint.as_deref_mut())?;
         if input_mode == TexInputMode::Unicode && !reader.source_map.raw_sources.is_empty() {
             return reader.fail("Unicode format contains a raw source snapshot");
         }
@@ -387,7 +394,10 @@ impl TexFormat {
         if initialization_tokens == 0 || initialization_tokens > MAX_EXECUTION_TOKEN_BUDGET {
             return reader.fail("invalid initialization token count");
         }
-        let input_bytes = reader.usize()?;
+        let mut input_bytes = reader.usize()?;
+        if let Some(resume) = checkpoint {
+            input_bytes = resume.adjust_bytes(input_bytes)?;
+        }
         let actual_bytes = reader
             .source_map
             .sources
@@ -491,7 +501,11 @@ fn read_indices(
     Ok(values)
 }
 
-fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String> {
+fn write_source_map(
+    writer: &mut Encoder,
+    map: &SourceMap,
+    checkpoint: Option<checkpoint::Capture<'_>>,
+) -> Result<(), String> {
     if !map.generated_files.is_empty()
         || !map.warnings.is_empty()
         || !map.log_messages.is_empty()
@@ -507,7 +521,11 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
     for (index, file) in map.sources.iter().enumerate() {
         writer.string(&file.path)?;
         let source = map.source_text(index).ok_or("missing source snapshot")?;
-        writer.source_text(&source)?;
+        if let Some(c) = checkpoint.as_ref().filter(|_| index == map.main_source) {
+            writer.bytes(&source.as_bytes()[..c.prefix])?;
+        } else {
+            writer.source_text(&source)?;
+        }
         writer.usize(file.span.start)?;
         writer.usize(file.span.end)?;
         let origin_tag = match (map.is_pseudo_input(index), file.included_from) {
@@ -522,8 +540,14 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
         }
     }
     writer.usize(map.main_source)?;
-    writer.usize(map.expansions.len())?;
-    for trace in map.expansions.iter() {
+    let frozen = checkpoint.map_or(0, |c| c.format.source_map.expansions.len());
+    writer.usize(
+        map.expansions
+            .len()
+            .checked_sub(frozen)
+            .ok_or("missing format provenance")?,
+    )?;
+    for trace in (frozen..map.expansions.len()).filter_map(|index| map.expansions.get(index)) {
         writer.origin(trace.call)?;
         writer.origin(trace.definition)?;
         writer.u32(trace.name)?;
@@ -547,7 +571,10 @@ fn write_source_map(writer: &mut Encoder, map: &SourceMap) -> Result<(), String>
     Ok(())
 }
 
-fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
+fn read_source_map(
+    reader: &mut Decoder<'_>,
+    mut checkpoint: Option<&mut checkpoint::Restore<'_>>,
+) -> Result<(), String> {
     reader.source_map.names = crate::ControlNames::decode(reader)?;
     let count = reader.count(MAX_INPUT_SNAPSHOTS, 29)?;
     if count == 0 {
@@ -560,13 +587,32 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
     let mut total_bytes = 0usize;
     for index in 0..count {
         let path = reader.string()?;
-        let snapshot = reader.source_text()?;
+        let main = checkpoint
+            .as_ref()
+            .is_some_and(|c| index == c.format.source_map.sources.len());
+        let snapshot = if let Some(c) = checkpoint.as_ref().filter(|_| main) {
+            if path != c.source.path
+                || reader.bytes(MAX_INPUT_BYTES)? != &c.source.text.as_bytes()[..c.prefix]
+            {
+                return reader.fail("checkpoint source changed");
+            }
+            c.source.text.clone()
+        } else {
+            reader.source_text()?
+        };
         let text = Rc::clone(snapshot.display_text());
         let physical_len = snapshot.len();
-        let span = Span {
+        let mut span = Span {
             start: reader.usize()?,
             end: reader.usize()?,
         };
+        if let Some(c) = checkpoint.as_mut() {
+            if main {
+                c.install(reader, &mut span)?;
+            } else {
+                span = reader.relocate(span)?;
+            }
+        }
         total_bytes = total_bytes
             .checked_add(physical_len)
             .ok_or("native format source byte overflow")?;
@@ -620,14 +666,27 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
         return reader.fail("invalid format main source");
     }
     reader.source_map.main_source = main_source;
-    let count = reader.count(MAX_FORMAT_TRACE_ENTRIES, 44)?;
-    let trace_bytes = ExpansionTraces::decode_budget(count);
-    reader.claim(trace_bytes)?;
-    let mut expansions = ExpansionTraces::with_capacity(count)?;
+    let (count, trace_bytes, mut expansions) = if let Some(c) = checkpoint.as_ref() {
+        if main_source != c.format.source_map.sources.len() {
+            return reader.fail("invalid checkpoint root");
+        }
+        let count = reader.count(crate::source::MAX_TRACE_BYTES / 4, 44)?;
+        reader.claim(crate::source::MAX_TRACE_BYTES)?;
+        (
+            count,
+            crate::source::MAX_TRACE_BYTES,
+            c.format.source_map.expansions.clone(),
+        )
+    } else {
+        let count = reader.count(MAX_FORMAT_TRACE_ENTRIES, 44)?;
+        let bytes = ExpansionTraces::decode_budget(count);
+        reader.claim(bytes)?;
+        (count, bytes, ExpansionTraces::with_capacity(count)?)
+    };
     let mut valid_trace_spans = true;
     {
         let mut definitions = DefinitionIndex::default();
-        for index in 0..count {
+        for index in expansions.len()..expansions.len() + count {
             let call = reader.raw_origin()?;
             let definition = reader.raw_origin()?;
             let name = reader.name_id()?;
@@ -649,6 +708,9 @@ fn read_source_map(reader: &mut Decoder<'_>) -> Result<(), String> {
                 &mut definitions,
                 trace_bytes,
             )?;
+        }
+        if let Some(c) = checkpoint {
+            c.definitions = definitions;
         }
     }
     reader.source_map.expansions = expansions;

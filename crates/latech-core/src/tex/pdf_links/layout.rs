@@ -256,3 +256,15 @@ impl State {
         Ok(true)
     }
 }
+
+impl State {
+    pub(in crate::tex) fn checkpoint_ready(&self) -> bool {
+        self.active.is_empty()
+            && !self.suppress_running
+            && self.outlines.is_empty()
+            && self.destinations.is_empty()
+            && self.unresolved.is_empty()
+            && self.budget.payload_bytes == 0
+            && self.budget.annotations == 0
+    }
+}

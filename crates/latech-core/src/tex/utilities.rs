@@ -36,8 +36,8 @@ pub(super) enum Command {
 
 #[derive(Clone)]
 pub(super) struct PdfMatch {
-    subject: Vec<u8>,
-    captures: Vec<Option<(usize, usize)>>,
+    pub(super) subject: Vec<u8>,
+    pub(super) captures: Vec<Option<(usize, usize)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

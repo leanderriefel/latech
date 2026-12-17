@@ -73,3 +73,40 @@ impl PdfInfo {
         self.trapped.unwrap_or("False")
     }
 }
+
+impl PdfInfo {
+    pub(crate) fn encode_checkpoint(
+        &self,
+        w: &mut crate::tex::format_io::Encoder,
+    ) -> PdfResult<()> {
+        w.string(self.trapped.unwrap_or(""))?;
+        w.usize(self.strings.len())?;
+        for (k, v) in &self.strings {
+            w.bytes(k)?;
+            w.bytes(v)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn decode_checkpoint(d: &mut crate::tex::format_io::Decoder<'_>) -> PdfResult<Self> {
+        let trapped = match d.string()?.as_str() {
+            "" => None,
+            "True" => Some("True"),
+            "False" => Some("False"),
+            "Unknown" => Some("Unknown"),
+            _ => return d.fail("invalid PDF trapped state"),
+        };
+        let count = d.count(4095, 17)?;
+        let mut strings = BTreeMap::new();
+        for _ in 0..count {
+            let k = d.bytes(127)?;
+            let v = d.bytes(super::MAX_JOB_STRUCTURE_BYTES)?;
+            d.claim(192 + k.len() + v.len())?;
+            if k.is_empty() || k == b"Trapped" || strings.insert(Rc::from(k), Rc::from(v)).is_some()
+            {
+                return d.fail("invalid PDF info key");
+            }
+        }
+        Ok(Self { strings, trapped })
+    }
+}

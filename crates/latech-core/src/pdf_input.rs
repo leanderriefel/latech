@@ -249,3 +249,45 @@ impl PdfInput {
         Ok(image)
     }
 }
+
+impl Budget {
+    pub(crate) fn checkpoint(&self) -> [usize; 4] {
+        [
+            self.object_input,
+            self.retained,
+            self.decoded,
+            self.expanded,
+        ]
+    }
+
+    pub(crate) fn restore_checkpoint(
+        &mut self,
+        [object_input, retained, decoded, expanded]: [usize; 4],
+    ) -> PdfResult<()> {
+        if object_input > MAX_JOB_STRUCTURE_BYTES
+            || retained > MAX_JOB_STRUCTURE_BYTES
+            || decoded > MAX_JOB_DECODED_BYTES
+            || expanded > MAX_JOB_EXPANDED_BYTES
+            || self.retained > retained
+            || self.decoded > decoded
+            || self.expanded > expanded
+        {
+            return Err("invalid restored PDF input budget".into());
+        }
+        *self = Self {
+            object_input,
+            retained,
+            decoded,
+            expanded,
+        };
+        Ok(())
+    }
+}
+
+impl PdfInput {
+    pub(crate) fn checkpoint_request(&self, image: &Rc<PdfPageImage>) -> Option<PageRequest> {
+        self.plans
+            .iter()
+            .find_map(|(&request, plan)| Rc::ptr_eq(plan, image).then_some(request))
+    }
+}

@@ -403,3 +403,9 @@ impl TexEngine<'_> {
         Ok(paint)
     }
 }
+
+impl Stacks {
+    pub(in crate::tex) fn checkpoint_ready(&self) -> bool {
+        self.stacks.is_empty() && self.work == 0
+    }
+}

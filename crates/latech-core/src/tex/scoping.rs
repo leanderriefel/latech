@@ -205,6 +205,10 @@ impl TexEngine<'_> {
         previous_and_changed: impl FnOnce(&Self, &T) -> (SavedValue, bool),
         store: impl FnOnce(&mut Self, T),
     ) -> Result<(), CompileError> {
+        // Assignment tracing, arithmetic and local restoration can expose the old value.
+        if let SavedKey::Count(index @ 40020..=40023) = key {
+            self.runtime.observe_clock(index);
+        }
         // TeX82 saves a local assignment even when the value is unchanged.
         // e-TeX keeps the old assignment level in that case.
         let previous = |engine: &Self| {

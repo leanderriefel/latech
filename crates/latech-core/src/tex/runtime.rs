@@ -305,6 +305,7 @@ pub(super) struct State {
     // The creation date retains the precision and zone supplied by the host.
     creation_date: String,
     read_creation_date: bool,
+    observed_clock: std::cell::Cell<u8>,
     clock_values: [i64; 4],
     random: random::JobRandom,
 }
@@ -331,6 +332,7 @@ impl Default for State {
             error_recovery: None,
             creation_date,
             read_creation_date: false,
+            observed_clock: Default::default(),
             clock_values,
             random: random::JobRandom::with_seed(seed),
         }
@@ -375,6 +377,7 @@ impl State {
             error_recovery: self.error_recovery,
             creation_date: self.creation_date.clone(),
             read_creation_date: self.read_creation_date,
+            observed_clock: self.observed_clock.clone(),
             clock_values: self.clock_values,
             random: self.random.clone_for_preamble(|| Self::default().random)?,
         })
@@ -680,7 +683,10 @@ impl TexEngine<'_> {
             Command::Interactionmode => Some(self.runtime.interaction_mode as i64),
             Command::Shellescape => Some(0),
             Command::Randomseed => Some(self.runtime.random.seed()),
-            _ => command.parameter().map(|index| self.count_value(index)),
+            _ => command.parameter().map(|index| {
+                self.runtime.observe_clock(index);
+                self.count_value(index)
+            }),
         }
     }
     pub(super) fn execute_runtime(
@@ -878,4 +884,84 @@ fn job_time(seconds: u64) -> ([i64; 4], String) {
         seconds % 60,
     );
     ([year, month, day, time], creation_date)
+}
+
+impl State {
+    pub(super) fn observe_clock(&self, index: u16) {
+        if (40020..=40023).contains(&index) {
+            self.observed_clock
+                .set(self.observed_clock.get() | (1 << (index - 40020)));
+        }
+    }
+
+    pub(super) fn write_clock(
+        &self,
+        w: &mut super::format_io::Encoder,
+        engine: &TexEngine<'_>,
+    ) -> Result<(), String> {
+        w.bool(self.read_creation_date)?;
+        if self.read_creation_date {
+            w.string(&self.creation_date)?;
+        }
+        w.u8(self.observed_clock.get())?;
+        for (index, initial) in self.job_clock_values() {
+            if self.observed_clock.get() & (1 << (index - 40020)) != 0 {
+                w.i64(initial)?;
+                w.i64(engine.count_value(index))?;
+            } else if engine.count_value(index) != initial {
+                return Err("untracked clock assignment".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_random(&self, w: &mut super::format_io::Encoder) -> Result<(), String> {
+        self.random.encode(w)
+    }
+
+    pub(super) fn read_random(
+        &mut self,
+        d: &mut super::format_io::Decoder<'_>,
+    ) -> Result<(), String> {
+        self.random.restore(d)
+    }
+}
+
+pub(super) struct Clock {
+    date: bool,
+    mask: u8,
+    values: [i64; 4],
+}
+
+impl Clock {
+    pub(super) fn decode(
+        d: &mut super::format_io::Decoder<'_>,
+        clock: crate::JobClock,
+    ) -> Result<Self, String> {
+        let date = d.bool()?;
+        if date && d.string_slice()? != clock.pdf_date() {
+            return d.fail("changed creation date");
+        }
+        let mask = d.u8()?;
+        if mask > 15 {
+            return d.fail("invalid clock register mask");
+        }
+        let mut values = [clock.year(), clock.month(), clock.day(), clock.time()];
+        for (i, value) in values.iter_mut().enumerate() {
+            if mask & (1 << i) != 0 {
+                if d.i64()? != *value {
+                    return d.fail("changed job clock");
+                }
+                *value = d.i64()?;
+            }
+        }
+        Ok(Self { date, mask, values })
+    }
+
+    pub(super) fn install(self, engine: &mut TexEngine<'_>, clock: crate::JobClock) {
+        engine.set_job_clock(clock);
+        engine.runtime.read_creation_date = self.date;
+        engine.runtime.observed_clock.set(self.mask);
+        engine.counts.extend((40020..=40023).zip(self.values));
+    }
 }

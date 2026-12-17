@@ -155,3 +155,43 @@ impl TexEngine<'_> {
         Ok(true)
     }
 }
+
+impl State {
+    pub(super) fn write_checkpoint(&self, w: &mut super::format_io::Encoder) -> Result<(), String> {
+        w.usize(self.files.len())?;
+        for file in &self.files {
+            w.u8(match file {
+                FileEnd::Pending => 0,
+                FileEnd::Closed => 1,
+                FileEnd::SyntheticLine => 2,
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_checkpoint(
+        &mut self,
+        d: &mut super::format_io::Decoder<'_>,
+    ) -> Result<(), String> {
+        let count = d.count(d.source_map.sources.len(), 1)?;
+        self.files = d.vector(count)?;
+        for _ in 0..count {
+            self.files.push(match d.u8()? {
+                0 => FileEnd::Pending,
+                1 => FileEnd::Closed,
+                2 => FileEnd::SyntheticLine,
+                _ => return d.fail("invalid file end state"),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn checkpoint_ready(&self, main: usize) -> bool {
+        !self.disabled
+            && !self.forced_pending
+            && self
+                .files
+                .get(main)
+                .is_none_or(|state| *state == FileEnd::Pending)
+    }
+}

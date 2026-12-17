@@ -976,3 +976,118 @@ fn tex_badness(amount: i64, available: i64) -> i64 {
         (ratio * ratio * ratio + 131_072) / 262_144
     }
 }
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.pending.is_empty()
+            && self.discards.is_empty()
+            && self.page.iter().all(|node| {
+                matches!(
+                    node,
+                    BoxNode::DeferredOutput(_) | BoxNode::Special(_) | BoxNode::PdfGraphics { .. }
+                )
+            })
+            && self.insertions.is_empty()
+            && self.insert_penalties == 0
+            && self.insertion_work == 0
+            && self.best.is_none()
+            && self.last_kern == 0
+            && self.last_skip.is_none()
+    }
+}
+
+impl State {
+    pub(super) fn write_checkpoint(&self, w: &mut super::format_io::Encoder) -> Result<(), String> {
+        use super::{boxes::format, specials::SpecialText};
+        w.u8(match self.contents {
+            Contents::Empty => 0,
+            Contents::InsertsOnly => 1,
+            Contents::BoxThere => 2,
+        })?;
+        for value in self.so_far.into_iter().chain([
+            self.max_depth,
+            self.best_goal,
+            self.least_cost,
+            self.last_penalty,
+            self.last_node_type,
+        ]) {
+            w.i64(value)?;
+        }
+        w.usize(self.page.len())?;
+        for node in &self.page {
+            match node {
+                BoxNode::DeferredOutput(output) => {
+                    w.u8(0)?;
+                    format::encode_deferred(w, output)?;
+                }
+                BoxNode::Special(special) => {
+                    let (tag, tokens) = match &special.text {
+                        SpecialText::Expanded(tokens) => (1, tokens),
+                        SpecialText::Shipout(tokens) => (2, tokens),
+                    };
+                    format::validate_tokens(tokens)?;
+                    w.u8(tag)?;
+                    w.tokens(tokens)?;
+                    w.origin(special.origin)?;
+                }
+                BoxNode::PdfGraphics { operation, origin } => {
+                    w.u8(3)?;
+                    super::pdf_graphics::encode(w, operation)?;
+                    w.origin(*origin)?;
+                }
+                _ => return Err("unsupported page contribution".into()),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_checkpoint(
+        &mut self,
+        d: &mut super::format_io::Decoder<'_>,
+    ) -> Result<(), String> {
+        use super::{
+            boxes::format,
+            specials::{Special, SpecialText},
+        };
+        self.contents = match d.u8()? {
+            0 => Contents::Empty,
+            1 => Contents::InsertsOnly,
+            2 => Contents::BoxThere,
+            _ => return d.fail("unknown page state"),
+        };
+        for value in self.so_far.iter_mut().chain([
+            &mut self.max_depth,
+            &mut self.best_goal,
+            &mut self.least_cost,
+            &mut self.last_penalty,
+            &mut self.last_node_type,
+        ]) {
+            *value = d.i64()?;
+        }
+        let count = d.count(MAX_PAGE_NODES, 6)?;
+        self.page = d.vector(count)?;
+        for _ in 0..count {
+            self.page.push(match d.u8()? {
+                0 => BoxNode::DeferredOutput(format::decode_deferred(d)?),
+                tag @ 1..=2 => {
+                    let tokens = d.tokens()?;
+                    format::validate_tokens(&tokens)?;
+                    BoxNode::Special(Special {
+                        text: if tag == 1 {
+                            SpecialText::Expanded(tokens)
+                        } else {
+                            SpecialText::Shipout(tokens)
+                        },
+                        origin: d.origin()?,
+                    })
+                }
+                3 => BoxNode::PdfGraphics {
+                    operation: super::pdf_graphics::decode(d)?,
+                    origin: d.origin()?,
+                },
+                _ => return d.fail("unknown page contribution"),
+            });
+        }
+        Ok(())
+    }
+}

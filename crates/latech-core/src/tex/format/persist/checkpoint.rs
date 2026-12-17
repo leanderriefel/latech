@@ -1,0 +1,505 @@
+//! A continuation has a live job clock, input cursor, notices and work already
+//! charged to the job. Only the retained tables share the format codec.
+use super::*;
+use crate::tex::format_io::OpcodeOrder;
+use crate::{JobClock, TexLogMessage, TexPreamble, TraceNote};
+use std::collections::HashSet;
+
+const MAGIC: &[u8; 8] = b"LTCHK\0\r\n";
+const VERSION: u32 = 1;
+const PROFILE: u32 = 1;
+const LIMIT: usize = 96 * 1024 * 1024;
+
+pub(super) struct Capture<'a> {
+    pub format: &'a TexFormat,
+    pub prefix: usize,
+}
+
+pub(super) struct Restore<'a> {
+    pub format: &'a TexFormat,
+    pub source: &'a InputSnapshot,
+    pub prefix: usize,
+    old_len: usize,
+    pub definitions: DefinitionIndex,
+}
+
+impl Restore<'_> {
+    // Replace the trimmed provenance snapshot as we decode. Relocating every
+    // later origin here keeps file IDs, byte budgets and generated spans exact.
+    pub fn install(&mut self, d: &mut Decoder<'_>, span: &mut Span) -> Result<(), String> {
+        self.old_len = span
+            .end
+            .checked_sub(span.start)
+            .ok_or("invalid main span")?;
+        if self.old_len < self.prefix || self.old_len > MAX_INPUT_BYTES {
+            return d.fail("invalid main length");
+        }
+        let end = span
+            .start
+            .checked_add(self.source.text.len())
+            .ok_or("main span overflow")?;
+        d.replacement = Some((
+            Span {
+                start: span.start + self.prefix,
+                end: span.end,
+            },
+            end,
+        ));
+        span.end = end;
+        Ok(())
+    }
+
+    pub fn adjust_bytes(&self, bytes: usize) -> Result<usize, String> {
+        bytes
+            .checked_sub(self.old_len)
+            .and_then(|n| n.checked_add(self.source.text.len()))
+            .filter(|_| bytes <= MAX_INPUT_BYTES)
+            .ok_or("checkpoint input budget".into())
+    }
+}
+
+fn line_end(bytes: &[u8], cursor: usize) -> Option<usize> {
+    let tail = bytes.get(cursor..)?;
+    let Some(end) = tail.iter().position(|b| matches!(b, b'\r' | b'\n')) else {
+        return Some(bytes.len());
+    };
+    Some(cursor + end + 1 + usize::from(tail[end] == b'\r' && tail.get(end + 1) == Some(&b'\n')))
+}
+
+impl TexFormat {
+    /// Bind a job to the complete validated format envelope, including its
+    /// capture profile. A just-captured stock kernel has no stored ID yet.
+    pub fn checkpoint_identity(&self) -> Result<String, String> {
+        if let Some(identity) = self.stored_identity() {
+            return Ok(identity);
+        }
+        let bytes = self.to_bytes()?;
+        let (metadata, _) =
+            envelope::read(&bytes, envelope::LoadIntent::Replay, MAX_DECODE_ALLOCATION)?;
+        metadata.identity().ok_or("missing format identity".into())
+    }
+}
+
+impl TexPreamble {
+    /// Includes the payload checksum, for binding the host journal to this entry.
+    pub const CHECKPOINT_HEADER_BYTES: usize = envelope::HEADER_BYTES;
+
+    /// Save a portable subset of the captured job. The host must bind these
+    /// bytes to the exact format, options, path and ordered input observations.
+    pub fn checkpoint_bytes(&self, format: &TexFormat) -> Result<Vec<u8>, String> {
+        let s = &self.0;
+        if !s.checkpoint_ready()
+            || s.source_index != format.source_map.sources.len()
+            || s.input_mode != format.input_mode
+            || s.code_limits() != format.code_limits()
+        {
+            return Err("unsupported checkpoint boundary".into());
+        }
+        let prefix = line_end(s.source.as_bytes(), s.cursor).ok_or("invalid cursor")?;
+        let mut w = Encoder::with_byte_limit(LIMIT);
+        w.raw(MAGIC)?;
+        w.u32(VERSION)?;
+        w.u32(PROFILE)?;
+        w.raw(TexFormat::producer_id().as_bytes())?;
+        w.u64(0)?;
+        w.u32(0)?;
+        w.raw(&[0; 16])?;
+        w.string(&format.checkpoint_identity()?)?;
+        s.runtime.write_clock(&mut w, s)?;
+        w.usize(s.token_budget)?;
+        w.usize(s.cursor)?;
+        w.usize(prefix)?;
+        w.bool(prefix == s.source.len())?;
+        w.bool(s.source.is_utf8())?;
+        w.u8(match s.line_state {
+            LineState::NewLine => 0,
+            LineState::MidLine => 1,
+            LineState::SkipBlanks => 2,
+        })?;
+        w.bool(s.synthetic_endline_consumed)?;
+        w.bool(s.input_line.is_some())?;
+        if let Some(line) = s.input_line {
+            w.usize(line.end)?;
+            w.usize(line.raw_end)?;
+            w.usize(line.next)?;
+            w.u16(line.endline.map_or(256, |c| c as u16))?;
+        }
+        let mut map = s.source_map.clone();
+        let warnings = std::mem::take(&mut map.warnings);
+        let logs = std::mem::take(&mut map.log_messages);
+        let tables = TexFormat {
+            metadata: envelope::Metadata::captured(),
+            input_mode: s.input_mode,
+            characters: s.characters.clone(),
+            fonts: s.fonts.clone(),
+            pdf_glyphs: s.pdf_glyphs.clone(),
+            boxes: s.boxes.clone(),
+            hyphenation: s.hyphenation.clone(),
+            integer_parameters: s.integer_parameters,
+            primitive_labels: s.primitive_labels.clone(),
+            measurements: s.measurements.clone(),
+            latex: s.latex.clone_for_preamble(),
+            ascii_catcodes: s.ascii_catcodes,
+            unicode_catcodes: s.unicode_catcodes.clone(),
+            source_map: map,
+            name_ids: s.name_ids.clone(),
+            bindings: s.bindings.clone(),
+            counts: s.counts.clone(),
+            next_count: s.next_count,
+            toks: s.toks.clone(),
+            next_toks: s.next_toks,
+            conditional_relax: s.conditional_relax,
+            frozen_protection: s.frozen_protection,
+            alignment_controls: s.alignments.frozen,
+            runtime: s.runtime.format_job(),
+            dump_origin: s.source_map.main_origin(),
+            initialization_tokens: s.raw_tokens,
+            input_bytes: s.input_bytes,
+        };
+        tables.encode_state(&mut w, Some(Capture { format, prefix }))?;
+        w.usize(s.frames.len())?;
+        for frame in &s.frames {
+            let InputFrame::BackedUp { token, frozen } = frame else {
+                return Err("unsupported input frame".into());
+            };
+            w.token(*token)?;
+            w.bool(*frozen)?;
+        }
+        s.end_of_file.write_checkpoint(&mut w)?;
+        s.latex.encode_notices(&mut w)?;
+        w.usize(warnings.len())?;
+        for error in &warnings {
+            write_error(&mut w, error)?;
+        }
+        w.usize(logs.len())?;
+        for log in &logs {
+            w.usize(log.notice_index)?;
+            write_error(&mut w, &log.diagnostic)?;
+        }
+        s.runtime.write_random(&mut w)?;
+        w.u32(s.measurements.last_glue_id.get())?;
+        w.i64(s.boxes.last_badness)?;
+        w.bool(s.boxes.has_direction_nodes)?;
+        for value in [
+            s.boxes.node_work,
+            s.unproductive_expansions,
+            s.diagnostic_reports,
+            s.diagnostic_bytes,
+        ] {
+            w.usize(value)?;
+        }
+        w.i64(s.page.prevdepth)?;
+        w.i64(s.page.dead_cycles)?;
+        s.page.builder.write_checkpoint(&mut w)?;
+        for traces in [&s.page.special_traces, &s.streams.captured_traces] {
+            let mut ids = traces.iter().copied().collect::<Vec<_>>();
+            ids.sort_unstable();
+            w.usize(ids.len())?;
+            for id in ids {
+                w.u32(id)?;
+            }
+        }
+        w.bool(s.last_pdf_match.is_some())?;
+        if let Some(m) = &s.last_pdf_match {
+            w.bytes(&m.subject)?;
+            w.usize(m.captures.len())?;
+            for range in &m.captures {
+                w.bool(range.is_some())?;
+                if let Some((a, b)) = range {
+                    w.usize(*a)?;
+                    w.usize(*b)?;
+                }
+            }
+        }
+        w.bool(s.output_lock.is_some())?;
+        if let Some(lock) = &s.output_lock {
+            lock.encode(&mut w)?;
+        }
+        w.bool(s.pdf_info.is_some())?;
+        if let Some(info) = &s.pdf_info {
+            info.encode_checkpoint(&mut w)?;
+        }
+        s.images.write_checkpoint(&mut w)?;
+        for n in s.pdf_input_budget.checkpoint() {
+            w.usize(n)?;
+        }
+        let mut bytes = w.finish();
+        let length = bytes.len() as u64;
+        bytes[48..56].copy_from_slice(&length.to_le_bytes());
+        let hash = envelope::checksum(
+            &bytes[..envelope::CHECKSUM_OFFSET],
+            &bytes[envelope::HEADER_BYTES..],
+        );
+        bytes[envelope::CHECKSUM_OFFSET..envelope::HEADER_BYTES].copy_from_slice(&hash);
+        Ok(bytes)
+    }
+
+    /// Restore only after replaying this prefix's journal against a fresh
+    /// provider. The binary callback returns bytes already validated there.
+    pub fn restore_checkpoint(
+        bytes: &[u8],
+        format: &TexFormat,
+        source: &InputSnapshot,
+        clock: JobClock,
+        token_budget: usize,
+        binary: impl Fn(&str) -> Option<Rc<[u8]>>,
+    ) -> Result<Self, String> {
+        if bytes.len() > LIMIT {
+            return Err("oversized checkpoint".into());
+        }
+        let mut d = Decoder::new(bytes, OpcodeOrder::Durable);
+        if d.raw(8)? != MAGIC
+            || d.u32()? != VERSION
+            || d.u32()? != PROFILE
+            || d.raw(32)? != TexFormat::producer_id().as_bytes()
+            || d.usize()? != bytes.len()
+            || d.u32()? != 0
+        {
+            return d.fail("invalid checkpoint header");
+        }
+        let checksum = d.raw(16)?;
+        if d.string_slice()? != format.checkpoint_identity()? {
+            return d.fail("changed format identity");
+        }
+        let observed = runtime::Clock::decode(&mut d, clock)?;
+        if d.usize()? != token_budget {
+            return d.fail("changed token budget");
+        }
+        let cursor = d.usize()?;
+        let prefix = d.usize()?;
+        if line_end(source.text.as_bytes(), cursor) != Some(prefix)
+            || (d.bool()? && source.text.len() != prefix)
+            || d.bool()? != source.text.is_utf8()
+        {
+            return d.fail("changed checkpoint line");
+        }
+        if checksum
+            != envelope::checksum(
+                &bytes[..envelope::CHECKSUM_OFFSET],
+                &bytes[envelope::HEADER_BYTES..],
+            )
+        {
+            return d.fail("corrupt checkpoint");
+        }
+        let line_state = match d.u8()? {
+            0 => LineState::NewLine,
+            1 => LineState::MidLine,
+            2 => LineState::SkipBlanks,
+            _ => return d.fail("invalid line state"),
+        };
+        let synthetic_endline_consumed = d.bool()?;
+        let input_line = if d.bool()? {
+            let (end, raw_end, next) = (d.usize()?, d.usize()?, d.usize()?);
+            if end > raw_end
+                || raw_end > next
+                || next > prefix
+                || cursor > next
+                || next - raw_end > 2
+            {
+                return d.fail("invalid input line");
+            }
+            let endline = match d.u16()? {
+                256 => None,
+                n => Some(char::from(u8::try_from(n).map_err(|_| "invalid endline")?)),
+            };
+            Some(InputLine {
+                end,
+                raw_end,
+                next,
+                endline,
+                control_edits: None,
+            })
+        } else {
+            None
+        };
+        let mut restore = Restore {
+            format,
+            source,
+            prefix,
+            old_len: 0,
+            definitions: Default::default(),
+        };
+        let t =
+            TexFormat::decode_state(&mut d, envelope::Metadata::captured(), Some(&mut restore))?;
+        if t.input_mode != format.input_mode
+            || t.code_limits() != format.code_limits()
+            || t.source_map.binary_main != format.source_map.binary_sources.len()
+            || t.source_map.main_origin() != t.dump_origin
+        {
+            return d.fail("wrong checkpoint profile");
+        }
+        let mut s = TexEngine::empty_job(source.text.clone(), t.runtime);
+        s.raw_tokens = t.initialization_tokens;
+        s.set_execution_token_budget(token_budget)?;
+        s.input_bytes = t.input_bytes;
+        s.input_mode = t.input_mode;
+        s.input_mode_locked = true;
+        s.source_index = t.source_map.main_source;
+        s.source_base = t.dump_origin.span.start;
+        s.cursor = cursor;
+        s.line_state = line_state;
+        s.synthetic_endline_consumed = synthetic_endline_consumed;
+        s.input_line = input_line;
+        s.provenance.definitions = restore.definitions;
+        s.characters = t.characters;
+        s.fonts = t.fonts;
+        s.pdf_glyphs = t.pdf_glyphs;
+        s.boxes = t.boxes;
+        s.boxes.paragraphs.enabled = true;
+        s.hyphenation = t.hyphenation;
+        s.integer_parameters = t.integer_parameters;
+        s.primitive_labels = t.primitive_labels;
+        s.measurements = t.measurements;
+        s.latex = t.latex;
+        s.ascii_catcodes = t.ascii_catcodes;
+        s.unicode_catcodes = t.unicode_catcodes;
+        s.name_ids = t.name_ids;
+        s.bindings = t.bindings;
+        s.counts = t.counts;
+        observed.install(&mut s, clock);
+        s.command_trace = TraceLevel::from(s.count_value(parameters::TRACING_COMMANDS));
+        s.next_count = t.next_count;
+        s.toks = t.toks;
+        s.next_toks = t.next_toks;
+        s.conditional_relax = t.conditional_relax;
+        s.frozen_protection = t.frozen_protection;
+        s.alignments.frozen = t.alignment_controls;
+        d.source_map = t.source_map;
+        let frames = d.count(64, 22)?;
+        s.frames = d.vector(frames)?;
+        for _ in 0..frames {
+            s.frames.push(InputFrame::BackedUp {
+                token: d.token()?,
+                frozen: d.bool()?,
+            });
+        }
+        s.end_of_file.read_checkpoint(&mut d)?;
+        s.latex.decode_notices(&mut d)?;
+        let count = d.count(65536, 36)?;
+        d.source_map.warnings = d.vector(count)?;
+        for _ in 0..count {
+            let error = read_error(&mut d)?;
+            d.source_map.warnings.push(error);
+        }
+        let count = d.count(65536, 44)?;
+        d.source_map.log_messages = d.vector(count)?;
+        for _ in 0..count {
+            let notice_index = d.usize()?;
+            if notice_index >= s.latex.notice_count() {
+                return d.fail("invalid notice index");
+            }
+            let diagnostic = read_error(&mut d)?;
+            d.source_map.log_messages.push(TexLogMessage {
+                notice_index,
+                diagnostic,
+            });
+        }
+        s.runtime.read_random(&mut d)?;
+        let id = d.u32()?;
+        if id < s.measurements.last_glue_id.get() {
+            return d.fail("invalid glue allocation cursor");
+        }
+        s.measurements.last_glue_id = std::num::NonZeroU32::new(id).ok_or("invalid glue cursor")?;
+        s.boxes.last_badness = d.i64()?;
+        s.boxes.has_direction_nodes = d.bool()?;
+        s.boxes.node_work = d.usize()?;
+        s.unproductive_expansions = d.usize()?;
+        s.diagnostic_reports = d.usize()?;
+        s.diagnostic_bytes = d.usize()?;
+        if s.boxes.node_work > boxes::MAX_NODE_WORK
+            || s.unproductive_expansions > MAX_UNPRODUCTIVE_EXPANSIONS
+            || s.diagnostic_reports > s.raw_tokens
+            || s.diagnostic_bytes > 16 * 1024 * 1024
+        {
+            return d.fail("invalid work counters");
+        }
+        s.page.prevdepth = d.i64()?;
+        s.page.dead_cycles = d.i64()?;
+        s.page.builder.read_checkpoint(&mut d)?;
+        s.page.special_traces = read_traces(&mut d)?;
+        s.streams.captured_traces = read_traces(&mut d)?;
+        if d.bool()? {
+            let data = d.bytes(1024 * 1024)?;
+            d.claim(data.len())?;
+            let subject = data.to_vec();
+            let count = d.count(65536, 1)?;
+            let mut captures = d.vector(count)?;
+            for _ in 0..count {
+                captures.push(if d.bool()? {
+                    let (a, b) = (d.usize()?, d.usize()?);
+                    if a > b || b > subject.len() {
+                        return d.fail("invalid PDF match");
+                    }
+                    Some((a, b))
+                } else {
+                    None
+                });
+            }
+            s.last_pdf_match = Some(utilities::PdfMatch { subject, captures });
+        }
+        if d.bool()? {
+            s.output_lock = Some(pdf_output::OutputLock::decode(&mut d)?);
+        }
+        if d.bool()? {
+            s.pdf_info = Some(Box::new(crate::PdfInfo::decode_checkpoint(&mut d)?));
+        }
+        s.images
+            .read_checkpoint(&mut d, &mut s.pdf_input_budget, &binary)?;
+        s.pdf_input_budget
+            .restore_checkpoint([d.usize()?, d.usize()?, d.usize()?, d.usize()?])?;
+        d.finish()?;
+        s.source_map = d.source_map;
+        if !s.checkpoint_ready() {
+            return Err("invalid restored state".into());
+        }
+        Ok(Self(Box::new(s)))
+    }
+}
+
+fn read_traces(d: &mut Decoder<'_>) -> Result<HashSet<u32>, String> {
+    let count = d.count(d.source_map.expansions.len(), 4)?;
+    d.claim(count * 16)?;
+    let mut ids = HashSet::with_capacity(count);
+    for _ in 0..count {
+        let id = d.u32()?;
+        if id as usize >= d.source_map.expansions.len() || !ids.insert(id) {
+            return d.fail("invalid saved trace");
+        }
+    }
+    Ok(ids)
+}
+
+fn write_error(w: &mut Encoder, error: &CompileError) -> Result<(), String> {
+    w.origin(Origin {
+        span: error.span,
+        expansion: None,
+    })?;
+    w.string(&error.message)?;
+    w.usize(error.notes.len())?;
+    for note in &error.notes {
+        w.origin(Origin {
+            span: note.span,
+            expansion: None,
+        })?;
+        w.string(&note.message)?;
+    }
+    Ok(())
+}
+
+fn read_error(d: &mut Decoder<'_>) -> Result<CompileError, String> {
+    let span = d.origin()?.span;
+    let message = d.string()?;
+    let count = d.count(65536, 28)?;
+    let mut notes = d.vector(count)?;
+    for _ in 0..count {
+        notes.push(TraceNote {
+            span: d.origin()?.span,
+            message: d.string()?,
+        });
+    }
+    Ok(CompileError {
+        span,
+        message,
+        notes,
+    })
+}

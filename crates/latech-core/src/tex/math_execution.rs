@@ -1948,3 +1948,9 @@ impl TexEngine<'_> {
         }
     }
 }
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        !self.display && self.display_line.is_none() && self.nodes == 0
+    }
+}

@@ -3,7 +3,7 @@ use super::{InputProvider, TexEngine};
 /// A continuation of one source job at the end of its preamble. The same
 /// root snapshot, options, job clock and execution budgets apply to each pass.
 /// The host must revalidate all earlier input requests before resuming.
-pub struct TexPreamble(Box<TexEngine<'static>>);
+pub struct TexPreamble(pub(super) Box<TexEngine<'static>>);
 
 impl TexPreamble {
     /// Resume with this pass's provider. If cancellation is required, install
@@ -164,5 +164,54 @@ impl TexEngine<'_> {
             cancellation: None,
             unproductive_expansions: self.unproductive_expansions,
         })
+    }
+}
+
+impl TexEngine<'_> {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.groups.is_empty()
+            && self.conditionals.is_empty()
+            && self.saves.is_empty()
+            && self.definition_depth == 0
+            && !self.literal_collection
+            && !self.scanning_input_name
+            && self.last_trace_mode.is_none()
+            && self.diagnostic_backup.is_none()
+            && self.diagnostic_frame.is_none()
+            && !self.raw_frozen
+            && !self.lookahead_frozen
+            && !self.raw_noexpand
+            && self.converted_alias.is_none()
+            && self
+                .input_line
+                .is_none_or(|line| line.control_edits.is_none())
+            && self.runtime.stop_token.is_none()
+            && self.runtime.error_recovery.is_none()
+            && self.callbacks.checkpoint_ready()
+            && self.marks.checkpoint_ready()
+            && self.streams.checkpoint_ready()
+            && self.page.checkpoint_ready()
+            && self.boxes.checkpoint_ready()
+            && self.math.checkpoint_ready()
+            && self.alignments.checkpoint_ready()
+            && self.measurements.checkpoint_ready()
+            && self.fonts.checkpoint_ready()
+            && self.end_of_file.checkpoint_ready(self.source_index)
+            && !self.scanning_csname
+            && self.frames.len() <= 64
+            && self
+                .frames
+                .iter()
+                .all(|frame| matches!(frame, super::InputFrame::BackedUp { .. }))
+            && self.lookahead.is_none()
+            && self.expand_after_depth == 0
+            && self.argument_buffer.is_empty()
+            && self.input_mode_locked
+            && self.source_limit == self.source.len()
+            && self.checksummed_file_inputs().next().is_none()
+            && self.pdf_catalog.is_none()
+            && self.pdf_no_builtin_to_unicode.is_empty()
+            && self.source_map.generated_files.is_empty()
+            && self.source_map.checksum_sources.is_empty()
     }
 }

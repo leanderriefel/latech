@@ -25,7 +25,7 @@ const PRODUCER: &[u8; 32] = env!("LATECH_NATIVE_FORMAT_PRODUCER")
     .first_chunk()
     .expect("32-byte native format producer stamp");
 
-const CHECKSUM_OFFSET: usize = 8 + 4 + 4 + 4 + 32 + 8;
+pub(super) const CHECKSUM_OFFSET: usize = 8 + 4 + 4 + 4 + 32 + 8;
 pub(super) const HEADER_BYTES: usize = CHECKSUM_OFFSET + 16;
 
 pub(super) enum LoadIntent {
@@ -183,7 +183,7 @@ pub(super) fn read(
 }
 
 /// MurmurHash3_x64_128 with seed zero, in little-endian lane order.
-fn checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
+pub(super) fn checksum(prefix: &[u8], payload: &[u8]) -> [u8; 16] {
     fn lanes(block: &[u8; 16]) -> (u64, u64) {
         const C1: u64 = 0x87c37b91114253d5;
         const C2: u64 = 0x4cf5ad432745937f;

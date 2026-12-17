@@ -1565,3 +1565,9 @@ impl TexEngine<'_> {
         Ok(())
     }
 }
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.raw_state == 0 && self.next_id == 0 && self.work == 0
+    }
+}

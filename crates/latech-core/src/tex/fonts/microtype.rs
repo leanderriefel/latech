@@ -160,3 +160,9 @@ impl TexEngine<'_> {
         Ok(())
     }
 }
+
+impl Microtype {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.codes.iter().all(Option::is_none) && self.expansion.is_none()
+    }
+}

@@ -246,3 +246,53 @@ impl TexEngine<'_> {
         Ok(())
     }
 }
+
+impl OutputLock {
+    pub(super) fn encode(&self, w: &mut super::format_io::Encoder) -> Result<(), String> {
+        w.origin(self.origin)?;
+        w.bool(self.selected.is_some())?;
+        if let Some(value) = self.selected {
+            w.i64(value)?;
+        }
+        w.bool(self.pdf_header.is_some())?;
+        if let Some(header) = self.pdf_header {
+            w.string(header.version.map_or("", PdfVersion::as_str))?;
+            w.u8(match header.object_compression {
+                PdfObjectCompression::Disabled => 0,
+                PdfObjectCompression::Native => 1,
+                PdfObjectCompression::Imported => 2,
+                PdfObjectCompression::DocumentInfo => 3,
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode(d: &mut super::format_io::Decoder<'_>) -> Result<Self, String> {
+        let origin = d.origin()?;
+        let selected = d.bool()?.then(|| d.i64()).transpose()?;
+        let pdf_header = if d.bool()? {
+            let version = match d.bytes(3)? {
+                b"" => None,
+                s => Some(PdfVersion::parse(s)?),
+            };
+            let object_compression = match d.u8()? {
+                0 => PdfObjectCompression::Disabled,
+                1 => PdfObjectCompression::Native,
+                2 => PdfObjectCompression::Imported,
+                3 => PdfObjectCompression::DocumentInfo,
+                _ => return d.fail("invalid PDF compression"),
+            };
+            Some(PdfHeader {
+                version,
+                object_compression,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            selected,
+            origin,
+            pdf_header,
+        })
+    }
+}

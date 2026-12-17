@@ -337,3 +337,12 @@ impl TexEngine<'_> {
                 .any(|group| group.after.iter().copied().any(refers))
     }
 }
+
+impl State {
+    pub(super) fn checkpoint_ready(&self) -> bool {
+        self.after_assignment.is_none()
+            && self.after_group_tokens == 0
+            && !self.box_assignment
+            && !self.accent_assignment
+    }
+}
