@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP UTF-16 range reuse and diagnostics grouping on 2026-12-17
+
+LSP response construction now reuses UTF-16 positions across ordered ranges,
+groups references by document and eliminates a diagnostics deep copy. The
+accepted change is `4d415b1`, merged as `9c9ad5d`.
+
+Pinned alternating release pairs on generated long Unicode lines measured
+document symbols 112.27→9.99 ms (15/15), references 56.00→2.41 ms (15/15) and
+edit diagnostics 26.37→3.30 ms (15/15); on the 301 kB mixed fixture each edit
+saved 1,480 allocation calls and 87,061 requested bytes. Ordinary-document
+latency remained inconclusive. Formatting, strict Clippy, builds, 276
+workspace tests, 7/7 LSP frontend contracts, smoke/verifier and 4,702 timed
+response bodies plus 5,040 differential responses per binary matched exactly.
+Repeated full token responses still spend ~49% sampled CPU in JSON emission,
+24% dropping JSON values and 22% constructing token values; no semantic-token
+speedup is claimed. A standalone direct writer halved serialization time but
+requires out-of-scope wire-crate changes; slower token-scanning experiments
+were reverted.
+
 ## BibTeX value/concatenation buffers and byte-slice style strings on 2026-12-17
 
 BibTeX database/name parsing now reuses value and concatenation buffers and
