@@ -1,5 +1,5 @@
 use crate::{
-    Pdf,
+    HEX, Pdf,
     source::allocate_id,
     source_images::{ImageGroup, ImageResource},
 };
@@ -316,8 +316,9 @@ fn write_png(
     }
     if let PngColor::Indexed { palette } = &image.color {
         put!(entries, " {} <", palette.len() / 3 - 1);
-        for byte in palette {
-            put!(entries, "{byte:02X}");
+        entries.reserve(palette.len() * 2 + 2);
+        for &byte in palette {
+            entries.extend_from_slice(&[HEX[(byte >> 4) as usize], HEX[(byte & 15) as usize]]);
         }
         entries.extend_from_slice(b">]");
     }
@@ -360,27 +361,32 @@ fn write_png(
 fn stencil_mask(image: &PngImage, key: &[u16]) -> Result<Vec<u8>, String> {
     // Consumers can truncate 16-bit samples before applying a color-key array.
     // Compare the original channels and transport the exact binary mask instead.
-    let width = image.width as usize;
     let length = sample_length(image, 1, 1).ok_or("source PDF mask sample size overflow")?;
     let mut samples = Vec::new();
     samples
         .try_reserve_exact(length)
         .map_err(|_| "could not allocate source PDF image mask")?;
-    samples.resize(length, 0);
-    let mut key_bytes = [0; 6];
-    for (bytes, value) in key_bytes.chunks_exact_mut(2).zip(key) {
-        bytes.copy_from_slice(&value.to_be_bytes());
-    }
-    let key = &key_bytes[..key.len() * 2];
-    let color_rows = image.samples.chunks_exact(width * key.len());
-    for (row, mask) in color_rows.zip(samples.chunks_exact_mut(width.div_ceil(8))) {
-        for (x, pixel) in row.chunks_exact(key.len()).enumerate() {
-            if pixel == key {
-                mask[x / 8] |= 0x80 >> (x % 8);
-            }
-        }
+    match key {
+        [gray] => pack_stencil(image, [*gray], &mut samples),
+        [r, g, b] => pack_stencil(image, [*r, *g, *b], &mut samples),
+        _ => unreachable!("validated grayscale or RGB color key"),
     }
     Ok(samples)
+}
+
+fn pack_stencil<const CHANNELS: usize>(image: &PngImage, key: [u16; CHANNELS], mask: &mut Vec<u8>) {
+    let key = key.map(u16::to_be_bytes);
+    let (channels, _) = image.samples.as_chunks::<2>();
+    let (pixels, _) = channels.as_chunks::<CHANNELS>();
+    for row in pixels.chunks_exact(image.width as usize) {
+        for group in row.chunks(8) {
+            let mut byte = 0;
+            for (bit, pixel) in group.iter().enumerate() {
+                byte |= u8::from(*pixel == key) << (7 - bit);
+            }
+            mask.push(byte);
+        }
+    }
 }
 
 fn image_entries([width, height]: [u32; 2], bits: u8) -> Vec<u8> {
@@ -455,3 +461,6 @@ fn sample_length(image: &PngImage, components: usize, bits: u8) -> Option<usize>
         .div_ceil(8)
         .checked_mul(image.height as usize)
 }
+
+#[cfg(test)]
+mod tests;

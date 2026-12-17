@@ -2817,7 +2817,7 @@ mod font_tests {
     }
 
     fn paint_graphics(source: &str) -> Result<Vec<u8>, String> {
-        use latech_core::{InputProvider, encode_png_rgba};
+        use latech_core::encode_png_rgba;
         let mut files = test_files();
         files
             .insert_binary("pdftex.map", b"test CMR10 <cmr10.pfb".as_slice())
@@ -2829,6 +2829,11 @@ mod font_tests {
         files
             .insert_binary("alpha.png", encode_png_rgba(1, 1, &[1, 2, 3, 128]).unwrap())
             .unwrap();
+        paint_with_files(source, files)
+    }
+
+    fn paint_with_files(source: &str, mut files: MemoryFiles) -> Result<Vec<u8>, String> {
+        use latech_core::InputProvider;
         let mut engine = TexEngine::initialization_with_provider(source, "job.tex", &mut files);
         engine
             .set_input_mode(latech_core::TexInputMode::ClassicBytes)
@@ -2924,6 +2929,40 @@ mod font_tests {
         let (id, rest) = resources.split_once(' ').unwrap();
         assert!(rest.starts_with(&format!("{id} 0 R >>")));
         assert_eq!(pdf.matches(&format!("/Im{id} Do\n")).count(), 2);
+    }
+
+    #[test]
+    fn progressive_jpeg_keeps_both_scans_and_one_resource_across_pages() {
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+        jpeg.extend([1; 64]);
+        jpeg.extend([0xff, 0xc2, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0]);
+        for class in [0, 0x10] {
+            jpeg.extend([0xff, 0xc4, 0, 20, class, 1]);
+            jpeg.extend([0; 16]);
+        }
+        for (start, end) in [(0, 0), (1, 63)] {
+            jpeg.extend([0xff, 0xda, 0, 8, 1, 1, 0, start, end, 0, 0x7f]);
+        }
+        jpeg.extend([0xff, 0xd9]);
+        let mut files = MemoryFiles::new();
+        files.insert_binary("scan.jpg", jpeg.clone()).unwrap();
+        let bytes = paint_with_files(
+            r"\catcode123=1 \catcode125=2
+            \pdfcompresslevel=6 \pdfobjcompresslevel=0
+            \pdfximage width 4pt {scan.jpg}
+            \shipout\hbox{\pdfrefximage\pdflastximage}
+            \shipout\hbox{\pdfrefximage\pdflastximage}\end",
+            files,
+        )
+        .unwrap();
+        assert_eq!(bytes.windows(jpeg.len()).filter(|w| *w == jpeg).count(), 1);
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert_eq!(
+            pdf.matches("/Filter /DCTDecode /ColorSpace /DeviceGray")
+                .count(),
+            1
+        );
+        assert_eq!(pdf.matches("/XObject << /Im3 3 0 R >>").count(), 2);
     }
 
     #[test]
