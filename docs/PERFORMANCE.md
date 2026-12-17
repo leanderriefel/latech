@@ -85,6 +85,30 @@ cases matched. Formatting, strict Clippy, 290 workspace tests, release
 WASM/TypeScript, 12 frontend contracts and strict smoke passed; full
 conformance retains 33 skips/1,928 unadapted/one unsupported case.
 
+## WASM analysis label indexing and direct decode fourth wave on 2026-12-17
+
+The WASM bridge now resolves analysis label IDs by kind instead of repeatedly
+scanning previous kinds while preserving first-seen order, moves owned symbol
+names and diagnostic messages into responses, skips building a full line index
+when metadata positions are empty, thresholds short decimal field lengths, and
+decodes diagnostic/symbol rows at fixed DataView offsets in TypeScript. Public
+types, wire format and logical limits are unchanged.
+
+Node public pairs against `922843b`: report 0.936→0.847 ms (-9.4%, 25/25),
+numbers 0.930→0.840 ms (-9.7%, 23/25), diagnostics 0.122→0.112 ms (-7.7%,
+22/25), Unicode 0.0259→0.0243 ms (-6.3%, 20/25), bulk 3.331→2.469 ms (-25.9%,
+25/25), bulk Unicode 5.824→4.373 ms (-24.9%, 25/25); paper/macro/many/article/
+error were small/inconclusive. Chromium pairs improved report 0.849→0.736 ms
+(-13.4%, 16/19), numbers 0.807→0.693 ms (-14.1%, 18/19), paper 0.099→0.091 ms
+(-8.6%, 16/19), diagnostics 0.120→0.111 ms (-7.9%, 15/19), bulk 7.329→4.571 ms
+(-37.6%, 19/19) and bulk Unicode 8.643→5.757 ms (-33.4%, 19/19). Cold/follow-up
+article timing was noisy/inconclusive. 757 Node differential cases plus 16
+Chromium fixtures matched across all four bridge/WASM combinations, exact 32
+MiB acceptance/+3-byte rejection, PDFs/source maps/text/pixels, and 12 frontend
+contracts passed. WASM grew 2,662 bytes and emitted JS 417 bytes; Node report
+metadata stage fell 29.69→14.56 µs in the separate probe while Rust execution
+was 620→541 µs.
+
 ## LSP semantic token storage reuse and batched integers on 2026-12-17
 
 Semantic-token caches now reuse token storage across edits, retain displaced

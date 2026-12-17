@@ -180,6 +180,9 @@ try {
         for (const source of [
           '', '😀\\def\\foo{é}\r\n\\foo\\label{a}\\ref{a}}', '\\begin{test}😀é\\label{a}\\ref{a}\\cite{b,c}\\end{test}\r\n{',
           '\\section{α} \\begin{x} $x_i^2$ \\end{x}% text\n'.repeat(32),
+          '% no locations 😀\r\nplain text',
+          '\\def\\f#1{#1}~\\f{é} & $$a_i^2$$ % comment\r\n\\verb|$|\\section[short]{long}',
+          '\\begin{α}😀\\label{x}\\ref{x}\\end{α}}\\begin{β}\\cite{a,b}\\end{β}}\r\n'.repeat(12),
         ]) {
           for (const includeTokens of [false, true]) {
             const expected = JSON.stringify(legacy.analyze(source, { includeTokens }));
@@ -197,10 +200,16 @@ try {
             check(JSON.stringify(engine.analyze(source, { includeTokens })) === expected, 'analysis arrays alias earlier results');
           }
         }
-        let tooLarge;
-        try { engine.analyze('a '.repeat(90000), { includeTokens: true }); } catch (error) { tooLarge = error; }
-        check(tooLarge instanceof ParseError && tooLarge.code === 'outputLimit', 'analysis missed its logical output limit');
-        check(JSON.stringify(engine.analyze('😀}')) === JSON.stringify(legacy.analyze('😀}')), 'analysis did not recover after rejection');
+        for (const bridge of [packed, fresh]) {
+          let tooLarge;
+          try { bridge.analyze('a '.repeat(90000), { includeTokens: true }); } catch (error) { tooLarge = error; }
+          check(tooLarge instanceof ParseError && tooLarge.code === 'outputLimit', 'analysis missed its logical output limit');
+          for (const source of ['% ok', '😀}\\label{x}\\ref{x}']) {
+            const recovered = bridge.analyze(source, { includeTokens: true });
+            check(JSON.stringify(recovered) === JSON.stringify(legacy.analyze(source, { includeTokens: true })),
+              'analysis did not recover after rejection');
+          }
+        }
       } finally {
         fresh.dispose();
         packed.dispose();

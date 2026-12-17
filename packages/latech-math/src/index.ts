@@ -326,30 +326,32 @@ function expandRange(range: CompactRange): Range | null {
 function unpackAnalysis<T extends PackedAnalysisV2>(result: T, binary: Uint8Array) {
   const view = new DataView(binary.buffer, binary.byteOffset, binary.byteLength);
   const count = view.getUint32(view.byteLength - 4, true);
-  const metadataWords = 1 + 11 * count + 6 * result.diagnostics.length;
-  const syntaxBytes = view.byteLength - 4 * metadataWords;
+  const diagnosticBytes = 6 * 4, symbolBytes = 11 * 4;
+  const syntaxBytes = view.byteLength - 4 - symbolBytes * count - diagnosticBytes * result.diagnostics.length;
   if (syntaxBytes < 4) throw new RangeError("Invalid Latech analysis row count");
+  const range = (offset: number): Range | null => {
+    const line = view.getUint32(offset + 8, true);
+    if (line === 0xffffffff) return null;
+    return {
+      end: { character: view.getUint32(offset + 20, true), line: view.getUint32(offset + 16, true) },
+      start: { character: view.getUint32(offset + 12, true), line },
+    };
+  };
   let offset = syntaxBytes;
-  const word = () => {
-    const value = view.getUint32(offset, true);
-    offset += 4;
-    return value;
-  };
-  const range = (): Range | null => {
-    const line = word(), character = word(), endLine = word(), endCharacter = word();
-    return line === 0xffffffff ? null : { end: { character: endCharacter, line: endLine }, start: { character, line } };
-  };
-  const diagnostics = result.diagnostics.map(([severity, code, message]) => {
-    const start = word(), end = word();
-    return { code, message, range: range(), severity, span: { end, start } };
-  });
+  const diagnostics = new Array<Diagnostic>(result.diagnostics.length);
+  for (let i = 0; i < diagnostics.length; i++, offset += diagnosticBytes) {
+    const row = result.diagnostics[i]!;
+    const start = view.getUint32(offset, true), end = view.getUint32(offset + 4, true);
+    diagnostics[i] = { code: row[1], message: row[2], range: range(offset), severity: row[0], span: { end, start } };
+  }
   const symbols = new Array<SymbolOccurrence>(count);
-  for (let i = 0; i < count; i++) {
-    const start = word(), end = word(), location = range();
-    const kind = result.symbols[word()]!, name = result.symbols[word()]!;
-    const scope = word(), target = word(), level = word();
+  for (let i = 0; i < count; i++, offset += symbolBytes) {
+    const start = view.getUint32(offset, true), end = view.getUint32(offset + 4, true);
+    const kind = result.symbols[view.getUint32(offset + 24, true)]!, name = result.symbols[view.getUint32(offset + 28, true)]!;
+    const scope = view.getUint32(offset + 32, true), target = view.getUint32(offset + 36, true);
+    const level = view.getUint32(offset + 40, true);
     symbols[i] = {
-      kind, level, name, range: location, scope, span: { end, start }, target: target === 0xffffffff ? null : target,
+      kind, level, name, range: range(offset), scope, span: { end, start }, target: target === 0xffffffff ? null : target,
     };
   }
   return unpackSyntax(result, binary.subarray(0, syntaxBytes), diagnostics, symbols);

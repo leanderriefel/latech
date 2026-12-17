@@ -1438,7 +1438,11 @@ fn wire_record<const N: usize>(
 const SPAN_MEMBERS: usize = 4;
 
 fn decimal_digits(n: usize) -> usize {
-    n.checked_ilog10().unwrap_or(0) as usize + 1
+    if n < 10_000 {
+        1 + usize::from(n >= 10) + usize::from(n >= 100) + usize::from(n >= 1_000)
+    } else {
+        n.ilog10() as usize + 1
+    }
 }
 
 fn span_bytes(start: usize, end: usize) -> usize {
@@ -2063,19 +2067,13 @@ fn diagnostic_json(
     )
 }
 
-struct SyntaxLabels<'a, K> {
-    kinds: Vec<(&'a K, usize, usize)>,
+#[derive(Default)]
+struct SyntaxLabels {
+    kinds: Vec<Option<(usize, usize)>>,
     labels: Vec<Value>,
 }
 
-impl<'a, K: PartialEq + std::fmt::Debug> SyntaxLabels<'a, K> {
-    fn new() -> Self {
-        Self {
-            kinds: Vec::new(),
-            labels: Vec::new(),
-        }
-    }
-
+impl SyntaxLabels {
     fn insert(&mut self, label: Value) -> JsonResult<usize> {
         let id = self.labels.len();
         self.labels.try_reserve(1).map_err(|_| allocation_error())?;
@@ -2083,17 +2081,46 @@ impl<'a, K: PartialEq + std::fmt::Debug> SyntaxLabels<'a, K> {
         Ok(id)
     }
 
-    fn kind(&mut self, kind: &'a K, charge: &mut CompactResponse) -> JsonResult<usize> {
-        if let Some((_, id, len)) = self.kinds.iter().find(|(k, ..)| *k == kind) {
+    fn kind(
+        &mut self,
+        slot: usize,
+        kind: &impl std::fmt::Debug,
+        charge: &mut CompactResponse,
+    ) -> JsonResult<usize> {
+        if let Some(Some((id, len))) = self.kinds.get(slot) {
             charge.omitted_bytes += len + 3;
             charge.omitted_nodes += 1;
             return Ok(*id);
         }
         let label = format!("{kind:?}");
-        let id = self.labels.len();
-        self.kinds.try_reserve(1).map_err(|_| allocation_error())?;
-        self.kinds.push((kind, id, label.len()));
+        if self.kinds.len() <= slot {
+            self.kinds
+                .try_reserve(slot + 1 - self.kinds.len())
+                .map_err(|_| allocation_error())?;
+            self.kinds.resize(slot + 1, None);
+        }
+        self.kinds[slot] = Some((self.labels.len(), label.len()));
         self.insert(Value::String(label))
+    }
+
+    fn node(&mut self, kind: &NodeKind, charge: &mut CompactResponse) -> JsonResult<usize> {
+        let slot = match kind {
+            NodeKind::Document => 0,
+            NodeKind::Group => 1,
+            NodeKind::MacroBody => 2,
+            NodeKind::OptionalArgument => 3,
+            NodeKind::Command => 4,
+            NodeKind::InlineMath => 5,
+            NodeKind::DisplayMath => 6,
+            NodeKind::Comment => 7,
+            NodeKind::Verbatim => 8,
+            NodeKind::Token(token) => 9 + *token as usize,
+            NodeKind::Environment { name } => {
+                charge.omitted_bytes += r#","name":"#.len() - "[,]".len();
+                return self.insert(array([string("Environment"), string(name)])?);
+            }
+        };
+        self.kind(slot, kind, charge)
     }
 }
 
@@ -2129,16 +2156,10 @@ fn packed_syntax(
         .try_reserve_exact(bytes)
         .map_err(|_| allocation_error())?;
     let mut word = |n: usize| binary.extend_from_slice(&(n as u32).to_le_bytes());
-    let mut nodes = SyntaxLabels::new();
+    let mut nodes = SyntaxLabels::default();
     word(tree.nodes.len());
     for node in &tree.nodes {
-        let kind = match &node.kind {
-            NodeKind::Environment { name } => {
-                charge.omitted_bytes += r#","name":"#.len() - "[,]".len();
-                nodes.insert(array([string("Environment"), string(name)])?)?
-            }
-            kind => nodes.kind(kind, charge)?,
-        };
+        let kind = nodes.node(&node.kind, charge)?;
         word(kind);
         word(node.span.start);
         word(node.span.end);
@@ -2158,9 +2179,9 @@ fn packed_syntax(
         }
     }
     let tokens = if include_tokens {
-        let mut tokens = SyntaxLabels::new();
+        let mut tokens = SyntaxLabels::default();
         for token in &tree.tokens {
-            word(tokens.kind(&token.kind, charge)?);
+            word(tokens.kind(token.kind as usize, &token.kind, charge)?);
             word(token.span.start);
             word(token.span.end);
             charge.omitted_bytes +=
@@ -2275,14 +2296,19 @@ fn packed_location(
 }
 
 fn packed_metadata(
-    tree: &latech_core::SyntaxTree,
-    index: &LineIndex<'_>,
+    tree: latech_core::SyntaxTree,
+    source: &str,
     charge: &mut CompactResponse,
     binary: &mut Vec<u8>,
 ) -> JsonResult<(Value, Value)> {
     let mut word = |n: usize| binary.extend_from_slice(&(n as u32).to_le_bytes());
-    let diagnostics = array(tree.diagnostics.iter().map(|diagnostic| {
-        packed_location(index, diagnostic.span, &mut word, charge);
+    if tree.diagnostics.is_empty() && tree.symbols.is_empty() {
+        word(0);
+        return Ok((Value::Array(Vec::new()), Value::Array(Vec::new())));
+    }
+    let index = LineIndex::new(source);
+    let diagnostics = array(tree.diagnostics.into_iter().map(|diagnostic| {
+        packed_location(&index, diagnostic.span, &mut word, charge);
         charge.omitted_bytes +=
             r#"{"code":,"message":,"range":,"severity":,"span":}"#.len() - "[,,]".len();
         charge.omitted_nodes += 5;
@@ -2293,14 +2319,15 @@ fn packed_metadata(
         array([
             string(severity),
             string(diagnostic.code),
-            string(&diagnostic.message),
+            Ok(Value::String(diagnostic.message)),
         ])
     }))?;
-    let mut symbols = SyntaxLabels::new();
-    for symbol in &tree.symbols {
-        packed_location(index, symbol.span, &mut word, charge);
-        word(symbols.kind(&symbol.kind, charge)?);
-        word(symbols.insert(string(&symbol.name)?)?);
+    let mut symbols = SyntaxLabels::default();
+    let symbol_count = tree.symbols.len();
+    for symbol in tree.symbols {
+        packed_location(&index, symbol.span, &mut word, charge);
+        word(symbols.kind(symbol.kind as usize, &symbol.kind, charge)?);
+        word(symbols.insert(Value::String(symbol.name))?);
         word(symbol.scope);
         word(symbol.target.unwrap_or(usize::MAX));
         word(symbol.level as usize);
@@ -2311,7 +2338,7 @@ fn packed_metadata(
                 + decimal_digits(symbol.level as usize);
         charge.omitted_nodes += 1 + 7 + 3;
     }
-    word(tree.symbols.len());
+    word(symbol_count);
     Ok((diagnostics, Value::Array(symbols.labels)))
 }
 
@@ -2321,7 +2348,6 @@ fn analyze_request(
     lint: LintPolicy,
     mut compact: Option<&mut CompactResponse>,
 ) -> JsonResult<(Value, Vec<u8>)> {
-    let index = LineIndex::new(source);
     let mut tree = parse(source);
     lint.apply(&mut tree.diagnostics);
     let (nodes, tokens, mut binary) = if let Some(response) = compact.as_deref_mut()
@@ -2334,13 +2360,15 @@ fn analyze_request(
         let (nodes, tokens) = syntax_json(&tree, include_tokens, compact.as_deref_mut())?;
         (nodes, tokens, Vec::new())
     };
+    let root = tree.root;
     let (commands, diagnostics, symbols) = if let Some(response) = compact.as_deref_mut()
         && let CompactAbi::AnalysisV2 { known_commands } = response.abi
     {
         let commands = analysis_commands(response, known_commands)?;
-        let (diagnostics, symbols) = packed_metadata(&tree, &index, response, &mut binary)?;
+        let (diagnostics, symbols) = packed_metadata(tree, source, response, &mut binary)?;
         (commands, diagnostics, symbols)
     } else {
+        let index = LineIndex::new(source);
         let mut packed = compact.filter(|c| matches!(c.abi, CompactAbi::Analysis));
         let diagnostics = array(
             tree.diagnostics
@@ -2369,7 +2397,7 @@ fn analyze_request(
     };
     let mut result = fields([
         ("mode", string("raw-source")?),
-        ("root", tree.root.into()),
+        ("root", root.into()),
         ("mathCommands", commands),
         ("nodes", nodes),
         ("diagnostics", diagnostics),
@@ -2422,6 +2450,7 @@ mod tests {
             "\\begin{aé}😀\\label{a}\\cite{b}\\end{aé}\\ref{x}\r\n{",
             "\\begin{x}a b c\\end{x}\\begin{x}a b c\\end{x}",
             &"\\section{ABC} Text $x_i^2$ \\ref{a}% comment\n".repeat(24),
+            &format!("%{}\n\\label{{x}}\\ref{{x}}}}", "a".repeat(9_997)),
         ] {
             for tokens in [false, true] {
                 let full = analyze_request(source, tokens, LintPolicy::default(), None).unwrap();
