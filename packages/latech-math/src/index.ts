@@ -467,7 +467,10 @@ function checkSourceMetadata(request: Record<string, unknown>, maxInput: number)
 function sourceUtf8Length(value: string, label: string, available: number): number {
   let length = value.length;
   // Every UTF-16 code unit contributes at least one UTF-8 byte.
-  for (let index = 0; index < value.length && length <= available; index++) {
+  if (length > available) return length;
+  const first = value.search(/[^\x00-\x7f]/);
+  if (first < 0) return length;
+  for (let index = first; index < value.length && length <= available; index++) {
     const code = value.charCodeAt(index);
     if (code < 0x80) continue;
     if (code < 0x800) length++;

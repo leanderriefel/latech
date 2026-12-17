@@ -105,6 +105,18 @@ try {
     const second = engine.compilePdf(originals['main.tex'].replace('Portable café', 'A different article'), options);
     check(hash(second.pdf) !== before && hash(document.pdf) === before, 'a later engine call mutated an earlier returned PDF');
     check(Object.keys(files).every(name => files[name] === originals[name]), 'WASM mutated a supplied virtual input');
+    if (engine.supportsSourceFormatCapture) {
+      for (const text of ['ASCII', 'café 😀']) {
+        const source = String.raw`\catcode123=1 \catcode125=2 \def\test{${text}}\dump`;
+        const format = engine.makeSourceFormat({ source, clock: options.clock });
+        check(format.sourceMap.sources[0].span.end === Buffer.byteLength(source), 'format upload lost UTF-8 bytes');
+      }
+      for (const source of ['ascii\ud800', 'ascii\udc00']) {
+        let invalid;
+        try { engine.makeSourceFormat({ source }); } catch (error) { invalid = error; }
+        check(invalid instanceof TypeError && /valid Unicode/.test(invalid.message), 'accepted an unpaired surrogate');
+      }
+    }
     return { code: failure.code, errorPath: failure.path, localSpan: failure.localSpan, previousPdfPreserved: true };
   });
   await record('wasm-native-special-boundary', async () => {
