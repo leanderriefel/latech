@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## WASM analysis rows and compact PDF responses on 2026-12-17
+
+Small nonnegative JSON integers now write directly into inline storage;
+analysis rows transfer in binary with compact symbol/diagnostic ranges; and
+PDF responses send compact source files and shared main-file expansion spans
+under the existing negotiated bridge compatibility. Accepted commits
+`9f08bb5`, `cd6f1b6` and `c631b90` were merged as `2990838`, `fa1df40` and
+`d86468b`.
+
+Chromium paired trials measured report analysis 8.47→2.50 ms, paper analysis
+0.66→0.30 ms, macro-heavy PDF 4.31→3.54 ms and 48-file PDF 2.32→1.97 ms.
+All 465 differential cases matched across all four old/new WASM and
+TypeScript combinations (aggregate SHA-256 `d438e3c1…`); public declarations,
+PDF bytes, extracted text and pixels matched, and exact 32 MiB limit
+enforcement/recovery passed. Formatting, strict Clippy, 190 Rust tests,
+release WASM/TypeScript, 12 frontend contracts and strict smoke passed.
+Remaining costs are JS syntax reconstruction, residual JSON processing and
+core TeX execution; cold starts and simple article compilation showed no
+consistent improvement, and WASM grew 13,140 bytes.
+
 ## Raw token dispatch and macro-origin second wave on 2026-12-17
 
 Raw frame dispatch was simplified and token results forwarded through outer
