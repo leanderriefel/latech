@@ -6,6 +6,27 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Borrowed raw tokens in expansion dispatch on 2026-12-17
+
+Expansion dispatch now borrows raw tokens instead of making two intermediate
+stack copies; a separate frame/argument rewrite that regressed scanner and
+nested replay was discarded. The accepted change is `711f1c9`, merged as
+`a69df5e`.
+
+Alternating pinned release pairs against `31d95c1` measured cycles/executed raw
+token: fresh kernel+rain-gauge 159.52→152.41 (5/5), macro loop 398.10→364.80
+(7/7), primitive loop 234.01→232.23 (5/7), warm rain-gauge 193.26→187.73 (6/7),
+research-paper 170.80→165.45 (6/7), charging-slides 179.43→177.33 (5/7) and
+physical scanner neutral (237.49→237.61, 3/7). Fresh median wall fell
+24.640→23.597 s (CPU 24.520→23.490 s). Kernel branch misses rose 5.43% and
+median peak RSS rose 560/612 KiB on macro/scanner workloads; allocation counts
+were effectively unchanged. `next_raw` is 22.11% of fresh samples,
+`next_expanded_token_in` fell 16.49%→12.02%. Formatting, strict Clippy, 262
+workspace tests, release/WASM builds, 13,533 differential cases (6,210 errors)
+plus 1,486 malformed-format rejections, 94 timed executions, 18 rendered page
+images, 1,985 conformance outcomes and kernel payload SHA-256 `d154fe2e…`
+matched.
+
 ## Type 1 decryption and charstring operand second wave on 2026-12-17
 
 Type 1 decryption now processes paired bytes more efficiently, parses
