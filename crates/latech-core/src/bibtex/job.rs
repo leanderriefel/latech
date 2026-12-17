@@ -255,6 +255,70 @@ ITERATE {show}
     }
 
     #[test]
+    fn indirect_calls_resume_after_empty_bodies_fields_and_loops() {
+        let style = r#"
+ENTRY { title } { count } {}
+FUNCTION {article} { title missing$ { "?" } 'title if$ }
+FUNCTION {noop} {}
+FUNCTION {book} { "" noop }
+FUNCTION {show} {
+  #2 'count :=
+  { count #0 > }
+  { cite$ write$ call.type$ write$ count #1 - 'count := }
+  while$
+  newline$
+}
+READ
+SORT
+ITERATE {show}
+REVERSE {show}
+"#;
+        let job = run_citations(
+            style,
+            b"@article{a,title={\xff}} @book{b,} @article{c,}",
+            "c,b,a",
+        );
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty());
+        assert_eq!(
+            job.bbl.unwrap(),
+            b"c?c?\nbb\na\xffa\xff\na\xffa\xff\nbb\nc?c?\n"
+        );
+        let log = String::from_utf8(job.log).unwrap();
+        assert!(log.contains("call.type$ -- 12\n"));
+        assert!(log.contains("if$ -- 8\n"));
+        assert!(log.contains("while$ -- 6\n"));
+    }
+
+    #[test]
+    fn only_a_tail_call_can_dispatch_at_the_last_allowed_depth() {
+        use std::fmt::Write;
+
+        for suffix in ["", "skip$"] {
+            let mut style = format!(
+                r#"ENTRY {{}} {{}} {{}} FUNCTION {{article}} {{}} READ
+FUNCTION {{f0}} {{ #1 {{ "ok" }} {{ "bad" }} if$ {suffix} }}
+"#
+            );
+            for i in 1..127 {
+                writeln!(style, "FUNCTION {{f{i}}} {{ f{} skip$ }}", i - 1).unwrap();
+            }
+            style.push_str("FUNCTION {show} { f126 write$ newline$ } EXECUTE {show}");
+            let job = run(&style, b"@article{a,} @article{b,}");
+            if suffix.is_empty() {
+                assert_eq!(job.status, JobStatus::Success);
+                assert_eq!(job.bbl.unwrap(), b"ok\n");
+            } else {
+                assert_eq!(job.status, JobStatus::NativeFailure);
+                let error = &job.diagnostics[0];
+                assert_eq!(error.message, "BST function call depth exceeded");
+                let span = error.location.span;
+                assert_eq!(&style[span.start..span.end], "if$");
+            }
+        }
+    }
+
+    #[test]
     fn tail_call_reports_the_failing_instruction_and_retains_prior_warnings() {
         let style = r#"ENTRY {} {} {}
 FUNCTION {article} {}
