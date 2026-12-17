@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Page-builder queued contributions on 2026-12-17
+
+The page builder now keeps unread contributions queued across page breaks
+instead of copying the remaining list on every break, eliminating quadratic
+work when a large `\unvbox` supplies many pages. The accepted change is
+`93ab3bf`, merged as `90f16e9`.
+
+On a 400-page stress fixture, nine alternating pinned pairs measured CLI wall
+244.50→86.33 ms (9/9), page-builder stage 164.71→6.72 ms (9/9) and break
+handling 79.29→0.030 ms (9/9), with break allocation requests 400→0 and
+cumulative requested bytes 655,720,208→0. Across six ordinary documents,
+break handling improved in 30/30 pairs, eliminating 533 allocations and
+546,000 requested bytes per combined run; full-command results were mixed and
+no general compilation speedup is claimed (token processing remains the
+dominant 17.7–33.9% sampled cost). All 199 workspace tests, formatting, strict
+Clippy, release/WASM builds, 12 frontend contracts, all 1,985 conformance
+statuses, 97 differential CLI checks, 91 rendered pages and exact PDF/AUX/
+source-map/diagnostic streams matched. TypeScript 5.8.3 passed; existing 5.9.3
+`BufferSource` mismatch reproduced on baseline.
+
 ## Native math layout temporary-allocation reduction on 2026-12-17
 
 Native math layout now removes transient command-name copies, glyph markup
