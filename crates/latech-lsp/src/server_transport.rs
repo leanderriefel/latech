@@ -118,6 +118,14 @@ impl Output {
         Ok(())
     }
 
+    pub(super) fn notify(&self, method: &str, params: latech_json::View<'_>) -> io::Result<()> {
+        let frame = self
+            .outbound
+            .prepare_notification(method, params)
+            .map_err(io::Error::other)?;
+        self.send_frame(frame)
+    }
+
     pub(super) fn prepare_result(
         &self,
         id: &RequestId,

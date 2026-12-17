@@ -96,7 +96,7 @@ impl Project {
         let local_only = self.component_gap(&component) == Some(Gap::Inputs);
         let mut matches = BTreeMap::new();
         let mut incomplete = false;
-        for (name, declarations) in &self.declarations {
+        for (name, declarations) in self.declarations(open) {
             if !slot.accepts(name) {
                 continue;
             }

@@ -1594,7 +1594,7 @@ impl SpanIndex {
 const SYMBOL_BLOCK: usize = 64;
 
 struct SyntaxRegions {
-    symbol_bounds: Vec<Span>,
+    symbol_bounds: OnceCell<Vec<Span>>,
     suppressed: SpanIndex,
     macro_bodies: SpanIndex,
     dependency_arguments: SpanIndex,
@@ -1618,18 +1618,8 @@ impl SyntaxRegions {
                 _ => {}
             }
         }
-        let symbol_bounds = syntax
-            .symbols
-            .chunks(SYMBOL_BLOCK)
-            .map(|block| {
-                block.iter().fold(block[0].span, |bounds, symbol| Span {
-                    start: bounds.start.min(symbol.span.start),
-                    end: bounds.end.max(symbol.span.end),
-                })
-            })
-            .collect();
         Self {
-            symbol_bounds,
+            symbol_bounds: OnceCell::new(),
             suppressed: SpanIndex::new(suppressed),
             macro_bodies: SpanIndex::new(macro_bodies),
             dependency_arguments: SpanIndex::new(dependency_arguments),
@@ -1685,22 +1675,12 @@ impl Document {
         Self::build(text, version, bibliography, semantic_token_identity, None)
     }
 
-    fn with_reused_syntax(
-        text: String,
-        version: i32,
-        bibliography: bool,
-        semantic_token_identity: Arc<()>,
-        syntax: Option<SyntaxSnapshot>,
-    ) -> Self {
-        Self::build(text, version, bibliography, semantic_token_identity, syntax)
-    }
-
     fn build(
         text: String,
         version: i32,
         bibliography: bool,
         semantic_token_identity: Arc<()>,
-        reused_syntax: Option<SyntaxSnapshot>,
+        edited: Option<(Revision, Window)>,
     ) -> Self {
         let text: Arc<str> = text.into();
         let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
@@ -1709,14 +1689,16 @@ impl Document {
         } else {
             Arc::clone(&text)
         };
-        let syntax = if let Some(mut syntax) = reused_syntax {
+        let (syntax, (line_starts, ascii_lines)) = if let Some((old, window)) = edited {
+            let mut syntax = old.syntax;
             syntax.reparse(source);
-            syntax
+            let mut lines = (old.line_starts, old.ascii_lines);
+            window.update_lines(&mut lines.0, &mut lines.1, &text);
+            (syntax, lines)
         } else {
-            SyntaxSnapshot::new(source)
+            (SyntaxSnapshot::new(source), line_starts(&text))
         };
         let regions = SyntaxRegions::new(&syntax);
-        let (line_starts, ascii_lines) = line_starts(&text);
         let compiler_candidate = project::literal_article_candidate(&text, &syntax);
         Self {
             revision: Some(Arc::new(Revision {
@@ -1746,8 +1728,19 @@ impl Document {
     }
 
     fn symbol_at(&self, offset: usize) -> Option<usize> {
-        self.regions
-            .symbol_bounds
+        let bounds = self.regions.symbol_bounds.get_or_init(|| {
+            self.syntax
+                .symbols
+                .chunks(SYMBOL_BLOCK)
+                .map(|block| {
+                    block.iter().fold(block[0].span, |bounds, symbol| Span {
+                        start: bounds.start.min(symbol.span.start),
+                        end: bounds.end.max(symbol.span.end),
+                    })
+                })
+                .collect()
+        });
+        bounds
             .iter()
             .enumerate()
             .filter(|(_, span)| span.start <= offset && offset < span.end)
@@ -1938,19 +1931,65 @@ fn utf16_line_offset(text: &str, start: usize, character: u32) -> Option<usize> 
 
 fn line_starts(text: &str) -> (Vec<usize>, Vec<bool>) {
     let mut starts = vec![0];
-    let bytes = text.as_bytes();
-    for (offset, &byte) in bytes.iter().enumerate() {
-        if byte == b'\n' || (byte == b'\r' && bytes.get(offset + 1) != Some(&b'\n')) {
-            starts.push(offset + 1);
+    starts.extend(line_breaks(text.as_bytes(), 0..text.len()));
+    let ascii_lines = (0..starts.len())
+        .map(|line| ascii_line(text, &starts, line))
+        .collect();
+    (starts, ascii_lines)
+}
+
+/// Offsets following the line terminators whose final byte lies in `range`.
+fn line_breaks(bytes: &[u8], range: std::ops::Range<usize>) -> impl Iterator<Item = usize> + '_ {
+    range.filter_map(|offset| {
+        let byte = bytes[offset];
+        (byte == b'\n' || (byte == b'\r' && bytes.get(offset + 1) != Some(&b'\n')))
+            .then_some(offset + 1)
+    })
+}
+
+fn ascii_line(text: &str, starts: &[usize], line: usize) -> bool {
+    let end = starts.get(line + 1).copied().unwrap_or(text.len());
+    text.as_bytes()[starts[line]..end].is_ascii()
+}
+
+/// The leading and trailing bytes that every edit in a batch left in place.
+#[derive(Clone, Copy)]
+struct Window {
+    old_len: usize,
+    prefix: usize,
+    suffix: usize,
+}
+
+impl Window {
+    fn unchanged(len: usize) -> Self {
+        Self {
+            old_len: len,
+            prefix: len,
+            suffix: len,
         }
     }
-    let mut ascii_lines = Vec::with_capacity(starts.len());
-    for index in 0..starts.len() {
-        let start = starts[index];
-        let end = starts.get(index + 1).copied().unwrap_or(text.len());
-        ascii_lines.push(bytes[start..end].is_ascii());
+
+    fn replace(&mut self, start: usize, end: usize, len: usize) {
+        self.prefix = self.prefix.min(start);
+        self.suffix = self.suffix.min(len - end);
     }
-    (starts, ascii_lines)
+
+    /// A break depends on its own byte and the following one, because a CR can
+    /// join an LF. Keep only starts with both bytes on the same unchanged side.
+    fn update_lines(self, starts: &mut Vec<usize>, ascii_lines: &mut Vec<bool>, text: &str) {
+        let old_end = self.old_len - self.suffix;
+        let new_end = text.len() - self.suffix;
+        let head = starts.partition_point(|&start| start < self.prefix).max(1);
+        let tail = starts.partition_point(|&start| start <= old_end).max(head);
+        for start in &mut starts[tail..] {
+            *start = *start - old_end + new_end;
+        }
+        let kept = starts.len() - tail;
+        let changed = self.prefix.saturating_sub(1)..new_end;
+        starts.splice(head..tail, line_breaks(text.as_bytes(), changed));
+        let flags = (head - 1..starts.len() - kept).map(|line| ascii_line(text, starts, line));
+        ascii_lines.splice(head - 1..tail, flags);
+    }
 }
 
 fn is_definition(kind: SymbolKind) -> bool {
@@ -1983,6 +2022,7 @@ fn apply_changes(
     // All changes in a notification are ordered; an invalid range rejects the
     // entire batch so the document cannot be partially updated.
     let mut candidate = document.text.to_string();
+    let mut window = Window::unchanged(candidate.len());
     let mut unchanged_until = Position::new(u32::MAX, u32::MAX);
     let mut anchor = (Position::default(), 0);
     for change in changes {
@@ -2014,6 +2054,7 @@ fn apply_changes(
             if change.text.len() > max_bytes.saturating_sub(candidate.len() - (end - start)) {
                 return false;
             }
+            window.replace(start, end, candidate.len());
             candidate.replace_range(start..end, &change.text);
             unchanged_until = unchanged_until.min(range.start);
             // A new LF can join a preceding lone CR. The line still starts
@@ -2024,6 +2065,7 @@ fn apply_changes(
             if change.text.len() > max_bytes {
                 return false;
             }
+            window.replace(0, candidate.len(), candidate.len());
             candidate = change.text.clone();
             unchanged_until = Position::default();
             anchor = (Position::default(), 0);
@@ -2031,19 +2073,17 @@ fn apply_changes(
     }
     let bibliography = document.is_bibliography();
     let semantic_token_identity = Arc::clone(&document.semantic_token_identity);
-    let mut reused_syntax = None;
+    let mut edited = None;
     if let Some(old_revision) = document.revision.take() {
         *old_revision.current.lock().expect("document revision") = false;
-        if let Ok(old) = Arc::try_unwrap(old_revision) {
-            reused_syntax = Some(old.syntax);
-        }
+        edited = Arc::try_unwrap(old_revision).ok().map(|old| (old, window));
     }
-    *document = Document::with_reused_syntax(
+    *document = Document::build(
         candidate,
         version,
         bibliography,
         semantic_token_identity,
-        reused_syntax,
+        edited,
     );
     true
 }
@@ -2105,10 +2145,7 @@ fn raw_diagnostics(
 }
 
 fn publish(output: &Output, params: &PublishDiagnosticsParams) -> Result<(), Box<dyn Error>> {
-    output.send(Message::Notification(Notification::new(
-        "textDocument/publishDiagnostics".into(),
-        params.to_json(),
-    )))?;
+    params.view(|view| output.notify("textDocument/publishDiagnostics", view))?;
     Ok(())
 }
 
@@ -3634,6 +3671,67 @@ mod tests {
         ];
         assert!(apply_changes(&mut document, 2, &changes, 128));
         assert_eq!(&*document.text, "one!wo\nthree?");
+    }
+
+    #[test]
+    fn edited_line_indexes_match_a_fresh_scan() {
+        let pieces = [
+            "", "a", "\r", "\n", "\r\n", "😀", "β\n", "x\r", "\n\r", "text",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        let mut document = Document::new("one\r\ntwo\r😀\n".into(), 1);
+        for version in 2..4000 {
+            let mut text = document.text.to_string();
+            let mut changes = Vec::new();
+            for _ in 0..next(4) {
+                let insert = (0..next(4)).map(|_| pieces[next(pieces.len())]);
+                let insert: String = insert.collect();
+                let (lines, _) = line_starts(&text);
+                let mut position = || {
+                    let offset = text.floor_char_boundary(next(text.len() + 1));
+                    let found = source_range(
+                        &text,
+                        &lines,
+                        Span {
+                            start: offset,
+                            end: offset,
+                        },
+                    );
+                    let found = found.unwrap().start;
+                    // A column after CR in CRLF is past the end of its line.
+                    utf16_offset(&text, found, (Position::default(), 0)).map(|at| (at, found))
+                };
+                let (Some(a), Some(b)) = (position(), position()) else {
+                    continue;
+                };
+                let (start, end) = (a.min(b), a.max(b));
+                if next(12) == 0 || text.len() > 200 {
+                    text = insert.clone();
+                    changes.push(TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: insert,
+                    });
+                } else {
+                    text.replace_range(start.0..end.0, &insert);
+                    changes.push(TextDocumentContentChangeEvent {
+                        range: Some(Range::new(start.1, end.1)),
+                        range_length: None,
+                        text: insert,
+                    });
+                }
+            }
+            assert!(apply_changes(&mut document, version, &changes, 1 << 20));
+            assert_eq!(*document.text, text);
+            let indexes = (document.line_starts.clone(), document.ascii_lines.clone());
+            assert_eq!(indexes, line_starts(&text), "{text:?} after {changes:?}");
+        }
     }
 
     #[test]

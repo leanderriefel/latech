@@ -3,7 +3,7 @@
 //! unresolved, while compiler diagnostics use the execution engine separately.
 use super::*;
 use latech_core::InputProvider;
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 mod citations;
 mod labels;
@@ -32,6 +32,15 @@ pub(super) struct Target {
 struct Instance {
     context: usize,
     points: Vec<(usize, usize)>,
+}
+
+/// Source-order positions of each included file instance and its definitions.
+#[derive(Default)]
+struct Reading {
+    instances: HashMap<String, Vec<Instance>>,
+    definitions: HashMap<Target, Vec<(usize, usize)>>,
+    count: usize,
+    order: usize,
 }
 
 /// Missing package definitions prevent command resolution and rename. Missing
@@ -84,9 +93,11 @@ pub(super) struct Project {
     aliases: HashMap<String, String>,
     edges: HashMap<String, Vec<Edge>>,
     previous_edges: HashMap<String, Vec<Edge>>,
-    instances: HashMap<String, Vec<Instance>>,
-    definitions: HashMap<Target, Vec<(usize, usize)>>,
-    declarations: HashMap<String, Vec<Target>>,
+    roots: Vec<String>,
+    // Requests and diagnostics that need no cross-file binding leave these
+    // unset. `refresh` clears both whenever a document they index changes.
+    declarations: OnceCell<HashMap<String, Vec<Target>>>,
+    reading: OnceCell<Reading>,
     incomplete: HashMap<String, Gap>,
     source_ends: HashMap<String, usize>,
     binding_sources: HashMap<String, Arc<str>>,
@@ -368,45 +379,8 @@ impl Project {
                 ))
             })
             .collect();
-        self.instances.clear();
-        self.definitions.clear();
-        self.declarations.clear();
-        let mut declarations = HashMap::<String, Vec<Target>>::new();
-        for uri in self.aliases.keys().chain(self.cached.keys()) {
-            let Some(document) = self.document_by_key(open, uri) else {
-                continue;
-            };
-            let uncached;
-            let indices = if let Some(analysis) = self
-                .analysis
-                .get(uri)
-                .filter(|analysis| analysis.matches(document))
-            {
-                &analysis.declarations
-            } else {
-                // Open documents beyond the traversal limits keep their prior
-                // conservative declaration behavior without growing the cache.
-                uncached = declaration_indices(
-                    document,
-                    self.source_ends
-                        .get(uri)
-                        .copied()
-                        .unwrap_or(document.text.len()),
-                );
-                &uncached
-            };
-            for &index in indices {
-                let symbol = &document.syntax.symbols[index];
-                declarations
-                    .entry(symbol.name.clone())
-                    .or_default()
-                    .push(Target {
-                        uri: uri.clone(),
-                        symbol: index,
-                    });
-            }
-        }
-        self.declarations = declarations;
+        self.declarations.take();
+        self.reading.take();
         let children: HashSet<_> = self
             .edges
             .values()
@@ -418,27 +392,19 @@ impl Project {
             .filter(|uri| !children.contains(*uri))
             .cloned()
             .collect();
-        let roots = if roots.is_empty() { seeds } else { roots };
+        self.roots = if roots.is_empty() { seeds } else { roots };
         let mut count = 0;
-        for (context, root) in roots.iter().enumerate() {
-            let mut order = 0;
-            self.walk(
-                open,
-                root,
-                context,
-                &mut order,
-                &mut count,
-                &mut HashSet::new(),
-            );
+        for root in self.roots.clone() {
+            self.reach(open, &root, &mut count, &mut HashSet::new());
         }
     }
 
-    fn walk(
+    /// Mark files whose include traversal stops at a cycle or a limit. This
+    /// visits the same instances as `read`, without indexing their symbols.
+    fn reach(
         &mut self,
         open: &HashMap<String, Document>,
         uri: &str,
-        context: usize,
-        order: &mut usize,
         count: &mut usize,
         active: &mut HashSet<String>,
     ) {
@@ -447,6 +413,91 @@ impl Project {
             return;
         }
         *count += 1;
+        if self.document_by_key(open, uri).is_some() {
+            let mut edges = self.edges.get(uri).cloned().unwrap_or_default();
+            edges.sort_by_key(|edge| edge.span.start);
+            for edge in &edges {
+                self.reach(open, &edge.target, count, active);
+            }
+        }
+        active.remove(uri);
+    }
+
+    fn declared<'a>(
+        &'a self,
+        open: &'a HashMap<String, Document>,
+    ) -> impl Iterator<Item = (&'a String, &'a Document, Cow<'a, [usize]>)> {
+        self.aliases
+            .keys()
+            .chain(self.cached.keys())
+            .filter_map(move |uri| {
+                let document = self.document_by_key(open, uri)?;
+                let indices = if let Some(analysis) = self
+                    .analysis
+                    .get(uri)
+                    .filter(|analysis| analysis.matches(document))
+                {
+                    Cow::Borrowed(analysis.declarations.as_slice())
+                } else {
+                    // Open documents beyond the traversal limits keep their prior
+                    // conservative declaration behavior without growing the cache.
+                    let source_end = self.source_ends.get(uri).copied();
+                    Cow::Owned(declaration_indices(
+                        document,
+                        source_end.unwrap_or(document.text.len()),
+                    ))
+                };
+                Some((uri, document, indices))
+            })
+    }
+
+    fn declarations(&self, open: &HashMap<String, Document>) -> &HashMap<String, Vec<Target>> {
+        self.declarations.get_or_init(|| {
+            let mut declarations = HashMap::<String, Vec<Target>>::new();
+            for (uri, document, indices) in self.declared(open) {
+                for &index in indices.iter() {
+                    let symbol = &document.syntax.symbols[index];
+                    let target = Target {
+                        uri: uri.clone(),
+                        symbol: index,
+                    };
+                    if let Some(targets) = declarations.get_mut(&symbol.name) {
+                        targets.push(target);
+                    } else {
+                        declarations.insert(symbol.name.clone(), vec![target]);
+                    }
+                }
+            }
+            declarations
+        })
+    }
+
+    fn reading(&self, open: &HashMap<String, Document>) -> &Reading {
+        self.reading.get_or_init(|| {
+            let mut reading = Reading::default();
+            for (context, root) in self.roots.iter().enumerate() {
+                reading.order = 0;
+                self.read(open, root, context, &mut HashSet::new(), &mut reading);
+            }
+            reading
+        })
+    }
+
+    fn read(
+        &self,
+        open: &HashMap<String, Document>,
+        uri: &str,
+        context: usize,
+        active: &mut HashSet<String>,
+        reading: &mut Reading,
+    ) {
+        if reading.count >= MAX_INSTANCES
+            || active.len() >= MAX_DEPTH
+            || !active.insert(uri.to_owned())
+        {
+            return;
+        }
+        reading.count += 1;
         let Some(document) = self.document_by_key(open, uri) else {
             active.remove(uri);
             return;
@@ -456,7 +507,7 @@ impl Project {
             .get(uri)
             .copied()
             .unwrap_or(document.text.len());
-        let edges = self.edges.get(uri).cloned().unwrap_or_default();
+        let edges = self.edges.get(uri).map_or(&[][..], Vec::as_slice);
         const NO_DEFINITION: usize = usize::MAX;
         struct WalkEvent<'a> {
             offset: usize,
@@ -479,7 +530,7 @@ impl Project {
                 edge: None,
             })
             .collect();
-        for edge in &edges {
+        for edge in edges {
             events.push(WalkEvent {
                 offset: edge.span.start,
                 definition: NO_DEFINITION,
@@ -487,27 +538,30 @@ impl Project {
             });
         }
         events.sort_by_key(|event| (event.offset, event.edge.is_some()));
-        let mut points = vec![(0, *order)];
+        let mut points = vec![(0, reading.order)];
         for event in events {
-            *order += 1;
-            points.push((event.offset, *order));
+            reading.order += 1;
+            points.push((event.offset, reading.order));
             if event.definition != NO_DEFINITION {
-                self.definitions
+                let order = reading.order;
+                reading
+                    .definitions
                     .entry(Target {
                         uri: uri.to_owned(),
                         symbol: event.definition,
                     })
                     .or_default()
-                    .push((context, *order));
+                    .push((context, order));
             }
             if let Some(edge) = event.edge {
-                self.walk(open, &edge.target, context, order, count, active);
-                *order += 1;
-                points.push((edge.span.end, *order));
+                self.read(open, &edge.target, context, active, reading);
+                reading.order += 1;
+                points.push((edge.span.end, reading.order));
             }
         }
         points.sort_by_key(|point| point.0);
-        self.instances
+        reading
+            .instances
             .entry(uri.to_owned())
             .or_default()
             .push(Instance { context, points });
@@ -554,11 +608,18 @@ impl Project {
             || Self::component_in(&self.previous_edges, left).contains(&key(right))
     }
 
-    fn visible(&self, uri: &str, offset: usize, target: &Target) -> bool {
-        let Some(instances) = self.instances.get(uri) else {
+    fn visible(
+        &self,
+        open: &HashMap<String, Document>,
+        uri: &str,
+        offset: usize,
+        target: &Target,
+    ) -> bool {
+        let reading = self.reading(open);
+        let Some(instances) = reading.instances.get(uri) else {
             return false;
         };
-        let Some(definitions) = self.definitions.get(target) else {
+        let Some(definitions) = reading.definitions.get(target) else {
             return false;
         };
         !instances.is_empty()
@@ -579,7 +640,7 @@ impl Project {
         name: &str,
     ) -> Vec<Target> {
         let component = self.component(uri);
-        self.declarations
+        self.declarations(open)
             .get(name)
             .into_iter()
             .flatten()
@@ -602,13 +663,14 @@ impl Project {
         let uri = key(uri);
         let document = self.document(open, &uri)?;
         let gap = self.component_gap(&self.component(&uri));
-        self.resolve_with(&uri, document, symbol, gap, |kind, name| {
+        self.resolve_with(open, &uri, document, symbol, gap, |kind, name| {
             self.candidates(open, &uri, kind, name)
         })
     }
 
     fn resolve_with(
         &self,
+        open: &HashMap<String, Document>,
         uri: &str,
         document: &Document,
         symbol: usize,
@@ -654,7 +716,7 @@ impl Project {
             return None;
         }
         let target = &candidates[0];
-        self.visible(uri, occurrence.span.start, target)
+        self.visible(open, uri, occurrence.span.start, target)
             .then(|| target.clone())
     }
 
@@ -796,7 +858,7 @@ impl Project {
                 if occurrence.name == definition.name
                     && (!is_definition(occurrence.kind) || declaration)
                     && self
-                        .resolve_with(&canonical, document, symbol, gap, |kind, name| {
+                        .resolve_with(open, &canonical, document, symbol, gap, |kind, name| {
                             if let Some((_, found)) =
                                 candidates.iter().find(|(cached, _)| *cached == kind)
                             {
@@ -851,7 +913,9 @@ impl Project {
                 } else if occurrence.kind == reference && delayed {
                     delayed_reference = true;
                     if self
-                        .resolve_with(&uri, document, index, None, |_, _| candidates.to_vec())
+                        .resolve_with(open, &uri, document, index, None, |_, _| {
+                            candidates.to_vec()
+                        })
                         .as_ref()
                         != Some(target)
                     {
@@ -1016,24 +1080,33 @@ impl Project {
         let Some(document) = self.document(open, uri) else {
             return HashSet::new();
         };
-        let mut resolved = HashSet::new();
-        for symbol in &document.syntax.symbols {
-            if symbol.kind != SymbolKind::LabelReference || symbol.target.is_some() {
+        let unresolved = || {
+            document.syntax.symbols.iter().filter(|symbol| {
+                symbol.kind == SymbolKind::LabelReference && symbol.target.is_none()
+            })
+        };
+        // Find only the labels this document needs instead of indexing every
+        // declaration in the project after each edit.
+        let mut defined: HashMap<&str, bool> = unresolved()
+            .map(|symbol| (symbol.name.as_str(), false))
+            .collect();
+        for (uri, source, indices) in self.declared(open) {
+            if !component.contains(uri) {
                 continue;
             }
-            let Some(targets) = self.declarations.get(&symbol.name) else {
-                continue;
-            };
-            if targets.iter().any(|target| {
-                component.contains(&target.uri)
-                    && self.document_by_key(open, &target.uri).is_some_and(|doc| {
-                        doc.syntax.symbols[target.symbol].kind == SymbolKind::LabelDefinition
-                    })
-            }) {
-                resolved.insert(symbol.span);
+            for &index in indices.iter() {
+                let symbol = &source.syntax.symbols[index];
+                if symbol.kind == SymbolKind::LabelDefinition
+                    && let Some(defined) = defined.get_mut(symbol.name.as_str())
+                {
+                    *defined = true;
+                }
             }
         }
-        resolved
+        unresolved()
+            .filter(|symbol| defined[symbol.name.as_str()])
+            .map(|symbol| symbol.span)
+            .collect()
     }
 
     pub(super) fn completion(
@@ -1063,7 +1136,7 @@ impl Project {
                 return;
             }
             let current = key(uri);
-            for (name, declarations) in &self.declarations {
+            for (name, declarations) in self.declarations(open) {
                 if !name.starts_with(prefix) {
                     continue;
                 }
@@ -1080,7 +1153,7 @@ impl Project {
                 };
                 if target.uri == current
                     || candidates.next().is_some()
-                    || !self.visible(&current, offset, target)
+                    || !self.visible(open, &current, offset, target)
                 {
                     continue;
                 }
@@ -1248,6 +1321,45 @@ pub(super) fn literal_article_candidate(source: &str, tree: &SyntaxTree) -> bool
     false
 }
 
+/// Every command that `literal_dependencies` interprets. Ordinary text uses
+/// many more commands, which need no lookup in the binding or region indexes.
+fn affects_dependencies(command: &str) -> bool {
+    command.starts_with("if")
+        || matches!(
+            command,
+            "DeclareMathOperator"
+                | "ExplSyntaxOff"
+                | "ExplSyntaxOn"
+                | "LoadClass"
+                | "LoadClassWithOptions"
+                | "RequirePackage"
+                | "RequirePackageWithOptions"
+                | "catcode"
+                | "chardef"
+                | "countdef"
+                | "csname"
+                | "def"
+                | "dimendef"
+                | "documentclass"
+                | "edef"
+                | "endinput"
+                | "fi"
+                | "font"
+                | "gdef"
+                | "include"
+                | "input"
+                | "let"
+                | "mathchardef"
+                | "muskipdef"
+                | "newbox"
+                | "newif"
+                | "skipdef"
+                | "toksdef"
+                | "usepackage"
+                | "xdef"
+        )
+}
+
 fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, usize) {
     fn contains_sorted(values: &[usize], value: usize) -> bool {
         values.binary_search(&value).is_ok()
@@ -1277,14 +1389,17 @@ fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, u
         if token.span.start >= input_end {
             break;
         }
-        if token.kind != TokenKind::Command
+        if token.kind != TokenKind::Command {
+            continue;
+        }
+        let command = &document.text[token.span.start + 1..token.span.end];
+        if !affects_dependencies(command)
             || token.span.start < consumed_until
             || contains_sorted(&bound_commands, token.span.start)
             || suppressed_completion_region(document, token.span.start)
         {
             continue;
         }
-        let command = &document.text[token.span.start + 1..token.span.end];
         if command == "DeclareMathOperator" {
             let target = tokens[index + 1..].iter().find(|token| {
                 !matches!(

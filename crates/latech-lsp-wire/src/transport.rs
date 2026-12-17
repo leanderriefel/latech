@@ -316,6 +316,22 @@ impl Outbound {
         Ok(PreparedFrame { body, limit })
     }
 
+    /// Validate and frame borrowed notification parameters under the same limits.
+    pub fn prepare_notification(
+        &self,
+        method: &str,
+        params: View<'_>,
+    ) -> Result<PreparedFrame, EncodeError> {
+        let limit = self.output_limit();
+        let body = View::Object(&[
+            ("jsonrpc", View::String("2.0")),
+            ("method", View::String(method)),
+            ("params", params),
+        ])
+        .serialize(limit)?;
+        Ok(PreparedFrame { body, limit })
+    }
+
     pub fn output_limit(&self) -> OutputLimit {
         OutputLimit {
             max_bytes: self.output.max_bytes.min(self.queue.limits.max_bytes),

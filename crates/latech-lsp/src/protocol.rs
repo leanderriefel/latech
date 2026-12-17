@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use latech_json::{Object, Value};
+use latech_json::{Object, Value, View};
 
 use crate::{json::ToJson, uri::Uri};
 
@@ -176,6 +176,75 @@ impl PublishDiagnosticsParams {
             diagnostics,
             version,
         }
+    }
+
+    /// Borrow the fields of `to_json` in the codec's sorted key order.
+    pub(super) fn view<R>(&self, prepare: impl FnOnce(View<'_>) -> R) -> R {
+        let position = |at: Position| {
+            [
+                ("character", View::U32(at.character)),
+                ("line", View::U32(at.line)),
+            ]
+        };
+        let rows: Vec<_> = self
+            .diagnostics
+            .iter()
+            .map(|item| {
+                let code = match &item.code {
+                    Some(NumberOrString::Number(number)) => Some(Value::from(*number)),
+                    _ => None,
+                };
+                let severity = item.severity.map(|severity| severity.to_json());
+                let related = item.related_information.as_ref().map(ToJson::to_json);
+                let ends = [position(item.range.end), position(item.range.start)];
+                (ends, code, related, severity)
+            })
+            .collect();
+        let ranges: Vec<_> = rows
+            .iter()
+            .map(|([end, start], ..)| [("end", View::Object(end)), ("start", View::Object(start))])
+            .collect();
+        let mut fields = Vec::with_capacity(6 * rows.len());
+        let mut ends = Vec::with_capacity(rows.len());
+        for ((item, (_, code, related, severity)), range) in
+            self.diagnostics.iter().zip(&rows).zip(&ranges)
+        {
+            let code = match &item.code {
+                Some(NumberOrString::String(text)) => Some(View::String(text)),
+                _ => code.as_ref().map(View::Value),
+            };
+            let source = item.source.as_deref().map(View::String);
+            fields.extend(code.map(|value| ("code", value)));
+            fields.push(("message", View::String(&item.message)));
+            fields.push(("range", View::Object(range)));
+            fields.extend(
+                related
+                    .as_ref()
+                    .map(|value| ("relatedInformation", View::Value(value))),
+            );
+            fields.extend(
+                severity
+                    .as_ref()
+                    .map(|value| ("severity", View::Value(value))),
+            );
+            fields.extend(source.map(|value| ("source", value)));
+            ends.push(fields.len());
+        }
+        let mut start = 0;
+        let diagnostics: Vec<_> = ends
+            .into_iter()
+            .map(|end| View::Object(&fields[std::mem::replace(&mut start, end)..end]))
+            .collect();
+        let version = self.version.map(Value::from);
+        let params = [
+            ("diagnostics", View::Array(&diagnostics)),
+            ("uri", View::String(self.uri.as_str())),
+            (
+                "version",
+                View::Value(version.as_ref().unwrap_or(&Value::Null)),
+            ),
+        ];
+        prepare(View::Object(&params[..2 + usize::from(version.is_some())]))
     }
 }
 
@@ -491,4 +560,60 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
         insert(&mut result, name, value);
     }
     Value::Object(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_diagnostics_match_the_owned_body_and_limits() {
+        let uri = Uri::from_string("file:///a%20b/main.tex".into()).unwrap();
+        let range = Range::new(Position::new(0, 4), Position::new(u32::MAX, 0));
+        let full = Diagnostic {
+            range,
+            severity: Some(DiagnosticSeverity::ERROR),
+            code: Some(NumberOrString::String("L\"1".into())),
+            source: Some("latech 😀".into()),
+            message: "tab\tnew\nline \\ \u{1}".into(),
+            related_information: Some(vec![DiagnosticRelatedInformation {
+                location: Location::new(uri.clone(), range),
+                message: "here".into(),
+            }]),
+        };
+        let items = [
+            Diagnostic {
+                code: Some(NumberOrString::Number(-7)),
+                related_information: Some(Vec::new()),
+                ..full.clone()
+            },
+            Diagnostic::default(),
+            Diagnostic {
+                source: None,
+                ..full.clone()
+            },
+            full,
+        ];
+        for (count, version) in [(0, None), (4, Some(-3)), (2, Some(0)), (1, None)] {
+            let params = PublishDiagnosticsParams::new(uri.clone(), items[..count].into(), version);
+            let owned = params.to_json();
+            let body = latech_json::serialize(&owned, Default::default()).unwrap();
+            let view = |limit| params.view(|view| view.serialize(limit));
+            assert_eq!(view(Default::default()).unwrap(), body);
+            for max_nodes in 0..120 {
+                let limit = latech_json::OutputLimit {
+                    max_nodes,
+                    ..Default::default()
+                };
+                assert_eq!(view(limit), latech_json::serialize(&owned, limit));
+            }
+            for max_bytes in 0..=body.len() {
+                let limit = latech_json::OutputLimit {
+                    max_bytes,
+                    ..Default::default()
+                };
+                assert_eq!(view(limit), latech_json::serialize(&owned, limit));
+            }
+        }
+    }
 }
