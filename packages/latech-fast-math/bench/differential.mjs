@@ -9,7 +9,7 @@ const baseline = await import(pathToFileURL(process.argv[2]));
 ok(baseline.renderToString !== candidate.renderToString, "Supply a separate baseline build");
 
 const target = { innerHTML: "previous" };
-for (const source of ["x_i%c\n_j", "\\def\\f#1{#1}\\f{\\unknown}", "\\def\\f{x}\\f{"]) {
+for (const source of ["x_i%c\n_j", "\\def\\f#1{#1}\\f{\\unknown}", "\\def\\f{x}\\f{", "\\left.π\\right?"]) {
   throws(() => candidate.render(source, target), candidate.ParseError);
   deepStrictEqual(target.innerHTML, "previous");
 }
@@ -36,6 +36,8 @@ function* expressions() {
     const group = "{".repeat(depth) + "x" + "}".repeat(depth);
     yield group;
     yield "\\def\\a#1{#1}\\a{" + group + "}";
+    yield "\\def\\a#1{#1}\\a x+\\a{" + group + "}";
+    yield "\\left.".repeat(depth) + ".25" + "\\right|".repeat(depth);
     yield "x^" + group;
     yield "{".repeat(depth) + "x^2" + "}".repeat(depth);
   }
@@ -86,6 +88,28 @@ function* expressions() {
   yield "\\def\\f{x}{\\def\\f{y}\\f}\\f";
   yield "\\def\\def{x}";
   yield "\\def\\f#1{\\left(#1\\right)}\\f{{x_i}}";
+  for (const value of [".", ".0", "..2", "1.2.3", "12.", "x_i", "π", "∑", "😀", "\\text{A & β}"]) {
+    yield "a+" + value + "% gap\r\n^2";
+    yield "\\mathrm{" + value + "}";
+    yield "\\frac " + value + "12";
+    yield "\\sqrt[" + value + "]{x}";
+    yield "\\begin{matrix}" + value + "&.5\\\\.1&2\\end{matrix}";
+  }
+  for (const opening of [".", "(", "\\rangle", "\\{", "∥", "\\lVert", "\\unknown", "😀"]) {
+    for (const closing of [".", "]", "\\lfloor", "\\}", "\\Vert", "⟩", "\\right", ""]) {
+      yield "\\left" + opening + " {x+\\left.π\\right|}\\right" + closing;
+    }
+  }
+  for (const arg of ["x", "{y}", "{{a+b}}", "{}", "\\alpha", "\\text{β😀}", "{\\unknown}", "{", "}"]) {
+    yield "\\def\\f#1#2{#2+#1+#2}\\f{ab}c+\\f " + arg + "{de}+\\f{}x";
+    yield "\\def\\f#1{#1#1}\\def\\g#1#2{\\f{#1}+#2}\\g{" + arg + "}{\\f x}";
+    yield "\\newcommand{\\f}[2][n]{#1+#2}\\f[a]{b}+\\f " + arg + "+\\f[cd]e";
+    yield "\\def\\f#1,#2;{#2+#1}\\f{x,y},z;+\\f{" + arg + "},q;";
+  }
+  yield "\\def\\f#1#2#3#4#5#6#7#8#9{#9+#1}\\def\\g#1{#1#1}\\f abcdefghi+\\g{x}+\\f 12345678{yz}";
+  const longList = "a+.1-".repeat(6553) + "x_i";
+  yield longList;
+  yield longList + "2";
 
   let state = 0x243f6a88;
   function pick(items) {

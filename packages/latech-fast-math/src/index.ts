@@ -229,6 +229,11 @@ function token(tag: string, text: string, attributes = ""): string {
   return "<" + tag + attributes + ">" + text + "</" + tag + ">";
 }
 
+// Flatten reusable symbols once so consuming a formula need not traverse their individual tags.
+function staticToken(tag: string, text: string, attributes = ""): string {
+  return ["<", tag, attributes, ">", text, "</", tag, ">"].join("");
+}
+
 function row(body: string): string {
   return "<mrow>" + body + "</mrow>";
 }
@@ -359,28 +364,30 @@ function escapeText(text: string): string {
 for (let code = 48; code <= 122; code++) {
   const character = String.fromCharCode(code);
   if (isLetter(code)) {
-    ascii[code] = token("mi", character);
-    upright[code] = token("mi", character, ' mathvariant="normal"');
+    ascii[code] = staticToken("mi", character);
+    upright[code] = staticToken("mi", character, ' mathvariant="normal"');
   } else if (isDigit(code)) {
-    ascii[code] = token("mn", character);
+    ascii[code] = staticToken("mn", character);
   }
 }
 
 for (const character of "+=<>!,;:") {
-  ascii[character.charCodeAt(0)] = token("mo", escapeText(character));
+  ascii[character.charCodeAt(0)] = staticToken("mo", escapeText(character));
 }
 ascii[42] = "<mo>∗</mo>";
 ascii[45] = "<mo>−</mo>";
 ascii[46] = '<mo lspace="0" rspace="0">.</mo>';
 commands["arraystretch"] = "<mn>1</mn>";
 for (const character of "()[]|/") {
-  ascii[character.charCodeAt(0)] = token(
+  ascii[character.charCodeAt(0)] = staticToken(
     "mo", character, ' stretchy="false" lspace="0" rspace="0"',
   );
 }
 // Build each single-atom group as one string so scripts and fractions can reuse it directly.
 const groupedAscii = ascii.map(value => value === undefined ? undefined : ["<mrow>", value, "</mrow>"].join(""));
 
+// In a list, digits and dots may start numbers. A bare argument consumes one token.
+const listAscii = ascii.map((value, code) => isDigit(code) || code === Code.Dot ? undefined : value);
 const superscripts = ascii.map(value => value === undefined ? undefined : [value, "</msup>"].join(""));
 const subscripts = ascii.map(value => value === undefined ? undefined : [value, "</msub>"].join(""));
 
@@ -390,7 +397,7 @@ function registerSymbols(
   attributes = "",
 ): void {
   for (const [command, character] of Object.entries(symbols)) {
-    const markup = token(tag, escapeText(character), attributes);
+    const markup = staticToken(tag, escapeText(character), attributes);
     commands[command] = markup;
     unicode[character] = markup;
   }
@@ -454,9 +461,13 @@ const delimiters: Delimiters = Object.assign(Object.create(null), openingDelimit
   "\\uparrow": "↑", "\\downarrow": "↓", "\\updownarrow": "↕",
   "\\Uparrow": "⇑", "\\Downarrow": "⇓", "\\Updownarrow": "⇕",
 });
+const leftFences: Delimiters = Object.create(null);
+const rightFences: Delimiters = Object.create(null);
 for (const [command, character] of Object.entries(delimiters)) {
+  leftFences[command] = ["<mrow>", fence(character!, "prefix")].join("");
+  rightFences[command] = [fence(character!, "postfix"), "</mrow>"].join("");
   if (command[0] === "\\" && commands[command.slice(1)] === undefined) {
-    const markup = token("mo", character!, ' stretchy="false" lspace="0" rspace="0"');
+    const markup = staticToken("mo", character!, ' stretchy="false" lspace="0" rspace="0"');
     commands[command.slice(1)] = markup;
     unicode[character!] ??= markup;
   }
@@ -483,7 +494,7 @@ function namedOperator(text: string, defaultLimits: "side" | "movable"): Operato
 }
 
 function largeOperator(symbol: string, defaultLimits: "side" | "movable"): Operator {
-  const markup = token("mo", symbol, ' form="prefix" largeop="true" movablelimits="false"');
+  const markup = staticToken("mo", symbol, ' form="prefix" largeop="true" movablelimits="false"');
   return { kind: "symbol", markup, defaultLimits };
 }
 
@@ -589,13 +600,14 @@ function argumentMarkup(atom: Atom): string {
 }
 
 type MacroToken = { text: string; position: number };
+type MacroArgument = MacroToken | MacroToken[];
 const closeGroupDelimiter: MacroToken[] = [{ text: "}", position: 0 }];
 const closeBracketDelimiter: MacroToken[] = [{ text: "]", position: 0 }];
 
 type Macro = {
   prefix: readonly MacroToken[];
   delimiters: readonly (readonly MacroToken[])[];
-  firstDefault: readonly MacroToken[] | undefined;
+  firstDefault: MacroToken[] | undefined;
   body: readonly (MacroToken | number)[];
 };
 const EMPTY_MACRO_TOKENS: MacroToken[] = [];
@@ -721,6 +733,8 @@ class MacroExpander {
   private readonly scopes: MacroScope[] = [{ end: "" }];
   private remaining = 8 * MAX_SOURCE_LENGTH;
   private expansions = 0;
+  // Calls never overlap. Each pushes its replacement onto the stack before the next reads arguments.
+  private readonly args: MacroArgument[] = [];
 
   constructor(private readonly source: string) {
     this.pending = macroTokens(source);
@@ -740,9 +754,11 @@ class MacroExpander {
     while (this.peek() === " ") this.pending.pop();
   }
 
-  private group(): MacroToken[] {
-    const opening = this.take();
-    if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
+  private argument(): MacroArgument {
+    this.skipSpaces();
+    const token = this.take();
+    if (token.text === "}") throw new ParseError("Expected a macro argument", token.position);
+    if (token.text !== "{") return token;
     const pending = this.pending;
     const closing = pending[pending.length - 2];
     if (closing?.text === "}") {
@@ -752,18 +768,10 @@ class MacroExpander {
         this.charge(closing.text.length, closing.position);
         pending.pop();
         pending.pop();
-        return [single];
+        return single;
       }
     }
     return this.delimited(closeGroupDelimiter, false);
-  }
-
-  private argument(): MacroToken[] {
-    this.skipSpaces();
-    if (this.peek() === "{") return this.group();
-    const token = this.take();
-    if (token.text === "}") throw new ParseError("Expected a macro argument", token.position);
-    return [token];
   }
 
   private matches(delimiter: readonly MacroToken[]): boolean {
@@ -895,7 +903,9 @@ class MacroExpander {
       }
     }
     this.skipSpaces();
-    const replacement = this.group();
+    const opening = this.take();
+    if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
+    const replacement = this.delimited(closeGroupDelimiter, false);
     const body: (MacroToken | number)[] = [];
     if (declareOperator) {
       body.push({ text: "\\operatorname", position });
@@ -945,21 +955,23 @@ class MacroExpander {
       throw new ParseError("Expected macro parameter prefix", call.position);
     }
     const delimiters = macro.delimiters;
-    let args: (readonly MacroToken[])[] | undefined;
-    if (delimiters.length) {
-      args = new Array(delimiters.length);
-      for (let index = 0; index < delimiters.length; index++) {
-        const delimiter = delimiters[index]!;
-        if (index === 0 && macro.firstDefault) args[index] = this.option() ?? macro.firstDefault;
-        else args[index] = delimiter.length ? this.delimited(delimiter) : this.argument();
-      }
+    const args = this.args;
+    for (let index = 0; index < delimiters.length; index++) {
+      const delimiter = delimiters[index]!;
+      if (index === 0 && macro.firstDefault) args[index] = this.option() ?? macro.firstDefault;
+      else args[index] = delimiter.length ? this.delimited(delimiter) : this.argument();
     }
     const body = macro.body;
     for (let i = body.length - 1; i >= 0; i--) {
       const part = body[i]!;
       if (typeof part === "number") {
         this.charge(1, call.position);
-        const arg = args![part]!;
+        const arg = args[part]!;
+        if (!Array.isArray(arg)) {
+          this.charge(arg.text.length, call.position);
+          this.pending.push(arg);
+          continue;
+        }
         for (let j = arg.length - 1; j >= 0; j--) {
           this.charge(arg[j]!.text.length, call.position);
           this.pending.push(arg[j]!);
@@ -1266,24 +1278,27 @@ class Parser {
         }
       }
 
-      let atom: ListItem;
-      if (code >= 48 && code <= 57 ||
-        (code === Code.Dot && source.charCodeAt(this.position + 1) >= 48 &&
-          source.charCodeAt(this.position + 1) <= 57)) {
+      let atom: Atom;
+      const simple = listAscii[code];
+      if (simple !== undefined) {
+        this.position++;
+        atom = roman && isLetter(code) ? upright[code]! : simple;
+      } else if (isDigit(code) || code === Code.Dot) {
         atom = this.readNumber(code);
       } else if (isScript(code)) {
         atom = EMPTY_ROW;
       } else if (code === Code.Backslash) {
         const atomStart = this.position;
         this.position++;
-        atom = this.readCommand(this.readControlName(), atomStart, depth, roman, style, AtomContext.List);
-        if (typeof atom !== "string" && "infix" in atom) {
+        const item = this.readCommand(this.readControlName(), atomStart, depth, roman, style, AtomContext.List);
+        if (typeof item !== "string" && "infix" in item) {
           if (part === "denominator") {
-            throw new ParseError("Only one infix fraction is allowed per list", atom.position);
+            throw new ParseError("Only one infix fraction is allowed per list", item.position);
           }
           if (this.lastStyleChoice >= start) (this.fractionStarts ??= new Set()).add(start);
-          return this.readInfixFraction(atom.infix, row(body), end, depth, roman, outerStyle);
+          return this.readInfixFraction(item.infix, row(body), end, depth, roman, outerStyle);
         }
+        atom = item;
       } else if (code === Code.OpenBrace) {
         this.position++;
         if (!roman && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
@@ -1299,23 +1314,16 @@ class Parser {
           atom = row(this.readList(End.Group, depth + 1, roman, style));
         }
       } else {
-        const asciiMarkup = ascii[code];
-        if (asciiMarkup !== undefined) {
-          this.position++;
-          atom = roman && isLetter(code) ? upright[code]! : asciiMarkup;
-        } else {
-          atom = this.readAtom(code, depth, roman, style, AtomContext.List);
-        }
+        atom = this.readSymbol(code);
       }
 
-      const resolved = atom as Atom;
       code = source.charCodeAt(this.position);
       if (!(code > Code.Percent)) code = this.skipSpace();
-      if (isScript(code) || (code === Code.Backslash && typeof resolved !== "string")) {
-        body += this.readScripts(resolved, code, depth, roman, style);
+      if (isScript(code) || (code === Code.Backslash && typeof atom !== "string")) {
+        body += this.readScripts(atom, code, depth, roman, style);
         code = source.charCodeAt(this.position);
       } else {
-        body += markup(resolved);
+        body += markup(atom);
       }
     }
 
@@ -1355,31 +1363,10 @@ class Parser {
     return end === start + 1 ? ascii[code]! : "<mn>" + source.slice(start, end) + "</mn>";
   }
 
-  private readAtom(
-    code: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
-  ): ListItem {
+  private readSymbol(code: number): Atom {
     const { source, position: start } = this;
     this.position++;
-    const asciiMarkup = ascii[code];
-    if (asciiMarkup !== undefined) {
-      return roman && isLetter(code) ? upright[code]! : asciiMarkup;
-    }
-    switch (code) {
-      case Code.OpenBrace:
-        if (!roman && source.charCodeAt(start + 2) === Code.CloseBrace) {
-          const group = groupedAscii[source.charCodeAt(start + 1)];
-          if (group !== undefined) {
-            this.checkDepth(depth + 1);
-            this.position = start + 3;
-            return group;
-          }
-        }
-        return row(this.readList(End.Group, depth + 1, roman, style));
-      case Code.CloseBrace:
-        throw new ParseError("Unexpected }", start);
-      case Code.Backslash:
-        return this.readCommand(this.readControlName(), start, depth, roman, style, context);
-    }
+    if (code === Code.CloseBrace) throw new ParseError("Unexpected }", start);
     if (code >= 128) {
       const value = unicode[source[start]!];
       if (value !== undefined) return value;
@@ -1423,11 +1410,7 @@ class Parser {
       }
       return row(this.readList(End.Group, depth + 1, roman, style));
     }
-    const atom = this.readAtom(code, depth, roman, style, context);
-    if (typeof atom !== "string" && "infix" in atom) {
-      throw new ParseError("Expected a grouped argument for an infix fraction", atom.position);
-    }
-    return argumentMarkup(atom);
+    return argumentMarkup(this.readSymbol(code));
   }
 
   private readScripts(
@@ -1576,10 +1559,9 @@ class Parser {
         return "<mroot>" + radicand + index + "</mroot>";
       }
       case CommandKind.Left: {
-        const opening = fence(this.readDelimiter(delimiters), "prefix");
+        const opening = this.readDelimiter(leftFences);
         const body = this.readList(End.Fence, depth + 1, roman, style);
-        const closing = fence(this.readDelimiter(delimiters), "postfix");
-        return row(opening + body + closing);
+        return opening + body + this.readDelimiter(rightFences);
       }
       case CommandKind.Right:
         throw new ParseError("Unexpected \\right", start);
