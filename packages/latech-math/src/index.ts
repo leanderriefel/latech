@@ -737,13 +737,32 @@ function sourceUpload(plan: SourceUploadPlan) {
   return { add, finish };
 }
 
+function virtualPath(value: string): string {
+  if (value.includes("\0") || value.length === 0) {
+    throw new ParseError({ code: "files", message: "input path must be nonempty and contain no NUL", notes: [] });
+  }
+  const parts: string[] = [];
+  for (const part of value.replaceAll("\\", "/").split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (parts.length === 0) {
+        throw new ParseError({ code: "files", message: "input path escapes the virtual project root", notes: [] });
+      }
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  if (parts.length === 0) throw new ParseError({ code: "files", message: "input path has no filename", notes: [] });
+  return parts.join("/");
+}
 function sourceFormatOptions(value: unknown) {
   const compiled = typeof value === "object" && value !== null
     && "inputMode" in value && "tokenCount" in value && "sourceMap" in value;
   const format = objectOptions(value, compiled ? ["path", "bytes", "inputMode", "tokenCount", "sourceMap"] : ["path", "bytes"]);
   const path = format.path;
   if (typeof path !== "string") throw new TypeError("format.path must be a string");
-  return { path, bytes: format.bytes };
+  return { path: virtualPath(path), bytes: format.bytes };
 }
 
 function sourceProject(checked: Record<string, unknown>, add: ReturnType<typeof sourceUpload>["add"], tokenLimit: number) {
@@ -1283,6 +1302,7 @@ export function compilePdf(source: string, options?: CompileOptions): CompiledPd
 export function makeSourceFormat(request: SourceFormatRequest): CompiledSourceFormat { return initialized().makeSourceFormat(request); }
 export function compileSourcePdf(request: SourcePdfRequest): CompiledSourcePdf { return initialized().compileSourcePdf(request); }
 export function compileSourceDvi(request: SourceDviRequest): CompiledSourceDvi { return initialized().compileSourceDvi(request); }
+export function loadSourceFormat(format: SourcePdfRequest["format"]): LoadedSourceFormat { return initialized().loadSourceFormat(format); }
 export function analyze(source: string, options?: AnalyzeOptions): Analysis { return initialized().analyze(source, options); }
 export function rasterizeGlyph(character: string, options?: RasterGlyphOptions): RasterizedGlyph { return initialized().rasterizeGlyph(character, options); }
 export function rasterizeMath(source: string, options?: RasterMathOptions): RasterizedMath { return initialized().rasterizeMath(source, options); }

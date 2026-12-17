@@ -13,7 +13,7 @@ Build and serve the local demo from the repository root. Rust's `wasm32-unknown-
 node packages/latech-math/demo/serve.mjs
 ```
 
-Open `http://127.0.0.1:4173/`. The server reports its PID; stop it with Ctrl+C when finished. If TypeScript is unavailable, run `npm install` in this package first, or compile with an existing TypeScript installation using `tsc -p packages/latech-math/tsconfig.json`. Generated JavaScript, declarations, and WASM are ignored by Git and rebuilt locally.
+Open `http://127.0.0.1:4173/`. The server reports its PID; stop it with Ctrl+C when finished. If TypeScript is unavailable, run `npm install` in this package first, or compile with an existing TypeScript installation using `tsc -p packages/latech-math/tsconfig.json`. TypeScript is a build dependency only. Generated JavaScript, declarations, and WASM are ignored by Git and rebuilt locally. With the generated bridge and WASM present, `npm test` in this package runs the Node parity checks.
 
 Run `python3 scripts/check-packages.py` from the repository root to pack the built packages, inspect both tarballs, and verify fresh Node imports of the extracted packages without network access. The [package release guide](https://github.com/leanderriefel/latech/blob/main/docs/PACKAGES.md) lists the remaining publication blockers and required operator steps.
 
@@ -33,7 +33,7 @@ math.dispose();
 
 `renderToString` and `render` default to an SVG visual equation with visually hidden accessible MathML. Options include `displayMode`, `throwOnError` (default `true`), string `macros`, and `output` (`svgAndMathml`, `svg`, or `mathml`). The `htmlAndMathml` and `html` output aliases use the SVG renderer. `throwOnError: false` returns escaped source markup when compilation fails. Malformed API options and resource limits still throw. Unknown options are rejected rather than silently ignored. SVG output uses glyph paths decoded by Rust, so an additional stylesheet or font request is not required. Used glyphs are cached as paths once per expression. This is not a claim of renderer performance parity with KaTeX.
 
-The API is synchronous after its asynchronous initialization. `renderMath` dimensions describe the logical TeX box in ems; `height + depth` is its total height. The SVG's physical size also protects italic overhang and rule edges with a small ink margin, while preserving native glyph scale. For the module-level API, use `await init()` first, then `render`, `renderToString`, `renderMath`, `compilePdf`, or `analyze`. For independent workers or documents, use separate `createLatechMath()` instances. Pass a `URL`, HTTP URL string, `Response`, `Uint8Array`, `ArrayBuffer`, or precompiled `WebAssembly.Module` to load another WASM location. Node automatically reads `file:` URLs using its standard library. Windows paths should be passed as file URLs or file bytes.
+The API is synchronous after its asynchronous initialization. `renderMath` dimensions describe the logical TeX box in ems; `height + depth` is its total height. The SVG's physical size also protects italic overhang and rule edges with a small ink margin, while preserving native glyph scale. For the module-level API, use `await init()` first, then call the same rendering, compilation, analysis, source-format, and font functions (`render`, `renderToString`, `renderMath`, `compilePdf`, `analyze`, `makeSourceFormat`, `loadSourceFormat`, `compileSourcePdf`, `compileSourceDvi`, `rasterizeGlyph`, `rasterizeMath`, or `loadFont`). For independent workers or documents, use separate `createLatechMath()` instances. Pass a `URL`, HTTP URL string, `Response`, `Uint8Array`, `ArrayBuffer`, or precompiled `WebAssembly.Module` to load another WASM location. Node automatically reads `file:` URLs using its standard library. Windows paths should be passed as file URLs or file bytes.
 
 ```typescript
 import { writeFile } from "node:fs/promises";
@@ -358,12 +358,18 @@ the other APIs. Inline jobs and retained formats up to 64 MiB share a 64 MiB
 budget for the format, source and resources. The project can supply up to
 1,024 virtual files in addition to the main input and format.
 
-Call `loadSourceFormat({ path, bytes })` to reuse a decoded format. With the
-large-format ABI it also accepts snapshots over 64 MiB and up to 96 MiB under a
-128 MiB decoded allocation budget. Jobs using a large retained handle have a
-separate 64 MiB budget for source and resources. Release the handle before
-loading another format or compiling an inline format. Run large workloads in a
-dedicated worker and terminate it when finished to release its WASM memory.
+Call `loadSourceFormat({ path, bytes })` to reuse a decoded format. It also
+accepts a `CompiledSourceFormat` directly. The handle reports the canonical
+virtual format path: separators normalize to forward slashes and `.`/`..`
+segments resolve before uploading the format, matching the path used by later
+source maps. Invalid or root-escaping format paths fail with a `ParseError`
+before any snapshot bytes are uploaded. With the large-format ABI it also
+accepts snapshots over 64 MiB and up to 96 MiB under a 128 MiB decoded
+allocation budget. Jobs using a large retained handle have a separate 64 MiB
+budget for source and resources. Release the handle before loading another
+format or compiling an inline format. Run large workloads in a dedicated worker
+and terminate it when finished to release its WASM memory. The module-level
+`loadSourceFormat` uses the engine from `await init()`.
 
 The token budget defaults to 2,000,000 per TeX pass. For larger projects,
 set `maxTokens` up to 160,000,000 to match the native `latech build` budget.

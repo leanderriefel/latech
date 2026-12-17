@@ -228,7 +228,10 @@ and replace the `.ltf` file before selecting the bundle in Workbench. See
 
 When the WASM engine supports format handles, the worker decodes the selected
 format once and reuses it across compile requests. Each request starts a fresh
-TeX job with the current project files and output grants. Replacing the bundle
+TeX job with the current project files and output grants. A retained handle
+reports the canonical virtual format path, with forward slashes and `.`/`..`
+segments resolved; the TypeScript package rejects invalid or root-escaping
+format paths before uploading snapshot bytes. Replacing the bundle
 releases the previous handle. A format that fails to load produces a diagnostic
 and leaves the PDF panel empty for the new bundle.
 

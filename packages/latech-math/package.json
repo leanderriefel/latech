@@ -22,7 +22,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../scripts/build-wasm.ps1",
-    "demo": "node demo/serve.mjs"
+    "demo": "node demo/serve.mjs",
+    "test": "node test/parity.mjs"
   },
   "devDependencies": { "typescript": "^5.1.6" }
 }
