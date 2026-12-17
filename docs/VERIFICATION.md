@@ -3957,3 +3957,57 @@ the subtraction before the zero check, panicking in debug builds while release
 masked it. The lookup now uses an explicit zero check before subtracting, so
 the missing-edge path returns `None` in both profiles; all workspace debug
 tests pass.
+
+## Incremental LSP windows, lazy indexes and syntax regions, 2026-12-17
+
+The line-index splice was exercised by a randomized test of 3,998 edit
+versions against a fresh scan, covering CR, LF, CRLF, non-BMP and replacement
+text. The preserved-structure assertion checks that returned token kinds, node
+token ranges and command spellings match a fresh parse whenever the snapshot
+reports preservation. The workspace suite, including protocol tests comparing
+borrowed diagnostics against owned JSON over every node and byte limit,
+passed, as did formatting and strict Clippy.
+
+Framed alternating release comparisons against `d713d06` matched response
+bodies byte-for-byte for initialize, diagnostics, symbols, folding, selection,
+semantic-token full/cached/delta, completion, hover, definition and references
+across the 301,661-byte fixture. Focused differential runs matched blocked
+stdout, partial-frame output limits, 524 kB boundary responses, invalid edit
+batches, multiple documents, oversized responses, 2,003 ranged edit responses,
+concurrent cancellation/stale ordering canonicalized by message kind,
+semantic-token history replay and varied edit history. A randomized project
+differential over 8 seeds and 80 edits compared 4,379 response bodies per
+binary with all citations, labels, lint diagnostics, completion, rename and
+navigation equal.
+
+Seven-pair per-mode edit medians and 20-edit sequences are recorded in
+[PERFORMANCE.md](PERFORMANCE.md); every sequence response hash matched. The
+near-32 MB whole-document stress attempt is not a pass or regression result:
+the baseline process reached about 3.5 GiB RSS and the kernel OOM killer
+terminated it in this environment. Final-tree formatting, strict workspace
+Clippy, workspace debug tests, release CLI/LSP builds, release WASM build,
+TypeScript build, 12/12 frontend contracts, strict smoke conformance (4
+compatible passed, 1 expected rejection) and the 26-test conformance verifier
+(1 skipped) passed.
+
+## PDF import xref, object sharing and stream validation, 2026-12-17
+
+The accepted PDF import series was tested against the pre-change binary with
+identical `source-pdf` commands, output paths, fresh-process timing pairs and
+separate caches. Every source-PDF fixture pair produced an identical PDF,
+stdout and stderr hash; whole-document handout and talk builds also produced
+identical PDFs and streams. The error harness matched 16/16 cases including
+truncated, missing-EOF, encrypted, bad-Flate, annotation, empty, missing,
+invalid-page and unsupported-attribute PDFs, boxed page imports, AUX fact
+publication, compressed output and a budget-exhaustion page.
+
+A stage probe built from the final tree matched the baseline on all fixture
+and real PDFs (100 differential `check`/`limits`/`fuzz`/`subst` comparisons,
+0 mismatches) and 34 revision, hybrid, object-stream, incremental and sparse
+mutation comparisons with up to 20,000 edits. The new regression tests cover
+shared objects, xref ordering and revisions, name/integer scanning, content
+validation and budgets. Formatting, strict workspace Clippy, all workspace
+debug tests, release CLI/LSP builds, release WASM and TypeScript builds,
+12/12 frontend contracts, strict smoke conformance (4 compatible passed, 1
+expected rejection) and the 26-test conformance verifier (1 skipped) passed on
+the merged tree.

@@ -6,6 +6,94 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP edit windows, lazy project indexes and syntax region reuse on 2026-12-17
+
+The language server now splices line-start and ASCII flags around edited
+windows instead of rescanning the whole document, encodes published
+diagnostics from borrowed fields, and builds cross-file declaration and
+reading-order indexes only when a request needs them. Citation diagnostics keep
+per-source checks only while the database revision, mode and exact key
+spellings still match. When an edit preserves token kinds, node ranges and
+command spellings, syntax regions and dependency-command positions are
+relocated in place. The accepted commits are `b9e3fc6`, `cb43225` and `6ca4ff0`,
+merged as `52b3468`, `f9ca893` and `028b174`.
+
+Seven alternating pinned release pairs on the 301,661-byte, 4,256-line mixed
+fixture measured open-to-diagnostics 21.402→19.069 ms (7/7, -8.83% paired
+median), accepted edit-to-diagnostics 5.148→3.062 ms (7/7, -40.53%), second
+edit-to-diagnostics 5.250→3.015 ms (7/7, -39.95%), folding ranges 1.553→1.454 ms
+(6/7, -3.61%) and full semantic tokens 2.333→2.131 ms (6/7, -8.70%).
+Initialize, document symbols, selection, cached delta and cached
+delta-after-edit were neutral within overlapping ranges. The first hover that
+needs a deferred index paid its build time: section hover 0.104→0.206 ms (0/7)
+and macro hover 0.124→0.201 ms (1/7), while the following warm reference hover
+was 0.119→0.112 ms (4/7, -12.21% paired) and definition calls were neutral.
+
+Seven alternating pairs per mode across eight fixtures measured edit-operation
+medians: research paper 6.519→2.923 ms and second edit 6.305→2.979 ms (both
+7/7), dense citations 2.227→1.043 and 2.533→1.278 ms (7/7), large 5.460→3.113
+and 5.932→3.411 ms (7/7), Unicode 2.655→1.795 and 2.627→1.983 ms (7/7), AMS
+4.276→3.606 and 4.501→3.807 ms (7/7), kernel 41.109→35.690 and 40.936→34.827
+ms (7/7), long lines 1.527→0.628 and 1.728→0.901 ms (7/7) and warnings
+3.589→2.018 and 4.311→1.878 ms (7/7). Warning-fixture open improved
+5.902→3.978 ms (7/7) and long-line open 4.979→4.297 ms (7/7); other open
+ranges overlapped or reversed without a reliable pattern. Deferred indexes
+also shifted first-use cost to completion on two fixtures (large 0.294→0.469
+ms, 0/7; long lines 0.408→0.705 ms, 1/7) and hover (kernel 0.105→0.166 ms,
+0/7); warmed requests after that were neutral or faster.
+
+A 20-edit sequence with semantic-token deltas measured per-edit medians
+5.101→2.218 ms on the paper (5/5; combined sequence excluding the initial full
+token response 102.93→44.90 ms, 5/5), dense 2.166→1.007 ms (combined
+43.62→20.61 ms), warnings 3.417→2.253 ms (combined 69.25→46.77 ms) and large
+6.079→3.743 ms (combined 122.48→78.50 ms), all 5/5. Delta response medians
+stayed near 0.2 ms with overlapping ranges.
+
+Every observed response body matched baseline byte-for-byte across the pinned
+pairs and the focused harnesses for cancellation, stale versions, oversized
+output, UTF-16 edits, invalid batches, multiple documents, history replay and
+budget limits. A randomized project differential over 8 seeds and 80 steps
+matched 4,379 bodies per binary with citation and lint diagnostic codes
+covered. Formatting, strict Clippy, workspace tests, 12/12 frontend contracts,
+release/WASM builds, strict smoke and the conformance verifier passed. The
+near-32 MB whole-document stress script was not completed: the baseline server
+reached about 3.5 GiB RSS and was killed by the kernel OOM limit in the
+available memory, so no claim is made there.
+
+## PDF import xref, shared converted objects and content validation on 2026-12-17
+
+PDF import now keeps one ordered xref row index with a sorted straggler map
+instead of hash maps, stores parsed objects beside their rows, shares each
+converted source object body between imported pages of one input while charging
+page slots and falling back near limits, validates Flate page-content streams
+without retaining their decoded bytes, scans unescaped names and integers in
+one pass, and writes encoded integers directly. The accepted commits are
+`20f3e81`, `a49f246`, `ed4cb9f`, `faa00ff`, `cf7e76f` and `b6cb3af`, merged as
+`32a6734`, `0436c12`, `6e25021`, `2162cf6`, `559251b` and `1f3ad70`.
+
+Nine alternating pinned release pairs on core 5 ran fresh `latech source-pdf`
+jobs with identical output paths, separate caches and `--offset-sp 0 0`.
+Deck imports improved packed 110.44→24.50 ms (9/9, -77.41% paired median),
+classic 106.77→22.99 ms (9/9, -78.64%), transparency packed 21.83→9.23 ms
+(9/9, -54.03%) and transparency classic 20.29→10.61 ms (9/9, -49.27%). Object
+and buffer sharing improved heavy classic 22.85→21.26 ms (9/9, -7.48%), wide
+packed 20.15→17.72 ms (8/9, -11.83%) and wide classic 15.21→13.43 ms (9/9,
+-13.14%). Figures improved 26.55→24.84 ms (7/9, -4.62%, ranges overlapping
+near the extremes). Single-page packed 4.58→4.73 ms (5/9), single-page classic
+4.61→4.78 ms (4/9) and repeated-page 10.90→10.83 ms (5/9) were neutral within
+noise. All PDF, stdout and stderr hashes matched on every pair.
+
+Two complete LaTeX document jobs importing these pages stayed neutral because
+TeX execution dominates: handout 413.14→415.01 ms (3/5, ranges overlapping)
+and talk 1981.12→1976.96 ms (4/5), with identical final PDFs and streams.
+The 16-case error/edge harness matched error messages, exit codes, pages,
+box sizes, AUX facts and PDF hashes; the final stage probe matched 100
+differential checks, and 34 revision, hybrid, object-stream and sparse
+mutation cases with up to 20,000-edit batches matched. Formatting, strict Clippy, workspace tests,
+release/WASM builds, 12/12 frontend contracts, strict smoke and the
+conformance verifier passed. Encrypted PDFs, annotations and unsupported paint
+features retain their explicit rejections.
+
 ## Workbench incremental highlighting and active-file updates on 2026-12-17
 
 The browser workbench now updates only changed highlighted source DOM ranges,
