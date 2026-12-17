@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Type 1 decryption and charstring operand second wave on 2026-12-17
+
+Type 1 decryption now processes paired bytes more efficiently, parses
+integers with bounded operand storage, short-number dispatch is tuned and
+OtherSubrs handling is streamlined. The accepted change is `5e19fe3`, merged
+as `9d047a6`.
+
+On 36 alternating pinned release runs (36 fonts), eexec decryption
+1.288→1.159 ms (9/9, -10.7%), charstring decryption 1.111→1.033 ms (9/9,
+-7.1%), program decode 5.736→5.347 ms (11/11, -6.5%), glyph outlines
+5.760→5.158 ms (9/11, -12.3%), parse+decode+outline 13.864→12.946 ms (10/11,
+-7.5%) and PDF font preparation 7.388→7.014 ms (10/11, -4.8%). Outline
+allocations fell 16,906→9,458 (-44.1%); retired instructions/cycles/branches
+fell 13.0%/11.8%/18.5%. Whole-document speedup was inconclusive (research-
+paper/thermal-ring 3/7 wins each; source-pdf 11/21). All 271 workspace tests,
+formatting, strict Clippy, release/WASM/TypeScript, frontend contracts, strict
+smoke and 1,985 conformance outcomes matched; 1,327 installed PFBs (299,311
+outlines, 9,437,048 commands, 205 expected glyph errors), 32,508 charstring
+mutations, 5,502 malformed PFB mutations, four PDFs/three AUX/six rendered
+pages matched. Decryption remains 15.05% of source-pdf samples and interpreter
+dispatch 60.18% of isolated outline samples.
+
 ## Incremental semantic symbols, diagnostics and citations on 2026-12-17
 
 Token-boundary-preserving edits now retain symbols, reference bindings,
