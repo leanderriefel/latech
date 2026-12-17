@@ -1856,9 +1856,17 @@ fn utf16_len(text: &str) -> usize {
     }
 }
 
-fn utf16_offset(text: &str, position: Position) -> Option<usize> {
+fn utf16_offset(text: &str, position: Position, anchor: (Position, usize)) -> Option<usize> {
+    let (origin, offset) = if position >= anchor.0 {
+        anchor
+    } else {
+        (Position::default(), 0)
+    };
+    if position.line == origin.line {
+        return utf16_line_offset(text, offset, position.character - origin.character);
+    }
     let bytes = text.as_bytes();
-    let (mut line, mut start, mut cursor) = (0, 0, 0);
+    let (mut line, mut start, mut cursor) = (origin.line, offset, offset);
     while cursor < bytes.len() && line < position.line {
         match bytes[cursor] {
             b'\r' => {
@@ -1944,12 +1952,25 @@ fn apply_changes(
     // All changes in a notification are ordered; an invalid range rejects the
     // entire batch so the document cannot be partially updated.
     let mut candidate = document.text.to_string();
+    let mut unchanged_until = Position::new(u32::MAX, u32::MAX);
+    let mut anchor = (Position::default(), 0);
     for change in changes {
         if let Some(range) = change.range {
-            let (Some(start), Some(end)) = (
-                utf16_offset(&candidate, range.start),
-                utf16_offset(&candidate, range.end),
-            ) else {
+            let offset = |position: Position| {
+                if position < unchanged_until {
+                    document.offset(position)
+                } else {
+                    utf16_offset(&candidate, position, anchor)
+                }
+            };
+            let Some(start) = offset(range.start) else {
+                return false;
+            };
+            let end = if range.start == range.end {
+                start
+            } else if let Some(end) = offset(range.end) {
+                end
+            } else {
                 return false;
             };
             if start > end
@@ -1963,11 +1984,18 @@ fn apply_changes(
                 return false;
             }
             candidate.replace_range(start..end, &change.text);
+            unchanged_until = unchanged_until.min(range.start);
+            // A new LF can join a preceding lone CR. The line still starts
+            // at the same UTF-16 position, one byte later in the new text.
+            let joined = candidate[..start].ends_with('\r') && candidate[start..].starts_with('\n');
+            anchor = (range.start, start + usize::from(joined));
         } else {
             if change.text.len() > max_bytes {
                 return false;
             }
             candidate = change.text.clone();
+            unchanged_until = Position::default();
+            anchor = (Position::default(), 0);
         }
     }
     let bibliography = document.is_bibliography();
@@ -3480,4 +3508,57 @@ fn main() -> Result<(), Box<dyn Error>> {
     command_result?;
     compiler_result?;
     transport_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit(start: (u32, u32), end: (u32, u32), text: &str) -> TextDocumentContentChangeEvent {
+        TextDocumentContentChangeEvent {
+            range: Some(Range::new(
+                Position::new(start.0, start.1),
+                Position::new(end.0, end.1),
+            )),
+            range_length: None,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn ordered_edits_resolve_utf16_against_the_current_text() {
+        let mut document = Document::new("one\r😀a\r\nlast".into(), 1);
+        let changes = [
+            edit((2, 0), (2, 4), "two\nthree"),
+            edit((1, 2), (1, 3), "β"),
+            edit((1, 0), (1, 0), "\n"),
+            edit((1, 2), (1, 3), "γ"),
+            edit((0, 3), (2, 1), "!"),
+            edit((1, 5), (1, 5), "?"),
+        ];
+        assert!(apply_changes(&mut document, 2, &changes, 128));
+        assert_eq!(&*document.text, "one!wo\nthree?");
+    }
+
+    #[test]
+    fn full_replacements_reset_offsets_and_invalid_batches_are_atomic() {
+        let mut document = Document::new("one!wo\nthree?".into(), 2);
+        let replacement = TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: "😀\nnew".into(),
+        };
+        let invalid = [replacement.clone(), edit((0, 1), (0, 1), "x")];
+        assert!(!apply_changes(&mut document, 3, &invalid, 128));
+        assert_eq!(document.version, 2);
+        assert_eq!(&*document.text, "one!wo\nthree?");
+        let valid = [
+            replacement,
+            edit((0, 2), (1, 1), "s"),
+            edit((0, 4), (0, 5), "w!"),
+            edit((0, 2), (0, 3), "S"),
+        ];
+        assert!(apply_changes(&mut document, 3, &valid, 128));
+        assert_eq!(&*document.text, "😀Sew!");
+    }
 }
