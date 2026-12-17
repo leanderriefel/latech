@@ -3,13 +3,16 @@
 //! This is an editor-facing concrete syntax tree. It does not expand macros or
 //! implement TeX's mutable category-code tokenizer (`TexEngine` does that).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::{Diagnostic, Lexer, LintPolicy, Severity, Span, Token, TokenKind};
 
 mod citations;
 mod packages;
+#[cfg(test)]
+mod tests;
 pub use citations::{
     BibItem, BibliographyKind, BibliographyResource, CitationCall, CitationSlot, CitationSlotKind,
     CitationSyntax,
@@ -528,20 +531,54 @@ enum LetOperand {
     Value { target: usize },
 }
 
-type LetOperands = HashMap<usize, LetOperand>;
+#[derive(Default)]
+struct LetOperands(Vec<(usize, LetOperand)>);
+
+impl LetOperands {
+    fn record(&mut self, first: Span, name: Span, value: Span) {
+        debug_assert!(self.0.last().is_none_or(|&(start, _)| start < first.start));
+        debug_assert!(first.start < value.start);
+        self.0.push((first.start, LetOperand::Target { name }));
+        self.0
+            .push((value.start, LetOperand::Value { target: name.start }));
+    }
+
+    fn get(&self, offset: usize) -> Option<&LetOperand> {
+        let i = self
+            .0
+            .binary_search_by_key(&offset, |&(start, _)| start)
+            .ok()?;
+        Some(&self.0[i].1)
+    }
+
+    fn in_source_order(&self) -> impl FnMut(usize) -> bool + '_ {
+        let mut remaining = self.0.as_slice();
+        move |offset| {
+            while let Some(&(start, _)) = remaining.first() {
+                if start >= offset {
+                    return start == offset;
+                }
+                remaining = &remaining[1..];
+            }
+            false
+        }
+    }
+}
 
 #[inline]
 fn is_operand(operands: &LetOperands, offset: usize) -> bool {
-    !operands.is_empty() && operands.contains_key(&offset)
+    operands.get(offset).is_some()
 }
 
 #[inline]
 fn sorted_contains(values: &[usize], value: usize) -> bool {
-    values.binary_search(&value).is_ok()
+    values.last().is_some_and(|&last| value <= last) && values.binary_search(&value).is_ok()
 }
 
 fn sorted_insert(values: &mut Vec<usize>, value: usize) {
-    if let Err(index) = values.binary_search(&value) {
+    if values.last().is_none_or(|&last| last < value) {
+        values.push(value);
+    } else if let Err(index) = values.binary_search(&value) {
         values.insert(index, value);
     }
 }
@@ -894,7 +931,7 @@ fn tokenize_into(
         tokens.reserve(wanted);
     }
     let mut regions = Vec::new();
-    let mut operands = LetOperands::new();
+    let mut operands = LetOperands::default();
     let mut candidates = Vec::new();
     let mut commands = Vec::with_capacity((source.len() / 64).min(16 * 1024) + 8);
     let mut has_custom_verbatim = false;
@@ -914,13 +951,7 @@ fn tokenize_into(
                 && let Some((first, target, value)) =
                     let_declaration(source, token, tokens.as_slice(), &operands, brace_depth)
             {
-                operands.insert(first.start, LetOperand::Target { name: target.name });
-                operands.insert(
-                    value.start,
-                    LetOperand::Value {
-                        target: target.name.start,
-                    },
-                );
+                operands.record(first, target.name, value);
                 let before = tokens.len();
                 tokens.push(token);
                 append_lexed(
@@ -1782,11 +1813,11 @@ fn analyze_protection(
     let mut protection = Protection::default();
     let mut endcsnames: Option<Vec<usize>> = None;
     let mut visit = |i: usize, token: Token| {
-        if token.kind != TokenKind::Command || is_operand(operands, token.span.start) {
+        if token.kind != TokenKind::Command {
             return;
         }
         let command = token_text(source, token);
-        if !command_may_affect_protection(command) {
+        if !command_may_affect_protection(command) || is_operand(operands, token.span.start) {
             return;
         }
         if matches!(
@@ -2144,9 +2175,6 @@ fn text_body_opens(
 ) -> Vec<usize> {
     let mut opens = Vec::new();
     let mut visit = |i: usize, token: Token| {
-        if is_operand(operands, token.span.start) {
-            return;
-        }
         let command = token_text(source, token);
         if !matches!(
             command,
@@ -2158,7 +2186,8 @@ fn text_body_opens(
                 | "\\insert"
                 | "\\halign"
                 | "\\valign"
-        ) {
+        ) || is_operand(operands, token.span.start)
+        {
             return;
         }
         let mut next = skip_trivia(tokens, i + 1);
@@ -2517,6 +2546,7 @@ fn build_nodes(
     let mut region_cursor = 0;
     let opaque = &protection.opaque;
     let mut opaque_cursor = 0;
+    let mut at_operand = operands.in_source_order();
     let mut i = 0;
     'tokens: while i < tree.tokens.len() {
         let token = tree.tokens[i];
@@ -2527,7 +2557,7 @@ fn build_nodes(
         }
         let is_opaque =
             opaque_cursor < opaque.len() && opaque[opaque_cursor].start <= token.span.start;
-        if is_operand(operands, token.span.start) || is_opaque {
+        if at_operand(token.span.start) || is_opaque {
             tree.leaf(parent, i);
             i += 1;
             continue;
@@ -3023,18 +3053,22 @@ fn label_span(source: &str, after: usize) -> Option<Span> {
     literal_argument_span(source, at).map(|(span, _)| span)
 }
 
-fn is_inside_verbatim_body(regions: &[VerbatimRegion], offset: usize) -> bool {
-    let before = regions.partition_point(|region| region.span().start <= offset);
-    if before == 0 {
-        return false;
-    }
-    match &regions[before - 1] {
-        VerbatimRegion::Inline { span, .. } => span.start <= offset && offset < span.end,
-        VerbatimRegion::Environment {
-            begin_end,
-            body_end,
-            ..
-        } => *begin_end <= offset && offset < *body_end,
+fn verbatim_body_cursor(mut regions: &[VerbatimRegion]) -> impl FnMut(usize) -> bool + '_ {
+    move |offset| {
+        while let Some(region) = regions.first() {
+            if offset < region.span().end {
+                return match region {
+                    VerbatimRegion::Inline { span, .. } => span.start <= offset,
+                    VerbatimRegion::Environment {
+                        begin_end,
+                        body_end,
+                        ..
+                    } => *begin_end <= offset && offset < *body_end,
+                };
+            }
+            regions = &regions[1..];
+        }
+        false
     }
 }
 
@@ -3082,10 +3116,7 @@ fn macro_definition_target(
             .filter(|t| t.kind == TokenKind::Command)?
             .span;
         if command == "\\let" {
-            if operands.is_empty() {
-                return None;
-            }
-            return match operands.get(&first.start) {
+            return match operands.get(first.start) {
                 Some(LetOperand::Target { name }) => Some(*name),
                 _ => None,
             };
@@ -3240,12 +3271,14 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, context: SymbolContext<'_>) {
         Some(indices) => CommandIndices::Slice(indices.iter()),
         None => CommandIndices::Range(0..tree.tokens.len()),
     };
+    let mut at_operand = operands.in_source_order();
+    let mut in_verbatim = verbatim_body_cursor(regions);
     for i in first_indices {
         let token = tree.tokens[i];
         if token.kind != TokenKind::Command
             || sorted_contains(&definition_tokens, token.span.start)
-            || is_operand(operands, token.span.start)
-            || is_inside_verbatim_body(regions, token.span.start)
+            || at_operand(token.span.start)
+            || in_verbatim(token.span.start)
         {
             continue;
         }
@@ -3442,15 +3475,47 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, context: SymbolContext<'_>) {
             }
         }
     }
+    let mut first_labels = HashMap::new();
+    let mut duplicate_labels = Vec::new();
+    let mut environment_definitions = HashMap::<String, Vec<usize>>::new();
+    let mut macro_definitions = HashMap::<String, Vec<usize>>::new();
+    for (i, symbol) in tree.symbols.iter().enumerate() {
+        match symbol.kind {
+            SymbolKind::MacroDefinition if !symbol.name.is_empty() => {
+                macro_definitions
+                    .entry(symbol.name.clone())
+                    .or_default()
+                    .push(i);
+            }
+            SymbolKind::LabelDefinition
+                if !symbol.name.is_empty() && !symbol.name.contains('\\') =>
+            {
+                let name = &source[symbol.span.start..symbol.span.end];
+                if let Entry::Vacant(entry) = first_labels.entry(name) {
+                    entry.insert(i);
+                } else {
+                    duplicate_labels.push(i);
+                }
+            }
+            SymbolKind::EnvironmentDefinition if !symbol.name.is_empty() => {
+                environment_definitions
+                    .entry(symbol.name.clone())
+                    .or_default()
+                    .push(i);
+            }
+            _ => {}
+        }
+    }
     let second_indices = match command_indices {
         Some(indices) => CommandIndices::Slice(indices.iter()),
         None => CommandIndices::Range(0..tree.tokens.len()),
     };
+    let mut in_verbatim = verbatim_body_cursor(regions);
     for i in second_indices {
         let token = tree.tokens[i];
         if token.kind != TokenKind::Command
             || sorted_contains(&definition_tokens, token.span.start)
-            || is_inside_verbatim_body(regions, token.span.start)
+            || in_verbatim(token.span.start)
         {
             continue;
         }
@@ -3488,38 +3553,13 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, context: SymbolContext<'_>) {
             name_pool,
         );
     }
-    let mut first_labels = BTreeMap::<String, usize>::new();
-    let mut environment_definitions = BTreeMap::<String, Vec<usize>>::new();
-    let mut macro_definitions = BTreeMap::<String, Vec<usize>>::new();
-    for (i, symbol) in tree.symbols.iter().enumerate() {
-        match symbol.kind {
-            SymbolKind::MacroDefinition if !symbol.name.is_empty() => {
-                macro_definitions
-                    .entry(symbol.name.clone())
-                    .or_default()
-                    .push(i);
-            }
-            SymbolKind::LabelDefinition
-                if !symbol.name.is_empty() && !symbol.name.contains('\\') =>
-            {
-                first_labels.entry(symbol.name.clone()).or_insert(i);
-            }
-            SymbolKind::EnvironmentDefinition if !symbol.name.is_empty() => {
-                environment_definitions
-                    .entry(symbol.name.clone())
-                    .or_default()
-                    .push(i);
-            }
-            _ => {}
-        }
-    }
     for i in 0..tree.symbols.len() {
         let symbol = &tree.symbols[i];
         match symbol.kind {
             SymbolKind::LabelReference
                 if !symbol.name.is_empty() && !symbol.name.contains('\\') =>
             {
-                let target = first_labels.get(&symbol.name).copied();
+                let target = first_labels.get(symbol.name.as_str()).copied();
                 if target.is_none() && !tentative_label_refs.contains(&i) {
                     tree.diagnostics.push(diagnostic(
                         symbol.span,
@@ -3539,13 +3579,9 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, context: SymbolContext<'_>) {
                 let mut best = None;
                 if let Some(candidates) = definitions.get(&symbol.name) {
                     // In \let\x=\x the value still denotes the previous \x.
-                    let at = if operands.is_empty() {
-                        symbol.span.start
-                    } else {
-                        match operands.get(&symbol.span.start) {
-                            Some(LetOperand::Value { target }) => *target,
-                            _ => symbol.span.start,
-                        }
+                    let at = match operands.get(symbol.span.start) {
+                        Some(LetOperand::Value { target }) => *target,
+                        _ => symbol.span.start,
                     };
                     let before = candidates.partition_point(|&candidate_id| {
                         tree.symbols[candidate_id].span.start < at
@@ -3564,25 +3600,19 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, context: SymbolContext<'_>) {
             _ => {}
         }
     }
-    let mut seen_labels = BTreeSet::new();
-    for symbol in &tree.symbols {
-        if symbol.kind == SymbolKind::LabelDefinition
-            && !symbol.name.is_empty()
-            && !symbol.name.contains('\\')
-            && !seen_labels.insert(&symbol.name)
-        {
-            tree.diagnostics.push(diagnostic(
-                symbol.span,
-                Severity::Warning,
-                LintPolicy::DUPLICATE_LABEL,
-                format!("Duplicate label {:?}", symbol.name),
-            ));
-        }
+    for i in duplicate_labels {
+        let symbol = &tree.symbols[i];
+        tree.diagnostics.push(diagnostic(
+            symbol.span,
+            Severity::Warning,
+            LintPolicy::DUPLICATE_LABEL,
+            format!("Duplicate label {:?}", symbol.name),
+        ));
     }
     let mut seen_macros = HashSet::new();
     for (id, command) in strict_new_macros {
         let symbol = &tree.symbols[id];
-        if !seen_macros.insert((symbol.scope, symbol.name.clone())) {
+        if !seen_macros.insert((symbol.scope, &symbol.name)) {
             tree.diagnostics.push(diagnostic(
                 symbol.span,
                 Severity::Warning,
@@ -3729,15 +3759,14 @@ impl SyntaxTree {
             },
         );
         let mut record_category_change = |token: Token| {
-            if !is_operand(&operands, token.span.start)
-                && matches!(
-                    token_text(source, token),
-                    "\\catcode"
-                        | "\\ExplSyntaxOn"
-                        | "\\ExplSyntaxOff"
-                        | "\\makeatletter"
-                        | "\\makeatother"
-                )
+            if matches!(
+                token_text(source, token),
+                "\\catcode"
+                    | "\\ExplSyntaxOn"
+                    | "\\ExplSyntaxOff"
+                    | "\\makeatletter"
+                    | "\\makeatother"
+            ) && !is_operand(&operands, token.span.start)
             {
                 self.diagnostics.push(diagnostic(
                     token.span,
