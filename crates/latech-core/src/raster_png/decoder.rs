@@ -582,11 +582,25 @@ impl PassRows {
     }
 }
 
-fn decode_scanlines(header: &Header, mut filtered: Vec<u8>) -> Result<Vec<u8>, PngError> {
+fn decode_scanlines(header: &Header, filtered: Vec<u8>) -> Result<Vec<u8>, PngError> {
+    match header.bits_per_pixel().div_ceil(8) {
+        1 => decode_rows::<1>(header, filtered),
+        2 => decode_rows::<2>(header, filtered),
+        3 => decode_rows::<3>(header, filtered),
+        4 => decode_rows::<4>(header, filtered),
+        6 => decode_rows::<6>(header, filtered),
+        8 => decode_rows::<8>(header, filtered),
+        _ => unreachable!("validated PNG pixel size"),
+    }
+}
+
+fn decode_rows<const BPP: usize>(
+    header: &Header,
+    mut filtered: Vec<u8>,
+) -> Result<Vec<u8>, PngError> {
     let row_size = header.row_size(header.width);
-    let pixel_bytes = header.bits_per_pixel().div_ceil(8);
     if !header.interlaced {
-        unfilter(&mut filtered, row_size, pixel_bytes)?;
+        unfilter::<BPP>(&mut filtered, row_size)?;
         let used_bits = header.width * header.bits_per_pixel() % 8;
         for y in 0..header.height {
             let start = y * (row_size + 1) + 1;
@@ -608,7 +622,7 @@ fn decode_scanlines(header: &Header, mut filtered: Vec<u8>) -> Result<Vec<u8>, P
         };
         let (data, remaining) = rest.split_at_mut(rows.filtered_size());
         rest = remaining;
-        unfilter(data, rows.row_size, pixel_bytes)?;
+        unfilter::<BPP>(data, rows.row_size)?;
         for (index, filtered) in data.chunks_exact(rows.row_size + 1).enumerate() {
             let y = pass.y + index * pass.dy;
             let output = &mut result[y * row_size..(y + 1) * row_size];
@@ -619,10 +633,12 @@ fn decode_scanlines(header: &Header, mut filtered: Vec<u8>) -> Result<Vec<u8>, P
                     let (byte, shift) = packed_position(x, header.depth);
                     output[byte] |= packed_sample(row, index, header.depth) << shift;
                 }
+            } else if pass.dx == 1 {
+                output.copy_from_slice(row);
             } else {
-                for (index, pixel) in row.chunks_exact(pixel_bytes).enumerate() {
-                    let x = (pass.x + index * pass.dx) * pixel_bytes;
-                    output[x..x + pixel_bytes].copy_from_slice(pixel);
+                let pixels = output.as_chunks_mut::<BPP>().0;
+                for (index, pixel) in row.as_chunks::<BPP>().0.iter().enumerate() {
+                    pixels[pass.x + index * pass.dx] = *pixel;
                 }
             }
         }
@@ -641,15 +657,15 @@ fn packed_sample(row: &[u8], x: usize, depth: u8) -> u8 {
     (row[byte] >> shift) & (0xff >> (8 - depth))
 }
 
-fn unfilter(data: &mut [u8], row_size: usize, bpp: usize) -> Result<(), PngError> {
+fn unfilter<const BPP: usize>(data: &mut [u8], row_size: usize) -> Result<(), PngError> {
     let mut above: &[u8] = &[];
     for filtered in data.chunks_exact_mut(row_size + 1) {
         let (filter, row) = filtered.split_first_mut().unwrap();
         match (*filter, above.is_empty()) {
             (0, _) | (2, true) => {}
             (1, _) | (4, true) => {
-                for x in bpp..row.len() {
-                    row[x] = row[x].wrapping_add(row[x - bpp]);
+                for x in BPP..row.len() {
+                    row[x] = row[x].wrapping_add(row[x - BPP]);
                 }
             }
             (2, false) => {
@@ -658,25 +674,25 @@ fn unfilter(data: &mut [u8], row_size: usize, bpp: usize) -> Result<(), PngError
                 }
             }
             (3, true) => {
-                for x in bpp..row.len() {
-                    row[x] = row[x].wrapping_add(row[x - bpp] / 2);
+                for x in BPP..row.len() {
+                    row[x] = row[x].wrapping_add(row[x - BPP] / 2);
                 }
             }
             (3, false) => {
-                for x in 0..bpp {
+                for x in 0..BPP {
                     row[x] = row[x].wrapping_add(above[x] / 2);
                 }
-                for x in bpp..row.len() {
-                    let average = row[x - bpp].midpoint(above[x]);
+                for x in BPP..row.len() {
+                    let average = row[x - BPP].midpoint(above[x]);
                     row[x] = row[x].wrapping_add(average);
                 }
             }
             (4, false) => {
-                for x in 0..bpp {
+                for x in 0..BPP {
                     row[x] = row[x].wrapping_add(above[x]);
                 }
-                for x in bpp..row.len() {
-                    let predictor = paeth(row[x - bpp], above[x], above[x - bpp]);
+                for x in BPP..row.len() {
+                    let predictor = paeth(row[x - BPP], above[x], above[x - BPP]);
                     row[x] = row[x].wrapping_add(predictor);
                 }
             }
@@ -685,6 +701,21 @@ fn unfilter(data: &mut [u8], row_size: usize, bpp: usize) -> Result<(), PngError
         above = row;
     }
     Ok(())
+}
+
+fn split_alpha<const COLOR: usize, const ALPHA: usize>(
+    samples: &[u8],
+    colors: &mut [u8],
+    alpha: &mut [u8],
+) {
+    for ((pixel, color), opacity) in samples
+        .chunks_exact(COLOR + ALPHA)
+        .zip(colors.as_chunks_mut::<COLOR>().0)
+        .zip(alpha.as_chunks_mut::<ALPHA>().0)
+    {
+        color.copy_from_slice(&pixel[..COLOR]);
+        opacity.copy_from_slice(&pixel[COLOR..]);
+    }
 }
 
 fn prepare_samples(
@@ -715,9 +746,9 @@ fn prepare_samples(
             let pixel_count = header.width * header.height;
             let mut alpha = buffer(pixel_count * sample_size)?;
             let mut colors = buffer(pixel_count * (pixel_size - sample_size))?;
+            alpha.resize(pixel_count * sample_size, 0);
+            colors.resize(pixel_count * (pixel_size - sample_size), 0);
             if header.depth == 8 && header.format == PixelFormat::Rgba {
-                alpha.resize(pixel_count, 0);
-                colors.resize(pixel_count * 3, 0);
                 for ((pixels, color), opacity) in samples
                     .chunks_exact(16)
                     .zip(colors.chunks_exact_mut(12))
@@ -744,10 +775,17 @@ fn prepare_samples(
                     alpha[position] = pixel[3];
                 }
             } else {
-                for pixel in samples.chunks_exact(pixel_size) {
-                    let (color, opacity) = pixel.split_at(pixel_size - sample_size);
-                    colors.extend_from_slice(color);
-                    alpha.extend_from_slice(opacity);
+                match (header.format, header.depth) {
+                    (PixelFormat::GrayAlpha, 8) => {
+                        split_alpha::<1, 1>(&samples, &mut colors, &mut alpha)
+                    }
+                    (PixelFormat::GrayAlpha, 16) => {
+                        split_alpha::<2, 2>(&samples, &mut colors, &mut alpha)
+                    }
+                    (PixelFormat::Rgba, 16) => {
+                        split_alpha::<6, 2>(&samples, &mut colors, &mut alpha)
+                    }
+                    _ => unreachable!("validated PNG alpha format"),
                 }
             }
             return Ok((
@@ -783,14 +821,23 @@ fn indexed_alpha(
     let mut alpha = transparency
         .map(|_| buffer(header.width * header.height))
         .transpose()?;
-    for row in samples.chunks_exact(header.row_size(header.width)) {
-        for x in 0..header.width {
-            let index = usize::from(packed_sample(row, x, header.depth));
-            if index >= palette_entries {
-                return Err(PngError::Invalid("sample indexes past the end of PLTE"));
-            }
-            if let (Some(alpha), Some(table)) = (&mut alpha, transparency) {
-                alpha.push(table.get(index).copied().unwrap_or(255));
+    let mut append = |index: usize| {
+        if index >= palette_entries {
+            return Err(PngError::Invalid("sample indexes past the end of PLTE"));
+        }
+        if let (Some(alpha), Some(table)) = (&mut alpha, transparency) {
+            alpha.push(table.get(index).copied().unwrap_or(255));
+        }
+        Ok(())
+    };
+    if header.depth == 8 {
+        for &index in samples {
+            append(usize::from(index))?;
+        }
+    } else {
+        for row in samples.chunks_exact(header.row_size(header.width)) {
+            for x in 0..header.width {
+                append(usize::from(packed_sample(row, x, header.depth)))?;
             }
         }
     }

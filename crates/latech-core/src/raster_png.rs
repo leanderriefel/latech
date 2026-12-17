@@ -1,6 +1,8 @@
 //! Native PNG encoding and decoding.
 
 mod decoder;
+#[cfg(test)]
+mod tests;
 use crate::deflate::encode_zlib;
 
 pub use decoder::{
@@ -11,7 +13,7 @@ pub use decoder::{
 const MAX_PIXELS: usize = 4_194_304;
 pub(crate) const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-const fn crc_tables() -> [[u32; 256]; 8] {
+const fn crc_tables() -> [[u32; 256]; 16] {
     let mut base = [0_u32; 256];
     let mut i = 0;
     while i < 256 {
@@ -28,10 +30,10 @@ const fn crc_tables() -> [[u32; 256]; 8] {
         base[i] = value;
         i += 1;
     }
-    let mut tables = [[0_u32; 256]; 8];
+    let mut tables = [[0_u32; 256]; 16];
     tables[0] = base;
     let mut level = 1;
-    while level < 8 {
+    while level < 16 {
         let mut index = 0;
         while index < 256 {
             let previous = tables[level - 1][index];
@@ -42,20 +44,19 @@ const fn crc_tables() -> [[u32; 256]; 8] {
     }
     tables
 }
-const CRC_TABLES: [[u32; 256]; 8] = crc_tables();
+const CRC_TABLES: [[u32; 256]; 16] = crc_tables();
 
 fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
-    let mut chunks = bytes.chunks_exact(8);
+    let mut chunks = bytes.chunks_exact(16);
     for chunk in &mut chunks {
         let low = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
-        crc = CRC_TABLES[7][(low & 0xff) as usize]
-            ^ CRC_TABLES[6][((low >> 8) & 0xff) as usize]
-            ^ CRC_TABLES[5][((low >> 16) & 0xff) as usize]
-            ^ CRC_TABLES[4][(low >> 24) as usize]
-            ^ CRC_TABLES[3][usize::from(chunk[4])]
-            ^ CRC_TABLES[2][usize::from(chunk[5])]
-            ^ CRC_TABLES[1][usize::from(chunk[6])]
-            ^ CRC_TABLES[0][usize::from(chunk[7])];
+        crc = CRC_TABLES[15][(low & 0xff) as usize]
+            ^ CRC_TABLES[14][((low >> 8) & 0xff) as usize]
+            ^ CRC_TABLES[13][((low >> 16) & 0xff) as usize]
+            ^ CRC_TABLES[12][(low >> 24) as usize];
+        for i in 4..16 {
+            crc ^= CRC_TABLES[15 - i][usize::from(chunk[i])];
+        }
     }
     for &byte in chunks.remainder() {
         crc = CRC_TABLES[0][((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8);
@@ -108,15 +109,15 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
 }
 
 pub(crate) fn paeth(left: u8, up: u8, upper_left: u8) -> u8 {
-    let left_error = i16::from(up) - i16::from(upper_left);
-    let up_error = i16::from(left) - i16::from(upper_left);
-    let corner_error = (left_error + up_error).abs();
-    let left_error = left_error.abs();
-    let up_error = up_error.abs();
-    if left_error <= up_error && left_error <= corner_error {
-        left
-    } else if up_error <= corner_error {
-        up
+    let low = left.min(up);
+    let high = left.max(up);
+    // The corner wins only in the open middle third between left and up.
+    // Scale by three to keep the Paeth tie breaks exact.
+    let threshold = 3 * i16::from(upper_left) - i16::from(left) - i16::from(up);
+    if threshold <= i16::from(low) {
+        high
+    } else if threshold >= i16::from(high) {
+        low
     } else {
         upper_left
     }

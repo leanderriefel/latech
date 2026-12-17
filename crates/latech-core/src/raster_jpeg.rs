@@ -1,6 +1,8 @@
-use std::{fmt, rc::Rc};
+use std::{fmt, io::BufRead, rc::Rc};
 
 mod exif;
+#[cfg(test)]
+mod tests;
 
 pub(crate) const SIGNATURE: &[u8; 2] = b"\xff\xd8";
 const MAX_SIDE: u16 = 16_384;
@@ -190,10 +192,12 @@ fn scan_end(mut bytes: &[u8], restarts: bool) -> Result<&[u8], JpegError> {
     let mut next_restart = 0xd0;
     let mut has_data = false;
     loop {
-        let offset = bytes
-            .iter()
-            .position(|&byte| byte == 0xff)
-            .ok_or(JpegError::Invalid("unterminated scan"))?;
+        let mut tail = bytes;
+        let consumed = tail.skip_until(0xff).expect("reading a slice cannot fail");
+        if consumed == 0 || bytes[consumed - 1] != 0xff {
+            return Err(JpegError::Invalid("unterminated scan"));
+        }
+        let offset = consumed - 1;
         let marker_start = &bytes[offset..];
         let (marker, next) = read_marker(marker_start)?;
         has_data |= offset != 0;
