@@ -1524,6 +1524,46 @@ fn raster(
     Ok(result)
 }
 
+fn sort_work(len: usize) -> usize {
+    len.saturating_mul(len.max(1).ilog2() as usize + 1)
+}
+
+impl Edge {
+    fn crossing(&self, y: f32) -> f32 {
+        self.x0 + (y - self.y0) * (self.x1 - self.x0) / (self.y1 - self.y0)
+    }
+}
+
+#[inline]
+fn add_span(
+    coverage: &mut [f32],
+    start: f32,
+    x: f32,
+    weight: f32,
+    budget: &mut RasterBudget,
+) -> Result<(), String> {
+    let from = start.max(0.0);
+    let to = x.min(coverage.len() as f32);
+    if to > from {
+        let first = from as u32 as usize;
+        let end = to as u32;
+        let last = (end + u32::from(to > end as f32)) as usize;
+        budget.charge(last - first)?;
+        match &mut coverage[first..last] {
+            [only] => *only += (to - from) * weight,
+            [left, full @ .., right] => {
+                *left += (first as f32 + 1.0 - from) * weight;
+                for pixel in full {
+                    *pixel += weight;
+                }
+                *right += (to - (last - 1) as f32) * weight;
+            }
+            [] => {}
+        }
+    }
+    Ok(())
+}
+
 fn outline_coverage(
     result: &mut RasterGlyph,
     edges: &[Edge],
@@ -1560,7 +1600,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     let rows = usize::from(options.subpixel_rows);
     // Charge both ends as before, even when adjacent edges share a vertex.
     let endpoints = edge_count * 2;
-    budget.charge(endpoints.saturating_mul(endpoints.max(1).ilog2() as usize + 1))?;
+    budget.charge(sort_work(endpoints))?;
     let mut critical = Vec::with_capacity(endpoints);
     for (edge, _) in edges.clone() {
         if critical.last() != Some(&edge.y0) {
@@ -1597,6 +1637,11 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         }
     }
     let mut row_edges = Vec::<(&Edge, Group)>::new();
+    let mut offsets = [0.0; 16];
+    let sample_offsets = &mut offsets[..rows];
+    for (i, y) in sample_offsets.iter_mut().enumerate() {
+        *y = (i + 1) as f32 / rows as f32;
+    }
     let mut cuts = Vec::with_capacity(rows + 1);
     let mut vertices = critical.as_slice();
     for (row, mut head) in starts.into_iter().enumerate() {
@@ -1615,8 +1660,8 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         }
         cuts.clear();
         cuts.push(low);
-        for sample in 1..=rows {
-            let y = low + sample as f32 / rows as f32;
+        for &offset in sample_offsets.iter() {
+            let y = low + offset;
             while let Some((&vertex, rest)) = vertices.split_first()
                 && vertex < y
             {
@@ -1625,53 +1670,58 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             }
             cuts.push(y);
         }
-        budget.charge(
-            cuts.len()
-                .saturating_mul(cuts.len().max(1).ilog2() as usize + 1),
-        )?;
+        budget.charge(sort_work(cuts.len()))?;
         cuts.dedup();
         if ASSEMBLY {
             budget.charge(cuts.len().saturating_sub(1).saturating_mul(row_edges.len()))?;
         }
         for interval in cuts.windows(2) {
-            crossings.clear();
             let y = (interval[0] + interval[1]) * 0.5;
             let weight = (interval[1] - interval[0]) * rows as f32;
+            if !ASSEMBLY
+                && let [(a, _), (b, _)] = row_edges.as_slice()
+                && (a.y0 <= y) != (a.y1 <= y)
+                && (b.y0 <= y) != (b.y1 <= y)
+                && (a.y0 <= y) != (b.y0 <= y)
+            {
+                let x = a.crossing(y) - origin[0];
+                let other = b.crossing(y) - origin[0];
+                budget.charge(sort_work(2))?;
+                add_span(&mut coverage, x.min(other), x.max(other), weight, budget)?;
+                continue;
+            }
+            crossings.clear();
             for &(edge, group) in &row_edges {
                 let ascending = edge.y0 <= y;
                 if ascending != (edge.y1 <= y) {
-                    let x = edge.x0 + (y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0);
+                    let x = edge.crossing(y);
                     crossings.push((x - origin[0], if ascending { 1 } else { -1 }, group));
                 }
             }
-            budget.charge(
-                crossings
-                    .len()
-                    .saturating_mul(crossings.len().max(1).ilog2() as usize + 1),
-            )?;
-            crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            budget.charge(sort_work(crossings.len()))?;
+            if !ASSEMBLY
+                && let &[(x, a, _), (other, b, _)] = crossings.as_slice()
+                && a != b
+            {
+                add_span(&mut coverage, x.min(other), x.max(other), weight, budget)?;
+                continue;
+            }
+            if crossings.len() <= 8 {
+                for i in 1..crossings.len() {
+                    let mut j = i;
+                    while j > 0 && crossings[j].0.total_cmp(&crossings[j - 1].0).is_lt() {
+                        crossings.swap(j - 1, j);
+                        j -= 1;
+                    }
+                }
+            } else {
+                crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            }
             let mut inside = false;
             let mut start = 0.0_f32;
             for &(x, direction, group) in &crossings {
                 if inside {
-                    let from = start.max(0.0);
-                    let to = x.min(width as f32);
-                    if to > from {
-                        let first = from as usize;
-                        let last = to.ceil() as usize;
-                        budget.charge(last - first)?;
-                        match &mut coverage[first..last] {
-                            [only] => *only += (to - from) * weight,
-                            [left, full @ .., right] => {
-                                *left += (first as f32 + 1.0 - from) * weight;
-                                for pixel in full {
-                                    *pixel += weight;
-                                }
-                                *right += (to - (last - 1) as f32) * weight;
-                            }
-                            [] => {}
-                        }
-                    }
+                    add_span(&mut coverage, start, x, weight, budget)?;
                 }
                 inside = update_winding(group, direction);
                 start = x;
@@ -1685,9 +1735,9 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             .zip(&coverage)
         {
             pixel[..3].copy_from_slice(&options.color[..3]);
-            pixel[3] = (value / rows as f32 * f32::from(options.color[3]))
-                .round()
-                .clamp(0.0, 255.0) as u8;
+            let alpha = value / rows as f32 * f32::from(options.color[3]);
+            // Widen before adding half so the f32 just below a tie stays below it.
+            pixel[3] = (f64::from(alpha) + 0.5) as u8;
         }
     }
     Ok(())
@@ -1707,4 +1757,124 @@ fn edge(edges: &mut Vec<Edge>, a: GlyphPoint, b: GlyphPoint) -> Result<(), Strin
         y1: b.y,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stem(left: f32, right: f32) -> PreparedOutline {
+        PreparedOutline {
+            edges: vec![
+                Edge {
+                    x0: left,
+                    y0: 0.0,
+                    x1: left,
+                    y1: 1.0,
+                },
+                Edge {
+                    x0: right,
+                    y0: 1.0,
+                    x1: right,
+                    y1: 0.0,
+                },
+            ],
+            bounds: Some([0.0, 0.0, 2.0, 1.0]),
+        }
+    }
+
+    #[test]
+    fn two_crossings_match_union_coverage_at_pixel_and_alpha_boundaries() {
+        for subpixel_rows in [1, 3, 8, 16] {
+            let options = RasterOptions {
+                subpixel_rows,
+                color: [3, 7, 11, 1],
+                ..Default::default()
+            };
+            for (left, right, alpha) in [
+                (0.0, 2.0, [1, 1]),
+                (0.5, 1.5, [1, 1]),
+                (0.0, 0.5_f32.next_down(), [0, 0]),
+                (1.0, 1.0, [0, 0]),
+                (0.25, 0.75, [1, 0]),
+            ] {
+                let outline = stem(left, right);
+                let image = outline
+                    .rasterize(options, &mut RasterBudget::new(MAX_WORK))
+                    .unwrap();
+                let union = PreparedOutline::rasterize_assembly(
+                    [&outline, &outline].into_iter(),
+                    options,
+                    &mut RasterBudget::new(MAX_WORK),
+                    2,
+                    2,
+                )
+                .unwrap();
+                assert_eq!(image.rgba, union.rgba);
+                assert_eq!(image.rgba, [3, 7, 11, alpha[0], 3, 7, 11, alpha[1]]);
+            }
+        }
+    }
+
+    #[test]
+    fn unhinted_curves_match_overlapping_union_at_fractional_sizes() {
+        let font = Font::bundled().unwrap();
+        for ch in ['é', '8', '∑', '@'] {
+            let glyph = font.outline(font.glyph(ch).unwrap().id).unwrap();
+            for pixels in [0.25, 7.625, 48.0] {
+                let scale = pixels / f32::from(font.units_per_em());
+                let transform = Affine {
+                    xx: scale,
+                    xy: scale * 0.2,
+                    yx: 0.0,
+                    yy: -scale,
+                    dx: -0.5,
+                    dy: 1.0,
+                };
+                let outline =
+                    prepare_outline(&glyph, transform, 0.0, &mut RasterBudget::new(MAX_WORK))
+                        .unwrap();
+                for subpixel_rows in [1, 8, 16] {
+                    let options = RasterOptions {
+                        pixels_per_em: pixels,
+                        subpixel_rows,
+                        color: [12, 133, 45, 177],
+                    };
+                    let image = outline
+                        .rasterize(options, &mut RasterBudget::new(MAX_WORK))
+                        .unwrap();
+                    let union = PreparedOutline::rasterize_assembly(
+                        [&outline, &outline].into_iter(),
+                        options,
+                        &mut RasterBudget::new(MAX_WORK),
+                        4096,
+                        MAX_PIXELS,
+                    )
+                    .unwrap();
+                    assert_eq!(image.rgba, union.rgba, "{ch}, {pixels}, {subpixel_rows}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_crossings_charge_sort_and_span_work() {
+        let options = RasterOptions {
+            subpixel_rows: 1,
+            ..Default::default()
+        };
+        let outline = stem(0.0, 2.0);
+        let work = 12 + 8 + 4 + 4 + 2;
+        assert!(
+            outline
+                .rasterize(options, &mut RasterBudget::new(work))
+                .is_ok()
+        );
+        assert_eq!(
+            outline
+                .rasterize(options, &mut RasterBudget::new(work - 1))
+                .unwrap_err(),
+            "native raster work limit exceeded"
+        );
+    }
 }
