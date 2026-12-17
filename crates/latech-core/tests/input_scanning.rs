@@ -362,3 +362,39 @@ fn an_outer_call_at_the_end_of_a_body_keeps_its_origin_during_recovery() {
         source.rfind(r"\x").unwrap()
     );
 }
+
+#[test]
+fn interrupted_argument_replays_the_outer_command_with_its_original_call() {
+    for command in [r"\o", "!"] {
+        let source = format!(
+            r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode33=13 \def\eat#1{{Z}}\def\emit{{\eat {command}}}\outer\def {command}{{B}}\emit W\end"
+        );
+        let mut engine = TexEngine::new_initialization(&source);
+        engine
+            .enable_error_recovery(latech_core::TexInteractionMode::Nonstop)
+            .unwrap();
+        let scanned = tokens(&mut engine);
+        let map = engine.source_map();
+        assert_eq!(scanned.len(), 2);
+        assert_eq!(
+            scanned[0].kind,
+            TexTokenKind::Character('B', CatCode::Letter)
+        );
+        assert_eq!(
+            scanned[1].kind,
+            TexTokenKind::Character('W', CatCode::Letter)
+        );
+        assert_eq!(scanned[1].origin.expansion, None);
+        let outer = map
+            .expansions
+            .get(scanned[0].origin.expansion.unwrap() as usize)
+            .unwrap();
+        assert_eq!(map.source_slice(outer.call.span), Some(command));
+        assert_eq!(outer.call.span.start, source.find(command).unwrap());
+        let parent = map
+            .expansions
+            .get(outer.call.expansion.unwrap() as usize)
+            .unwrap();
+        assert_eq!(parent.call.span.start, source.rfind(r"\emit").unwrap());
+    }
+}

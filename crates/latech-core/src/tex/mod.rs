@@ -5282,13 +5282,14 @@ impl<'a> TexEngine<'a> {
         self.raw_noexpand = false;
         self.diagnostic_frame = None;
         self.diagnostic_backup = None;
-        if let Some(token) = self.lookahead {
+        if let Some(mut token) = self.lookahead {
             self.lookahead = None;
             self.diagnostic_backup = Some(SingleTokenContext::Reread(token));
             self.raw_frozen = self.lookahead_frozen;
-            return Ok(Some(self.check_outer_validity(token)?));
+            self.check_outer_validity(&mut token)?;
+            return Ok(Some(token));
         }
-        let token = loop {
+        let mut token = loop {
             let step = match self.frames.last_mut() {
                 Some(InputFrame::Body {
                     definition,
@@ -5368,7 +5369,7 @@ impl<'a> TexEngine<'a> {
                 FrameStep::End => return Ok(None),
             }
         };
-        let token = self.check_outer_validity(token)?;
+        self.check_outer_validity(&mut token)?;
         self.raw_tokens += 1;
         if self.raw_tokens > self.next_token_check {
             self.check_execution(token.origin)?;

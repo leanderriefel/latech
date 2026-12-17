@@ -769,7 +769,7 @@ impl TexEngine<'_> {
                                 token.kind = TexTokenKind::Character('}', CatCode::EndGroup);
                             }
                         } else {
-                            self.check_outer_validity(token)?;
+                            self.check_outer_validity(&mut token)?;
                         }
                         if discarded != 0 {
                             discarded += 1;

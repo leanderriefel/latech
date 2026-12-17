@@ -189,18 +189,19 @@ impl TexEngine<'_> {
     #[inline(always)]
     pub(super) fn check_outer_validity(
         &mut self,
-        token: TexToken,
-    ) -> Result<TexToken, Box<CompileError>> {
+        token: &mut TexToken,
+    ) -> Result<(), Box<CompileError>> {
         let Some(context) = &self.scanner_context else {
-            return Ok(token);
+            return Ok(());
         };
         // The dont_expand marker changes an outer call into temporary relax.
         // Its saved token identity still denotes the original outer macro.
         // Frozen copied lists likewise enter scan_toks without get_next.
-        if self.raw_noexpand || self.raw_frozen || !self.is_outer_command(token) {
-            return Ok(token);
+        if self.raw_noexpand || self.raw_frozen || !self.is_outer_command(*token) {
+            return Ok(());
         }
-        self.handle_forbidden_outer(token, *context)
+        token.kind = self.handle_forbidden_outer(*token, *context)?;
+        Ok(())
     }
 
     #[cold]
@@ -208,22 +209,16 @@ impl TexEngine<'_> {
         &mut self,
         token: TexToken,
         context: ScannerContext,
-    ) -> Result<TexToken, Box<CompileError>> {
+    ) -> Result<TexTokenKind, Box<CompileError>> {
         if self.runtime.active_error_recovery().is_some() {
             match context.status {
                 ScannerStatus::Skipping(start) => {
                     self.recover_incomplete_conditional(Interruption::Outer(token), start)?;
-                    return Ok(TexToken {
-                        kind: TexTokenKind::Space,
-                        ..token
-                    });
+                    return Ok(TexTokenKind::Space);
                 }
                 ScannerStatus::Aligning => {
                     self.interrupt_alignment_preamble(token)?;
-                    return Ok(TexToken {
-                        kind: TexTokenKind::Space,
-                        ..token
-                    });
+                    return Ok(TexTokenKind::Space);
                 }
                 ScannerStatus::DefiningMacro {
                     owner,
@@ -234,17 +229,14 @@ impl TexEngine<'_> {
                         Interruption::Outer(token),
                         preview_start,
                     )?;
-                    return Ok(TexToken {
-                        kind: TexTokenKind::Space,
-                        ..token
-                    });
+                    return Ok(TexTokenKind::Space);
                 }
                 ScannerStatus::MacroArgument(key, _) => {
                     self.scanner_context = Some(ScannerContext {
                         status: ScannerStatus::MacroArgument(key, ArgumentState::Forbidden),
                         ..context
                     });
-                    return Ok(token);
+                    return Ok(token.kind);
                 }
                 _ => {}
             }
@@ -258,7 +250,7 @@ impl TexEngine<'_> {
                 status: ScannerStatus::Storing { interrupted: true },
                 ..context
             });
-            return Ok(token);
+            return Ok(token.kind);
         }
         let context_name = context.status.description();
         let mut error = self.source_map.error(
