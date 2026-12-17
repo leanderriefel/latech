@@ -58,3 +58,105 @@ fn let_values_see_the_previous_binding_and_do_not_execute_as_commands() {
     let alias = source.find("alias-1").unwrap();
     assert_eq!(targets, [original, rebound, rebound, alias]);
 }
+
+fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
+    snapshot.reparse(text.into());
+    let fresh = parse(text);
+    assert_eq!(snapshot.root, fresh.root);
+    assert_eq!(snapshot.tokens, fresh.tokens, "{text:?}");
+    assert_eq!(snapshot.nodes.len(), fresh.nodes.len(), "{text:?}");
+    for (a, b) in snapshot.nodes.iter().zip(&fresh.nodes) {
+        assert_eq!(a.span, b.span, "{text:?}");
+        assert_eq!(a.kind, b.kind);
+        assert_eq!(a.token_range, b.token_range);
+        assert_eq!(a.parent, b.parent);
+        assert_eq!(a.children, b.children);
+    }
+    assert_eq!(snapshot.symbols, fresh.symbols);
+    assert_eq!(snapshot.reference_arguments, fresh.reference_arguments);
+    assert_eq!(snapshot.diagnostics, fresh.diagnostics);
+    assert_eq!(snapshot.citation_syntax(text), fresh.citation_syntax(text));
+}
+
+#[test]
+fn edits_preserve_structure_and_refresh_meanings() {
+    let source = r"\newcommand{\foo}[1]{#1}\begin{document}
+% Hello
+\section{α}\label{one}\ref{two}\cite{abc}
+\begin{verbatim}\foo{bad % }\end{verbatim}
+\foo{β}\end{document}";
+    let mut snapshot = super::SyntaxSnapshot::new(source.into());
+    for text in [
+        source
+            .replace("Hello", "🦀")
+            .replace("one", "two")
+            .replace("abc", "x,y"),
+        source.replace('\n', "\r\n  "),
+        source.replace("document", "theorem"),
+        source.replace("verbatim", "normal"),
+        source.replace("bad", r"\end{verbatim}"),
+        source.replace("α", "δ{}"),
+        source.replace("foo", "bar"),
+        source.replace("Hello", "\n{"),
+        String::new(),
+    ] {
+        check_snapshot(&mut snapshot, &text);
+        check_snapshot(&mut snapshot, source);
+    }
+}
+
+#[test]
+fn randomized_edits_match_fresh_syntax() {
+    let mut state = 0xb46a_4c1d_u32;
+    let mut pick = |limit: usize| {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        state as usize % limit
+    };
+    let fragments = [
+        "",
+        " ",
+        "\r",
+        "\n",
+        "\r\n",
+        "%",
+        "α",
+        "😀",
+        "pre",
+        "foo",
+        "[",
+        "]",
+        "{",
+        "}",
+        "$",
+        "\\",
+        "\\verb|",
+        "\\let",
+        "\\end{a}",
+        "\\catcode",
+    ];
+    for base in [
+        "a😀 b\r\n% comment\n\\foo{α} \\ref{x} \\label{x}\n",
+        r"\begin{a}one \begin{verbatim}%} \end{verbatim}\end{a}",
+        r"\def\foo#1{\begin{abc}#1}\foo{\cite{a,b}}\vadjust pre{$x$}",
+        r"\DefineVerbatimEnvironment{a}{Verbatim}{}\begin{a}%}\end{a}",
+        r"\let\a=\verb \verb|}%|\catcode 64=11 \foo{",
+        r"\newcommand{\foo}[1]{\verb|#1|}\section[bad{x}",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(base.into());
+        for _ in 0..80 {
+            let mut text = base.to_owned();
+            check_snapshot(&mut snapshot, &text);
+            for _ in 0..6 {
+                let mut offsets = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
+                offsets.push(text.len());
+                let start = pick(offsets.len());
+                let end = (start + pick(4)).min(offsets.len() - 1);
+                text.replace_range(
+                    offsets[start]..offsets[end],
+                    fragments[pick(fragments.len())],
+                );
+                check_snapshot(&mut snapshot, &text);
+            }
+        }
+    }
+}

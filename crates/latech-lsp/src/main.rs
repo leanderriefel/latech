@@ -14,7 +14,8 @@ use std::{
 
 use latech_core::{
     BUNDLED_FONT, CitationSyntax, CompileError, Font, LineIndex, LintPolicy, Node, NodeKind,
-    Severity, SourceMap, Span, SymbolKind, SyntaxTree, TokenKind, compile_with_cancellation, parse,
+    Severity, SourceMap, Span, SymbolKind, SyntaxSnapshot, SyntaxTree, TokenKind,
+    compile_with_cancellation, parse,
 };
 use latech_json::{Object as Map, Value};
 use latech_lsp_wire::{
@@ -1640,7 +1641,7 @@ struct Revision {
     current: Mutex<bool>,
     text: Arc<str>,
     version: i32,
-    syntax: SyntaxTree,
+    syntax: SyntaxSnapshot,
     line_starts: Vec<usize>,
     ascii_lines: Vec<bool>,
     semantic_token_identity: Arc<()>,
@@ -1690,7 +1691,7 @@ impl Document {
         version: i32,
         bibliography: bool,
         semantic_token_identity: Arc<()>,
-        syntax: Option<SyntaxTree>,
+        syntax: Option<SyntaxSnapshot>,
     ) -> Self {
         Self::build(text, version, bibliography, semantic_token_identity, syntax)
     }
@@ -1700,16 +1701,20 @@ impl Document {
         version: i32,
         bibliography: bool,
         semantic_token_identity: Arc<()>,
-        reused_syntax: Option<SyntaxTree>,
+        reused_syntax: Option<SyntaxSnapshot>,
     ) -> Self {
         let text: Arc<str> = text.into();
         let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
-        let source = if bibliography { "" } else { &text };
+        let source = if bibliography {
+            Arc::from("")
+        } else {
+            Arc::clone(&text)
+        };
         let syntax = if let Some(mut syntax) = reused_syntax {
             syntax.reparse(source);
             syntax
         } else {
-            parse(source)
+            SyntaxSnapshot::new(source)
         };
         let regions = SyntaxRegions::new(&syntax);
         let (line_starts, ascii_lines) = line_starts(&text);

@@ -10,6 +10,7 @@ use std::ops::Range;
 use crate::{Diagnostic, Lexer, LintPolicy, Severity, Span, Token, TokenKind};
 
 mod citations;
+mod incremental;
 mod packages;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,9 @@ pub use citations::{
     BibItem, BibliographyKind, BibliographyResource, CitationCall, CitationSlot, CitationSlotKind,
     CitationSyntax,
 };
+
+use incremental::Structure;
+pub use incremental::SyntaxSnapshot;
 
 pub type NodeId = usize;
 
@@ -407,6 +411,10 @@ fn verbatim_environment_end(source: &str, body_start: usize, name: &str) -> Opti
         }
     }
     None
+}
+
+fn is_inline_verbatim(command: &str) -> bool {
+    matches!(command, "\\verb" | "\\lstinline" | "\\mintinline")
 }
 
 fn inline_verbatim_end(source: &str, command_end: usize, command: &str) -> Option<(usize, bool)> {
@@ -976,7 +984,7 @@ fn tokenize_into(
             ) {
                 has_custom_verbatim = true;
             }
-            let inline_verbatim = matches!(command, "\\verb" | "\\lstinline" | "\\mintinline");
+            let inline_verbatim = is_inline_verbatim(command);
             if inline_verbatim || command == "\\begin" {
                 let detect = match mode {
                     TokenizeMode::Raw => {
@@ -1076,7 +1084,7 @@ fn detect_verbatim_regions(
             continue;
         }
         let command = token_text(source, token);
-        if matches!(command, "\\verb" | "\\lstinline" | "\\mintinline") {
+        if is_inline_verbatim(command) {
             let continued_name = source
                 .as_bytes()
                 .get(token.span.end)
@@ -1503,7 +1511,7 @@ impl LatexDeclaration {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Protection {
     body_opens: Vec<usize>,
     opaque: Vec<Span>,
@@ -3248,10 +3256,13 @@ struct SymbolContext<'a> {
     mates: &'a DelimiterMates,
     operands: &'a LetOperands,
     command_indices: Option<&'a [usize]>,
-    name_pool: &'a mut Vec<String>,
 }
 
-fn symbols_and_semantics(tree: &mut SyntaxTree, context: SymbolContext<'_>) {
+fn symbols_and_semantics(
+    tree: &mut SyntaxTree,
+    context: &SymbolContext<'_>,
+    name_pool: &mut Vec<String>,
+) {
     let SymbolContext {
         source,
         scopes,
@@ -3260,8 +3271,7 @@ fn symbols_and_semantics(tree: &mut SyntaxTree, context: SymbolContext<'_>) {
         mates,
         operands,
         command_indices,
-        name_pool,
-    } = context;
+    } = *context;
     let bodies = body_spans(&tree.tokens, body_opens, mates);
     let mut definition_tokens = Vec::new();
     let mut strict_new_macros = Vec::new();
@@ -3680,6 +3690,10 @@ impl SyntaxTree {
     /// Replace this tree's contents with a fresh parse of `source`, reusing
     /// top-level token, node, symbol and root-child allocation capacity.
     pub fn reparse(&mut self, source: &str) {
+        self.rebuild(source, false);
+    }
+
+    fn rebuild(&mut self, source: &str, retain: bool) -> Option<Structure> {
         let fast = {
             let (regions, operands, _, has_custom_verbatim, commands) =
                 tokenize_into(source, &mut self.tokens, TokenizeMode::Fast);
@@ -3698,11 +3712,11 @@ impl SyntaxTree {
                 ))
             }
         };
+        let retain = retain && fast.is_some();
         let (regions, operands, mates, protection, command_indices) = match fast {
             Some(fast) => fast,
             None => self.reparse_slow(source),
         };
-        let body_opens = &protection.body_opens;
         let text_opens =
             text_body_opens(&self.tokens, source, &operands, command_indices.as_deref());
         let estimated_nodes = self
@@ -3734,6 +3748,38 @@ impl SyntaxTree {
         });
         self.root = 0;
         self.diagnostics.clear();
+        let scopes = build_nodes(self, source, &regions, &protection, &text_opens, &operands);
+        let retain = retain && self.diagnostics.is_empty();
+        self.analyze(SymbolContext {
+            source,
+            scopes: &scopes,
+            regions: &regions,
+            body_opens: &protection.body_opens,
+            mates: &mates,
+            operands: &operands,
+            command_indices: command_indices.as_deref(),
+        });
+        if !retain {
+            return None;
+        }
+        Structure {
+            scopes,
+            regions,
+            commands: command_indices?,
+            protection,
+            text_opens,
+        }
+        .bounded(self, source)
+    }
+
+    fn analyze(&mut self, context: SymbolContext<'_>) {
+        let SymbolContext {
+            source,
+            mates,
+            operands,
+            command_indices,
+            ..
+        } = context;
         let mut name_pool = Vec::with_capacity(self.symbols.len());
         for symbol in self.symbols.drain(..) {
             name_pool.push(symbol.name);
@@ -3743,21 +3789,8 @@ impl SyntaxTree {
             self.symbols.reserve(symbol_wanted);
         }
         self.reference_arguments.clear();
-        let scopes = build_nodes(self, source, &regions, &protection, &text_opens, &operands);
         packages::check(self, source);
-        symbols_and_semantics(
-            self,
-            SymbolContext {
-                source,
-                scopes: &scopes,
-                regions: &regions,
-                body_opens,
-                mates: &mates,
-                operands: &operands,
-                command_indices: command_indices.as_deref(),
-                name_pool: &mut name_pool,
-            },
-        );
+        symbols_and_semantics(self, &context, &mut name_pool);
         let mut record_category_change = |token: Token| {
             if matches!(
                 token_text(source, token),
@@ -3766,7 +3799,7 @@ impl SyntaxTree {
                     | "\\ExplSyntaxOff"
                     | "\\makeatletter"
                     | "\\makeatother"
-            ) && !is_operand(&operands, token.span.start)
+            ) && !is_operand(operands, token.span.start)
             {
                 self.diagnostics.push(diagnostic(
                     token.span,
@@ -3776,7 +3809,7 @@ impl SyntaxTree {
                 ));
             }
         };
-        if let Some(indices) = command_indices.as_deref() {
+        if let Some(indices) = command_indices {
             for &i in indices {
                 if let Some(&token) = self.tokens.get(i) {
                     record_category_change(token);
@@ -3797,14 +3830,18 @@ impl SyntaxTree {
 /// Parse a source snapshot without expansion. Diagnostics remain useful for
 /// incomplete editor buffers; unsupported category-changing syntax is noted.
 pub fn parse(source: &str) -> SyntaxTree {
-    let mut tree = SyntaxTree {
+    let mut tree = empty_tree();
+    tree.reparse(source);
+    tree
+}
+
+fn empty_tree() -> SyntaxTree {
+    SyntaxTree {
         root: 0,
         nodes: Vec::new(),
         tokens: Vec::new(),
         diagnostics: Vec::new(),
         symbols: Vec::new(),
         reference_arguments: HashMap::new(),
-    };
-    tree.reparse(source);
-    tree
+    }
 }
