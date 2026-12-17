@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## JPEG scan inspection and PNG row decoding on 2026-12-17
+
+JPEG structure inspection now scans entropy-coded segments without decoding
+pixels, while PNG decoding uses faster Paeth/filter row paths, direct
+grayscale-alpha and RGBA16 handling, and table-driven checksums; encoding keeps
+CRC and row behavior byte-identical. The accepted change is `fdb49de`, merged
+as `8f14e58`.
+
+Alternating release pairs pinned to core 3 measured: JPEG baseline inspection
+117.11→19.25 µs (11/11), progressive inspection 103.15→14.37 µs (11/11), PNG
+Paeth 5.74→3.91 ms (11/11), Adam7 6.08→3.99 ms (11/11), RGBA16 11.94→7.95 ms
+(11/11), grayscale-alpha 5.13→1.92 ms (11/11) and noise encoding 1.76→1.52 ms
+(11/11). Direct PDF CPU fell 76.53→66.23 ms (21/21), warm article build wall
+462.04→441.70 ms (25/33) and two-pass execution stage 297.42→281.49 ms
+(31/33); PDF publication was unchanged. Compressible PNG encoding and tiny
+PNGs were inconclusive/noisy. All 16,777,216 Paeth triples and 52,586
+mutation/truncation probes matched, 167 workspace tests and new tests against
+frozen baseline passed, both PDFs were byte-identical and 13 rendered pages
+matched at 144 dpi. JPEG pixel decoding belongs to the PDF reader; DEFLATE
+remains the primary measured codec limiter. CRC tables grew 8 KiB with
+unchanged allocation counts.
+
 ## Native BibTeX style execution on 2026-12-17
 
 The native BibTeX interpreter now borrows compiled style functions and source
