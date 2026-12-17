@@ -6,6 +6,27 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Six-byte initialization provenance slots on 2026-12-17
+
+Initialization provenance slots now pack trace IDs and hash fingerprints into
+six bytes (from eight) while preserving exact identity comparisons. The
+accepted change is `01f3c06`, merged as `429d781`.
+
+Macro-heavy peak RSS fell 21,956→20,304 KiB (13/13 pairs) with 4,194,288 fewer
+cumulative allocated bytes; kernel table allocation fell 2,097,136 bytes and
+one-million-entry allocation fell 8,388,592 bytes. No general speedup was
+established: macro wall 439.98→443.63 ms (6/13), primitive 400.09→394.96 ms
+(3/13), kernel 30,032→28,639 ms (4/5), rain-gauge 898.14→882.97 ms (2/5),
+research-paper 1659.52→1691.79 ms (2/5) and slides 3514.76→3511.39 ms (4/5);
+macro instructions rose 1.38% and warm RSS was slightly higher despite equal
+allocation counts/bytes. A standalone 16-byte body prototype passed 1,764
+boundary combinations but was withheld because its shared-body handle changes
+decoder allocation accounting. Formatting, strict Clippy, 242 workspace tests,
+native/WASM releases, 10,365 differential executions, 1,486 malformed-format
+rejections, exact round-trips/format payload SHA-256 `d154fe2e…`, 1,985
+conformance outcomes and nine rendered pages matched. `next_raw` remains
+35.97% of kernel samples.
+
 ## LSP ordered-edit UTF-16 reuse on 2026-12-17
 
 LSP now reuses UTF-16 offsets across ordered edits in one change batch while
