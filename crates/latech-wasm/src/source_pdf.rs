@@ -474,6 +474,7 @@ pub(super) enum Target {
     Dvi,
 }
 
+#[inline(never)]
 pub(super) fn compile(
     options: &Object,
     bytes: &[u8],

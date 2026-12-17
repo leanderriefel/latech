@@ -1332,6 +1332,25 @@ fn macro_preamble(macros: Option<&Value>) -> Result<(String, Vec<Value>), Bridge
     Ok((preamble, definitions))
 }
 
+fn json_string_bytes(item: &str) -> JsonResult<usize> {
+    if item.bytes().any(|b| matches!(b, 0..=31 | b'"' | b'\\')) {
+        Ok(latech_json::serialize(&string(item)?, OutputLimit::default())?.len())
+    } else {
+        Ok(item.len() + 2)
+    }
+}
+
+fn string_array_charge<'a>(items: impl Iterator<Item = &'a str>) -> JsonResult<(usize, usize)> {
+    let mut count = 0;
+    let mut bytes = 0;
+    for item in items {
+        bytes += usize::from(count != 0);
+        bytes += json_string_bytes(item)?;
+        count += 1;
+    }
+    Ok((count, bytes))
+}
+
 struct BootstrapNames {
     names: ControlNames,
     json_bytes: usize,
@@ -1340,19 +1359,8 @@ struct BootstrapNames {
 impl BootstrapNames {
     fn new() -> Option<Self> {
         let names = latech_core::TexEngine::new("").into_source_map().names;
-        let value = array(names.iter().map(|name| string(name))).ok()?;
-        let json = latech_json::serialize(
-            &value,
-            OutputLimit {
-                max_bytes: MAX_OUTPUT,
-                ..OutputLimit::default()
-            },
-        )
-        .ok()?;
-        Some(Self {
-            names,
-            json_bytes: json.len() - 2,
-        })
+        let (_, json_bytes) = string_array_charge(names.iter().map(String::as_str)).ok()?;
+        Some(Self { names, json_bytes })
     }
 }
 
@@ -1453,8 +1461,7 @@ impl CompactResponse {
             let path_bytes = match self.main_path_bytes {
                 Some(n) => n,
                 None => {
-                    let n =
-                        latech_json::serialize(&string(&main.path)?, OutputLimit::default())?.len();
+                    let n = json_string_bytes(&main.path)?;
                     self.main_path_bytes = Some(n);
                     n
                 }
@@ -2167,6 +2174,7 @@ fn packed_syntax(
     Ok((Value::Array(nodes.labels), tokens, binary))
 }
 
+#[inline(never)]
 fn syntax_json(
     tree: &latech_core::SyntaxTree,
     include_tokens: bool,
@@ -2220,16 +2228,10 @@ fn syntax_json(
     Ok((nodes, tokens))
 }
 
-fn command_charge() -> JsonResult<(usize, usize)> {
-    let commands = array(math_commands().map(string))?;
-    let bytes = latech_json::serialize(&commands, OutputLimit::default())?;
-    Ok((math_commands().count(), bytes.len() - 2))
-}
-
 fn analysis_commands(response: &mut CompactResponse, known: usize) -> JsonResult<Value> {
     if known != 0 {
         thread_local! {
-            static COMMANDS: Option<(usize, usize)> = command_charge().ok();
+            static COMMANDS: Option<(usize, usize)> = string_array_charge(math_commands()).ok();
         }
         if let Some((count, bytes)) = COMMANDS.with(|commands| *commands)
             && known == count
@@ -2465,7 +2467,7 @@ mod tests {
     #[test]
     fn source_tuples_charge_expansion_origins_with_and_without_name_reuse() {
         let source = r"\documentclass{article}\begin{document}\def\sample{abc}\sample\sample\sample\end{document}";
-        let options = fields([("path", string("é-main.tex").unwrap())]).unwrap();
+        let options = fields([("path", string("é-\"main\".tex").unwrap())]).unwrap();
         let compile = |compact: Option<&mut CompactResponse>| {
             compile_request(source, &options, &[], compact)
                 .ok()

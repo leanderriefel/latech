@@ -35,6 +35,7 @@ fn parse_mode(options: &Object, compat: bool) -> Result<TexInputMode, BridgeErro
     }
 }
 
+#[inline(never)]
 pub(crate) fn capture(options: &Object, bytes: &[u8]) -> Result<(Value, Vec<u8>), BridgeError> {
     known_fields(
         options,

@@ -128,8 +128,28 @@ try {
       const packed = without(...v2);
       const tuples = without(...binary);
       const legacy = without(...binary, 'latech_execute_source_v1');
+      const fresh = without();
       try {
+        const unicode = 'é😀}\r\n\\label{α}';
+        const first = fresh.analyze(unicode);
+        const expectedAnalysis = JSON.stringify(legacy.analyze(unicode));
+        check(JSON.stringify(first) === expectedAnalysis && first.diagnostics[0]?.range.start.character === 3,
+          'first analysis lost the UTF-16 diagnostic or differs from the original ABI');
+        first.mathCommands.fill('changed by caller');
+        check(JSON.stringify(fresh.analyze(unicode)) === expectedAnalysis, 'second analysis lost the original command list');
+        const limit = 1 << 20;
+        const prefix = '%é😀';
+        const exact = prefix + 'a'.repeat(limit - Buffer.byteLength(JSON.stringify({ operation: 'analyze', source: prefix })));
+        check(fresh.analyze(exact).mode === 'raw-source', 'exact 1 MiB UTF-8 request failed');
+        let overflow;
+        try { fresh.analyze(exact + 'a'); } catch (error) { overflow = error; }
+        check(overflow instanceof ParseError && overflow.code === 'inputLimit', 'accepted one extra input byte');
+        check(JSON.stringify(fresh.analyze(unicode)) === expectedAnalysis, 'input limit corrupted subsequent analysis');
         const original = JSON.stringify(legacy.compilePdf(originals['main.tex'], options));
+        for (let i = 0; i < 2; i++) {
+          check(JSON.stringify(fresh.compilePdf(originals['main.tex'], options)) === original,
+            'first or second PDF after analysis differs from the original ABI');
+        }
         check(JSON.stringify(tuples.compilePdf(originals['main.tex'], options)) === original, 'source tuples changed PDF');
         check(JSON.stringify(document) === original, 'first compact PDF differs from the original ABI');
         const copy = engine.compilePdf(originals['main.tex'], options);
@@ -182,6 +202,7 @@ try {
         check(tooLarge instanceof ParseError && tooLarge.code === 'outputLimit', 'analysis missed its logical output limit');
         check(JSON.stringify(engine.analyze('😀}')) === JSON.stringify(legacy.analyze('😀}')), 'analysis did not recover after rejection');
       } finally {
+        fresh.dispose();
         packed.dispose();
         tuples.dispose();
         legacy.dispose();
