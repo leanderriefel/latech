@@ -20,39 +20,25 @@ pub(super) fn append(
                 point_sp: [x, y],
                 view,
                 ..
-            } => {
-                let view = match view {
-                    PdfDestinationView::Xyz { zoom } => {
-                        let (x, y) = point(*x, *y)?;
-                        View::Xyz([Some(x), Some(y), zoom.map(zoom_factor)])
-                    }
-                    PdfDestinationView::Fit => View::Fit,
-                    PdfDestinationView::FitB => View::FitB,
-                    PdfDestinationView::FitH => View::FitH(point(*x, *y)?.1),
-                    PdfDestinationView::FitV => View::FitV(point(*x, *y)?.0),
-                    PdfDestinationView::FitBH => View::FitBH(point(*x, *y)?.1),
-                    PdfDestinationView::FitBV => View::FitBV(point(*x, *y)?.0),
-                    PdfDestinationView::FitR {
-                        width,
-                        height,
-                        depth,
-                    } => {
-                        let right = x
-                            .checked_add(*width)
-                            .ok_or("PDF FitR destination overflow")?;
-                        let top_sp = y
-                            .checked_sub(*height)
-                            .ok_or("PDF FitR destination overflow")?;
-                        let bottom_sp = y
-                            .checked_add(*depth)
-                            .ok_or("PDF FitR destination overflow")?;
-                        let (left, bottom) = point(*x, bottom_sp)?;
-                        let (right, top) = point(right, top_sp)?;
-                        View::FitR([left, bottom, right, top])
-                    }
-                };
-                PdfMark::Destination(name.to_vec(), Destination { page_index, view })
-            }
+            } => PdfMark::Destination(
+                name.to_vec(),
+                Destination {
+                    page_index,
+                    view: destination_view(view, [*x, *y], &point)?,
+                },
+            ),
+            ShippedPdfMark::NumericDestination {
+                number,
+                point_sp: [x, y],
+                view,
+                ..
+            } => PdfMark::NumericDestination(
+                *number,
+                Destination {
+                    page_index,
+                    view: destination_view(view, [*x, *y], &point)?,
+                },
+            ),
             ShippedPdfMark::Link {
                 rect_sp: [left, top, right, bottom],
                 link,
@@ -62,6 +48,7 @@ pub(super) fn append(
                 let (right, top) = point(*right, *top)?;
                 let target = match &link.target {
                     PdfLinkTarget::GoTo(name) => LinkTarget::GoTo(name.to_vec()),
+                    PdfLinkTarget::GoToNumber(number) => LinkTarget::GoToNumber(*number),
                     PdfLinkTarget::Uri(uri) => LinkTarget::Uri(uri.to_vec()),
                     PdfLinkTarget::Viewer(action) => LinkTarget::Viewer(*action),
                 };
@@ -80,6 +67,43 @@ pub(super) fn append(
         });
     }
     Ok(())
+}
+
+fn destination_view(
+    view: &PdfDestinationView,
+    [x, y]: [i64; 2],
+    point: &impl Fn(i64, i64) -> Result<(f64, f64), String>,
+) -> Result<View, String> {
+    Ok(match view {
+        PdfDestinationView::Xyz { zoom } => {
+            let (x, y) = point(x, y)?;
+            View::Xyz([Some(x), Some(y), zoom.map(zoom_factor)])
+        }
+        PdfDestinationView::Fit => View::Fit,
+        PdfDestinationView::FitB => View::FitB,
+        PdfDestinationView::FitH => View::FitH(point(x, y)?.1),
+        PdfDestinationView::FitV => View::FitV(point(x, y)?.0),
+        PdfDestinationView::FitBH => View::FitBH(point(x, y)?.1),
+        PdfDestinationView::FitBV => View::FitBV(point(x, y)?.0),
+        PdfDestinationView::FitR {
+            width,
+            height,
+            depth,
+        } => {
+            let right = x
+                .checked_add(*width)
+                .ok_or("PDF FitR destination overflow")?;
+            let top_sp = y
+                .checked_sub(*height)
+                .ok_or("PDF FitR destination overflow")?;
+            let bottom_sp = y
+                .checked_add(*depth)
+                .ok_or("PDF FitR destination overflow")?;
+            let (left, bottom) = point(x, bottom_sp)?;
+            let (right, top) = point(right, top_sp)?;
+            View::FitR([left, bottom, right, top])
+        }
+    })
 }
 
 // pdfTeX prints the remainder as an unpadded integer after the point.

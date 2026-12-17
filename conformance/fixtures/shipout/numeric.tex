@@ -1,0 +1,15 @@
+% Numeric destinations and references compared with reference pdfTeX.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\shipout\hbox{\pdfdest num 1 fit \pdfdest name{1} fit \vrule width 12pt height 6pt depth 3pt}
+\shipout\hbox{\pdfdest num 2 xyz zoom 1050 \pdfdest name{num1} xyz zoom 1500 \vrule width 12pt height 6pt depth 3pt}
+\shipout\hbox{\pdfdest num 3 fitr width 100bp height 20bp depth 5bp \vrule width 12pt height 6pt depth 3pt}
+\shipout\hbox{\pdfstartlink goto num 1 \vrule width 20pt height 8pt depth 0pt\pdfendlink \pdfstartlink goto name{1} \vrule width 20pt height 8pt depth 0pt\pdfendlink \pdfstartlink goto num 2 \vrule width 20pt height 8pt depth 0pt\pdfendlink \pdfstartlink goto name{num1} \vrule width 20pt height 8pt depth 0pt\pdfendlink}
+\pdfoutline goto num 1 count 0 {Numeric One}
+\pdfoutline goto name{1} count 0 {Named One}
+\pdfoutline goto num 3 count 0 {Numeric Three}
+\pdfcatalog{/PageMode /UseOutlines} openaction goto num 2
+\end

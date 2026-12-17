@@ -8,6 +8,7 @@ use super::{
 };
 use latech_core::pdf_catalog::{OpenAction as NativeAction, PdfCatalog};
 use std::collections::{BTreeMap, HashSet};
+use std::io::Write;
 
 pub(crate) use latech_core::pdf_catalog::PageMode;
 
@@ -25,6 +26,7 @@ pub(crate) struct GoToAction {
 pub(crate) enum GoToDestination {
     Page(Destination),
     Named(Vec<u8>),
+    Number(u32),
 }
 
 pub(crate) struct StructureDestination {
@@ -48,6 +50,7 @@ impl OpenAction {
         out: &mut Vec<u8>,
         pages: &[(u32, u32)],
         names: &BTreeMap<Vec<u8>, Destination>,
+        numeric_objects: &BTreeMap<u32, u32>,
         structure_id: Option<u32>,
     ) -> Result<(), String> {
         let action = match self {
@@ -69,6 +72,12 @@ impl OpenAction {
                     ));
                 }
                 string(out, name);
+            }
+            GoToDestination::Number(number) => {
+                let id = numeric_objects.get(number).ok_or_else(|| {
+                    format!("undefined pdfmark /OpenAction /D numeric destination num{number}")
+                })?;
+                put!(out, "{id} 0 R");
             }
         }
         if let Some(structure) = &action.structure {
@@ -227,6 +236,7 @@ impl MarkWriter {
                     view: View::Start(view.clone()),
                 }),
                 NativeAction::Named(name) => GoToDestination::Named(name.to_vec()),
+                NativeAction::Numeric(number) => GoToDestination::Number(*number),
             };
             self.view.open_action = Some(OpenAction::GoTo(Box::new(GoToAction {
                 has_type: false,

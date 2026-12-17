@@ -411,21 +411,33 @@ impl TexEngine<'_> {
                 .source_map
                 .error(start, "unclosed \\pdfstartlink at end of job"));
         }
-        for (name, origin) in self.page.pdf_links.take_unresolved() {
-            self.queue_execution_warning(origin,format!(
-                "PDF destination {:?} has been referenced but does not exist, replaced by a fixed one",
-                String::from_utf8_lossy(&name)
-            ))?;
+        for (target, origin) in self.page.pdf_links.take_unresolved() {
+            self.queue_execution_warning(
+                origin,
+                format!(
+                    "PDF destination {} has been referenced but does not exist, replaced by a fixed one",
+                    target.warning_label()
+                ),
+            )?;
             let first = self.page.shipped.first_mut().ok_or_else(|| {
                 self.source_map
                     .error(origin, "missing first page for unresolved PDF destination")
             })?;
-            first.pdf_marks.push(ShippedPdfMark::Destination {
-                name,
-                point_sp: [0, 0],
-                view: PdfDestinationView::Fit,
-                origin,
-            });
+            let mark = match target {
+                pdf_links::DestinationId::Named(name) => ShippedPdfMark::Destination {
+                    name,
+                    point_sp: [0, 0],
+                    view: PdfDestinationView::Fit,
+                    origin,
+                },
+                pdf_links::DestinationId::Numeric(number) => ShippedPdfMark::NumericDestination {
+                    number,
+                    point_sp: [0, 0],
+                    view: PdfDestinationView::Fit,
+                    origin,
+                },
+            };
+            first.pdf_marks.push(mark);
         }
         Ok(())
     }
@@ -1329,7 +1341,7 @@ impl TexEngine<'_> {
                             self.page.pdf_links.end(&mut effects.links, depth, pen)
                         }
                         Operation::Destination { .. } if doing_leaders => Ok(()),
-                        Operation::Destination { name, view } => {
+                        Operation::Destination { target, view } => {
                             let defaults = if horizontal {
                                 let remaining = pen
                                     .checked_sub(coordinates.start())
@@ -1367,17 +1379,14 @@ impl TexEngine<'_> {
                                 .pdf_links
                                 .destination(
                                     &mut effects.links,
-                                    name,
+                                    target.clone(),
                                     coordinates.at(pen),
                                     view,
                                     *origin,
                                 )
                                 .map_err(|message| self.source_map.error(*origin, message))?;
                             if !inserted {
-                                self.queue_execution_warning(
-                                    *origin,
-                                    "duplicate PDF destination ignored".into(),
-                                )?;
+                                self.queue_execution_warning(*origin, target.duplicate_warning())?;
                             }
                             Ok(())
                         }

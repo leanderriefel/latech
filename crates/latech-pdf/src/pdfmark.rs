@@ -98,6 +98,7 @@ impl SourcePdfMarks {
 pub(super) enum PdfMark {
     Link(Link),
     Destination(Vec<u8>, Destination),
+    NumericDestination(u32, Destination),
     Outline(Outline),
     Info(BTreeMap<&'static str, Vec<u8>>),
     DocumentView(DocumentView),
@@ -125,6 +126,7 @@ pub(super) enum LinkTarget {
     Named(Vec<u8>),
     Uri(Vec<u8>),
     GoTo(Vec<u8>),
+    GoToNumber(u32),
     Viewer(latech_core::PdfViewerAction),
 }
 
@@ -133,6 +135,7 @@ impl LinkTarget {
         &self,
         body: &mut Vec<u8>,
         destinations: &BTreeMap<Vec<u8>, Destination>,
+        numeric_objects: &BTreeMap<u32, u32>,
     ) -> Result<(), String> {
         match self {
             LinkTarget::Named(name) => {
@@ -156,6 +159,14 @@ impl LinkTarget {
                 }
                 body.extend_from_slice(b" /A << /S /GoTo /D ");
                 string(body, name);
+                body.extend_from_slice(b" >>");
+            }
+            LinkTarget::GoToNumber(number) => {
+                let id = numeric_objects
+                    .get(number)
+                    .ok_or_else(|| format!("undefined /GoTo numeric destination num{number}"))?;
+                body.extend_from_slice(b" /A << /S /GoTo /D ");
+                put!(body, "{id} 0 R");
                 body.extend_from_slice(b" >>");
             }
         }
@@ -213,6 +224,7 @@ pub(super) struct CatalogMark {
 pub(super) struct MarkWriter {
     links: Vec<(u32, Link)>,
     destinations: BTreeMap<Vec<u8>, Destination>,
+    numeric_destinations: BTreeMap<u32, Destination>,
     outlines: Vec<Outline>,
     info: BTreeMap<&'static str, Vec<u8>>,
     view: DocumentView,
@@ -270,11 +282,23 @@ impl MarkWriter {
                     self.links.push((id, link));
                 }
                 PdfMark::Destination(name, destination) => {
-                    if self.destinations.len() >= 4095 {
+                    if self.destinations.len() + self.numeric_destinations.len() >= 4095 {
                         return Err("PDF /Dests exceeds the 4095-name limit".into());
                     }
                     if self.destinations.insert(name, destination).is_some() {
                         return Err("duplicate pdfmark /DEST name".into());
+                    }
+                }
+                PdfMark::NumericDestination(number, destination) => {
+                    if self.destinations.len() + self.numeric_destinations.len() >= 4095 {
+                        return Err("PDF /Dests exceeds the 4095-name limit".into());
+                    }
+                    if self
+                        .numeric_destinations
+                        .insert(number, destination)
+                        .is_some()
+                    {
+                        return Err("duplicate pdfmark /DEST number".into());
                     }
                 }
                 PdfMark::Outline(outline) => self.outlines.push(outline),
@@ -338,6 +362,10 @@ impl MarkWriter {
                 explicit_metadata = true;
             }
         }
+        let mut numeric_objects = BTreeMap::new();
+        for &number in self.numeric_destinations.keys() {
+            numeric_objects.insert(number, allocate_id(next)?);
+        }
         let mut body = Vec::new();
         // Page /Annots arrays keep display order. Object bodies must be sequential.
         self.links.sort_unstable_by_key(|(id, _)| *id);
@@ -362,8 +390,19 @@ impl MarkWriter {
             if let Some(annotation) = link.annotation {
                 put!(body, " /StructParent {}", annotation.struct_parent);
             }
-            link.target.write(&mut body, &self.destinations)?;
+            link.target
+                .write(&mut body, &self.destinations, &numeric_objects)?;
             body.extend_from_slice(b" >>\n");
+            pdf.object(id, &body);
+        }
+        for (&number, &id) in &numeric_objects {
+            let destination = self
+                .numeric_destinations
+                .get(&number)
+                .expect("allocated numeric destination");
+            body.clear();
+            destination.write(&mut body, pages)?;
+            body.push(b'\n');
             pdf.object(id, &body);
         }
 
@@ -396,7 +435,13 @@ impl MarkWriter {
         }
 
         if !self.outlines.is_empty() {
-            let root = outline::write(&mut pdf, next, &self.outlines, &self.destinations)?;
+            let root = outline::write(
+                &mut pdf,
+                next,
+                &self.outlines,
+                &self.destinations,
+                &numeric_objects,
+            )?;
             put!(catalog, " /Outlines {root} 0 R");
         }
         if let Some(mode) = self.view.mode {
@@ -408,7 +453,13 @@ impl MarkWriter {
         }
         if let Some(action) = self.view.open_action {
             catalog.extend_from_slice(b" /OpenAction ");
-            action.write(&mut catalog, pages, &self.destinations, structure_id)?;
+            action.write(
+                &mut catalog,
+                pages,
+                &self.destinations,
+                &numeric_objects,
+                structure_id,
+            )?;
         }
 
         let info_id = if self.info.is_empty() && settings.info.is_none() {

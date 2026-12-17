@@ -1,0 +1,13 @@
+dest	num:1	1	Fit
+dest	name:1	1	Fit
+dest	num:2	2	Xyz	72	714.022	1.50
+dest	name:num1	2	Xyz	72	714.022	1.500
+dest	num:3	3	FitR	72	709.022	172	734.022
+link	num:1	num:1
+link	name:1	name:1
+link	num:2	num:2
+link	name:num1	name:num1
+outline	Numeric One	num:1
+outline	Named One	name:1
+outline	Numeric Three	num:3
+openaction	num:2

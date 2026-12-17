@@ -1,4 +1,4 @@
-use super::{PdfLink, PdfLinkTarget, ShippedPdfMark};
+use super::{DestinationId, PdfLink, PdfLinkTarget, ShippedPdfMark};
 use crate::Origin;
 use crate::tex::boxes::TexBox;
 use std::collections::{BTreeMap, HashSet};
@@ -11,8 +11,8 @@ pub(in crate::tex) struct State {
     active: Vec<Active>,
     suppress_running: bool,
     pub(in crate::tex) outlines: Vec<crate::PdfOutline>,
-    destinations: HashSet<Rc<[u8]>>,
-    unresolved: BTreeMap<Rc<[u8]>, Origin>,
+    destinations: HashSet<DestinationId>,
+    unresolved: BTreeMap<DestinationId, Origin>,
     budget: JobBudget,
 }
 
@@ -39,6 +39,7 @@ impl JobBudget {
         }
         self.charge(match &link.target {
             PdfLinkTarget::GoTo(name) | PdfLinkTarget::Uri(name) => name.len(),
+            PdfLinkTarget::GoToNumber(number) => format!("num{number}").len(),
             PdfLinkTarget::Viewer(action) => action.name().len(),
         })?;
         self.annotations += 1;
@@ -124,14 +125,18 @@ impl State {
         }
         self.budget
             .charge(outline.title.len() + outline.target.len())?;
-        self.reference(&outline.target, origin)?;
+        let target = match outline.target_number {
+            Some(number) => DestinationId::Numeric(number),
+            None => DestinationId::Named(Rc::clone(&outline.target)),
+        };
+        self.reference(target, origin)?;
         self.outlines.push(outline);
         Ok(())
     }
 
-    fn reference(&mut self, name: &Rc<[u8]>, origin: Origin) -> Result<()> {
-        if !self.destinations.contains(name) {
-            self.unresolved.entry(Rc::clone(name)).or_insert(origin);
+    fn reference(&mut self, target: DestinationId, origin: Origin) -> Result<()> {
+        if !self.destinations.contains(&target) {
+            self.unresolved.entry(target).or_insert(origin);
             if self.destinations.len() + self.unresolved.len() > 4095 {
                 return Err("PDF destinations exceed the 4095-name limit");
             }
@@ -139,7 +144,11 @@ impl State {
         Ok(())
     }
 
-    pub(in crate::tex) fn take_unresolved(&mut self) -> BTreeMap<Rc<[u8]>, Origin> {
+    pub(in crate::tex) fn reference_numeric(&mut self, number: u32, origin: Origin) -> Result<()> {
+        self.reference(DestinationId::Numeric(number), origin)
+    }
+
+    pub(in crate::tex) fn take_unresolved(&mut self) -> BTreeMap<DestinationId, Origin> {
         std::mem::take(&mut self.unresolved)
     }
 
@@ -186,8 +195,14 @@ impl State {
         if self.active.len() == 10 {
             return Err("PDF link stack size exceeded (10)");
         }
-        if let PdfLinkTarget::GoTo(name) = &spec.link.target {
-            self.reference(name, origin)?;
+        match &spec.link.target {
+            PdfLinkTarget::GoTo(name) => {
+                self.reference(DestinationId::Named(Rc::clone(name)), origin)?
+            }
+            PdfLinkTarget::GoToNumber(number) => {
+                self.reference(DestinationId::Numeric(*number), origin)?
+            }
+            PdfLinkTarget::Uri(_) | PdfLinkTarget::Viewer(_) => {}
         }
         let (parent, point, level) = line;
         let mut active = Active {
@@ -231,7 +246,7 @@ impl State {
     pub(in crate::tex) fn destination(
         &mut self,
         page: &mut Page,
-        name: &Rc<[u8]>,
+        target: DestinationId,
         point_sp: [i64; 2],
         view: super::PdfDestinationView,
         origin: Origin,
@@ -239,20 +254,29 @@ impl State {
         if page.transformed {
             return Err("PDF destinations inside a transformed graphics state are unsupported");
         }
-        if !self.destinations.insert(Rc::clone(name)) {
+        if !self.destinations.insert(target.clone()) {
             return Ok(false);
         }
-        self.unresolved.remove(name);
+        self.unresolved.remove(&target);
         if self.destinations.len() + self.unresolved.len() > 4095 {
             return Err("PDF destinations exceed the 4095-name limit");
         }
-        self.budget.charge(name.len())?;
-        page.marks.push(ShippedPdfMark::Destination {
-            name: Rc::clone(name),
-            point_sp,
-            view,
-            origin,
-        });
+        self.budget.charge(target.payload_len())?;
+        let mark = match target {
+            DestinationId::Named(name) => ShippedPdfMark::Destination {
+                name,
+                point_sp,
+                view,
+                origin,
+            },
+            DestinationId::Numeric(number) => ShippedPdfMark::NumericDestination {
+                number,
+                point_sp,
+                view,
+                origin,
+            },
+        };
+        page.marks.push(mark);
         Ok(true)
     }
 }

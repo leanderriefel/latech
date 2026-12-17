@@ -118,10 +118,20 @@ impl TexEngine<'_> {
                             .error(origin, format!(r"\pdfcatalog openaction: {detail}"))
                     });
             }
+            if self.measurement_keyword("num", origin)? {
+                let number = self.scan_pdf_destination_number(origin, i32::MAX as u32)?;
+                if self.counts.get(&PDF_OUTPUT).is_none_or(|value| *value > 0) {
+                    self.page
+                        .pdf_links
+                        .reference_numeric(number, origin)
+                        .map_err(|detail| self.source_map.error(origin, detail))?;
+                }
+                return Ok(OpenAction::Numeric(number));
+            }
         }
         Err(self.source_map.error(
             origin,
-            r"unsupported \pdfcatalog openaction, expected goto page or goto name",
+            r"unsupported \pdfcatalog openaction, expected goto page, goto name or goto num",
         ))
     }
 }

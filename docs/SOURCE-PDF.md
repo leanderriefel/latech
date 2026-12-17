@@ -304,20 +304,34 @@ font-specific Unicode mappings. Explicit `--unicode-map` overrides take
 priority. Where physical TFM data is available, the Type 1 descriptor
 uses its height and depth metrics for text selection, including math symbols.
 
-`\pdfdest` defines named destinations. `\pdfstartlink` and `\pdfendlink`
-place clickable rectangles across lines and pages, with the current
-`\pdflinkmargin`. Supported actions include named jumps and HTTP, HTTPS
-and mail links. Beamer's navigation bar uses four named viewer commands.
-Latech writes `GoToPage`, `GoBack`, `Find` and `GoForward` as `/Named` actions.
-Their behavior depends on the viewer. Other viewer commands and chained
-actions are rejected.
+`\pdfdest name{target}` defines a named destination in the PDF name tree.
+`\pdfdest num number` defines a numeric destination for decimal identifiers
+1 through 268435455 (2^28 minus 1). Numeric and named destinations occupy
+separate namespaces: numeric `1` and named `1` or `num1` can coexist. Numeric
+destinations are emitted as indirect destination arrays referenced directly by
+link, bookmark and opening actions rather than placed in the `/Names` tree.
+Zero and negative numbers fail as nonpositive identifiers, and definitions
+above 268435455 fail as too large. The first definition of a duplicate numeric
+or named target wins and later definitions are ignored with a warning.
+
+`\pdfstartlink` and `\pdfendlink` place clickable rectangles across lines and
+pages, with the current `\pdflinkmargin`. Supported actions include named and
+numeric jumps (`goto name{target}` and `goto num number`) and HTTP, HTTPS and
+mail links. Numeric references accept positive 32-bit TeX integers up to
+2147483647; a missing reference warns and becomes a shared fixed `/Fit`
+destination on the first page, matching pdfTeX. Beamer's navigation bar uses
+four named viewer commands. Latech writes `GoToPage`, `GoBack`, `Find` and
+`GoForward` as `/Named` actions. Their behavior depends on the viewer. Other
+viewer commands and chained actions are rejected.
 Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH and FitBV.
-`\pdfdest name{target} fitr` also accepts optional `width`, `height` and
-`depth` dimensions, in any order. The `/FitR` rectangle extends right by
-`width`, up by `height` and down by `depth` from the destination point.
-Omitted dimensions use the enclosing shipped box: remaining width to its right
-edge, and distance to its top and bottom edges. Numeric targets, transformed
-link rectangles and arbitrary actions remain open. `\pdfcatalog` validates supported
+`\pdfdest name{target} fitr` and `\pdfdest num number fitr` also accept
+optional `width`, `height` and `depth` dimensions, in any order. The `/FitR`
+rectangle extends right by `width`, up by `height` and down by `depth` from the
+destination point. Omitted dimensions use the enclosing shipped box: remaining
+width to its right edge, and distance to its top and bottom edges.
+`\pdfoutline` bookmarks and `\pdfcatalog openaction` accept `goto num number`
+as well as named targets. Transformed link rectangles, arbitrary actions and
+`\pdfsuppresswarningdupdest` remain open. `\pdfcatalog` validates supported
 dictionary entries and opening actions before the writer emits them.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same

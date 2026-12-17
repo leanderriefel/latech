@@ -30,3 +30,21 @@ pdftex -interaction=nonstopmode -halt-on-error fitr.tex
 The values are sorted by destination name and rounded to three decimal places.
 `crates/latech-pdf/tests/tex_graphics.rs` renders the same source with Latech
 and checks destination-page ownership and these PDF coordinates.
+
+## Reference numeric destinations
+
+`numeric.tex` exercises `\pdfdest num` in a namespace separate from named
+destinations (including names `1` and `num1`), XYZ and FitR numeric views,
+numeric and named link actions, numeric bookmarks and a numeric catalog opening
+action. `numeric.expected.tsv` records the destination records, link, bookmark
+and open-action targets captured from pdfTeX 1.40.28 (TeX Live 2025/Debian):
+
+```powershell
+pdftex -interaction=nonstopmode -halt-on-error numeric.tex
+```
+
+The fixture sets `\pdfcompresslevel=0` and `\pdfobjcompresslevel=0` so the
+numeric destination arrays, `/Names` tree, link actions, outline actions and
+catalog `/OpenAction` are directly inspectable. `crates/latech-pdf/tests/pdf_numeric_destinations.rs`
+renders the same source with Latech and checks those references and destination
+coordinates against the reference values.

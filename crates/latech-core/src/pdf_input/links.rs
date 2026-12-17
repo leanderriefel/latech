@@ -7,6 +7,7 @@ use std::rc::Rc;
 #[derive(Clone, Debug)]
 pub enum PdfLinkTarget {
     GoTo(Rc<[u8]>),
+    GoToNumber(u32),
     Uri(Rc<[u8]>),
     Viewer(PdfViewerAction),
 }
@@ -52,6 +53,8 @@ pub struct PdfLink {
 pub struct PdfOutline {
     pub title: Rc<[u8]>,
     pub target: Rc<[u8]>,
+    /// Set when the bookmark targets a numeric rather than named destination.
+    pub target_number: Option<u32>,
     /// Signed number of immediate children in the following entries.
     pub count: i32,
     pub flags: Option<u32>,
@@ -61,6 +64,7 @@ pub struct PdfOutline {
 pub(crate) fn outline(
     attributes: &[u8],
     target: Rc<[u8]>,
+    target_number: Option<u32>,
     count: i32,
     title: &[u8],
     budget: &mut Budget,
@@ -80,6 +84,7 @@ pub(crate) fn outline(
     let mut outline = PdfOutline {
         title,
         target,
+        target_number,
         count,
         flags: None,
         color: None,

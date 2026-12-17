@@ -8,7 +8,10 @@ impl MarkWriter {
     pub(crate) fn add_outlines(&mut self, entries: &[latech_core::PdfOutline]) {
         self.outlines.extend(entries.iter().map(|entry| Outline {
             title: entry.title.to_vec(),
-            target: LinkTarget::GoTo(entry.target.to_vec()),
+            target: match entry.target_number {
+                Some(number) => LinkTarget::GoToNumber(number),
+                None => LinkTarget::GoTo(entry.target.to_vec()),
+            },
             count: entry.count,
             color: entry.color,
             flags: entry.flags,
@@ -71,6 +74,7 @@ pub(super) fn write(
     next: &mut u32,
     entries: &[Outline],
     destinations: &BTreeMap<Vec<u8>, Destination>,
+    numeric_objects: &BTreeMap<u32, u32>,
 ) -> Result<u32, String> {
     let nodes = hierarchy(entries);
     let ids = (0..nodes.len())
@@ -85,7 +89,9 @@ pub(super) fn write(
             let entry = &entries[index - 1];
             put!(body, "<< /Parent {} 0 R /Title ", ids[node.parent]);
             string(&mut body, &entry.title);
-            entry.target.write(&mut body, destinations)?;
+            entry
+                .target
+                .write(&mut body, destinations, numeric_objects)?;
             if let Some(flags) = entry.flags {
                 put!(body, " /F {flags}");
             }

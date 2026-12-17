@@ -10,6 +10,38 @@ mod layout;
 
 pub(super) use layout::{Page, State};
 
+const MAX_PDF_NUMERIC_DESTINATION: u32 = 268_435_455;
+const MAX_PDF_DESTINATION_REFERENCE: u32 = i32::MAX as u32;
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum DestinationId {
+    Named(Rc<[u8]>),
+    Numeric(u32),
+}
+
+impl DestinationId {
+    fn payload_len(&self) -> usize {
+        match self {
+            Self::Named(name) => name.len(),
+            Self::Numeric(number) => format!("num{number}").len(),
+        }
+    }
+
+    pub(in crate::tex) fn warning_label(&self) -> String {
+        match self {
+            Self::Named(name) => format!("{:?}", String::from_utf8_lossy(name)),
+            Self::Numeric(number) => format!("num{number}"),
+        }
+    }
+
+    pub(in crate::tex) fn duplicate_warning(&self) -> String {
+        match self {
+            Self::Named(_) => "duplicate PDF destination ignored".into(),
+            Self::Numeric(number) => format!("duplicate PDF destination num{number} ignored"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub(crate) enum Command {
     Start,
@@ -105,6 +137,12 @@ pub enum ShippedPdfMark {
         view: PdfDestinationView,
         origin: Origin,
     },
+    NumericDestination {
+        number: u32,
+        point_sp: [i64; 2],
+        view: PdfDestinationView,
+        origin: Origin,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -120,7 +158,7 @@ pub(crate) enum Operation {
     End,
     Running(bool),
     Destination {
-        name: Rc<[u8]>,
+        target: DestinationId,
         view: DestinationSpec,
     },
 }
@@ -193,9 +231,10 @@ impl TexEngine<'_> {
             Command::End | Command::Running(_) => return Ok(()),
             Command::Start => self.scan_pdf_startlink(origin)?,
             Command::Destination => {
-                let name = self.scan_pdf_link_name(origin)?;
+                let target =
+                    self.scan_pdf_destination_target(origin, MAX_PDF_NUMERIC_DESTINATION)?;
                 let view = self.scan_pdf_destination_view(origin)?;
-                Operation::Destination { name, view }
+                Operation::Destination { target, view }
             }
         };
         let tail = if self.in_source_math() {
@@ -232,10 +271,16 @@ impl TexEngine<'_> {
         if !self.measurement_keyword("goto", origin)? {
             return Err(self.source_map.error(
                 origin,
-                "unsupported \\pdfoutline action (expected goto name)",
+                "unsupported \\pdfoutline action (expected goto name or num)",
             ));
         }
-        let target = self.scan_pdf_link_name(origin)?;
+        let (target, target_number) =
+            match self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)? {
+                DestinationId::Named(name) => (name, None),
+                DestinationId::Numeric(number) => {
+                    (Rc::from(format!("num{number}").into_bytes()), Some(number))
+                }
+            };
         let count = if self.measurement_keyword("count", origin)? {
             i32::try_from(self.read_integer(origin)?).map_err(|_| {
                 self.source_map
@@ -248,6 +293,7 @@ impl TexEngine<'_> {
         let outline = links::outline(
             &attributes,
             target,
+            target_number,
             count,
             &title,
             &mut self.pdf_input_budget,
@@ -323,15 +369,44 @@ impl TexEngine<'_> {
         Ok(dimensions)
     }
 
-    fn scan_pdf_link_name(&mut self, origin: Origin) -> Result<Rc<[u8]>, CompileError> {
-        if !self.measurement_keyword("name", origin)? {
+    fn scan_pdf_destination_target(
+        &mut self,
+        origin: Origin,
+        numeric_limit: u32,
+    ) -> Result<DestinationId, CompileError> {
+        if self.measurement_keyword("name", origin)? {
+            let bytes = self.pdf_link_bytes(origin)?;
+            let name = crate::pdf_input::destination_name(&bytes, &mut self.pdf_input_budget)
+                .map_err(|message| self.source_map.error(origin, message))?;
+            Ok(DestinationId::Named(name))
+        } else if self.measurement_keyword("num", origin)? {
+            let number = self.scan_pdf_destination_number(origin, numeric_limit)?;
+            Ok(DestinationId::Numeric(number))
+        } else {
+            Err(self
+                .source_map
+                .error(origin, "expected a named or numeric PDF destination"))
+        }
+    }
+
+    pub(in crate::tex) fn scan_pdf_destination_number(
+        &mut self,
+        origin: Origin,
+        limit: u32,
+    ) -> Result<u32, CompileError> {
+        let value = self.read_integer(origin)?;
+        if value <= 0 {
             return Err(self
                 .source_map
-                .error(origin, "expected a named PDF destination"));
+                .error(origin, "PDF destination num identifier must be positive"));
         }
-        let bytes = self.pdf_link_bytes(origin)?;
-        crate::pdf_input::destination_name(&bytes, &mut self.pdf_input_budget)
-            .map_err(|message| self.source_map.error(origin, message))
+        if value > i64::from(limit) {
+            return Err(self.source_map.error(
+                origin,
+                format!("PDF destination num number too big (maximum {limit})"),
+            ));
+        }
+        Ok(value as u32)
     }
 
     fn scan_pdf_startlink(&mut self, origin: Origin) -> Result<Operation, CompileError> {
@@ -342,7 +417,12 @@ impl TexEngine<'_> {
             Vec::new()
         };
         let (target, flags) = if self.measurement_keyword("goto", origin)? {
-            (PdfLinkTarget::GoTo(self.scan_pdf_link_name(origin)?), None)
+            let target =
+                match self.scan_pdf_destination_target(origin, MAX_PDF_DESTINATION_REFERENCE)? {
+                    DestinationId::Named(name) => PdfLinkTarget::GoTo(name),
+                    DestinationId::Numeric(number) => PdfLinkTarget::GoToNumber(number),
+                };
+            (target, None)
         } else if self.measurement_keyword("user", origin)? {
             let action = self.pdf_link_bytes(origin)?;
             links::user_action(&action, &mut self.pdf_input_budget)
@@ -350,7 +430,7 @@ impl TexEngine<'_> {
         } else {
             return Err(self.source_map.error(
                 origin,
-                "unsupported \\pdfstartlink action (expected goto name or user)",
+                "unsupported \\pdfstartlink action (expected goto name, goto num or user)",
             ));
         };
         let link = links::link(

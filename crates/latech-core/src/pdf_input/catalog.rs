@@ -90,6 +90,7 @@ pub struct PageLabel {
 pub enum OpenAction {
     Page { index: usize, view: StartView },
     Named(Rc<[u8]>),
+    Numeric(u32),
 }
 
 #[derive(Clone)]
