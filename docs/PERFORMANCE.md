@@ -6,6 +6,46 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Fast Math macro expansion third wave on 2026-12-17
+
+Fast Math now optimizes macro tokenization/lookup, single-token groups and
+isolated ASCII scripts while preserving public declarations and exact output.
+The accepted change is `90a21a9`, merged as `ca5dc98`.
+
+Across 45 paired Node batches, macro-heavy rendering improved 4.989→4.491 µs
+(10.3%, 40/45), error-mix 18.143→15.574 µs (13.1%, 43/45), large grids
+26.474→23.265 µs (10.0%, 39/45) and repeated macros 131.748→111.438 µs
+(19.8%, 42/45); ordinary/browser corpora, tables, scripts and cold startup
+were inconclusive. Chromium repeated-macro batches improved 108.375→86.625 µs
+(19.8%, 28/30), macro-heavy 4.202→3.719 µs (15.8%, 26/30) and errors
+20.759→19.149 µs (7.9%, 23/30), while forced layout was noisy/inconclusive.
+21,366 differential results (13,122 errors) and 78,400 exhaustive cases
+matched; Chromium matched 622 workload entries and KaTeX 0.19.1 normalized
+outputs; official Node ratios were 34.60× compact, 19.93× mixed and 21.63×
+dense. Formatting, strict Clippy, 250 workspace tests, release builds, smoke
+and 12 frontend contracts passed. `readList` remains 24.7% of ordinary CPU
+samples; compiled module grew 1,654 bytes.
+
+## WASM analysis-location packing and expansion metadata reuse on 2026-12-17
+
+Analysis responses now send packed binary locations, intern symbol kinds,
+borrow binary views during reconstruction and reuse a private command snapshot;
+PDF responses deduplicate repeated main-source expansion metadata. The accepted
+change is `070ac63`, merged as `7a4a434`.
+
+Alternating pinned release pairs measured report analysis 2.023→1.156 ms in
+Node (21/21, -43%) and 1.844→0.900 ms in Chromium (13/13, -51%);
+research-paper analysis 0.289→0.148 ms (20/21) and 0.249→0.113 ms (13/13);
+lexer-heavy numbers 1.305→0.910 ms (19/21) and 1.167→0.778 ms (13/13);
+diagnostics 0.315→0.130 ms (21/21); Unicode 0.123→0.033 ms (21/21). Macro PDF
+improved 3–4% (2.796→2.592 ms in longer Chromium batches, 16/21) with JSON
+18,434→5,934 bytes; 48-file and article PDF/cold startup had no reliable gain
+and synchronous Chromium cold setup showed a possible 5–6 ms regression.
+All 244 Rust tests, 555 differential cases across four bridge/WASM
+combinations, 32 MiB limit recovery, public declarations, PDF bytes,
+extracted text/pixels, formatting, strict Clippy, release WASM/TypeScript and
+12 frontend contracts passed. WASM grew 9,300 bytes.
+
 ## Six-byte initialization provenance slots on 2026-12-17
 
 Initialization provenance slots now pack trace IDs and hash fingerprints into
