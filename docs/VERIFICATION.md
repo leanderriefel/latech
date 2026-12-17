@@ -4015,3 +4015,21 @@ tests, release CLI/LSP builds, release WASM and TypeScript builds, 12/12
 frontend contracts, strict smoke conformance (4 compatible passed, 1 expected
 rejection) and the 26-test conformance verifier (1 skipped) passed on the
 merged tree.
+
+## Workbench visible-line blocks and worker-side syntax scopes, 2026-12-17
+
+The workbench interaction wave was checked with 12 alternating headless
+Chromium pairs on a 600-line, 44 KB file inside a 512-file project, comparing
+against the a16ff66 assets with identical proof hashes for fixture, tree,
+syntax, diagnostics, PDF, response and status in all 24 runs. A seeded 440-step
+edit/scroll/file-switch/resize run matched screenshots, markup, caret, Problems
+panel and browser storage; 40 scroll jumps and 10 pane enlargements showed no
+unhighlighted visible line. Default and explicit-include analysis results kept
+their hashes, `includeNodes: false` matched the derived compact shape on five
+inputs, invalid `includeNodes` was rejected, and cross-file reference
+diagnostics matched. All workbench JavaScript passed `node --check`, and a
+strict TypeScript check confirmed both analysis request overloads and the
+absence of `nodes` on the compact result. `referenceSummary` retains a fallback
+for full analysis results. The final tree also passed formatting, 12/12 frontend
+contracts, strict smoke conformance (4 compatible passed, 1 expected rejection)
+and the 26-test conformance verifier (1 skipped).

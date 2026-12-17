@@ -6,6 +6,42 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Workbench visible-line highlight blocks and worker-side syntax scopes on 2026-12-17
+
+The browser workbench now splits highlighted source into 16-line blocks and
+toggles `content-visibility` for blocks intersecting the visible range, so
+edits replace only touched blocks and off-screen tokens are not laid out or
+painted. `--active-y` moved from the editor container to the active-line
+marker, avoiding per-scroll restyling of every token. Analysis requests accept
+an optional `includeNodes: false` that omits syntax nodes and returns each
+symbol's enclosing node kind as `scopeKind`; the default response is unchanged.
+The accepted commits are `9ed4da5` and `c496820`, merged as `2122b40` and
+`f9ab16a`, with `dee9329` keeping `referenceSummary` compatible with callers
+that still supply nodes.
+
+Twelve alternating pairs pinned to CPUs 6 and 7 on a 600-line, 44 KB file in a
+512-file project measured 12-character typing 589.2→200.0 ms (2.95×), opening
+the large file 75.3→38.9 ms (1.94×), longest frame gap after typing 61.6→27.9
+ms (2.21×) and 30 scroll steps 651.3→516.0 ms (1.26×), with no errors. One
+trace per side attributed typing main-thread work 559→186 ms and scrolling
+619→292 ms; interactive steps are now close to one 60 Hz frame each. Startup,
+tree, project open, file switching, panels, compile, source-format jobs and
+small-file typing showed no measurable change in overlapping ranges.
+
+Proof hashes for fixture, tree, syntax, diagnostics, PDF, response and status
+were identical across all 24 runs (syntax hashed after removing block wrappers
+present only in markup), and the syntax hash matched the earlier `e8d7dac`
+evidence. A seeded 440-step edit/scroll/switch/resize run matched screenshots,
+markup, caret, Problems panel and browser storage; 40 scroll jumps and 10 pane
+enlargements showed no unhighlighted visible line in the same frame. Default
+and `includeNodes: true` analysis hashes stayed identical, and cross-file
+reference diagnostics matched. JavaScript syntax checks and strict TypeScript
+checks passed. Limits: only headless Chromium was measured (browsers without
+`content-visibility` render correctly but lose most of the gain); the text box
+still lays out the full source on each keystroke (about 5 ms here); find-in-page
+is expected to stop matching the hidden duplicate text but was not separately
+tested; files over 100,000 characters remain uncolored.
+
 ## LSP edit windows, lazy project indexes and syntax region reuse on 2026-12-17
 
 The language server now splices line-start and ASCII flags around edited
