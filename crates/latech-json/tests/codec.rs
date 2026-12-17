@@ -392,7 +392,21 @@ fn borrowed_output_matches_owned_bytes_and_limit_errors() {
     use latech_json::View;
     let id = Value::from(i32::MIN);
     let name = "😀\r\n\u{0}\u{1f}\t\"\\β";
-    let data = [0, 9, 10, 11, 99, 100, 999, 1000, 1_000_000_000, u32::MAX];
+    let data = [
+        0,
+        9,
+        0,
+        1,
+        8,
+        10,
+        11,
+        99,
+        100,
+        999,
+        1000,
+        1_000_000_000,
+        u32::MAX,
+    ];
     let borrowed = View::Object(&[
         ("id", View::Value(&id)),
         ("name", View::String(name)),
@@ -417,7 +431,7 @@ fn borrowed_output_matches_owned_bytes_and_limit_errors() {
     let bytes = encode(&owned);
     assert_eq!(borrowed.serialize(OutputLimit::default()).unwrap(), bytes);
     for max_bytes in 0..=bytes.len() {
-        for max_nodes in 0..=23 {
+        for max_nodes in 0..=26 {
             let limit = OutputLimit {
                 max_bytes,
                 max_nodes,

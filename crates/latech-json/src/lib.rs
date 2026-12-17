@@ -1510,11 +1510,36 @@ impl Sink for Output<'_> {
     }
 
     fn u32_items(&mut self, values: &[u32]) -> Result<(), JsonError> {
-        if let Some((&first, rest)) = values.split_first() {
+        if let Some((&first, mut rest)) = values.split_first() {
             self.bytes(Number::from(first).as_bytes())?;
-            for &n in rest {
+            while let Some((&n, tail)) = rest.split_first() {
+                // Batch four comma-digit pairs in one write. Check every digit
+                // together so a larger number can fall back one item at a time.
+                if let [a, b, c, d, after @ ..] = rest
+                    && (*a < 10) & (*b < 10) & (*c < 10) & (*d < 10)
+                {
+                    self.bytes.extend_from_slice(&[
+                        b',',
+                        b'0' + *a as u8,
+                        b',',
+                        b'0' + *b as u8,
+                        b',',
+                        b'0' + *c as u8,
+                        b',',
+                        b'0' + *d as u8,
+                    ]);
+                    rest = after;
+                    continue;
+                }
+                rest = tail;
                 if n < 10 {
                     self.bytes.extend_from_slice(&[b',', b'0' + n as u8]);
+                } else if n < 100 {
+                    self.bytes.extend_from_slice(&[
+                        b',',
+                        b'0' + (n / 10) as u8,
+                        b'0' + (n % 10) as u8,
+                    ]);
                 } else {
                     self.number_item(Number::from(n).as_bytes(), true)?;
                 }
