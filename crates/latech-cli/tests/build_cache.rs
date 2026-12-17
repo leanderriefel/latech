@@ -659,3 +659,44 @@ fn startup_only_date_allows_cross_second_hits_until_a_pass_uses_it() {
         "{log}"
     );
 }
+
+#[test]
+fn auxiliary_history_checks_clock_reads_from_every_pass() {
+    let project = Project::new();
+    project.document(&format!(
+        r"\openin0=main.aux
+\ifeof0 \edef\first{{\the\time}}\else \message{{\the\year}}\fi
+\closein0
+{WRITE}"
+    ));
+    project.run(&[], "Build cache saved");
+    let path = project.entries().pop().unwrap();
+    let original = fs::read(&path).unwrap();
+    let checksum = original.len() - 32;
+    let registers = checksum - 4 - 64 - 32;
+    let saved: [i64; 4] = std::array::from_fn(|i| {
+        let start = registers + 8 * i;
+        i64::from_le_bytes(original[start..start + 8].try_into().unwrap())
+    });
+    assert!(saved[0] > 0);
+    assert_eq!(&saved[1..3], &[-1, -1]);
+    assert!((0..1440).contains(&saved[3]));
+
+    for (index, value, repair) in [
+        (3, -1, false),
+        (3, (saved[3] + 60) % 1440, true),
+        (0, -1, true),
+        (1, -2, true),
+    ] {
+        let mut bytes = original.clone();
+        let start = registers + 8 * index;
+        bytes[start..start + 8].copy_from_slice(&value.to_le_bytes());
+        if repair {
+            let hash = sha256::digest(&bytes[..checksum]);
+            bytes[checksum..].copy_from_slice(&hash);
+        }
+        fs::write(&path, bytes).unwrap();
+        project.run(&[], "Pass 2 execution");
+    }
+    project.hit();
+}

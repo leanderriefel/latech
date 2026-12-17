@@ -239,7 +239,7 @@ fn startup_date_observation_includes_aliases_comparisons_and_redefinitions() {
 fn refreshed_startup_date_matches_fresh_body_origins_writes_and_errors() {
     let format = dated_format("");
     let old = JobClock::from_unix_seconds(1_800_000_001).unwrap();
-    let now = JobClock::from_unix_seconds(1_800_000_058).unwrap();
+    let now = JobClock::from_unix_seconds(1_800_000_118).unwrap();
     let before = r"\setrandomseed 42 \message{\uniformdeviate10}";
     let (_, mut bytes) = capture(&format, &source(before, ""), old);
     for body in [
@@ -258,7 +258,7 @@ fn refreshed_startup_date_matches_fresh_body_origins_writes_and_errors() {
             &bytes,
             &format,
             &input,
-            JobClock::from_unix_seconds(1_800_000_061).unwrap()
+            now.with_seconds_and_offset(58, 60).unwrap()
         )
         .is_err()
     );
@@ -303,5 +303,77 @@ fn startup_replay_rejects_other_date_effects_and_later_consumers() {
             expected
         );
         assert!(load(&bytes, &format, &input, now).is_err(), "{prefix}");
+    }
+}
+
+const TIME_CONSTANTS: &str = r"\mathchardef\c_sys_minute_int=\time \mathchardef\c_sys_hour_int=0 ";
+
+#[test]
+fn isolated_startup_time_refreshes_both_constants_and_watches_resumed_uses() {
+    let old = JobClock::from_unix_seconds(1_797_552_059).unwrap();
+    let now = JobClock::from_unix_seconds(1_797_552_060).unwrap();
+    let format = dated_format(TIME_CONSTANTS);
+    let prefix = r"\edef\today{\the\year/\the\month/\the\day}";
+    let (_, bytes) = capture(&format, &source(prefix, ""), old);
+    let edited = source(
+        prefix,
+        r"\message{\today/\the\time/\number\c_sys_minute_int/\number\c_sys_hour_int/\c_sys_timestamp_str}",
+    );
+    let state = load(&bytes, &format, &edited, now).unwrap();
+    let mut provider = files();
+    let mut job = state.resume(&mut provider);
+    assert_eq!(
+        job.observed_clock_registers(),
+        [Some(2026), Some(12), Some(18), None]
+    );
+    while job.next().unwrap().is_some() {}
+    assert_eq!(job.observed_clock_registers()[3], Some(1));
+    drop(job);
+    assert_eq!(
+        run(state.resume(&mut files())),
+        capture(&format, &edited, now).0
+    );
+    for body in [
+        r"\let\alias\c_sys_minute_int",
+        r"\ifx\c_sys_hour_int\relax\fi",
+    ] {
+        let input = source(prefix, body);
+        let point = load(&bytes, &format, &input, now).unwrap();
+        let mut job = point.resume(&mut provider);
+        while job.next().unwrap().is_some() {}
+        assert_eq!(job.observed_clock_registers()[3], Some(1), "{body}");
+        assert!(job.unobserved_startup_date().is_some());
+    }
+}
+
+#[test]
+fn changed_minutes_reject_derived_state_and_keep_same_minute_hits() {
+    let old = JobClock::from_unix_seconds(1_797_552_003).unwrap();
+    let later = JobClock::from_unix_seconds(1_797_552_059).unwrap();
+    let now = JobClock::from_unix_seconds(1_797_552_060).unwrap();
+    let format = dated_format(TIME_CONSTANTS);
+    for prefix in [
+        r"\edef\copy{\the\time}",
+        r"\let\alias\time \ifnum\alias=0 \count4=2 \fi",
+        r"\message{\number\c_sys_minute_int}",
+        r"\let\copy\c_sys_hour_int",
+        r"\mathchardef\c_sys_minute_int=0 ",
+        r"\time=0 ",
+    ] {
+        let input = source(&format!(r"{prefix}\message{{ready}}"), "");
+        let (_, bytes) = capture(&format, &input, old);
+        assert!(load(&bytes, &format, &input, now).is_err(), "{prefix}");
+        assert!(load(&bytes, &format, &input, later).is_ok(), "{prefix}");
+    }
+    for hook in [
+        r"\edef\copy{\the\time}",
+        r"\message{\number\c_sys_minute_int}",
+        r"\count3=\time ",
+        r"\ifnum\time=0 \relax\fi",
+    ] {
+        let format = dated_format(&format!("{TIME_CONSTANTS}{hook}"));
+        let input = source(r"\message{ready}", "");
+        let (_, bytes) = capture(&format, &input, old);
+        assert!(load(&bytes, &format, &input, now).is_err(), "{hook}");
     }
 }

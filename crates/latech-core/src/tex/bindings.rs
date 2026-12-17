@@ -12,6 +12,14 @@ const PAGE_LEN: usize = 1 << PAGE_BITS;
 type Page = [Option<Meaning>; PAGE_LEN];
 type AsciiActive = [Option<Meaning>; 128];
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum TimeWatch {
+    #[default]
+    Inactive,
+    Watching([u32; 2]),
+    Observed,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Bindings {
     // Only internal, source-map-allocated IDs can create entries. File/token
@@ -22,6 +30,7 @@ pub(super) struct Bindings {
     outer_controls: u64,
     ascii_active: Option<Rc<AsciiActive>>,
     unicode_active: HashMap<char, Meaning>,
+    pub(super) time_watch: std::cell::Cell<TimeWatch>,
     watched: std::cell::Cell<Option<std::num::NonZeroU32>>,
 }
 
@@ -152,6 +161,11 @@ impl Bindings {
     fn observe(&self, id: u32) {
         if self.watched.get().map_or(0, std::num::NonZeroU32::get) == id {
             self.watched.set(None);
+        }
+        if let TimeWatch::Watching(ids) = self.time_watch.get()
+            && ids.contains(&id)
+        {
+            self.time_watch.set(TimeWatch::Observed);
         }
     }
 

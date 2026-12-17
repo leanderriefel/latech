@@ -6,7 +6,7 @@ use crate::{JobClock, TexLogMessage, TexPreamble, TraceNote};
 use std::collections::HashSet;
 
 const MAGIC: &[u8; 8] = b"LTCHK\0\r\n";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const PROFILE: u32 = 1;
 const LIMIT: usize = 96 * 1024 * 1024;
 
@@ -455,14 +455,36 @@ impl TexPreamble {
         }
         if let Some(previous) = observed.stored {
             let current = clock.pdf_date();
+            let old = if previous == current {
+                clock
+            } else {
+                utc_clock(&previous)
+                    .filter(|_| current.ends_with('Z'))
+                    .ok_or("changed creation date")?
+            };
             if previous != current {
-                let old = earlier_clock(clock, &previous).ok_or("changed creation date")?;
-                let mut before = startup(format, source, old, token_budget)?;
-                let mut after = startup(format, source, clock, token_budget)?;
+                let normalize = |at| {
+                    startup(
+                        format,
+                        source,
+                        at,
+                        clock,
+                        observed.refresh_time,
+                        token_budget,
+                    )
+                };
+                let mut before = normalize(old)?;
+                let mut after = normalize(clock)?;
                 before.0.bindings.omit_shared_pages(&mut after.0.bindings);
                 if before.checkpoint_bytes(format)? != after.checkpoint_bytes(format)? {
                     return Err("changed startup state".into());
                 }
+            }
+            if observed.refresh_time {
+                let ids = refresh_time(&mut s, old, clock)?;
+                s.bindings
+                    .time_watch
+                    .set(crate::tex::bindings::TimeWatch::Watching(ids));
             }
             let id = refresh_date(&mut s, &previous, &current).ok_or("invalid timestamp macro")?;
             s.bindings.watch(id);
@@ -520,10 +542,31 @@ fn read_error(d: &mut Decoder<'_>) -> Result<CompileError, String> {
     })
 }
 
-fn earlier_clock(clock: JobClock, previous: &str) -> Option<JobClock> {
-    let second = previous.get(14..16)?.parse().ok()?;
-    let old = clock.with_seconds_and_offset(second, 0).ok()?;
-    (old.pdf_date() == previous && clock.pdf_date().ends_with('Z')).then_some(old)
+fn utc_clock(date: &str) -> Option<JobClock> {
+    let field = |range: std::ops::Range<usize>| date.get(range)?.parse::<i64>().ok();
+    let time = field(10..12)? * 60 + field(12..14)?;
+    let clock = JobClock::new(field(2..6)?, field(6..8)?, field(8..10)?, time)
+        .ok()?
+        .with_seconds_and_offset(field(14..16)?, 0)
+        .ok()?;
+    (clock.pdf_date() == date).then_some(clock)
+}
+
+fn refresh_time(
+    engine: &mut TexEngine<'_>,
+    old: JobClock,
+    current: JobClock,
+) -> Result<[u32; 2], String> {
+    let ids = engine
+        .time_constants(old.time())
+        .ok_or("invalid startup time constants")?;
+    let time = current.time();
+    for (id, value) in ids.into_iter().zip([time % 60, time / 60]) {
+        engine
+            .bindings
+            .insert(Key::Control(id), Meaning::MathCharacter(value as u16));
+    }
+    Ok(ids)
 }
 
 fn refresh_date(engine: &mut TexEngine<'_>, previous: &str, current: &str) -> Option<u32> {
@@ -589,6 +632,8 @@ fn startup(
     format: &TexFormat,
     source: &InputSnapshot,
     clock: JobClock,
+    canonical: JobClock,
+    normalize_time: bool,
     budget: usize,
 ) -> Result<TexPreamble, String> {
     let mut host = NoStartupInputs(false.into());
@@ -608,7 +653,10 @@ fn startup(
     }
     // With no pending page work or lookahead, the next raw scan clears this frame.
     job.diagnostic_frame = None;
-    let canonical = clock.with_seconds_and_offset(0, 0)?;
+    if normalize_time {
+        refresh_time(&mut job, clock, canonical)?;
+        job.normalize_startup_time(canonical.time())?;
+    }
     refresh_date(&mut job, &clock.pdf_date(), &canonical.pdf_date())
         .ok_or("unsupported startup date")?;
     job.runtime.normalize_date(canonical);

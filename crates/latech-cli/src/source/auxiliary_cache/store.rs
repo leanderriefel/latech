@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HEADER: &[u8] = b"LTAUX\0\x02\0";
+const HEADER: &[u8] = b"LTAUX\0\x03\0";
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default, Clone)]

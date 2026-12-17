@@ -39,25 +39,42 @@ impl BibInputs {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Timestamp {
+enum CreationDate {
     Unread,
     Startup([u8; 32]),
     Exact,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Timestamp {
+    date: CreationDate,
+    registers: [Option<i64>; 4],
+}
+
 impl Timestamp {
     pub(super) fn of(engine: &latech_core::TexEngine<'_>) -> Self {
-        if let Some(date) = engine.unobserved_startup_date() {
-            Self::Startup(digest(date.as_bytes()))
+        let date = if let Some(date) = engine.unobserved_startup_date() {
+            CreationDate::Startup(digest(date.as_bytes()))
         } else if engine.read_creation_date() {
-            Self::Exact
+            CreationDate::Exact
         } else {
-            Self::Unread
+            CreationDate::Unread
+        };
+        Self {
+            date,
+            registers: engine.observed_clock_registers(),
         }
     }
 
     fn combine(self, other: Self) -> Self {
-        if self == other { self } else { Self::Exact }
+        Self {
+            date: if self.date == other.date {
+                self.date
+            } else {
+                CreationDate::Exact
+            },
+            registers: std::array::from_fn(|i| self.registers[i].or(other.registers[i])),
+        }
     }
 }
 
@@ -136,9 +153,6 @@ impl Cache {
         let checkpoint_store = Store::open(root.clone(), &source.path, digest(&key.0), true);
         key.identity(&config.input.metadata().ok()?)?;
         key.content(source.text.as_bytes())?;
-        for value in [clock.year(), clock.month(), clock.day(), clock.time()] {
-            key.raw(&value.to_le_bytes())?;
-        }
         key.disk(&config.input.with_extension("bbl"))?;
         let store = Store::open(root, &source.path, digest(&key.0), false)?;
         Some(Self {
@@ -199,15 +213,19 @@ impl Cache {
         write_files(&mut final_set, &map.generated_files)?;
         self.history.content(&final_set.0)?;
         let dependency = self.dependency?.combine(timestamp);
-        self.history.raw(match &dependency {
-            Timestamp::Startup(date) => date,
+        for register in dependency.registers {
+            self.history.raw(&register.unwrap_or(-1).to_le_bytes())?;
+        }
+        self.history.raw(match &dependency.date {
+            CreationDate::Startup(date) => date,
             _ => &[0; 32],
         })?;
-        self.history.raw(if dependency == Timestamp::Unread {
-            &[0; 32]
-        } else {
-            &self.timestamp
-        })?;
+        self.history
+            .raw(if dependency.date == CreationDate::Unread {
+                &[0; 32]
+            } else {
+                &self.timestamp
+            })?;
         self.history.number(count)?;
         self.store.save(&self.history.0)
     }
@@ -229,6 +247,17 @@ impl Cache {
         }
         let (data, timestamp) = data.split_last_chunk::<32>()?;
         let (data, startup) = data.split_last_chunk::<32>()?;
+        let (data, registers) = data.split_last_chunk::<32>()?;
+        let current = [clock.year(), clock.month(), clock.day(), clock.time()];
+        let required: [i64; 4] =
+            std::array::from_fn(|i| i64::from_le_bytes(registers.as_chunks::<8>().0[i]));
+        if required
+            .into_iter()
+            .zip(current)
+            .any(|(initial, value)| initial != -1 && initial != value)
+        {
+            return None;
+        }
         let changed = *timestamp != [0; 32] && *timestamp != self.timestamp;
         if changed && *startup == [0; 32] {
             return None;
@@ -306,8 +335,14 @@ impl Cache {
         let mut job = execute_source(&mut engine).ok()?;
         if job.diagnostics != 0
             || engine.read_automatic_seed()
-            || (changed && Timestamp::of(&engine) != Timestamp::Startup(*startup))
+            || (changed && Timestamp::of(&engine).date != CreationDate::Startup(*startup))
             || (*timestamp == [0; 32] && engine.read_creation_date())
+            || ((changed || *timestamp == [0; 32])
+                && engine
+                    .observed_clock_registers()
+                    .into_iter()
+                    .zip(required)
+                    .any(|(read, saved)| read.is_some_and(|value| saved != value)))
         {
             return None;
         }

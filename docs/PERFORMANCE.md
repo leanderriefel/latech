@@ -144,6 +144,39 @@ comparisons and bridge-limit recovery; formatting, strict Clippy, 230 tests,
 release WASM/TypeScript, 12 frontend contracts, smoke and conformance outcomes
 passed (existing unadapted/unsupported full-conformance gaps remain).
 
+## Preamble reuse across UTC minutes on 2026-12-17
+
+The opt-in build cache now checks the clock registers used across all
+passes. Isolated startup replay can refresh LaTeX's hour, minute and
+timestamp bindings when all other state, including token counts, agrees.
+Changes in startup token cost can still force a miss.
+
+Five alternating pinned release pairs per example compared against
+`ef6d474` with warm formats. The CLI's UTC clock advanced from 12:20:59
+to a different minute on each warm run. Wall and process CPU timings
+used real elapsed time. Both caches hit 15/20 times, up from 0/20.
+Each hit ran one execution and preserved the logical pass count.
+
+| Example | Median warm wall (ms) | CPU (ms) | Wall wins | Logical passes |
+|---|---:|---:|---:|---:|
+| rain-gauge | 1,066 → 440 | 1,037 → 434 | 5/5 | 2 |
+| research-paper | 1,972 → 674 | 1,909 → 656 | 5/5 | 3 |
+| charging-slides | 3,997 → 4,033 | 3,880 → 3,898 | 1/5 | 2 |
+| thermal-ring | 1,990 → 853 | 1,951 → 821 | 5/5 | 3 |
+
+Charging Slides missed because PGF uses `\time` to seed its random
+generator. Its cold median also rose from 3,768 to 3,829 ms (0/5 wins).
+Cold results varied across projects. On hits, median auxiliary validation
+took 36–82 ms, prefix validation 28–59 ms and decode 83–105 ms. A warm
+Rain Gauge profile put cache hashing and raw token scanning at about 14%
+of cycles each. PDF, AUX, generated files, stdout, diagnostics and untimed
+stderr matched across the four projects. A separate natural clock run
+confirmed both hits across a UTC minute on Rain Gauge.
+
+The additional binding checks also run with caching disabled. Seven
+alternating pairs measured 0.39% more instructions on a macro workload
+and 2.02% more on Charging Slides. Wall times overlapped on both.
+
 ## Running-clock preamble cache verification on 2026-12-17
 
 Format startup now tracks on-request accesses to the startup timestamp
@@ -162,9 +195,8 @@ times versus zero baseline hits; all 20 fixed-clock pairs hit. PDF/AUX/
 generated/stdout/stderr hashes matched. Cache-disabled probes added 0.24%
 (macro) and 0.36% (slides) instructions, with cycle changes −0.09% and −1.25%.
 Formatting, strict Clippy, 223 workspace tests, strict smoke and all 1,985
-conformance outcomes matched. The cache remains opt-in (`LATECH_BUILD_CACHE=1`)
-and limited to the same UTC minute; minute-boundary misses and cold/fixed-clock
-wall variance remain.
+conformance outcomes matched. At that revision the opt-in cache
+(`LATECH_BUILD_CACHE=1`) required the same UTC minute.
 
 ## Hyphenation exception keys and unreachable pattern starts on 2026-12-17
 

@@ -106,14 +106,19 @@ Each hit checks the format identity, engine version, options, roots and tree
 order, then repeats the prefix's input requests against a fresh provider.
 Clock registers that the preamble neither reads nor assigns receive fresh
 values. A read or assignment requires that register's initial value to match.
-The stock LaTeX kernel stores the creation date in `\c_sys_timestamp_str`
-during `\everyjob`. If only the UTC seconds changed, Latech runs startup
-in isolation at both timestamps. It checks that the two states agree after
-normalizing the clock and the literal date in that one macro. A hit updates
-the saved macro and preserves its token origins. Host file access during
-startup, any later use or redefinition of the macro before the checkpoint,
-or another creation date read requires an exact timestamp match. The body
-can use the refreshed timestamp. Automatic random reads prevent capture.
+The stock LaTeX kernel reads `\time` during `\everyjob` to set
+`\c_sys_minute_int` and `\c_sys_hour_int`. It also stores the creation date
+in `\c_sys_timestamp_str`. When the UTC timestamp changes, Latech runs
+startup in isolation at both timestamps. It can refresh these three
+bindings if the rest of the state matches, including token counts and
+diagnostics. The timestamp retains its token origins. A change in the
+number of digits processed during startup can force a miss.
+
+Reading or redefining either time constant after startup freezes the
+minute for that checkpoint. Using or redefining the timestamp macro,
+reading the creation date again or accessing host files during startup
+requires an exact timestamp match. An edited body can use the refreshed
+values. Automatic random reads prevent capture.
 Explicit random sequences resume at the saved draw.
 
 Open groups, active macro or file frames, open streams, earlier generated
@@ -145,11 +150,14 @@ execution fails, Latech starts again with the original inputs. The cache
 never publishes intermediate files. The reported pass count and
 `--max-passes` use the ordinary build's convergence count.
 
-The cache requires the same UTC date and minute. Reuse across seconds
-after a startup date read requires a verified preamble checkpoint from
-the same startup. If any pass reads `\pdfcreationdate` or `\creationdate`
-after startup, or consults the stored timestamp, the second must also
-match. Reading an automatic random seed disables reuse.
+Latech checks the initial value of each clock register read or assigned
+on any pass. A verified preamble checkpoint can refresh the kernel's
+isolated startup values across UTC minutes. A package that uses `\time`
+after startup, such as PGF when it seeds its random number generator,
+requires the same minute. If any pass reads `\pdfcreationdate` or
+`\creationdate` after startup or consults the stored timestamp, the
+entire timestamp must match. Reading an automatic random seed disables
+reuse.
 
 Use `LATECH_TIMINGS=1` to see validation time and actual execution count.
 An empty `LATECH_CACHE_DIR` disables the cache. Latech also bypasses it

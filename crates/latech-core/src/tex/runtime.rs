@@ -1,6 +1,7 @@
 //! Job metadata and an explicit, unformatted initialization profile.
 use super::{
     CatCode, Key, Meaning, Primitive, TexEngine, TexToken, TexTokenKind,
+    bindings::TimeWatch,
     diagnostics::ErrorRecovery,
     parameters::{
         Command as ParameterCommand, PDF_ADJUST_SPACING, PDF_GEN_TO_UNICODE, PDF_PAGE_ATTR,
@@ -518,10 +519,47 @@ impl TexEngine<'_> {
             && self.runtime.read_creation_date
             && let Some(&id) = self.name_ids.get("c_sys_timestamp_str")
         {
+            if self.has_startup_time()
+                && let Some(ids) = self.time_constants(self.runtime.clock_values[3])
+            {
+                self.runtime
+                    .observed_clock
+                    .set(self.runtime.observed_clock.get() & !TIME);
+                self.bindings.time_watch.set(TimeWatch::Watching(ids));
+            }
             self.bindings.watch(id);
             self.runtime.stored_date = Some(self.runtime.creation_date.clone());
         }
         false
+    }
+
+    pub(super) fn time_constants(&self, time: i64) -> Option<[u32; 2]> {
+        let ids = [
+            *self.name_ids.get("c_sys_minute_int")?,
+            *self.name_ids.get("c_sys_hour_int")?,
+        ];
+        for (id, value) in ids.into_iter().zip([time % 60, time / 60]) {
+            if !matches!(self.bindings.get(&Key::Control(id)), Some(Meaning::MathCharacter(n)) if i64::from(*n) == value)
+            {
+                return None;
+            }
+        }
+        Some(ids)
+    }
+
+    fn clock_mask(&self) -> u8 {
+        self.runtime.observed_clock.get()
+            | match self.bindings.time_watch.get() {
+                TimeWatch::Observed => TIME,
+                _ => 0,
+            }
+    }
+
+    /// Initial values of year, month, day and time required by this pass.
+    /// Isolated startup effects require separate checkpoint verification.
+    pub fn observed_clock_registers(&self) -> [Option<i64>; 4] {
+        let mask = self.clock_mask();
+        std::array::from_fn(|i| (mask & (1 << i) != 0).then_some(self.runtime.clock_values[i]))
     }
 
     /// The timestamp of the startup that established the untouched binding.
@@ -929,6 +967,8 @@ fn job_time(seconds: u64) -> ([i64; 4], String) {
     ([year, month, day, time], creation_date)
 }
 
+const TIME: u8 = 1 << 3;
+
 impl State {
     pub(super) fn observe_clock(&self, index: u16) {
         if (40020..=40023).contains(&index) {
@@ -942,14 +982,21 @@ impl State {
         w: &mut super::format_io::Encoder,
         engine: &TexEngine<'_>,
     ) -> Result<(), String> {
+        let mask = engine.clock_mask();
         w.bool(self.read_creation_date)?;
         if self.read_creation_date {
             w.string(&self.creation_date)?;
-            w.bool(engine.unobserved_startup_date().is_some())?;
+            let isolated = engine.unobserved_startup_date().is_some();
+            w.bool(isolated)?;
+            w.bool(
+                isolated
+                    && mask & TIME == 0
+                    && matches!(engine.bindings.time_watch.get(), TimeWatch::Watching(_)),
+            )?;
         }
-        w.u8(self.observed_clock.get())?;
+        w.u8(mask)?;
         for (index, initial) in self.job_clock_values() {
-            if self.observed_clock.get() & (1 << (index - 40020)) != 0 {
+            if mask & (1 << (index - 40020)) != 0 {
                 w.i64(initial)?;
                 w.i64(engine.count_value(index))?;
             } else if engine.count_value(index) != initial {
@@ -974,6 +1021,7 @@ impl State {
 pub(super) struct Clock {
     date: bool,
     pub(super) stored: Option<String>,
+    pub(super) refresh_time: bool,
     mask: u8,
     values: [i64; 4],
 }
@@ -985,16 +1033,19 @@ impl Clock {
     ) -> Result<Self, String> {
         let date = d.bool()?;
         let mut stored = None;
+        let mut refresh_time = false;
         if date {
             let previous = d.string_slice()?;
-            if d.bool()? && previous.len() <= 23 {
+            let isolated = d.bool()?;
+            refresh_time = d.bool()?;
+            if isolated && previous.len() <= 23 {
                 stored = Some(previous.to_owned());
             } else if previous != clock.pdf_date() {
                 return d.fail("changed creation date");
             }
         }
         let mask = d.u8()?;
-        if mask > 15 {
+        if mask > 15 || (refresh_time && (stored.is_none() || mask & TIME != 0)) {
             return d.fail("invalid clock register mask");
         }
         let mut values = [clock.year(), clock.month(), clock.day(), clock.time()];
@@ -1009,6 +1060,7 @@ impl Clock {
         Ok(Self {
             date,
             stored,
+            refresh_time,
             mask,
             values,
         })
@@ -1019,6 +1071,22 @@ impl Clock {
         engine.runtime.read_creation_date = self.date;
         engine.runtime.observed_clock.set(self.mask);
         engine.counts.extend((40020..=40023).zip(self.values));
+    }
+}
+
+impl TexEngine<'_> {
+    fn has_startup_time(&self) -> bool {
+        self.runtime.observed_clock.get() & TIME != 0
+            && self.count_value(40023) == self.runtime.clock_values[3]
+    }
+
+    pub(super) fn normalize_startup_time(&mut self, time: i64) -> Result<(), String> {
+        if !self.has_startup_time() {
+            return Err("unexpected startup time register".into());
+        }
+        self.runtime.clock_values[3] = time;
+        self.counts.insert(40023, time);
+        Ok(())
     }
 }
 
