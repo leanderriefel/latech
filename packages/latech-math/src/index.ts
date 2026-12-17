@@ -288,6 +288,32 @@ export interface RasterizedMath {
 }
 export type WasmSource = URL | string | Response | ArrayBuffer | Uint8Array | WebAssembly.Module;
 
+type CompactNode = [kind: string, start: number, end: number, parent: number | null, children: number[],
+  tokenStart: number, tokenEnd: number, name?: string];
+type CompactToken = [kind: string, start: number, end: number];
+type CompactOrigin = [expansion: number | null, start: number, end: number]
+  | [expansion: number | null, start: number, end: number, path: string, localStart: number, localEnd: number];
+type CompactExpansion = [call: CompactOrigin, definition: CompactOrigin, name: number];
+
+function expandNode([kind, start, end, parent, children, tokenStart, tokenEnd, name]: CompactNode): SyntaxNode {
+  const span = { end, start };
+  const tokenRange = { end: tokenEnd, start: tokenStart };
+  return name === undefined
+    ? { children, kind, parent, span, tokenRange }
+    : { children, kind, name, parent, span, tokenRange };
+}
+
+function expandOrigin(point: CompactOrigin): Origin {
+  const span = { end: point[2], start: point[1] };
+  return point.length === 3
+    ? { expansion: point[0], span }
+    : { expansion: point[0], localSpan: { end: point[5], start: point[4] }, path: point[3], span };
+}
+
+function expandTrace([call, definition, name]: CompactExpansion): ExpansionTrace {
+  return { call: expandOrigin(call), definition: expandOrigin(definition), name };
+}
+
 interface NativeExports {
   memory: WebAssembly.Memory;
   latech_abi_version(): number;
@@ -296,6 +322,7 @@ interface NativeExports {
   latech_input_ptr(): number;
   latech_execute(): number;
   latech_execute_math_v1?(knownNames: number): number;
+  latech_execute_source_v1?(knownNames: number): number;
   latech_output_ptr(): number;
   latech_output_len(): number;
   latech_binary_ptr(): number;
@@ -695,7 +722,7 @@ export class LatechMath {
   private readonly sourceCaptureNative: SourcePdfExports | undefined;
   private readonly sourceFormatNative: SourceFormatExports | undefined;
   private readonly sourceFormatUpload: SourceFormatUploadExports | undefined;
-  #mathNames: string[] = [];
+  #bootstrapNames: string[] = [];
   private busy = false;
   private disposed = false;
   private readonly fonts = new WeakMap<LoadedFont, { id: number }>();
@@ -785,21 +812,41 @@ export class LatechMath {
       }
     }
     this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
+    const executeSource = this.native.latech_execute_source_v1;
+    if (request.operation === "analyze" && typeof executeSource === "function") {
+      executeSource(0);
+      const { result, binary } = this.response<T & { nodes: CompactNode[]; tokens?: CompactToken[] }>();
+      const nodes = result.nodes.map(expandNode);
+      if (!result.tokens) return { result: { ...result, nodes }, binary };
+      const tokens = result.tokens.map(([kind, start, end]) => ({ kind, span: { end, start } }));
+      return { result: { ...result, nodes, tokens }, binary };
+    }
+    if (request.operation === "compilePdf" && typeof executeSource === "function") {
+      const shared = executeSource(this.#bootstrapNames.length);
+      const { result, binary } = this.response<T & { sourceMap: { names: string[]; expansions: CompactExpansion[] } }>();
+      const map = result.sourceMap;
+      this.#restoreNames(map, shared);
+      const sourceMap = { ...map, expansions: map.expansions.map(expandTrace) };
+      return { result: { ...result, sourceMap }, binary };
+    }
     if ((request.operation === "renderMath" || request.operation === "rasterizeMath")
         && typeof this.native.latech_execute_math_v1 === "function") {
-      const shared = this.native.latech_execute_math_v1(this.#mathNames.length);
+      const shared = this.native.latech_execute_math_v1(this.#bootstrapNames.length);
       const response = this.response<T & { sourceMap: SourceMap }>();
-      if (shared === 0) return response;
-      const map = response.result.sourceMap;
-      if (shared === this.#mathNames.length) {
-        map.names = this.#mathNames.concat(map.names);
-      } else {
-        this.#mathNames = map.names.slice(0, shared);
-      }
+      this.#restoreNames(response.result.sourceMap, shared);
       return response;
     }
     this.native.latech_execute();
     return this.response<T>(request.operation === "makeSourceFormat" ? MAX_FORMAT_OUTPUT : MAX_OUTPUT);
+  }
+
+  #restoreNames(map: Pick<SourceMap, "names">, shared: number): void {
+    if (shared === 0) return;
+    if (shared === this.#bootstrapNames.length) {
+      map.names = this.#bootstrapNames.concat(map.names);
+    } else {
+      this.#bootstrapNames = map.names.slice(0, shared);
+    }
   }
 
   private request<T>(request: Record<string, unknown>): { result: T; binary: Uint8Array } {

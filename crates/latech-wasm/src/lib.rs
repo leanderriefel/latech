@@ -164,11 +164,19 @@ fn save_output(state: &mut State, value: JsonResult<Value>) -> bool {
     save_output_with_limits(state, value, MAX_OUTPUT, None)
 }
 
+fn response_limit(limit: usize, compact: Option<&CompactResponse>) -> OutputLimit {
+    OutputLimit {
+        max_bytes: limit.saturating_sub(compact.map_or(0, |c| c.omitted_bytes)),
+        max_nodes: limit.saturating_sub(compact.map_or(0, |c| c.omitted_nodes)),
+        ..OutputLimit::default()
+    }
+}
+
 fn save_output_with_limits(
     state: &mut State,
     value: JsonResult<Value>,
     binary_limit: usize,
-    math_names: Option<&MathNames>,
+    compact: Option<&CompactResponse>,
 ) -> bool {
     let Ok(value) = value else {
         return fixed_error(state, SERIALIZATION_ERROR);
@@ -177,14 +185,7 @@ fn save_output_with_limits(
         return fixed_error(state, OUTPUT_LIMIT_ERROR);
     }
     let ok = value.get("ok").and_then(Value::as_bool) == Some(true);
-    match latech_json::serialize(
-        &value,
-        OutputLimit {
-            max_bytes: MAX_OUTPUT - math_names.map_or(0, |names| names.omitted_bytes),
-            max_nodes: MAX_OUTPUT - math_names.map_or(0, |names| names.omitted_count()),
-            ..OutputLimit::default()
-        },
-    ) {
+    match latech_json::serialize(&value, response_limit(MAX_OUTPUT, compact)) {
         Ok(bytes) => {
             state.output = bytes;
             ok
@@ -350,18 +351,32 @@ pub extern "C" fn latech_execute() -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_execute_math_v1(known_names: usize) -> usize {
-    let mut names = MathNames {
+    execute_compact(CompactAbi::Math, known_names)
+}
+
+/// Encodes successful analyze nodes, tokens and compilePdf expansion traces as
+/// tuples. Returns the verified bootstrap name count for compilePdf. Pass that
+/// count back on the same instance to omit the prefix. Errors stay in full.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_source_v1(known_names: usize) -> usize {
+    execute_compact(CompactAbi::Source, known_names)
+}
+
+fn execute_compact(abi: CompactAbi, known_names: usize) -> usize {
+    let mut response = CompactResponse {
+        abi,
         known_names,
-        ..MathNames::default()
+        ..CompactResponse::default()
     };
-    if execute(Some(&mut names)) == 1 {
-        names.shared
+    if execute(Some(&mut response)) == 1 {
+        response.shared
     } else {
         0
     }
 }
 
-fn execute(mut math_names: Option<&mut MathNames>) -> u32 {
+fn execute(compact: Option<&mut CompactResponse>) -> u32 {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.binary.clear();
@@ -419,7 +434,11 @@ fn execute(mut math_names: Option<&mut MathNames>) -> u32 {
             return 0;
         }
         let bytes = source_input.as_ref().map(|upload| upload.bytes.as_slice());
-        let response = match dispatch(object, operation, &state, bytes, math_names.as_deref_mut()) {
+        let mut compact = compact.filter(|c| match c.abi {
+            CompactAbi::Math => matches!(operation, "renderMath" | "rasterizeMath"),
+            CompactAbi::Source => matches!(operation, "compilePdf" | "analyze"),
+        });
+        let response = match dispatch(object, operation, &state, bytes, compact.as_deref_mut()) {
             Ok((response, binary)) => {
                 state.binary = binary;
                 Ok(response)
@@ -435,7 +454,7 @@ fn execute(mut math_names: Option<&mut MathNames>) -> u32 {
             &mut state,
             response,
             binary_limit,
-            math_names.as_deref(),
+            compact.as_deref(),
         ))
     })
 }
@@ -703,7 +722,7 @@ fn dispatch(
     operation: &str,
     state: &State,
     source_input: Option<&[u8]>,
-    math_names: Option<&mut MathNames>,
+    compact: Option<&mut CompactResponse>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     if operation == "makeSourceFormat" {
         if state.source_format.is_some() {
@@ -827,12 +846,12 @@ fn dispatch(
         }
         "renderMath" => {
             known_fields(object, &["operation", "source", "options"])?;
-            render_request(source, object.get("options"), fonts, math_names)
+            render_request(source, object.get("options"), fonts, compact)
                 .map(|value| (value, Vec::new()))
         }
         "rasterizeMath" => {
             known_fields(object, &["operation", "source", "options"])?;
-            raster_request(source, object.get("options"), fonts, math_names)
+            raster_request(source, object.get("options"), fonts, compact)
         }
         "compilePdf" => {
             known_fields(
@@ -848,7 +867,7 @@ fn dispatch(
                     "font",
                 ],
             )?;
-            compile_request(source, object, fonts)
+            compile_request(source, object, fonts, compact)
         }
         "analyze" => {
             known_fields(object, &["operation", "source", "includeTokens", "lint"])?;
@@ -866,7 +885,12 @@ fn dispatch(
                 }
             }
             Ok((
-                analyze_request(source, bool_field(object, "includeTokens", false)?, lint)?,
+                analyze_request(
+                    source,
+                    bool_field(object, "includeTokens", false)?,
+                    lint,
+                    compact,
+                )?,
                 Vec::new(),
             ))
         }
@@ -929,28 +953,22 @@ impl<'a> RangeIndexes<'a> {
     }
 }
 
-fn map_json(map: &SourceMap) -> JsonResult<Object> {
-    map_json_with_expansions(map, true)
-}
-
 fn map_json_with_expansions(map: &SourceMap, include_expansions: bool) -> JsonResult<Object> {
-    map_json_with_indexes(map, include_expansions, &mut RangeIndexes::default())
+    map_json_with_indexes(map, include_expansions, &mut RangeIndexes::default(), None)
 }
 
 fn map_json_with_indexes<'a>(
     map: &'a SourceMap,
     include_expansions: bool,
     indexes: &mut RangeIndexes<'a>,
+    mut compact: Option<&mut CompactResponse>,
 ) -> JsonResult<Object> {
-    map_json_with_name_offset(map, include_expansions, 0, indexes)
-}
-
-fn map_json_with_name_offset<'a>(
-    map: &'a SourceMap,
-    include_expansions: bool,
-    name_offset: usize,
-    indexes: &mut RangeIndexes<'a>,
-) -> JsonResult<Object> {
+    let name_offset = if let Some(response) = compact.as_deref_mut() {
+        response.abbreviate(&map.names);
+        response.omitted_count()
+    } else {
+        0
+    };
     let origin = |point: Origin| {
         if include_expansions {
             origin_json(map, point)
@@ -1030,6 +1048,20 @@ fn map_json_with_name_offset<'a>(
             "expansions",
             if include_expansions {
                 array(map.expansions.iter().map(|trace| {
+                    if let Some(response) = compact.as_deref_mut()
+                        && matches!(response.abi, CompactAbi::Source)
+                    {
+                        let call = response.origin(map, trace.call)?;
+                        let definition = response.origin(map, trace.definition)?;
+                        return wire_record(
+                            Some(response),
+                            [
+                                ("call", WireField::Value(call)),
+                                ("definition", WireField::Value(definition)),
+                                ("name", WireField::Value(trace.name.into())),
+                            ],
+                        );
+                    }
                     record([
                         ("call", origin_json(map, trace.call)?),
                         ("definition", origin_json(map, trace.definition)?),
@@ -1267,13 +1299,89 @@ impl BootstrapNames {
 }
 
 #[derive(Default)]
-struct MathNames {
+enum CompactAbi {
+    #[default]
+    Math,
+    Source,
+}
+
+#[derive(Default)]
+struct CompactResponse {
+    abi: CompactAbi,
     known_names: usize,
     shared: usize,
     omitted_bytes: usize,
+    omitted_nodes: usize,
 }
 
-impl MathNames {
+enum WireField {
+    Value(Value),
+    Span(Span),
+    Absent,
+}
+
+fn wire_record<const N: usize>(
+    compact: Option<&mut CompactResponse>,
+    fields: [(&str, WireField); N],
+) -> JsonResult<Value> {
+    let Some(compact) = compact else {
+        let mut object = Object::new();
+        for (key, field) in fields {
+            let value = match field {
+                WireField::Value(value) => value,
+                WireField::Span(span) => span_json(span)?,
+                WireField::Absent => continue,
+            };
+            object.insert(owned_string(key)?, value)?;
+        }
+        return Ok(Value::Object(object));
+    };
+    let spans = fields
+        .iter()
+        .filter(|(_, field)| matches!(field, WireField::Span(_)))
+        .count();
+    let mut tuple = Vec::new();
+    tuple
+        .try_reserve_exact(N + spans)
+        .map_err(|_| allocation_error())?;
+    for (key, field) in fields {
+        match field {
+            WireField::Value(value) => tuple.push(value),
+            WireField::Span(span) => {
+                tuple.push(span.start.into());
+                tuple.push(span.end.into());
+                // The separator between offsets stays. Charge the object and both keys.
+                compact.omitted_bytes += r#"{"start":0,"end":0}"#.len() - "0,0".len();
+                compact.omitted_nodes += 3;
+            }
+            WireField::Absent => continue,
+        }
+        compact.omitted_bytes += key.len() + 3;
+        compact.omitted_nodes += 1;
+    }
+    Ok(Value::Array(tuple))
+}
+
+impl CompactResponse {
+    fn origin(&mut self, map: &SourceMap, point: Origin) -> JsonResult<Value> {
+        let (path, local) = match map.locate(point.span) {
+            Some((file, local)) => (
+                WireField::Value(string(&file.path)?),
+                WireField::Span(local),
+            ),
+            None => (WireField::Absent, WireField::Absent),
+        };
+        wire_record(
+            Some(self),
+            [
+                ("expansion", WireField::Value(point.expansion.into())),
+                ("span", WireField::Span(point.span)),
+                ("path", path),
+                ("localSpan", local),
+            ],
+        )
+    }
+
     fn omitted_count(&self) -> usize {
         if self.known_names == self.shared {
             self.shared
@@ -1293,7 +1401,9 @@ impl MathNames {
                 self.shared = prefix.names.len();
                 if self.omitted_count() != 0 {
                     // Keep the full JSON limit, including the comma before the first new name.
-                    self.omitted_bytes = prefix.json_bytes + usize::from(names.len() > self.shared);
+                    self.omitted_nodes += self.shared;
+                    self.omitted_bytes +=
+                        prefix.json_bytes + usize::from(names.len() > self.shared);
                 }
             }
         });
@@ -1304,16 +1414,9 @@ fn math_map_json(
     map: SourceMap,
     input_offset: usize,
     definitions: Vec<Value>,
-    math_names: Option<&mut MathNames>,
+    compact: Option<&mut CompactResponse>,
 ) -> JsonResult<Object> {
-    let name_offset = if let Some(names) = math_names {
-        names.abbreviate(&map.names);
-        names.omitted_count()
-    } else {
-        0
-    };
-    let mut source_map =
-        map_json_with_name_offset(&map, true, name_offset, &mut RangeIndexes::default())?;
+    let mut source_map = map_json_with_indexes(&map, true, &mut RangeIndexes::default(), compact)?;
     source_map.insert("inputOffset".into(), input_offset.into())?;
     source_map.insert("macroDefinitions".into(), Value::Array(definitions))?;
     Ok(source_map)
@@ -1323,7 +1426,7 @@ fn render_request(
     source: &str,
     options: Option<&Value>,
     fonts: &[StoredFont],
-    math_names: Option<&mut MathNames>,
+    compact: Option<&mut CompactResponse>,
 ) -> Result<Value, BridgeError> {
     let empty = Object::new();
     let options = match options {
@@ -1350,7 +1453,7 @@ fn render_request(
         None => render_math(&effective_source, options),
     }
     .map_err(|error| compile_error(&effective_source, error, input_offset))?;
-    let source_map = math_map_json(output.source_map, input_offset, definitions, math_names)?;
+    let source_map = math_map_json(output.source_map, input_offset, definitions, compact)?;
     Ok(record([
         ("ok", Value::Bool(true)),
         (
@@ -1371,7 +1474,7 @@ fn raster_request(
     source: &str,
     options: Option<&Value>,
     fonts: &[StoredFont],
-    math_names: Option<&mut MathNames>,
+    compact: Option<&mut CompactResponse>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     let empty = Object::new();
     let options = match options {
@@ -1435,7 +1538,7 @@ fn raster_request(
         None => render_math_raster(&effective_source, raster),
     }
     .map_err(|error| compile_error(&effective_source, error, input_offset))?;
-    let source_map = math_map_json(output.source_map, input_offset, definitions, math_names)?;
+    let source_map = math_map_json(output.source_map, input_offset, definitions, compact)?;
     Ok((
         record([
             ("ok", Value::Bool(true)),
@@ -1494,6 +1597,7 @@ fn project_error_with_expansions(
                 map,
                 include_expansions,
                 &mut indexes,
+                None,
             )?),
         )?;
         record([("ok", Value::Bool(false)), ("error", Value::Object(value))])
@@ -1538,6 +1642,7 @@ fn compile_request(
     source: &str,
     options: &Object,
     fonts: &[StoredFont],
+    compact: Option<&mut CompactResponse>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     let include_layout = bool_field(options, "includeLayout", false)?;
     let path = MemoryFiles::normalize_path(match options.get("path") {
@@ -1655,7 +1760,15 @@ fn compile_request(
         ("pageWidth", float(document.page_width)?),
         ("pageHeight", float(document.page_height)?),
         ("fontSize", float(document.font_size)?),
-        ("sourceMap", Value::Object(map_json(&document.source_map)?)),
+        (
+            "sourceMap",
+            Value::Object(map_json_with_indexes(
+                &document.source_map,
+                true,
+                &mut RangeIndexes::default(),
+                compact,
+            )?),
+        ),
     ])?;
     if include_layout {
         result.insert(
@@ -1772,7 +1885,12 @@ fn diagnostic_json(index: &LineIndex<'_>, diagnostic: &Diagnostic) -> JsonResult
     ])
 }
 
-fn analyze_request(source: &str, include_tokens: bool, lint: LintPolicy) -> JsonResult<Value> {
+fn analyze_request(
+    source: &str,
+    include_tokens: bool,
+    lint: LintPolicy,
+    mut compact: Option<&mut CompactResponse>,
+) -> JsonResult<Value> {
     let index = LineIndex::new(source);
     let mut tree = parse(source);
     lint.apply(&mut tree.diagnostics);
@@ -1788,26 +1906,30 @@ fn analyze_request(source: &str, include_tokens: bool, lint: LintPolicy) -> Json
                     NodeKind::Token(kind) => (format!("Token({kind:?})"), None),
                     kind => (format!("{kind:?}"), None),
                 };
-                let mut value = fields([
-                    ("kind", Value::String(kind)),
-                    ("span", span_json(node.span)?),
-                    ("parent", node.parent.into()),
-                    (
-                        "children",
-                        array(node.children.iter().map(|child| Ok((*child).into())))?,
-                    ),
-                    (
-                        "tokenRange",
-                        record([
-                            ("start", node.token_range.start.into()),
-                            ("end", node.token_range.end.into()),
-                        ])?,
-                    ),
-                ])?;
-                if let Some(name) = name {
-                    value.insert("name".into(), string(name)?)?;
-                }
-                Ok(Value::Object(value))
+                let children = array(node.children.iter().map(|child| Ok((*child).into())))?;
+                wire_record(
+                    compact.as_deref_mut(),
+                    [
+                        ("kind", WireField::Value(Value::String(kind))),
+                        ("span", WireField::Span(node.span)),
+                        ("parent", WireField::Value(node.parent.into())),
+                        ("children", WireField::Value(children)),
+                        (
+                            "tokenRange",
+                            WireField::Span(Span {
+                                start: node.token_range.start,
+                                end: node.token_range.end,
+                            }),
+                        ),
+                        (
+                            "name",
+                            match name {
+                                Some(name) => WireField::Value(string(name)?),
+                                None => WireField::Absent,
+                            },
+                        ),
+                    ],
+                )
             }))?,
         ),
         (
@@ -1837,10 +1959,14 @@ fn analyze_request(source: &str, include_tokens: bool, lint: LintPolicy) -> Json
         result.insert(
             "tokens".into(),
             array(tree.tokens.iter().map(|token| {
-                record([
-                    ("kind", Value::String(format!("{:?}", token.kind))),
-                    ("span", span_json(token.span)?),
-                ])
+                let kind = Value::String(format!("{:?}", token.kind));
+                wire_record(
+                    compact.as_deref_mut(),
+                    [
+                        ("kind", WireField::Value(kind)),
+                        ("span", WireField::Span(token.span)),
+                    ],
+                )
             }))?,
         )?;
     }
@@ -1851,6 +1977,88 @@ fn analyze_request(source: &str, include_tokens: bool, lint: LintPolicy) -> Json
 mod tests {
     use super::*;
 
+    fn assert_same_charge(full: &Value, compact: &Value, response: &CompactResponse) {
+        fn nodes(value: &Value) -> usize {
+            1 + match value {
+                Value::Array(values) => values.iter().map(nodes).sum::<usize>(),
+                Value::Object(object) => object.iter().map(|(_, value)| 1 + nodes(value)).sum(),
+                _ => 0,
+            }
+        }
+        let bytes = |value| {
+            latech_json::serialize(value, OutputLimit::default())
+                .unwrap()
+                .len()
+        };
+        assert!(bytes(compact) < bytes(full));
+        assert_eq!(bytes(compact) + response.omitted_bytes, bytes(full));
+        assert_eq!(nodes(compact) + response.omitted_nodes, nodes(full));
+        for (value, mode) in [(full, None), (compact, Some(response))] {
+            let at_limit = response_limit(bytes(full), mode);
+            latech_json::serialize(value, at_limit).unwrap();
+            let below = response_limit(bytes(full) - 1, mode);
+            assert_eq!(
+                latech_json::serialize(value, below).unwrap_err().kind,
+                JsonErrorKind::OutputLimit
+            );
+        }
+    }
+
+    #[test]
+    fn source_tuples_charge_full_analysis_with_named_environments_and_optional_tokens() {
+        let source = "\\begin{aé}😀\\label{a}\\cite{b}\\end{aé}\\ref{x}\r\n{";
+        for tokens in [false, true] {
+            let mut response = CompactResponse {
+                abi: CompactAbi::Source,
+                ..Default::default()
+            };
+            let full = analyze_request(source, tokens, LintPolicy::default(), None).unwrap();
+            let compact =
+                analyze_request(source, tokens, LintPolicy::default(), Some(&mut response))
+                    .unwrap();
+            assert_same_charge(&full, &compact, &response);
+        }
+    }
+
+    #[test]
+    fn source_tuples_charge_expansion_origins_with_and_without_name_reuse() {
+        let source =
+            r"\documentclass{article}\begin{document}\def\sample{abc}\sample\end{document}";
+        let options = Object::new();
+        let compile = |compact: Option<&mut CompactResponse>| {
+            compile_request(source, &options, &[], compact)
+                .ok()
+                .unwrap()
+                .0
+        };
+        let full = compile(None);
+        let mut response = CompactResponse {
+            abi: CompactAbi::Source,
+            ..Default::default()
+        };
+        assert_same_charge(&full, &compile(Some(&mut response)), &response);
+        assert!(response.shared > 0);
+        let mut reused = CompactResponse {
+            abi: CompactAbi::Source,
+            known_names: response.shared,
+            ..Default::default()
+        };
+        assert_same_charge(&full, &compile(Some(&mut reused)), &reused);
+        assert!(reused.omitted_bytes > response.omitted_bytes);
+
+        let map = SourceMap::default();
+        let point = Origin {
+            span: Span { start: 5, end: 9 },
+            expansion: None,
+        };
+        let mut unlocated = CompactResponse::default();
+        assert_same_charge(
+            &origin_json(&map, point).unwrap(),
+            &unlocated.origin(&map, point).unwrap(),
+            &unlocated,
+        );
+    }
+
     #[test]
     fn compact_math_map_charges_full_bytes_and_nodes_with_and_without_suffix() {
         let bootstrap = latech_core::TexEngine::new("").into_source_map().names;
@@ -1859,7 +2067,7 @@ mod tests {
             for id in 0..extra {
                 names.push(format!("é\"{id}"));
             }
-            let mut math = MathNames {
+            let mut math = CompactResponse {
                 known_names: bootstrap.len(),
                 ..Default::default()
             };
@@ -1891,7 +2099,7 @@ mod tests {
                     name.clone()
                 });
             }
-            let mut math = MathNames {
+            let mut math = CompactResponse {
                 known_names: bootstrap.len(),
                 ..Default::default()
             };

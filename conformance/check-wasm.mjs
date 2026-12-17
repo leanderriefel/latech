@@ -25,7 +25,7 @@ try {
   await mkdir(artifacts, { recursive: true });
   const wasm = await readFile(wasmPath);
   const module = await WebAssembly.compile(wasm);
-  const { createLatechMath, ParseError } = await import(pathToFileURL(bridgePath).href);
+  const { createLatechMath, LatechMath, ParseError } = await import(pathToFileURL(bridgePath).href);
   engine = await createLatechMath(module);
   const names = ['main.tex', 'probe.sty', 'generated.tex'];
   const originals = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(join(fixtures, name), 'utf8')])));
@@ -115,6 +115,38 @@ try {
         let invalid;
         try { engine.makeSourceFormat({ source }); } catch (error) { invalid = error; }
         check(invalid instanceof TypeError && /valid Unicode/.test(invalid.message), 'accepted an unpaired surrogate');
+      }
+    }
+    const exports = { ...new WebAssembly.Instance(module).exports };
+    if (typeof exports.latech_execute_source_v1 === 'function') {
+      delete exports.latech_execute_source_v1;
+      const legacy = new LatechMath({ exports });
+      try {
+        const original = JSON.stringify(legacy.compilePdf(originals['main.tex'], options));
+        check(JSON.stringify(document) === original, 'first compact PDF differs from the original ABI');
+        const copy = engine.compilePdf(originals['main.tex'], options);
+        check(JSON.stringify(copy) === original, 'reused names or expansion traces changed the PDF response');
+        copy.sourceMap.names.fill('changed by caller');
+        copy.sourceMap.expansions[0].call.span.start = -1;
+        copy.pdf.fill(0);
+        check(JSON.stringify(document) === original && JSON.stringify(engine.compilePdf(originals['main.tex'], options)) === original,
+          'caller mutation leaked across PDF responses');
+        let fullError;
+        try { legacy.compilePdf(failingSource, options); } catch (error) { fullError = error; }
+        check(failure.message === fullError.message && JSON.stringify(failure) === JSON.stringify(fullError),
+          'compact execution changed error provenance');
+        const source = '\\begin{test}😀é\\label{a}\\ref{a}\\cite{b,c}\\end{test}\r\n{';
+        for (const includeTokens of [false, true]) {
+          const expected = JSON.stringify(legacy.analyze(source, { includeTokens }));
+          const actual = engine.analyze(source, { includeTokens });
+          check(JSON.stringify(actual) === expected, 'compact analysis changed field order, ranges or symbols');
+          actual.nodes[0].children.length = 0;
+          actual.nodes[0].span.start = -1;
+          if (includeTokens) actual.tokens[0].span.end = -1;
+          check(JSON.stringify(engine.analyze(source, { includeTokens })) === expected, 'analysis arrays alias earlier results');
+        }
+      } finally {
+        legacy.dispose();
       }
     }
     return { code: failure.code, errorPath: failure.path, localSpan: failure.localSpan, previousPdfPreserved: true };
