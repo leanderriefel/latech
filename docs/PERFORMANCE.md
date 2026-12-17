@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Fast Math symbol/fence reuse and list dispatch fourth wave on 2026-12-17
+
+Fast Math now simplifies list dispatch, precomputes symbol/fence markup and
+reuses macro argument storage; the compiled module shrank 589 bytes. The
+accepted change is `ee1b9b0`, merged as `b5de060`.
+
+Warm paired Node measurements reduced median µs/call: ordinary 1.777→1.659
+(-7.2%, 39/45), browser corpus 1.831→1.694 (-7.4%, 39/45), long lists
+57.130→43.271 (-22.6%, 44/45), large expressions 87.733→78.204 (-10.6%,
+41/45), repeated macros 92.292→83.031 (-10.2%, 40/45) and error mix
+14.432→13.100 (-10.9%, 42/45); Chromium reductions were 4.9%, 4.7%, 17.2%,
+5.9%, 12.7% and 10.6% respectively. All 21,692 differential outcomes, 78,400
+exhaustive cases, 120,000 seeded fuzz results and 25,672 boundary results
+matched; Chromium matched all 630 workload entries and 160 normalized KaTeX
+0.19.1 comparisons; official Node ratios were 33.66× compact, 21.15× mixed and
+20.36× dense. TypeScript 5.1.6/5.9.3, strict Clippy, 278 workspace tests,
+native/WASM builds, smoke and 12 frontend contracts passed. `readList` remains
+23.3% of ordinary Node samples and string consumption ~30%; cold startup,
+short macro-heavy formulas, small tables and forced layout were inconclusive.
+
 ## LSP UTF-16 range reuse and diagnostics grouping on 2026-12-17
 
 LSP response construction now reuses UTF-16 positions across ordered ranges,
