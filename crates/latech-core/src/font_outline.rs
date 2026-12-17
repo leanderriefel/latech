@@ -1036,6 +1036,8 @@ struct Edge {
     y1: f32,
 }
 
+const WORK_LIMIT: &str = "native raster work limit exceeded";
+
 pub(crate) struct RasterBudget {
     remaining: usize,
 }
@@ -1045,11 +1047,17 @@ impl RasterBudget {
         Self { remaining: work }
     }
     pub(crate) fn charge(&mut self, work: usize) -> Result<(), String> {
-        self.remaining = self
-            .remaining
-            .checked_sub(work)
-            .ok_or("native raster work limit exceeded")?;
-        Ok(())
+        if self.spend(work) {
+            Ok(())
+        } else {
+            Err(WORK_LIMIT.into())
+        }
+    }
+    #[inline]
+    fn spend(&mut self, work: usize) -> bool {
+        let remaining = self.remaining.checked_sub(work);
+        self.remaining = remaining.unwrap_or(self.remaining);
+        remaining.is_some()
     }
 }
 
@@ -1528,41 +1536,40 @@ fn sort_work(len: usize) -> usize {
     len.saturating_mul(len.max(1).ilog2() as usize + 1)
 }
 
-impl Edge {
-    fn crossing(&self, y: f32) -> f32 {
-        self.x0 + (y - self.y0) * (self.x1 - self.x0) / (self.y1 - self.y0)
-    }
-}
-
+/// Adds one span and reports whether its pixels fit the work budget.
 #[inline]
 fn add_span(
-    coverage: &mut [f32],
+    coverage: &mut [[f32; 4]],
+    width: f32,
     start: f32,
     x: f32,
     weight: f32,
     budget: &mut RasterBudget,
-) -> Result<(), String> {
+) -> bool {
     let from = start.max(0.0);
-    let to = x.min(coverage.len() as f32);
+    let to = x.min(width);
     if to > from {
-        let first = from as u32 as usize;
+        let first = usize::from(from as u16);
         // For this positive, bounded endpoint the preceding float belongs
         // to the last covered pixel, even at an exact integer boundary.
-        let last = f32::from_bits(to.to_bits() - 1) as u32 as usize + 1;
-        budget.charge(last - first)?;
-        match &mut coverage[first..last] {
-            [only] => *only += (to - from) * weight,
-            [left, full @ .., right] => {
-                *left += (first as f32 + 1.0 - from) * weight;
-                for pixel in full {
-                    *pixel += weight;
-                }
-                *right += (to - (last - 1) as f32) * weight;
+        let last = usize::from(f32::from_bits(to.to_bits() - 1) as u16);
+        if !budget.spend(last + 1 - first) {
+            return false;
+        }
+        let left = (first as u32 & !3) as f32;
+        let mut lefts = [0.0, 1.0, 2.0, 3.0].map(|x: f32| left + x);
+        for block in &mut coverage[first / 4..=last / 4] {
+            for (pixel, left) in block.iter_mut().zip(&mut lefts) {
+                let right = *left + 1.0;
+                let a = if from > *left { from } else { *left };
+                let b = if to < right { to } else { right };
+                let covered = b - a;
+                *pixel += if covered > 0.0 { covered } else { 0.0 } * weight;
+                *left += 4.0;
             }
-            [] => {}
         }
     }
-    Ok(())
+    true
 }
 
 fn outline_coverage(
@@ -1587,11 +1594,80 @@ fn outline_coverage(
     )
 }
 
-struct RowEdge<'a, Group> {
-    edge: &'a Edge,
-    group: Group,
-    direction: i32,
+#[derive(Clone, Copy)]
+struct RowEdge<Group> {
+    x0: f32,
+    y0: f32,
+    dx: f32,
+    dy: f32,
+    /// Height of the lower endpoint, where the sweep drops the edge.
+    end: f32,
     x: f32,
+    direction: i32,
+    group: Group,
+}
+
+impl<Group> RowEdge<Group> {
+    fn new(edge: &Edge, group: Group) -> Self {
+        let dy = edge.y1 - edge.y0;
+        Self {
+            x0: edge.x0,
+            y0: edge.y0,
+            dx: edge.x1 - edge.x0,
+            dy,
+            end: edge.y0.max(edge.y1),
+            x: 0.0,
+            direction: if edge.y0 < edge.y1 { 1 } else { -1 },
+            group,
+        }
+    }
+
+    fn crossing(&self, y: f32) -> f32 {
+        self.x0 + (y - self.y0) * self.dx / self.dy
+    }
+}
+
+/// Rounds a nonnegative alpha to its nearest level, with ties upward. Adding
+/// 2^23 leaves the level in the low bits without a scalar integer conversion.
+#[inline]
+fn alpha_level(alpha: f32) -> u32 {
+    const UNIT: f32 = 8_388_608.0;
+    let alpha = if alpha < 255.0 { alpha } else { 255.0 };
+    let shifted = alpha + UNIT;
+    // That sum rounds ties to even, so lift the ones that went down.
+    let tie = u32::from(alpha - (shifted - UNIT) >= 0.5);
+    shifted.to_bits() - UNIT.to_bits() + tie
+}
+
+/// Distinct intervals of one pixel row between vertices and sample heights.
+/// Both inputs ascend, so the merge selects the next cut without branching.
+#[derive(Clone)]
+struct RowCuts<'a> {
+    low: f32,
+    last: f32,
+    samples: &'a [f32],
+    vertices: &'a [(f32, u32)],
+}
+
+impl Iterator for RowCuts<'_> {
+    type Item = (f32, f32);
+
+    #[inline]
+    fn next(&mut self) -> Option<(f32, f32)> {
+        while let Some(&offset) = self.samples.first() {
+            let sample = self.low + offset;
+            let vertex = self.vertices.first().map_or(f32::INFINITY, |v| v.0);
+            let at_vertex = vertex < sample;
+            self.vertices = &self.vertices[usize::from(at_vertex)..];
+            self.samples = &self.samples[usize::from(!at_vertex)..];
+            let above = self.last;
+            self.last = if at_vertex { vertex } else { sample };
+            if self.last != above {
+                return Some((above, self.last));
+            }
+        }
+        None
+    }
 }
 
 fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
@@ -1657,7 +1733,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         .ok_or("glyph raster scan work overflow")?;
     budget.charge(scan_work)?;
     result.rgba.resize(width * height * 4, 0);
-    let mut coverage = vec![0.0_f32; width];
+    let mut coverage = vec![[0.0_f32; 4]; width.div_ceil(4)];
     let mut touch_deltas = Vec::new();
     if ASSEMBLY {
         touch_deltas.resize(height, 0_isize);
@@ -1681,67 +1757,78 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     for (i, y) in sample_offsets.iter_mut().enumerate() {
         *y = (i + 1) as f32 / rows as f32;
     }
-    let mut cuts = Vec::with_capacity(rows + 1);
+    let [red, green, blue, opacity] = options.color;
+    let rgb = u32::from_le_bytes([red, green, blue, 0]);
+    let opacity = f32::from(opacity);
     let mut vertices = critical.as_slice();
     let mut changes = vertices;
     let mut next_change = f32::NEG_INFINITY;
     let mut crossing_work = 0;
 
     for (row, pixels) in result.rgba.chunks_exact_mut(width * 4).enumerate() {
-        coverage.fill(0.0);
+        coverage.fill([0.0; 4]);
         let low = origin[1] + row as f32;
-        // Both sample heights and vertices are ordered. Merge each vertex once.
+        let bottom = low + 1.0;
         while let Some((&(y, _), rest)) = vertices.split_first()
             && y <= low
         {
             vertices = rest;
         }
-
-        cuts.clear();
-        cuts.push(low);
-        for &offset in sample_offsets.iter() {
-            let y = low + offset;
-            while let Some((&(vertex, _), rest)) = vertices.split_first()
-                && vertex < y
-            {
-                cuts.push(vertex);
-                vertices = rest;
-            }
-            cuts.push(y);
-        }
-        budget.charge(sort_work(cuts.len()))?;
-        cuts.dedup();
+        let inner = vertices.iter().take_while(|v| v.0 < bottom).count();
+        let cuts = RowCuts {
+            low,
+            last: low,
+            samples: sample_offsets,
+            vertices: &vertices[..inner],
+        };
+        vertices = &vertices[inner..];
+        budget.charge(sort_work(1 + rows + inner))?;
         if ASSEMBLY {
             touching += touch_deltas[row];
-            budget.charge(
-                cuts.len()
-                    .saturating_sub(1)
-                    .saturating_mul(touching as usize),
-            )?;
+            budget.charge(cuts.clone().count().saturating_mul(touching as usize))?;
         }
 
-        for interval in cuts.windows(2) {
-            let y = (interval[0] + interval[1]) * 0.5;
-            let weight = (interval[1] - interval[0]) * rows as f32;
+        for (above, below) in cuts {
+            let y = (above + below) * 0.5;
+            let weight = (below - above) * rows as f32;
             // A midpoint can round onto a vertex. Process all starts through
             // the sampled height, skipping edges whose end was also reached.
             if next_change <= y {
-                row_edges.retain(|item| item.edge.y0 > y || item.edge.y1 > y);
+                // Contours usually continue past a vertex. Reusing the slot of
+                // the edge that ended keeps the list in crossing order.
+                let ended = |edges: &[RowEdge<Group>]| {
+                    edges
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .fold(
+                            edges.len(),
+                            |slot, (i, item)| {
+                                if item.end > y { slot } else { i }
+                            },
+                        )
+                };
+                let mut slot = ended(&row_edges);
                 while let Some((&(v, mut head), rest)) = changes.split_first()
                     && v <= y
                 {
                     while let Some(&(edge, group, next)) = pending.get(head as usize) {
-                        if edge.y0 > y || edge.y1 > y {
-                            row_edges.push(RowEdge {
-                                edge,
-                                group,
-                                direction: if edge.y0 < edge.y1 { 1 } else { -1 },
-                                x: 0.0,
-                            });
+                        let item = RowEdge::new(edge, group);
+                        if item.end > y {
+                            if let Some(old) = row_edges.get_mut(slot) {
+                                *old = item;
+                                slot = ended(&row_edges);
+                            } else {
+                                row_edges.push(item);
+                                slot += 1;
+                            }
                         }
                         head = next;
                     }
                     changes = rest;
+                }
+                if slot < row_edges.len() {
+                    row_edges.retain(|item| item.end > y);
                 }
                 next_change = changes.first().map(|v| v.0).unwrap_or(f32::INFINITY);
                 crossing_work = sort_work(row_edges.len());
@@ -1752,14 +1839,23 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
                 && let [a, b] = crossings
                 && a.direction != b.direction
             {
-                let x = a.edge.crossing(y) - origin[0];
-                let other = b.edge.crossing(y) - origin[0];
-                add_span(&mut coverage, x.min(other), x.max(other), weight, budget)?;
+                let x = a.crossing(y) - origin[0];
+                let other = b.crossing(y) - origin[0];
+                if !add_span(
+                    &mut coverage,
+                    width as u32 as f32,
+                    x.min(other),
+                    x.max(other),
+                    weight,
+                    budget,
+                ) {
+                    return Err(WORK_LIMIT.into());
+                }
                 continue;
             }
 
             for item in crossings.iter_mut() {
-                item.x = item.edge.crossing(y) - origin[0];
+                item.x = item.crossing(y) - origin[0];
             }
             // Intersections are finite. Equal x values (including signed
             // zeros) have no span between them, so ties need no ordering.
@@ -1777,8 +1873,17 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             let mut inside = false;
             let mut start = 0.0_f32;
             for item in crossings {
-                if inside {
-                    add_span(&mut coverage, start, item.x, weight, budget)?;
+                if inside
+                    && !add_span(
+                        &mut coverage,
+                        width as u32 as f32,
+                        start,
+                        item.x,
+                        weight,
+                        budget,
+                    )
+                {
+                    return Err(WORK_LIMIT.into());
                 }
                 inside = update_winding(item.group, item.direction);
                 start = item.x;
@@ -1787,11 +1892,12 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
                 return Err("unbalanced glyph raster winding".into());
             }
         }
-        for (pixel, value) in pixels.chunks_exact_mut(4).zip(&coverage) {
-            pixel[..3].copy_from_slice(&options.color[..3]);
-            let alpha = value / rows as f32 * f32::from(options.color[3]);
-            // Widen before adding half so the f32 just below a tie stays below it.
-            pixel[3] = (f64::from(alpha) + 0.5) as u8;
+        for (pixels, block) in pixels.chunks_mut(16).zip(&coverage) {
+            let mut packed = [[0; 4]; 4];
+            for (pixel, value) in packed.iter_mut().zip(block) {
+                *pixel = (rgb | alpha_level(value / rows as f32 * opacity) << 24).to_le_bytes();
+            }
+            pixels.copy_from_slice(&packed.as_flattened()[..pixels.len()]);
         }
     }
     Ok(())
