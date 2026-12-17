@@ -790,6 +790,14 @@ impl TexEngine<'_> {
 
     fn extra_name_argument(&mut self, origin: Origin) -> Result<String, CompileError> {
         let raw = self.scan_argument(origin, true)?;
+        self.extra_name_from_tokens(raw, origin)
+    }
+
+    fn extra_name_from_tokens(
+        &mut self,
+        raw: Rc<[TexToken]>,
+        origin: Origin,
+    ) -> Result<String, CompileError> {
         let expanded = self.expand_definition(raw.to_vec(), origin)?;
         let mut name = String::new();
         for token in expanded {
@@ -824,15 +832,6 @@ impl TexEngine<'_> {
 
     fn extra_newcounter(&mut self, origin: Origin) -> Result<(), CompileError> {
         let name = self.extra_name_argument(origin)?;
-        if let Some(token) = self.next_nonspace_raw()? {
-            if token.kind == TexTokenKind::Character('[', CatCode::Other) {
-                return Err(self.source_map.error(
-                    token.origin,
-                    "parent counter reset relationships are not yet supported",
-                ));
-            }
-            self.unread(token);
-        }
         let register_id = self.intern(&format!("c@{name}"));
         if self
             .bindings
@@ -916,7 +915,113 @@ impl TexEngine<'_> {
             })),
             true,
             origin,
+        )?;
+        if let Some(parent) = self.extra_optional_counter_parent(origin)? {
+            self.extra_counter_index(&parent, origin)?;
+            self.extra_register_counter_reset(&parent, &name, origin)?;
+        }
+        Ok(())
+    }
+
+    fn extra_optional_counter_parent(
+        &mut self,
+        origin: Origin,
+    ) -> Result<Option<String>, CompileError> {
+        let Some(first) = self.next_nonspace_raw()? else {
+            return Ok(None);
+        };
+        if !matches!(first.kind, TexTokenKind::Character('[', CatCode::Other)) {
+            self.unread(first);
+            return Ok(None);
+        }
+        let body = self.scan_delimited_argument(
+            origin,
+            &[TexTokenKind::Character(']', CatCode::Other)],
+            true,
+        )?;
+        self.extra_name_from_tokens(body, origin).map(Some)
+    }
+
+    fn extra_register_counter_reset(
+        &mut self,
+        parent: &str,
+        child: &str,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let reset_id = self.intern(&format!("latech@cl@{parent}"));
+        let child_id = self.intern(child);
+        let mut body = vec![BodyItem::Token(TexToken {
+            kind: TexTokenKind::Control(child_id),
+            origin,
+        })];
+        match self.bindings.get(&Key::Control(reset_id)) {
+            None | Some(Meaning::Undefined | Meaning::Primitive(Primitive::Relax)) => {}
+            Some(Meaning::Macro(existing)) => body.extend(existing.body.iter().copied()),
+            Some(_) => {
+                return Err(self.source_map.error(
+                    origin,
+                    format!("counter reset list for '{parent}' is not a macro"),
+                ));
+            }
+        }
+        self.assign_meaning(
+            Key::Control(reset_id),
+            Meaning::Macro(Rc::new(Macro {
+                protected: false,
+                outer: false,
+                params: 0,
+                used_parameters: 0,
+                parameter_chars: ['#'; 9],
+                optional_default: None,
+                prefix: Rc::from([]),
+                delimiters: Vec::new(),
+                long: false,
+                body: body.into(),
+                definition: origin,
+            })),
+            true,
+            origin,
         )
+    }
+
+    fn extra_reset_counter_children(
+        &mut self,
+        parent: &str,
+        origin: Origin,
+    ) -> Result<(), CompileError> {
+        let mut pending = vec![parent.to_owned()];
+        let mut seen: Vec<String> = Vec::new();
+        while let Some(name) = pending.pop() {
+            if seen.iter().any(|entry| entry == &name) {
+                continue;
+            }
+            seen.push(name.clone());
+            let reset_name = format!("latech@cl@{name}");
+            let Some(&reset_id) = self.name_ids.get(reset_name.as_str()) else {
+                continue;
+            };
+            let children: Vec<u32> = match self.bindings.get(&Key::Control(reset_id)) {
+                Some(Meaning::Macro(definition)) => definition
+                    .body
+                    .iter()
+                    .filter_map(|item| match item {
+                        BodyItem::Token(token) => match token.kind {
+                            TexTokenKind::Control(id) => Some(id),
+                            _ => None,
+                        },
+                        BodyItem::Parameter(_) => None,
+                    })
+                    .collect(),
+                _ => continue,
+            };
+            for child_id in children {
+                let child = self.name(child_id).to_owned();
+                let index = self.extra_counter_index(&child, origin)?;
+                self.assign_count_value(index, 0, true, origin)?;
+                pending.push(child);
+            }
+        }
+        Ok(())
     }
 
     fn extra_counter_assignment(
@@ -937,7 +1042,11 @@ impl TexEngine<'_> {
             self.count_value(index).checked_add(operand)
         };
         let value = self.extra_integer_range(value, origin)?;
-        self.assign_count_value(index, value, true, origin)
+        self.assign_count_value(index, value, true, origin)?;
+        if command == Command::Stepcounter {
+            self.extra_reset_counter_children(&name, origin)?;
+        }
+        Ok(())
     }
 
     fn extra_integer_argument(&mut self, origin: Origin) -> Result<i64, CompileError> {

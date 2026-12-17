@@ -75,7 +75,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Source pages | Source profiles build vertical pages, pack box 255, execute output groups and retain immutable shipouts; source PDF paints explicit Type1 bindings, while native article layout keeps its separate page model |
 | Adjustments and insertions | Ordinary/pre `\vadjust` migrates immediate material from lines, direct hboxes and display formulas; `\insert0`–`\insert254` uses per-class page accounting, winning-break snapshots, splitting, class-box extraction and held-node replay, including `\holdinginserts` |
 | Deferred output | Source profiles retain open/write/close nodes in lists and execute them in shipped-tree order; saved write tokens expand at shipout |
-| Counters | `\newcounter`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\value`, `\arabic`, `\roman`, `\Roman`, `\alph`, `\Alph`; parent-reset relationships explicitly unsupported |
+| Counters | `\newcounter`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\value`, `\arabic`, `\roman`, `\Roman`, `\alph`, `\Alph`; `\newcounter{name}[parent]` registers hierarchical resets, and `\stepcounter` resets all direct and nested children while `\setcounter` and `\addtocounter` preserve them |
 
 Assigning a nonzero `\lastskip` creates a fresh glue specification in Latech.
 This can emit an additional restore trace when e-TeX reuses the last node's
