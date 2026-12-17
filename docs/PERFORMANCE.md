@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Paragraph scan reduction and shared hyphenation fragments on 2026-12-17
+
+Paragraph processing removes redundant scans, passes hyphenation masks
+directly into reconstruction and shares immutable empty discretionary
+fragments without changing solver arithmetic or active-state selection. The
+accepted change is `0b2c47c`, merged as `1d8344e`.
+
+Eleven alternating pinned release pairs against frozen `a7f5e44` measured
+paragraph medians and allocation reductions: 42-page text 44.93→43.64 ms
+(11/11, -38.9% allocations), math/table 37.51→34.51 ms (10/11, -40.3%),
+thermal-ring 4.80→4.50 ms (10/11, -30.3%) and research-paper 0.92→0.93 ms
+(4/11, near noise). Candidate preparation improved in all 44 pairs and
+hyphenation reconstruction in 32/33. Full-build medians improved 478.13→
+458.41 ms on text and 422.72→408.54 ms on math/table with overlapping ranges,
+so end-to-end speedup is not established. All 190 workspace tests, formatting,
+strict Clippy and native/WASM releases passed; all 1,985 conformance outcomes,
+64 rendered PDF pages, AUX/source maps/streams and 634 differential paragraphs
+with failure/allocation tests matched. Remaining layout limiter is
+`next_raw` (20–34% of sampled cycles) and hyphenation within paragraphs.
+
 ## TFM metrics, scaling and font-name parsing on 2026-12-17
 
 TFM tables decode directly from byte slices, metric scaling uses exact integer
