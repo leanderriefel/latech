@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Glyph edge-start height indexing fifth wave on 2026-12-17
+
+Glyph rasterization now indexes edge starts by vertex height, reducing
+active-list scans while preserving coverage arithmetic and work charges. The
+accepted change is `a45e566`, merged as `e62342d`.
+
+Alternating pinned release pairs against `f9f5697` measured native RGBA
+103.61→88.33 ms (15/15, -15.50%), native PNG 146.59→132.59 ms (15/15, -9.02%),
+all bundled glyphs 120.45→95.89 ms (15/15, -21.38%), fractional glyphs
+69.60→49.75 ms (14/15, -26.24%), Type 1 35.49→33.17 ms (14/15, -7.07%),
+Node/WASM RGBA 144.86→133.82 ms (27/30, -7.44%), Node glyphs 148.33→139.89 ms
+(24/30, -6.35%) and Node fractional 97.16→89.66 ms (24/30, -7.55%); Node CFF
+was inconclusive (13/30, +1.31%). Native RGBA used 14.88% fewer cycles/9.27%
+fewer instructions (7/7 counters) and Node used 8.98%/6.87% fewer. All output
+hashes and 280,000 differential cases matched; formatting, strict Clippy, 289
+workspace tests, release WASM/TypeScript 5.8.3, 12 frontend contracts, smoke
+and bridge compatibility passed. Coverage/span filling remains 68.51% of
+native RGBA and 50.17% of Node samples; vertex bucket lookup now merits
+profiling.
+
 ## Native math row storage and SVG transform reuse fifth wave on 2026-12-17
 
 Math layout now reserves row storage and avoids discarded number/operator
