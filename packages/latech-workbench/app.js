@@ -422,7 +422,7 @@ async function editorDiagnostics(result, id) {
     const source = project.files.get(path);
     let summary = referenceSummaries.get(path);
     if (summary?.source !== source) {
-      const file = path === project.active ? result : await request("analyze", {source, path}).catch(() => null);
+      const file = path === project.active ? result : await request("analyze", {source, path, includeNodes: false}).catch(() => null);
       if (id !== analysisRequest) return diagnostics;
       if (!file) continue;
       summary = referenceSummary(source, file);
@@ -450,7 +450,7 @@ function scheduleAnalysis() {
   clearTimeout(analysisTimer);
   analysisTimer = setTimeout(async () => {
     try {
-      const result = await request("analyze", {source, path});
+      const result = await request("analyze", {source, path, includeNodes: false});
       if (analysisRequest !== id || project !== current) return;
       const diagnostics = await editorDiagnostics(result, id);
       if (analysisRequest !== id || project !== current) return;

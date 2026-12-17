@@ -85,7 +85,7 @@ function readJob(message) {
     checkPath(request.format.path, checkPath(path, MAX_PROJECT_BYTES));
     return { type: message.type, path, request };
   }
-  const { type, source, path = "main.tex", files, displayMode } = message;
+  const { type, source, path = "main.tex", files, displayMode, includeNodes } = message;
   if (!["analyze", "compile", "math"].includes(type)) {
     throw new RequestError("request", "Unknown engine request type");
   }
@@ -94,6 +94,9 @@ function readJob(message) {
   }
   if (displayMode !== undefined && typeof displayMode !== "boolean") {
     throw new RequestError("request", "displayMode must be a boolean");
+  }
+  if (includeNodes !== undefined && typeof includeNodes !== "boolean") {
+    throw new RequestError("request", "includeNodes must be a boolean");
   }
   let remaining = checkPath(path, remainingBytes(source, MAX_PROJECT_BYTES));
   if (files !== undefined) {
@@ -111,7 +114,7 @@ function readJob(message) {
       remaining = remainingBytes(files[filePath], checkPath(filePath, remaining));
     }
   }
-  return { type, source, path, files, displayMode };
+  return { type, source, path, files, displayMode, includeNodes };
 }
 
 function warnings(sourceMap, path) {
@@ -127,7 +130,7 @@ function supportsSourcePdf(engine) {
   return engine.supportsSourcePdf === true && typeof engine.compileSourcePdf === "function";
 }
 
-async function runJob(loaded, { type, source, path, files, displayMode, request, format, formatId }) {
+async function runJob(loaded, { type, source, path, files, displayMode, includeNodes, request, format, formatId }) {
   const { engine, retained } = loaded;
   if (type === "probe") {
     return {
@@ -212,7 +215,10 @@ async function runJob(loaded, { type, source, path, files, displayMode, request,
   if (type === "analyze") {
     const result = engine.analyze(source);
     const diagnostics = result.diagnostics.map((diagnostic) => ({ ...diagnostic, path }));
-    return { ...result, path, diagnostics, backend: ready };
+    if (includeNodes !== false) return { ...result, path, diagnostics, backend: ready };
+    const { nodes, ...summary } = result;
+    const symbols = result.symbols.map((symbol) => ({ ...symbol, scopeKind: nodes[symbol.scope]?.kind }));
+    return { ...summary, symbols, path, diagnostics, backend: ready };
   }
   const result = type === "compile"
     ? engine.compilePdf(source, { path, files })

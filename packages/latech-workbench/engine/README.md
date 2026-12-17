@@ -7,7 +7,7 @@ the worker and reject outstanding requests.
 | Request type | Input | Result |
 | --- | --- | --- |
 | `probe` | None | Backend status and the capabilities `supportsSourcePdf`, `supportsSourceFormatHandles`, and `supportsSourceFormatCapture`. |
-| `analyze` | `source`, optional `path` | Raw source analysis with symbols, syntax nodes, and editor diagnostics. This operation scans the active buffer using ordinary LaTeX categories. |
+| `analyze` | `source`, optional `path` and `includeNodes` | Raw source analysis with symbols, syntax nodes, and editor diagnostics. This operation scans the active buffer using ordinary LaTeX categories. Set `includeNodes` to `false` to leave out the syntax nodes and receive the kind of each symbol's enclosing node as `scopeKind`. |
 | `compile` | `source`, optional `path` and `files` | `pdf` as a transferred `Uint8Array`, page dimensions and count, compiler diagnostics, and the native `sourceMap` from the compatibility compiler. |
 | `compile-source` | The adapter's `SourcePdfRequest` with an explicit saved Latech format and its virtual project resources | Transferred PDF, page metadata, input mode, diagnostics, native source map, and the format path and render backend in `profile`. |
 | `make-source-format` | The adapter's `SourceFormatRequest` with initialization source and virtual dependencies | `CompiledSourceFormat` with transferred `.ltf` bytes, path, input mode, token count, and source map. |
@@ -20,7 +20,7 @@ once and reuses the successful instance. The worker retries a failed WASM
 fetch or instantiation on the next job and replaces an instance after an
 unexpected execution failure.
 
-The direct worker API accepts `{ id, type, source, path?, files?, displayMode? }`
+The direct worker API accepts `{ id, type, source, path?, files?, displayMode?, includeNodes? }`
 for compatibility compilation, analysis, and math. Send `{ id, type: "probe" }`
 for capabilities. Send `{ id, type: "make-source-format", request }` for initialization
 or `{ id, type: "compile-source", request }` for source-format compilation.

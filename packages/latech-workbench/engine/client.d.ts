@@ -10,6 +10,8 @@ import type {
   SourceMap,
   SourcePdfJob,
   SourcePdfRequest,
+  SymbolOccurrence,
+  SyntaxNode,
 } from "../../latech-math/dist/index.js";
 
 export type { SourcePdfRequest } from "../../latech-math/dist/index.js";
@@ -47,6 +49,9 @@ interface EditorInput {
 }
 
 export type AnalysisResult = Omit<Analysis, "diagnostics"> & LocatedResult;
+export interface SymbolAnalysisResult extends Omit<AnalysisResult, "nodes" | "symbols"> {
+  symbols: (SymbolOccurrence & { scopeKind: SyntaxNode["kind"] | undefined })[];
+}
 export type CompileResult = CompiledPdf & LocatedResult;
 export type MathResult = RenderedMath & LocatedResult;
 
@@ -77,7 +82,8 @@ export class EngineRequestError extends Error {
 
 export interface EngineClient {
   request(type: "probe"): Promise<EngineProbe>;
-  request(type: "analyze", input: EditorInput): Promise<AnalysisResult>;
+  request(type: "analyze", input: EditorInput & { includeNodes: false }): Promise<SymbolAnalysisResult>;
+  request(type: "analyze", input: EditorInput & { includeNodes?: true }): Promise<AnalysisResult>;
   request(type: "compile", input: EditorInput & { files?: Readonly<Record<string, string>> }): Promise<CompileResult>;
   request(type: "compile-source", input: SourcePdfRequest): Promise<SourceCompileResult>;
   request(type: "make-source-format", input: SourceFormatRequest): Promise<CompiledSourceFormat>;
