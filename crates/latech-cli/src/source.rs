@@ -383,6 +383,15 @@ impl Config {
     }
 }
 
+/// Output that needs the engine, kept while the next pass's inputs are checked.
+enum Prerendered<'a> {
+    Dvi(Result<Vec<u8>, latech_core::CompileError>),
+    Pdf(
+        &'a SourcePaintOptions,
+        Result<latech_pdf::SourceRenderData, latech_core::CompileError>,
+    ),
+}
+
 struct Initialized {
     // Prepared moves through the scoped tree loader on the main thread.
     format: Box<latech_core::TexFormat>,
@@ -653,7 +662,8 @@ fn run_job(
     // This literal only schedules a checkpoint. Its category codes and meaning
     // are still decided by TeX, including when it occurs in a comment or macro.
     const BEGIN: &[u8] = br"\begin{document}";
-    let capture_at = (config.build && initialized.is_some() && config.interaction.is_none())
+    let replayable = config.build && initialized.is_some() && config.interaction.is_none();
+    let capture_at = replayable
         .then(|| {
             source
                 .text
@@ -674,17 +684,18 @@ fn run_job(
             started.elapsed().as_secs_f64() * 1000.
         );
     }
+    let mut resume = preamble.is_some();
+    let mut started = timings.then(std::time::Instant::now);
     loop {
         number += 1;
         let provider = next_pass.as_mut().unwrap_or(&mut files);
-        let started = timings.then(std::time::Instant::now);
         let journal = InputJournal::default();
+        // The persistent cache records every executed pass.
+        let caching = cache.is_some();
         // An auxiliary input can first appear on pass two. On a mismatch,
         // record the fresh execution so the next pass can use its state.
         let checkpoint = capture_at.filter(|_| number == 1 || preamble.is_some());
-        let resume = preamble
-            .as_ref()
-            .is_some_and(|(_, inputs)| number == 1 || inputs.matches(provider));
+        let recorded = !resume && (checkpoint.is_some() || (replayable && number == 1));
         let trace = Cache::trace(cache.as_ref(), resume);
         let mut observed;
         let input: &mut dyn latech_core::InputProvider = if cache.is_some() {
@@ -704,7 +715,7 @@ fn run_job(
             state.resume(input)
         } else {
             drop(preamble.take());
-            let input: &mut dyn latech_core::InputProvider = if checkpoint.is_some() {
+            let input: &mut dyn latech_core::InputProvider = if recorded {
                 recording = journal.record(input);
                 &mut recording
             } else {
@@ -746,17 +757,17 @@ fn run_job(
                     if let Some(cache) = &mut cache {
                         cache.checkpoint(&trace);
                     }
-                    let inputs = journal.finish();
-                    let state = inputs.as_ref().and_then(|_| point.capture());
+                    let active = journal.is_active();
+                    let state = active.then(|| point.capture()).flatten();
                     if let Some(started) = started {
                         eprintln!(
-                            "Pass {number} preamble after {:.2} ms (state {}, inputs {})",
+                            "Pass {number} preamble after {:.2} ms (state {}, inputs {active})",
                             started.elapsed().as_secs_f64() * 1000.,
                             state.is_some(),
-                            inputs.is_some()
                         );
                     }
-                    preamble = state.zip(inputs);
+                    // Without a snapshot, the journal still covers the whole pass.
+                    preamble = state.and_then(|state| Some((state, journal.checkpoint()?)));
                 });
             }
             engine
@@ -783,7 +794,8 @@ fn run_job(
                 super::report_project_diagnostics(&init.map, None);
             }
         }
-        if let Some(passes) = &mut passes {
+        let mut stable = true;
+        if let Some(passes) = &passes {
             if job.diagnostics != 0 {
                 drop(engine);
                 config.diagnostics(provider, &job.map, None);
@@ -792,47 +804,83 @@ fn run_job(
                 )
                 .into());
             }
-            let effective = passes.effective(&job.map.generated_files);
-            job.map.generated_files = effective;
-            if !passes.stable(number, &job.map.generated_files)? {
-                drop(engine);
-                let initialization = include_initialization(&mut job.map, initialized.as_ref());
-                if let Some(entry) = &mut cache
-                    && (!repeatable || entry.intermediate(trace, &job.map, timestamp).is_none())
-                {
-                    cache = None;
-                }
-                next_pass =
-                    Some(passes.advance(&files, &mut job.map, &config.output, initialization)?);
-                continue;
+            job.map.generated_files = passes.effective(&job.map.generated_files);
+            stable = passes.stable(number, &job.map.generated_files)?;
+        }
+        let remaining = if !stable && repeatable && recorded && !caching {
+            journal
+                .remaining()
+                .filter(|inputs| inputs.may_match(&job.map.generated_files))
+        } else {
+            None
+        };
+        let mut render_started = timings.then(std::time::Instant::now);
+        let mut prepared = (stable || remaining.is_some()).then(|| match &config.target {
+            Target::Dvi => Prerendered::Dvi(job.render_dvi(&engine)),
+            Target::Pdf(paint) => Prerendered::Pdf(paint, job.prepare_render_data(&engine)),
+        });
+        drop(engine);
+        if !stable && let Some(passes) = &mut passes {
+            let binary_sources = job.map.binary_sources.len();
+            let initialization = include_initialization(&mut job.map, initialized.as_ref());
+            if let Some(entry) = &mut cache
+                && (!repeatable || entry.intermediate(&trace, &job.map, timestamp).is_none())
+            {
+                cache = None;
             }
+            let mut next = passes.advance(&files, &mut job.map, &config.output, initialization)?;
+            started = timings.then(std::time::Instant::now);
+            resume = preamble
+                .as_ref()
+                .is_some_and(|(_, inputs)| inputs.matches(&mut next));
+            // TeX is deterministic given these answers, the job clock and the
+            // explicit random seed. Equal answers make the next pass this one.
+            let repeated = (resume || preamble.is_none())
+                && remaining.is_some_and(|inputs| inputs.matches(&mut next));
+            next_pass = Some(next);
+            if repeated {
+                number += 1;
+                job.map.binary_sources.truncate(binary_sources);
+                job.map.generated_files = passes.effective(&[]);
+                render_started = timings.then(std::time::Instant::now);
+                if let Some(started) = started {
+                    eprintln!(
+                        "Pass {number} repeats pass {}, inputs validated in {:.2} ms",
+                        number - 1,
+                        started.elapsed().as_secs_f64() * 1000.
+                    );
+                }
+            } else {
+                prepared = None;
+            }
+        }
+        let Some(prepared) = prepared else {
+            continue;
+        };
+        let provider = next_pass.as_mut().unwrap_or(&mut files);
+        if let Some(passes) = &passes {
             passes.report()?;
         }
-        let render_started = timings.then(std::time::Instant::now);
-        let (bytes, font_summary) = match &config.target {
-            Target::Dvi => {
-                let dvi = match job.render_dvi(&engine) {
+        let (bytes, font_summary) = match prepared {
+            Prerendered::Dvi(dvi) => {
+                let dvi = match dvi {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        drop(engine);
                         config.diagnostics(provider, &job.map, Some(&error));
                         return Ok(ExitCode::FAILURE);
                     }
                 };
-                drop(engine);
                 config.diagnostics(provider, &job.map, None);
                 (dvi, String::new())
             }
-            Target::Pdf(paint) => {
-                let render_data = match job.prepare_render_data(&engine) {
+            Prerendered::Pdf(paint, render_data) => {
+                let render_data = match render_data {
                     Ok(data) => data,
                     Err(error) => {
-                        drop(engine);
                         config.diagnostics(provider, &job.map, Some(&error));
                         return Ok(ExitCode::FAILURE);
                     }
                 };
-                drop(engine);
                 if cache.is_none() {
                     drop(preamble.take());
                 }

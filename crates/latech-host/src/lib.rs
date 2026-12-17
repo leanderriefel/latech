@@ -17,7 +17,7 @@ pub mod bibtex;
 mod input_journal;
 mod publication;
 mod texmf;
-pub use input_journal::{InputJournal, PrefixInputs, Recording};
+pub use input_journal::{InputJournal, PrefixInputs, Recording, RemainingInputs};
 pub use publication::{
     BuildInputs, PrimaryOutput, PublicationError, ValidatedOutputs, validate_outputs,
     validate_outputs_with_initialization, write_output,

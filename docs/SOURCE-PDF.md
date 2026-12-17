@@ -80,9 +80,21 @@ updates only the current pass. Deferred form references share one result
 per pass, including when a box is copied. The token budget includes work
 done before the snapshot. `source-pdf --rerun` runs each pass in full.
 
+If auxiliary files from an earlier run are already up to date, the second
+pass of a build would repeat the first. Latech detects this by checking all
+input requests of the first pass, in order, against the files it produced
+and the current disk state. When every answer is the same, it renders the
+first pass and counts the repeated one, so messages and `--max-passes` work
+as before. It runs the second pass if any answer differs, if the document
+reads the automatic random seed, if the persistent build cache is enabled, or
+if the record exceeds the limits above. `latech build` keeps its own auxiliary
+files in memory. A project directory without existing auxiliary files needs
+at least two executions.
+
 Set `LATECH_TIMINGS=1` to see setup, pass, rendering and publication
 times on stderr. A "validated preamble inputs" line means the pass reused
-a snapshot. The preamble and validation times are part of the pass time.
+a snapshot. A "repeats pass" line means it was not executed. The preamble
+and validation times are part of the pass time.
 The total includes intermediate work such as BibTeX and excludes process
 startup and shutdown.
 

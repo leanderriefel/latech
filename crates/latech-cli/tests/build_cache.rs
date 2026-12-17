@@ -700,3 +700,101 @@ fn auxiliary_history_checks_clock_reads_from_every_pass() {
     }
     project.hit();
 }
+
+const READ_AUX: &str = r"\openin0=main.aux
+\ifeof0 \message{Warning: no auxiliary file}\else \closein0 \input main.aux \fi
+\closein0";
+const DEFINE: &str = r"\immediate\openout1=main.aux
+\immediate\write1{\string\def\string\answer{1}}
+\immediate\closeout1";
+
+impl Project {
+    /// Run the default build twice, once with timings to count executed passes.
+    fn passes(&self, args: &[&str]) -> (Output, Vec<u8>, usize) {
+        let pdf = self.0.join("main.pdf");
+        let _ = fs::remove_file(&pdf);
+        let output = self.build().args(args).output().unwrap();
+        let bytes = fs::read(pdf).unwrap_or_default();
+        let timed = self
+            .build()
+            .env("LATECH_TIMINGS", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, timed.stdout);
+        let log = String::from_utf8_lossy(&timed.stderr).into_owned();
+        (output, bytes, log.matches(" execution in ").count())
+    }
+}
+
+#[test]
+fn a_repeated_pass_runs_once_and_publishes_the_same_result() {
+    for prefix in [
+        "",
+        "\\catcode35=6 \\def\\begin#1{}\\input included.tex\n\\begin{document}",
+        // An open stream prevents a snapshot, so the journal covers the pass.
+        "\\catcode35=6 \\def\\begin#1{}\\openin3=included.tex\n\\begin{document}",
+    ] {
+        let p = Project::new();
+        p.write("included.tex", r"\message{Warning: included}");
+        p.document(&format!("{prefix}\n{READ_AUX}\n{DEFINE}"));
+        let (clean, pdf, executed) = p.passes(&["--verbose"]);
+        assert!(clean.status.success());
+        assert_eq!(executed, 2, "{prefix}");
+        p.write("main.aux", "\\def\\answer{1}\n");
+        for args in [
+            &["--verbose"][..],
+            &["--verbose", "--max-passes", "2"],
+            &["--verbose", "--max-tokens", "100000"],
+        ] {
+            let (warm, bytes, executed) = p.passes(args);
+            assert_eq!(executed, 1, "{prefix} {args:?}");
+            assert_eq!(clean.stdout, warm.stdout);
+            assert_eq!(pdf, bytes);
+            assert!(
+                String::from_utf8_lossy(&warm.stdout)
+                    .contains("Auxiliary files stable after 2 passes.")
+            );
+        }
+        assert_eq!(
+            fs::read(p.0.join("main.aux")).unwrap(),
+            b"\\def\\answer{1}\n"
+        );
+    }
+}
+
+#[test]
+fn a_pass_runs_again_unless_its_inputs_and_state_repeat() {
+    let p = Project::new();
+    p.write("main.aux", "\\def\\answer{1}\n");
+    let document = format!("{READ_AUX}\n{DEFINE}");
+    p.document(&document);
+    assert_eq!(p.passes(&[]).2, 1);
+
+    for input in [
+        r"\message{\the\randomseed}\setrandomseed 4",
+        r"\message{\uniformdeviate100}",
+    ] {
+        p.document(&format!("{input}\n{document}"));
+        assert_eq!(p.passes(&[]).2, 2, "{input}");
+    }
+    p.document(&format!(
+        "\\setrandomseed 4 \\message{{\\uniformdeviate100 \\pdfcreationdate}}\n{document}"
+    ));
+    assert_eq!(p.passes(&[]).2, 1);
+
+    // The second pass sees the first pass's file in place of a size or absence.
+    p.document(&format!(
+        "\\message{{\\pdffilesize{{other.aux}}}}\n{document}\n\\immediate\\openout2=other.aux \\immediate\\closeout2"
+    ));
+    assert_eq!(p.passes(&[]).2, 2);
+
+    p.document(&document);
+    p.write("main.aux", "\\def\\answer{2}\n");
+    assert_eq!(p.passes(&[]).2, 2);
+
+    p.write("main.aux", "\\def\\answer{1}\n");
+    p.document(&format!("{document}\n\\undefined"));
+    let (failed, pdf, _) = p.passes(&[]);
+    assert!(!failed.status.success() && pdf.is_empty());
+}

@@ -183,7 +183,7 @@ impl Cache {
 
     pub fn intermediate(
         &mut self,
-        trace: Trace,
+        trace: &Trace,
         map: &SourceMap,
         timestamp: Timestamp,
     ) -> Option<()> {
@@ -191,7 +191,7 @@ impl Cache {
             self.dependency
                 .map_or(timestamp, |old| old.combine(timestamp)),
         );
-        self.history.bytes(&trace.0.into_inner()?.data.0)?;
+        self.history.bytes(&trace.0.borrow().as_ref()?.data.0)?;
         write_files(&mut self.history, &map.generated_files)?;
         write_protections(&mut self.history, map)
     }

@@ -1,22 +1,30 @@
-//! Recheck a TeX prefix against the next pass's host, including failed lookups.
+//! Recheck a TeX pass against the next pass's host, including failed lookups.
 
 use super::LocalFiles;
 use latech_core::{
-    BinaryFileInfo, BinaryInputSource, InputProvider, InputSnapshot, InputSource, JobClock,
+    BinaryFileInfo, BinaryInputSource, GeneratedFile, InputProvider, InputSnapshot, InputSource,
+    JobClock,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, path::Path, rc::Rc};
 
 const MAX_REQUESTS: usize = 16_384;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
-/// A single recording. Stop at the checkpoint while the engine still borrows its provider.
-pub struct InputJournal(Cell<Option<PrefixInputs>>);
+/// A recording of one pass. A checkpoint can split off the prefix while the
+/// engine still borrows its provider. Both parts share one budget.
+pub struct InputJournal(Cell<Option<Log>>);
 
-/// Ordered host observations for a single job with an unchanged main input and format.
-pub struct PrefixInputs {
+struct Log {
     requests: Vec<Request>,
+    split: usize,
     bytes: usize,
 }
+
+/// Ordered host observations for a single job with an unchanged main input and format.
+pub struct PrefixInputs(Vec<Request>);
+
+/// Observations after the checkpoint, or from the whole pass without one.
+pub struct RemainingInputs(Vec<Request>);
 
 pub struct Recording<'a> {
     provider: &'a mut dyn InputProvider,
@@ -47,8 +55,9 @@ enum Probe {
 
 impl Default for InputJournal {
     fn default() -> Self {
-        Self(Cell::new(Some(PrefixInputs {
+        Self(Cell::new(Some(Log {
             requests: Vec::new(),
+            split: 0,
             bytes: 0,
         })))
     }
@@ -62,14 +71,37 @@ impl InputJournal {
         }
     }
 
-    /// An error or an exceeded budget discards the entire journal without changing execution.
+    /// Split off the observations so far and keep recording.
+    /// An error or an exceeded budget discards the journal without changing execution.
+    pub fn checkpoint(&self) -> Option<PrefixInputs> {
+        let mut log = self.0.take()?;
+        let requests = std::mem::take(&mut log.requests);
+        log.split += requests.len();
+        self.0.set(Some(log));
+        Some(PrefixInputs(requests))
+    }
+
+    /// Whether every observation so far fits the journal.
+    pub fn is_active(&self) -> bool {
+        let log = self.0.take();
+        let active = log.is_some();
+        self.0.set(log);
+        active
+    }
+
+    /// End a recording whose observations all belong to the prefix.
     pub fn finish(&self) -> Option<PrefixInputs> {
-        self.0.take()
+        Some(PrefixInputs(self.0.take()?.requests))
+    }
+
+    /// End the recording with the observations since the last checkpoint.
+    pub fn remaining(&self) -> Option<RemainingInputs> {
+        Some(RemainingInputs(self.0.take()?.requests))
     }
 
     fn observe(&self, parent: &str, name: &str, probe: impl FnOnce() -> Option<Probe>) {
         let Some(mut log) = self.0.take() else { return };
-        if log.requests.len() == MAX_REQUESTS {
+        if log.split + log.requests.len() == MAX_REQUESTS {
             return;
         }
         let Some(probe) = probe() else { return };
@@ -115,19 +147,54 @@ impl PrefixInputs {
         if !provider.cache.is_empty() || !provider.binary_cache.is_empty() {
             return false;
         }
-        let mut next = provider.clone();
-        if !self.replay(&mut next) {
-            return false;
-        }
-        *provider = next;
-        true
+        commit(&self.0, provider)
+    }
+}
+
+impl RemainingInputs {
+    /// Reject a pass whose own outputs visibly replace what it read, such as a
+    /// missing or stale AUX, without touching the host. Acceptance is only a
+    /// hint. `matches` still decides.
+    pub fn may_match(&self, outputs: &[GeneratedFile]) -> bool {
+        !self.0.iter().any(|request| {
+            let (path, bytes) = match &request.probe {
+                Probe::TryLoad(old) => (
+                    old.as_ref().map(|s| s.path.as_str()),
+                    old.as_ref().map(|s| s.text.as_bytes()),
+                ),
+                Probe::Source(old) | Probe::ReadStream(old) => (
+                    old.as_ref().map(|s| s.path.as_str()),
+                    old.as_ref().map(|s| s.text.as_bytes()),
+                ),
+                _ => return false,
+            };
+            outputs.iter().any(|file| match path {
+                Some(path) => file.path == path && Some(file.text.as_bytes()) != bytes,
+                None => Path::new(&file.path).file_name() == Path::new(&*request.name).file_name(),
+            })
+        })
     }
 
-    fn replay(&self, files: &mut dyn InputProvider) -> bool {
-        self.requests
-            .iter()
-            .all(|request| request.probe.matches(files, &request.parent, &request.name))
+    /// Continue on a provider that already matched the prefix. Success leaves
+    /// it as a repeated execution would. Failure leaves it at the prefix.
+    pub fn matches(&self, provider: &mut LocalFiles) -> bool {
+        commit(&self.0, provider)
     }
+}
+
+fn commit(requests: &[Request], provider: &mut LocalFiles) -> bool {
+    let mut next = provider.clone();
+    let matched = replay(requests, &mut next);
+    if matched {
+        *provider = next;
+    }
+    matched
+}
+
+fn replay(requests: &[Request], files: &mut dyn InputProvider) -> bool {
+    requests
+        .iter()
+        .all(|request| request.probe.matches(files, &request.parent, &request.name))
 }
 
 impl Probe {
@@ -281,6 +348,90 @@ fn replay_stops_at_the_first_error_even_on_a_repeated_lookup() {
         seen: Vec::new(),
         fail_at: 3,
     };
-    assert!(!inputs.replay(&mut next));
+    assert!(!replay(&inputs.0, &mut next));
     assert_eq!(next.seen, ["a", "b", "a"]);
+}
+
+#[test]
+fn a_checkpoint_keeps_one_request_budget_and_survives_a_later_overflow() {
+    struct Files;
+    impl InputProvider for Files {
+        fn load(&mut self, _: &str, name: &str) -> Result<InputSource, String> {
+            Err(name.to_owned())
+        }
+    }
+
+    for (after, complete) in [(MAX_REQUESTS - 1, true), (MAX_REQUESTS, false)] {
+        let journal = InputJournal::default();
+        let mut files = Files;
+        let recording = journal.record(&mut files);
+        recording.same_output_identity("a", "a");
+        let prefix = journal.checkpoint().unwrap();
+        for _ in 0..after {
+            recording.same_output_identity("a", "b");
+        }
+        assert_eq!(prefix.0.len(), 1);
+        assert_eq!(
+            journal.remaining().map(|rest| rest.0.len()),
+            complete.then_some(after)
+        );
+    }
+
+    let journal = InputJournal::default();
+    let mut files = Files;
+    let mut recording = journal.record(&mut files);
+    assert!(journal.checkpoint().is_some());
+    recording.load("main", "missing").unwrap_err();
+    assert!(journal.remaining().is_none());
+}
+
+#[test]
+fn remaining_inputs_continue_from_the_prefix_or_leave_it_unchanged() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("latech-journal-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let main = root.join("main.tex");
+    let main = main.to_str().unwrap();
+    for name in ["prefix.tex", "body.tex", "main.aux"] {
+        fs::write(root.join(name), "same").unwrap();
+    }
+    let record = |names: [&str; 2]| {
+        let journal = InputJournal::default();
+        let mut files = LocalFiles::new(&root);
+        let mut recording = journal.record(&mut files);
+        recording.try_load_source(main, "prefix.tex").unwrap();
+        let prefix = journal.checkpoint().unwrap();
+        for name in names {
+            recording.try_load_source(main, name).unwrap();
+        }
+        (prefix, journal.remaining().unwrap())
+    };
+    let output = |text: &str| GeneratedFile {
+        path: root.join("main.aux").to_str().unwrap().to_owned(),
+        text: text.to_owned(),
+        origin: latech_core::SourceMap::default().main_origin(),
+    };
+    let next = |text: &str| LocalFiles::new(&root).for_pass(&[output(text)]).unwrap();
+
+    let (prefix, rest) = record(["main.aux", "body.tex"]);
+    assert!(rest.may_match(&[output("same")]) && !rest.may_match(&[output("new")]));
+    let mut files = next("same");
+    assert!(prefix.matches(&mut files) && rest.matches(&mut files));
+    assert_eq!(files.cache.len(), 2);
+
+    let mut files = next("new");
+    assert!(prefix.matches(&mut files) && !rest.matches(&mut files));
+    assert_eq!(files.cache.len(), 1);
+
+    fs::write(root.join("body.tex"), "later").unwrap();
+    let mut files = next("same");
+    assert!(prefix.matches(&mut files) && !rest.matches(&mut files));
+    assert_eq!(files.cache.len(), 1);
+
+    fs::remove_file(root.join("main.aux")).unwrap();
+    let (_, rest) = record(["main.aux", "body.tex"]);
+    assert!(!rest.may_match(&[output("same")]));
+    assert!(!rest.matches(&mut next("same")));
+    fs::remove_dir_all(root).unwrap();
 }
