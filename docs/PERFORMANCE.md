@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP bibliography indexing and editor-work deferral on 2026-12-17
+
+The LSP now indexes bibliography keys in source-stable order instead of
+rescanning/re-sorting on each request, computes citation/label position work
+with reduced UTF-16 scans, defers editor work until needed, and trims command
+completion scanning. The accepted change is `0842e93`, merged as `cd6545c`.
+
+Fifteen alternating pinned release pairs measured: sorted bibliography open
+39.752→22.702 ms (15/15), sorted edit 35.582→20.029 ms (15/15), shuffled open
+47.680→30.452 ms (14/15), shuffled edit 45.936→25.414 ms (15/15), dense
+citation edit 61.889→3.818 ms (15/15) and 301 kB command completion
+1.428→0.341 ms (14/15). An independent 11-pair warm run confirmed command
+completion (multi-file 1.809→1.303 ms, citation 1.735→1.466 ms, label
+2.003→1.689 ms). Every timed response matched byte-for-byte plus 5,841
+differential frames; per-file diagnostic sequences matched (baseline itself
+varies cross-file order with three files open). Formatting, strict Clippy,
+187 workspace tests, 7/7 LSP frontend contracts, smoke and verifier passed.
+Raw syntax/symbol/citation scanning remains dominant on ordinary edits, and
+other request paths were inconclusive under concurrent load.
+
 ## WASM compilePdf and analysis bridge on 2026-12-17
 
 The public WASM bridge now skips ASCII prefixes when validating UTF-8 uploads

@@ -3948,3 +3948,12 @@ no Error diagnostics, and retained genuine errors in `dt-bahasa.def` and
 eliminated the two-pass verbatim parser overhead and restored LSP edit
 latency while preserving every audit outcome; see
 [PERFORMANCE.md](PERFORMANCE.md).
+
+## Debug dense hyphenation lookup, 2026-12-17
+
+A debug-build stock run exposed an eager arithmetic underflow in the dense
+hyphenation-edge cache: `(entry != 0).then_some(entry as usize - 1)` evaluated
+the subtraction before the zero check, panicking in debug builds while release
+masked it. The lookup now uses an explicit zero check before subtracting, so
+the missing-edge path returns `None` in both profiles; all workspace debug
+tests pass.
