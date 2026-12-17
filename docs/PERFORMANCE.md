@@ -6,6 +6,42 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Fast Math scripts, tables and macro scopes on 2026-12-17
+
+Fast Math now fast-paths bare and braced script arguments (including
+multi-digit braced integers and combined sub/superscripts), emits plain table
+rows and cells without intermediate buffers unless rules or spacing require
+them, resolves table environments through a lazy 10 KiB name trie, and runs
+macro expansion with lazily built control maps, flat indexed scope storage,
+inline comment scanning and precomputed macro/argument work. Public TypeScript
+declarations, resource limits and outputs are unchanged. The accepted commit
+is `060c577`, merged as `aaa6d87`.
+
+Fifteen alternating Node pairs measured paired median reductions of scripts
+26.1% (15/15), repeated 23.5% (14/15), errors 19.3% (15/15), tables 13.4%
+(14/15), grids 5.9% (13/15) and macro-heavy 10.4% (11/15, overlapping ranges);
+varied 4,096-formula pairs improved scripts 13.1% (14/15) and macros 8.4%
+(14/15). Node corpus 4.2% (8/15), browser corpus 3.2% (10/15), lists 2.4%
+(9/15) and expressions -4.4% (4/15) were noisy/overlapping. Fifteen
+Chromium pairs measured tables 15.7% (15/15), repeated 17.5% (15/15), browser
+corpus 12.5% (14/15), scripts 15.7% (13/15), node corpus 5.0% (12/15), errors
+8.5% (11/15), macro-heavy 7.6% (11/15), expressions 5.1% (11/15), lists 1.5%
+(11/15) and overlapping layout -3.1% (7/15). A separate 7-pair merged-binary
+check confirmed macro-heavy -15.0% (7/7), tables -13.1% (7/7), errors -18.7%
+(7/7), repeated -21.5% (7/7) and scripts -25.9% (7/7), while Node expressions
+were slightly slower (+5.5% median, 2/7) and ordinary corpora overlapped.
+
+Cold startup across 80 alternating pairs stayed neutral, module-load heap
+fell 631→581 KB with unchanged 128 KB buffers, and emitted JS grew
+102,696→116,415 bytes. Official MathML-only KaTeX 0.19.1 ratios were 46.48×
+compact, 28.76× mixed and 26.55× dense. All 38,972 differential expressions,
+78,400 exhaustive cases, 25,672 boundary cases, 120,000 seeded fuzz cases, 774
+targeted cases and 630 Chromium DOM/layout checks matched baseline exactly,
+with byte-identical declarations. Limits: Node ordinary-corpus and expression
+results overlap or slightly regress in some windows; lazy table setup adds
+10 KiB only when tables are first parsed; forced browser layout remains
+DOM-bound and unchanged.
+
 ## Fast Math learned command lookup on 2026-12-17
 
 The Fast Math parser now resolves control names through a learned trie:

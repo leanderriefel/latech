@@ -4115,3 +4115,15 @@ the gains with identical output hashes. The final tree passed formatting,
 strict workspace Clippy, all workspace tests, release CLI/WASM/TypeScript
 builds, 12/12 frontend contracts, strict smoke conformance (4 compatible
 passed, 1 expected rejection) and the 26-test conformance verifier (1 skipped).
+
+## Fast Math scripts, tables and macro scopes verification, 2026-12-17
+
+The script/table/macro scope wave was checked against the baseline module
+with the repository differential corpus (11,838 rendered / 27,134 rejected),
+the 78,400-case exhaustive differential, 25,672 boundary cases, 120,000 seeded
+fuzz cases, 774 targeted environment/rule/macro-scope cases and 630 Chromium
+DOM MathML and bounding-box checks; all output and error hashes matched and
+`dist/index.d.ts` stayed byte-identical under TypeScript 5.1.6 and 5.9 strict
+builds. The merged tree also passed `node --check`, the merged differential
+run and paired Node measurements reproducing the script/table/macro/error
+gains. Rust sources were unchanged by this wave.
