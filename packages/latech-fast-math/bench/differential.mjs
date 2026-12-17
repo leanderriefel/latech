@@ -107,6 +107,20 @@ function* expressions() {
     yield "\\def\\f#1,#2;{#2+#1}\\f{x,y},z;+\\f{" + arg + "},q;";
   }
   yield "\\def\\f#1#2#3#4#5#6#7#8#9{#9+#1}\\def\\g#1{#1#1}\\f abcdefghi+\\g{x}+\\f 12345678{yz}";
+  for (const name of ["alpha", "sin", "sum", "le", "frac", "dfrac", "binom", "sqrt", "left", "right", "begin",
+    "end", "limits", "phantom", "substack", "mathchoice", "mathrm", "text", "operatorname", "overbrace",
+    "underline", "over", "xrightarrow", "hat", "overrightarrow", "def", "begingroup", "arraystretch",
+    "constructor", "__proto__", ",", "|", "{", "}", "@", "1", "~", " ", "\t", "\r\n", "\r", "\n", "π", "😀", "\ud800"]) {
+    const changed = [name.slice(0, -1), name.slice(1), name + "a", name + "Z", name + name,
+      name[0].toUpperCase() + name.slice(1), [...name].reverse().join("")];
+    for (const command of [name, ...changed]) {
+      for (const tail of ["", "x", " {x}{y}", "{x}_i^2", "1", "%c\r\n{x}", "[3]{x}", "(x)"]) {
+        yield "\\" + command + tail;
+        yield "\\frac\\" + command + tail;
+        yield "\\left(a^\\" + command + tail + "\\right)";
+      }
+    }
+  }
   const longList = "a+.1-".repeat(6553) + "x_i";
   yield longList;
   yield longList + "2";

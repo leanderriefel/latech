@@ -77,6 +77,7 @@ const enum TableLayout {
 }
 
 const enum CommandKind {
+  PlainFraction,
   Fraction,
   Sqrt,
   Left,
@@ -648,6 +649,7 @@ function registerCommandKind(names: Iterable<string>, kind: CommandKind): void {
     if (commands[name] === undefined) commandKinds[name] = kind;
   }
 }
+registerCommandKind(["frac"], CommandKind.PlainFraction);
 registerCommandKind([
   "dfrac", "tfrac", "cfrac", "genfrac", "binom", "dbinom", "tbinom",
 ], CommandKind.Fraction);
@@ -669,6 +671,29 @@ registerCommandKind(Object.keys(extensibleArrows), CommandKind.Arrow);
 registerCommandKind(Object.keys(accents), CommandKind.Accent);
 registerCommandKind(Object.keys(fieldAccents), CommandKind.Field);
 registerCommandKind([...definitionNames, "begingroup"], CommandKind.Expansion);
+
+type Command = { name: string; atom: Atom | undefined; kind: CommandKind | undefined };
+// Recognizes names already seen one letter at a time, so repeated commands are neither copied nor interned.
+// Letters have distinct low six bits. State 0 rejects every continuation and state 1 starts a name.
+const MAX_COMMAND_STATES = 1024;
+const commandStates = new Uint16Array(64 * MAX_COMMAND_STATES);
+const commandWords: (Command | undefined)[] = [undefined, undefined];
+const commandSymbols: (Command | undefined)[] = new Array(128).fill(undefined);
+
+function learnCommand(name: string): Command | undefined {
+  const command: Command = { name, atom: commands[name], kind: commandKinds[name] };
+  if (command.atom === undefined && command.kind === undefined) return undefined;
+  if (!isLetter(name.charCodeAt(0))) return commandSymbols[name.charCodeAt(0)] = command;
+  if (commandWords.length + name.length > MAX_COMMAND_STATES) return command;
+  let state = 1;
+  for (let i = 0; i < name.length; i++) {
+    const slot = state * 64 + (name.charCodeAt(i) & 63);
+    if (commandStates[slot] === 0) commandStates[slot] = commandWords.push(undefined) - 1;
+    state = commandStates[slot]!;
+  }
+  return commandWords[state] = command;
+}
+
 const NEEDS_EXPANSION = Symbol();
 const MAX_EXPANSIONS = 4096;
 
@@ -1241,6 +1266,23 @@ class Parser {
     return source.slice(start, end);
   }
 
+  private readKnownCommand(): Command | undefined {
+    const { source, position: start } = this;
+    let code = source.charCodeAt(start);
+    if (!isLetter(code)) {
+      const name = this.readControlName();
+      return commandSymbols[name.charCodeAt(0)] ?? learnCommand(name);
+    }
+    let state = 1;
+    let end = start;
+    do {
+      state = commandStates[state * 64 + (code & 63)]!;
+      code = source.charCodeAt(++end);
+    } while (isLetter(code));
+    this.position = end;
+    return commandWords[state] ?? learnCommand(source.slice(start, end));
+  }
+
   private atControl(name: string): boolean {
     return this.source.startsWith(name, this.position + 1) &&
       !isLetter(this.source.charCodeAt(this.position + 1 + name.length));
@@ -1290,7 +1332,7 @@ class Parser {
       } else if (code === Code.Backslash) {
         const atomStart = this.position;
         this.position++;
-        const item = this.readCommand(this.readControlName(), atomStart, depth, roman, style, AtomContext.List);
+        const item = this.readCommand(this.readKnownCommand(), atomStart, depth, roman, style, AtomContext.List);
         if (typeof item !== "string" && "infix" in item) {
           if (part === "denominator") {
             throw new ParseError("Only one infix fraction is allowed per list", item.position);
@@ -1392,7 +1434,7 @@ class Parser {
     if (code === Code.Backslash) {
       const start = this.position;
       this.position++;
-      const atom = this.readCommand(this.readControlName(), start, depth, roman, style, context);
+      const atom = this.readCommand(this.readKnownCommand(), start, depth, roman, style, context);
       if (typeof atom !== "string" && "infix" in atom) {
         throw new ParseError("Expected a grouped argument for an infix fraction", atom.position);
       }
@@ -1508,22 +1550,20 @@ class Parser {
   }
 
   private readCommand(
-    name: string, start: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
+    command: Command | undefined, start: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
   ): ListItem {
-    if (name === "frac" && context !== AtomContext.SimpleArgument) {
-      return "<mfrac>" + this.readFractionBody(depth, roman, style) + "</mfrac>";
-    }
-    const registered = commands[name];
-    if (registered !== undefined) return registered;
+    if (command?.atom !== undefined) return command.atom;
 
-    if (context === AtomContext.SimpleArgument) {
-      throw new ParseError("Expected a grouped argument for \\" + shortName(name), start);
+    if (command === undefined || context === AtomContext.SimpleArgument) {
+      const problem = context === AtomContext.SimpleArgument
+        ? "Expected a grouped argument for \\"
+        : "Unsupported command \\";
+      throw new ParseError(problem + shortName(this.source.slice(start + 1, this.position)), start);
     }
-    const kind = commandKinds[name];
-    if (kind === undefined) {
-      throw new ParseError("Unsupported command \\" + shortName(name), start);
-    }
+    const { name, kind } = command;
     switch (kind) {
+      case CommandKind.PlainFraction:
+        return "<mfrac>" + this.readFractionBody(depth, roman, style) + "</mfrac>";
       case CommandKind.Fraction: {
         let opening = "";
         let closing = "";
