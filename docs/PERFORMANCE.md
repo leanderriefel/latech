@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Hyphenation exception keys and unreachable pattern starts on 2026-12-17
+
+The hyphenation matcher now borrows exception keys, skips trie starts beyond
+the last permitted break and shares ordered point emission across both trie
+representations. The accepted change is `87d2866`, merged as `e6229f0`.
+
+Alternating pinned release pairs against `df23bcf` measured direct-trie
+matching over 128k queries 89.77→78.80 ms (27/30), decoded-trie matching
+60.33→54.80 ms (23/30), 42-page matching 13.26→12.40 ms (7/7), 42-page
+hyphenation 34.49→33.40 ms (7/7) and 42-page full CLI 468.25→462.47 ms
+(8/14, inconclusive). The 42-page workload eliminated 7,752 allocations and
+222,944 requested bytes; isolated matching/format operations executed 7.4%
+fewer instructions in all seven counter pairs. Instrumented pattern-load time
+regressed in seven pairs and uninstrumented initialization was mixed, so
+whole-build speedup is not claimed; a multilingual slowdown did not reproduce
+in 15 follow-up pairs. All 225 workspace tests, 1,985 conformance outcomes, 66
+rendered pages, AUX/source maps/diagnostics, 384 differential paragraphs and
+saved-format round-trips matched; formatting, strict Clippy and native/WASM
+releases passed. `next_raw` remains 20–32% of sampled cycles.
+
 ## Exact decimal PDF content operands on 2026-12-17
 
 PDF content-stream drawing now formats short decimal operands directly when
