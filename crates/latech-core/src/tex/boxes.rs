@@ -1202,23 +1202,29 @@ impl TexEngine<'_> {
         if builder.word.is_empty() {
             return Ok(());
         }
-        let mut word = std::mem::take(&mut builder.word);
+        let word = std::mem::take(&mut builder.word);
+        self.finish_box_word(word, origin, left_boundary, right_boundary)
+    }
+
+    // Most flushes have no word. Keep the shaping frame off that path.
+    #[inline(never)]
+    fn finish_box_word(
+        &mut self,
+        mut word: Vec<FontGlyph>,
+        origin: Origin,
+        left_boundary: bool,
+        right_boundary: bool,
+    ) -> Result<(), CompileError> {
         let mut scratch = std::mem::take(&mut self.boxes.shaping);
         self.box_shape_word(&mut word, &mut scratch, left_boundary, right_boundary)?;
         clear_word_buffer(&mut word);
-        let builder = self.boxes.active.last_mut().expect("active glyph builder");
-        builder.word = word;
-        let count = scratch.output.len();
-        if self.alignment_tails.is_empty()
-            && builder.nodes.len() + count <= builder.nodes.capacity().min(MAX_LIST_NODES)
-            && self.boxes.node_work + count <= MAX_NODE_WORK
-        {
-            self.boxes.node_work += count;
-            builder.nodes.append(&mut scratch.output);
-        } else {
-            for node in scratch.output.drain(..) {
-                self.append_box_node_raw(node, origin)?;
-            }
+        self.boxes
+            .active
+            .last_mut()
+            .expect("active glyph builder")
+            .word = word;
+        for node in scratch.output.drain(..) {
+            self.append_box_node_raw(node, origin)?;
         }
         scratch.clear();
         self.boxes.shaping = scratch;
