@@ -3997,21 +3997,25 @@ impl<'a> TexEngine<'a> {
         self.scan_body_tokens(origin, false, |engine, token, _| visit(engine, token))
     }
 
+    #[inline(always)]
     fn next_body_token(
         &mut self,
         origin: Origin,
         expanded: bool,
     ) -> Result<TexToken, CompileError> {
-        if expanded {
-            self.next_expanded_list_token("expanded definition")?
-                .ok_or_else(|| {
-                    self.source_map
-                        .error(origin, "unclosed group in expanded definition")
-                })
+        let token = if expanded {
+            self.next_expanded_list_token("expanded definition")
         } else {
-            self.next_raw()?
-                .ok_or_else(|| self.source_map.error(origin, "unclosed replacement body"))
-        }
+            self.next_raw()
+        }?;
+        token.ok_or_else(|| {
+            let message = if expanded {
+                "unclosed group in expanded definition"
+            } else {
+                "unclosed replacement body"
+            };
+            self.source_map.error(origin, message)
+        })
     }
 
     fn scan_body_tokens(

@@ -53,6 +53,46 @@ fn character_aliases_keep_their_kind_and_use_site_after_rebinding() {
 }
 
 #[test]
+fn replacement_scans_preserve_parameter_and_binding_origins() {
+    let source = r"\def\a{X}\def\raw#1{\a#1}\edef\save#1{\a#1\noexpand\a}\def\a{Y}\raw{P}\save{Q}%";
+    let mut engine = TexEngine::new(source);
+    for (ch, owner) in [
+        ('Y', "a"),
+        ('P', "raw"),
+        ('X', "save"),
+        ('Q', "save"),
+        ('Y', "a"),
+    ] {
+        let token = engine.next().unwrap().unwrap();
+        let map = engine.source_map();
+        assert_eq!(token.kind, TexTokenKind::Character(ch, CatCode::Letter));
+        assert_eq!(token.origin.span.start, source.find(ch).unwrap());
+        let expansion = map
+            .expansions
+            .get(token.origin.expansion.unwrap() as usize)
+            .unwrap();
+        assert_eq!(engine.name(expansion.name), owner);
+    }
+    assert!(engine.next().unwrap().is_none());
+}
+
+#[test]
+fn expanded_definition_reports_the_call_and_undefined_replacement_token() {
+    let source = r"\def\bad{\missing}\edef\f{\bad}";
+    let mut engine = TexEngine::new(source);
+    let error = engine.next().unwrap_err();
+    assert_eq!(
+        error.message,
+        r"undefined control sequence in expanded definition: \missing"
+    );
+    assert_eq!(error.span.start, source.rfind(r"\bad").unwrap());
+    assert_eq!(
+        engine.source_map().source_slice(error.notes[0].span),
+        Some(r"\missing")
+    );
+}
+
+#[test]
 fn protected_and_frozen_tokens_observe_the_correct_binding() {
     let mut engine = TexEngine::new_initialization(
         r"\catcode123=1 \catcode125=2 \catcode126=13 \let~=\relax\let\a=~\chardef~=65 ~\a\chardef~=66 ~\protected\def\p{X}\edef\keep{\p}\def\p{Y}\keep\unless\iffalse Z\fi\noexpand\p Q\end",

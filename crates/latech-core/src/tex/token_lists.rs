@@ -93,7 +93,7 @@ impl TexEngine<'_> {
     pub(super) fn next_expanded_list_token(
         &mut self,
         context: &str,
-    ) -> Result<Option<TexToken>, CompileError> {
+    ) -> Result<Option<TexToken>, Box<CompileError>> {
         let Some((token, frozen)) = self.next_expanded_token()? else {
             return Ok(None);
         };
@@ -107,13 +107,13 @@ impl TexEngine<'_> {
                 matches!(self.bindings.get(&key), None | Some(Meaning::Undefined))
             })
         {
-            return Err(self.source_map.error(
+            return Err(Box::new(self.source_map.error(
                 token.origin,
                 format!(
                     "undefined control sequence in {context}: {}",
                     self.converted_token(token.kind, false, false)
                 ),
-            ));
+            )));
         }
         Ok(Some(token))
     }
