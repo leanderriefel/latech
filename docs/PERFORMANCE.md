@@ -6,6 +6,30 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP citation diagnostics and scanning on 2026-12-17
+
+Citation group scanning now searches forward from the current token sibling
+instead of rescanning from the start, and LSP diagnostics reuse the active
+bibliography index plus a bounded case-folding buffer before building
+definitions. Accepted changes `fb0ffd0` and `1d263f9` were merged as `f0311c7`
+and `dccabb6`.
+
+Seventeen alternating pinned release pairs measured edit-to-diagnostics:
+expanded research paper 10.997→9.425 ms (14/17), 5,000 separate citations
+5.361→3.766 ms (16/17), 5,000 keys in one call 2.156→1.463 ms (17/17),
+incomplete project 1.736→1.344 ms (17/17), diagnostic limit 1.252→1.239 ms
+(inconclusive); paper open improved 29.045→25.987 ms (14/17). A separate
+11-pair citation-key-edit replay improved paper 11.279→9.031 ms, dense calls
+5.457→3.572 ms and long lists 2.225→1.467 ms, all 11/11. Every timed response
+hash matched; 6,375 additional frames matched byte-for-byte, 2,612 matched
+per-URI diagnostic order and 562 direct syntax comparisons matched. Formatting,
+strict Clippy, 189 workspace tests, native/WASM builds, TypeScript 5.1.6,
+12/12 frontend contracts, strict smoke and 25 verifier checks passed. TypeScript
+5.9.3 hit the known unrelated `BufferSource` mismatch. Raw parsing/symbol
+construction remains the main paper limiter; package checks were under 1 µs
+and left unchanged. A discarded lookup variant regressed incomplete projects
+by 41%; the retained implementation fixes it.
+
 ## Native format and checkpoint decode second wave on 2026-12-17
 
 Token/origin decoding in native formats was optimized, uncommon validation
