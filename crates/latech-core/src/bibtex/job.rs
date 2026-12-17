@@ -111,14 +111,22 @@ mod tests {
     use super::*;
 
     fn run(style: &str, database: &[u8]) -> PreparedJob {
-        let aux = b"\\citation{b,a}\n\\bibstyle{check}\n\\bibdata{refs}\n";
-        prepare_job(InputFile::new("main.aux", aux.to_vec()), 3, |_, kind, _| {
-            Ok(match kind {
-                Kind::Style => InputFile::new("check.bst", style.as_bytes().to_vec()),
-                Kind::Database => InputFile::new("refs.bib", database.to_vec()),
-                Kind::Aux => unreachable!(),
-            })
-        })
+        run_citations(style, database, "b,a")
+    }
+
+    fn run_citations(style: &str, database: &[u8], citations: &str) -> PreparedJob {
+        let aux = format!("\\citation{{{citations}}}\n\\bibstyle{{check}}\n\\bibdata{{refs}}\n");
+        prepare_job(
+            InputFile::new("main.aux", aux.into_bytes()),
+            3,
+            |_, kind, _| {
+                Ok(match kind {
+                    Kind::Style => InputFile::new("check.bst", style.as_bytes().to_vec()),
+                    Kind::Database => InputFile::new("refs.bib", database.to_vec()),
+                    Kind::Aux => unreachable!(),
+                })
+            },
+        )
     }
 
     #[test]
@@ -147,6 +155,89 @@ ITERATE {SHOW}
         assert_eq!(job.status, JobStatus::Success);
         assert!(job.diagnostics.is_empty());
         assert_eq!(job.bbl.unwrap(), b"b:de~la Cruz, Jr., J.-P. / A {TeX} study / 2020\na:{Research and Data} / An {ABC} report / 2020\n");
+    }
+
+    #[test]
+    fn many_tied_rows_keep_inherited_values_and_formatted_names() {
+        use std::fmt::Write;
+
+        let style = r#"
+ENTRY { author title year } {} {}
+FUNCTION {article} {}
+FUNCTION {key} { year 'sort.key$ := }
+FUNCTION {show} {
+  cite$ ":" * title #1 #4 substring$ * ":" *
+  author #2 "{vv~}{ll}{, jj}{, f.}" format.name$ * ":" * year * write$ newline$
+}
+READ
+ITERATE {key}
+SORT
+ITERATE {show}
+"#;
+        let mut database = String::from("@string{team = \"{Research and Data} AnD \"}\n");
+        let mut citations = Vec::new();
+        for i in (0..256).rev() {
+            citations.push(format!("c{i}"));
+            writeln!(
+                database,
+                "@article{{c{i}, title={{T{i:03} extra}}, author=team # {{de la Cruz, Jr., Juan-Paul}}, crossref={{p{}}}}}",
+                i / 2
+            )
+            .unwrap();
+        }
+        for i in 0..128 {
+            writeln!(database, "@article{{p{i}, year={}}}", 2020 + i % 2).unwrap();
+        }
+        let job = run_citations(style, database.as_bytes(), &citations.join(","));
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty());
+        let mut expected = String::new();
+        for year in [2020, 2021] {
+            for i in (0..256).rev().filter(|i| 2020 + (i / 2) % 2 == year) {
+                writeln!(expected, "c{i}:T{i:03}:de~la Cruz, Jr., J.-P.:{year}").unwrap();
+            }
+        }
+        assert_eq!(job.bbl.unwrap(), expected.as_bytes());
+    }
+
+    #[test]
+    fn malformed_concatenation_recovers_before_the_next_record() {
+        let style = "ENTRY { title } {} {} FUNCTION {article} {} READ FUNCTION {show} { title top$ } ITERATE {show}";
+        let database = b"@article{a,title={stale} # ,}\n@article{b,title={ M\xff } # {  text},title={ignored}}";
+        let job = run(style, database);
+        assert_eq!(job.status, JobStatus::BibliographyError);
+        assert!(job.bbl.is_none());
+        assert_eq!(job.messages, [b"M\xff text".to_vec(), b"title".to_vec()]);
+        let messages: Vec<_> = job.diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "expected BIB value part",
+                r#"ignoring extra "title" field in entry "b""#
+            ]
+        );
+    }
+
+    #[test]
+    fn normalized_value_limit_charges_only_the_first_space_across_atoms() {
+        let style = "ENTRY { title } {} {} FUNCTION {article} {} READ";
+        let text = "x".repeat(1024 * 1024 - 1);
+        for tail in ["", "x"] {
+            let database =
+                format!("@article{{a,title={{{text} }} # {{ \t\r\n{tail}}}}} @article{{b,}}");
+            let job = run(style, database.as_bytes());
+            if tail.is_empty() {
+                assert_eq!(job.status, JobStatus::Success);
+                assert!(job.diagnostics.is_empty());
+            } else {
+                assert_eq!(job.status, JobStatus::NativeFailure);
+                assert!(job.bbl.is_none());
+                let error = &job.diagnostics[0];
+                assert_eq!(error.message, "bibliography value exceeds 1 MiB");
+                let span = error.location.span;
+                assert_eq!(&database[span.start..span.end], " \t\r\nx");
+            }
+        }
     }
 
     #[test]
