@@ -60,8 +60,36 @@ fn let_values_see_the_previous_binding_and_do_not_execute_as_commands() {
 }
 
 fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
-    snapshot.reparse(text.into());
+    let previous = (snapshot.tokens.clone(), snapshot.nodes.clone());
+    let commands = |snapshot: &super::SyntaxSnapshot, source: &str| -> Vec<String> {
+        let commands = snapshot
+            .tokens
+            .iter()
+            .filter(|t| t.kind == crate::TokenKind::Command);
+        commands
+            .map(|t| source[t.span.start..t.span.end].to_owned())
+            .collect()
+    };
+    let spellings = commands(snapshot, &snapshot.source.clone());
+    let preserved = snapshot.reparse(text.into());
     let fresh = parse(text);
+    if preserved {
+        let (tokens, nodes) = previous;
+        assert!(
+            tokens
+                .iter()
+                .map(|t| t.kind)
+                .eq(fresh.tokens.iter().map(|t| t.kind))
+        );
+        let shape = |nodes: &[super::Node]| -> Vec<_> {
+            let shape = nodes
+                .iter()
+                .map(|n| (n.kind.clone(), n.token_range.clone()));
+            shape.collect()
+        };
+        assert_eq!(shape(&nodes), shape(&fresh.nodes), "{text:?}");
+        assert_eq!(spellings, commands(snapshot, text), "{text:?}");
+    }
     assert_eq!(snapshot.root, fresh.root);
     assert_eq!(snapshot.tokens, fresh.tokens, "{text:?}");
     assert_eq!(snapshot.nodes.len(), fresh.nodes.len(), "{text:?}");

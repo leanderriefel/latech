@@ -1385,16 +1385,20 @@ fn literal_dependencies(document: &Document) -> (Vec<Dependency>, Option<Gap>, u
     bound_commands.dedup();
     let macro_bodies = &document.regions.macro_bodies;
     let tokens = &document.syntax.tokens;
-    for (index, token) in tokens.iter().enumerate() {
+    let commands = document.regions.dependency_commands.get_or_init(|| {
+        let commands = tokens.iter().enumerate().filter(|(_, token)| {
+            token.kind == TokenKind::Command
+                && affects_dependencies(&document.text[token.span.start + 1..token.span.end])
+        });
+        commands.map(|(index, _)| index).collect()
+    });
+    for &index in commands {
+        let token = &tokens[index];
         if token.span.start >= input_end {
             break;
         }
-        if token.kind != TokenKind::Command {
-            continue;
-        }
         let command = &document.text[token.span.start + 1..token.span.end];
-        if !affects_dependencies(command)
-            || token.span.start < consumed_until
+        if token.span.start < consumed_until
             || contains_sorted(&bound_commands, token.span.start)
             || suppressed_completion_region(document, token.span.start)
         {

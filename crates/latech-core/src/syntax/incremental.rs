@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 /// A caller can freely modify an ordinary SyntaxTree, so it cannot serve
 /// as evidence that the previous token boundaries are still valid.
 pub struct SyntaxSnapshot {
-    source: Arc<str>,
+    pub(super) source: Arc<str>,
     tree: SyntaxTree,
     structure: Option<Structure>,
     citations: OnceLock<CitationSyntax>,
@@ -37,18 +37,24 @@ impl SyntaxSnapshot {
     }
 
     /// Reuse the token sequence and any provably unchanged semantic results.
-    pub fn reparse(&mut self, source: Arc<str>) {
+    ///
+    /// Returns true when token and node indexes still identify the same items:
+    /// every kind, token range and command spelling is unchanged. Byte spans,
+    /// other token text, symbols and diagnostics can still differ.
+    pub fn reparse(&mut self, source: Arc<str>) -> bool {
         if self.source == source {
             self.source = source;
-            return;
+            return true;
         }
-        if !self.structure.as_mut().is_some_and(|structure| {
+        let preserved = self.structure.as_mut().is_some_and(|structure| {
             structure.update(&mut self.tree, &self.source, &source, &mut self.citations)
-        }) {
+        });
+        if !preserved {
             self.citations.take();
             self.structure = self.tree.rebuild(&source, true);
         }
         self.source = source;
+        preserved
     }
 }
 

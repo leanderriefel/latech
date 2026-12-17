@@ -1557,6 +1557,7 @@ const BUILTINS: &[(&str, &str)] = &[
 
 /// Prefix maxima preserve exact existential containment even for overlapping
 /// recovery nodes. A query visits logarithmically many spans, not the full CST.
+#[derive(Default)]
 struct SpanIndex {
     spans: Vec<Span>,
 }
@@ -1593,36 +1594,73 @@ impl SpanIndex {
 
 const SYMBOL_BLOCK: usize = 64;
 
+/// The nodes of one category, with their spans in the current revision.
+#[derive(Default)]
+struct Region {
+    nodes: Vec<usize>,
+    index: SpanIndex,
+}
+
+impl Region {
+    fn locate(&mut self, nodes: &[Node]) {
+        let mut spans = std::mem::take(&mut self.index.spans);
+        spans.clear();
+        spans.extend(self.nodes.iter().map(|&node| nodes[node].span));
+        self.index = SpanIndex::new(spans);
+    }
+}
+
+impl std::ops::Deref for Region {
+    type Target = SpanIndex;
+
+    fn deref(&self) -> &SpanIndex {
+        &self.index
+    }
+}
+
+#[derive(Default)]
 struct SyntaxRegions {
     symbol_bounds: OnceCell<Vec<Span>>,
-    suppressed: SpanIndex,
-    macro_bodies: SpanIndex,
-    dependency_arguments: SpanIndex,
+    /// Tokens whose commands can affect project dependencies.
+    dependency_commands: OnceCell<Vec<usize>>,
+    suppressed: Region,
+    macro_bodies: Region,
+    dependency_arguments: Region,
 }
 
 impl SyntaxRegions {
     fn new(syntax: &SyntaxTree) -> Self {
-        let mut suppressed = Vec::new();
-        let mut macro_bodies = Vec::new();
-        let mut dependency_arguments = Vec::new();
-        for node in &syntax.nodes {
+        let mut regions = Self::default();
+        for (index, node) in syntax.nodes.iter().enumerate() {
             match node.kind {
-                NodeKind::Comment | NodeKind::Verbatim => suppressed.push(node.span),
+                NodeKind::Comment | NodeKind::Verbatim => regions.suppressed.nodes.push(index),
                 NodeKind::MacroBody => {
-                    macro_bodies.push(node.span);
-                    dependency_arguments.push(node.span);
+                    regions.macro_bodies.nodes.push(index);
+                    regions.dependency_arguments.nodes.push(index);
                 }
                 NodeKind::Group | NodeKind::OptionalArgument => {
-                    dependency_arguments.push(node.span);
+                    regions.dependency_arguments.nodes.push(index);
                 }
                 _ => {}
             }
         }
-        Self {
-            symbol_bounds: OnceCell::new(),
-            suppressed: SpanIndex::new(suppressed),
-            macro_bodies: SpanIndex::new(macro_bodies),
-            dependency_arguments: SpanIndex::new(dependency_arguments),
+        regions.locate(syntax);
+        regions
+    }
+
+    /// Follow an edit that preserved every token and node index.
+    fn relocate(&mut self, syntax: &SyntaxTree) {
+        self.symbol_bounds.take();
+        self.locate(syntax);
+    }
+
+    fn locate(&mut self, syntax: &SyntaxTree) {
+        for region in [
+            &mut self.suppressed,
+            &mut self.macro_bodies,
+            &mut self.dependency_arguments,
+        ] {
+            region.locate(&syntax.nodes);
         }
     }
 }
@@ -1680,7 +1718,7 @@ impl Document {
         version: i32,
         bibliography: bool,
         semantic_token_identity: Arc<()>,
-        edited: Option<(Revision, Window)>,
+        edited: Option<(Revision, SyntaxRegions, Window)>,
     ) -> Self {
         let text: Arc<str> = text.into();
         let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
@@ -1689,16 +1727,22 @@ impl Document {
         } else {
             Arc::clone(&text)
         };
-        let (syntax, (line_starts, ascii_lines)) = if let Some((old, window)) = edited {
-            let mut syntax = old.syntax;
-            syntax.reparse(source);
-            let mut lines = (old.line_starts, old.ascii_lines);
-            window.update_lines(&mut lines.0, &mut lines.1, &text);
-            (syntax, lines)
-        } else {
-            (SyntaxSnapshot::new(source), line_starts(&text))
-        };
-        let regions = SyntaxRegions::new(&syntax);
+        let (syntax, regions, (line_starts, ascii_lines)) =
+            if let Some((old, mut regions, window)) = edited {
+                let mut syntax = old.syntax;
+                if syntax.reparse(source) {
+                    regions.relocate(&syntax);
+                } else {
+                    regions = SyntaxRegions::new(&syntax);
+                }
+                let mut lines = (old.line_starts, old.ascii_lines);
+                window.update_lines(&mut lines.0, &mut lines.1, &text);
+                (syntax, regions, lines)
+            } else {
+                let syntax = SyntaxSnapshot::new(source);
+                let regions = SyntaxRegions::new(&syntax);
+                (syntax, regions, line_starts(&text))
+            };
         let compiler_candidate = project::literal_article_candidate(&text, &syntax);
         Self {
             revision: Some(Arc::new(Revision {
@@ -2076,7 +2120,10 @@ fn apply_changes(
     let mut edited = None;
     if let Some(old_revision) = document.revision.take() {
         *old_revision.current.lock().expect("document revision") = false;
-        edited = Arc::try_unwrap(old_revision).ok().map(|old| (old, window));
+        let regions = std::mem::take(&mut document.regions);
+        edited = Arc::try_unwrap(old_revision)
+            .ok()
+            .map(|old| (old, regions, window));
     }
     *document = Document::build(
         candidate,
