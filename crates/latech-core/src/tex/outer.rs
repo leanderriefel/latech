@@ -194,7 +194,7 @@ impl TexEngine<'_> {
     pub(super) fn check_outer_validity(
         &mut self,
         token: TexToken,
-    ) -> Result<TexToken, CompileError> {
+    ) -> Result<TexToken, Box<CompileError>> {
         let Some(context) = &self.scanner_context else {
             return Ok(token);
         };
@@ -212,7 +212,7 @@ impl TexEngine<'_> {
         &mut self,
         token: TexToken,
         context: ScannerContext,
-    ) -> Result<TexToken, CompileError> {
+    ) -> Result<TexToken, Box<CompileError>> {
         if self.runtime.active_error_recovery().is_some() {
             match context.status {
                 ScannerStatus::Skipping(start) => {
@@ -276,7 +276,7 @@ impl TexEngine<'_> {
             span: context.origin.span,
             message: format!("scanning {context_name} started here"),
         });
-        Err(error)
+        Err(error.into())
     }
 
     /// After everyeof, recovery tokens belong to the resumed parent input.

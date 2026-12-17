@@ -513,7 +513,9 @@ enum SingleTokenContext {
     Inserted(TexToken),
 }
 
+// Keep the frame tag independent of the payload on the raw token path.
 #[derive(Clone)]
+#[repr(u8)]
 enum InputFrame {
     LatexReturn {
         resource: usize,
@@ -5253,13 +5255,13 @@ impl<'a> TexEngine<'a> {
     }
 
     fn next_raw(&mut self) -> Result<Option<TexToken>, Box<CompileError>> {
-        let token = self.next_raw_inner()?;
+        let result = self.next_raw_inner();
         if self.alignment_active()
-            && let Some(token) = token
+            && let Ok(Some(token)) = result
         {
             return self.next_aligned_raw(token);
         }
-        Ok(token)
+        result
     }
 
     #[inline(never)]
