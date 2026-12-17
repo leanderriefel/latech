@@ -48,20 +48,21 @@ pub(super) fn run_style_recorded(
     read: impl FnOnce(&ReadSchema<'_>, Option<&mut JobLog>) -> Outcome<ReadData>,
 ) -> Outcome<StyleOutput> {
     let mut machine = Machine::new(min_crossrefs, log);
+    let mut functions = Vec::new();
     let result = if style.bytes.len() > MAX_INPUT_BYTES {
         Err(Failure::limit(
             style.location(0, 0),
             "bibliography style exceeds 16 MiB",
         ))
     } else {
-        machine.run(&style, read)
+        machine.run(&style, &mut functions, read)
     };
     if let Err(failure) = result {
         machine.report_failure(failure, &style);
-        machine.record_statistics();
+        machine.record_statistics(&functions);
         return machine.diagnostics.finish(None);
     }
-    machine.record_statistics();
+    machine.record_statistics(&functions);
     machine.diagnostics.finish(Some(StyleOutput {
         bbl: machine.output.bytes,
         messages: machine.messages,
@@ -98,6 +99,8 @@ impl Literal {
     }
 }
 
+type Function = Box<[Instruction]>;
+
 struct Instruction {
     operation: Operation,
     location: Location,
@@ -122,7 +125,6 @@ struct Entries {
 
 struct Machine<'a> {
     symbols: HashMap<Vec<u8>, Symbol>,
-    functions: Vec<Arc<[Instruction]>>,
     field_names: Vec<Vec<u8>>,
     global_integers: Vec<i32>,
     global_strings: Vec<Bytes>,
@@ -158,7 +160,6 @@ impl<'a> Machine<'a> {
         ]);
         Self {
             symbols,
-            functions: Vec::new(),
             field_names: vec![b"crossref".to_vec()],
             global_integers: vec![ENTRY_STRING_BYTES as i32, GLOBAL_STRING_BYTES as i32],
             global_strings: Vec::new(),
@@ -184,13 +185,14 @@ impl<'a> Machine<'a> {
     fn run(
         &mut self,
         style: &InputFile,
+        functions: &mut Vec<Function>,
         read: impl FnOnce(&ReadSchema<'_>, Option<&mut JobLog>) -> Outcome<ReadData>,
     ) -> ScanResult<()> {
         let mut read = Some(read);
         let mut parser = Parser::new(style);
         while let Some((command, location)) = parser.command()? {
             self.command_end = parser.offset();
-            self.command(command, &location, &mut read)?;
+            self.command(command, &location, functions, &mut read)?;
             if self.diagnostics.exceeded() {
                 return Ok(());
             }
@@ -208,6 +210,7 @@ impl<'a> Machine<'a> {
         &mut self,
         command: Command<'_>,
         location: &Location,
+        functions: &mut Vec<Function>,
         read: &mut Option<impl FnOnce(&ReadSchema<'_>, Option<&mut JobLog>) -> Outcome<ReadData>>,
     ) -> ScanResult<()> {
         match command {
@@ -237,7 +240,7 @@ impl<'a> Machine<'a> {
                 }
             }
             Command::Function(name, expressions) => {
-                let function = self.compile(expressions)?;
+                let function = self.compile(expressions, functions)?;
                 self.define(&name, function)?;
             }
             Command::Integers(integers) => {
@@ -275,11 +278,11 @@ impl<'a> Machine<'a> {
             Command::Execute(name) => {
                 self.require_read(location)?;
                 let symbol = self.function(&name)?;
-                self.evaluate(symbol, &name.location, 0)?;
+                self.evaluate(symbol, &name.location, 0, functions)?;
                 self.finish_call(&name.location)?;
             }
-            Command::Iterate(name) => self.iterate(&name, false, location)?,
-            Command::Reverse(name) => self.iterate(&name, true, location)?,
+            Command::Iterate(name) => self.iterate(&name, false, location, functions)?,
+            Command::Reverse(name) => self.iterate(&name, true, location, functions)?,
             Command::Sort => self.sort(location)?,
         }
         Ok(())
@@ -369,20 +372,21 @@ impl<'a> Machine<'a> {
         Ok(name)
     }
 
-    fn lookup(&self, token: &Token<'_>) -> ScanResult<Symbol> {
+    fn lookup(&self, bytes: &[u8], location: &Location) -> ScanResult<Symbol> {
         self.symbols
-            .get(token.bytes.to_ascii_lowercase().as_slice())
+            .get(bytes)
+            .or_else(|| self.symbols.get(bytes.to_ascii_lowercase().as_slice()))
             .copied()
             .ok_or_else(|| {
-                Failure::syntax(
-                    token.location.clone(),
-                    format!("unknown BST symbol {:?}", show(token.bytes)),
-                )
+                let mut name = location.clone();
+                // The diagnostic excludes the apostrophe in a quoted function reference.
+                name.span.start = name.span.end - bytes.len();
+                Failure::syntax(name, format!("unknown BST symbol {:?}", show(bytes)))
             })
     }
 
     fn function(&self, token: &Token<'_>) -> ScanResult<Symbol> {
-        let symbol = self.lookup(token)?;
+        let symbol = self.lookup(token.bytes, &token.location)?;
         if matches!(symbol, Symbol::Function(_) | Symbol::Builtin(_)) {
             Ok(symbol)
         } else {
@@ -393,18 +397,24 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn compile(&mut self, expressions: Vec<Expression<'_>>) -> ScanResult<Symbol> {
+    fn compile(
+        &self,
+        expressions: Vec<Expression<'_>>,
+        functions: &mut Vec<Function>,
+    ) -> ScanResult<Symbol> {
         let mut code = Vec::with_capacity(expressions.len());
         for expression in expressions {
             let operation = match expression.kind {
-                ExpressionKind::Call(token) => Operation::Call(self.lookup(&token)?),
-                ExpressionKind::Reference(token) => {
-                    Operation::Push(Literal::Function(self.lookup(&token)?))
+                ExpressionKind::Call(name) => {
+                    Operation::Call(self.lookup(name, &expression.location)?)
+                }
+                ExpressionKind::Reference(name) => {
+                    Operation::Push(Literal::Function(self.lookup(name, &expression.location)?))
                 }
                 ExpressionKind::Integer(value) => Operation::Push(Literal::Integer(value)),
                 ExpressionKind::String(value) => Operation::Push(Literal::String(Arc::from(value))),
                 ExpressionKind::Block(body) => {
-                    Operation::Push(Literal::Function(self.compile(body)?))
+                    Operation::Push(Literal::Function(self.compile(body, functions)?))
                 }
             };
             code.push(Instruction {
@@ -412,8 +422,8 @@ impl<'a> Machine<'a> {
                 location: expression.location,
             });
         }
-        let id = self.functions.len();
-        self.functions.push(Arc::from(code));
+        let id = functions.len();
+        functions.push(code.into_boxed_slice());
         Ok(Symbol::Function(id))
     }
 
@@ -423,13 +433,19 @@ impl<'a> Machine<'a> {
             .ok_or_else(|| Failure::syntax(location.clone(), "BST command requires READ"))
     }
 
-    fn iterate(&mut self, name: &Token<'_>, reverse: bool, location: &Location) -> ScanResult<()> {
+    fn iterate(
+        &mut self,
+        name: &Token<'_>,
+        reverse: bool,
+        location: &Location,
+        functions: &[Function],
+    ) -> ScanResult<()> {
         let len = self.require_read(location)?.order.len();
         let symbol = self.function(name)?;
         for index in 0..len {
             let order_index = if reverse { len - index - 1 } else { index };
             self.row = Some(self.entries.as_ref().expect("READ completed").order[order_index]);
-            self.evaluate(symbol, &name.location, 0)?;
+            self.evaluate(symbol, &name.location, 0, functions)?;
             self.finish_call(&name.location)?;
         }
         self.row = None;
@@ -461,11 +477,12 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    fn evaluate(
+    fn evaluate<'code>(
         &mut self,
         mut symbol: Symbol,
-        location: &Location,
+        mut location: &'code Location,
         depth: usize,
+        functions: &'code [Function],
     ) -> ScanResult<()> {
         if depth == MAX_CALL_DEPTH {
             return Err(Failure::limit(
@@ -473,41 +490,43 @@ impl<'a> Machine<'a> {
                 "BST function call depth exceeded",
             ));
         }
-        let mut location = location.clone();
         loop {
             if self.diagnostics.exceeded() {
-                return Err(Failure::limit(location, "BST diagnostic limit exceeded"));
+                return Err(Failure::limit(
+                    location.clone(),
+                    "BST diagnostic limit exceeded",
+                ));
             }
-            self.charge(1, &location)?;
+            self.charge(1, location)?;
             let value = match symbol {
                 Symbol::Builtin(builtin) => {
                     if self.diagnostics.log.is_some() {
                         self.builtin_calls[builtin as usize] += 1;
                     }
-                    let Some(next) = self.builtin(builtin, &location, depth)? else {
+                    let Some(next) = self.builtin(builtin, location, depth, functions)? else {
                         return Ok(());
                     };
                     symbol = next;
                     continue;
                 }
                 Symbol::Function(index) => {
-                    let code = Arc::clone(&self.functions[index]);
+                    let code = &functions[index];
                     let Some((last, prefix)) = code.split_last() else {
                         return Ok(());
                     };
                     for instruction in prefix {
-                        self.execute_instruction(instruction, depth)?;
+                        self.execute_instruction(instruction, depth, functions)?;
                     }
                     // A final call has no caller instructions left to resume.
                     if let Operation::Call(next) = &last.operation {
                         symbol = *next;
-                        location = last.location.clone();
+                        location = &last.location;
                         continue;
                     }
-                    return self.execute_instruction(last, depth);
+                    return self.execute_instruction(last, depth, functions);
                 }
                 Symbol::Field(index) => self
-                    .row(&location)?
+                    .row(location)?
                     .input
                     .field(&self.field_names[index])
                     .map_or(Literal::Missing(index), |value| {
@@ -518,19 +537,26 @@ impl<'a> Machine<'a> {
                     Literal::String(Arc::clone(&self.global_strings[index]))
                 }
                 Symbol::EntryInteger(index) => {
-                    Literal::Integer(self.row(&location)?.integers[index])
+                    Literal::Integer(self.row(location)?.integers[index])
                 }
                 Symbol::EntryString(index) => {
-                    Literal::String(Arc::clone(&self.row(&location)?.strings[index]))
+                    Literal::String(Arc::clone(&self.row(location)?.strings[index]))
                 }
             };
-            return self.push(value, &location);
+            return self.push(value, location);
         }
     }
 
-    fn execute_instruction(&mut self, instruction: &Instruction, depth: usize) -> ScanResult<()> {
+    fn execute_instruction(
+        &mut self,
+        instruction: &Instruction,
+        depth: usize,
+        functions: &[Function],
+    ) -> ScanResult<()> {
         match &instruction.operation {
-            Operation::Call(symbol) => self.evaluate(*symbol, &instruction.location, depth + 1),
+            Operation::Call(symbol) => {
+                self.evaluate(*symbol, &instruction.location, depth + 1, functions)
+            }
             Operation::Push(literal) => {
                 self.charge(1, &instruction.location)?;
                 self.push(literal.clone(), &instruction.location)
@@ -563,7 +589,7 @@ impl<'a> Machine<'a> {
         });
     }
 
-    fn record_statistics(&mut self) {
+    fn record_statistics(&mut self, functions: &[Function]) {
         let Some(log) = self.diagnostics.log.as_deref_mut() else {
             return;
         };
@@ -573,8 +599,7 @@ impl<'a> Machine<'a> {
             log.line(&[format!("You've used {count} {entry},").as_bytes()]);
         }
         // A quotation occupies a marker and a reference. Each definition ends with a marker.
-        let locations = self
-            .functions
+        let locations = functions
             .iter()
             .map(|function| {
                 1 + function
@@ -625,6 +650,7 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn push(&mut self, value: Literal, location: &Location) -> ScanResult<()> {
         if self.stack.len() == MAX_STACK_DEPTH {
             return Err(Failure::limit(location.clone(), "BST stack depth exceeded"));
@@ -633,12 +659,14 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn pop(&mut self, location: &Location) -> ScanResult<Literal> {
         self.stack
             .pop()
             .ok_or_else(|| Failure::syntax(location.clone(), "BST stack underflow"))
     }
 
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn integer(&mut self, location: &Location) -> ScanResult<i32> {
         match self.pop(location)? {
             Literal::Integer(value) => Ok(value),
@@ -646,6 +674,7 @@ impl<'a> Machine<'a> {
         }
     }
 
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn string(&mut self, location: &Location) -> ScanResult<Bytes> {
         match self.pop(location)? {
             Literal::String(value) => Ok(value),
@@ -653,6 +682,7 @@ impl<'a> Machine<'a> {
         }
     }
 
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn reference(&mut self, location: &Location) -> ScanResult<Symbol> {
         match self.pop(location)? {
             Literal::Function(value) => Ok(value),
@@ -686,4 +716,31 @@ fn wrong_type(location: &Location, expected: &str, value: &Literal) -> Failure {
         location.clone(),
         format!("expected BST {expected}, found {}", value.kind()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_limit_reports_the_first_excess_literal() {
+        let prefix = format!(
+            "ENTRY {{}} {{}} {{}} READ FUNCTION {{fill}} {{ {}",
+            "#0 ".repeat(MAX_STACK_DEPTH)
+        );
+        let style = format!("{prefix}#1 }} EXECUTE {{fill}}");
+        let outcome = run_style(InputFile::new("check.bst", style.into_bytes()), 2, |_| {
+            Outcome {
+                data: Some(ReadData {
+                    entries: Vec::new(),
+                    preambles: Vec::new(),
+                }),
+                diagnostics: Vec::new(),
+            }
+        });
+        assert!(outcome.data.is_none());
+        let diagnostic = &outcome.diagnostics[0];
+        assert_eq!(diagnostic.message, "BST stack depth exceeded");
+        assert_eq!(diagnostic.location.span.start, prefix.len());
+    }
 }

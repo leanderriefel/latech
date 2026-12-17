@@ -105,3 +105,81 @@ pub fn prepare_job(
         status,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(style: &str, database: &[u8]) -> PreparedJob {
+        let aux = b"\\citation{b,a}\n\\bibstyle{check}\n\\bibdata{refs}\n";
+        prepare_job(InputFile::new("main.aux", aux.to_vec()), 3, |_, kind, _| {
+            Ok(match kind {
+                Kind::Style => InputFile::new("check.bst", style.as_bytes().to_vec()),
+                Kind::Database => InputFile::new("refs.bib", database.to_vec()),
+                Kind::Aux => unreachable!(),
+            })
+        })
+    }
+
+    #[test]
+    fn tied_sort_keys_preserve_citation_order_with_inherited_fields() {
+        let style = r#"
+ENTRY { author title year } {} {}
+FUNCTION {article} {}
+FUNCTION {sortkey} { year 'sort.key$ := }
+FUNCTION {show} {
+  cite$ write$ ":" write$
+  author #1 "{vv~}{ll}{, jj}{, f.}" format.name$ write$
+  " / " write$ title write$ " / " write$ year write$ newline$
+}
+READ
+ITERATE {SoRtKeY}
+SORT
+ITERATE {SHOW}
+"#;
+        let database = br#"
+@string{prefix = "A " # "{TeX}"}
+@article{a, author={{Research and Data}}, title="An {ABC} report", crossref={p}}
+@article{b, author={de la Cruz, Jr., Juan-Paul and M. Lee}, title=PREFIX # " study", crossref={p}}
+@article{p, year=2020}
+"#;
+        let job = run(style, database);
+        assert_eq!(job.status, JobStatus::Success);
+        assert!(job.diagnostics.is_empty());
+        assert_eq!(job.bbl.unwrap(), b"b:de~la Cruz, Jr., J.-P. / A {TeX} study / 2020\na:{Research and Data} / An {ABC} report / 2020\n");
+    }
+
+    #[test]
+    fn unknown_style_symbols_point_to_the_name_without_the_quote() {
+        for name in ["Unknown", "'Unknown"] {
+            let style = format!("FUNCTION {{test}} {{ {{ {name} }} }}");
+            let job = run(&style, b"");
+            assert_eq!(job.status, JobStatus::BibliographyError);
+            assert!(job.bbl.is_none());
+            let diagnostic = &job.diagnostics[0];
+            assert_eq!(diagnostic.message, r#"unknown BST symbol "Unknown""#);
+            let span = diagnostic.location.span;
+            assert_eq!(&style[span.start..span.end], "Unknown");
+        }
+    }
+
+    #[test]
+    fn tail_call_reports_the_failing_instruction_and_retains_prior_warnings() {
+        let style = r#"ENTRY {} {} {}
+FUNCTION {article} {}
+FUNCTION {fail} { "before" warning$ pop$ }
+FUNCTION {test} { #1 'FaIL 'skip$ if$ }
+READ
+ITERATE {test}"#;
+        let job = run(style, b"@article{a,} @article{b,}");
+        assert_eq!(job.status, JobStatus::BibliographyError);
+        assert!(job.bbl.is_none());
+        let messages: Vec<_> = job.diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["before", "BST stack underflow"]);
+        let span = job.diagnostics[1].location.span;
+        assert_eq!(&style[span.start..span.end], "pop$");
+        assert!(String::from_utf8(job.log).unwrap().contains(
+            "Warning--before\nBST stack underflow for entry b\nwhile executing---line 6 of file check.bst\n"
+        ));
+    }
+}

@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use super::{
     super::{Severity, horizontal_space},
-    Bytes, ENTRY_STRING_BYTES, Failure, GLOBAL_STRING_BYTES, Literal, Location, MAX_MESSAGES,
-    MAX_STYLE_STRING_BYTES, Machine, ScanResult, Symbol, names, show, text, wrong_type,
+    Bytes, ENTRY_STRING_BYTES, Failure, Function, GLOBAL_STRING_BYTES, Literal, Location,
+    MAX_MESSAGES, MAX_STYLE_STRING_BYTES, Machine, ScanResult, Symbol, names, show, text,
+    wrong_type,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +94,7 @@ impl Machine<'_> {
         builtin: Builtin,
         location: &Location,
         depth: usize,
+        functions: &[Function],
     ) -> ScanResult<Option<Symbol>> {
         use Builtin::*;
         let result = match builtin {
@@ -326,11 +328,11 @@ impl Machine<'_> {
                 let body = self.reference(location)?;
                 let test = self.reference(location)?;
                 loop {
-                    self.evaluate(test, location, depth + 1)?;
+                    self.evaluate(test, location, depth + 1, functions)?;
                     if self.integer(location)? <= 0 {
                         break Ok(());
                     }
-                    self.evaluate(body, location, depth + 1)?;
+                    self.evaluate(body, location, depth + 1, functions)?;
                 }
             }
             Width => {

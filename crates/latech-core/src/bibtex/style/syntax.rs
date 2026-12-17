@@ -37,8 +37,8 @@ pub(super) struct Expression<'a> {
 }
 
 pub(super) enum ExpressionKind<'a> {
-    Call(Token<'a>),
-    Reference(Token<'a>),
+    Call(&'a [u8]),
+    Reference(&'a [u8]),
     Integer(i32),
     String(&'a [u8]),
     Block(Vec<Expression<'a>>),
@@ -207,7 +207,7 @@ impl<'a> Parser<'a> {
         self.name_at_cursor()
     }
 
-    fn function_name(&mut self) -> ScanResult<Token<'a>> {
+    fn function_name(&mut self) -> ScanResult<&'a [u8]> {
         self.bump()?;
         let start = self.offset;
         while !self.literal_delimiter() {
@@ -216,7 +216,7 @@ impl<'a> Parser<'a> {
         if start == self.offset {
             return Err(self.error("expected BST function name"));
         }
-        Ok(self.token(start, self.offset))
+        Ok(&self.input.bytes[start..self.offset])
     }
 
     fn name_at_cursor(&mut self) -> ScanResult<Token<'a>> {
