@@ -354,11 +354,11 @@ impl<'a> Scan<'a> {
             result.uncertain |= command.defines();
             return None;
         }
-        let group = scope.children.as_slice();
-        let group_index = group.partition_point(|&id| self.tree.nodes[id].token_range.start < next);
-        let bound = group
-            .get(group_index)
+        let bound = scope
+            .children
+            .clone()
             .map(|&id| &self.tree.nodes[id])
+            .find(|node| node.token_range.start >= next)
             .filter(|node| node.token_range.start == next && node.kind == NodeKind::Group)
             .map_or(end, |node| end.min(node.token_range.end));
         let argument = self.argument(next, bound, Delimiter::Brace);
