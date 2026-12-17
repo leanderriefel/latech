@@ -106,3 +106,32 @@ fn callback_and_deferred_special_keep_their_parent_after_shipout() {
     }
     assert_eq!(traces.get(3).unwrap().call, traces.get(4).unwrap().call);
 }
+
+#[test]
+fn initialization_reuses_only_identical_call_and_definition_origins() {
+    let source = r"\catcode123=1 \catcode125=2 \def\leaf{X}\def\call{\leaf}\toks0={\call}
+\the\toks0 \the\toks0 \begingroup\def\leaf{Y}\the\toks0 \endgroup\the\toks0 \call\end";
+    let mut engine = TexEngine::new_initialization(source);
+    let mut origins = Vec::new();
+    while let Some(token) = engine.next().unwrap() {
+        if let TexTokenKind::Character(_, CatCode::Letter) = token.kind {
+            origins.push(token.origin);
+        }
+    }
+    assert_eq!(origins.len(), 5);
+    assert_eq!(origins[0], origins[1]);
+    assert_eq!(origins[0], origins[3]);
+    let map = engine.source_map();
+    let trace = |i: usize| {
+        map.expansions
+            .get(origins[i].expansion.unwrap() as usize)
+            .unwrap()
+    };
+    assert_eq!(map.source_slice(origins[0].span), Some("X"));
+    assert_eq!(map.source_slice(origins[2].span), Some("Y"));
+    assert_eq!(trace(0).call, trace(2).call);
+    assert_ne!(trace(0).definition, trace(2).definition);
+    assert_eq!(trace(0).definition, trace(4).definition);
+    assert_eq!(trace(0).call.span, trace(4).call.span);
+    assert_ne!(trace(0).call.expansion, trace(4).call.expansion);
+}

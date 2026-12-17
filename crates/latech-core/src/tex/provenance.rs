@@ -13,11 +13,27 @@ use crate::{
 };
 use std::collections::HashMap;
 
+// The trace arena accepts 32-bit offsets and parent IDs below u32::MAX.
+// Hash the same fields as a single slice. Wider origins must miss the cache
+// so the arena can report the original error without truncating an offset.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-struct Identity {
-    call: Origin,
-    definition: Origin,
-    name: u32,
+struct Identity([u32; 7]);
+
+impl Identity {
+    fn new(call: Origin, definition: Origin, name: u32) -> Option<Self> {
+        if call.expansion == Some(u32::MAX) || definition.expansion == Some(u32::MAX) {
+            return None;
+        }
+        Some(Self([
+            u32::try_from(call.span.start).ok()?,
+            u32::try_from(call.span.end).ok()?,
+            call.expansion.unwrap_or(u32::MAX),
+            u32::try_from(definition.span.start).ok()?,
+            u32::try_from(definition.span.end).ok()?,
+            definition.expansion.unwrap_or(u32::MAX),
+            name,
+        ]))
+    }
 }
 
 const RECENT_SLOTS: usize = 2048;
@@ -31,10 +47,8 @@ pub(super) struct State {
 
 impl State {
     fn lookup(&mut self, identity: Identity) -> Option<u32> {
-        let parent = identity.call.expansion.unwrap_or(u32::MAX);
-        let key = identity.call.span.start as u32
-            ^ parent.rotate_left(11)
-            ^ identity.name.rotate_left(21);
+        let Identity([start, _, parent, .., name]) = identity;
+        let key = start ^ parent.rotate_left(11) ^ name.rotate_left(21);
         let slot = (key.wrapping_mul(0x9e37_79b1) >> (u32::BITS - RECENT_SLOTS.ilog2())) as usize;
         if let Some(Some((stored, trace))) = self.recent.get(slot)
             && *stored == identity
@@ -93,12 +107,10 @@ impl TexEngine<'_> {
         if !self.runtime.initialization {
             return self.record_expansion_trace(call, definition, name);
         }
-        let identity = Identity {
-            call,
-            definition,
-            name,
-        };
-        if let Some(trace) = self.provenance.lookup(identity) {
+        let identity = Identity::new(call, definition, name);
+        if let Some(identity) = identity
+            && let Some(trace) = self.provenance.lookup(identity)
+        {
             return Ok(trace);
         }
         if let Some(trace) = call.expansion
@@ -116,7 +128,9 @@ impl TexEngine<'_> {
                 .error(call, "could not allocate initialization provenance cache")
         })?;
         let trace = self.record_expansion_trace(call, definition, name)?;
-        self.provenance.identities.insert(identity, trace);
+        if let Some(identity) = identity {
+            self.provenance.identities.insert(identity, trace);
+        }
         Ok(trace)
     }
 
