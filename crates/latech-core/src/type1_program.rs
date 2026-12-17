@@ -68,23 +68,38 @@ pub struct Type1Program {
 }
 
 fn decrypt(bytes: &[u8], seed: u16, skip: usize) -> Result<Vec<u8>, String> {
-    if bytes.len() < skip {
-        return Err("truncated Type 1 encrypted prefix".into());
-    }
-    let mut state = seed;
+    const MUL: u16 = 52845;
+    const ADD: u16 = 22719;
+    let (prefix, payload) = bytes
+        .split_at_checked(skip)
+        .ok_or("truncated Type 1 encrypted prefix")?;
     let mut result = Vec::new();
     result
-        .try_reserve_exact(bytes.len() - skip)
+        .try_reserve_exact(payload.len())
         .map_err(|_| "unable to allocate decrypted Type 1 program")?;
-    for (index, cipher) in bytes.iter().copied().enumerate() {
-        let plain = cipher ^ (state >> 8) as u8;
-        state = u16::from(cipher)
-            .wrapping_add(state)
-            .wrapping_mul(52845)
-            .wrapping_add(22719);
-        if index >= skip {
-            result.push(plain);
-        }
+    let mut state = seed;
+    for &byte in prefix {
+        state = state
+            .wrapping_add(u16::from(byte))
+            .wrapping_mul(MUL)
+            .wrapping_add(ADD);
+    }
+    let (pairs, tail) = payload.as_chunks::<2>();
+    for &[a, b] in pairs {
+        let start = state.wrapping_add(u16::from(a));
+        let next = start.wrapping_mul(MUL).wrapping_add(ADD);
+        // Expand the second update so the next pair need not wait for both multiplies.
+        let offset = ADD
+            .wrapping_add(u16::from(b))
+            .wrapping_mul(MUL)
+            .wrapping_add(ADD);
+        result.extend_from_slice(&[a ^ (state >> 8) as u8, b ^ (next >> 8) as u8]);
+        state = start
+            .wrapping_mul(MUL.wrapping_mul(MUL))
+            .wrapping_add(offset);
+    }
+    if let [last] = tail {
+        result.push(last ^ (state >> 8) as u8);
     }
     Ok(result)
 }
@@ -96,6 +111,14 @@ struct Reader<'a> {
     tokens: usize,
 }
 impl<'a> Reader<'a> {
+    fn charge_token(&mut self) -> Result<(), String> {
+        self.tokens += 1;
+        if self.tokens > 262_144 {
+            return Err("Type 1 private dictionary token limit exceeded".into());
+        }
+        Ok(())
+    }
+
     fn next(&mut self) -> Result<Option<Token<'a>>, String> {
         loop {
             while self.bytes.get(self.pos).is_some_and(|b| whitespace(*b)) {
@@ -115,10 +138,7 @@ impl<'a> Reader<'a> {
         let Some(&first) = self.bytes.get(self.pos) else {
             return Ok(None);
         };
-        self.tokens += 1;
-        if self.tokens > 262_144 {
-            return Err("Type 1 private dictionary token limit exceeded".into());
-        }
+        self.charge_token()?;
         let start = self.pos;
         self.pos += 1;
         // Composite objects are returned whole, preventing names in procedures,
@@ -230,7 +250,7 @@ impl<'a> Reader<'a> {
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| "Type 1 private literal integer required".into())
     }
-    fn binary(&mut self, length: i32, rd: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    fn binary(&mut self, length: i32, rd: &[Vec<u8>]) -> Result<&'a [u8], String> {
         let length = usize::try_from(length)
             .ok()
             .filter(|n| *n <= 65_535)
@@ -256,8 +276,7 @@ impl<'a> Reader<'a> {
         let data = self
             .bytes
             .get(self.pos..end)
-            .ok_or("truncated Type 1 binary charstring")?
-            .to_vec();
+            .ok_or("truncated Type 1 binary charstring")?;
         self.pos = end;
         Ok(data)
     }
@@ -453,6 +472,10 @@ impl Type1Program {
                             r.procedure_definition(operation)?;
                             np.push(token.bytes[1..].to_vec());
                         }
+                    } else if look.kind == Kind::String {
+                        // This composite cannot be a declaration. Charge the second
+                        // read as before without scanning and validating it again.
+                        r.charge_token()?;
                     } else {
                         r.pos = checkpoint;
                     }
@@ -595,21 +618,20 @@ impl Type1Program {
         raster.advance = advance[0] as f32;
         Ok(raster)
     }
-    fn outline_inner(
+    fn outline_inner<'a>(
         &self,
-        name: &str,
-        parents: &mut Vec<String>,
+        name: &'a str,
+        parents: &mut Vec<&'a str>,
         budget: &mut usize,
     ) -> Result<Type1Outline, String> {
-        if parents.len() >= 32 || parents.iter().any(|n| n == name) {
+        if parents.len() >= 32 || parents.contains(&name) {
             return Err("cyclic or excessively nested Type 1 seac glyph".into());
         }
         let bytes = self
             .glyphs
             .get(name)
             .ok_or_else(|| format!("missing Type 1 glyph {name}"))?;
-        parents.push(name.to_owned());
-        let mut exec = Executor::new(self.paint_type);
+        let mut exec = Executor::new(self.paint_type, bytes.len());
         exec.run(self, bytes, false, 0, budget)?;
         if !exec.ended {
             return Err("Type 1 glyph lacks endchar or seac".into());
@@ -622,15 +644,16 @@ impl Type1Program {
                 .ok_or("undefined Type 1 seac base StandardEncoding code")?;
             let accent = standard_name(integer(achar, 255)? as u8)
                 .ok_or("undefined Type 1 seac accent StandardEncoding code")?;
+            parents.push(name);
             let base = self.outline_inner(base, parents, budget)?;
             let accent = self.outline_inner(accent, parents, budget)?;
+            parents.pop();
             exec.outline.commands = base.commands;
             let delta = [exec.outline.sidebearing[0] + adx - asb, ady];
             for command in accent.commands {
                 exec.push(translate(command, delta))?;
             }
         }
-        parents.pop();
         exec.outline.bounds = path_bounds(&exec.outline.commands);
         Ok(exec.outline)
     }
@@ -696,11 +719,11 @@ fn flatten_cubic(
     flatten_cubic(points, [f, e, c, p[3]], depth + 1, budget)
 }
 
-fn decode_charstring(data: Vec<u8>, len_iv: i32) -> Result<Vec<u8>, String> {
+fn decode_charstring(data: &[u8], len_iv: i32) -> Result<Vec<u8>, String> {
     if len_iv == -1 {
-        Ok(data)
+        Ok(data.to_vec())
     } else {
-        decrypt(&data, 4330, len_iv as usize)
+        decrypt(data, 4330, len_iv as usize)
     }
 }
 
@@ -764,16 +787,23 @@ struct Executor {
     flex: Option<Vec<[f64; 2]>>,
 }
 impl Executor {
-    fn new(paint_type: u8) -> Self {
+    fn new(paint_type: u8, program_len: usize) -> Self {
+        // Keep small, width-only glyphs allocation-free for paths. Longer
+        // charstrings typically encode several operands per path command.
+        let capacity = if program_len < 16 {
+            0
+        } else {
+            (program_len / 4).min(32)
+        };
         Self {
             outline: Type1Outline {
-                commands: Vec::new(),
+                commands: Vec::with_capacity(capacity),
                 sidebearing: [0.0; 2],
                 advance: [0.0; 2],
                 bounds: [0.0; 4],
                 paint_type,
             },
-            stack: Vec::new(),
+            stack: Vec::with_capacity(6),
             results: Vec::new(),
             current: [0.0; 2],
             width: false,

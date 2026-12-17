@@ -499,7 +499,7 @@ impl Metadata {
                 }
                 b"/FontName" if font_level => {
                     let value = take(&tokens, &mut pos)?;
-                    let value = literal_name(value)?;
+                    let value = literal_name(value)?.to_owned();
                     definition_end(&tokens, &mut pos)?;
                     set_once(&mut result.name, value, "FontName")?;
                 }
@@ -586,12 +586,12 @@ fn set_once<T>(slot: &mut Option<T>, value: T, name: &str) -> Result<(), String>
     Ok(())
 }
 
-fn literal_name(token: Token<'_>) -> Result<String, String> {
+fn literal_name(token: Token<'_>) -> Result<&str, String> {
     if token.kind != Kind::Name || token.bytes.len() <= 1 {
         return Err("expected a literal PostScript name in Type 1 metadata".into());
     }
     // ASCII was established for the complete clear-text phase before lexing.
-    Ok(std::str::from_utf8(&token.bytes[1..]).unwrap().into())
+    Ok(std::str::from_utf8(&token.bytes[1..]).unwrap())
 }
 
 fn number(token: Token<'_>) -> Result<f64, String> {
@@ -625,6 +625,11 @@ fn number(token: Token<'_>) -> Result<f64, String> {
 }
 
 fn integer(token: Token<'_>) -> Result<i64, String> {
+    if token.kind == Kind::Word
+        && let Ok(value) = std::str::from_utf8(token.bytes).unwrap().parse::<u8>()
+    {
+        return Ok(i64::from(value));
+    }
     let value = number(token)?;
     if value.fract() != 0.0 || value.abs() > i32::MAX as f64 {
         return Err("Type 1 metadata integer outside the supported 32-bit range".into());
@@ -697,7 +702,7 @@ fn parse_encoding(tokens: &[Token<'_>], pos: &mut usize) -> Result<Type1Encoding
         )
     };
     let mut cursor = 0usize;
-    let mut names: [String; 256] = std::array::from_fn(|_| ".notdef".into());
+    let mut names = [".notdef"; 256];
     if definition
         .first()
         .is_some_and(|token| token.kind == Kind::Open(b'['))
@@ -769,7 +774,7 @@ fn parse_encoding(tokens: &[Token<'_>], pos: &mut usize) -> Result<Type1Encoding
     if definition_end(definition, &mut tail).is_err() || tail != definition.len() {
         return Ok(unknown());
     }
-    Ok(Type1Encoding::Custom(Box::new(names)))
+    Ok(Type1Encoding::Custom(Box::new(names.map(str::to_owned))))
 }
 
 fn validate_trailer(trailer: &[u8]) -> Result<(), String> {

@@ -159,7 +159,7 @@ fn encrypted_and_unencrypted_charstrings_have_identical_geometry() {
     command(&mut glyph, &[1131, 1132], &[5]);
     command(&mut glyph, &[-1132, -108], &[5]);
     glyph.extend([9, 14]);
-    for len_iv in [-1, 0, 4, 16] {
+    for len_iv in [-1, 0, 1, 4, 16, 255] {
         let p = program(&[("shape", glyph.clone())], &[], len_iv);
         let g = p.outline("shape").unwrap();
         assert_eq!(
@@ -172,6 +172,56 @@ fn encrypted_and_unencrypted_charstrings_have_identical_geometry() {
             ]
         );
     }
+}
+
+#[test]
+fn hints_and_odd_length_subroutines_preserve_metrics_and_paths() {
+    let mut glyph = Vec::new();
+    command(&mut glyph, &[10, 20, 600, 0], &[12, 7]);
+    command(&mut glyph, &[1, 2], &[1]);
+    command(&mut glyph, &[3, 4], &[3]);
+    for op in [1, 2] {
+        command(&mut glyph, &[1, 2, 3, 4, 5, 6], &[12, op]);
+    }
+    glyph.extend([12, 0]);
+    command(&mut glyph, &[0], &[10]);
+    glyph.push(14);
+    let mut subr = Vec::new();
+    command(&mut subr, &[5, 6], &[21]);
+    command(&mut subr, &[7], &[6]);
+    subr.extend([9, 11]);
+    for len_iv in [-1, 0, 3, 255] {
+        let p = program(
+            &[("shape", glyph.clone())],
+            std::slice::from_ref(&subr),
+            len_iv,
+        );
+        assert_eq!(p.glyph_names().collect::<Vec<_>>(), [".notdef", "shape"]);
+        let g = p.outline("shape").unwrap();
+        assert_eq!(g.sidebearing, [10.0, 20.0]);
+        assert_eq!(g.advance, [600.0, 0.0]);
+        assert_eq!(
+            g.commands,
+            [
+                Path::Move([15.0, 26.0]),
+                Path::Line([22.0, 26.0]),
+                Path::Close
+            ]
+        );
+    }
+}
+
+#[test]
+fn seac_rejects_a_cycle_through_the_accent() {
+    let mut composed = width();
+    command(&mut composed, &[20, 100, 200, 65, 194], &[12, 6]);
+    let mut base = width();
+    base.push(14);
+    let p = program(&[("A", base), ("acute", composed)], &[], 4);
+    assert_eq!(
+        p.outline("acute").unwrap_err(),
+        "cyclic or excessively nested Type 1 seac glyph"
+    );
 }
 
 #[test]
@@ -362,6 +412,37 @@ fn malformed_or_unsupported_execution_is_never_silent() {
             .unwrap_err()
             .contains("PaintType 2")
     );
+}
+
+#[test]
+fn private_composite_lookahead_counts_toward_the_token_limit() {
+    for (padding, error) in [
+        (262_144 - 5, "missing Type 1 CharStrings dictionary"),
+        (
+            262_144 - 4,
+            "Type 1 private dictionary token limit exceeded",
+        ),
+    ] {
+        let mut data = b"/Private /Ignored [ /CharStrings closefile ] ".to_vec();
+        data.extend(b"x ".repeat(padding));
+        data.extend(b"closefile");
+        let font = Type1Font::parse_pfb(&font_bytes(&data, "0.001 0 0 0.001 0 0", 0)).unwrap();
+        assert_eq!(font.decode_program().unwrap_err(), error);
+    }
+}
+
+#[test]
+fn binary_lengths_and_encrypted_prefixes_report_distinct_errors() {
+    let data = private(&[], &[], 4);
+    for (length, error) in [
+        ("3", "truncated Type 1 encrypted prefix"),
+        ("65535", "truncated Type 1 binary charstring"),
+        ("65536", "Type 1 charstring length outside 0..65535"),
+    ] {
+        let changed = replace(&data, b"8 RD ", format!("{length} RD ").as_bytes());
+        let font = Type1Font::parse_pfb(&font_bytes(&changed, "0.001 0 0 0.001 0 0", 0)).unwrap();
+        assert_eq!(font.decode_program().unwrap_err(), error);
+    }
 }
 
 #[test]

@@ -195,6 +195,32 @@ fn encoding_and_computed_metadata_keep_their_actual_semantic_status() {
 }
 
 #[test]
+fn encoding_overrides_keep_the_last_name_for_equivalent_numeric_codes() {
+    let changed = replace_once(
+        clear(),
+        b"dup 0 /Gamma put",
+        b"dup 0 /First put dup 16#0 /Second put dup 0.0 /Gamma put",
+    );
+    let font = Type1Font::parse_pfb(&container(&changed, cipher(), trailer())).unwrap();
+    assert_eq!(font.encoding().glyph_name(0), Some("Gamma"));
+    assert_eq!(font.encoding().glyph_name(159), Some(".notdef"));
+    assert_eq!(font.decode_program().unwrap().encoding(), font.encoding());
+}
+
+#[test]
+fn encrypted_prefix_and_private_program_are_checked_separately() {
+    rejected(
+        &container(clear(), &cipher()[..3], trailer()),
+        "requires clear text, encrypted data and an ASCII trailer",
+    );
+    let font = Type1Font::parse_pfb(&container(clear(), &cipher()[..4], trailer())).unwrap();
+    assert_eq!(
+        font.decode_program().unwrap_err(),
+        "missing Type 1 encrypted closefile"
+    );
+}
+
+#[test]
 fn malformed_container_boundaries_are_errors_not_partial_fonts() {
     for cut in [
         0, 1, 2, 3, 4, 5, 6, 4292, 4293, 4294, 4295, 4296, 4297, 4298, 4299, 35198, 35199, 35200,
