@@ -388,6 +388,8 @@ fn is_verbatim_environment(name: &str) -> bool {
             | "SaveVerbatim"
             | "lstlisting"
             | "minted"
+            | "filecontents"
+            | "filecontents*"
             | "comment"
             | "macrocode"
             | "macrocode*"
@@ -2392,6 +2394,50 @@ fn close_through(
     frame
 }
 
+fn is_brace_group_frame(frame: &Frame) -> bool {
+    matches!(
+        frame.kind,
+        FrameKind::Group | FrameKind::TextGroup | FrameKind::MacroBody
+    )
+}
+
+fn group_scope_start(frames: &[Frame]) -> usize {
+    frames
+        .iter()
+        .rposition(is_brace_group_frame)
+        .map_or(0, |index| index + 1)
+}
+
+fn inside_group_scope(frames: &[Frame]) -> bool {
+    frames.iter().any(is_brace_group_frame)
+}
+
+/// A brace group cannot close over a live environment or math delimiter.
+/// Fragments opened inside an argument or template group are recovered as
+/// deferred source text instead of structural errors.
+fn close_group_through(
+    tree: &mut SyntaxTree,
+    frames: &mut Vec<Frame>,
+    counts: &mut OpenCounts,
+    target: usize,
+    at: usize,
+    token_index: usize,
+) -> Frame {
+    while frames.len() > target + 1 {
+        let frame = frames.pop().expect("target remains");
+        counts.remove(&frame.kind);
+        match frame.kind {
+            FrameKind::Environment(_) | FrameKind::Math(_) => {
+                tree.finish_node(frame.node, at, token_index);
+            }
+            _ => close_incomplete(tree, frame, at, token_index),
+        }
+    }
+    let frame = frames.pop().expect("target remains");
+    counts.remove(&frame.kind);
+    frame
+}
+
 fn token_after(tokens: &[Token], offset: usize) -> usize {
     tokens.partition_point(|token| token.span.start < offset)
 }
@@ -2470,20 +2516,26 @@ fn math_close(
 ) {
     let at = tree.tokens[i].span.start;
     let closing_end = tree.tokens[i + count - 1].span.end;
-    if let Some(target) = (counts.math[kind.index()] > 0)
-        .then(|| {
-            frames
-                .iter()
-                .enumerate()
-                .rev()
-                .take_while(|(_, frame)| !matches!(frame.kind, FrameKind::TextGroup))
-                .find_map(|(index, frame)| {
-                    matches!(frame.kind, FrameKind::Math(existing) if existing == kind)
-                        .then_some(index)
-                })
-        })
-        .flatten()
-    {
+    let scope_start = group_scope_start(frames);
+    let mut math_in_scope = false;
+    let mut matching = None;
+    for index in (scope_start..frames.len()).rev() {
+        if let FrameKind::Math(existing) = frames[index].kind {
+            math_in_scope = true;
+            if existing == kind {
+                matching = Some(index);
+                break;
+            }
+        }
+    }
+    if matching.is_none() && inside_group_scope(frames) && (explicit_close || math_in_scope) {
+        let parent = frames.last().expect("root frame").node;
+        for j in i..i + count {
+            tree.leaf(parent, j);
+        }
+        return;
+    }
+    if let Some(target) = matching {
         let frame = close_through(tree, frames, counts, target, at, i);
         for j in i..i + count {
             tree.leaf(frame.node, j);
@@ -2724,7 +2776,9 @@ fn build_nodes(
                     for scope in &mut token_scopes[i..end_i] { *scope = frame.node; }
                 } else {
                     tree.raw_children(parent, i, end_i);
-                    tree.diagnostics.push(diagnostic(token.span, Severity::Error, "L0004", format!("\\end{{{name}}} has no matching \\begin")));
+                    if !inside_group_scope(&frames) {
+                        tree.diagnostics.push(diagnostic(token.span, Severity::Error, "L0004", format!("\\end{{{name}}} has no matching \\begin")));
+                    }
                 }
             i = end_i;
             if name == "document" && frames.len() == 1 {
@@ -2802,8 +2856,14 @@ fn build_nodes(
                     })
                     .flatten()
                 {
-                    let frame =
-                        close_through(tree, &mut frames, &mut counts, target, token.span.start, i);
+                    let frame = close_group_through(
+                        tree,
+                        &mut frames,
+                        &mut counts,
+                        target,
+                        token.span.start,
+                        i,
+                    );
                     tree.leaf(frame.node, i);
                     tree.finish_node(frame.node, token.span.end, i + 1);
                 } else {

@@ -1,4 +1,4 @@
-use latech_core::{Severity, TokenKind, parse};
+use latech_core::{NodeKind, Severity, TokenKind, parse};
 
 fn error_codes(source: &str) -> Vec<String> {
     let tree = parse(source);
@@ -36,6 +36,30 @@ fn assert_lossless(source: &str) {
         offset = token.span.end;
     }
     assert_eq!(offset, source.len(), "tokens do not cover {source:?}");
+    for (id, node) in tree.nodes.iter().enumerate() {
+        assert!(
+            node.span.start <= node.span.end && node.span.end <= source.len(),
+            "invalid node span in {source:?}: {node:?}"
+        );
+        assert!(
+            node.token_range.start <= node.token_range.end
+                && node.token_range.end <= tree.tokens.len(),
+            "invalid token range in {source:?}: {node:?}"
+        );
+        for &child in &node.children {
+            let child_node = &tree.nodes[child];
+            assert_eq!(child_node.parent, Some(id));
+            assert!(
+                node.span.start <= child_node.span.start && child_node.span.end <= node.span.end,
+                "child span escapes parent in {source:?}: {node:?} / {child_node:?}"
+            );
+            assert!(
+                node.token_range.start <= child_node.token_range.start
+                    && child_node.token_range.end <= node.token_range.end,
+                "child token range escapes parent in {source:?}: {node:?} / {child_node:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -168,4 +192,61 @@ fn verbatim_tokens_still_round_trip_special_characters() {
             .any(|token| token.kind == TokenKind::Text && token.span.end > token.span.start)
     );
     assert_clean(source);
+}
+
+#[test]
+fn brace_scoped_template_fragments_recover_as_source_text() {
+    for source in [
+        "\\pretitle{\\begin{center}\\LARGE}\\posttitle{\\par\\end{center}}\n",
+        "\\markdownSetup{rendererPrototypes={ulBeginTight={\\begin{itemize}},ulEndTight={\\end{itemize}}}}\n",
+        "\\xpatchcmd{\\register}{\\centering}{\\begin{center}\\begin{lateximage}}{}{}\n",
+        "\\IEEEeqnarraydefcol{l}{$\\IEEEeqnara@mathstyle}{$\\hfil}\n",
+        "\\ConteqDefineLayout{plain}{\\begin{align*}}{#1}{\\end{align*}}\n",
+        "\\Hy@Match\\foo{}{^[a-z]+$}{}{}\n",
+        "\\tcbuselayout{before upper={\\begin{tabular*}{\\linewidth}{c}}}{after upper*={\\end{tabular*}}}\n",
+    ] {
+        assert_clean(source);
+    }
+}
+
+#[test]
+fn balanced_structure_inside_arguments_and_real_mismatches_remain_live() {
+    let source = "\\foo{\\begin{a}x\\end{a}}\\bar{$x$}\n";
+    let tree = parse(source);
+    assert!(tree.diagnostics.is_empty());
+    assert_lossless(source);
+    assert!(tree.nodes.iter().any(|node| matches!(
+        &node.kind,
+        NodeKind::Environment { name } if name == "a"
+    )));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|node| node.kind == NodeKind::InlineMath)
+    );
+    assert_eq!(error_codes("\\foo{\\begin{a}\\end{b}}\n"), ["L0014"]);
+    assert_eq!(error_codes("\\foo{\\begin{a}\n"), ["L0002", "L0006"]);
+    assert_eq!(error_codes("\\foo{$x\n"), ["L0002", "L0008"]);
+    assert_eq!(error_codes("\\(x\\]\n"), ["L0009"]);
+}
+
+#[test]
+fn filecontents_environments_stay_opaque_verbatim_regions() {
+    for source in [
+        "\\begin{filecontents}[overwrite]{values.tex}\n{ $ \\end{other}\n\\end{filecontents}\n",
+        "\\begin{filecontents*}{styles.css}\nbody { color: red; } $ \\end{foo}\n\\end{filecontents*}\n",
+    ] {
+        assert_clean(source);
+        let tree = parse(source);
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|node| node.kind == NodeKind::Verbatim)
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .all(|node| !matches!(node.kind, NodeKind::InlineMath | NodeKind::DisplayMath))
+        );
+    }
 }

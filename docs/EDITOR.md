@@ -444,19 +444,31 @@ retaining strict UTF-16 column validation.
 The raw editor scanner assumes ordinary LaTeX character categories and warns
 where category-changing commands may make later structure approximate. It does
 not execute macros, load packages, or reproduce the compiler's dynamic TeX
-tokenization. Definitions, references, completion, symbols, folds, and quick
-fixes are therefore best-effort source analysis. Delayed macro bodies, parameter
-text, read/unexpanded operands, token-string arguments, and common declaration
-templates remain source text rather than live environment, math, or optional
-argument structure. Commented-out or tokenized verbatim environments and literal
-custom verbatim environments also stay opaque. Top-level `\endinput` and
-`\end{document}` end structural scanning, and unclosed optional brackets are
-reported only for recognized optional-argument commands. The server reparses
-the whole open buffer after every accepted change, despite using incremental
-LSP edits. Built-in verbatim regions are speculatively collapsed during
-tokenization and verified against protected-context boundaries; custom
-verbatim definitions or protected region starts fall back to the full
-protected scan.
+tokenization. Category-dependent syntax, including changed `$`, `%`, brace,
+escape or active-character codes and expl3 or `\makeatletter` naming rules,
+remains outside this scanner; recognized category-changing commands keep their
+`L0003` approximation warning, and none of these forms is treated as fully
+supported source structure. Definitions, references,
+completion, symbols, folds, and quick fixes are therefore best-effort source
+analysis. Delayed macro bodies, parameter text, read/unexpanded operands,
+token-string arguments, and common declaration templates remain source text
+rather than live environment, math, or optional argument structure.
+Environment and math delimiters do not match across brace-group boundaries: an
+unmatched `\begin`, `\end`, math opener, or math closer inside a closed brace
+group is recovered as deferred template text without a structural error, while
+balanced structure inside arguments stays live, unclosed groups still report
+their opening delimiter, and unmatched top-level delimiters keep their
+diagnostics. This covers command and key-value templates, including split
+environment and math fragments passed across arguments.
+Commented-out or tokenized verbatim environments and literal custom verbatim
+environments also stay opaque. `filecontents` and `filecontents*` environments
+are opaque literal file bodies. Top-level `\endinput` and `\end{document}` end
+structural scanning, and unclosed optional brackets are reported only for
+recognized optional-argument commands. The server reparses the whole open buffer
+after every accepted change, despite using incremental LSP edits. Built-in
+verbatim regions are speculatively collapsed during tokenization and verified
+against protected-context boundaries; custom verbatim definitions or protected
+region starts fall back to the full protected scan.
 Direct literal `\hbox{...}`, `\vbox{...}`, `\vtop{...}`, `\vcenter{...}`, `\vadjust{...}`,
 `\vadjust pre{...}`, `\halign{...}` and `\valign{...}` bodies have independent raw
 math-delimiter nests. An
