@@ -178,8 +178,12 @@ fn save_output_with_limits(
     binary_limit: usize,
     compact: Option<&CompactResponse>,
 ) -> bool {
-    let Ok(value) = value else {
-        return fixed_error(state, SERIALIZATION_ERROR);
+    let value = match value {
+        Ok(value) => value,
+        Err(error) if error.kind == JsonErrorKind::OutputLimit => {
+            return fixed_error(state, OUTPUT_LIMIT_ERROR);
+        }
+        Err(_) => return fixed_error(state, SERIALIZATION_ERROR),
     };
     if state.binary.len() > binary_limit {
         return fixed_error(state, OUTPUT_LIMIT_ERROR);
@@ -363,6 +367,20 @@ pub extern "C" fn latech_execute_source_v1(known_names: usize) -> usize {
     execute_compact(CompactAbi::Source, known_names)
 }
 
+/// For analyze, return node and optional token labels in JSON and little-endian
+/// u32 rows in the binary buffer. The node count precedes rows of label, span,
+/// parent (u32::MAX for none), token range, child count and child IDs. Token
+/// rows contain a label and span. Named environment labels pair kind and name.
+/// Symbols and diagnostics use tuples. Other requests use the full JSON ABI.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_execute_analysis_v1() -> u32 {
+    execute(Some(&mut CompactResponse {
+        abi: CompactAbi::Analysis,
+        ..Default::default()
+    }))
+}
+
 fn execute_compact(abi: CompactAbi, known_names: usize) -> usize {
     let mut response = CompactResponse {
         abi,
@@ -435,6 +453,7 @@ fn execute(compact: Option<&mut CompactResponse>) -> u32 {
         }
         let bytes = source_input.as_ref().map(|upload| upload.bytes.as_slice());
         let mut compact = compact.filter(|c| match c.abi {
+            CompactAbi::Analysis => operation == "analyze",
             CompactAbi::Math => matches!(operation, "renderMath" | "rasterizeMath"),
             CompactAbi::Source => matches!(operation, "compilePdf" | "analyze"),
         });
@@ -884,15 +903,13 @@ fn dispatch(
                         .map_err(|error| failure("options", error))?;
                 }
             }
-            Ok((
-                analyze_request(
-                    source,
-                    bool_field(object, "includeTokens", false)?,
-                    lint,
-                    compact,
-                )?,
-                Vec::new(),
-            ))
+            analyze_request(
+                source,
+                bool_field(object, "includeTokens", false)?,
+                lint,
+                compact,
+            )
+            .map_err(BridgeError::from)
         }
         _ => Err(failure(
             "operation",
@@ -1110,25 +1127,35 @@ fn execution_message_json<'a>(
 }
 
 fn range_json(index: &LineIndex<'_>, span: Span) -> JsonResult<Value> {
-    match (index.position(span.start), index.position(span.end)) {
-        (Some(start), Some(end)) => record([
-            (
-                "start",
-                record([
-                    ("line", start.line.into()),
-                    ("character", start.character.into()),
-                ])?,
-            ),
-            (
-                "end",
-                record([
-                    ("line", end.line.into()),
-                    ("character", end.character.into()),
-                ])?,
-            ),
-        ]),
-        _ => Ok(Value::Null),
-    }
+    wire_range(index, span, None)
+}
+
+fn wire_range(
+    index: &LineIndex<'_>,
+    span: Span,
+    mut compact: Option<&mut CompactResponse>,
+) -> JsonResult<Value> {
+    let (Some(start), Some(end)) = (index.position(span.start), index.position(span.end)) else {
+        return Ok(Value::Null);
+    };
+    let mut position = |point: latech_core::Position| {
+        wire_record(
+            compact.as_deref_mut(),
+            [
+                ("line", WireField::Value(point.line.into())),
+                ("character", WireField::Value(point.character.into())),
+            ],
+        )
+    };
+    let start = position(start)?;
+    let end = position(end)?;
+    wire_record(
+        compact,
+        [
+            ("start", WireField::Value(start)),
+            ("end", WireField::Value(end)),
+        ],
+    )
 }
 
 fn response_error(value: JsonResult<Value>) -> BridgeError {
@@ -1303,6 +1330,7 @@ enum CompactAbi {
     #[default]
     Math,
     Source,
+    Analysis,
 }
 
 #[derive(Default)]
@@ -1869,20 +1897,188 @@ fn painted_fields<const N: usize>(
     Ok(object)
 }
 
-fn diagnostic_json(index: &LineIndex<'_>, diagnostic: &Diagnostic) -> JsonResult<Value> {
-    record([
-        ("span", span_json(diagnostic.span)?),
-        ("range", range_json(index, diagnostic.span)?),
-        (
-            "severity",
-            string(match diagnostic.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-            })?,
-        ),
-        ("code", string(diagnostic.code)?),
-        ("message", string(&diagnostic.message)?),
-    ])
+fn diagnostic_json(
+    index: &LineIndex<'_>,
+    diagnostic: &Diagnostic,
+    mut compact: Option<&mut CompactResponse>,
+) -> JsonResult<Value> {
+    let range = wire_range(index, diagnostic.span, compact.as_deref_mut())?;
+    let severity = match diagnostic.severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+    };
+    wire_record(
+        compact,
+        [
+            ("span", WireField::Span(diagnostic.span)),
+            ("range", WireField::Value(range)),
+            ("severity", WireField::Value(string(severity)?)),
+            ("code", WireField::Value(string(diagnostic.code)?)),
+            ("message", WireField::Value(string(&diagnostic.message)?)),
+        ],
+    )
+}
+
+struct SyntaxLabels<'a, K> {
+    kinds: Vec<(&'a K, usize, usize)>,
+    labels: Vec<Value>,
+}
+
+impl<'a, K: PartialEq + std::fmt::Debug> SyntaxLabels<'a, K> {
+    fn new() -> Self {
+        Self {
+            kinds: Vec::new(),
+            labels: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, label: Value) -> JsonResult<usize> {
+        let id = self.labels.len();
+        self.labels.try_reserve(1).map_err(|_| allocation_error())?;
+        self.labels.push(label);
+        Ok(id)
+    }
+
+    fn kind(&mut self, kind: &'a K, charge: &mut CompactResponse) -> JsonResult<usize> {
+        if let Some((_, id, len)) = self.kinds.iter().find(|(k, ..)| *k == kind) {
+            charge.omitted_bytes += len + 3;
+            charge.omitted_nodes += 1;
+            return Ok(*id);
+        }
+        let label = format!("{kind:?}");
+        let id = self.labels.len();
+        self.kinds.try_reserve(1).map_err(|_| allocation_error())?;
+        self.kinds.push((kind, id, label.len()));
+        self.insert(Value::String(label))
+    }
+}
+
+fn packed_syntax(
+    tree: &latech_core::SyntaxTree,
+    include_tokens: bool,
+    charge: &mut CompactResponse,
+) -> JsonResult<(Value, Option<Value>, Vec<u8>)> {
+    const SPAN_MEMBERS: usize = 4;
+    let children = tree
+        .nodes
+        .iter()
+        .map(|node| node.children.len())
+        .sum::<usize>();
+    let token_words = if include_tokens {
+        3 * tree.tokens.len()
+    } else {
+        0
+    };
+    let bytes = 4 * (1 + tree.nodes.len() * 7 + children + token_words);
+    if bytes > MAX_OUTPUT {
+        return Err(JsonError {
+            kind: JsonErrorKind::OutputLimit,
+            offset: 0,
+        });
+    }
+    let mut binary = Vec::new();
+    binary
+        .try_reserve_exact(bytes)
+        .map_err(|_| allocation_error())?;
+    let mut word = |n: usize| binary.extend_from_slice(&(n as u32).to_le_bytes());
+    let digits = |n: usize| n.checked_ilog10().unwrap_or(0) as usize + 1;
+    let mut nodes = SyntaxLabels::new();
+    word(tree.nodes.len());
+    for node in &tree.nodes {
+        let kind = match &node.kind {
+            NodeKind::Environment { name } => {
+                charge.omitted_bytes += r#","name":"#.len() - "[,]".len();
+                nodes.insert(array([string("Environment"), string(name)])?)?
+            }
+            kind => nodes.kind(kind, charge)?,
+        };
+        word(kind);
+        word(node.span.start);
+        word(node.span.end);
+        word(node.parent.unwrap_or(usize::MAX));
+        word(node.token_range.start);
+        word(node.token_range.end);
+        word(node.children.len());
+        charge.omitted_bytes += r#"{"children":[],"kind":,"parent":,"span":{"end":,"start":},"tokenRange":{"end":,"start":}}"#.len()
+            + digits(node.span.start) + digits(node.span.end)
+            + node.parent.map_or("null".len(), digits)
+            + digits(node.token_range.start) + digits(node.token_range.end)
+            + node.children.len().saturating_sub(1);
+        charge.omitted_nodes += 2 * 5 + 2 * SPAN_MEMBERS + node.children.len();
+        for &child in &node.children {
+            word(child);
+            charge.omitted_bytes += digits(child);
+        }
+    }
+    let tokens = if include_tokens {
+        let mut tokens = SyntaxLabels::new();
+        for token in &tree.tokens {
+            word(tokens.kind(&token.kind, charge)?);
+            word(token.span.start);
+            word(token.span.end);
+            charge.omitted_bytes += r#"{"kind":,"span":{"end":,"start":}}"#.len()
+                + digits(token.span.start)
+                + digits(token.span.end);
+            charge.omitted_nodes += 2 * 2 + SPAN_MEMBERS;
+        }
+        Some(Value::Array(tokens.labels))
+    } else {
+        None
+    };
+    Ok((Value::Array(nodes.labels), tokens, binary))
+}
+
+fn syntax_json(
+    tree: &latech_core::SyntaxTree,
+    include_tokens: bool,
+    mut compact: Option<&mut CompactResponse>,
+) -> JsonResult<(Value, Option<Value>)> {
+    let nodes = array(tree.nodes.iter().map(|node| {
+        let (kind, name) = match &node.kind {
+            NodeKind::Environment { name } => ("Environment".into(), Some(name.as_str())),
+            NodeKind::Token(kind) => (format!("Token({kind:?})"), None),
+            kind => (format!("{kind:?}"), None),
+        };
+        let children = array(node.children.iter().map(|child| Ok((*child).into())))?;
+        wire_record(
+            compact.as_deref_mut(),
+            [
+                ("kind", WireField::Value(Value::String(kind))),
+                ("span", WireField::Span(node.span)),
+                ("parent", WireField::Value(node.parent.into())),
+                ("children", WireField::Value(children)),
+                (
+                    "tokenRange",
+                    WireField::Span(Span {
+                        start: node.token_range.start,
+                        end: node.token_range.end,
+                    }),
+                ),
+                (
+                    "name",
+                    match name {
+                        Some(name) => WireField::Value(string(name)?),
+                        None => WireField::Absent,
+                    },
+                ),
+            ],
+        )
+    }))?;
+    let tokens = if include_tokens {
+        Some(array(tree.tokens.iter().map(|token| {
+            let kind = Value::String(format!("{:?}", token.kind));
+            wire_record(
+                compact.as_deref_mut(),
+                [
+                    ("kind", WireField::Value(kind)),
+                    ("span", WireField::Span(token.span)),
+                ],
+            )
+        }))?)
+    } else {
+        None
+    };
+    Ok((nodes, tokens))
 }
 
 fn analyze_request(
@@ -1890,87 +2086,61 @@ fn analyze_request(
     include_tokens: bool,
     lint: LintPolicy,
     mut compact: Option<&mut CompactResponse>,
-) -> JsonResult<Value> {
+) -> JsonResult<(Value, Vec<u8>)> {
     let index = LineIndex::new(source);
     let mut tree = parse(source);
     lint.apply(&mut tree.diagnostics);
+    let (nodes, tokens, binary) = if let Some(response) = compact.as_deref_mut()
+        && matches!(response.abi, CompactAbi::Analysis)
+    {
+        packed_syntax(&tree, include_tokens, response)?
+    } else {
+        let (nodes, tokens) = syntax_json(&tree, include_tokens, compact.as_deref_mut())?;
+        (nodes, tokens, Vec::new())
+    };
+    let mut packed = compact.filter(|c| matches!(c.abi, CompactAbi::Analysis));
     let mut result = fields([
         ("mode", string("raw-source")?),
         ("root", tree.root.into()),
         ("mathCommands", array(math_commands().map(string))?),
-        (
-            "nodes",
-            array(tree.nodes.iter().map(|node| {
-                let (kind, name) = match &node.kind {
-                    NodeKind::Environment { name } => ("Environment".into(), Some(name.as_str())),
-                    NodeKind::Token(kind) => (format!("Token({kind:?})"), None),
-                    kind => (format!("{kind:?}"), None),
-                };
-                let children = array(node.children.iter().map(|child| Ok((*child).into())))?;
-                wire_record(
-                    compact.as_deref_mut(),
-                    [
-                        ("kind", WireField::Value(Value::String(kind))),
-                        ("span", WireField::Span(node.span)),
-                        ("parent", WireField::Value(node.parent.into())),
-                        ("children", WireField::Value(children)),
-                        (
-                            "tokenRange",
-                            WireField::Span(Span {
-                                start: node.token_range.start,
-                                end: node.token_range.end,
-                            }),
-                        ),
-                        (
-                            "name",
-                            match name {
-                                Some(name) => WireField::Value(string(name)?),
-                                None => WireField::Absent,
-                            },
-                        ),
-                    ],
-                )
-            }))?,
-        ),
+        ("nodes", nodes),
         (
             "diagnostics",
             array(
                 tree.diagnostics
                     .iter()
-                    .map(|diagnostic| diagnostic_json(&index, diagnostic)),
+                    .map(|diagnostic| diagnostic_json(&index, diagnostic, packed.as_deref_mut())),
             )?,
         ),
         (
             "symbols",
             array(tree.symbols.iter().map(|symbol| {
-                record([
-                    ("kind", Value::String(format!("{:?}", symbol.kind))),
-                    ("name", string(&symbol.name)?),
-                    ("span", span_json(symbol.span)?),
-                    ("range", range_json(&index, symbol.span)?),
-                    ("scope", symbol.scope.into()),
-                    ("target", symbol.target.into()),
-                    ("level", symbol.level.into()),
-                ])
-            }))?,
-        ),
-    ])?;
-    if include_tokens {
-        result.insert(
-            "tokens".into(),
-            array(tree.tokens.iter().map(|token| {
-                let kind = Value::String(format!("{:?}", token.kind));
+                let range = wire_range(&index, symbol.span, packed.as_deref_mut())?;
                 wire_record(
-                    compact.as_deref_mut(),
+                    packed.as_deref_mut(),
                     [
-                        ("kind", WireField::Value(kind)),
-                        ("span", WireField::Span(token.span)),
+                        (
+                            "kind",
+                            WireField::Value(Value::String(format!("{:?}", symbol.kind))),
+                        ),
+                        ("name", WireField::Value(string(&symbol.name)?)),
+                        ("span", WireField::Span(symbol.span)),
+                        ("range", WireField::Value(range)),
+                        ("scope", WireField::Value(symbol.scope.into())),
+                        ("target", WireField::Value(symbol.target.into())),
+                        ("level", WireField::Value(symbol.level.into())),
                     ],
                 )
             }))?,
-        )?;
+        ),
+    ])?;
+    if let Some(tokens) = tokens {
+        result.insert("tokens".into(), tokens)?;
     }
-    record([("ok", Value::Bool(true)), ("result", Value::Object(result))])
+    Ok((
+        record([("ok", Value::Bool(true)), ("result", Value::Object(result))])?,
+        binary,
+    ))
 }
 
 #[cfg(test)]
@@ -2005,18 +2175,26 @@ mod tests {
     }
 
     #[test]
-    fn source_tuples_charge_full_analysis_with_named_environments_and_optional_tokens() {
-        let source = "\\begin{aé}😀\\label{a}\\cite{b}\\end{aé}\\ref{x}\r\n{";
-        for tokens in [false, true] {
-            let mut response = CompactResponse {
-                abi: CompactAbi::Source,
-                ..Default::default()
-            };
-            let full = analyze_request(source, tokens, LintPolicy::default(), None).unwrap();
-            let compact =
-                analyze_request(source, tokens, LintPolicy::default(), Some(&mut response))
-                    .unwrap();
-            assert_same_charge(&full, &compact, &response);
+    fn compact_analysis_charges_full_syntax_ranges_and_optional_tokens() {
+        for source in [
+            "",
+            "\\begin{aé}😀\\label{a}\\cite{b}\\end{aé}\\ref{x}\r\n{",
+            "\\begin{x}a b c\\end{x}\\begin{x}a b c\\end{x}",
+            &"\\section{ABC} Text $x_i^2$ \\ref{a}% comment\n".repeat(24),
+        ] {
+            for tokens in [false, true] {
+                let full = analyze_request(source, tokens, LintPolicy::default(), None).unwrap();
+                for abi in [CompactAbi::Source, CompactAbi::Analysis] {
+                    let mut response = CompactResponse {
+                        abi,
+                        ..Default::default()
+                    };
+                    let compact =
+                        analyze_request(source, tokens, LintPolicy::default(), Some(&mut response))
+                            .unwrap();
+                    assert_same_charge(&full.0, &compact.0, &response);
+                }
+            }
         }
     }
 

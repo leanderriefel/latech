@@ -295,6 +295,58 @@ type CompactOrigin = [expansion: number | null, start: number, end: number]
   | [expansion: number | null, start: number, end: number, path: string, localStart: number, localEnd: number];
 type CompactExpansion = [call: CompactOrigin, definition: CompactOrigin, name: number];
 
+type CompactPosition = [line: number, character: number];
+type CompactRange = [start: CompactPosition, end: CompactPosition] | null;
+type PackedAnalysis = {
+  nodes: (string | [kind: string, name: string])[];
+  tokens?: string[];
+  diagnostics: [number, number, CompactRange, Diagnostic["severity"], string, string][];
+  symbols: [string, string, number, number, CompactRange, number, number | null, number][];
+};
+
+function expandRange(range: CompactRange): Range | null {
+  if (!range) return null;
+  const [start, end] = range;
+  return { end: { character: end[1], line: end[0] }, start: { character: start[1], line: start[0] } };
+}
+
+function unpackSyntax<T extends PackedAnalysis>(result: T, binary: Uint8Array) {
+  const view = new DataView(binary.buffer, binary.byteOffset, binary.byteLength);
+  let offset = 0;
+  const word = () => {
+    const value = view.getUint32(offset, true);
+    offset += 4;
+    return value;
+  };
+  const count = word();
+  const nodes: SyntaxNode[] = [];
+  for (let i = 0; i < count; i++) {
+    const label = result.nodes[word()]!;
+    const start = word(), end = word(), parentId = word();
+    const tokenStart = word(), tokenEnd = word(), childCount = word();
+    const children: number[] = [];
+    for (let j = 0; j < childCount; j++) children.push(word());
+    const span = { end, start };
+    const tokenRange = { end: tokenEnd, start: tokenStart };
+    const parent = parentId === 0xffffffff ? null : parentId;
+    nodes.push(typeof label === "string"
+      ? { children, kind: label, parent, span, tokenRange }
+      : { children, kind: label[0], name: label[1], parent, span, tokenRange });
+  }
+  const diagnostics = result.diagnostics.map(([start, end, range, severity, code, message]) =>
+    ({ code, message, range: expandRange(range), severity, span: { end, start } }));
+  const symbols = result.symbols.map(([kind, name, start, end, range, scope, target, level]) =>
+    ({ kind, level, name, range: expandRange(range), scope, span: { end, start }, target }));
+  if (!result.tokens) return { ...result, nodes, diagnostics, symbols };
+  const tokens: NonNullable<Analysis["tokens"]> = [];
+  while (offset < view.byteLength) {
+    const kind = result.tokens[word()]!;
+    const start = word(), end = word();
+    tokens.push({ kind, span: { end, start } });
+  }
+  return { ...result, nodes, tokens, diagnostics, symbols };
+}
+
 function expandNode([kind, start, end, parent, children, tokenStart, tokenEnd, name]: CompactNode): SyntaxNode {
   const span = { end, start };
   const tokenRange = { end: tokenEnd, start: tokenStart };
@@ -323,6 +375,7 @@ interface NativeExports {
   latech_execute(): number;
   latech_execute_math_v1?(knownNames: number): number;
   latech_execute_source_v1?(knownNames: number): number;
+  latech_execute_analysis_v1?(): number;
   latech_output_ptr(): number;
   latech_output_len(): number;
   latech_binary_ptr(): number;
@@ -783,13 +836,18 @@ export class LatechMath {
     }
   }
 
-  private response<T>(binaryLimit = MAX_OUTPUT): { result: T; binary: Uint8Array } {
+  #readResponse<T>(binaryLimit = MAX_OUTPUT): { result: T; binary: Uint8Array } {
     const output = this.bytes(this.native.latech_output_ptr(), this.native.latech_output_len(), MAX_OUTPUT);
     const envelope = JSON.parse(decoder.decode(output)) as Envelope<T>;
     if (envelope.ok === false) throw new ParseError(envelope.error);
     if (envelope.ok !== true || !("result" in envelope)) throw new Error("Invalid Latech WASM response");
-    const binary = this.bytes(this.native.latech_binary_ptr(), this.native.latech_binary_len(), binaryLimit).slice();
+    const binary = this.bytes(this.native.latech_binary_ptr(), this.native.latech_binary_len(), binaryLimit);
     return { result: envelope.result, binary };
+  }
+
+  private response<T>(binaryLimit = MAX_OUTPUT): { result: T; binary: Uint8Array } {
+    const { result, binary } = this.#readResponse<T>(binaryLimit);
+    return { result, binary: binary.slice() };
   }
 
   private executeRequest<T>(request: Record<string, unknown>, sourceInput?: SourceInput): { result: T; binary: Uint8Array } {
@@ -812,6 +870,11 @@ export class LatechMath {
       }
     }
     this.bytes(this.native.latech_input_ptr(), encoded.byteLength, maxInput).set(encoded);
+    if (request.operation === "analyze" && typeof this.native.latech_execute_analysis_v1 === "function") {
+      this.native.latech_execute_analysis_v1();
+      const { result, binary } = this.#readResponse<T & PackedAnalysis>();
+      return { result: unpackSyntax(result, binary), binary: new Uint8Array() };
+    }
     const executeSource = this.native.latech_execute_source_v1;
     if (request.operation === "analyze" && typeof executeSource === "function") {
       executeSource(0);

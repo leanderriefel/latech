@@ -119,6 +119,8 @@ try {
     }
     const exports = { ...new WebAssembly.Instance(module).exports };
     if (typeof exports.latech_execute_source_v1 === 'function') {
+      delete exports.latech_execute_analysis_v1;
+      const tuples = new LatechMath({ exports: { ...exports } });
       delete exports.latech_execute_source_v1;
       const legacy = new LatechMath({ exports });
       try {
@@ -135,15 +137,19 @@ try {
         try { legacy.compilePdf(failingSource, options); } catch (error) { fullError = error; }
         check(failure.message === fullError.message && JSON.stringify(failure) === JSON.stringify(fullError),
           'compact execution changed error provenance');
-        const source = '\\begin{test}😀é\\label{a}\\ref{a}\\cite{b,c}\\end{test}\r\n{';
-        for (const includeTokens of [false, true]) {
-          const expected = JSON.stringify(legacy.analyze(source, { includeTokens }));
-          const actual = engine.analyze(source, { includeTokens });
-          check(JSON.stringify(actual) === expected, 'compact analysis changed field order, ranges or symbols');
-          actual.nodes[0].children.length = 0;
-          actual.nodes[0].span.start = -1;
-          if (includeTokens) actual.tokens[0].span.end = -1;
-          check(JSON.stringify(engine.analyze(source, { includeTokens })) === expected, 'analysis arrays alias earlier results');
+        for (const source of ['', '\\begin{test}😀é\\label{a}\\ref{a}\\cite{b,c}\\end{test}\r\n{',
+          '\\section{α} \\begin{x} $x_i^2$ \\end{x}% text\n'.repeat(32)]) {
+          for (const includeTokens of [false, true]) {
+            const expected = JSON.stringify(legacy.analyze(source, { includeTokens }));
+            check(JSON.stringify(tuples.analyze(source, { includeTokens })) === expected, 'source tuples changed analysis');
+            const actual = engine.analyze(source, { includeTokens });
+            engine.analyze('different input');
+            check(JSON.stringify(actual) === expected, 'compact analysis changed field order, ranges or symbols');
+            actual.nodes[0].children.length = 0;
+            actual.nodes[0].span.start = -1;
+            if (actual.tokens?.length) actual.tokens[0].span.end = -1;
+            check(JSON.stringify(engine.analyze(source, { includeTokens })) === expected, 'analysis arrays alias earlier results');
+          }
         }
       } finally {
         legacy.dispose();
