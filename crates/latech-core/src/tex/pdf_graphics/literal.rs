@@ -205,13 +205,15 @@ impl PdfLiteral {
                 continue;
             }
             let end = input
-                .find(|ch: char| ch.is_ascii_whitespace() || ch == '[')
+                .bytes()
+                .position(|b| b.is_ascii_whitespace() || b == b'[')
                 .unwrap_or(input.len());
             let word = &input[..end];
             input = input[end..].trim_ascii_start();
-            if word.starts_with(['+', '-', '.'])
-                || word.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            {
+            if matches!(
+                word.as_bytes().first(),
+                Some(b'+' | b'-' | b'.' | b'0'..=b'9')
+            ) {
                 *operands.get_mut(count).ok_or(INVALID)? = number(word)?;
                 count += 1;
                 continue;
@@ -346,6 +348,32 @@ fn named_operator<'a>(input: &mut &'a str) -> Result<LiteralResource<'a>, &'stat
 
 fn number(word: &str) -> Result<f64, &'static str> {
     const INVALID: &str = "invalid or out-of-range \\pdfliteral number";
+    // Up to 15 digits, both the integer significand and the power of ten
+    // are exact in f64. Only the division rounds, just as in decimal parsing.
+    if word.len() <= 15 {
+        let (negative, digits) = match word.as_bytes() {
+            [b'-', tail @ ..] => (true, tail),
+            [b'+', tail @ ..] => (false, tail),
+            digits => (false, digits),
+        };
+        let mut significand = 0u64;
+        let mut point = None;
+        for (i, &byte) in digits.iter().enumerate() {
+            match byte {
+                b'0'..=b'9' => significand = significand * 10 + u64::from(byte - b'0'),
+                b'.' if point.is_none() => point = Some(i),
+                _ => return Err(INVALID),
+            }
+        }
+        if digits.is_empty() || digits == b"." {
+            return Err(INVALID);
+        }
+        let mut value = significand as f64;
+        if let Some(i) = point {
+            value /= 10u64.pow((digits.len() - i - 1) as u32) as f64;
+        }
+        return Ok(if negative { -value } else { value });
+    }
     if word.len() > 64
         || !word
             .bytes()

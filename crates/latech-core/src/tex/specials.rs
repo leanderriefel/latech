@@ -197,6 +197,12 @@ impl TexEngine<'_> {
         origin: Origin,
     ) -> Result<Vec<u8>, CompileError> {
         let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(tokens.len().min(MAX_SPECIAL_BYTES))
+            .map_err(|_| {
+                self.source_map
+                    .error(origin, "could not allocate shipped special payload")
+            })?;
         for token in tokens {
             // Avoid allocating an unbounded control name before checking the
             // byte cap. Printing itself below never allocates a token string.
@@ -279,6 +285,7 @@ impl TexEngine<'_> {
         }
     }
 
+    #[inline]
     fn special_byte(
         &self,
         bytes: &mut Vec<u8>,
