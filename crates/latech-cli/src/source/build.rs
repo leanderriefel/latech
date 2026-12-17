@@ -369,6 +369,56 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn stock_restore_requires_an_intact_format_and_current_tree() {
+        let root = env::temp_dir().join(format!("latech-restore-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let driver = root.join("driver.tex");
+        let cache = root.join("format.cache");
+        let database = root.join("ls-R");
+        fs::write(&driver, r"\dump").unwrap();
+        fs::write(&database, ".:\ndriver.tex\n").unwrap();
+        let mut paths = TreePaths::default();
+        paths.add_tree(Some(root.clone().into_os_string())).unwrap();
+        let stock = Stock {
+            driver: driver.clone(),
+            cache: Some(cache.clone()),
+            fresh: false,
+            started: SystemTime::now() + Duration::from_secs(60),
+        };
+        let captured = native_format::capture(
+            &driver,
+            &[],
+            &[],
+            Default::default(),
+            TexInputMode::ClassicBytes,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(stock.restore(&paths).is_none());
+        stock.save(&captured.format, &paths).unwrap();
+        assert!(stock.restore(&paths).is_some());
+        let mut bytes = fs::read(&cache).unwrap();
+        for end in [0, 7, bytes.len() - 1] {
+            fs::write(&cache, &bytes[..end]).unwrap();
+            assert!(stock.restore(&paths).is_none());
+        }
+        for offset in [bytes.len() / 2, bytes.len() - 1] {
+            bytes[offset] ^= 1;
+            fs::write(&cache, &bytes).unwrap();
+            assert!(stock.restore(&paths).is_none());
+            bytes[offset] ^= 1;
+        }
+        fs::write(&cache, bytes).unwrap();
+        fs::write(&database, ".:\nfolder.tex\n").unwrap();
+        assert!(stock.restore(&paths).is_none());
+        fs::remove_file(database).unwrap();
+        assert!(stock.restore(&paths).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn stock_fingerprint_preserves_v1_hash_and_rejects_stale_sources() {
         let root = env::temp_dir().join(format!("latech-stock-{}", std::process::id()));
         fs::create_dir(&root).unwrap();

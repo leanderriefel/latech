@@ -349,7 +349,7 @@ pub(crate) struct Decoder<'a> {
     shared_objects: usize,
     pub(crate) source_map: SourceMap,
     pub(super) replacement: Option<(Span, usize)>,
-    recent_sources: Cell<Option<[Span; 2]>>,
+    recent_sources: Cell<[Span; 2]>,
     font_count: usize,
     tokens: Vec<Option<Rc<[TexToken]>>>,
     token_kinds: Vec<Option<Rc<[TexTokenKind]>>>,
@@ -362,6 +362,10 @@ pub(crate) struct Decoder<'a> {
 
 impl<'a> Decoder<'a> {
     pub(super) fn new(bytes: &'a [u8], opcode_order: OpcodeOrder) -> Self {
+        const UNCACHED: Span = Span {
+            start: usize::MAX,
+            end: 0,
+        };
         Self {
             opcode_order,
             code_limits: super::TexCodeLimits::Native,
@@ -373,7 +377,7 @@ impl<'a> Decoder<'a> {
             shared_objects: 0,
             source_map: SourceMap::default(),
             replacement: None,
-            recent_sources: Cell::new(None),
+            recent_sources: Cell::new([UNCACHED; 2]),
             font_count: 0,
             tokens: Vec::new(),
             token_kinds: Vec::new(),
@@ -585,7 +589,7 @@ impl<'a> Decoder<'a> {
         Ok((self.usize()?, self.usize()?, self.u32()?))
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn relocate(&self, span: Span) -> Result<Span> {
         let Some((old, new_end)) = self.replacement else {
             return Ok(span);
@@ -626,8 +630,8 @@ impl<'a> Decoder<'a> {
         }
         let contains = |source: Span| source.start <= span.start && span.end <= source.end;
         // Expansion traces alternate between call and definition sources.
-        let recent = self.recent_sources.get();
-        if recent.is_some_and(|[first, second]| contains(first) || contains(second)) {
+        let [first, second] = self.recent_sources.get();
+        if contains(first) || contains(second) {
             return true;
         }
         self.find_source_span(span)
@@ -644,10 +648,8 @@ impl<'a> Decoder<'a> {
             return false;
         };
         let found = sources[index].span;
-        self.recent_sources.set(Some([
-            found,
-            self.recent_sources.get().map_or(found, |[first, _]| first),
-        ]));
+        self.recent_sources
+            .set([found, self.recent_sources.get()[0]]);
         true
     }
     #[inline(always)]

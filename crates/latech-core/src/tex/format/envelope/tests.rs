@@ -116,6 +116,31 @@ fn damaged_origins_fail_even_with_valid_checksums() {
 }
 
 #[test]
+fn an_origin_cannot_straddle_two_source_snapshots() {
+    let mut format = capture();
+    let end = format.source_map.sources[0].span.end;
+    let second = Span {
+        start: end + 1,
+        end: end + 2,
+    };
+    format.source_map.sources.push(crate::SourceFile {
+        path: "other.tex".into(),
+        text: "x".into(),
+        span: second,
+        included_from: Some(format.dump_origin),
+    });
+    format.input_bytes += 1;
+    format.dump_origin.span = second;
+    let bytes = format.to_bytes().unwrap();
+    assert_eq!(
+        TexFormat::from_bytes(&bytes).unwrap().to_bytes().unwrap(),
+        bytes
+    );
+    format.dump_origin.span.start = end;
+    assert!(error(&format.to_bytes().unwrap()).ends_with("invalid source origin"));
+}
+
+#[test]
 fn shared_macro_bodies_must_fit_each_parameter_list() {
     let mut format = capture();
     let first = Key::Control(format.name_ids["first"]);
