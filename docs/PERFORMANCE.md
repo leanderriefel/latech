@@ -6,6 +6,23 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## DEFLATE short-match specialization and 32-bit flushing on 2026-12-17
+
+The DEFLATE encoder now specializes short-stream matching, filters two-byte
+prefixes, skips candidates that cannot extend the best match and flushes 32
+bits at once. The accepted change is `da48cb2`, merged as `cea6ec2`.
+
+Nine alternating pinned release pairs against `82d06d9` measured compression:
+36 fonts 12.675→9.160 ms (9/9), research-paper 4.194→3.099 ms (9/9),
+thermal-ring 5.955→4.156 ms (9/9), charging-slides 2.146→1.556 ms (9/9),
+20-page 0.620→0.500 ms (9/9) and image 7.446→6.952 ms (7/9). The 36-font
+render-and-publish stage improved 33.62→28.57 ms single-core (7/7) and
+28.58→24.19 ms four-core (6/7); whole-build latency remained inconclusive
+because TeX execution dominates. Formatting, strict Clippy, 260 workspace
+tests, native/WASM builds, 8,500 differential cases, 187 exact compressed
+streams, six PDF/AUX comparisons, 32 rendered pages and 1,985 conformance
+outcomes matched; allocation counts/bytes were identical.
+
 ## In-place outer-command validation in raw token reads on 2026-12-17
 
 Raw token reads now validate outer commands in place, avoiding a full token
