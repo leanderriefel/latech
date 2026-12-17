@@ -729,26 +729,28 @@ pub(crate) fn command_names() -> impl Iterator<Item = &'static str> {
         .chain(accent::EXTENSIONS.iter().map(|entry| entry.0))
 }
 
+fn push_xml_char(output: &mut String, c: char) {
+    match c {
+        '&' => output.push_str("&amp;"),
+        '<' => output.push_str("&lt;"),
+        '>' => output.push_str("&gt;"),
+        '"' => output.push_str("&quot;"),
+        '\'' => output.push_str("&apos;"),
+        _ => output.push(c),
+    }
+}
+
 pub(crate) fn escape_xml(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
-        escaped.push_str(match c {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '"' => "&quot;",
-            '\'' => "&apos;",
-            _ => {
-                escaped.push(c);
-                continue;
-            }
-        });
+        push_xml_char(&mut escaped, c);
     }
     escaped
 }
 
 fn class(c: char) -> Class {
     match c {
+        'A'..='Z' | 'a'..='z' | '0'..='9' => Class::Ord,
         '+' | '−' | '-' | '*' | '×' | '÷' | '±' | '∓' | '⋅' | '∪' | '∩' => Class::Bin,
         '=' | '<' | '>' | ':' | '≤' | '≥' | '≠' | '≈' | '∈' | '∉' | '→' | '↔' => {
             Class::Rel
@@ -764,22 +766,23 @@ fn class(c: char) -> Class {
             .map_or(Class::Ord, |entry| entry.2),
     }
 }
-fn spacing(left: Class, right: Class, style: MathStyle) -> f32 {
+fn spacing(left: Class, right: Class, style: MathStyle) -> Option<(f32, &'static str)> {
     use Class::*;
-    if left == Space || right == Space {
-        return 0.0;
-    }
-    let thin = 1.0 / 6.0;
-    let script = matches!(style, MathStyle::Script | MathStyle::ScriptScript);
-    let amount = match (left, right) {
-        (Ord | Close | Inner, Op) | (Op, Ord | Op | Inner) => thin,
-        (Ord | Op | Close | Inner, Bin) | (Bin, Ord | Op | Open | Inner) if !script => 2.0 / 9.0,
-        (Ord | Op | Close | Inner, Rel) | (Rel, Ord | Op | Open | Inner) if !script => 5.0 / 18.0,
-        (Punct, Ord | Op | Rel | Open | Close | Punct | Inner) if !script => thin,
-        (Ord | Close, Inner) | (Inner, Ord | Open | Punct | Inner) if !script => thin,
-        _ => 0.0,
+    let thin = match style {
+        MathStyle::Script => (1.0 / 6.0 * style.em(), "0.11667"),
+        MathStyle::ScriptScript => (1.0 / 6.0 * style.em(), "0.08333"),
+        _ => (1.0 / 6.0, "0.16667"),
     };
-    amount * style.em()
+    Some(match (left, right) {
+        (Ord | Close | Inner, Op) | (Op, Ord | Op | Inner) => thin,
+        _ if matches!(style, MathStyle::Script | MathStyle::ScriptScript) => return None,
+        (Ord | Op | Close | Inner, Bin) | (Bin, Ord | Op | Open | Inner) => (2.0 / 9.0, "0.22222"),
+        (Ord | Op | Close | Inner, Rel) | (Rel, Ord | Op | Open | Inner) => (5.0 / 18.0, "0.27778"),
+        (Punct, Ord | Op | Rel | Open | Close | Punct | Inner)
+        | (Ord | Close, Inner)
+        | (Inner, Ord | Open | Punct | Inner) => thin,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1128,18 +1131,28 @@ impl Parser<'_, '_> {
         } else {
             "mo"
         };
-        let variant = if self.variant != Variant::Normal {
-            format!(" mathvariant=\"{}\"", self.variant.name())
+        let mut mathml = String::with_capacity(if tag == "mo" || self.variant != Variant::Normal {
+            72
+        } else {
+            16
+        });
+        mathml.push('<');
+        mathml.push_str(tag);
+        if self.variant != Variant::Normal {
+            mathml.push_str(" mathvariant=\"");
+            mathml.push_str(self.variant.name());
+            mathml.push('"');
         } else if tag == "mi" && !italic {
-            " mathvariant=\"normal\"".into()
-        } else {
-            String::new()
-        };
-        let attrs = if tag == "mo" {
-            " lspace=\"0em\" rspace=\"0em\""
-        } else {
-            ""
-        };
+            mathml.push_str(" mathvariant=\"normal\"");
+        }
+        if tag == "mo" {
+            mathml.push_str(" lspace=\"0em\" rspace=\"0em\"");
+        }
+        mathml.push('>');
+        push_xml_char(&mut mathml, raw);
+        mathml.push_str("</");
+        mathml.push_str(tag);
+        mathml.push('>');
         Ok(MathBox {
             text,
             sources: vec![SourceRun {
@@ -1164,10 +1177,7 @@ impl Parser<'_, '_> {
             width: f32::from(glyph.advance) / f32::from(font.units_per_em()) * em,
             height: bounds[3].max(0.0) * em,
             depth: (-bounds[1]).max(0.0) * em,
-            mathml: format!(
-                "<{tag}{variant}{attrs}>{}</{tag}>",
-                escape_xml(&raw.to_string())
-            ),
+            mathml,
             ..MathBox::default()
         })
     }
@@ -1541,7 +1551,7 @@ impl Parser<'_, '_> {
             };
             let shift = self.axis_height() - center;
             let width = value.width;
-            let mathml = value.mathml.clone();
+            let mathml = std::mem::take(&mut value.mathml);
             let mut centered = MathBox {
                 width,
                 mathml,
@@ -1667,7 +1677,7 @@ impl Parser<'_, '_> {
                 }
             }
             TexTokenKind::Control(_) => {
-                let name = self.name(token).unwrap_or("").to_owned();
+                let name = token_name(token, self.map).unwrap_or("");
                 if let Some(&(_, c, atom_class)) = SYMBOLS.iter().find(|entry| entry.0 == name) {
                     let mut atom = self.symbol(c, token.origin, atom_class)?;
                     if name == "intop" {
@@ -1686,9 +1696,9 @@ impl Parser<'_, '_> {
                 {
                     return self.labeled_arrow(symbol, token.origin);
                 }
-                match name.as_str() {
+                match name {
                     "frac" | "dfrac" | "tfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => {
-                        self.fraction(&name, token.origin)
+                        self.fraction(name, token.origin)
                     }
                     "sqrt" => self.radical(token.origin),
                     "mathchoice" => Err(self.error(
@@ -1702,7 +1712,7 @@ impl Parser<'_, '_> {
                     )),
                     "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl"
                     | "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm" => {
-                        self.big_delimiter(&name, token.origin)
+                        self.big_delimiter(name, token.origin)
                     }
                     "text" | "mbox" => Ok(Atom::new(self.text_argument(token.origin)?, Class::Ord)),
                     "textcolor" => {
@@ -1740,7 +1750,7 @@ impl Parser<'_, '_> {
                     }
                     "mathrm" | "mathit" | "mathbf" | "boldsymbol" | "mathnormal" | "mathbb"
                     | "mathcal" | "mathscr" | "mathfrak" | "mathsf" | "mathtt" => {
-                        self.variant = match name.as_str() {
+                        self.variant = match name {
                             "mathrm" => Variant::Roman,
                             "mathit" => Variant::Italic,
                             "mathbf" => Variant::Bold,
@@ -1823,7 +1833,7 @@ impl Parser<'_, '_> {
                     "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose"
                     | "mathpunct" | "mathinner" => {
                         let mut atom = self.atom()?;
-                        atom.class = match name.as_str() {
+                        atom.class = match name {
                             "mathop" => Class::Op,
                             "mathbin" => Class::Bin,
                             "mathrel" => Class::Rel,
@@ -1841,7 +1851,7 @@ impl Parser<'_, '_> {
                     "," | ":" | ";" | "!" | " " | "quad" | "qquad" | "enspace" | "enskip"
                     | "thinspace" | "negthinspace" | "medspace" | "thickspace" => {
                         let em = self.style.em();
-                        let width = match name.as_str() {
+                        let width = match name {
                             "!" | "negthinspace" => -1.0 / 6.0,
                             "," | "thinspace" => 1.0 / 6.0,
                             ":" | "medspace" => 2.0 / 9.0,
@@ -3182,48 +3192,45 @@ impl Parser<'_, '_> {
         Ok(value)
     }
     fn compose(&self, mut atoms: Vec<Atom>) -> MathBox {
-        let indices: Vec<_> = atoms
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.class != Class::Space)
-            .map(|(i, _)| i)
-            .collect();
-        for (position, &i) in indices.iter().enumerate() {
-            if atoms[i].class == Class::Bin {
-                let previous = position.checked_sub(1).map(|p| atoms[indices[p]].class);
-                let next = indices.get(position + 1).map(|&j| atoms[j].class);
-                if previous.is_none_or(|c| {
+        let mut significant = atoms
+            .iter_mut()
+            .filter(|a| a.class != Class::Space)
+            .peekable();
+        let mut previous = None;
+        while let Some(atom) = significant.next() {
+            if atom.class == Class::Bin
+                && (previous.is_none_or(|c| {
                     matches!(
                         c,
                         Class::Bin | Class::Op | Class::Rel | Class::Open | Class::Punct
                     )
-                }) || next.is_none_or(|c| matches!(c, Class::Rel | Class::Close | Class::Punct))
-                {
-                    atoms[i].class = Class::Ord;
-                }
-            }
-        }
-        let mut value = MathBox::default();
-        let mut previous = None;
-        for atom in atoms {
-            if atom.class == Class::Space {
-                value.append(atom.value);
-                continue;
-            }
-            if let Some(left) = previous {
-                let gap = spacing(left, atom.class, atom.style);
-                if gap != 0.0 {
-                    value.width += gap;
-                    value
-                        .mathml
-                        .push_str(&format!("<mspace width=\"{gap:.5}em\"/>"));
-                }
+                }) || significant.peek().is_none_or(|next| {
+                    matches!(next.class, Class::Rel | Class::Close | Class::Punct)
+                }))
+            {
+                atom.class = Class::Ord;
             }
             previous = Some(atom.class);
+        }
+        let mut value = MathBox::default();
+        value.mathml.push_str("<mrow>");
+        let mut previous = None;
+        for atom in atoms {
+            if atom.class != Class::Space {
+                if let Some(left) = previous
+                    && let Some((gap, width)) = spacing(left, atom.class, atom.style)
+                {
+                    value.width += gap;
+                    value.mathml.push_str("<mspace width=\"");
+                    value.mathml.push_str(width);
+                    value.mathml.push_str("em\"/>");
+                }
+                previous = Some(atom.class);
+            }
             value.append(atom.value);
         }
         value.width = value.width.max(0.0);
-        value.mathml = format!("<mrow>{}</mrow>", value.mathml);
+        value.mathml.push_str("</mrow>");
         value
     }
     fn math_choice(
