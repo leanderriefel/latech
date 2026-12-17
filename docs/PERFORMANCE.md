@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Workbench incremental highlighting and active-file updates on 2026-12-17
+
+The browser workbench now updates only changed highlighted source DOM ranges,
+switches the active file without rebuilding the whole project tree, caches
+icon templates/tree buttons and shortens path-conflict checks. The accepted
+changes to `app.js`, `ui/editor.js`, `ui/icons.js` and `ui/project.js` were
+merged as `e8d7dac`.
+
+Ten alternating pairs in headless Chromium measured median interaction times:
+switching across 12 files 448.8→27.25 ms, typing/analysis highlight burst
+983.3→559.15 ms, project tree update 70.55→53.20 ms, file open
+101.70→81.15 ms, startup 214.95→204.20 ms and 20 panel switches
+7.90→7.15 ms. Separate compile was 29.8→33.0 ms and isolated analysis
+270.1→296.6 ms (mixed/noisy), source5 ~30.8→30.1 ms and sourceSubmit5
+8.8→9.25 ms; no claim is made for those unchanged paths. Every run's proof
+hashes (fixture, tree, syntax, PDF, response, caret/diagnostics/status) were
+identical between baseline and candidate across all 10 pairs per side, JS
+syntax checks and 12/12 frontend contracts passed.
+
 ## Cumulative warm-build progress on 2026-12-17
 
 A checkpointed cumulative comparison measured the frozen start-of-session
