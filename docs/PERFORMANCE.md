@@ -6,6 +6,97 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## WASM compilePdf and analysis bridge on 2026-12-17
+
+The public WASM bridge now skips ASCII prefixes when validating UTF-8 uploads
+and negotiates optional compact syntax/token/expansion records with verified
+control-name reuse, while keeping the original full-response ABI for legacy
+consumers and counting omitted data toward all 32 MiB logical limits. The
+accepted changes are `74a8801` and `3d1e205`, merged as `37babb2` and
+`86ffbf0`.
+
+Fifteen alternating pinned release Node pairs against `9484527` measured:
+report analysis 18.09→9.22 ms (15/15; JSON 790,771→376,561 bytes), paper
+analysis 1.31→0.74 ms (15/15), macro-heavy PDF 5.52→3.86 ms (15/15; JSON
+129,019→37,511 bytes), 48-file PDF 2.33→1.95 ms (15/15) and large ASCII upload
+7.04→3.68 ms (15/15). Chromium confirmed report/paper/macro-heavy gains in
+9/9 pairs each. All four old/new bridge and WASM combinations matched across
+463 cases including 24 errors; exact 32 MiB logical output succeeded, +3 bytes
+rejected, and the next request recovered. Six rendered pages matched text at
+72/144 dpi. Complete response corpus SHA-256 `47c3972f…`, article PDF
+`892c1902…`, macro PDF `41cd235b…`. Formatting, strict Clippy, 166 workspace
+tests, release WASM/TypeScript, 12 frontend contracts, smoke and verifier
+passed. Cold startup and raster controls were inconclusive; report analysis
+remains limited by numeric formatting/JSON work, macro PDF by TeX execution,
+and WASM grew 9,624 bytes.
+
+## Cross-process preamble snapshot cache on 2026-12-17
+
+The opt-in native preamble cache (`LATECH_BUILD_CACHE=1`) adds a distinct
+versioned/checksummed/bounded `LTCHK`-style checkpoint codec and disk store:
+it replays exact host observations against a fresh provider, validates the
+main-source prefix/line tail and clock/random dependencies, resumes at the
+post-preamble boundary, and rejects unsupported engine states or corrupt/
+mismatched entries back to the normal build. Checkpoints relocate spans for
+the current source with checked arithmetic while preserving source IDs and
+byte accounting; default behavior still persists no project state. Accepted
+commits `4b6652a` and `8de8418` were merged as `5b9c0f4` and `31b7a46`.
+
+With a fixed job clock, six alternating pairs measured warm wall time:
+rain-gauge 810→442 ms (6/6), research-paper 1253→624 ms (6/6),
+charging-slides 2646→1525 ms (6/6) and thermal-ring 912→861 ms (4/6), with
+warm CPU 797→416, 1236→612, 2633→1459 and 910→846 ms. Validation+decode took
+about 104/119/181/71 ms. Cold capture added cost (960→1175, 1881→2060,
+4041→4188, 2012→2325 ms). With a running clock all four stock example builds
+missed because the stock kernel observes the second-resolution creation
+timestamp; a clock-independent fixture hit across seconds. Body edits after
+the checkpoint still hit. PDFs/generated files/bibliography/stdout/diagnostics
+matched across all tested builds, 161 workspace tests passed (including new
+checkpoint/cache regressions), formatting/Strict Clippy natively/WASM and
+conformance smoke passed. Linux-only private storage and conservative state
+rejection remain limitations.
+
+## Raw-source parser performance recovery on 2026-12-17
+
+The raw syntax parser now speculatively collapses built-in verbatim regions in
+one tokenization pass (falling back to the safe protected/custom-verbatim
+pipeline when needed), reuses command-token indices across protection/body/
+symbol/category passes, reuses symbol-name allocations across reparses, and
+removes hot literal-argument allocations and string searches. The accepted
+change is `dbb163e`, merged as `a3922bf`.
+
+Direct parse benchmarks against the pre-fix baseline improved fresh parse
+11.822→10.248 ms (9/9, -12.26%), reused-tree `reparse` 11.354→9.392 ms (9/9,
+-19.09%) and instructions per 100 parses 8.8747→7.8342 billion (-11.7%). The
+8,544-file raw-syntax audit had 0 diagnostic/exit diffs versus the structural
+fix baseline, with all 12 raw-syntax tests passing. An independent 7-pair
+framed LSP rerun of merged `a3922bf` (raw-parser recovery plus LSP span reuse)
+against the pre-raw-fix `8078abe` binary had byte-identical bodies and gave:
+change-to-diagnostics 18.017→16.292 ms (6/7, -12.05%), full semantic tokens
+14.882→9.323 ms (7/7, -35.75%), delta after edit 1.574→1.074 ms (7/7, -27.45%,
+recovering the earlier regression), hover/definition 0.31–0.40→0.14–0.19 ms
+(7/7, -53 to -62%), selection batch 1.341→1.227 ms (4/7, -8.54%) and folding
+2.036→1.833 ms (5/7, -6.17%). Open-to-diagnostics remained noisy/inconclusive
+(24.207→23.896 ms, 3/7, -1.25%). Eight known raw-structure false positives
+remain documented in [VERIFICATION.md](VERIFICATION.md).
+
+## PDF content-stream and paint generation on 2026-12-17
+
+Native PDF text positioning reuses measured glyph metrics and dvips map
+lookups use indexed font-resource tracking, preserving exact stream bytes and
+object order. The accepted change is `fdd42e6`, merged as `b49e636`.
+
+Eleven alternating pinned release pairs measured 20-page drawing
+3.099→2.492 ms (10/11, -19.6%), table drawing 1.442→1.316 ms (11/11, -8.7%)
+and dvips font-map indexing 1.006→0.603 ms (11/11, -40.1%), with missing-font
+map 0.931→0.567 ms (11/11). Whole-build timings were mixed and 36-font paint
+regressed 2.7% in paired medians; compression dominates image/font
+serialization while TeX execution remains the overall limiter. All 168
+benchmark builds matched PDF/diagnostic output exactly, 38 rendered pages
+matched at both resolutions, 201 compressed streams and malformed/4-core
+cases passed, and 175 workspace tests, strict Clippy, native/WASM, 12
+frontend contracts and smoke passed.
+
 ## JPEG scan inspection and PNG row decoding on 2026-12-17
 
 JPEG structure inspection now scans entropy-coded segments without decoding

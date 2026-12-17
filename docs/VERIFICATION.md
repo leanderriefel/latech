@@ -3944,6 +3944,7 @@ input (out of scope), conditional branches, category-code percent changes and
 discarded macro arguments. Repository fixtures preserved `examples/broken.tex`
 as the single `3:14 L0002` error, made `meanings.tex`/`tokens.tex` exit 0 with
 no Error diagnostics, and retained genuine errors in `dt-bahasa.def` and
-`footmisx.sty`. An independent framed LSP run later identified a two-pass
-verbatim performance regression; the raw-parser performance follow-up is
-recorded in [PERFORMANCE.md](PERFORMANCE.md).
+`footmisx.sty`. Follow-up optimization `dbb163e` (merged as `a3922bf`)
+eliminated the two-pass verbatim parser overhead and restored LSP edit
+latency while preserving every audit outcome; see
+[PERFORMANCE.md](PERFORMANCE.md).
