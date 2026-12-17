@@ -6,6 +6,24 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP borrowed-data direct JSON response writer on 2026-12-17
+
+Large LSP response types (semantic token slices, document symbols and literal
+references) are now encoded directly from borrowed data by a bounded writer
+that preserves JSON limits, escaping, framing and admission checks. The
+accepted change is `685e1d7`, merged as `3bba060`.
+
+Across 13 alternating pinned release pairs, repeated full semantic tokens
+improved 68%, dense delta 69%, document symbols 55% and references 47%;
+repeated-full allocation requests fell from ~7.83 MB to 469 KB per response.
+Small post-edit deltas sometimes slowed 0.1–0.5 ms, implicated in allocator
+history/minor page faults; longer edit sessions were mixed. Integer emission
+and measurement now account for ~89% of sampled repeated-full CPU. Formatting,
+strict Clippy, 287 workspace tests, 7/7 LSP frontend contracts, smoke/verifier
+and 3,146 matrix + 2,496 hot + 5,081 differential replay bodies per binary
+matched (repeated-full SHA-256 `2928135b…`); an independent stale-error/
+diagnostics-ordering race reproduced on baseline as well.
+
 ## Native format source-span validation streaming on 2026-12-17
 
 Native format restore now streamlines source-span validation/relocation while
