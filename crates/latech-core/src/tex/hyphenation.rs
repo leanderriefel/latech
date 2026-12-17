@@ -587,7 +587,11 @@ impl TexEngine<'_> {
                                 let slot = table.slots[node];
                                 if slot != u32::MAX {
                                     let entry = table.entries[slot as usize * 128 + code as usize];
-                                    (entry != 0).then_some(entry as usize - 1)
+                                    if entry != 0 {
+                                        Some(entry as usize - 1)
+                                    } else {
+                                        None
+                                    }
                                 } else {
                                     find_edge(&edges[begin..end], character)
                                 }
