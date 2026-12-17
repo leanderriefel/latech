@@ -4143,3 +4143,14 @@ The final tree passed formatting, strict workspace Clippy, all 321 workspace
 tests, release CLI/LSP builds, release WASM/TypeScript builds, 12/12 frontend
 contracts, strict smoke conformance (4 compatible passed, 1 expected
 rejection) and the 26-test conformance verifier (1 skipped).
+
+## TeX register maps and recent-definition cache verification, 2026-12-17
+
+The register-hasher and definition-cache wave was verified with the
+token-level differential runner: 14,256 executions, 6,622 errors, 31,393
+output tokens and 27,005 expansion records matched the baseline byte-for-byte
+(diff SHA-256 `072c9049…`), and every timed example build matched PDF, stdout
+and stderr hashes. The final tree passed formatting, strict workspace Clippy,
+workspace tests, release CLI/LSP builds, release WASM/TypeScript builds,
+12/12 frontend contracts, strict smoke conformance (4 compatible passed, 1
+expected rejection) and the 26-test conformance verifier (1 skipped).

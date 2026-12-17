@@ -6,6 +6,29 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX register maps and recent-definition cache on 2026-12-17
+
+Engine-internal maps keyed by bounded register numbers and save-stack keys now
+use a lightweight hasher, and the recent-definition probe cache grew from 512
+to 4,096 entries in a boxed slice. Native format decoding accepts the chosen
+map hasher; encoded format bytes and execution behavior stay unchanged. The
+accepted change is `6895caf`.
+
+Five alternating pinned release pairs measured warm builds: rain-gauge
+561.5→524.7 ms (-4.75% paired, 4/5), research-paper 870.6→807.1 ms (-6.84%,
+5/5) and charging-slides 2008.3→1853.6 ms (-7.77%, 5/5). Retired instructions
+fell 3.19–6.08% and cycles 4.48–7.87% (all 5/5), with CPU savings matching
+wall and peak RSS within 0.25%. A 3-pair merged-binary check confirmed
+charging-slides wall -9.69% (3/3), research-paper -3.99% (2/3), rain-gauge
+-2.72% (2/3, noisy) and instructions -3.79/-3.17/-6.08% (all 3/3). Identical
+PDF/stdout/stderr hashes held for every pair, and the token-level differential
+runner matched 14,256 executions, 6,622 errors, 31,393 output tokens and
+27,005 expansion records exactly. Formatting, strict Clippy, workspace tests,
+release/WASM/TypeScript builds, 12/12 frontend contracts, strict smoke and
+the conformance verifier passed. Limits: the definition probe cache retains
+about 14 KiB more per source map (boxed so moves stay cheap), and the rain
+wall sample showed overlapping ranges.
+
 ## LSP settled dependency validation and borrowed response streaming on 2026-12-17
 
 Project refresh now caches settled disk metadata (`len`, modified, device,
