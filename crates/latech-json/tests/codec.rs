@@ -455,3 +455,59 @@ fn borrowed_output_matches_owned_bytes_and_limit_errors() {
         );
     }
 }
+
+#[test]
+fn borrowed_bool_and_u32_digit_boundaries_match_owned() {
+    use latech_json::View;
+    let numbers = [
+        0u32,
+        1,
+        9,
+        10,
+        99,
+        100,
+        999,
+        1_000,
+        9_999,
+        10_000,
+        99_999,
+        100_000,
+        999_999,
+        1_000_000,
+        9_999_999,
+        10_000_000,
+        99_999_999,
+        100_000_000,
+        999_999_999,
+        1_000_000_000,
+        u32::MAX,
+    ];
+    let u32_views: Vec<_> = numbers.iter().copied().map(View::U32).collect();
+    let borrowed = View::Object(&[
+        ("f", View::Bool(false)),
+        ("nums", View::Array(&u32_views)),
+        ("plain", View::String("character")),
+        ("short", View::String("id")),
+        ("t", View::Bool(true)),
+    ]);
+    let owned = Value::object([
+        ("f".into(), Value::Bool(false)),
+        (
+            "nums".into(),
+            Value::Array(numbers.into_iter().map(Value::from).collect()),
+        ),
+        ("plain".into(), "character".into()),
+        ("short".into(), "id".into()),
+        ("t".into(), Value::Bool(true)),
+    ])
+    .unwrap();
+    let bytes = encode(&owned);
+    assert_eq!(borrowed.serialize(OutputLimit::default()).unwrap(), bytes);
+    for max_bytes in [0, 1, bytes.len() - 1, bytes.len()] {
+        let limit = OutputLimit {
+            max_bytes,
+            ..OutputLimit::default()
+        };
+        assert_eq!(borrowed.serialize(limit), serialize(&owned, limit));
+    }
+}

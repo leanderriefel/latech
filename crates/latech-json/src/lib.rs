@@ -1263,6 +1263,7 @@ pub fn serialize(value: &Value, limit: OutputLimit) -> Result<Vec<u8>, JsonError
 #[derive(Clone, Copy)]
 pub enum View<'a> {
     Value(&'a Value),
+    Bool(bool),
     String(&'a str),
     U32(u32),
     U32Array(&'a [u32]),
@@ -1312,8 +1313,10 @@ impl Emit for View<'_> {
         }
         match self {
             Self::Value(value) => emit_value(value, depth, sink),
-            Self::String(value) => emit_string(value, sink),
-            Self::U32(value) => sink.bytes(Number::from(value).as_bytes()),
+            Self::Bool(true) => sink.bytes(b"true"),
+            Self::Bool(false) => sink.bytes(b"false"),
+            Self::String(value) => sink.string(value),
+            Self::U32(value) => sink.u32_value(value),
             Self::U32Array(values) => {
                 sink.depth(depth + 1)?;
                 sink.byte(b'[')?;
@@ -1336,13 +1339,11 @@ impl Emit for View<'_> {
                 sink.byte(b'{')?;
                 for (i, &(key, value)) in fields.iter().enumerate() {
                     if i != 0 {
-                        if fields[i - 1].0 >= key {
-                            return Err(JsonError::new(JsonErrorKind::UnorderedKey, 0));
-                        }
+                        sink.check_key_order(fields[i - 1].0, key)?;
                         sink.byte(b',')?;
                     }
                     sink.node()?;
-                    emit_string(key, sink)?;
+                    sink.string(key)?;
                     sink.byte(b':')?;
                     value.emit(depth + 1, sink)?;
                 }
@@ -1352,9 +1353,92 @@ impl Emit for View<'_> {
     }
 }
 
+const DIGIT_PAIRS: &[u8; 200] = b"0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[inline]
+fn u32_decimal_len(value: u32) -> usize {
+    if value < 10 {
+        1
+    } else if value < 100 {
+        2
+    } else if value < 1_000 {
+        3
+    } else if value < 10_000 {
+        4
+    } else if value < 100_000 {
+        5
+    } else if value < 1_000_000 {
+        6
+    } else if value < 10_000_000 {
+        7
+    } else if value < 100_000_000 {
+        8
+    } else if value < 1_000_000_000 {
+        9
+    } else {
+        10
+    }
+}
+
+#[inline]
+fn push_u32(out: &mut Vec<u8>, mut value: u32) {
+    if value < 10 {
+        out.push(b'0' + value as u8);
+        return;
+    }
+    if value < 100 {
+        let pair = (value as usize) * 2;
+        out.extend_from_slice(&DIGIT_PAIRS[pair..pair + 2]);
+        return;
+    }
+    if value < 10_000 {
+        if value < 1_000 {
+            let hi = (value / 100) as u8;
+            let lo = ((value % 100) as usize) * 2;
+            out.extend_from_slice(&[b'0' + hi, DIGIT_PAIRS[lo], DIGIT_PAIRS[lo + 1]]);
+        } else {
+            let hi = ((value / 100) as usize) * 2;
+            let lo = ((value % 100) as usize) * 2;
+            out.extend_from_slice(&[
+                DIGIT_PAIRS[hi],
+                DIGIT_PAIRS[hi + 1],
+                DIGIT_PAIRS[lo],
+                DIGIT_PAIRS[lo + 1],
+            ]);
+        }
+        return;
+    }
+    let mut buf = [0u8; 10];
+    let mut cursor = 10;
+    while value >= 100 {
+        let pair = ((value % 100) as usize) * 2;
+        value /= 100;
+        cursor -= 2;
+        buf[cursor] = DIGIT_PAIRS[pair];
+        buf[cursor + 1] = DIGIT_PAIRS[pair + 1];
+    }
+    if value >= 10 {
+        let pair = (value as usize) * 2;
+        cursor -= 2;
+        buf[cursor] = DIGIT_PAIRS[pair];
+        buf[cursor + 1] = DIGIT_PAIRS[pair + 1];
+    } else {
+        cursor -= 1;
+        buf[cursor] = b'0' + value as u8;
+    }
+    out.extend_from_slice(&buf[cursor..]);
+}
+
 trait Sink {
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError>;
     fn byte(&mut self, byte: u8) -> Result<(), JsonError>;
+    fn u32_value(&mut self, value: u32) -> Result<(), JsonError>;
+    fn string(&mut self, value: &str) -> Result<(), JsonError>;
+    fn check_key_order(&self, previous: &str, current: &str) -> Result<(), JsonError>;
     fn number_item(&mut self, bytes: &[u8], comma: bool) -> Result<(), JsonError>;
     fn u32_items(&mut self, values: &[u32]) -> Result<(), JsonError>;
     fn node(&mut self) -> Result<(), JsonError>;
@@ -1367,24 +1451,53 @@ struct Measure {
     limit: OutputLimit,
 }
 
-impl Sink for Measure {
+impl Measure {
     #[inline]
-    fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError> {
+    fn add_bytes(&mut self, count: usize) -> Result<(), JsonError> {
         self.bytes = self
             .bytes
-            .checked_add(bytes.len())
+            .checked_add(count)
             .filter(|total| *total <= self.limit.max_bytes)
             .ok_or_else(|| JsonError::new(JsonErrorKind::OutputLimit, 0))?;
         Ok(())
     }
+}
+
+impl Sink for Measure {
+    #[inline]
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError> {
+        self.add_bytes(bytes.len())
+    }
 
     #[inline]
     fn byte(&mut self, _byte: u8) -> Result<(), JsonError> {
-        self.bytes = self
-            .bytes
-            .checked_add(1)
-            .filter(|total| *total <= self.limit.max_bytes)
-            .ok_or_else(|| JsonError::new(JsonErrorKind::OutputLimit, 0))?;
+        self.add_bytes(1)
+    }
+
+    #[inline]
+    fn u32_value(&mut self, value: u32) -> Result<(), JsonError> {
+        self.add_bytes(u32_decimal_len(value))
+    }
+
+    #[inline]
+    fn string(&mut self, value: &str) -> Result<(), JsonError> {
+        let bytes = value.as_bytes();
+        let plain = scan_plain(bytes, 0);
+        if plain == bytes.len() {
+            return bytes
+                .len()
+                .checked_add(2)
+                .ok_or_else(|| JsonError::new(JsonErrorKind::OutputLimit, 0))
+                .and_then(|total| self.add_bytes(total));
+        }
+        emit_string_from(bytes, plain, self)
+    }
+
+    #[inline]
+    fn check_key_order(&self, previous: &str, current: &str) -> Result<(), JsonError> {
+        if previous >= current {
+            return Err(JsonError::new(JsonErrorKind::UnorderedKey, 0));
+        }
         Ok(())
     }
 
@@ -1463,6 +1576,30 @@ impl Sink for Output<'_> {
     #[inline]
     fn byte(&mut self, byte: u8) -> Result<(), JsonError> {
         self.bytes.push(byte);
+        Ok(())
+    }
+
+    #[inline]
+    fn u32_value(&mut self, value: u32) -> Result<(), JsonError> {
+        push_u32(self.bytes, value);
+        Ok(())
+    }
+
+    #[inline]
+    fn string(&mut self, value: &str) -> Result<(), JsonError> {
+        let bytes = value.as_bytes();
+        let plain = scan_plain(bytes, 0);
+        if plain == bytes.len() {
+            self.bytes.push(b'"');
+            self.bytes.extend_from_slice(bytes);
+            self.bytes.push(b'"');
+            return Ok(());
+        }
+        emit_string_from(bytes, plain, self)
+    }
+
+    #[inline]
+    fn check_key_order(&self, _previous: &str, _current: &str) -> Result<(), JsonError> {
         Ok(())
     }
 
@@ -1568,7 +1705,7 @@ fn emit_value(value: &Value, depth: usize, sink: &mut impl Sink) -> Result<(), J
         Value::Bool(true) => sink.bytes(b"true"),
         Value::Bool(false) => sink.bytes(b"false"),
         Value::Number(value) => sink.bytes(value.as_bytes()),
-        Value::String(value) => emit_string(value, sink),
+        Value::String(value) => sink.string(value),
         Value::Array(values) => {
             sink.depth(depth + 1)?;
             sink.byte(b'[')?;
@@ -1584,7 +1721,7 @@ fn emit_value(value: &Value, depth: usize, sink: &mut impl Sink) -> Result<(), J
                         match value {
                             Value::String(value) => {
                                 sink.node()?;
-                                emit_string(value, sink)?;
+                                sink.string(value)?;
                             }
                             _ => emit_value(value, depth + 1, sink)?,
                         }
@@ -1601,7 +1738,7 @@ fn emit_value(value: &Value, depth: usize, sink: &mut impl Sink) -> Result<(), J
                     sink.byte(b',')?;
                 }
                 sink.node()?;
-                emit_string(name, sink)?;
+                sink.string(name)?;
                 sink.byte(b':')?;
                 emit_value(value, depth + 1, sink)?;
             }
@@ -1610,16 +1747,16 @@ fn emit_value(value: &Value, depth: usize, sink: &mut impl Sink) -> Result<(), J
     }
 }
 
-fn emit_string(value: &str, sink: &mut impl Sink) -> Result<(), JsonError> {
+fn emit_string_from(
+    bytes: &[u8],
+    first_escape: usize,
+    sink: &mut impl Sink,
+) -> Result<(), JsonError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     sink.byte(b'"')?;
-    let bytes = value.as_bytes();
     let mut start = 0;
+    let mut cursor = first_escape;
     loop {
-        let cursor = scan_plain(bytes, start);
-        if cursor == bytes.len() {
-            break;
-        }
         let byte = bytes[cursor];
         if start != cursor {
             sink.bytes(&bytes[start..cursor])?;
@@ -1642,6 +1779,10 @@ fn emit_string(value: &str, sink: &mut impl Sink) -> Result<(), JsonError> {
             ])?,
         }
         start = cursor + 1;
+        cursor = scan_plain(bytes, start);
+        if cursor == bytes.len() {
+            break;
+        }
     }
     if start != bytes.len() {
         sink.bytes(&bytes[start..])?;
