@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Glyph edge-start linkage while sorting vertices sixth wave on 2026-12-17
+
+Glyph rasterization now links edge starts while sorting vertex heights instead
+of performing per-edge binary searches, preserving coverage arithmetic and
+work charges. The accepted change is `fcc43a5`, merged as `12fe1e7`.
+
+Thirty alternating pinned release pairs per workload measured native glyphs
+95.55→91.77 ms (23/30, -4.18%), Node/WASM RGBA 138.33→133.50 ms (21/30,
+-2.80%), Node glyphs 140.92→135.92 ms (22/30, -4.33%) and Node fractional
+94.82→89.72 ms (23/30, -6.34%); native RGBA 84.10→84.42 ms (16/30, +0.59%) and
+PNG (15/30) were inconclusive in the primary window. An extended 30-pair
+native counter run measured 2.16% fewer cycles/3.12% fewer instructions; Node
+used 5.32%/2.94% fewer. Bucket/row setup fell from 13.0% to 3.9% of isolated
+native samples; coverage/spans remain 66.06% native and 48.67% Node. Peak
+affected native scratch rose 56,056→60,512 bytes and the standalone WASM glyph
+batch used one extra 64 KiB page (formula memory unchanged). All output hashes
+and 320,000 differential cases matched; formatting, strict Clippy, 300
+workspace tests, release WASM/TypeScript 5.8.3, 12 frontend contracts, smoke
+and bridge compatibility passed.
+
 ## Glyph edge-start height indexing fifth wave on 2026-12-17
 
 Glyph rasterization now indexes edge starts by vertex height, reducing
