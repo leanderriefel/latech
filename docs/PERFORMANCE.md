@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Incremental semantic symbols, diagnostics and citations on 2026-12-17
+
+Token-boundary-preserving edits now retain symbols, reference bindings,
+diagnostics and lazily collected citation spans; edits that could change
+semantic interpretation still trigger fresh analysis. The accepted change is
+`1f8b268`, merged as `a3956f5`.
+
+Fifteen alternating pinned release pairs measured edit-to-diagnostics:
+301 kB mixed 8.633→5.655 ms (15/15), expanded research paper 7.366→5.712 ms
+(14/15), 5,000 separate citations 2.906→2.227 ms (15/15) and one 5,000-key
+list 1.416→1.397 ms (10/15, inconclusive). Direct reparse plus citation access
+improved 4.221→1.568 ms (mixed), 1.826→0.640 ms (paper) and 0.922→0.277 ms
+(separate citations), all 15/15. A single long citation list regressed
+0.237→0.258 ms in direct testing, some fallback batches were slower, and
+AMS/kernel needed full parsing; semantic-token/document-symbol requests showed
+no reliable gain. All 262 workspace tests, strict Clippy, formatting, builds,
+7 LSP frontend contracts, 600,000 randomized/targeted comparisons, 16,904
+corpus edits, 8,544 audit files/45 reproducers and 6,978 timed response bodies
+matched; JSON emission/UTF-16 conversion remain significant costs.
+
 ## PDF font metadata and object-offset emission on 2026-12-17
 
 PDF font metadata, ToUnicode CMaps, width/encoding tables, stream assembly and
