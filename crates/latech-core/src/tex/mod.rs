@@ -2526,28 +2526,31 @@ impl<'a> TexEngine<'a> {
         mode: ExpansionMode,
     ) -> Result<Option<(TexToken, Dispatch)>, Box<CompileError>> {
         loop {
-            let Some(token) = self.next_raw()? else {
-                return Ok(None);
+            let raw = self.next_raw();
+            let token = match raw {
+                Ok(Some(ref token)) => token,
+                Ok(None) => return Ok(None),
+                Err(error) => return Err(error),
             };
             if self.raw_frozen || self.raw_noexpand {
-                return Ok(Some((token, Dispatch::Frozen)));
+                return Ok(Some((*token, Dispatch::Frozen)));
             }
             let key = match token.kind {
                 TexTokenKind::Control(id) => Key::Control(id),
                 TexTokenKind::Active(ch) => Key::Active(ch),
-                TexTokenKind::Font(id) => return Ok(Some((token, Dispatch::Font(id)))),
+                TexTokenKind::Font(id) => return Ok(Some((*token, Dispatch::Font(id)))),
                 TexTokenKind::MathCharacter(code) => {
-                    return Ok(Some((token, Dispatch::MathCharacter(code))));
+                    return Ok(Some((*token, Dispatch::MathCharacter(code))));
                 }
-                _ => return Ok(Some((token, Dispatch::Emit))),
+                _ => return Ok(Some((*token, Dispatch::Emit))),
             };
             if self.command_trace >= TraceLevel::Expansion {
-                self.trace_expansion(token, false)?;
+                self.trace_expansion(*token, false)?;
             }
             match self.bindings.get(&key) {
                 None | Some(Meaning::Undefined) => {
                     if !self.recover_undefined_control(token.origin)? {
-                        return Ok(Some((token, Dispatch::Emit)));
+                        return Ok(Some((*token, Dispatch::Emit)));
                     }
                 }
                 Some(Meaning::Macro(definition)) => {
@@ -2555,7 +2558,7 @@ impl<'a> TexEngine<'a> {
                         && (mode == ExpansionMode::StopAtProtected
                             || self.collecting_definition_tokens())
                     {
-                        return Ok(Some((token, Dispatch::Frozen)));
+                        return Ok(Some((*token, Dispatch::Frozen)));
                     }
                     self.expand(key, token.origin, Rc::clone(definition))?;
                 }
@@ -2563,9 +2566,9 @@ impl<'a> TexEngine<'a> {
                     // Saved token lists retain the control token so later
                     // rebinding remains visible.
                     if self.collecting_definition_tokens() {
-                        return Ok(Some((token, Dispatch::Frozen)));
+                        return Ok(Some((*token, Dispatch::Frozen)));
                     }
-                    self.converted_alias = Some((token, kind));
+                    self.converted_alias = Some((*token, kind));
                     return Ok(Some((
                         TexToken {
                             kind,
@@ -2622,7 +2625,7 @@ impl<'a> TexEngine<'a> {
                 Some(&Meaning::Primitive(Primitive::Number)) => {
                     self.expand_number(token.origin)?;
                 }
-                Some(&Meaning::Primitive(Primitive::Input)) => self.expand_input(token)?,
+                Some(&Meaning::Primitive(Primitive::Input)) => self.expand_input(*token)?,
                 Some(&Meaning::Primitive(Primitive::Endinput)) => self.end_input(),
                 Some(&Meaning::Primitive(Primitive::Scantokens)) => {
                     self.expand_scantokens(token.origin)?
@@ -2634,7 +2637,7 @@ impl<'a> TexEngine<'a> {
                 Some(&Meaning::Primitive(
                     delimiter @ (Primitive::Or | Primitive::Else | Primitive::Fi),
                 )) => {
-                    if let Some(relax) = self.expand_conditional_delimiter(delimiter, token)? {
+                    if let Some(relax) = self.expand_conditional_delimiter(delimiter, *token)? {
                         // This path returns the inserted token directly. If a number
                         // scanner backs it up, the next read gets its own context.
                         self.diagnostic_frame = None;
@@ -2643,23 +2646,23 @@ impl<'a> TexEngine<'a> {
                     }
                 }
                 Some(&Meaning::Primitive(command)) => {
-                    return Ok(Some((token, Dispatch::Primitive(command))));
+                    return Ok(Some((*token, Dispatch::Primitive(command))));
                 }
                 Some(&Meaning::MathCharacter(value)) => {
-                    return Ok(Some((token, Dispatch::MathCharacter(value))));
+                    return Ok(Some((*token, Dispatch::MathCharacter(value))));
                 }
                 Some(&Meaning::CharacterCode(code)) => {
-                    return Ok(Some((token, Dispatch::CharacterCode(code))));
+                    return Ok(Some((*token, Dispatch::CharacterCode(code))));
                 }
-                Some(&Meaning::Font(id)) => return Ok(Some((token, Dispatch::Font(id)))),
+                Some(&Meaning::Font(id)) => return Ok(Some((*token, Dispatch::Font(id)))),
                 Some(&Meaning::CountRegister(index)) => {
-                    return Ok(Some((token, Dispatch::CountRegister(index))));
+                    return Ok(Some((*token, Dispatch::CountRegister(index))));
                 }
                 Some(&Meaning::TokenRegister(index)) => {
-                    return Ok(Some((token, Dispatch::TokenRegister(index))));
+                    return Ok(Some((*token, Dispatch::TokenRegister(index))));
                 }
                 Some(&Meaning::MeasurementRegister(kind, index)) => {
-                    return Ok(Some((token, Dispatch::MeasurementRegister(kind, index))));
+                    return Ok(Some((*token, Dispatch::MeasurementRegister(kind, index))));
                 }
             }
         }

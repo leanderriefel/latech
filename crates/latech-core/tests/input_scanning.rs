@@ -398,3 +398,29 @@ fn interrupted_argument_replays_the_outer_command_with_its_original_call() {
         assert_eq!(parent.call.span.start, source.rfind(r"\emit").unwrap());
     }
 }
+
+#[test]
+fn splitting_arguments_preserves_alias_origins_and_execution_cost() {
+    let scan = |args: &str| {
+        let source = format!(r"\def\f#1#2{{#1#2}}\let\alias=A\f{args}\relax K");
+        let mut engine = TexEngine::new(&source);
+        let scanned = tokens(&mut engine);
+        let map = engine.source_map();
+        let trace = scanned[0].origin.expansion.unwrap();
+        let call = map.expansions.get(trace as usize).unwrap().call;
+        assert_eq!(call.span.start, source.rfind(r"\f").unwrap());
+        assert_eq!(
+            scanned[0].origin.span.start,
+            source.rfind(r"\alias").unwrap()
+        );
+        assert_eq!(scanned[1].origin.expansion, Some(trace));
+        assert_eq!(map.source_slice(scanned[1].origin.span), Some("Z"));
+        assert_eq!(scanned[2].origin.expansion, None);
+        let kinds: Vec<_> = scanned.iter().map(|token| token.kind).collect();
+        (kinds, engine.execution_token_count())
+    };
+    let split = scan(r"{\alias}{Z}");
+    assert_eq!(split.0[0], TexTokenKind::Character('A', CatCode::Letter));
+    assert_eq!(scan(r"{\alias Z}{}"), split);
+    assert_eq!(scan(r"{}{\alias Z}"), split);
+}
