@@ -358,6 +358,8 @@ kbd { font: 11px var(--mono); }
   caret-color: var(--ink);
 }
 #source::selection { color: transparent; background: #8db4a073; }
+.source-block { display: block; height: calc(var(--lines) * var(--line-height)); content-visibility: hidden; }
+.source-block-visible { content-visibility: visible; }
 .tok-command { color: #4d3e86; }
 .tok-directive { color: #335e82; }
 .tok-comment { color: #697961; }
