@@ -4097,3 +4097,21 @@ check. Formatting, strict workspace Clippy, all workspace tests, release
 CLI and WASM/TypeScript builds, 12/12 frontend contracts, strict smoke
 conformance (4 compatible passed, 1 expected rejection) and the 26-test
 conformance verifier (1 skipped) passed on the final tree.
+
+## Fast Math command lookup and glyph raster streaming verification, 2026-12-17
+
+The Fast Math parser changes were checked against the baseline module with
+the extended differential corpus (11,838 rendered / 27,134 rejected
+expressions), the exhaustive differential run (23,610 ok / 54,790 errors),
+browser checks and 944 bridge/WASM calls in each TypeScript/WASM combination,
+all with identical output and error hashes. The generated declaration file
+matched baseline byte-for-byte, and paired Node measurements confirmed the
+corpus gains. The raster changes were checked against the baseline
+implementation on all 2,731 bundled glyph bytes, 80,000 random polygon/budget
+cases, 40,000 tie-boundary cases, 200,000 stress-budget cases and 944 JS/WASM
+calls in each of three combinations with exact RGBA, error text, work-budget accounting and
+remaining-work values; paired micro and math raster measurements confirmed
+the gains with identical output hashes. The final tree passed formatting,
+strict workspace Clippy, all workspace tests, release CLI/WASM/TypeScript
+builds, 12/12 frontend contracts, strict smoke conformance (4 compatible
+passed, 1 expected rejection) and the 26-test conformance verifier (1 skipped).

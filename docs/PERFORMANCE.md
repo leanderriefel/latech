@@ -6,6 +6,53 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Fast Math learned command lookup on 2026-12-17
+
+The Fast Math parser now resolves control names through a learned trie:
+letter commands transition through a bounded `Uint16Array` state table and
+single-symbol commands through a lookup table, caching each known command's
+atom and kind once. Known commands are learned on first use up to the
+1,024-state bound; unknown commands still take the original error path, and
+`\frac` keeps its plain-fraction special case. Public TypeScript declarations
+are unchanged. The accepted change is `772852a`.
+
+Seven alternating pinned pairs on the merged build measured node corpus
+1.649→1.466 µs (5/7, -11.1% median), browser corpus 1.699→1.508 µs (7/7,
+-11.3%), tables 1.998→1.767 µs (6/7, -11.6%) and expressions
+82.630→61.213 µs (7/7, -25.9%). Macro-heavy 4.143→4.188 µs (4/7), errors
+12.762→12.959 µs (2/7), grids 22.752→22.707 µs, repeated 81.25→80.40 µs,
+scripts 48.54→47.41 µs and lists 50.38→47.38 µs (3/7) had overlapping ranges
+or noisy mixed results. Parity hashes matched across the full corpus
+(11,838 rendered / 27,134 rejected expressions), the 23,610-ok / 54,790-error
+exhaustive run, browser checks and 944 bridge/WASM calls per combination.
+TypeScript declarations matched baseline byte-for-byte. Limits: Node/Chromium
+timings remain sensitive to host load, a minority of error/macro workloads
+showed small regressions, and the learned lookup adds bounded module storage.
+
+## Streaming glyph raster cuts and packed coverage on 2026-12-17
+
+Glyph rasterization now merges sample heights and critical vertices through a
+streaming `RowCuts` iterator instead of building and sorting a per-row cut
+vector, accumulates coverage in four-pixel blocks, reuses ended row-edge slots
+instead of retaining and appending, computes alpha levels with direct
+half-up bit rounding, and packs RGBA rows in 16-byte blocks. Work-budget
+charges, winding errors and RGBA bytes stay identical. The accepted change is
+`269d50d`.
+
+Seven alternating pinned micro pairs on all 2,731 bundled glyphs measured
+cycles 275.03→237.41 M (-12.8%, 7/7), retired instructions 670.73→658.98 M
+(-1.75%, 7/7), branch misses 2.76→1.58 M (-43.0%, 7/7) and median time
+83.07→71.88 ms (-14.0%, 7/7). Three alternating pairs of native math raster
+measured RGBA 82.59→72.31 ms (-12.7%, 3/3) and PNG 131.71→111.95 ms (-15.0%,
+3/3) with identical output hashes. Differential testing matched exact RGBA,
+error strings and remaining work on 80,000 random polygon/budget runs, 40,000
+tie-boundary runs and 200,000 stress-budget runs; 944 bridge/WASM calls in
+each of three module combinations matched hash `d4fa69d1…`. Formatting, strict
+Clippy, workspace tests, release/WASM/TypeScript builds, 12/12 frontend
+contracts, strict smoke and the conformance verifier passed. Limits: timing
+scope is the bundled glyph and math raster harnesses; full-document rendering
+was not separately benchmarked here.
+
 ## TeX raw-run scanning for skipped branches and arguments on 2026-12-17
 
 Skipped conditional text and macro-argument scanning now offer plain tokens
