@@ -4154,3 +4154,21 @@ and stderr hashes. The final tree passed formatting, strict workspace Clippy,
 workspace tests, release CLI/LSP builds, release WASM/TypeScript builds,
 12/12 frontend contracts, strict smoke conformance (4 compatible passed, 1
 expected rejection) and the 26-test conformance verifier (1 skipped).
+
+## TeX input frames, count storage and slice scans verification, 2026-12-17
+
+The frame/count/slice-scan wave passed two independent differential harnesses
+against the previous main byte-for-byte: the token-level runner matched
+14,256 executions, 6,622 errors, 31,393 output tokens and 27,005 expansion
+records (SHA-256 `072c9049…`), and the engine/format corpus matched 14,304
+cases, 6,634 errors, 31,615 output tokens and 27,045 expansion records
+(SHA-256 `c38ddec1…`). The native-format harness matched stock, small and
+plain format roundtrips, allocation-budget boundaries, truncation and
+corruption/repair outcomes exactly (SHA-256 `5d315944…`). All paired
+benchmark runs matched their PDF/stdout/stderr and work-directory hashes, and
+new unit tests cover direct count storage against a map across low, parameter
+and sparse ranges plus let-alias, outer, conditional and recovery-preview
+raw-run paths. The final tree passed formatting, strict workspace Clippy,
+workspace tests, release CLI/LSP builds, release WASM/TypeScript builds,
+12/12 frontend contracts, strict smoke conformance (4 compatible passed, 1
+expected rejection) and the 26-test conformance verifier (1 skipped).

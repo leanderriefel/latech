@@ -6,6 +6,30 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX input frames, count storage and slice scans on 2026-12-17
+
+TeX execution now stores low count registers and integer parameters directly
+with a sparse fallback for the remaining indices, caches the paragraph control
+id, and shrinks `InputFrame` to 64 bytes by boxing file and alignment-template
+payloads, inlining up to two macro arguments and using 32-bit body indices.
+Binding lookups use outer/parameter/conditional bitmaps and watch masks, and
+specialized slice scanners handle grouped and delimited arguments, skipped
+conditionals, balanced bodies and unexpanded replacement bodies. Native format
+bytes and execution behavior stay unchanged. The accepted change is `ece9631`.
+
+Seven alternating pinned release pairs measured warm builds against the
+previous main: rain-gauge 581.2→536.9 ms (-5.79% paired, 7/7),
+research-paper 811.8→761.1 ms (-6.28%, 7/7), charging-slides 1758.4→1679.3 ms
+(-6.13%, 6/7) and thermal-ring 609.6→583.7 ms (-4.97%, 6/7). Retired
+instructions fell 6.28–9.69% (all 7/7), cycles fell 6.06–6.52%, and CPU
+savings matched wall; branch misses rose 0.8–3.5% (about 0.1–0.2 million) on
+the example builds. A synthetic execution probe fell 714.7→575.7 ms
+(-19.74%, 7/7) with instructions -22.62%, branch misses -25.54% and CPU
+matching wall. Peak RSS increased 0.3–0.4 MiB (0/7 lower), reflecting the
+16.5 KiB larger binary and inline count tables (~2.6 KiB per engine/clone).
+Identical PDF/stdout/stderr and work-directory hashes held for every timed
+pair.
+
 ## TeX register maps and recent-definition cache on 2026-12-17
 
 Engine-internal maps keyed by bounded register numbers and save-stack keys now
