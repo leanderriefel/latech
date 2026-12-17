@@ -62,6 +62,8 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Groups, scripts and primes | `{x+y}^2`, `x_i^2`, `f''(x)` |
 | Local macros | `\def\sq#1{(#1)^2}\sq{x+y}`, `\newcommand{\norm}[1]{\left\lVert #1\right\rVert}\norm x` |
 | Math style choices | `\mathchoice{D}{T}{S}{SS}` |
+| Font selection | `\mathbf{x}`, `\mathit{x}`, `\mathsf{x}`, `\mathtt{x}`, `\mathcal{F}`, `\mathbb{R}`, `\mathfrak{g}`, `\mathscr{L}`, `\mathsfit{x}`, `\mathnormal{x}`, `\boldsymbol{\alpha}`, `\bm{x+y}` |
+| Style and font declarations | `\displaystyle\frac12`, `{\scriptstyle x}`, `\rm x+\bf y`, `\sf x`, `\tt x`, `\it x`, `\cal A` |
 | Fractions and roots | `\frac{a}{b}`, `\dfrac{a}{b}`, `\tfrac{a}{b}`, `\sqrt{x}`, `\sqrt[3]{x}` |
 | Generalized and continued fractions | `\genfrac{[}{]}{1pt}{0}{a}{b}`, `\cfrac{1}{2+\cfrac{1}{x}}` |
 | Infix fractions | `{a+b\over c}`, `{n\choose k}`, `{a\atop b}`, `{n\brace k}`, `{n\brack k}`, `{a\above1pt b}` |
@@ -73,6 +75,14 @@ number. An unbraced number or symbol argument consumes one token, as in `\frac12
 | Labeled arrows | `A\xrightarrow[g]{f}B`, `\xleftarrow{n+1}`, `\xRightarrow{\text{by induction}}`, `\xmapsto{f}` |
 | Fixed and stretchy delimiters | `(x)`, `[x]`, `\langle x \rangle`, `\left\{x\right\}`, `\left. x \right\rvert` |
 | Named operators and plain text | `\sin x`, `\log x`, `\operatorname{rank} A`, `\operatorname*{argmax}_{x} f(x)`, `\mathrm{d}x`, `\text{for all }` |
+| Text fonts | `\textbf{text}`, `\textit{text}`, `\texttt{text}`, `\textsf{text}`, `\textrm{text}`, `\textnormal{text}`, `\textmd{text}`, `\textup{text}`, `\emph{text}` |
+| Colors and boxes | `\textcolor{red}{x+y}`, `\color{blue}x`, `\colorbox{yellow}{a b}`, `\fcolorbox{red}{blue}{x}`, `\boxed{x+y}`, `\fbox{a b}`, `\angl{x}` |
+| Enclosures | `\cancel{x+y}`, `\bcancel{x}`, `\xcancel{x}`, `\sout{x}`, `\phase{x}` |
+| Stacked labels | `\overset{a}{b}`, `\underset{x}{\max}`, `\stackrel{a}{=}` |
+| Sized delimiters | `\bigl\langle x\bigr\rangle`, `\Big.`, `\bigm|`, `\Bigg(` |
+| Modular arithmetic | `a\bmod b`, `a\pmod{n^2}`, `a\mod b`, `a\pod x` |
+| Negation | `\not\in`, `\not=`, `\not b` |
+| Extended symbols and spacing | `\square`, `\blacksquare`, `\measuredangle`, `\therefore`, `\owns`, `\eqsim`, `\bigsqcup`, `\oiint`, `\space`, `\nobreakspace`, `\allowbreak` |
 | Local operator declarations | `\DeclareMathOperator{\rank}{rank}\rank A`, `\DeclareMathOperator*{\argmax}{arg\,max}\argmax_x f(x)` |
 | Accents and spacing | `\hat{x}`, `\vec{v}`, `\overline{AB}`, `\underline{x}`, `\,`, `\!`, `\quad` |
 | Fixed accents | `\acute{x}`, `\grave{x}`, `\breve{x}`, `\check{x}`, `\mathring{x}`, `\dddot{x}`, `\ddddot{x}` |
@@ -150,6 +160,45 @@ box command and its argument to attach a script to the box itself, as in
 `\mathrm` sets Latin letters upright. `\text` accepts plain text groups
 with escaped TeX punctuation, such as `\text{A \& B}`.
 Several common symbols also work directly as Unicode, such as `π`, `∞` and `≤`.
+
+## Fonts, styles, colors, and symbols
+
+Font commands apply to one math argument. Alias spellings such as `\bold`,
+`\Bbb`, and `\frak` match their standard forms. `\boldsymbol` and `\bm` select
+bold math, using bold-italic letters and bold numbers. The declarations
+`\rm`, `\it`, `\bf`, `\sf`, `\tt`, and `\cal` apply to the rest of the current
+math list or group, and `\displaystyle`, `\textstyle`, `\scriptstyle`, and
+`\scriptscriptstyle` set the style of the rest of the list or group. Group a
+declaration to scope it, as in `{\bf x}y`.
+
+Text font commands such as `\textbf{a b}`, `\textit{...}`, `\texttt{...}`,
+`\textsf{...}`, `\emph{...}`, and `\textnormal{...}` accept the same plain text
+groups as `\text`. Spaces in bold, italic, monospace, and sans-serif text
+become separate text runs so the browser applies the variant to each part.
+
+`\textcolor{red}{x+y}` colors one argument and `\color{blue}x+y` colors the rest
+of the current list or group. `\colorbox{yellow}{a b}` sets a background, and
+`\fcolorbox{red}{blue}{x}` sets a border and background, while `\fbox` and
+`\boxed` draw a box around text or math. `\angl` adds an actuarial angle.
+Color arguments accept CSS color names or 3, 4, 6, or 8 digit hexadecimal
+values, with an optional leading `#`; a six digit value without `#` gains one.
+Other forms raise a `ParseError`.
+
+`\cancel`, `\bcancel`, `\xcancel`, `\sout`, and `\phase` enclose math with the
+corresponding strike or phasor notation. `\overset` and `\stackrel` stack one
+argument above another, and `\underset` stacks below. The `l`, `r`, and `m`
+variants of `\big`, `\Big`, `\bigg`, and `\Bigg` size one delimiter at
+1.2em, 1.8em, 2.4em, or 3em; `.` denotes an empty delimiter.
+
+`\bmod`, `\mod`, `\pmod`, and `\pod` use style-dependent modular spacing, with
+`\pmod` and `\pod` adding parentheses. `\not` overlays a slash on the next
+symbol where possible and otherwise places a combining slash before it;
+repeated `\not` commands accumulate slashes.
+
+The symbol tables include the common AMS relations, negated relations, arrows,
+harpoons, geometric and set symbols, and large operators such as `\bigsqcup`
+and `\oiint`. `\space` and `\nobreakspace` insert a no-break space, while
+`\nobreak` and `\allowbreak` insert an empty math space.
 
 ## Named operators
 
@@ -284,6 +333,26 @@ its row count, including horizontal rules. Row spacing is limited to
 Use the separate LaTech compiler for documents and broader TeX execution.
 Native MathML spacing and glyph metrics can vary by browser and installed math
 fonts.
+
+## Feature checks
+
+Build the package first. From `packages/latech-fast-math`, run the Node feature
+suite:
+
+```sh
+npm test
+```
+
+It checks exact normalized MathML, parse errors, limits, and expanded symbol
+coverage. To compare all parity inputs against a local KaTeX 0.19.1
+`dist/katex.mjs`, pass its path:
+
+```sh
+node bench/features.mjs /path/to/katex/dist/katex.mjs
+```
+
+The comparison normalizes wrappers the two renderers express differently and
+reports mismatches with both normalized trees.
 
 ## Compare two Fast Math builds
 

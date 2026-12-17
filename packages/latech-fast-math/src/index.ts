@@ -88,7 +88,11 @@ const enum CommandKind {
   Substack,
   MathChoice,
   Mathrm,
+  Font,
+  FontDeclaration,
+  Style,
   Text,
+  TextFont,
   OperatorName,
   HorizontalMark,
   Underline,
@@ -96,8 +100,104 @@ const enum CommandKind {
   Arrow,
   Accent,
   Field,
+  Color,
+  TextColor,
+  Enclose,
+  Boxed,
+  TextBox,
+  Stack,
+  DelimiterSize,
+  Mod,
+  Not,
   Expansion,
 }
+
+type MathFont =
+  | ""
+  | "normal"
+  | "bold"
+  | "italic"
+  | "sans-serif"
+  | "monospace"
+  | "script"
+  | "double-struck"
+  | "fraktur"
+  | "sans-serif-italic"
+  | "boldsymbol";
+
+const mathFontVariant: Record<Exclude<MathFont, "" | "normal" | "boldsymbol">, string> = {
+  bold: "bold",
+  italic: "italic",
+  "sans-serif": "sans-serif",
+  monospace: "monospace",
+  script: "script",
+  "double-struck": "double-struck",
+  fraktur: "fraktur",
+  "sans-serif-italic": "sans-serif-italic",
+};
+
+const mathFonts: Record<string, MathFont | undefined> = Object.assign(Object.create(null), {
+  mathrm: "normal", mathit: "italic", mathbf: "bold", mathnormal: "",
+  mathsfit: "sans-serif-italic", mathbb: "double-struck", mathcal: "script",
+  mathfrak: "fraktur", mathscr: "script", mathsf: "sans-serif", mathtt: "monospace",
+  boldsymbol: "boldsymbol", bm: "boldsymbol",
+  Bbb: "double-struck", bold: "bold", frak: "fraktur",
+});
+
+const fontDeclarations: Record<string, MathFont | undefined> = Object.assign(Object.create(null), {
+  rm: "normal", sf: "sans-serif", tt: "monospace", bf: "bold", it: "italic", cal: "script",
+});
+
+const mathStyles: Record<string, MathStyle | undefined> = Object.assign(Object.create(null), {
+  displaystyle: MathStyle.Display,
+  textstyle: MathStyle.Text,
+  scriptstyle: MathStyle.Script,
+  scriptscriptstyle: MathStyle.ScriptScript,
+});
+
+const textFonts: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  text: "", textrm: "", textnormal: "", textsf: "sans-serif", texttt: "monospace",
+  textbf: "bold", textmd: "", textit: "italic", textup: "", emph: "italic",
+});
+
+const encloseNotations: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  cancel: "updiagonalstrike",
+  bcancel: "downdiagonalstrike",
+  xcancel: "updiagonalstrike downdiagonalstrike",
+  sout: "horizontalstrike",
+  phase: "phasorangle",
+});
+
+const textBoxes: Record<string, string | undefined> = Object.assign(Object.create(null), {
+  fbox: "box", angl: "actuarial", colorbox: "colorbox", fcolorbox: "fcolorbox",
+});
+
+const delimiterSizes: Record<string, { size: string; fence: boolean } | undefined> =
+  Object.assign(Object.create(null), {
+    big: { size: "1.2em", fence: false }, bigl: { size: "1.2em", fence: true },
+    bigr: { size: "1.2em", fence: true }, bigm: { size: "1.2em", fence: false },
+    Big: { size: "1.8em", fence: false }, Bigl: { size: "1.8em", fence: true },
+    Bigr: { size: "1.8em", fence: true }, Bigm: { size: "1.8em", fence: false },
+    bigg: { size: "2.4em", fence: false }, biggl: { size: "2.4em", fence: true },
+    biggr: { size: "2.4em", fence: true }, biggm: { size: "2.4em", fence: false },
+    Bigg: { size: "3em", fence: false }, Biggl: { size: "3em", fence: true },
+    Biggr: { size: "3em", fence: true }, Biggm: { size: "3em", fence: false },
+  });
+
+const binRelCommands = [
+  "pm", "mp", "times", "div", "ast", "star", "circ", "bullet", "oplus", "ominus",
+  "otimes", "oslash", "cap", "cup", "setminus", "land", "wedge", "lor", "vee",
+  "sqcup", "sqcap", "uplus", "odot", "circledast", "diamond",
+  "le", "leq", "ge", "geq", "ne", "neq", "approx", "sim", "simeq", "cong", "equiv",
+  "propto", "in", "notin", "ni", "subset", "subseteq", "supset", "supseteq",
+  "prec", "preceq", "succ", "succeq", "mid", "parallel", "perp",
+  "to", "rightarrow", "gets", "leftarrow", "leftrightarrow", "Rightarrow", "Leftarrow",
+  "Leftrightarrow", "mapsto", "uparrow", "downarrow", "updownarrow", "Uparrow", "Downarrow",
+  "Updownarrow", "longrightarrow", "longleftarrow", "longleftrightarrow", "longmapsto",
+  "Longrightarrow", "Longleftarrow", "Longleftrightarrow", "hookrightarrow", "hookleftarrow",
+  "rightleftharpoons", "leftrightharpoons", "ll", "gg", "asymp", "doteq", "models",
+  "vdash", "dashv",
+];
 
 type TableEnvironment = {
   name: string;
@@ -216,11 +316,295 @@ const fractionAttributes: Record<MathStyle, string> = {
   [MathStyle.ScriptScript]: ' scriptlevel="2" displaystyle="false"',
 };
 type InfixFraction = "over" | "atop" | "above" | readonly [opening: string, closing: string];
-type ListItem = Atom | { infix: InfixFraction; position: number };
+type Declaration =
+  | { declaration: "style"; style: MathStyle }
+  | { declaration: "font"; font: MathFont }
+  | { declaration: "color"; color: string }
+  | { declaration: "not" };
+type ListItem =
+  | Atom
+  | { infix: InfixFraction; position: number }
+  | Declaration
+  | { prefix: string; atom: Atom };
 const infixFractions = new Map<string, InfixFraction>([
   ["over", "over"], ["atop", "atop"], ["above", "above"],
   ["choose", ["(", ")"]], ["brace", ["{", "}"]], ["brack", ["[", "]"]],
 ]);
+
+const extraMiSymbols: Record<string, string> = {
+  flat: "♭",
+  natural: "♮",
+  clubsuit: "♣",
+  wp: "℘",
+  sharp: "♯",
+  diamondsuit: "♢",
+  heartsuit: "♡",
+  spadesuit: "♠",
+  S: "§",
+  P: "¶",
+  dag: "†",
+  ddag: "‡",
+  hslash: "ℏ",
+  triangledown: "▽",
+  lozenge: "◊",
+  circledS: "Ⓢ",
+  circledR: "®",
+  measuredangle: "∡",
+  mho: "℧",
+  Finv: "Ⅎ",
+  Game: "⅁",
+  backprime: "‵",
+  blacktriangle: "▲",
+  blacktriangledown: "▼",
+  blacksquare: "■",
+  blacklozenge: "⧫",
+  bigstar: "★",
+  sphericalangle: "∢",
+  complement: "∁",
+  eth: "ð",
+  diagup: "╱",
+  diagdown: "╲",
+  square: "□",
+  Box: "□",
+  Diamond: "◊",
+  yen: "¥",
+  checkmark: "✓",
+  beth: "ℶ",
+  daleth: "ℸ",
+  gimel: "ℷ",
+  digamma: "ϝ",
+  angle: "∠",
+  triangle: "△",
+  surd: "√",
+  varvdots: "⋮",
+  degree: "°",
+  pounds: "£",
+  mathsterling: "£",
+  maltese: "✠",
+};
+
+const extraMoSymbols: Record<string, string> = {
+  bowtie: "⋈",
+  smile: "⌣",
+  sqsubseteq: "⊑",
+  sqsupseteq: "⊒",
+  frown: "⌢",
+  owns: "∋",
+  ldotp: ".",
+  cdotp: "⋅",
+  bigcirc: "◯",
+  ddagger: "‡",
+  wr: "≀",
+  amalg: "⨿",
+  And: "&",
+  nearrow: "↗",
+  searrow: "↘",
+  leftharpoonup: "↼",
+  rightharpoonup: "⇀",
+  swarrow: "↙",
+  leftharpoondown: "↽",
+  rightharpoondown: "⇁",
+  nwarrow: "↖",
+  nless: "≮",
+  lneq: "⪇",
+  lneqq: "≨",
+  lnsim: "⋦",
+  lnapprox: "⪉",
+  nprec: "⊀",
+  npreceq: "⋠",
+  precnsim: "⋨",
+  precnapprox: "⪹",
+  nsim: "≁",
+  nmid: "∤",
+  nvdash: "⊬",
+  nvDash: "⊭",
+  ntriangleleft: "⋪",
+  ntrianglelefteq: "⋬",
+  subsetneq: "⊊",
+  subsetneqq: "⫋",
+  ngtr: "≯",
+  gneq: "⪈",
+  gneqq: "≩",
+  gnsim: "⋧",
+  gnapprox: "⪊",
+  nsucc: "⊁",
+  nsucceq: "⋡",
+  succnsim: "⋩",
+  succnapprox: "⪺",
+  ncong: "≆",
+  nparallel: "∦",
+  nVDash: "⊯",
+  ntriangleright: "⋫",
+  ntrianglerighteq: "⋭",
+  supsetneq: "⊋",
+  supsetneqq: "⫌",
+  nVdash: "⊮",
+  precneqq: "⪵",
+  succneqq: "⪶",
+  unlhd: "⊴",
+  unrhd: "⊵",
+  nleftarrow: "↚",
+  nrightarrow: "↛",
+  nLeftarrow: "⇍",
+  nRightarrow: "⇏",
+  nleftrightarrow: "↮",
+  nLeftrightarrow: "⇎",
+  vartriangle: "△",
+  leqq: "≦",
+  leqslant: "⩽",
+  eqslantless: "⪕",
+  lesssim: "≲",
+  lessapprox: "⪅",
+  approxeq: "≊",
+  lessdot: "⋖",
+  lll: "⋘",
+  lessgtr: "≶",
+  lesseqgtr: "⋚",
+  lesseqqgtr: "⪋",
+  doteqdot: "≑",
+  risingdotseq: "≓",
+  fallingdotseq: "≒",
+  backsim: "∽",
+  backsimeq: "⋍",
+  subseteqq: "⫅",
+  Subset: "⋐",
+  sqsubset: "⊏",
+  preccurlyeq: "≼",
+  curlyeqprec: "⋞",
+  precsim: "≾",
+  precapprox: "⪷",
+  vartriangleleft: "⊲",
+  trianglelefteq: "⊴",
+  vDash: "⊨",
+  Vvdash: "⊪",
+  smallsmile: "⌣",
+  smallfrown: "⌢",
+  bumpeq: "≏",
+  Bumpeq: "≎",
+  geqq: "≧",
+  geqslant: "⩾",
+  eqslantgtr: "⪖",
+  gtrsim: "≳",
+  gtrapprox: "⪆",
+  gtrdot: "⋗",
+  ggg: "⋙",
+  gtrless: "≷",
+  gtreqless: "⋛",
+  gtreqqless: "⪌",
+  eqcirc: "≖",
+  circeq: "≗",
+  triangleq: "≜",
+  thicksim: "∼",
+  thickapprox: "≈",
+  supseteqq: "⫆",
+  Supset: "⋑",
+  sqsupset: "⊐",
+  succcurlyeq: "≽",
+  curlyeqsucc: "⋟",
+  succsim: "≿",
+  succapprox: "⪸",
+  vartriangleright: "⊳",
+  trianglerighteq: "⊵",
+  Vdash: "⊩",
+  shortmid: "∣",
+  shortparallel: "∥",
+  between: "≬",
+  pitchfork: "⋔",
+  varpropto: "∝",
+  blacktriangleleft: "◀",
+  therefore: "∴",
+  backepsilon: "∍",
+  blacktriangleright: "▶",
+  because: "∵",
+  llless: "⋘",
+  gggtr: "⋙",
+  lhd: "⊲",
+  rhd: "⊳",
+  eqsim: "≂",
+  Join: "⋈",
+  Doteq: "≑",
+  dotplus: "∔",
+  smallsetminus: "∖",
+  Cap: "⋒",
+  Cup: "⋓",
+  doublebarwedge: "⩞",
+  boxminus: "⊟",
+  boxplus: "⊞",
+  divideontimes: "⋇",
+  ltimes: "⋉",
+  rtimes: "⋊",
+  leftthreetimes: "⋋",
+  rightthreetimes: "⋌",
+  curlywedge: "⋏",
+  curlyvee: "⋎",
+  circleddash: "⊝",
+  centerdot: "⋅",
+  intercal: "⊺",
+  doublecap: "⋒",
+  doublecup: "⋓",
+  boxtimes: "⊠",
+  dashrightarrow: "⇢",
+  dashleftarrow: "⇠",
+  leftleftarrows: "⇇",
+  leftrightarrows: "⇆",
+  Lleftarrow: "⇚",
+  twoheadleftarrow: "↞",
+  leftarrowtail: "↢",
+  looparrowleft: "↫",
+  curvearrowleft: "↶",
+  circlearrowleft: "↺",
+  Lsh: "↰",
+  upuparrows: "⇈",
+  upharpoonleft: "↿",
+  downharpoonleft: "⇃",
+  origof: "⊶",
+  imageof: "⊷",
+  multimap: "⊸",
+  leftrightsquigarrow: "↭",
+  rightrightarrows: "⇉",
+  rightleftarrows: "⇄",
+  twoheadrightarrow: "↠",
+  rightarrowtail: "↣",
+  looparrowright: "↬",
+  curvearrowright: "↷",
+  circlearrowright: "↻",
+  Rsh: "↱",
+  downdownarrows: "⇊",
+  upharpoonright: "↾",
+  downharpoonright: "⇂",
+  rightsquigarrow: "⇝",
+  leadsto: "⇝",
+  Rrightarrow: "⇛",
+  restriction: "↾",
+  prime: "′",
+  gt: ">",
+  nsubseteq: "⊈",
+  nsupseteq: "⊉",
+  lt: "<",
+  ngeq: "≱",
+  nleq: "≰",
+  barwedge: "⊼",
+  veebar: "⊻",
+  circledcirc: "⊚",
+  boxdot: "⊡",
+  bigtriangleup: "△",
+  bigtriangledown: "▽",
+  dagger: "†",
+  triangleleft: "◃",
+  triangleright: "▹",
+  mathellipsis: "…",
+};
+
+const extraNbspCommands = ["space","nobreakspace"];
+const extraMspaceCommands = ["nobreak","allowbreak"];
+const extraLargeOperators: readonly (readonly [string, string, "side" | "movable"])[] = [
+  ["biguplus", "⨄", "movable"],
+  ["intop", "∫", "movable"],
+  ["oiint", "∯", "movable"],
+  ["oiiint", "∰", "movable"],
+  ["bigsqcup", "⨆", "movable"],
+  ["smallint", "∫", "movable"],
+];
 
 const ascii: (string | undefined)[] = new Array(128).fill(undefined);
 const upright: string[] = new Array(128).fill("");
@@ -470,6 +854,11 @@ registerSymbols("mo", {
   "%": "%", "#": "#", "&": "&", "$": "$", _: "_", backslash: "\\",
 }, ' stretchy="false"');
 registerSymbols("mi", { vdots: "⋮" }, ' mathvariant="normal"');
+registerSymbols("mi", extraMiSymbols);
+registerSymbols("mo", extraMoSymbols, ' stretchy="false"');
+for (const command of extraNbspCommands) commands[command] = "<mtext>\u00a0</mtext>";
+for (const command of extraMspaceCommands) commands[command] = "<mspace></mspace>";
+commands["prime"] = PRIME;
 unicode["−"] = ascii[45];
 
 type Delimiters = Record<string, string | undefined>;
@@ -539,6 +928,11 @@ for (const [command, character] of Object.entries({
 
 for (const [command, character] of Object.entries({ int: "∫", iint: "∬", iiint: "∭", oint: "∮" })) {
   const atom = largeOperator(character, "side");
+  commands[command] = atom;
+  unicode[character] = atom;
+}
+for (const [command, character, limits] of extraLargeOperators) {
+  const atom = largeOperator(character, limits);
   commands[command] = atom;
   unicode[character] = atom;
 }
@@ -620,6 +1014,64 @@ const operatorControls: typeof textControls = Object.assign(Object.create(null),
   ";": "\u2005", thickspace: "\u2005", enspace: "\u2002", quad: "\u2003", qquad: "\u2003\u2003",
 });
 
+const binRelMarkups = new Set<string>();
+for (const character of ["+", "-", "*", "=", "<", ">"]) {
+  const markup = ascii[character.charCodeAt(0)];
+  if (markup !== undefined) binRelMarkups.add(markup);
+}
+for (const name of binRelCommands) {
+  const atom = commands[name];
+  if (typeof atom === "string") binRelMarkups.add(atom);
+}
+for (const name of Object.keys(extraMoSymbols)) {
+  if (name === "ldotp" || name === "cdotp" || name === "prime" || name === "mathellipsis") continue;
+  const atom = commands[name];
+  if (typeof atom === "string") binRelMarkups.add(atom);
+}
+
+const MOD_MARKUP = "<mrow><mi mathvariant=\"normal\">m</mi><mi mathvariant=\"normal\">o</mi>" +
+  "<mi mathvariant=\"normal\">d</mi></mrow>";
+const MOD_OPEN = '<mo stretchy="false">(</mo>';
+const MOD_CLOSE = '<mo stretchy="false">)</mo>';
+const NOT_SLASH = '<mi mathvariant="normal">\u0338</mi>';
+
+function notSlashes(count: number): string {
+  return count === 1 ? NOT_SLASH : '<mi mathvariant="normal">' + "\u0338".repeat(count) + "</mi>";
+}
+
+function overlayNot(markup: string): string | undefined {
+  const match = /^<(mi|mo|mn)([^>]*)>([^<]*)<\/\1>$/.exec(markup);
+  if (!match) return undefined;
+  const text = match[3]!;
+  if (!text) return undefined;
+  let cut = 1;
+  if (text.charCodeAt(0) === 38) {
+    const semi = text.indexOf(";");
+    if (semi > 0) cut = semi + 1;
+  } else if (text.length > 1 && text.charCodeAt(0) >= 0xd800 && text.charCodeAt(0) <= 0xdbff) {
+    cut = 2;
+  }
+  return "<" + match[1] + match[2] + ">" + text.slice(0, cut) + "\u0338" + text.slice(cut) +
+    "</" + match[1] + ">";
+}
+
+function muWidth(mu: number, style: MathStyle): number {
+  const scale = style === MathStyle.Script ? 1.171 : style === MathStyle.ScriptScript ? 1.472 : 1;
+  return mu * scale / 18;
+}
+
+function spaceMarkup(width: number): string {
+  if (width >= 0.05555 && width <= 0.05556) return "<mtext>\u200a</mtext>";
+  if (width >= 0.1666 && width <= 0.1667) return "<mtext>\u2009</mtext>";
+  if (width >= 0.2222 && width <= 0.2223) return "<mtext>\u2005</mtext>";
+  if (width >= 0.2777 && width <= 0.2778) return "<mtext>\u2005\u200a</mtext>";
+  return '<mspace width="' + Number(width.toFixed(4)) + 'em"></mspace>';
+}
+
+function muSpace(mu: number, style: MathStyle): string {
+  return spaceMarkup(muWidth(mu, style));
+}
+
 function markup(atom: Atom): string {
   return typeof atom === "string" ? atom : atom.markup;
 }
@@ -627,6 +1079,30 @@ function markup(atom: Atom): string {
 function argumentMarkup(atom: Atom): string {
   if (typeof atom === "string") return atom;
   return atom.kind === "function" ? atom.base : atom.markup;
+}
+
+function applyFont(markup: string, font: MathFont): string {
+  if (font === "" || font === "normal") return markup;
+  let variant: string;
+  if (font === "boldsymbol") {
+    if (markup.startsWith("<mn")) variant = "bold";
+    else if (markup.startsWith("<mi")) variant = "bold-italic";
+    else return markup;
+  } else {
+    variant = mathFontVariant[font];
+    if (!markup.startsWith("<mi") && !markup.startsWith("<mn")) return markup;
+  }
+  const end = markup.indexOf(">");
+  if (end < 0) return markup;
+  const opening = markup.slice(0, end);
+  const replacement = / mathvariant="[^"]*"/.test(opening)
+    ? opening.replace(/ mathvariant="[^"]*"/, ' mathvariant="' + variant + '"')
+    : opening + ' mathvariant="' + variant + '"';
+  return replacement + markup.slice(end);
+}
+
+function applyAtomFont(atom: Atom, font: MathFont): Atom {
+  return typeof atom === "string" ? applyFont(atom, font) : atom;
 }
 
 type MacroToken = { text: string; position: number };
@@ -662,14 +1138,14 @@ function startsWithExpansion(source: string): boolean {
   }
 }
 
-let expansionControls: Map<string, 0 | 1 | 2 | 6> | undefined;
+let expansionControls: Map<string, 0 | 1 | 2 | 3 | 6> | undefined;
 let reservedControls: Set<string> | undefined;
 let builtinDefinedControls: Set<string> | undefined;
 let extensibleArrowControls: Set<string> | undefined;
 
 function ensureMacroTables(): void {
   if (expansionControls !== undefined) return;
-  const controls = new Map<string, 0 | 1 | 2 | 6>();
+  const controls = new Map<string, 0 | 1 | 2 | 3 | 6>();
   const reserved = new Set<string>();
   const arrows = new Set<string>();
   for (const name of definitionNames) {
@@ -688,15 +1164,25 @@ function ensureMacroTables(): void {
   for (const name of [
     "phantom", "hphantom", "vphantom", "smash", "sqrt", "substack", "mathrm", "text",
     "operatorname", "operatornamewithlimits", "underline",
+    ...Object.keys(mathFonts), ...Object.keys(textFonts),
+    ...Object.keys(encloseNotations), ...Object.keys(textBoxes),
     ...Object.keys(horizontalMarks), ...Object.keys(extensibleArrows), ...Object.keys(fieldAccents),
   ]) {
     const key = "\\" + name;
     controls.set(key, 1);
     reserved.add(key);
   }
+  for (const [name, count] of [["textcolor", 2], ["color", 1], ["colorbox", 2], ["fcolorbox", 3],
+    ["boxed", 1], ["overset", 2], ["underset", 2], ["stackrel", 2],
+    ["mod", 1], ["pmod", 1], ["pod", 1]] as const) {
+    const key = "\\" + name;
+    controls.set(key, count);
+    reserved.add(key);
+  }
   for (const name of [
-    ...infixFractions.keys(),
-    "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
+    ...infixFractions.keys(), ...Object.keys(fontDeclarations), ...Object.keys(mathStyles),
+    ...Object.keys(delimiterSizes),
+    "bmod", "not", "begingroup", "endgroup", "left", "right", "begin", "end", "cr", "crcr",
     "limits", "nolimits", "displaylimits", "mathchoice", "hline", "hdashline", "cline", "multicolumn",
   ]) {
     reserved.add("\\" + name);
@@ -732,9 +1218,20 @@ registerCommandKind(["limits", "nolimits", "displaylimits"], CommandKind.Limits)
 registerCommandKind(["phantom", "hphantom", "vphantom", "smash"], CommandKind.Phantom);
 registerCommandKind(["substack"], CommandKind.Substack);
 registerCommandKind(["mathchoice"], CommandKind.MathChoice);
-registerCommandKind(["mathrm"], CommandKind.Mathrm);
-registerCommandKind(["text"], CommandKind.Text);
+registerCommandKind(Object.keys(mathFonts), CommandKind.Font);
+registerCommandKind(Object.keys(fontDeclarations), CommandKind.FontDeclaration);
+registerCommandKind(Object.keys(mathStyles), CommandKind.Style);
+registerCommandKind(Object.keys(textFonts), CommandKind.TextFont);
 registerCommandKind(["operatorname", "operatornamewithlimits"], CommandKind.OperatorName);
+registerCommandKind(["textcolor"], CommandKind.TextColor);
+registerCommandKind(["color"], CommandKind.Color);
+registerCommandKind(Object.keys(encloseNotations), CommandKind.Enclose);
+registerCommandKind(["boxed"], CommandKind.Boxed);
+registerCommandKind(Object.keys(textBoxes), CommandKind.TextBox);
+registerCommandKind(["overset", "underset", "stackrel"], CommandKind.Stack);
+registerCommandKind(Object.keys(delimiterSizes), CommandKind.DelimiterSize);
+registerCommandKind(["bmod", "mod", "pmod", "pod"], CommandKind.Mod);
+registerCommandKind(["not"], CommandKind.Not);
 registerCommandKind(Object.keys(horizontalMarks), CommandKind.HorizontalMark);
 registerCommandKind(["underline"], CommandKind.Underline);
 registerCommandKind(infixFractions.keys(), CommandKind.Infix);
@@ -1229,7 +1726,7 @@ class MacroExpander {
     }
   }
 
-  private protectArguments(control: string, count: 1 | 2 | 6): void {
+  private protectArguments(control: string, count: 1 | 2 | 3 | 6): void {
     // LaTeX collects arguments before expansion. An unindexed radical scans a math field instead.
     const tokens: MacroToken[] = [];
     const arrow = extensibleArrowControls!.has(control);
@@ -1407,14 +1904,14 @@ class Parser {
   }
 
   private readExpression(style: MathStyle): string {
-    const body = this.readList(End.Source, 0, false, style);
+    const body = this.readList(End.Source, 0, "", style);
     // An infix operator changes the style of its already parsed numerator.
     // Replay once if a numerator chose markup based on the original style.
     if (!this.fractionStarts) return body;
     this.position = 0;
     this.lastStyleChoice = -1;
     this.remainingTableSlots = MAX_TABLE_SLOTS;
-    return this.readList(End.Source, 0, false, style);
+    return this.readList(End.Source, 0, "", style);
   }
 
   private skipComment(): void {
@@ -1496,99 +1993,140 @@ class Parser {
     }
   }
 
-  private readList(end: End, depth: number, roman: boolean, outerStyle: MathStyle, part?: "denominator"): string {
+  private readList(end: End, depth: number, font: MathFont, outerStyle: MathStyle, part?: "denominator"): string {
     this.checkDepth(depth);
     const { source, position: start } = this;
     const style = this.fractionStarts?.has(start) ? fractionStyle(outerStyle) : outerStyle;
     const closing = end === End.Stack ? Code.CloseBrace : end;
     const stopAtControl = end <= End.Cell;
     let body = "";
+    let pendingNot = 0;
     let code = source.charCodeAt(this.position);
     if (!(code > Code.Percent)) code = this.skipSpace();
     while (this.position < source.length) {
       if (code === closing) {
         if (!stopAtControl) this.position++;
-        return body;
+        return pendingNot ? body + notSlashes(pendingNot) : body;
       }
       if (stopAtControl && code === Code.Backslash) {
         const next = source.charCodeAt(this.position + 1);
         if (end === End.Fence) {
           if (next === 114 && this.atControl("right")) {
             this.position += 6;
-            return body;
+            return pendingNot ? body + notSlashes(pendingNot) : body;
           }
         } else if (next === Code.Backslash ||
           (end === End.Cell && next === 101 && this.atControl("end")) ||
           (next === 99 && (this.atControl("cr") || this.atControl("crcr")))) {
-          return body;
+          return pendingNot ? body + notSlashes(pendingNot) : body;
         }
       }
 
       let atom: Atom;
+      let prefix = "";
       const simple = listAscii[code];
       if (simple !== undefined) {
         this.position++;
-        atom = roman && isLetter(code) ? upright[code]! : simple;
+        atom = font === "normal" && isLetter(code) ? upright[code]! :
+          font ? applyFont(simple, font) : simple;
       } else if (isDigit(code) || code === Code.Dot) {
-        atom = this.readNumber(code);
+        atom = this.readNumber(code, font);
       } else if (isScript(code)) {
         atom = EMPTY_ROW;
       } else if (code === Code.Backslash) {
         const atomStart = this.position;
         this.position++;
-        const item = this.readCommand(this.readKnownCommand(), atomStart, depth, roman, style, AtomContext.List);
+        const item = this.readCommand(this.readKnownCommand(), atomStart, depth, font, style, AtomContext.List);
         if (typeof item !== "string" && "infix" in item) {
           if (part === "denominator") {
             throw new ParseError("Only one infix fraction is allowed per list", item.position);
           }
           if (this.lastStyleChoice >= start) (this.fractionStarts ??= new Set()).add(start);
-          return this.readInfixFraction(item.infix, row(body), end, depth, roman, outerStyle);
+          return this.readInfixFraction(item.infix, row(body), end, depth, font, outerStyle);
         }
-        atom = item;
+        if (typeof item !== "string" && "declaration" in item) {
+          if (item.declaration === "not") {
+            pendingNot++;
+            code = source.charCodeAt(this.position);
+            if (!(code > Code.Percent)) code = this.skipSpace();
+            continue;
+          }
+          if (pendingNot) {
+            body += notSlashes(pendingNot);
+            pendingNot = 0;
+          }
+          if (item.declaration === "style") {
+            const rest = this.readList(end, depth + 1, font, item.style, part);
+            return body + "<mstyle" + fractionAttributes[item.style] + ">" + rest + "</mstyle>";
+          }
+          if (item.declaration === "font") {
+            return body + this.readList(end, depth + 1, item.font, style, part);
+          }
+          const rest = this.readList(end, depth + 1, font, style, part);
+          return body + '<mstyle mathcolor="' + item.color + '">' + rest + "</mstyle>";
+        }
+        if (typeof item !== "string" && "prefix" in item) {
+          prefix = item.prefix;
+          atom = item.atom;
+        } else {
+          atom = item;
+        }
       } else if (code === Code.OpenBrace) {
         this.position++;
-        if (!roman && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
+        if (!font && source.charCodeAt(this.position + 1) === Code.CloseBrace) {
           const group = groupedAscii[source.charCodeAt(this.position)];
           if (group !== undefined) {
             this.checkDepth(depth + 1);
             this.position += 2;
             atom = group;
           } else {
-            atom = row(this.readList(End.Group, depth + 1, roman, style));
+            atom = row(this.readList(End.Group, depth + 1, font, style));
           }
         } else {
-          atom = row(this.readList(End.Group, depth + 1, roman, style));
+          atom = row(this.readList(End.Group, depth + 1, font, style));
         }
       } else {
-        atom = this.readSymbol(code);
+        atom = this.readSymbol(code, font);
       }
 
       code = source.charCodeAt(this.position);
       if (!(code > Code.Percent)) code = this.skipSpace();
+      let rendered: string;
       if (isScript(code) || (code === Code.Backslash && typeof atom !== "string")) {
-        body += this.readScripts(atom, code, depth, roman, style);
+        rendered = this.readScripts(atom, code, depth, font, style);
         code = source.charCodeAt(this.position);
+        if (pendingNot) {
+          rendered = notSlashes(pendingNot) + rendered;
+          pendingNot = 0;
+        }
       } else {
-        body += markup(atom);
+        rendered = markup(atom);
+        if (pendingNot) {
+          rendered = pendingNot === 1
+            ? overlayNot(rendered) ?? (NOT_SLASH + rendered)
+            : notSlashes(pendingNot) + rendered;
+          pendingNot = 0;
+        }
       }
+      body += prefix + rendered;
     }
 
-    if (end === End.Source || end === End.Cell) return body;
+    if (end === End.Source || end === End.Cell) return pendingNot ? body + notSlashes(pendingNot) : body;
     const token = closing === Code.CloseBrace ? "}" : end === End.Index ? "]" : "\\right";
     throw new ParseError("Expected " + token, this.position);
   }
 
   private readInfixFraction(
-    infix: InfixFraction, numerator: string, end: End, depth: number, roman: boolean, style: MathStyle,
+    infix: InfixFraction, numerator: string, end: End, depth: number, font: MathFont, style: MathStyle,
   ): string {
     const rule = infix === "above" ? this.readRuleThickness("above") : infix === "over" ? "default" : "none";
     if (isScript(this.skipSpace())) throw new ParseError("Expected a denominator before the script", this.position);
-    const denominator = row(this.readList(end, depth, roman, fractionStyle(style), "denominator"));
+    const denominator = row(this.readList(end, depth, font, fractionStyle(style), "denominator"));
     if (typeof infix !== "string") return fraction(numerator + denominator, rule, infix[0], infix[1]);
     return fraction(numerator + denominator, rule);
   }
 
-  private readNumber(code: number): string {
+  private readNumber(code: number, font: MathFont): string {
     const { source, position: start } = this;
     let end = start + 1;
     let next = source.charCodeAt(end);
@@ -1606,23 +2144,24 @@ class Parser {
       }
     }
     this.position = end;
-    return end === start + 1 ? ascii[code]! : "<mn>" + source.slice(start, end) + "</mn>";
+    const markup = end === start + 1 ? ascii[code]! : "<mn>" + source.slice(start, end) + "</mn>";
+    return font && font !== "normal" ? applyFont(markup, font) : markup;
   }
 
-  private readSymbol(code: number): Atom {
+  private readSymbol(code: number, font: MathFont): Atom {
     const { source, position: start } = this;
     this.position++;
     if (code === Code.CloseBrace) throw new ParseError("Unexpected }", start);
     if (code >= 128) {
       const value = unicode[source[start]!];
-      if (value !== undefined) return value;
+      if (value !== undefined) return applyAtomFont(value, font);
     }
     const character = String.fromCodePoint(source.codePointAt(start)!);
     throw new ParseError("Unexpected character " + JSON.stringify(character), start);
   }
 
   private readArgument(
-    depth: number, roman: boolean, style: MathStyle, context = AtomContext.Argument,
+    depth: number, font: MathFont, style: MathStyle, context = AtomContext.Argument,
   ): string {
     this.checkDepth(depth);
     let code = this.source.charCodeAt(this.position);
@@ -1633,20 +2172,29 @@ class Parser {
     const asciiMarkup = ascii[code];
     if (asciiMarkup !== undefined) {
       this.position++;
-      return roman && isLetter(code) ? upright[code]! : asciiMarkup;
+      return font === "normal" && isLetter(code) ? upright[code]! :
+        font ? applyFont(asciiMarkup, font) : asciiMarkup;
     }
     if (code === Code.Backslash) {
       const start = this.position;
       this.position++;
-      const atom = this.readCommand(this.readKnownCommand(), start, depth, roman, style, context);
-      if (typeof atom !== "string" && "infix" in atom) {
-        throw new ParseError("Expected a grouped argument for an infix fraction", atom.position);
+      const atom = this.readCommand(this.readKnownCommand(), start, depth, font, style, context);
+      if (typeof atom !== "string") {
+        if ("infix" in atom) {
+          throw new ParseError("Expected a grouped argument for an infix fraction", atom.position);
+        }
+        if ("declaration" in atom) {
+          throw new ParseError("Expected a grouped argument for a declaration", start);
+        }
+        if ("prefix" in atom) {
+          throw new ParseError("Expected a grouped argument for a multi-part command", start);
+        }
       }
       return argumentMarkup(atom);
     }
     if (code === Code.OpenBrace) {
       const start = ++this.position;
-      if (!roman && depth < MAX_DEPTH) {
+      if (!font && depth < MAX_DEPTH) {
         const { source } = this;
         const first = source.charCodeAt(start);
         const second = source.charCodeAt(start + 1);
@@ -1666,15 +2214,15 @@ class Parser {
           }
         }
       }
-      return row(this.readList(End.Group, depth + 1, roman, style));
+      return row(this.readList(End.Group, depth + 1, font, style));
     }
-    return argumentMarkup(this.readSymbol(code));
+    return argumentMarkup(this.readSymbol(code, font));
   }
 
   private readScripts(
-    atom: Atom, code: number, depth: number, roman: boolean, style: MathStyle,
+    atom: Atom, code: number, depth: number, font: MathFont, style: MathStyle,
   ): string {
-    if (typeof atom === "string" && !roman && depth < MAX_DEPTH &&
+    if (typeof atom === "string" && !font && depth < MAX_DEPTH &&
       (code === Code.Superscript || code === Code.Subscript)) {
       const { source } = this;
       const len = source.length;
@@ -1759,11 +2307,11 @@ class Parser {
       if (code === Code.Subscript) {
         if (sub !== undefined) throw new ParseError("Double subscript", position);
         this.position++;
-        sub = this.readArgument(depth + 1, roman, argumentStyle);
+        sub = this.readArgument(depth + 1, font, argumentStyle);
       } else if (code === Code.Superscript) {
         if (sup !== undefined) throw new ParseError("Double superscript", position);
         this.position++;
-        sup = this.readArgument(depth + 1, roman, argumentStyle);
+        sup = this.readArgument(depth + 1, font, argumentStyle);
       } else if (code === Code.Prime) {
         if (sup !== undefined) throw new ParseError("Double superscript", position);
         let count = 0;
@@ -1776,7 +2324,7 @@ class Parser {
         const primes = PRIME.repeat(count);
         if (code === Code.Superscript) {
           this.position++;
-          sup = row(primes + this.readArgument(depth + 1, roman, argumentStyle));
+          sup = row(primes + this.readArgument(depth + 1, font, argumentStyle));
         } else {
           sup = count === 1 ? PRIME : row(primes);
         }
@@ -1828,9 +2376,9 @@ class Parser {
   }
 
   private readCommand(
-    command: Command | undefined, start: number, depth: number, roman: boolean, style: MathStyle, context: AtomContext,
+    command: Command | undefined, start: number, depth: number, font: MathFont, style: MathStyle, context: AtomContext,
   ): ListItem {
-    if (command?.atom !== undefined) return command.atom;
+    if (command?.atom !== undefined) return applyAtomFont(command.atom, font);
 
     if (command === undefined || context === AtomContext.SimpleArgument) {
       const problem = context === AtomContext.SimpleArgument
@@ -1841,7 +2389,7 @@ class Parser {
     const { name, kind } = command;
     switch (kind) {
       case CommandKind.PlainFraction:
-        return "<mfrac>" + this.readFractionBody(depth, roman, style) + "</mfrac>";
+        return "<mfrac>" + this.readFractionBody(depth, font, style) + "</mfrac>";
       case CommandKind.Fraction: {
         let opening = "";
         let closing = "";
@@ -1864,27 +2412,27 @@ class Parser {
             rule = "none";
           }
         }
-        const body = this.readFractionBody(depth, roman, forcedStyle ?? style);
+        const body = this.readFractionBody(depth, font, forcedStyle ?? style);
         return fraction(body, rule, opening, closing, forcedStyle);
       }
       case CommandKind.Sqrt: {
         if (this.skipSpace() !== Code.OpenBracket) {
-          return "<msqrt>" + this.readArgument(depth + 1, roman, style) + "</msqrt>";
+          return "<msqrt>" + this.readArgument(depth + 1, font, style) + "</msqrt>";
         }
         this.position++;
-        const index = row(this.readList(End.Index, depth + 1, roman, MathStyle.ScriptScript));
-        const radicand = this.readArgument(depth + 1, roman, style);
+        const index = row(this.readList(End.Index, depth + 1, font, MathStyle.ScriptScript));
+        const radicand = this.readArgument(depth + 1, font, style);
         return "<mroot>" + radicand + index + "</mroot>";
       }
       case CommandKind.Left: {
         const opening = this.readDelimiter(leftFences);
-        const body = this.readList(End.Fence, depth + 1, roman, style);
+        const body = this.readList(End.Fence, depth + 1, font, style);
         return opening + body + this.readDelimiter(rightFences);
       }
       case CommandKind.Right:
         throw new ParseError("Unexpected \\right", start);
       case CommandKind.Begin:
-        return this.readTable(start, depth + 1, roman);
+        return this.readTable(start, depth + 1, font);
       case CommandKind.Limits:
         throw new ParseError("\\" + name + " requires an operator", start);
       case CommandKind.Phantom: {
@@ -1893,27 +2441,154 @@ class Parser {
         }
         const dimensions = name === "smash" ? this.readSmashDimensions() :
           name === "hphantom" ? ZERO_HEIGHT_AND_DEPTH : name === "vphantom" ? ' width="0"' : "";
-        const argument = this.readArgument(depth + 1, roman, style, AtomContext.SimpleArgument);
+        const argument = this.readArgument(depth + 1, font, style, AtomContext.SimpleArgument);
         // Keep operator spacing inside the box and start its scripts uncramped.
         let box = token("mrow", argument, ' style="display:inline-flex;math-shift:normal"');
         if (name !== "smash") box = token("mphantom", box, ' aria-hidden="true"');
         if (dimensions) box = token("mpadded", box, dimensions);
-        return this.appendScriptsOnEmptyBase(box, depth, roman, style);
+        return this.appendScriptsOnEmptyBase(box, depth, font, style);
       }
       case CommandKind.Substack:
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\substack", start);
         }
-        return this.readSubstack(depth + 1, roman);
+        return this.readSubstack(depth + 1, font);
       case CommandKind.MathChoice:
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\mathchoice", start);
         }
-        return this.readMathChoice(depth, roman, style);
+        return this.readMathChoice(depth, font, style);
       case CommandKind.Mathrm:
-        return this.readArgument(depth + 1, true, style, AtomContext.SimpleArgument);
+      case CommandKind.Font: {
+        const selected = mathFonts[name] ?? "";
+        if (selected === "boldsymbol") {
+          const body = this.readArgument(depth + 1, "boldsymbol", style, AtomContext.SimpleArgument);
+          const content = body.startsWith("<mrow>") && body.endsWith("</mrow>")
+            ? body.slice(6, -7) : body;
+          const elements = topLevelElements(content);
+          if (elements.length === 1) {
+            const element = elements[0]!;
+            const token = /^<(mi|mo|mn)([^>]*)>([^<]*)<\/\1>$/.exec(element);
+            if (token) {
+              if (token[1] === "mn") return "<mi" + element.slice(3, -5) + "</mi>";
+              if (token[1] === "mi" || !element.includes("largeop=\"true\"")) return content;
+            }
+          }
+          const outer = elements.length > 0 && isBinRelMarkup(elements[0]!) ? "mo" : "mi";
+          const inner = elements.length > 1 ? "<mrow>" + content + "</mrow>" : content;
+          return "<" + outer + ">" + inner + "</" + outer + ">";
+        }
+        return this.readArgument(depth + 1, selected, style, AtomContext.SimpleArgument);
+      }
+      case CommandKind.FontDeclaration:
+        return { declaration: "font", font: fontDeclarations[name] ?? "" };
+      case CommandKind.Style:
+        return { declaration: "style", style: mathStyles[name]! };
       case CommandKind.Text:
-        return "<mtext>" + this.readText(depth + 1, "text") + "</mtext>";
+      case CommandKind.TextFont: {
+        const variant = textFonts[name] ?? "";
+        const body = this.readText(depth + 1, "text");
+        if (name !== "text" && body === "") return "<mrow></mrow>";
+        if (!variant) return "<mtext>" + body + "</mtext>";
+        const parts = body.split("&#160;");
+        const segments: string[] = [];
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i]!;
+          if (part) segments.push('<mtext mathvariant="' + variant + '">' + part + "</mtext>");
+          if (i + 1 < parts.length) segments.push("<mtext>\u00a0</mtext>");
+        }
+        return segments.length > 1 ? "<mrow>" + segments.join("") + "</mrow>" : segments.join("");
+      }
+      case CommandKind.Color:
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\color", start);
+        }
+        return { declaration: "color", color: this.readColor() };
+      case CommandKind.TextColor: {
+        const color = this.readColor();
+        const body = this.readArgument(depth + 1, font, style);
+        return '<mstyle mathcolor="' + color + '">' + body + "</mstyle>";
+      }
+      case CommandKind.Enclose: {
+        const notation = encloseNotations[name]!;
+        const body = this.readArgument(depth + 1, font, style);
+        return '<menclose notation="' + notation + '">' + body + "</menclose>";
+      }
+      case CommandKind.Boxed: {
+        const body = this.readArgument(depth + 1, font, MathStyle.Display);
+        return '<menclose notation="box"><mstyle' + fractionAttributes[MathStyle.Display] + ">" +
+          body + "</mstyle></menclose>";
+      }
+      case CommandKind.TextBox: {
+        const box = textBoxes[name]!;
+        if (box === "box" || box === "actuarial") {
+          const body = this.readText(depth + 1, "text");
+          return '<menclose notation="' + box + '"><mstyle' + fractionAttributes[MathStyle.Text] +
+            "><mtext>" + body + "</mtext></mstyle></menclose>";
+        }
+        if (box === "colorbox") {
+          const color = this.readColor();
+          const body = this.readText(depth + 1, "text");
+          return '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" mathbackground="' +
+            color + '"><mstyle' + fractionAttributes[MathStyle.Text] + "><mtext>" + body +
+            "</mtext></mstyle></mpadded>";
+        }
+        const border = this.readColor();
+        const background = this.readColor();
+        const body = this.readText(depth + 1, "text");
+        return '<mpadded width="+6pt" height="+6pt" lspace="3pt" voffset="3pt" style="border: 0.04em solid ' +
+          border + '" mathbackground="' + background + '"><mstyle' + fractionAttributes[MathStyle.Text] +
+          "><mtext>" + body + "</mtext></mstyle></mpadded>";
+      }
+      case CommandKind.Stack: {
+        const label = this.readArgument(depth + 1, font, scriptStyle(style));
+        const base = this.readFlatArgument(depth + 1, font, style);
+        const stack = name === "underset"
+          ? '<munder><mo>' + base + "</mo>" + label + "</munder>"
+          : '<mover><mo>' + base + "</mo>" + label + "</mover>";
+        const outer = name === "stackrel" || isBinRelMarkup(base) ? "mo" : "mi";
+        return "<" + outer + ">" + stack + "</" + outer + ">";
+      }
+      case CommandKind.DelimiterSize: {
+        const sizing = delimiterSizes[name]!;
+        const delimiter = this.readDelimiter(delimiters);
+        return token("mo", delimiter, ' fence="' + sizing.fence + '" stretchy="true" minsize="' +
+          sizing.size + '" maxsize="' + sizing.size + '"');
+      }
+      case CommandKind.Not:
+        if (context !== AtomContext.List) {
+          throw new ParseError("Expected a grouped argument for \\not", start);
+        }
+        return { declaration: "not" };
+      case CommandKind.Mod: {
+        if (name === "bmod") {
+          const space = muSpace(style <= MathStyle.Text ? 1 : 5, style);
+          return {
+            prefix: space + '<mo lspace="0.22em" rspace="0.22em">' + MOD_MARKUP + "</mo>",
+            atom: space,
+          };
+        }
+        const body = this.readArgument(depth + 1, font, style);
+        if (name === "pod") {
+          return {
+            prefix: "<mspace></mspace>" + muSpace(style === MathStyle.Display ? 18 : 8, style) +
+              MOD_OPEN + body,
+            atom: MOD_CLOSE,
+          };
+        }
+        if (name === "mod") {
+          return {
+            prefix: "<mspace></mspace>" + muSpace(style === MathStyle.Display ? 18 : 12, style) +
+              MOD_MARKUP + muSpace(3, style) + muSpace(3, style),
+            atom: body,
+          };
+        }
+        return {
+          prefix: "<mspace></mspace>" + muSpace(style === MathStyle.Display ? 18 : 8, style) +
+            MOD_OPEN + MOD_MARKUP + muSpace(6, style) + body,
+          atom: MOD_CLOSE,
+        };
+      }
       case CommandKind.OperatorName: {
         const star = name === "operatorname" && this.skipSpace() === Code.Star;
         if (star) this.position++;
@@ -1931,11 +2606,11 @@ class Parser {
         if ((name === "overbracket" || name === "underbracket") && this.skipSpace() === Code.OpenBracket) {
           throw new ParseError("Unsupported bracket dimension option", this.position);
         }
-        const body = this.readArgument(depth + 1, roman, MathStyle.Display, AtomContext.SimpleArgument);
+        const body = this.readArgument(depth + 1, font, MathStyle.Display, AtomContext.SimpleArgument);
         return horizontalMark(body, name as keyof typeof horizontalMarks);
       }
       case CommandKind.Underline:
-        return '<munder accentunder="true">' + this.readArgument(depth + 1, roman, style) +
+        return '<munder accentunder="true">' + this.readArgument(depth + 1, font, style) +
           '<mo stretchy="true">‾</mo></munder>';
       case CommandKind.Infix:
         return { infix: infixFractions.get(name)!, position: start };
@@ -1948,22 +2623,22 @@ class Parser {
         let below = "";
         if (this.skipSpace() === Code.OpenBracket) {
           this.position++;
-          below = arrowLabel(row(this.readList(End.Index, depth + 1, roman, labelStyle)));
+          below = arrowLabel(row(this.readList(End.Index, depth + 1, font, labelStyle)));
         }
-        const above = arrowLabel(this.readArgument(depth + 1, roman, labelStyle, AtomContext.SimpleArgument));
+        const above = arrowLabel(this.readArgument(depth + 1, font, labelStyle, AtomContext.SimpleArgument));
         const base = token("mo", arrow, ' stretchy="true" minsize="3.0em"');
         return token(below ? "munderover" : "mover", base + below + above);
       }
       case CommandKind.Accent: {
         const accent = accents[name]!;
-        return '<mover accent="true">' + this.readArgument(depth + 1, roman, style) + accent + "</mover>";
+        return '<mover accent="true">' + this.readArgument(depth + 1, font, style) + accent + "</mover>";
       }
       case CommandKind.Field: {
         const field = fieldAccents[name]!;
         if (context !== AtomContext.List) {
           throw new ParseError("Expected a grouped argument for \\" + name, start);
         }
-        const body = this.readArgument(depth + 1, roman, style, AtomContext.SimpleArgument);
+        const body = this.readArgument(depth + 1, font, style, AtomContext.SimpleArgument);
         const [glyph, placement] = field;
         const symbol = '<mo stretchy="' + (placement !== "fixed") + '">' + glyph + "</mo>";
         return placement === "under"
@@ -1977,10 +2652,50 @@ class Parser {
     }
   }
 
-  private readFractionBody(depth: number, roman: boolean, style: MathStyle): string {
+  private readFlatArgument(depth: number, font: MathFont, style: MathStyle): string {
+    this.checkDepth(depth);
+    let code = this.source.charCodeAt(this.position);
+    if (!(code > Code.Percent)) code = this.skipSpace();
+    if (code === End.Source || code === Code.CloseBrace || isScript(code)) {
+      throw new ParseError("Expected a math argument", this.position);
+    }
+    if (code === Code.OpenBrace) {
+      this.position++;
+      return this.readList(End.Group, depth + 1, font, style);
+    }
+    return this.readArgument(depth, font, style);
+  }
+
+  private readColor(): string {
+    if (this.skipSpace() !== Code.OpenBrace) {
+      throw new ParseError("Expected a braced color", this.position);
+    }
+    this.position++;
+    const { source } = this;
+    const start = this.position;
+    let end = start;
+    while (end < source.length) {
+      const code = source.charCodeAt(end);
+      if (code === Code.CloseBrace) break;
+      if (code === Code.OpenBrace || code === Code.Backslash) {
+        throw new ParseError("Invalid color", start);
+      }
+      end++;
+    }
+    if (end >= source.length) throw new ParseError("Expected } after a color", end);
+    const raw = source.slice(start, end);
+    this.position = end + 1;
+    const match = /^(#[a-f0-9]{3,4}|#[a-f0-9]{6}|#[a-f0-9]{8}|[a-f0-9]{6}|[a-z]+)$/i.exec(raw);
+    if (!match) throw new ParseError("Invalid color " + JSON.stringify(raw), start);
+    let color = match[0];
+    if (/^[0-9a-f]{6}$/i.test(color)) color = "#" + color;
+    return color;
+  }
+
+  private readFractionBody(depth: number, font: MathFont, style: MathStyle): string {
     const argumentStyle = fractionStyle(style);
-    const numerator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
-    const denominator = this.readArgument(depth + 1, roman, argumentStyle, AtomContext.SimpleArgument);
+    const numerator = this.readArgument(depth + 1, font, argumentStyle, AtomContext.SimpleArgument);
+    const denominator = this.readArgument(depth + 1, font, argumentStyle, AtomContext.SimpleArgument);
     return numerator + denominator;
   }
 
@@ -2048,7 +2763,7 @@ class Parser {
     return sign === Code.Minus || points === 0 ? "none" : { em: points / 10, mu: unit === "mu" };
   }
 
-  private readMathChoice(depth: number, roman: boolean, style: MathStyle): string {
+  private readMathChoice(depth: number, font: MathFont, style: MathStyle): string {
     this.lastStyleChoice = this.position;
     let selected = "";
     for (let branch = MathStyle.Display; branch <= MathStyle.ScriptScript; branch++) {
@@ -2056,16 +2771,16 @@ class Parser {
         throw new ParseError("Expected a group for \\mathchoice", this.position);
       }
       this.position++;
-      const body = this.readList(End.Group, depth + 1, roman, branch);
+      const body = this.readList(End.Group, depth + 1, font, branch);
       if (branch === style) selected = body;
     }
 
-    return this.appendScriptsOnEmptyBase(selected, depth, roman, style);
+    return this.appendScriptsOnEmptyBase(selected, depth, font, style);
   }
 
-  private appendScriptsOnEmptyBase(body: string, depth: number, roman: boolean, style: MathStyle): string {
+  private appendScriptsOnEmptyBase(body: string, depth: number, font: MathFont, style: MathStyle): string {
     const code = this.skipSpace();
-    return isScript(code) ? body + this.readScripts(EMPTY_ROW, code, depth, roman, style) : body;
+    return isScript(code) ? body + this.readScripts(EMPTY_ROW, code, depth, font, style) : body;
   }
 
   private readSmashDimensions(): string {
@@ -2167,7 +2882,7 @@ class Parser {
     return environment;
   }
 
-  private readTable(start: number, depth: number, roman: boolean): string {
+  private readTable(start: number, depth: number, font: MathFont): string {
     this.checkDepth(depth);
     const environment = this.readTableEnvironment(start);
     const { name, layout, cellStyle } = environment;
@@ -2213,7 +2928,7 @@ class Parser {
     let column = 0;
     let cellCount = 0;
     let rowMarkup = "";
-    const cellRoman = !array && roman;
+    const cellFont = !array ? font : "";
     const simpleMtd = !matrixStyle && !strut && !columns &&
       (layout === TableLayout.Matrix || layout === TableLayout.Gathered || layout === TableLayout.Cases);
     const mtdOpen = layout === TableLayout.Cases ? '<mtd style="text-align:left">' : "<mtd>";
@@ -2246,7 +2961,7 @@ class Parser {
         span = spanned.span;
         rowMarkup += tableCell(layout, cellCount, body, style, span, strut, "");
       } else {
-        body = this.readList(End.Cell, depth, cellRoman, cellStyle);
+        body = this.readList(End.Cell, depth, cellFont, cellStyle);
         style = columns?.[column] ?? matrixStyle;
         span = 1;
         rowMarkup += simpleMtd
@@ -2343,7 +3058,7 @@ class Parser {
     if (format.length !== 1) throw new ParseError("Expected one column format for \\multicolumn", start);
     if (this.skipSpace() !== Code.OpenBrace) throw new ParseError("Expected a spanning cell", this.position);
     this.position++;
-    const body = this.readList(End.Group, depth + 1, false, cellStyle);
+    const body = this.readList(End.Group, depth + 1, "", cellStyle);
     const next = this.skipSpace();
     if (next !== Code.Ampersand && (next !== Code.Backslash ||
       !(this.source[this.position + 1] === "\\" || this.atControl("end") ||
@@ -2472,10 +3187,10 @@ class Parser {
     return unit === "em" || unit === "ex" ? value + unit : points * 96 / 72.27 + "px";
   }
 
-  private readSubstack(depth: number, roman: boolean): string {
+  private readSubstack(depth: number, font: MathFont): string {
     const table = '<mtable scriptlevel="1" displaystyle="false" style="border-spacing:0 0.1em">';
     if (this.skipSpace() !== Code.OpenBrace) {
-      const body = this.readArgument(depth, roman, MathStyle.Script, AtomContext.SimpleArgument);
+      const body = this.readArgument(depth, font, MathStyle.Script, AtomContext.SimpleArgument);
       return table + stackRow(body) + "</mtable>";
     }
     this.position++;
@@ -2485,7 +3200,7 @@ class Parser {
     for (;;) {
       this.skipSpace();
       const start = this.position;
-      const body = this.readList(End.Stack, depth, roman, MathStyle.Script);
+      const body = this.readList(End.Stack, depth, font, MathStyle.Script);
       if (source.charCodeAt(this.position) === Code.CloseBrace) {
         if (this.position !== start) rows += stackRow(body);
         this.position++;
@@ -2580,6 +3295,42 @@ class Parser {
     }
     throw new ParseError("Expected }", this.position);
   }
+}
+
+function isBinRelMarkup(body: string): boolean {
+  let current = body;
+  for (;;) {
+    if (binRelMarkups.has(current)) return true;
+    if (current.startsWith("<mrow>") && current.endsWith("</mrow>")) {
+      const inner = current.slice(6, -7);
+      if (!inner) return false;
+      current = inner;
+      continue;
+    }
+    return false;
+  }
+}
+
+function topLevelElements(markup: string): string[] {
+  const elements: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let i = 0;
+  while (i < markup.length) {
+    const open = markup.indexOf("<", i);
+    if (open < 0) break;
+    const close = markup.indexOf(">", open);
+    if (close < 0) break;
+    if (markup.charCodeAt(open + 1) === 47) {
+      depth--;
+      if (depth === 0) elements.push(markup.slice(start, close + 1));
+    } else {
+      if (depth === 0) start = open;
+      depth++;
+    }
+    i = close + 1;
+  }
+  return elements;
 }
 
 function shortName(name: string): string {
