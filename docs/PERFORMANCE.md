@@ -6,6 +6,30 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## WebAssembly scalar glyph raster paths and bounded edge reuse on 2026-12-17
+
+Portable WebAssembly builds without `sse2`, `neon` or `simd128` now use the
+scalar span accumulator and direct alpha output loop, avoiding slowed
+`f32::max`/`f32::min` calls and block packing while native builds keep the
+existing four-pixel block paths. Row-edge updates reuse ended slots with a
+bounded scan and avoid `f32::max` in edge setup, cutting retired instructions
+on native probes. The accepted change is `5459281`; an older worker branch
+(`807d9ca`) bundled the already-landed `269d50d` wave and was not applied
+wholesale.
+
+Fifteen alternating pinned Node/WASM pairs against the previous main
+measured rgba 162.6→121.4 ms (-24.86% paired, 15/15), glyph 170.6→125.1 ms
+(-27.56%, 15/15), fraction 105.6→86.2 ms (-14.98%, 15/15) and CFF
+27.3→24.1 ms (-16.10%, 14/15), all with identical warm output hashes. The
+native probes were wall-neutral within noise across 20 pairs (rgba -0.16%,
+png +0.10%, glyph -0.30%, fraction -0.49%, curve -1.79%, overlapping ranges
+and 7–10/20 lower), while deterministic retired instructions fell 0.97% rgba,
+0.70% png, 1.16% glyph, 1.36% fraction and 0.56% curve with identical
+outputs. The WASM binary shrank 624 bytes (6,524,758→6,524,134) and the native
+CLI grew 264 bytes; allocation and scratch storage are unchanged. Limits: the
+scalar path applies only to targets lacking the named SIMD features, and NEON
+block-path behavior was not measured on this x86-64 host.
+
 ## TeX input frames, count storage and slice scans on 2026-12-17
 
 TeX execution now stores low count registers and integer parameters directly

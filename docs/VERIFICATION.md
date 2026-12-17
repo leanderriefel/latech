@@ -4172,3 +4172,18 @@ raw-run paths. The final tree passed formatting, strict workspace Clippy,
 workspace tests, release CLI/LSP builds, release WASM/TypeScript builds,
 12/12 frontend contracts, strict smoke conformance (4 compatible passed, 1
 expected rejection) and the 26-test conformance verifier (1 skipped).
+
+## WebAssembly scalar glyph raster paths and bounded edge reuse verification, 2026-12-17
+
+The raster wave matched all seven native output hashes exactly (RGBA, PNG,
+glyph, fraction, deep, cubic and math-font rasters) and all four WASM warm
+hashes; the 944-case cross TypeScript/WASM check matched across all three
+module combinations (19 errors each, identical hash `d4fa69d1…`), and all 54
+CLI comparison files matched after masking elapsed times, including six PDFs,
+PNG/SVG outputs, error messages and exit codes. New unit tests compare the
+block and pixel span accumulators across critical endpoints and work budgets
+and check live-edge handling when stems end and start together. The final tree
+passed formatting, strict workspace and wasm32 Clippy, workspace tests,
+release CLI/LSP builds, release WASM/TypeScript builds, 12/12 frontend
+contracts, strict smoke conformance (4 compatible passed, 1 expected rejection)
+and the 26-test conformance verifier (1 skipped).
