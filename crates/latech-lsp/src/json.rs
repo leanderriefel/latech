@@ -2,7 +2,7 @@
 //!
 //! This is deliberately not a general serialization framework. Checked input
 //! decoding lives in `protocol`; these builders only construct known outputs.
-use latech_json::{Object, Value};
+use latech_json::{Object, Value, View};
 use std::collections::BTreeMap;
 
 pub(super) trait ToJson {
@@ -131,4 +131,35 @@ macro_rules! json {
     }};
     ([ $($body:tt)* ]) => { latech_json::Value::Array(json!(@array []; $($body)*)) };
     ($value:expr) => { crate::json::ToJson::to_json(&$value) };
+}
+
+pub(super) fn ranged_array<T, R, const N: usize>(
+    rows: impl Iterator<Item = (T, crate::Range)>,
+    max_nodes: usize,
+    fields: impl for<'a> Fn(&'a T, View<'a>) -> [(&'static str, View<'a>); N],
+    prepare: impl FnOnce(View<'_>) -> R,
+) -> R {
+    let position = |p: crate::Position| {
+        [
+            ("character", View::U32(p.character)),
+            ("line", View::U32(p.line)),
+        ]
+    };
+    // Each range alone costs 13 nodes. Keep the first impossible row so the
+    // codec still reports the exact limit error in wire order.
+    let rows: Vec<_> = rows
+        .take(max_nodes / 13 + 1)
+        .map(|(item, range)| (item, position(range.start), position(range.end)))
+        .collect();
+    let ranges: Vec<_> = rows
+        .iter()
+        .map(|(_, start, end)| [("end", View::Object(end)), ("start", View::Object(start))])
+        .collect();
+    let records: Vec<_> = rows
+        .iter()
+        .zip(&ranges)
+        .map(|((item, ..), range)| fields(item, View::Object(range)))
+        .collect();
+    let objects: Vec<_> = records.iter().map(|row| View::Object(row)).collect();
+    prepare(View::Array(&objects))
 }

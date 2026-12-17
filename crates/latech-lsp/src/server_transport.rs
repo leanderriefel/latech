@@ -2,8 +2,8 @@
 //! happen outside application locks; generation checks and admission are atomic.
 use super::{VersionMap, VersionState};
 use latech_lsp_wire::{
-    AdmissionError, AdmissionKind, ErrorCode, Message, Outbound, PreparedFrame, Response,
-    WaitStatus,
+    AdmissionError, AdmissionKind, EncodeError, ErrorCode, Message, Outbound, PreparedFrame,
+    RequestId, Response, WaitStatus,
 };
 use std::{
     io,
@@ -54,12 +54,20 @@ impl Output {
     pub(super) fn publish_if(
         &self,
         message: Message,
-        mut attempt: impl FnMut(&Outbound, PreparedFrame) -> Option<Result<(), AdmissionError>>,
+        attempt: impl FnMut(&Outbound, PreparedFrame) -> Option<Result<(), AdmissionError>>,
     ) -> io::Result<bool> {
-        let mut frame = match message {
+        let frame = match message {
             Message::Response(response) => self.prepare_response(response)?,
             other => self.outbound.prepare(other).map_err(io::Error::other)?,
         };
+        self.publish_frame_if(frame, attempt)
+    }
+
+    pub(super) fn publish_frame_if(
+        &self,
+        mut frame: PreparedFrame,
+        mut attempt: impl FnMut(&Outbound, PreparedFrame) -> Option<Result<(), AdmissionError>>,
+    ) -> io::Result<bool> {
         loop {
             if self.is_aborted() {
                 return Err(io::Error::other("LSP output admission stopped"));
@@ -94,20 +102,40 @@ impl Output {
 
     /// Oversized result bodies receive a bounded error response. In particular,
     /// a command result failing serialization does not undo published files.
-    fn prepare_response(&self, response: Response) -> io::Result<PreparedFrame> {
+    pub(super) fn prepare_response(&self, response: Response) -> io::Result<PreparedFrame> {
         let id = response.id.clone();
-        let frame = match self.outbound.prepare(Message::Response(response)) {
-            Ok(frame) => frame,
-            Err(error) => self
-                .outbound
-                .prepare(Message::Response(Response::error(
-                    id,
-                    ErrorCode::RequestFailed as i32,
-                    format!("LSP response exceeds output limits: {error}"),
-                )))
-                .map_err(io::Error::other)?,
-        };
-        Ok(frame)
+        self.outbound
+            .prepare(Message::Response(response))
+            .or_else(|error| self.output_error(id, error))
+    }
+
+    pub(super) fn max_nodes(&self) -> usize {
+        self.outbound.output_limit().max_nodes
+    }
+
+    pub(super) fn send_frame(&self, frame: PreparedFrame) -> io::Result<()> {
+        self.publish_frame_if(frame, |outbound, frame| Some(outbound.try_send(frame)))?;
+        Ok(())
+    }
+
+    pub(super) fn prepare_result(
+        &self,
+        id: &RequestId,
+        result: latech_json::View<'_>,
+    ) -> io::Result<PreparedFrame> {
+        self.outbound
+            .prepare_result(id, result)
+            .or_else(|error| self.output_error(Some(id.clone()), error))
+    }
+
+    fn output_error(&self, id: Option<RequestId>, error: EncodeError) -> io::Result<PreparedFrame> {
+        self.outbound
+            .prepare(Message::Response(Response::error(
+                id,
+                ErrorCode::RequestFailed as i32,
+                format!("LSP response exceeds output limits: {error}"),
+            )))
+            .map_err(io::Error::other)
     }
 
     pub(super) fn publish_current(

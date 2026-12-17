@@ -734,31 +734,38 @@ impl Project {
             .unwrap_or(Value::Null)
     }
 
-    pub(super) fn references(
+    pub(super) fn references<R>(
         &self,
         open: &HashMap<String, Document>,
         uri: &str,
         pos: Position,
         declaration: bool,
-    ) -> Value {
+        max_nodes: usize,
+        prepare: impl FnOnce(View<'_>) -> R,
+    ) -> R {
         let Some(target) = self.target_at(open, uri, pos) else {
-            return json!([]);
+            return prepare(View::Array(&[]));
         };
         let occurrences = self.occurrences(open, &target, declaration);
-        let mut found = Vec::with_capacity(occurrences.len());
-        for group in occurrences.chunk_by(|a, b| a.uri == b.uri) {
-            let uri = &group[0].uri;
-            let Some(document) = self.document(open, uri) else {
-                continue;
-            };
-            let uri = self.uri(uri);
-            let mut range = document.ranges();
-            found.extend(group.iter().filter_map(|target| {
-                let span = document.syntax.symbols.get(target.symbol)?.span;
-                Some(json!({"uri": uri, "range": range(span)?}))
-            }));
-        }
-        Value::Array(found)
+        let found = occurrences
+            .chunk_by(|a, b| a.uri == b.uri)
+            .filter_map(|group| {
+                let uri = &group[0].uri;
+                let document = self.document(open, uri)?;
+                let uri = self.uri(uri);
+                let mut range = document.ranges();
+                Some(group.iter().filter_map(move |target| {
+                    let span = document.syntax.symbols.get(target.symbol)?.span;
+                    Some((uri, range(span)?))
+                }))
+            })
+            .flatten();
+        json::ranged_array(
+            found,
+            max_nodes,
+            |uri, range| [("range", range), ("uri", View::String(uri))],
+            prepare,
+        )
     }
 
     fn occurrences(

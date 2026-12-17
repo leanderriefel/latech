@@ -17,7 +17,7 @@ use latech_core::{
     Severity, SourceMap, Span, SymbolKind, SyntaxSnapshot, SyntaxTree, TokenKind,
     compile_with_cancellation, parse,
 };
-use latech_json::{Object as Map, Value};
+use latech_json::{Object as Map, Value, View};
 use latech_lsp_wire::{
     Connection, ErrorCode, Inbound, Lifecycle, LifecycleAction, Message, Notification, Request,
     Response, TransportOptions,
@@ -2843,17 +2843,32 @@ fn workspace_edit(uri: &str, edits: Value) -> Value {
     json!({"changes": changes})
 }
 
-fn document_symbols(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
+fn document_symbols<R>(
+    document: &Revision,
+    cancelled: &impl Fn() -> bool,
+    max_nodes: usize,
+    prepare: impl FnOnce(View<'_>) -> R,
+) -> R {
     let mut range = document.ranges();
-    Value::Array(
-        workspace::tex_declarations(&document.text, &document.syntax)
-            .take_while(|_| !cancelled())
-            .filter_map(|(kind, span)| {
-                let range = range(span)?;
-                let name = &document.text[span.start..span.end];
-                Some(json!({"name": name, "kind": kind, "range": range, "selectionRange": range}))
-            })
-            .collect(),
+    let symbols = workspace::tex_declarations(&document.text, &document.syntax)
+        .take_while(|_| !cancelled())
+        .filter_map(|(kind, span)| {
+            let range = range(span)?;
+            let name = &document.text[span.start..span.end];
+            Some(((kind, name), range))
+        });
+    json::ranged_array(
+        symbols,
+        max_nodes,
+        |&(kind, name), range| {
+            [
+                ("kind", View::U32(kind.into())),
+                ("name", View::String(name)),
+                ("range", range),
+                ("selectionRange", range),
+            ]
+        },
+        prepare,
     )
 }
 
@@ -3257,26 +3272,27 @@ fn handle_request(
     project: &Project,
     versions: &VersionMap,
     request: Request,
-) -> Response {
+    output: &Output,
+) -> std::io::Result<()> {
     let Some(uri) = uri_param(&request.params) else {
-        return Response::new_err(
+        return output.respond(Response::new_err(
             request.id,
             ErrorCode::InvalidParams as i32,
             "missing textDocument.uri".into(),
-        );
+        ));
     };
     let params = &request.params;
     if let Some(position) = position_param(params)
         && let Some(result) =
             project.citation_request(documents, uri, position, &request.method, params)
     {
-        return match result {
+        return output.respond(match result {
             Ok(value) => Response::new_ok(request.id, value),
             Err(message) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, message),
-        };
+        });
     }
     let Some(document) = project.document(documents, uri) else {
-        return Response::new_ok(request.id, Value::Null);
+        return output.respond(Response::new_ok(request.id, Value::Null));
     };
     let result = match request.method.as_str() {
         "textDocument/hover" => position_param(params).map(|pos| {
@@ -3297,14 +3313,25 @@ fn handle_request(
                 .and_then(|root| source_profile::definition(versions, root, uri, pos))
                 .unwrap_or_else(|| project.definition(documents, uri, pos))
         }),
-        "textDocument/references" => position_param(params).map(|pos| {
-            let include = params
-                .get("context")
-                .and_then(|context| context.get("includeDeclaration"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            project.references(documents, uri, pos, include)
-        }),
+        "textDocument/references" => {
+            if let Some(pos) = position_param(params) {
+                let include = params
+                    .get("context")
+                    .and_then(|context| context.get("includeDeclaration"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let frame = project.references(
+                    documents,
+                    uri,
+                    pos,
+                    include,
+                    output.max_nodes(),
+                    |view| output.prepare_result(&request.id, view),
+                )?;
+                return output.send_frame(frame);
+            }
+            None
+        }
         "textDocument/rename" => position_param(params).and_then(|pos| {
             Some(project.rename(documents, uri, pos, params.get("newName")?.as_str()?))
         }),
@@ -3317,21 +3344,21 @@ fn handle_request(
             .and_then(Range::decode)
             .map(|range| code_actions(document, uri, range, project.lint)),
         _ => {
-            return Response::new_err(
+            return output.respond(Response::new_err(
                 request.id,
                 ErrorCode::MethodNotFound as i32,
                 format!("method not implemented: {}", request.method),
-            );
+            ));
         }
     };
-    match result {
+    output.respond(match result {
         Some(value) => Response::new_ok(request.id, value),
         None => Response::new_err(
             request.id,
             ErrorCode::InvalidParams as i32,
             "invalid request parameters".into(),
         ),
-    }
+    })
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -3368,7 +3395,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut documents = HashMap::new();
     let mut project = Project::default();
     let mut workspace = workspace::Worker::new(output.clone());
-    let interactive = interactive::Worker::new(output.clone(), options.output.max_nodes);
+    let interactive = interactive::Worker::new(output.clone());
     let versions: VersionMap = Arc::new(Mutex::new(VersionState::default()));
     let compiler_queue = CompileQueue::default();
     let compiler_versions = Arc::clone(&versions);
@@ -3470,9 +3497,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             ) {
                                 project.refresh_citations(&documents);
                             }
-                            output.respond(handle_request(
-                                &documents, &project, &versions, request,
-                            ))?;
+                            handle_request(&documents, &project, &versions, request, &output)?;
                         }
                     }
                     Message::Notification(message) => {
@@ -3573,12 +3598,17 @@ mod tests {
     #[test]
     fn repeated_symbol_responses_observe_utf16_offsets_and_cancellation() {
         let doc = Document::new("😀\\label{a} β😀\\label{b}\r\n😀\\label{c}".into(), 1);
-        let body = || {
-            latech_json::serialize(&document_symbols(&doc, &|| false), Default::default()).unwrap()
+        let body = |cancelled| {
+            document_symbols(
+                &doc,
+                &|| cancelled,
+                latech_json::OutputLimit::default().max_nodes,
+                |view| view.serialize(Default::default()).unwrap(),
+            )
         };
-        let first = body();
-        assert_eq!(document_symbols(&doc, &|| true), json!([]));
-        assert_eq!(body(), first);
+        let first = body(false);
+        assert_eq!(body(true), b"[]");
+        assert_eq!(body(false), first);
         let symbols = latech_json::parse(&first, Default::default()).unwrap();
         let expected = [("a", 0, 9), ("b", 0, 22), ("c", 1, 9)];
         assert_eq!(symbols.as_array().unwrap().len(), expected.len());

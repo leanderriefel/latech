@@ -4,9 +4,9 @@ use std::{
 };
 
 use latech_core::{Token, TokenKind};
-use latech_json::{Number, Value};
+use latech_json::View;
 
-use crate::{Revision, json::ToJson};
+use crate::Revision;
 
 pub(super) const DELTA_METHOD: &str = "textDocument/semanticTokens/full/delta";
 
@@ -45,12 +45,13 @@ impl Cache {
         }
     }
 
-    pub(super) fn result(
+    pub(super) fn result<T>(
         &mut self,
         document: &Revision,
         previous_result_id: Option<&str>,
         cancelled: &impl Fn() -> bool,
-    ) -> Result<Value, &'static str> {
+        prepare: impl FnOnce(View<'_>) -> T,
+    ) -> Result<T, &'static str> {
         // The instance changes on reopen or disk reload even when the version matches.
         let identity = Arc::downgrade(&document.semantic_token_identity);
         let previous = previous_result_id.and_then(|id| {
@@ -61,7 +62,7 @@ impl Cache {
         if let Some(current) = self.snapshots.iter().rev().find(|snapshot| {
             snapshot.document.ptr_eq(&identity) && snapshot.version == document.version
         }) {
-            return Ok(current.reply(previous));
+            return Ok(current.reply(previous, prepare));
         }
 
         let prior = self
@@ -76,7 +77,7 @@ impl Cache {
             });
         let (data, layout) = encode(document, cancelled, self.max_output_nodes, prior)?;
         if data.len() > self.max_result_values {
-            return Ok(json!({"data": TokenData(&data)}));
+            return Ok(prepare(View::Object(&[("data", View::U32Array(&data))])));
         }
         let current = Snapshot {
             document: identity,
@@ -86,7 +87,7 @@ impl Cache {
             layout,
         };
         self.next_result_id += 1;
-        let reply = current.reply(previous);
+        let reply = current.reply(previous, prepare);
         self.insert(current);
         Ok(reply)
     }
@@ -115,17 +116,25 @@ impl Cache {
 }
 
 impl Snapshot {
-    fn reply(&self, previous: Option<&Self>) -> Value {
+    fn reply<T>(&self, previous: Option<&Self>, prepare: impl FnOnce(View<'_>) -> T) -> T {
+        let id = ("resultId", View::String(&self.result_id));
         let Some(previous) = previous else {
-            return json!({"resultId": self.result_id, "data": TokenData(&self.data)});
+            return prepare(View::Object(&[("data", View::U32Array(&self.data)), id]));
         };
-        let mut edits = Vec::new();
-        if previous.result_id != self.result_id
-            && let Some(edit) = Edit::between(&previous.data, &self.data)
-        {
-            edits.push(edit);
-        }
-        json!({"resultId": self.result_id, "edits": edits})
+        let edit = (previous.result_id != self.result_id)
+            .then(|| Edit::between(&previous.data, &self.data))
+            .flatten();
+        let delta =
+            |edits: &[View<'_>]| prepare(View::Object(&[("edits", View::Array(edits)), id]));
+        let Some(edit) = edit else {
+            return delta(&[]);
+        };
+        let fields = [
+            ("data", View::U32Array(edit.data)),
+            ("deleteCount", View::U32(edit.delete_count as u32)),
+            ("start", View::U32(edit.start as u32)),
+        ];
+        delta(&[View::Object(&fields[usize::from(edit.data.is_empty())..])])
     }
 }
 
@@ -148,36 +157,6 @@ impl<'a> Edit<'a> {
             delete_count: previous.len() - suffix,
             data: &current[..current.len() - suffix],
         })
-    }
-}
-
-impl ToJson for Edit<'_> {
-    fn to_json(&self) -> Value {
-        if self.data.is_empty() {
-            json!({"start": self.start, "deleteCount": self.delete_count})
-        } else {
-            json!({"start": self.start, "deleteCount": self.delete_count, "data": TokenData(self.data)})
-        }
-    }
-}
-
-struct TokenData<'a>(&'a [u32]);
-
-impl ToJson for TokenData<'_> {
-    fn to_json(&self) -> Value {
-        static SMALL: std::sync::LazyLock<[Number; 32]> =
-            std::sync::LazyLock::new(|| std::array::from_fn(Number::from));
-        let small = &*SMALL;
-        Value::Array(
-            self.0
-                .iter()
-                .map(|&n| {
-                    small
-                        .get(n as usize)
-                        .map_or_else(|| Value::from(n), |number| Value::Number(number.clone()))
-                })
-                .collect(),
-        )
     }
 }
 
@@ -396,29 +375,79 @@ fn encode_spans(
 mod tests {
     use super::*;
     use crate::Document;
+    use latech_json::Value;
+
+    fn decode(view: View<'_>) -> Value {
+        let body = view.serialize(Default::default()).unwrap();
+        latech_json::parse(&body, Default::default()).unwrap()
+    }
+
+    #[test]
+    fn dense_full_and_delta_bodies_match_owned_json() {
+        let n = 4_000;
+        let mut doc = Document::new("😀\\a\r\n".repeat(n), 1);
+        let mut cache = Cache::new(latech_json::OutputLimit::default().max_nodes);
+        let bytes = |view: View<'_>| view.serialize(Default::default()).unwrap();
+        let mut data = [1u32, 2, 2, 0, 0].repeat(n);
+        data[0] = 0;
+        let expected = json!({"data": data, "resultId": "0"});
+        for previous in [None, Some("unknown")] {
+            assert_eq!(
+                cache.result(&doc, previous, &|| false, bytes).unwrap(),
+                latech_json::serialize(&expected, Default::default()).unwrap()
+            );
+        }
+        let mut replace = |text, version, previous| {
+            let change = crate::TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text,
+            };
+            assert!(crate::apply_changes(
+                &mut doc,
+                version,
+                &[change],
+                crate::MAX_DOCUMENT_BYTES
+            ));
+            cache
+                .result(&doc, Some(previous), &|| false, bytes)
+                .unwrap()
+        };
+        let mut updated = [1u32, 1, 4, 0, 0].repeat(n);
+        updated[0] = 0;
+        let expected = json!({"resultId":"1", "edits":[{"start":1,"deleteCount":data.len()-3,"data": &updated[1..updated.len()-2]}]});
+        assert_eq!(
+            replace("β\\xyz\r\n".repeat(n), 2, "0"),
+            latech_json::serialize(&expected, Default::default()).unwrap()
+        );
+        assert_eq!(
+            replace(String::new(), 3, "1"),
+            br#"{"edits":[{"deleteCount":20000,"start":0}],"resultId":"2"}"#
+        );
+    }
 
     #[test]
     fn cancelled_and_oversized_requests_leave_the_previous_result_valid() {
         let doc = Document::new("😀\\a\r\n\\b".into(), 1);
         let mut cache = Cache::new(28);
-        let first = cache.result(&doc, None, &|| false).unwrap();
+        let first = cache.result(&doc, None, &|| false, decode).unwrap();
         assert_eq!(first, json!({"resultId":"0","data":[0,2,2,0,0,1,0,2,0,0]}));
         let other = Document::new("\\a\\b\\c\\d\\e\\f".into(), 1);
         assert_eq!(
-            cache.result(&other, None, &|| true),
+            cache.result(&other, None, &|| true, decode),
             Err("Document request cancelled")
         );
         assert_eq!(
-            cache.result(&other, None, &|| false),
+            cache.result(&other, None, &|| false, decode),
             Err("Semantic tokens exceed the LSP output limit")
         );
         assert_eq!(
-            cache.result(&doc, Some("0"), &|| false),
+            cache.result(&doc, Some("0"), &|| false, decode),
             Ok(json!({"resultId":"0","edits":[]}))
         );
         let reopened = Document::new("\\a".into(), 1);
         assert_eq!(
-            cache.result(&reopened, Some("0"), &|| false),
+            cache.result(&reopened, Some("0"), &|| false, decode),
             Ok(json!({"resultId":"1","data":[0,0,2,0,0]}))
         );
     }

@@ -386,3 +386,58 @@ fn serialization_order_and_limits() {
         assert_eq!(result.is_ok(), succeeds, "nodes {max_nodes}");
     }
 }
+
+#[test]
+fn borrowed_output_matches_owned_bytes_and_limit_errors() {
+    use latech_json::View;
+    let id = Value::from(i32::MIN);
+    let name = "😀\r\n\u{0}\u{1f}\t\"\\β";
+    let data = [0, 9, 10, 11, 99, 100, 999, 1000, 1_000_000_000, u32::MAX];
+    let borrowed = View::Object(&[
+        ("id", View::Value(&id)),
+        ("name", View::String(name)),
+        (
+            "result",
+            View::Array(&[View::U32(10), View::U32Array(&data), View::U32Array(&[])]),
+        ),
+    ]);
+    let owned = Value::object([
+        ("name".into(), name.into()),
+        (
+            "result".into(),
+            Value::Array(vec![
+                10.into(),
+                Value::Array(data.map(Value::from).into()),
+                Value::Array(vec![]),
+            ]),
+        ),
+        ("id".into(), id.clone()),
+    ])
+    .unwrap();
+    let bytes = encode(&owned);
+    assert_eq!(borrowed.serialize(OutputLimit::default()).unwrap(), bytes);
+    for max_bytes in 0..=bytes.len() {
+        for max_nodes in 0..=23 {
+            let limit = OutputLimit {
+                max_bytes,
+                max_nodes,
+                ..OutputLimit::default()
+            };
+            assert_eq!(borrowed.serialize(limit), serialize(&owned, limit));
+        }
+    }
+    for max_depth in [0, 1, 2, 3, latech_json::MAX_DEPTH + 1] {
+        let limit = OutputLimit {
+            max_depth,
+            ..OutputLimit::default()
+        };
+        assert_eq!(borrowed.serialize(limit), serialize(&owned, limit));
+    }
+    for key in ["a", "b"] {
+        let invalid = View::Object(&[("b", View::U32(0)), (key, View::U32(1))]);
+        assert_eq!(
+            invalid.serialize(OutputLimit::default()).unwrap_err().kind,
+            JsonErrorKind::UnorderedKey
+        );
+    }
+}

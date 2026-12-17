@@ -97,6 +97,7 @@ pub enum JsonErrorKind {
     UnpairedSurrogate,
     UnescapedControl,
     InvalidNumber,
+    UnorderedKey,
     NonFiniteNumber,
     InputLimit,
     DepthLimit,
@@ -153,6 +154,7 @@ impl fmt::Display for JsonError {
             JsonErrorKind::InvalidUnicodeEscape => "invalid JSON Unicode escape",
             JsonErrorKind::UnpairedSurrogate => "unpaired JSON surrogate escape",
             JsonErrorKind::UnescapedControl => "unescaped JSON string control character",
+            JsonErrorKind::UnorderedKey => "JSON object names must be in strictly increasing order",
             JsonErrorKind::InvalidNumber => "invalid JSON number",
             JsonErrorKind::NonFiniteNumber => "non-finite numbers are not JSON numbers",
             JsonErrorKind::InputLimit => "JSON input byte limit exceeded",
@@ -1253,6 +1255,38 @@ fn hex_quad(input: &[u8], start: usize) -> Result<u16, JsonError> {
 /// Serializes compact UTF-8 JSON with deterministic object name ordering.
 /// It validates depth/nodes/output size in a first pass before reserving once.
 pub fn serialize(value: &Value, limit: OutputLimit) -> Result<Vec<u8>, JsonError> {
+    serialize_bounded(value, limit)
+}
+
+/// Borrowed output for structured data that need not become an owned JSON tree.
+/// Object keys must be unique and in the same sorted order as [`Object`].
+#[derive(Clone, Copy)]
+pub enum View<'a> {
+    Value(&'a Value),
+    String(&'a str),
+    U32(u32),
+    U32Array(&'a [u32]),
+    Array(&'a [Self]),
+    Object(&'a [(&'a str, Self)]),
+}
+
+impl View<'_> {
+    pub fn serialize(self, limit: OutputLimit) -> Result<Vec<u8>, JsonError> {
+        serialize_bounded(self, limit)
+    }
+}
+
+trait Emit: Copy {
+    fn emit(self, depth: usize, sink: &mut impl Sink) -> Result<(), JsonError>;
+}
+
+impl Emit for &Value {
+    fn emit(self, depth: usize, sink: &mut impl Sink) -> Result<(), JsonError> {
+        emit_value(self, depth, sink)
+    }
+}
+
+fn serialize_bounded(value: impl Emit, limit: OutputLimit) -> Result<Vec<u8>, JsonError> {
     if limit.max_depth > MAX_DEPTH {
         return Err(JsonError::new(JsonErrorKind::InvalidLimit, 0));
     }
@@ -1261,20 +1295,68 @@ pub fn serialize(value: &Value, limit: OutputLimit) -> Result<Vec<u8>, JsonError
         nodes: 0,
         limit,
     };
-    emit_value(value, 0, &mut measure)?;
+    value.emit(0, &mut measure)?;
     let mut output = Vec::new();
     output
         .try_reserve_exact(measure.bytes)
         .map_err(|_| JsonError::new(JsonErrorKind::AllocationFailed, 0))?;
     let mut sink = Output { bytes: &mut output };
-    emit_value(value, 0, &mut sink)?;
+    value.emit(0, &mut sink)?;
     Ok(output)
+}
+
+impl Emit for View<'_> {
+    fn emit(self, depth: usize, sink: &mut impl Sink) -> Result<(), JsonError> {
+        if !matches!(self, Self::Value(_)) {
+            sink.node()?;
+        }
+        match self {
+            Self::Value(value) => emit_value(value, depth, sink),
+            Self::String(value) => emit_string(value, sink),
+            Self::U32(value) => sink.bytes(Number::from(value).as_bytes()),
+            Self::U32Array(values) => {
+                sink.depth(depth + 1)?;
+                sink.byte(b'[')?;
+                sink.u32_items(values)?;
+                sink.byte(b']')
+            }
+            Self::Array(values) => {
+                sink.depth(depth + 1)?;
+                sink.byte(b'[')?;
+                for (i, value) in values.iter().enumerate() {
+                    if i != 0 {
+                        sink.byte(b',')?;
+                    }
+                    value.emit(depth + 1, sink)?;
+                }
+                sink.byte(b']')
+            }
+            Self::Object(fields) => {
+                sink.depth(depth + 1)?;
+                sink.byte(b'{')?;
+                for (i, &(key, value)) in fields.iter().enumerate() {
+                    if i != 0 {
+                        if fields[i - 1].0 >= key {
+                            return Err(JsonError::new(JsonErrorKind::UnorderedKey, 0));
+                        }
+                        sink.byte(b',')?;
+                    }
+                    sink.node()?;
+                    emit_string(key, sink)?;
+                    sink.byte(b':')?;
+                    value.emit(depth + 1, sink)?;
+                }
+                sink.byte(b'}')
+            }
+        }
+    }
 }
 
 trait Sink {
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), JsonError>;
     fn byte(&mut self, byte: u8) -> Result<(), JsonError>;
     fn number_item(&mut self, bytes: &[u8], comma: bool) -> Result<(), JsonError>;
+    fn u32_items(&mut self, values: &[u32]) -> Result<(), JsonError>;
     fn node(&mut self) -> Result<(), JsonError>;
     fn depth(&self, depth: usize) -> Result<(), JsonError>;
 }
@@ -1313,6 +1395,25 @@ impl Sink for Measure {
         }
         self.node()?;
         self.bytes(bytes)
+    }
+
+    fn u32_items(&mut self, values: &[u32]) -> Result<(), JsonError> {
+        // With room for ten digits and a comma per item, only the exact byte
+        // count remains. At either boundary preserve the first failing limit.
+        if values.len() <= self.limit.max_nodes - self.nodes
+            && values.len() <= (self.limit.max_bytes - self.bytes) / 11
+        {
+            self.nodes += values.len();
+            self.bytes += values.len().saturating_sub(1);
+            for &n in values {
+                self.bytes += if n < 10 { 1 } else { n.ilog10() as usize + 1 };
+            }
+        } else {
+            for (i, &n) in values.iter().enumerate() {
+                self.number_item(Number::from(n).as_bytes(), i != 0)?;
+            }
+        }
+        Ok(())
     }
 
     #[inline]
@@ -1403,6 +1504,20 @@ impl Sink for Output<'_> {
                     .bytes
                     .extend_from_slice(&[*a, *b, *c, *d, *e, *f, *g, *h]),
                 _ => self.bytes.extend_from_slice(bytes),
+            }
+        }
+        Ok(())
+    }
+
+    fn u32_items(&mut self, values: &[u32]) -> Result<(), JsonError> {
+        if let Some((&first, rest)) = values.split_first() {
+            self.bytes(Number::from(first).as_bytes())?;
+            for &n in rest {
+                if n < 10 {
+                    self.bytes.extend_from_slice(&[b',', b'0' + n as u8]);
+                } else {
+                    self.number_item(Number::from(n).as_bytes(), true)?;
+                }
             }
         }
         Ok(())

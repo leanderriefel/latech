@@ -1,8 +1,8 @@
 use crate::{
     DecodeOptions, EncodeError, FrameError, FrameLimits, FrameReader, FrameWriter, Message,
-    NormalExit, ProtocolError, decode, encode, lifecycle::is_exit,
+    NormalExit, ProtocolError, RequestId, decode, encode, lifecycle::is_exit,
 };
-use latech_json::OutputLimit;
+use latech_json::{OutputLimit, View};
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{Read, Write};
@@ -289,14 +289,40 @@ impl Outbound {
     /// Prepare outside application locks. The queue byte quota also caps any
     /// body this convenience method will allocate, before serialization output.
     pub fn prepare(&self, message: Message) -> Result<PreparedFrame, EncodeError> {
-        prepare(
-            message,
-            OutputLimit {
-                max_bytes: self.output.max_bytes.min(self.queue.limits.max_bytes),
-                ..self.output
-            },
-        )
+        prepare(message, self.output_limit())
     }
+
+    /// Validate and frame a borrowed success result under the same queue limits.
+    pub fn prepare_result(
+        &self,
+        id: &RequestId,
+        result: View<'_>,
+    ) -> Result<PreparedFrame, EncodeError> {
+        let limit = self.output_limit();
+        let number;
+        let id = match id {
+            RequestId::Number(n) => {
+                number = (*n).into();
+                View::Value(&number)
+            }
+            RequestId::String(s) => View::String(s),
+        };
+        let body = View::Object(&[
+            ("id", id),
+            ("jsonrpc", View::String("2.0")),
+            ("result", result),
+        ])
+        .serialize(limit)?;
+        Ok(PreparedFrame { body, limit })
+    }
+
+    pub fn output_limit(&self) -> OutputLimit {
+        OutputLimit {
+            max_bytes: self.output.max_bytes.min(self.queue.limits.max_bytes),
+            ..self.output
+        }
+    }
+
     pub fn try_send(&self, frame: PreparedFrame) -> Result<(), AdmissionError> {
         let bytes = frame.len();
         if bytes > self.output.max_bytes {
