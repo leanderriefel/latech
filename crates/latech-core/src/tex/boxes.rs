@@ -1206,13 +1206,19 @@ impl TexEngine<'_> {
         let mut scratch = std::mem::take(&mut self.boxes.shaping);
         self.box_shape_word(&mut word, &mut scratch, left_boundary, right_boundary)?;
         clear_word_buffer(&mut word);
-        self.boxes
-            .active
-            .last_mut()
-            .expect("active glyph builder")
-            .word = word;
-        for node in scratch.output.drain(..) {
-            self.append_box_node_raw(node, origin)?;
+        let builder = self.boxes.active.last_mut().expect("active glyph builder");
+        builder.word = word;
+        let count = scratch.output.len();
+        if self.alignment_tails.is_empty()
+            && builder.nodes.len() + count <= builder.nodes.capacity().min(MAX_LIST_NODES)
+            && self.boxes.node_work + count <= MAX_NODE_WORK
+        {
+            self.boxes.node_work += count;
+            builder.nodes.append(&mut scratch.output);
+        } else {
+            for node in scratch.output.drain(..) {
+                self.append_box_node_raw(node, origin)?;
+            }
         }
         scratch.clear();
         self.boxes.shaping = scratch;
