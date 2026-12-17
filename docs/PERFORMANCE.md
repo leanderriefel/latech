@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX PDF literal operands and special payload allocation on 2026-12-17
+
+TeX PDF literal parsing now handles short decimals directly and special
+payloads reserve bounded storage up front without changing PDF serialization.
+The accepted change is `addb8a5`, merged as `8f04113`.
+
+Eleven alternating pinned release pairs against `4d4425d` measured paths
+58.922→46.427 ms (10/11, -21.65% wall; CPU -23.25%), matrices 61.505→46.653 ms
+(11/11, -22.13%; CPU -23.17%), paper-size specials 26.462→24.067 ms (10/11,
+-8.40%) and long DVI specials 110.719→107.310 ms (8/11, -2.54%). Literal
+visitation improved 36.8–37.1%; allocation pairs eliminated 180,000 long-
+special reallocations and 38,400 paper-size reallocations without higher peak
+heap. Real-project results were inconclusive: charging-slides 1.54% faster in
+full runs but 2.24% slower with timing instrumentation, research-paper
+unchanged, thermal-ring wall 3.77% slower while CPU improved 0.27%; token
+processing remains dominant. All 235 workspace tests, 576,000 numeric
+comparisons, 10,433 TeX differential cases, exact PDF/AUX/streams, 52 rendered
+pages (2,202 link records), seven WASM PDF fixtures, formatting/strict Clippy
+and conformance outcomes matched.
+
 ## Glyph outline active-crossing reuse fourth wave on 2026-12-17
 
 Glyph rasterization now reuses active crossings across rows, retires spent
