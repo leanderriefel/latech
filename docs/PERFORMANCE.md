@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## PDF 16-bit stencil packing and indexed palette emission on 2026-12-17
+
+PDF image embedding now specializes 16-bit grayscale/RGB color-key stencil
+packing and writes indexed palettes directly into PDF objects. The accepted
+change is `fe9bdeb`, merged as `73b6001`.
+
+Nine alternating pinned release pairs against `1b5d7f0` measured 12-panel atlas
+build 449.02→375.13 ms (9/9, -14.58% paired whole-build median), atlas
+render/publish 106.71→48.77 ms (9/9), XObject generation 103.67→44.88 ms (9/9),
+RGB16 stencil packing 6.04→2.01 ms (9/9) and 120-palette formatting
+2.10→0.17 ms (9/9). Palette allocation requests fell 9,893→9,533 (284,520
+fewer requested bytes; mixed fixture +690 bytes). DEFLATE consumed 30.50 ms of
+the remaining 44.88 ms atlas image-writing stage; mixed/repeated-image builds
+remained inconclusive. All 15 PDFs/four AUX files matched exactly, 228 rendered
+pages matched text/pixels at 72/144 dpi, and 924 objects/658 streams/44 soft
+masks/16 JPEG payloads/84 independent stencils matched. Workspace tests,
+formatting, strict Clippy, native/WASM builds, smoke and 1,985 conformance
+outcomes passed.
+
 ## Borrowed raw tokens in expansion dispatch on 2026-12-17
 
 Expansion dispatch now borrows raw tokens instead of making two intermediate
