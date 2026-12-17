@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Compact TeX body reads through expanded list scanning on 2026-12-17
+
+The TeX execution engine now eliminates intermediate token copies during macro
+body scanning by aligning raw/expanded result types and inlining the body
+reader; the undefined-control diagnostic is boxed. The accepted change is
+`304c1bd`, merged as `a928a82`.
+
+Pinned alternating release pairs against `c5ecea1` with document cache
+disabled measured cycles/token: rain-gauge 184.98→177.62 (-4.05%, 6/7),
+research-paper 168.68→155.35 (-7.65%, 7/7), charging-slides 176.90→165.48
+(-5.85%, 7/7), fresh kernel+rain-gauge 152.27→148.06 (-2.59%, 5/5) and a
+definition probe 188.59→145.75 (-23.71%, 7/7). Median wall time fell
+800→760 ms, 1,582→1,431 ms, 3,026→2,804 ms and 23.49→22.80 s respectively;
+rain-gauge preamble fell 376→349 ms and research-paper 581→549 ms. Repeated
+body-pass results were mixed; macro/primitive controls were inconclusive
+(+0.91%/+2.05% paired regressions) and allocations were essentially unchanged.
+Formatting, strict Clippy, 286 workspace tests, native/WASM builds, 14,256
+differential executions (6,622 errors) plus 1,486 malformed-format rejections,
+1,985 conformance outcomes, PDF/AUX/diagnostics/18 rendered images and kernel
+payload SHA-256 `d154fe2e…` matched. `next_raw` remains 19–23% of samples,
+followed by expansion dispatch at 9–12%.
+
 ## LSP borrowed-data direct JSON response writer on 2026-12-17
 
 Large LSP response types (semantic token slices, document symbols and literal
