@@ -39,12 +39,31 @@ impl Identity {
 // Only the small recent cache keeps duplicate origins. The append-only arena
 // owns every full key, including both overflow spans. A hash never proves equality.
 #[derive(Clone, Copy, Default)]
+#[repr(C, packed)]
 struct Slot {
-    hash: u32,
-    trace_plus_one: u32,
+    id_and_hash: u32,
+    hash_low: u16,
 }
 
-const _: () = assert!(size_of::<Slot>() == 8 && MAX_FORMAT_TRACE_ENTRIES < u32::MAX as usize);
+impl Slot {
+    const ID_BITS: u32 = 20;
+    const ID_MASK: u32 = (1 << Self::ID_BITS) - 1;
+    const HASH_MASK: u32 = u32::MAX >> (Self::ID_BITS - u16::BITS);
+
+    fn new(hash: u32, trace: u32) -> Self {
+        debug_assert!((trace as usize) < MAX_FORMAT_TRACE_ENTRIES);
+        Self {
+            id_and_hash: (trace + 1) | ((hash >> u16::BITS) << Self::ID_BITS),
+            hash_low: hash as u16,
+        }
+    }
+
+    fn hash(self) -> u32 {
+        ((self.id_and_hash >> Self::ID_BITS) << u16::BITS) | u32::from(self.hash_low)
+    }
+}
+
+const _: () = assert!(size_of::<Slot>() == 6 && MAX_FORMAT_TRACE_ENTRIES <= Slot::ID_MASK as usize);
 
 #[derive(Clone, Default)]
 struct IdentityIndex {
@@ -59,8 +78,11 @@ impl IdentityIndex {
         let mut at = hash as usize & mask;
         loop {
             let slot = self.slots[at];
-            let id = slot.trace_plus_one.checked_sub(1)?;
-            if slot.hash == hash {
+            if slot.id_and_hash == 0 {
+                return None;
+            }
+            if slot.hash() == hash & Slot::HASH_MASK {
+                let id = (slot.id_and_hash & Slot::ID_MASK) - 1;
                 let trace = traces
                     .get(id as usize)
                     .expect("recorded initialization trace");
@@ -81,7 +103,7 @@ impl IdentityIndex {
         slots.try_reserve_exact(count)?;
         slots.resize(count, Slot::default());
         for &slot in &self.slots {
-            if slot.trace_plus_one != 0 {
+            if slot.id_and_hash != 0 {
                 Self::place(&mut slots, slot);
             }
         }
@@ -91,21 +113,15 @@ impl IdentityIndex {
 
     fn place(slots: &mut [Slot], slot: Slot) {
         let mask = slots.len() - 1;
-        let mut at = slot.hash as usize & mask;
-        while slots[at].trace_plus_one != 0 {
+        let mut at = slot.hash() as usize & mask;
+        while slots[at].id_and_hash != 0 {
             at = (at + 1) & mask;
         }
         slots[at] = slot;
     }
 
     fn insert(&mut self, hash: u32, trace: u32) {
-        Self::place(
-            &mut self.slots,
-            Slot {
-                hash,
-                trace_plus_one: trace + 1,
-            },
-        );
+        Self::place(&mut self.slots, Slot::new(hash, trace));
         self.len += 1;
     }
 }
@@ -290,20 +306,48 @@ mod tests {
             let definition = origin(300 + width);
             let id = engine.record_expansion_trace(call, definition, 0).unwrap();
             let key = Identity::new(call, definition, 0).unwrap();
-            assert_eq!(
-                index.find(u32::MAX, key, &engine.source_map.expansions),
-                None
-            );
+            let hash = u32::MAX ^ (id << 28);
+            assert_eq!(index.find(hash, key, &engine.source_map.expansions), None);
             index.reserve().unwrap();
-            index.insert(u32::MAX, id);
-            keys.push(key);
+            index.insert(hash, id);
+            keys.push((hash, key));
         }
         let traces = &engine.source_map.expansions;
-        for (id, key) in keys.into_iter().enumerate() {
-            assert_eq!(index.find(u32::MAX, key, traces), Some(id as u32));
+        for (id, (hash, key)) in keys.into_iter().enumerate() {
+            assert_eq!(index.find(hash, key, traces), Some(id as u32));
         }
         let mixed = Identity::new(origin(255), origin(556), 0).unwrap();
         assert_eq!(index.find(u32::MAX, mixed, traces), None);
+    }
+
+    #[test]
+    fn large_trace_ids_keep_wide_calls_and_diagnostics_after_restore() {
+        let wide = format!("\\{}", "a".repeat(300));
+        let prefix = format!(r"\catcode123=1 \catcode125=2 \def\m{{\relax}}\def{wide}{{\m}}");
+        let source = format!(r"{prefix}{}{wide}\dump", r"\m".repeat(65535));
+        let mut engine = TexEngine::new_initialization(&source);
+        engine.enable_format_capture().unwrap();
+        engine.run_format_initialization().unwrap();
+        let format = engine.capture_format().unwrap();
+        let bytes = format.to_bytes().unwrap();
+        let restored = crate::TexFormat::from_bytes(&bytes).unwrap();
+        assert_eq!(restored.to_bytes().unwrap(), bytes);
+        let map = restored.source_map();
+        assert_eq!(map.expansions.len(), 65537);
+        let outer = map.expansions.get(65535).unwrap();
+        let inner = map.expansions.get(65536).unwrap();
+        assert_eq!(map.source_slice(outer.call.span), Some(wide.as_str()));
+        assert_eq!(inner.call.expansion, Some(65535));
+        let diagnostic = map.error(
+            Origin {
+                span: inner.definition.span,
+                expansion: Some(65536),
+            },
+            "probe",
+        );
+        assert_eq!(diagnostic.span, outer.call.span);
+        assert_eq!(diagnostic.notes[2].span, inner.call.span);
+        assert_eq!(diagnostic.notes[4].span, outer.call.span);
     }
 
     #[test]
