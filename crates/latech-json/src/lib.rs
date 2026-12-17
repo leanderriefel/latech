@@ -288,6 +288,19 @@ fn inline_number(bytes: &[u8]) -> [u8; INLINE_NUMBER_BYTES] {
 }
 
 impl Number {
+    fn from_u32(mut value: u32) -> Self {
+        let len = value.checked_ilog10().unwrap_or(0) as usize + 1;
+        let mut bytes = [0; INLINE_NUMBER_BYTES];
+        for digit in bytes[..len].iter_mut().rev() {
+            *digit = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+        Self(NumberRepr::Inline {
+            bytes,
+            len: len as u8,
+        })
+    }
+
     fn from_text(text: &str, offset: usize) -> Result<Self, JsonError> {
         let bytes = text.as_bytes();
         if bytes.len() <= INLINE_NUMBER_BYTES {
@@ -702,12 +715,13 @@ impl<T: Into<Value>> From<Option<T>> for Value {
     }
 }
 
-// Numeric AST builders use bounded-size standard-library integer formatting.
-// Unlike the codec, general-purpose builders do not impose an allocation budget.
 macro_rules! integer_conversions {
     ($($ty:ty),* $(,)?) => {$(
         impl From<$ty> for Number {
             fn from(value: $ty) -> Self {
+                if value as u128 <= u128::from(u32::MAX) {
+                    return Self::from_u32(value as u32);
+                }
                 let mut text = NumberText::default();
                 write!(text, "{value}").expect("bounded integer formatting");
                 let text = std::str::from_utf8(&text.bytes[..text.len])

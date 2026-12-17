@@ -68,6 +68,16 @@ fn number_lexemes_survive_inline_and_heap_storage() {
 
 #[test]
 fn numeric_builders_match_decimal_lexemes() {
+    for boundary in (0..=9).map(|p| 10u64.pow(p)).chain([1u64 << 32]) {
+        for value in [boundary - 1, boundary, boundary + 1] {
+            let decimal = value.to_string();
+            assert_eq!(Number::from(value).as_str(), decimal);
+            assert_eq!(Number::from(value as i64).as_str(), decimal);
+            if let Ok(index) = usize::try_from(value) {
+                assert_eq!(encode(&Value::from(index)), decimal.as_bytes());
+            }
+        }
+    }
     macro_rules! check {
         ($($value:expr),* $(,)?) => {$(
             let value = $value;
