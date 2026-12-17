@@ -125,6 +125,16 @@ rechecks the revision and request at each attempt to queue a reply.
 Cancellation cannot retract an admitted reply. The main thread still
 applies edits and can refresh the project index before queuing a request.
 
+Document workers also check cancellation while comparing cached semantic-token
+layouts, refreshing token spans across edited text, encoding changed token runs,
+stepping across long line-index gaps, and constructing symbol, folding and
+selection replies. A cancelled or superseded build returns no partial frame;
+previous semantic-token results stay valid. Cancellation remains cooperative.
+A synchronous main-loop project request, a blocking filesystem or transport
+call, an in-progress raw disk parse, a TeX parser or primitive call, response
+serialization once it starts, and PDF layout, painting or rendering already in
+progress are not interrupted mid-call.
+
 ## Workspace symbols
 
 `workspace/symbol` searches open buffers and the local folders supplied in
@@ -434,12 +444,19 @@ failure, application workers stop and transport queues wake; threads blocked in
 external input/output are detached because standard blocking IO cannot be
 cancelled portably. A normal drain can still wait for a peer that stops reading.
 
-Project refresh reuses raw dependency/declaration analysis for identical immutable
-source text. It still resolves inputs and rereads closed-file contents on each
-refresh, so changed files and newly created dependencies remain visible even
-without watcher notifications. Cache entries are pruned to the current bounded
-project traversal. Cursor queries use the document's cached line index while
-retaining strict UTF-16 column validation.
+Project refresh reuses raw dependency and declaration analysis for identical
+immutable source text. A single accepted edit to one open buffer also reuses the
+document's dependency edges, literal dependency spans and declaration indexes
+when the syntax snapshot proves token, node and symbol identity, every changed
+token is ordinary text, dependency spellings and document analysis flags are
+unchanged, and cached disk metadata still validates every dependency path and
+settled stamp. Full replacements, command, brace or argument edits, raw-operand
+commands, dependency spelling changes, several edited open revisions and any
+filesystem change fall back to a fresh traversal. Refresh still rereads
+closed-file contents and newly created dependencies even without watcher
+notifications when that fallback runs. Cache entries are pruned to the current
+bounded project traversal. Cursor queries use the document's cached line index
+while retaining strict UTF-16 column validation.
 
 The raw editor scanner assumes ordinary LaTeX character categories and warns
 where category-changing commands may make later structure approximate. It does
@@ -448,11 +465,11 @@ tokenization. Category-dependent syntax, including changed `$`, `%`, brace,
 escape or active-character codes and expl3 or `\makeatletter` naming rules,
 remains outside this scanner; recognized category-changing commands keep their
 `L0003` approximation warning, and none of these forms is treated as fully
-supported source structure. Definitions, references,
-completion, symbols, folds, and quick fixes are therefore best-effort source
-analysis. Delayed macro bodies, parameter text, read/unexpanded operands,
-token-string arguments, and common declaration templates remain source text
-rather than live environment, math, or optional argument structure.
+supported source structure. Definitions, references, completion, symbols, folds,
+and quick fixes are therefore best-effort source analysis. Delayed macro bodies,
+parameter text, read/unexpanded operands, token-string arguments, and common
+declaration templates remain source text rather than live environment, math, or
+optional argument structure.
 Environment and math delimiters do not match across brace-group boundaries: an
 unmatched `\begin`, `\end`, math opener, or math closer inside a closed brace
 group is recovered as deferred template text without a structural error, while
@@ -464,11 +481,17 @@ Commented-out or tokenized verbatim environments and literal custom verbatim
 environments also stay opaque. `filecontents` and `filecontents*` environments
 are opaque literal file bodies. Top-level `\endinput` and `\end{document}` end
 structural scanning, and unclosed optional brackets are reported only for
-recognized optional-argument commands. The server reparses the whole open buffer
-after every accepted change, despite using incremental LSP edits. Built-in
-verbatim regions are speculatively collapsed during tokenization and verified
-against protected-context boundaries; custom verbatim definitions or protected
-region starts fall back to the full protected scan.
+recognized optional-argument commands. Accepted change batches update the line
+index and raw syntax snapshot incrementally when the edit keeps token boundaries
+and node structure; ordinary text edits can also reuse symbols, diagnostics,
+citation spans, project dependency edges and declaration indexes. Edits that
+introduce or remove commands, braces, delimiters or protected regions, change
+raw command operands or alter arguments still rebuild the affected raw parse or
+analysis. The debounced compiler check and explicit PDF command execute the
+document again rather than resuming TeX state. Built-in verbatim regions are
+speculatively collapsed during tokenization and verified against protected-context
+boundaries; custom verbatim definitions or protected region starts fall back to
+the full protected scan.
 Direct literal `\hbox{...}`, `\vbox{...}`, `\vtop{...}`, `\vcenter{...}`, `\vadjust{...}`,
 `\vadjust pre{...}`, `\halign{...}` and `\valign{...}` bodies have independent raw
 math-delimiter nests. An

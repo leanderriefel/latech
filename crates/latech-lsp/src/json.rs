@@ -134,8 +134,9 @@ macro_rules! json {
 }
 
 pub(super) fn ranged_array<T, R, const N: usize>(
-    rows: impl Iterator<Item = (T, crate::Range)>,
+    source_rows: impl Iterator<Item = (T, crate::Range)>,
     max_nodes: usize,
+    cancelled: &impl Fn() -> bool,
     fields: impl for<'a> Fn(&'a T, View<'a>) -> [(&'static str, View<'a>); N],
     prepare: impl FnOnce(View<'_>) -> R,
 ) -> R {
@@ -147,19 +148,36 @@ pub(super) fn ranged_array<T, R, const N: usize>(
     };
     // Each range alone costs 13 nodes. Keep the first impossible row so the
     // codec still reports the exact limit error in wire order.
-    let rows: Vec<_> = rows
-        .take(max_nodes / 13 + 1)
-        .map(|(item, range)| (item, position(range.start), position(range.end)))
-        .collect();
-    let ranges: Vec<_> = rows
-        .iter()
-        .map(|(_, start, end)| [("end", View::Object(end)), ("start", View::Object(start))])
-        .collect();
-    let records: Vec<_> = rows
-        .iter()
-        .zip(&ranges)
-        .map(|((item, ..), range)| fields(item, View::Object(range)))
-        .collect();
-    let objects: Vec<_> = records.iter().map(|row| View::Object(row)).collect();
+    let mut rows = Vec::new();
+    for (item, range) in source_rows.take(max_nodes / 13 + 1) {
+        if cancelled() {
+            return prepare(View::Array(&[]));
+        }
+        rows.push((item, position(range.start), position(range.end)));
+    }
+    let mut ranges = Vec::with_capacity(rows.len());
+    for (_, start, end) in &rows {
+        if cancelled() {
+            return prepare(View::Array(&[]));
+        }
+        ranges.push([("end", View::Object(end)), ("start", View::Object(start))]);
+    }
+    let mut records = Vec::with_capacity(rows.len());
+    for ((item, ..), range) in rows.iter().zip(&ranges) {
+        if cancelled() {
+            return prepare(View::Array(&[]));
+        }
+        records.push(fields(item, View::Object(range)));
+    }
+    let mut objects = Vec::with_capacity(records.len());
+    for row in &records {
+        if cancelled() {
+            return prepare(View::Array(&[]));
+        }
+        objects.push(View::Object(row));
+    }
+    if cancelled() {
+        return prepare(View::Array(&[]));
+    }
     prepare(View::Array(&objects))
 }

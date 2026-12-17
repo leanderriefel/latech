@@ -229,26 +229,87 @@ struct Dependency {
 /// every refresh so disk changes and newly created inputs remain visible.
 struct SourceAnalysis {
     text: Arc<str>,
+    document_id: u64,
     dependencies: Vec<Dependency>,
     gap: Option<Gap>,
+    source_end: usize,
     declarations: Vec<usize>,
     declaration_categories: std::sync::OnceLock<Vec<&'static str>>,
 }
 
 impl SourceAnalysis {
     fn matches(&self, document: &Document) -> bool {
-        Arc::ptr_eq(&self.text, &document.text) || self.text == document.text
+        self.document_id == document.id
+            || Arc::ptr_eq(&self.text, &document.text)
+            || self.text == document.text
     }
 
     fn new(document: &Document) -> Self {
         let (dependencies, gap, source_end) = literal_dependencies(document);
         Self {
             text: Arc::clone(&document.text),
+            document_id: document.id,
             dependencies,
             gap,
+            source_end,
             declarations: declaration_indices(document, source_end),
             declaration_categories: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Relocate literal dependency spans and reuse declaration indexes when
+    /// the syntax snapshot proves token, node and symbol identity. The raw
+    /// operand commands that could reinterpret surrounding text disable this
+    /// in the parser's structural state, so every preserved document has an
+    /// ordinary full-length source range. Dependency spellings are checked
+    /// again because unbraced `\input` names are plain text tokens.
+    fn relocated(&self, document: &Document, preserved: &PreservedSyntax) -> Option<Self> {
+        if !preserved.symbols || !preserved.text_only || self.source_end != self.text.len() {
+            return None;
+        }
+        let mut spans: Vec<_> = self.dependencies.iter().map(|item| item.span).collect();
+        preserved.relocate(&mut spans);
+        let mut dependencies = Vec::with_capacity(self.dependencies.len());
+        for (old, span) in self.dependencies.iter().zip(spans) {
+            if span.start > span.end
+                || span.end > document.text.len()
+                || !document.text.is_char_boundary(span.start)
+                || !document.text.is_char_boundary(span.end)
+                || self.text.get(old.span.start..old.span.end)
+                    != document.text.get(span.start..span.end)
+            {
+                return None;
+            }
+            dependencies.push(Dependency {
+                name: old.name.clone(),
+                span,
+                missing: old.missing,
+            });
+        }
+        let macro_bodies_empty = document.regions.macro_bodies.spans.is_empty();
+        for &index in &self.declarations {
+            let symbol = document.syntax.symbols.get(index)?;
+            if !is_definition(symbol.kind)
+                || symbol.span.start >= document.text.len()
+                || symbol.span.end > document.text.len()
+                || document.text.as_bytes().get(symbol.span.end) == Some(&b'@')
+                || (symbol.kind != SymbolKind::LabelDefinition
+                    && (symbol.scope != document.syntax.root
+                        || (!macro_bodies_empty
+                            && document.regions.macro_bodies.contains_span(symbol.span))))
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            text: Arc::clone(&document.text),
+            document_id: document.id,
+            dependencies,
+            gap: self.gap,
+            source_end: document.text.len(),
+            declarations: self.declarations.clone(),
+            declaration_categories: std::sync::OnceLock::new(),
+        })
     }
 
     fn declaration_categories(&self, document: &Document) -> &[&'static str] {
@@ -291,7 +352,7 @@ pub(super) struct CachedDocument {
 
 #[cfg(target_os = "linux")]
 struct ValidatedRefresh {
-    open: Vec<(String, u64)>,
+    open: HashMap<String, u64>,
     open_paths: Vec<PathBuf>,
     dirs: Vec<(PathBuf, PathBuf)>,
     files: Vec<(PathBuf, DiskStamp)>,
@@ -309,6 +370,34 @@ impl ValidatedRefresh {
                 return false;
             }
         }
+        self.matches_filesystem()
+    }
+
+    /// One open document may have been replaced by a direct edit of the
+    /// revision recorded here. Every other open identity and every dependency
+    /// path or settled disk stamp must still match.
+    fn edited_open<'a>(
+        &self,
+        open: &'a HashMap<String, Document>,
+    ) -> Option<(&'a str, u64, &'a Document)> {
+        if open.len() != self.open.len() {
+            return None;
+        }
+        let mut edited = None;
+        for (uri, document) in open {
+            let &id = self.open.get(uri)?;
+            if document.id == id {
+                continue;
+            }
+            if document.previous_id != Some(id) || edited.is_some() {
+                return None;
+            }
+            edited = Some((uri.as_str(), id, document));
+        }
+        edited
+    }
+
+    fn matches_filesystem(&self) -> bool {
         for (dir, expected) in &self.dirs {
             if fs::canonicalize(dir).ok().as_deref() != Some(expected.as_path()) {
                 return false;
@@ -403,6 +492,7 @@ impl ValidationRecorder {
                 .map(|(uri, doc)| (uri.clone(), doc.id))
                 .collect(),
             open_paths: self.open_paths.into_iter().collect(),
+
             dirs: dirs
                 .dirs
                 .iter()
@@ -485,6 +575,8 @@ pub(super) struct Project {
     incomplete: HashMap<String, Gap>,
     #[cfg(target_os = "linux")]
     validated: Option<ValidatedRefresh>,
+    #[cfg(test)]
+    edit_refreshes: usize,
     citations: citations::Bibliographies,
 }
 
@@ -751,6 +843,79 @@ impl Project {
         FastLookup::NotFound
     }
 
+    #[cfg(target_os = "linux")]
+    fn try_edit_refresh(&mut self, open: &HashMap<String, Document>) -> bool {
+        let Some(validated) = self.validated.as_ref() else {
+            return false;
+        };
+        let Some((edited_uri, old_id, document)) = validated.edited_open(open) else {
+            return false;
+        };
+        if !validated.matches_filesystem() {
+            return false;
+        }
+        let edited_uri = edited_uri.to_owned();
+        if document.is_bibliography() {
+            if let Some(validated) = &mut self.validated {
+                validated.open.insert(edited_uri, document.id);
+            }
+            #[cfg(test)]
+            {
+                self.edit_refreshes += 1;
+            }
+            return true;
+        }
+        let Some(preserved) = document.edit_preserved.as_ref() else {
+            return false;
+        };
+        let Some(canonical) = self.open_keys.get(edited_uri.as_str()).cloned() else {
+            return false;
+        };
+        if self.aliases.get(&canonical).map(String::as_str) != Some(edited_uri.as_str()) {
+            return false;
+        }
+        let Some(analysis) = self.analysis.get(&canonical) else {
+            return false;
+        };
+        if analysis.document_id != old_id {
+            return false;
+        }
+        let old_text = Arc::clone(&analysis.text);
+        let Some(relocated) = analysis.relocated(document, preserved) else {
+            return false;
+        };
+        let Some(edges) = self.edges.get(&canonical) else {
+            return false;
+        };
+        let mut spans: Vec<_> = edges.iter().map(|edge| edge.span).collect();
+        preserved.relocate(&mut spans);
+        for (edge, span) in edges.iter().zip(&spans) {
+            if span.start > span.end
+                || span.end > document.text.len()
+                || !document.text.is_char_boundary(span.start)
+                || !document.text.is_char_boundary(span.end)
+                || old_text.get(edge.span.start..edge.span.end)
+                    != document.text.get(span.start..span.end)
+            {
+                return false;
+            }
+        }
+        if let Some(edges) = self.edges.get_mut(&canonical) {
+            for (edge, span) in edges.iter_mut().zip(spans) {
+                edge.span = span;
+            }
+        }
+        self.analysis.insert(canonical, Arc::new(relocated));
+        if let Some(validated) = &mut self.validated {
+            validated.open.insert(edited_uri, document.id);
+        }
+        #[cfg(test)]
+        {
+            self.edit_refreshes += 1;
+        }
+        true
+    }
+
     pub(super) fn refresh(&mut self, open: &HashMap<String, Document>) {
         #[cfg(target_os = "linux")]
         if self
@@ -758,6 +923,11 @@ impl Project {
             .as_ref()
             .is_some_and(|validated| validated.matches(open))
         {
+            self.previous_edges_same = true;
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.try_edit_refresh(open) {
             self.previous_edges_same = true;
             return;
         }
@@ -1305,6 +1475,7 @@ impl Project {
         json::ranged_array(
             found,
             max_nodes,
+            &|| false,
             |uri, range| [("range", range), ("uri", View::String(uri))],
             prepare,
         )

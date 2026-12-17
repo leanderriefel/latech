@@ -47,6 +47,7 @@ impl SyntaxSnapshot {
             return Some(PreservedSyntax {
                 shifts: Shifts::default(),
                 symbols: true,
+                text_only: true,
             });
         }
         let preserved = self.structure.as_mut().and_then(|structure| {
@@ -66,6 +67,10 @@ pub struct PreservedSyntax {
     shifts: Shifts,
     /// The symbols are also the same, apart from their spans.
     pub symbols: bool,
+    /// Every changed token remained an ordinary text token. Comment or
+    /// whitespace edits can still change raw command operand scanning even
+    /// when the token sequence keeps its shape.
+    pub text_only: bool,
 }
 
 impl PreservedSyntax {
@@ -294,9 +299,10 @@ fn can_reuse_summaries(tokens: &[Token], source: &str, changed: &[usize]) -> boo
 impl Structure {
     // Each mismatch must relex as one token of the same kind. Stop before
     // accepting a changed argument to a command that can consume raw bytes.
-    fn edits(&self, tokens: &[Token], old: &str, new: &str) -> Option<(Shifts, bool)> {
+    fn edits(&self, tokens: &[Token], old: &str, new: &str) -> Option<(Shifts, bool, bool)> {
         let mut changed = Vec::new();
         let mut reuse = !self.reads_raw_operands;
+        let mut text_only = true;
         let mut shifts = Shifts::default();
         let (mut a, mut b) = (0, 0);
         const MAX_PROBES: usize = 256;
@@ -304,7 +310,11 @@ impl Structure {
             let same = common_prefix(&old.as_bytes()[a..], &new.as_bytes()[b..]);
             let diff = a + same;
             if diff == old.len() && b + same == new.len() {
-                return Some((shifts, reuse && can_reuse_summaries(tokens, old, &changed)));
+                return Some((
+                    shifts,
+                    reuse && can_reuse_summaries(tokens, old, &changed),
+                    text_only,
+                ));
             }
             let mut index = tokens.partition_point(|t| t.span.end < diff);
             let mut token = *tokens.get(index)?;
@@ -370,6 +380,9 @@ impl Structure {
             {
                 return None;
             }
+            if token.kind != TokenKind::Text {
+                text_only = false;
+            }
             if reuse {
                 reuse = token.kind != TokenKind::Text
                     || (plain_word(token_text(old, token)) && plain_word(&new[start..end]));
@@ -393,7 +406,7 @@ impl Structure {
         source: &str,
         citations: &mut OnceLock<CitationSyntax>,
     ) -> Option<PreservedSyntax> {
-        let (shifts, symbols) = self.edits(&tree.tokens, old, source)?;
+        let (shifts, symbols, text_only) = self.edits(&tree.tokens, old, source)?;
         let first = shifts
             .0
             .first()
@@ -437,7 +450,11 @@ impl Structure {
         if let Some(first) = first {
             shifts.nodes(&mut tree.nodes, first);
         }
-        let preserved = PreservedSyntax { shifts, symbols };
+        let preserved = PreservedSyntax {
+            shifts,
+            symbols,
+            text_only,
+        };
         if symbols {
             preserved.shifts.summaries(tree, citations);
             return Some(preserved);

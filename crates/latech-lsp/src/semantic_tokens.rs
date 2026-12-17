@@ -10,6 +10,8 @@ use crate::Revision;
 
 pub(super) const DELTA_METHOD: &str = "textDocument/semanticTokens/full/delta";
 
+const CANCELLED: &str = "Document request cancelled";
+
 const MAX_CACHED_RESULTS: usize = 64;
 const MAX_CACHED_VALUES: usize = 8 * 1024 * 1024 / size_of::<u32>();
 // A one-edit delta needs up to 18 nodes beyond its integer values, including
@@ -78,6 +80,9 @@ impl Cache {
         cancelled: &impl Fn() -> bool,
         prepare: impl FnOnce(View<'_>) -> T,
     ) -> Result<T, &'static str> {
+        if cancelled() {
+            return Err(CANCELLED);
+        }
         // The instance changes on reopen or disk reload even when the version matches.
         let identity = Arc::downgrade(&document.semantic_token_identity);
         let previous = previous_result_id.and_then(|id| {
@@ -101,11 +106,14 @@ impl Cache {
                     original[offset..offset + words.len()].copy_from_slice(words);
                 }
             }
-            let mut edit = Edit::between(&original, &data[range.clone()]);
+            if cancelled() {
+                return Err(CANCELLED);
+            }
+            let mut edit = Edit::between(&original, &data[range.clone()], cancelled)?;
             if let Some(edit) = &mut edit {
                 edit.start += range.start;
             }
-            return Ok(Self::delta(&self.snapshots[to].result_id, edit, prepare));
+            return Self::delta(&self.snapshots[to].result_id, edit, cancelled, prepare);
         }
         if let Some(index) = previous
             && index + 1 != current.unwrap_or(self.snapshots.len())
@@ -114,14 +122,18 @@ impl Cache {
         }
         if let Some(index) = current {
             self.restore(index);
+            if cancelled() {
+                return Err(CANCELLED);
+            }
             let current = &self.snapshots[index];
-            return Ok(self.reply(
+            return self.reply(
                 index,
                 &current.result_id,
                 current.data.full(),
                 previous,
+                cancelled,
                 prepare,
-            ));
+            );
         }
 
         let prior = self
@@ -130,14 +142,27 @@ impl Cache {
             .filter(|s| s.document.ptr_eq(&identity))
             .and_then(|_| self.layout.take());
         let (change, layout) = encode(document, cancelled, self.max_output_nodes, prior)?;
+        if cancelled() {
+            return Err(CANCELLED);
+        }
         let adjacent = previous.is_some_and(|index| index + 1 == self.snapshots.len())
             && change.start + change.words.len() + change.suffix <= self.max_result_values;
-        let data = change.apply(self.snapshots.back_mut(), adjacent);
+        let data = change.apply(self.snapshots.back_mut(), adjacent, cancelled)?;
         if data.len() > self.max_result_values {
+            if cancelled() {
+                return Err(CANCELLED);
+            }
             return Ok(prepare(View::Object(&[("data", View::U32Array(&data))])));
         }
         let result_id = self.next_result_id.to_string();
-        let reply = self.reply(self.snapshots.len(), &result_id, &data, previous, prepare);
+        let reply = self.reply(
+            self.snapshots.len(),
+            &result_id,
+            &data,
+            previous,
+            cancelled,
+            prepare,
+        )?;
         self.layout = layout;
         let current = Snapshot {
             document: identity,
@@ -223,13 +248,17 @@ impl Cache {
         id: &str,
         data: &[u32],
         previous: Option<usize>,
+        cancelled: &impl Fn() -> bool,
         prepare: impl FnOnce(View<'_>) -> T,
-    ) -> T {
+    ) -> Result<T, &'static str> {
+        if cancelled() {
+            return Err(CANCELLED);
+        }
         let Some(index) = previous else {
-            return prepare(View::Object(&[
+            return Ok(prepare(View::Object(&[
                 ("data", View::U32Array(data)),
                 ("resultId", View::String(id)),
-            ]));
+            ])));
         };
         let edit = if index == current {
             None
@@ -243,15 +272,27 @@ impl Cache {
                 data: &data[*start..*start + inserted],
             })
         } else {
-            Edit::between(self.snapshots[index].data.full(), data)
+            Edit::between(self.snapshots[index].data.full(), data, cancelled)?
         };
-        Self::delta(id, edit, prepare)
+        Self::delta(id, edit, cancelled, prepare)
     }
 
-    fn delta<T>(id: &str, edit: Option<Edit<'_>>, prepare: impl FnOnce(View<'_>) -> T) -> T {
+    fn delta<T>(
+        id: &str,
+        edit: Option<Edit<'_>>,
+        cancelled: &impl Fn() -> bool,
+        prepare: impl FnOnce(View<'_>) -> T,
+    ) -> Result<T, &'static str> {
+        if cancelled() {
+            return Err(CANCELLED);
+        }
         let id = ("resultId", View::String(id));
-        let delta =
-            |edits: &[View<'_>]| prepare(View::Object(&[("edits", View::Array(edits)), id]));
+        let delta = |edits: &[View<'_>]| {
+            if cancelled() {
+                return Err(CANCELLED);
+            }
+            Ok(prepare(View::Object(&[("edits", View::Array(edits)), id])))
+        };
         let Some(edit) = edit else {
             return delta(&[]);
         };
@@ -271,49 +312,70 @@ struct Edit<'a> {
 }
 
 impl<'a> Edit<'a> {
-    fn between(previous: &[u32], current: &'a [u32]) -> Option<Self> {
-        let start = common_prefix(previous, current);
+    fn between(
+        previous: &[u32],
+        current: &'a [u32],
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Option<Self>, &'static str> {
+        let start = common_prefix_checked(previous, current, cancelled).ok_or(CANCELLED)?;
         let (previous, current) = (&previous[start..], &current[start..]);
         if previous.is_empty() && current.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let suffix = common_suffix(previous, current);
-        Some(Self {
+        let suffix = common_suffix_checked(previous, current, cancelled).ok_or(CANCELLED)?;
+        Ok(Some(Self {
             start,
             delete_count: previous.len() - suffix,
             data: &current[..current.len() - suffix],
-        })
+        }))
     }
 }
 
-fn common_prefix<T: Eq>(a: &[T], b: &[T]) -> usize {
-    let chunks = a
-        .chunks_exact(64)
-        .zip(b.chunks_exact(64))
+fn common_prefix_checked<T: Eq>(a: &[T], b: &[T], cancelled: &impl Fn() -> bool) -> Option<usize> {
+    let mut matched = 0;
+    let mut blocks = 0;
+    while a.len() - matched >= 64 && b.len() - matched >= 64 {
+        if blocks % 64 == 0 && cancelled() {
+            return None;
+        }
+        blocks += 1;
+        if a[matched..matched + 64] == b[matched..matched + 64] {
+            matched += 64;
+        } else {
+            break;
+        }
+    }
+    let tail = a[matched..]
+        .iter()
+        .zip(&b[matched..])
         .take_while(|(a, b)| a == b)
         .count();
-    let start = chunks * 64;
-    start
-        + a[start..]
-            .iter()
-            .zip(&b[start..])
-            .take_while(|(a, b)| a == b)
-            .count()
+    Some(matched + tail)
 }
 
-fn common_suffix<T: Eq>(a: &[T], b: &[T]) -> usize {
-    let chunks = a
-        .rchunks_exact(64)
-        .zip(b.rchunks_exact(64))
-        .take_while(|(a, b)| a == b)
-        .count();
-    let end = chunks * 64;
-    end + a[..a.len() - end]
+fn common_suffix_checked<T: Eq>(a: &[T], b: &[T], cancelled: &impl Fn() -> bool) -> Option<usize> {
+    let mut matched = 0;
+    let mut blocks = 0;
+    while a.len() - matched >= 64 && b.len() - matched >= 64 {
+        if blocks % 64 == 0 && cancelled() {
+            return None;
+        }
+        blocks += 1;
+        let a_start = a.len() - matched - 64;
+        let b_start = b.len() - matched - 64;
+        if a[a_start..a.len() - matched] == b[b_start..b.len() - matched] {
+            matched += 64;
+        } else {
+            break;
+        }
+    }
+    let tail = a[..a.len() - matched]
         .iter()
         .rev()
-        .zip(b[..b.len() - end].iter().rev())
+        .zip(b[..b.len() - matched].iter().rev())
         .take_while(|(a, b)| a == b)
-        .count()
+        .count();
+    Some(matched + tail)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -331,10 +393,24 @@ struct Layout {
 impl Layout {
     // Match source bytes and parser output. Verbatim changes can affect tokens
     // far beyond the edited text. Keep the matched prefix in its original buffer.
-    fn refresh(&mut self, document: &Revision, cancelled: &impl Fn() -> bool) -> (usize, usize) {
+    fn refresh(
+        &mut self,
+        document: &Revision,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<(usize, usize)> {
         let text = &document.text;
-        let prefix = common_prefix(self.text.as_bytes(), text.as_bytes());
-        let suffix = common_suffix(&self.text.as_bytes()[prefix..], &text.as_bytes()[prefix..]);
+        let prefix = common_prefix_checked(self.text.as_bytes(), text.as_bytes(), cancelled)?;
+        if cancelled() {
+            return None;
+        }
+        let suffix = common_suffix_checked(
+            &self.text.as_bytes()[prefix..],
+            &text.as_bytes()[prefix..],
+            cancelled,
+        )?;
+        if cancelled() {
+            return None;
+        }
         let new_base = (text.len() - suffix) as u32;
         let old_base = (self.text.len() - suffix) as u32;
         let raw = document.syntax.tokens.iter();
@@ -363,6 +439,9 @@ impl Layout {
                     && a.end - new_base == b.end - old_base
             })
             .count();
+        if cancelled() {
+            return None;
+        }
         self.tokens.truncate(start);
         // The layout omits plain text. An extra raw token need not grow it.
         for span in spans {
@@ -374,7 +453,7 @@ impl Layout {
         }
         self.text = Arc::clone(text);
         // The first shared token is relative to a possibly different predecessor.
-        (start, matched.saturating_sub(1))
+        Some((start, matched.saturating_sub(1)))
     }
 }
 
@@ -415,9 +494,17 @@ struct Change {
 }
 
 impl Change {
-    fn apply(self, previous: Option<&mut Snapshot>, adjacent: bool) -> Box<[u32]> {
+    fn apply(
+        self,
+        previous: Option<&mut Snapshot>,
+        adjacent: bool,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Box<[u32]>, &'static str> {
+        if cancelled() {
+            return Err(CANCELLED);
+        }
         if self.start + self.suffix == 0 {
-            return self.words.into_boxed_slice();
+            return Ok(self.words.into_boxed_slice());
         }
         let previous = previous.expect("reused token layout");
         let Data::Full(old) = &mut previous.data else {
@@ -426,7 +513,7 @@ impl Change {
         let end = old.len() - self.suffix;
         if adjacent {
             let window = &old[self.start..end];
-            let edit = Edit::between(window, &self.words);
+            let edit = Edit::between(window, &self.words, cancelled)?;
             // When one window is a prefix of the other, repeated words in the
             // suffix can extend the common prefix. Compare full arrays below.
             if window.len() == self.words.len()
@@ -444,14 +531,14 @@ impl Change {
                     replace(&mut data, start, edit.delete_count, edit.data);
                 }
                 previous.data = Data::Undo { len, start, words };
-                return data.into_boxed_slice();
+                return Ok(data.into_boxed_slice());
             }
         }
         let mut data = Vec::with_capacity(self.start + self.words.len() + self.suffix);
         data.extend_from_slice(&old[..self.start]);
         data.extend_from_slice(&self.words);
         data.extend_from_slice(&old[end..]);
-        data.into_boxed_slice()
+        Ok(data.into_boxed_slice())
     }
 }
 
@@ -482,7 +569,7 @@ fn encode(
     let (layout, start, suffix) = if let Some(mut old) = prior.filter(|old| {
         document.text.len() + old.tokens.capacity() * size_of::<SourceToken>() <= MAX_LAYOUT_BYTES
     }) {
-        let (start, suffix) = old.refresh(document, cancelled);
+        let (start, suffix) = old.refresh(document, cancelled).ok_or(CANCELLED)?;
         (old, start, suffix)
     } else {
         let mut spans = Vec::with_capacity(tokens.len());
@@ -497,7 +584,7 @@ fn encode(
         )
     };
     if cancelled() {
-        return Err("Document request cancelled");
+        return Err(CANCELLED);
     }
     let count = layout.tokens.len();
     let prior_start = start.checked_sub(1).map_or(0, |i| layout.tokens[i].start);
@@ -551,7 +638,12 @@ fn encode_spans(
         let end = token.end as usize;
         // Both iterators check cancellation before yielding. Raw spans are
         // ordered, so keep the next line boundary until we reach it.
+        let mut jumped = 0;
         while start >= boundary {
+            if jumped % 256 == 0 && cancelled() {
+                return Err(CANCELLED);
+            }
+            jumped += 1;
             line += 1;
             cursor = boundary;
             boundary = next_line(line);
@@ -752,6 +844,77 @@ mod tests {
         assert_eq!(
             cache.result(&reopened, Some("0"), &|| false, decode),
             Ok(json!({"resultId":"1","data":[0,0,2,0,0]}))
+        );
+    }
+
+    #[test]
+    fn cancellation_during_layout_refresh_and_delta_build_preserves_cache() {
+        let source = "😀\\a\r\n".repeat(200);
+        let mut doc = Document::new(source.clone(), 1);
+        let mut cache = Cache::new(latech_json::OutputLimit::default().max_nodes);
+        let full = cache.result(&doc, None, &|| false, decode).unwrap();
+        let edit = |doc: &mut Document, version, text: &str| {
+            let change = crate::TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: text.into(),
+            };
+            assert!(crate::apply_changes(
+                doc,
+                version,
+                &[change],
+                crate::MAX_DOCUMENT_BYTES
+            ));
+        };
+        edit(&mut doc, 2, &format!("{}extra\r\n", source));
+        let calls = std::cell::Cell::new(0usize);
+        let cancelled = || {
+            let next = calls.get() + 1;
+            calls.set(next);
+            next > 5
+        };
+        assert_eq!(
+            cache.result(&doc, Some("0"), &cancelled, decode),
+            Err("Document request cancelled")
+        );
+        let delta = cache.result(&doc, Some("0"), &|| false, decode).unwrap();
+        assert!(delta.get("edits").is_some());
+
+        let mut baseline = Document::new(source, 1);
+        let mut reference = Cache::new(latech_json::OutputLimit::default().max_nodes);
+        assert_eq!(
+            reference
+                .result(&baseline, None, &|| false, decode)
+                .unwrap(),
+            full
+        );
+        let edited_source = format!("{}extra\r\n", baseline.text);
+        assert!(crate::apply_changes(
+            &mut baseline,
+            2,
+            &[crate::TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: edited_source,
+            }],
+            crate::MAX_DOCUMENT_BYTES
+        ));
+        assert_eq!(
+            reference
+                .result(&baseline, Some("0"), &|| false, decode)
+                .unwrap(),
+            delta
+        );
+
+        assert_eq!(
+            cache.result(&doc, Some("1"), &|| true, decode),
+            Err("Document request cancelled")
+        );
+        let cached = cache.result(&doc, Some("1"), &|| false, decode).unwrap();
+        assert_eq!(cached.get("resultId").and_then(Value::as_str), Some("1"));
+        assert_eq!(
+            cache.result(&doc, Some("1"), &|| false, decode).unwrap(),
+            cached
         );
     }
 }

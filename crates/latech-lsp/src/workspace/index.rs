@@ -82,6 +82,9 @@ impl IndexedFile {
                 }
                 let next = text.floor_char_boundary(offset.min(previous + RANGE_CHUNK_BYTES));
                 for (relative, ch) in text[previous..next].char_indices() {
+                    if relative & 0x3ff == 0 && search.cancelled() {
+                        return None;
+                    }
                     if ch == '\n'
                         || (ch == '\r'
                             && text.as_bytes().get(previous + relative + 1) != Some(&b'\n'))

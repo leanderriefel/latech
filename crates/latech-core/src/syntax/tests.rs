@@ -124,6 +124,30 @@ fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
 }
 
 #[test]
+fn preserved_syntax_distinguishes_text_only_edits() {
+    let mut text = super::SyntaxSnapshot::new("\\input foo \\label{a}".into());
+    let preserved = text
+        .reparse("\\input bar \\label{a}".into())
+        .expect("dependent text edit preserves structure");
+    assert!(preserved.symbols);
+    assert!(preserved.text_only);
+
+    let mut comment = super::SyntaxSnapshot::new("% old\n\\label{a}".into());
+    let preserved = comment
+        .reparse("% next\n\\label{a}".into())
+        .expect("comment edit preserves structure");
+    assert!(preserved.symbols);
+    assert!(!preserved.text_only);
+
+    let mut whitespace = super::SyntaxSnapshot::new("word \n\\label{a}".into());
+    let preserved = whitespace
+        .reparse("word  \\label{a}".into())
+        .expect("whitespace edit preserves structure");
+    assert!(preserved.symbols);
+    assert!(!preserved.text_only);
+}
+
+#[test]
 fn edits_preserve_structure_and_refresh_meanings() {
     let source = r"\newcommand{\foo}[1]{#1}\begin{document}
 % Hello

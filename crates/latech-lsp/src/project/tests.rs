@@ -423,3 +423,318 @@ fn cached_disk_dependencies_reflect_rapid_overwrites_and_shadowing() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn partial_edit(
+    document: &mut Document,
+    version: i32,
+    start: usize,
+    end: usize,
+    text: &str,
+) -> bool {
+    let range = Range::new(
+        document.position(start).unwrap(),
+        document.position(end).unwrap(),
+    );
+    let change = TextDocumentContentChangeEvent {
+        range: Some(range),
+        range_length: None,
+        text: text.into(),
+    };
+    apply_changes(document, version, &[change], MAX_DOCUMENT_BYTES)
+}
+
+fn assert_incremental_project_matches_fresh(
+    open: &HashMap<String, Document>,
+    incremental: &Project,
+) {
+    let fresh = {
+        let mut project = Project::default();
+        project.refresh(open);
+        project.refresh_citations(open);
+        project
+    };
+    let mut uris: Vec<_> = open.keys().collect();
+    uris.sort();
+    for uri in uris {
+        let document = &open[uri];
+        assert_eq!(
+            raw_diagnostics(document, uri, open, incremental),
+            raw_diagnostics(document, uri, open, &fresh),
+            "diagnostics in {uri}"
+        );
+        let key = incremental.key_for(uri);
+        assert_eq!(
+            incremental.document_links(document, uri),
+            fresh.document_links(document, &key),
+            "links in {uri}"
+        );
+        for needle in ["\\ref{shared}", "\\shared", "\\foo", "\\label{shared}"] {
+            let Some(offset) = document.text.find(needle) else {
+                continue;
+            };
+            let offset = offset
+                + needle
+                    .len()
+                    .min(needle.rfind('}').map_or(needle.len(), |i| i));
+            let position = document.position(offset.min(document.text.len())).unwrap();
+            assert_eq!(
+                incremental.definition(open, &key, position),
+                fresh.definition(open, &key, position),
+                "definition for {needle} in {uri}"
+            );
+            assert_eq!(
+                incremental.prepare_rename(open, &key, position),
+                fresh.prepare_rename(open, &key, position),
+                "rename for {needle} in {uri}"
+            );
+            assert_eq!(
+                incremental.hover_definition(open, &key, document.symbol_at(offset).unwrap_or(0)),
+                fresh.hover_definition(open, &key, document.symbol_at(offset).unwrap_or(0)),
+                "hover for {needle} in {uri}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incremental_project_edits_match_fresh_and_fall_back_for_dependency_changes() {
+    let dir = std::env::temp_dir().join(format!(
+        "latech-lsp-incremental-project-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let uri = |name: &str| output_uri(&dir.join(name));
+    let (main, part, bib) = (uri("main.tex"), uri("part.tex"), uri("refs.bib"));
+    let main_text = "\\newcommand{\\foo}[1]{#1}\n\\input{part}\nIntro \\foo{one} \\ref{shared}\\label{shared}\n\\bibliography{refs}\n";
+    let part_text = "\\section{Part} shared text\n";
+    let bib_text = "@book{shared,}\n";
+    fs::write(dir.join("main.tex"), main_text).unwrap();
+    fs::write(dir.join("part.tex"), part_text).unwrap();
+    fs::write(dir.join("refs.bib"), bib_text).unwrap();
+    let mut open = HashMap::from([
+        (main.clone(), Document::new(main_text.into(), 1)),
+        (part.clone(), Document::new(part_text.into(), 1)),
+        (
+            bib.clone(),
+            Document::with_language(bib_text.into(), 1, true, Arc::new(())),
+        ),
+    ]);
+    let mut project = Project::default();
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    assert_incremental_project_matches_fresh(&open, &project);
+
+    let start = open[&main].text.find("Intro").unwrap();
+    assert!(partial_edit(
+        open.get_mut(&main).unwrap(),
+        2,
+        start,
+        start + "Intro".len(),
+        "Introx"
+    ));
+    assert!(open[&main].edit_preserved.is_some());
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    assert_eq!(
+        project.edit_refreshes, 1,
+        "plain prose edit reuses project analysis"
+    );
+    assert_incremental_project_matches_fresh(&open, &project);
+
+    let start = open[&part].text.find("shared text").unwrap();
+    assert!(partial_edit(
+        open.get_mut(&part).unwrap(),
+        2,
+        start,
+        start + 4,
+        "β"
+    ));
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    assert_eq!(
+        project.edit_refreshes, 2,
+        "plain Unicode edit reuses project analysis"
+    );
+    assert_incremental_project_matches_fresh(&open, &project);
+
+    let start = open[&bib].text.find("shared").unwrap();
+    assert!(partial_edit(
+        open.get_mut(&bib).unwrap(),
+        2,
+        start,
+        start + "shared".len(),
+        "shared2"
+    ));
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    assert_eq!(
+        project.edit_refreshes, 3,
+        "bibliography edit reuses the graph"
+    );
+    assert_incremental_project_matches_fresh(&open, &project);
+
+    let start = open[&main].text.find("{part}").unwrap() + 1;
+    assert!(partial_edit(
+        open.get_mut(&main).unwrap(),
+        3,
+        start,
+        start + "part".len(),
+        "missing"
+    ));
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    assert_eq!(
+        project.edit_refreshes, 3,
+        "dependency spelling change falls back"
+    );
+    assert_incremental_project_matches_fresh(&open, &project);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn randomized_partial_edits_match_fresh_project_analysis() {
+    let dir =
+        std::env::temp_dir().join(format!("latech-lsp-random-project-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let uri = |name: &str| output_uri(&dir.join(name));
+    let (main, part) = (uri("main.tex"), uri("part.tex"));
+    let sources = [
+        "\\newcommand{\\foo}[1]{#1}\n\\input{part}\nIntro alpha \\foo{one} \\ref{shared}\\label{shared}\n",
+        "\\section{Part} shared β text\n\\label{shared}\n",
+    ];
+    fs::write(dir.join("main.tex"), sources[0]).unwrap();
+    fs::write(dir.join("part.tex"), sources[1]).unwrap();
+    let mut open = HashMap::from([
+        (main.clone(), Document::new(sources[0].into(), 1)),
+        (part.clone(), Document::new(sources[1].into(), 1)),
+    ]);
+    let mut project = Project::default();
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut pick = |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % limit as u64) as usize
+    };
+    let fragments = [
+        "",
+        " ",
+        "x",
+        "β",
+        "😀",
+        "\r\n",
+        "\n",
+        ",",
+        "{x}",
+        "\\input{part}",
+        "% comment",
+    ];
+    let mut versions = [1i32, 1i32];
+    let mut reused = 0;
+    for _ in 0..120 {
+        let doc_index = pick(2);
+        let target = if doc_index == 0 { &main } else { &part };
+        let document = open.get_mut(target).unwrap();
+        let offsets: Vec<_> = document
+            .text
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(document.text.len()))
+            .filter(|&index| {
+                document.text.as_bytes().get(index) != Some(&b'\n')
+                    || index == 0
+                    || document.text.as_bytes()[index - 1] != b'\r'
+            })
+            .collect();
+        let a = pick(offsets.len());
+        let b = (a + pick(4) + 1).min(offsets.len() - 1);
+        let (start, end) = (offsets[a.min(b)], offsets[a.max(b)]);
+        if end - start > 80 {
+            continue;
+        }
+        versions[doc_index] += 1;
+        let version = versions[doc_index];
+        let fragment = fragments[pick(fragments.len())];
+        assert!(partial_edit(document, version, start, end, fragment));
+        project.refresh(&open);
+        project.refresh_citations(&open);
+        reused = project.edit_refreshes;
+        assert_incremental_project_matches_fresh(&open, &project);
+    }
+    assert!(reused > 0, "random edits exercised incremental reuse");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn incremental_project_refresh_falls_back_when_disk_dependencies_change() {
+    let dir = std::env::temp_dir().join(format!(
+        "latech-lsp-incremental-disk-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let root_path = dir.join("main.tex");
+    let dep_path = dir.join("dep.tex");
+    fs::write(&root_path, "\\input{dep}\nIntro \\target\n").unwrap();
+    fs::write(&dep_path, "\\def\\target{ok}\n").unwrap();
+    std::thread::sleep(Duration::from_millis(70));
+    let root_uri = output_uri(&root_path);
+    let mut open = HashMap::from([(
+        root_uri.clone(),
+        Document::new("\\input{dep}\nIntro \\target\n".into(), 1),
+    )]);
+    let mut project = Project::default();
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    let resolve = |project: &Project, open: &HashMap<String, Document>| {
+        let document = &open[&root_uri];
+        let offset = document.text.find("\\target").unwrap() + 1;
+        project.definition(
+            open,
+            &project.key_for(&root_uri),
+            document.position(offset).unwrap(),
+        )
+    };
+    assert!(!resolve(&project, &open).is_null());
+
+    let start = open[&root_uri].text.find("Intro").unwrap();
+    assert!(partial_edit(
+        open.get_mut(&root_uri).unwrap(),
+        2,
+        start,
+        start + "Intro".len(),
+        "Introx"
+    ));
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    assert_eq!(project.edit_refreshes, 1);
+    assert!(!resolve(&project, &open).is_null());
+
+    fs::remove_file(&dep_path).unwrap();
+    let start = open[&root_uri].text.find("Introx").unwrap();
+    assert!(partial_edit(
+        open.get_mut(&root_uri).unwrap(),
+        3,
+        start,
+        start + "Introx".len(),
+        "Introx"
+    ));
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    assert_eq!(
+        project.edit_refreshes, 1,
+        "missing disk dependency forces refresh"
+    );
+    assert!(matches!(
+        project.incomplete.get(&root_uri),
+        Some(Gap::Inputs)
+    ));
+    assert!(resolve(&project, &open).is_null());
+    assert_incremental_project_matches_fresh(&open, &project);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1744,8 +1744,23 @@ impl DiskStamp {
 
 static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 
+struct EditedDocument {
+    id: u64,
+    revision: Revision,
+    regions: SyntaxRegions,
+    window: Window,
+    has_documentclass: bool,
+    compiler_candidate: bool,
+}
+
 struct Document {
     id: u64,
+    /// The revision this document was edited from, when the edit kept the
+    /// shared syntax snapshot alive.
+    previous_id: Option<u64>,
+    /// Token-boundary-preserving span map from the previous revision, kept
+    /// only while the edit also preserves the document-level analysis flags.
+    edit_preserved: Option<PreservedSyntax>,
     revision: Option<Arc<Revision>>,
     regions: SyntaxRegions,
     has_documentclass: bool,
@@ -1789,7 +1804,7 @@ impl Document {
         version: i32,
         bibliography: bool,
         semantic_token_identity: Arc<()>,
-        edited: Option<(Revision, SyntaxRegions, Window)>,
+        edited: Option<EditedDocument>,
     ) -> Self {
         let text: Arc<str> = text.into();
         let bibliography_overlay = bibliography.then(|| Rc::from(text.as_ref()));
@@ -1798,27 +1813,71 @@ impl Document {
         } else {
             Arc::clone(&text)
         };
-        let (syntax, regions, (line_starts, ascii_lines)) =
-            if let Some((old, mut regions, window)) = edited {
-                let mut syntax = old.syntax;
-                if let Some(preserved) = syntax.reparse(source) {
-                    regions.relocate(&syntax, &preserved);
-                } else {
-                    regions = SyntaxRegions::new(&syntax);
-                }
-                let mut lines = (old.line_starts, old.ascii_lines);
-                window.update_lines(&mut lines.0, &mut lines.1, &text);
-                (syntax, regions, lines)
+        let (
+            syntax,
+            regions,
+            (line_starts, ascii_lines),
+            previous_id,
+            edit_preserved,
+            has_documentclass,
+            compiler_candidate,
+        ) = if let Some(EditedDocument {
+            id,
+            revision: old,
+            mut regions,
+            window,
+            has_documentclass: old_has_documentclass,
+            compiler_candidate: old_compiler_candidate,
+        }) = edited
+        {
+            let mut syntax = old.syntax;
+            let preserved = syntax.reparse(source);
+            if let Some(preserved) = &preserved {
+                regions.relocate(&syntax, preserved);
             } else {
-                let syntax = SyntaxSnapshot::new(source);
-                let regions = SyntaxRegions::new(&syntax);
-                (syntax, regions, line_starts(&text))
+                regions = SyntaxRegions::new(&syntax);
+            }
+            let mut lines = (old.line_starts, old.ascii_lines);
+            window.update_lines(&mut lines.0, &mut lines.1, &text);
+            let has_documentclass = text.contains("\\documentclass");
+            let flags_preserved = old_has_documentclass == has_documentclass
+                && preserved.as_ref().is_some_and(|p| p.symbols);
+            let compiler_candidate = if flags_preserved {
+                old_compiler_candidate
+            } else {
+                has_documentclass && project::literal_article_candidate(&text, &syntax)
             };
-        let has_documentclass = text.contains("\\documentclass");
-        let compiler_candidate =
-            has_documentclass && project::literal_article_candidate(&text, &syntax);
+            let edit_preserved = preserved
+                .filter(|p| p.symbols && p.text_only && old_has_documentclass == has_documentclass);
+            (
+                syntax,
+                regions,
+                lines,
+                Some(id),
+                edit_preserved,
+                has_documentclass,
+                compiler_candidate,
+            )
+        } else {
+            let syntax = SyntaxSnapshot::new(source);
+            let regions = SyntaxRegions::new(&syntax);
+            let has_documentclass = text.contains("\\documentclass");
+            let compiler_candidate =
+                has_documentclass && project::literal_article_candidate(&text, &syntax);
+            (
+                syntax,
+                regions,
+                line_starts(&text),
+                None,
+                None,
+                has_documentclass,
+                compiler_candidate,
+            )
+        };
         Self {
             id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
+            previous_id,
+            edit_preserved,
             revision: Some(Arc::new(Revision {
                 current: Mutex::new(true),
                 text,
@@ -2181,13 +2240,23 @@ fn apply_changes(
     }
     let bibliography = document.is_bibliography();
     let semantic_token_identity = Arc::clone(&document.semantic_token_identity);
+    let id = document.id;
+    let has_documentclass = document.has_documentclass;
+    let compiler_candidate = document.compiler_candidate;
     let mut edited = None;
     if let Some(old_revision) = document.revision.take() {
         *old_revision.current.lock().expect("document revision") = false;
         let regions = std::mem::take(&mut document.regions);
         edited = Arc::try_unwrap(old_revision)
             .ok()
-            .map(|old| (old, regions, window));
+            .map(|revision| EditedDocument {
+                id,
+                revision,
+                regions,
+                window,
+                has_documentclass,
+                compiler_candidate,
+            });
     }
     *document = Document::build(
         candidate,
@@ -3165,6 +3234,7 @@ fn document_symbols<R>(
     json::ranged_array(
         symbols,
         max_nodes,
+        cancelled,
         |&(kind, name), range| {
             [
                 ("kind", View::U32(kind.into())),
@@ -3193,6 +3263,9 @@ fn selection_ranges(
         let offset = document.offset(position)?;
         let mut node = document.syntax.root;
         loop {
+            if cancelled() {
+                return None;
+            }
             let children = &nodes[node].children;
             let index = children.partition_point(|&child| nodes[child].span.end <= offset);
             let Some(&next) = children.get(index) else {
@@ -3209,6 +3282,9 @@ fn selection_ranges(
             && index != document.syntax.root
             && ranges.len() < MAX_SELECTION_RANGES
         {
+            if cancelled() {
+                return None;
+            }
             let node = document.syntax.nodes.get(index)?;
             let range = document.range(node.span)?;
             if ranges.last() != Some(&range) {
@@ -3224,6 +3300,9 @@ fn selection_ranges(
         }
         let mut parent: Option<Value> = None;
         for range in ranges.into_iter().rev() {
+            if cancelled() {
+                return None;
+            }
             parent = Some(match parent {
                 Some(parent) => {
                     Value::object([("range".into(), range.to_json()), ("parent".into(), parent)])
@@ -3233,6 +3312,9 @@ fn selection_ranges(
             });
         }
         selections.push(parent?);
+    }
+    if cancelled() {
+        return None;
     }
     Some(Value::Array(selections))
 }
@@ -3311,6 +3393,9 @@ fn folding_ranges<R>(
     }
     folds.sort_unstable();
     folds.dedup();
+    if cancelled() {
+        return prepare(View::Value(&Value::Null));
+    }
     let mut fields = Vec::with_capacity(folds.len() * 3);
     let mut ends = Vec::with_capacity(folds.len());
     for (start, end, kind) in folds.into_iter().take_while(|_| !cancelled()) {
@@ -3322,10 +3407,18 @@ fn folding_ranges<R>(
         ends.push(fields.len());
     }
     let mut cursor = 0;
-    let objects: Vec<_> = ends
-        .into_iter()
-        .map(|end| View::Object(&fields[std::mem::replace(&mut cursor, end)..end]))
-        .collect();
+    let mut objects = Vec::with_capacity(ends.len());
+    for end in ends {
+        if cancelled() {
+            return prepare(View::Value(&Value::Null));
+        }
+        objects.push(View::Object(
+            &fields[std::mem::replace(&mut cursor, end)..end],
+        ));
+    }
+    if cancelled() {
+        return prepare(View::Value(&Value::Null));
+    }
     prepare(View::Array(&objects))
 }
 
@@ -3948,6 +4041,53 @@ mod tests {
             assert_eq!(item.get("name").unwrap().as_str(), Some(name));
             assert_eq!(item.get("range"), Some(&range.to_json()));
             assert_eq!(item.get("selectionRange"), item.get("range"));
+        }
+    }
+
+    #[test]
+    fn preemptive_cancellation_stops_symbol_fold_and_selection_builders() {
+        let source = format!(
+            "{}\n{}",
+            "\\label{a}\\section{s}\n".repeat(80),
+            "\\begin{quote}\n".repeat(80)
+        );
+        let doc = Document::new(source, 1);
+        let max_nodes = latech_json::OutputLimit::default().max_nodes;
+        let encode = |view: View<'_>| view.serialize(Default::default()).unwrap();
+        let cancelled_after = |limit: usize| {
+            let calls = std::cell::Cell::new(0usize);
+            move || {
+                let next = calls.get() + 1;
+                calls.set(next);
+                next > limit
+            }
+        };
+        let symbols = document_symbols(&doc, &|| false, max_nodes, encode);
+        assert!(!symbols.is_empty() && symbols != b"[]");
+        for limit in [0, 1, 2, 8] {
+            assert_eq!(
+                document_symbols(&doc, &cancelled_after(limit), max_nodes, encode),
+                b"[]"
+            );
+        }
+        let folds = folding_ranges(&doc, &|| false, encode);
+        assert!(!folds.is_empty() && folds != b"null");
+        for limit in [0, 1, 2, 8] {
+            assert_eq!(
+                folding_ranges(&doc, &cancelled_after(limit), encode),
+                b"null"
+            );
+        }
+        let positions = (0..40)
+            .map(|line| Position::new(line % 80, 1))
+            .collect::<Vec<_>>();
+        let selections = selection_ranges(&doc, &positions, &|| false).unwrap();
+        assert!(selections.as_array().is_some_and(|items| items.len() == 40));
+        for limit in [0, 1, 2, 8] {
+            assert_eq!(
+                selection_ranges(&doc, &positions, &cancelled_after(limit)),
+                None
+            );
         }
     }
 
