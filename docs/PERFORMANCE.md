@@ -6,6 +6,29 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Macro argument streaming and delimited-slice capture on 2026-12-17
+
+Argument replay now yields the first token directly, and delimited argument
+collection captures the inner token slice without rescanning or shifting
+tokens. The accepted change is `0237693`, merged as `be21a8d`.
+
+Pinned alternating release pairs against frozen `d823e2b` measured median user
+cycles per raw token: delimited 230.01→176.74 (-21.52%, 7/7), deep nesting
+146.87→128.22 (-12.72%, 7/7), nine arguments 312.22→281.54 (-9.09%, 7/7),
+mixed macros 447.12→429.47 (-3.84%, 6/7), primitive 269.21→259.11 (-3.58%,
+7/7), fresh kernel 206.00→193.07 (-6.84%, 5/5), rain-gauge 222.48→210.19
+(-5.69%, 7/7), research-paper 200.19→187.88 (-8.31%, 7/7) and
+charging-slides 211.02→201.24 (-5.32%, 7/7). Fresh-kernel CPU median fell
+30.88→29.39 s. Separate warm repeats confirmed wall reductions of 7.78%
+(rain-gauge) and 3.71% (charging-slides). Token-register replay regressed
+1.43–2.35%; peak RSS stayed within 40 KiB across synthetic workloads.
+All 10,365 differential executions matched (diagnostics, origins, traces,
+budgets, cancellation), all three PDFs and nine rendered pages matched, and
+fixed-clock kernel payload SHA-256 `d154fe2e…` matched. Formatting, strict
+Clippy, 223 workspace tests and release/WASM builds passed. Remaining limiter:
+`next_raw` at 37.69% of kernel samples and expansion provenance at 35.79% of
+mixed macro execution.
+
 ## TeX alignment cells and math-list allocation on 2026-12-17
 
 TeX alignment finishing now reuses naturally fitting cells when contents
