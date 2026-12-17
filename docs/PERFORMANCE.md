@@ -6,6 +6,25 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## LSP ordered-edit UTF-16 reuse on 2026-12-17
+
+LSP now reuses UTF-16 offsets across ordered edits in one change batch while
+preserving atomic validation, CRLF handling and replacement semantics. The
+accepted change is `88e7ed1`, merged as `ab74ef5`.
+
+Eleven alternating pinned release pairs measured first-edit-to-diagnostics:
+mixed 68 descending edits 35.34→14.53 ms (11/11), 68 ascending edits
+35.57→14.46 ms (11/11), citation project 21.66→9.21 ms (11/11), amsmath.sty
+12.34→4.92 ms (11/11) and latex.ltx 102.57→43.86 ms (11/11); single-edit was
+15.75→14.46 ms (13/17, mostly overlapping). Large ordered batches improved
+57–63%; open/unrelated request timing overlaps. All 3,510 timed bodies and
+5,012 differential frames matched exactly (combined response-row SHA-256
+`87590ab0…`); 243 workspace tests, formatting, strict Clippy, release builds,
+7/7 LSP frontend contracts, smoke and conformance/verifier passed. A syntax-
+node reuse experiment that slowed cold opens was discarded. Remaining limiter
+is syntax reparsing/tree/symbol/citation analysis; JSON emission and teardown
+dominate repeated full semantic responses.
+
 ## TeX PDF literal operands and special payload allocation on 2026-12-17
 
 TeX PDF literal parsing now handles short decimals directly and special
