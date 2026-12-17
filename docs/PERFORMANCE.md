@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## PDF font metadata and object-offset emission on 2026-12-17
+
+PDF font metadata, ToUnicode CMaps, width/encoding tables, stream assembly and
+object/xref offsets are now written directly. The accepted change is `ff0d0ce`,
+merged as `19c0074`.
+
+Five alternating pinned pairs measured CPU medians: 36-font metadata
+627.69→438.15 µs (5/5; wall 636.24→455.51 µs; allocations 1,877→583),
+research-paper font metadata 211.81→129.48 µs (5/5), thermal-ring
+303.15→197.82 µs (5/5), charging-slides 124.22→76.18 µs (4/5), math/symbols
+132.14→91.69 µs (5/5), packed object assembly 90.13→52.62 µs (5/5) and classic
+finalization 232.75→152.77 µs (5/5). Full-build improvement was inconclusive:
+across 15 pinned 36-font pairs median paired CPU fell 0.85% while elapsed time
+rose 2.7%; compression still consumed 12.07 ms of 13.43 ms serialization CPU,
+and resource dictionary construction (~6 µs) was unchanged. All 11 PDFs and
+nine AUX files matched across 2,993 objects, 231 streams and 21 rendered pages;
+formatting, strict Clippy, 262 workspace tests, native/WASM builds and smoke/
+local conformance passed. CFF coverage used name-keyed Latin Modern (no
+CID-keyed CJK font available).
+
 ## DEFLATE short-match specialization and 32-bit flushing on 2026-12-17
 
 The DEFLATE encoder now specializes short-stream matching, filters two-byte
