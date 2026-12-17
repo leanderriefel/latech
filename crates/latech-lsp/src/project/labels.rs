@@ -136,9 +136,9 @@ impl Project {
             })
             .collect();
         if incomplete {
-            json!({"isIncomplete": true, "items": items})
+            completion_list(items, true)
         } else {
-            json!(items)
+            Value::Array(items)
         }
     }
 }

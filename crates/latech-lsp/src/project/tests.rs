@@ -1,0 +1,116 @@
+use super::*;
+
+fn labels(items: &Value) -> Vec<&str> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.get("label").unwrap().as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn command_completion_at_token_end_respects_nested_scope() {
+    let source = "\\def\\sampleRoot{}\n{\\def\\sampleInner{}\n😀 \\sample}\n😀 \\sample";
+    let document = Document::new(source.into(), 1);
+    let at = |line| {
+        let offset = document.offset(Position::new(line, 10)).unwrap();
+        super::super::completion(&document, offset, |_, _, _, _| {})
+    };
+    let inside = at(2);
+    assert_eq!(labels(&inside), [r"\sampleInner", r"\sampleRoot"]);
+    assert_eq!(labels(&at(3)), [r"\sampleRoot"]);
+    assert_eq!(
+        inside
+            .get_index(0)
+            .unwrap()
+            .get("textEdit")
+            .unwrap()
+            .get("range"),
+        Some(&Range::new(Position::new(2, 3), Position::new(2, 10)).to_json())
+    );
+}
+
+#[test]
+fn citation_duplicates_and_prefixes_follow_the_active_case_rules() {
+    let directory = std::env::current_dir().unwrap();
+    let uri = output_uri(&directory.join("paper.tex"));
+    let bib = output_uri(&directory.join("works.bib"));
+    let text = "@book{Zed,}\n@book{alpha,}\n@book{ALPHA,}\n@book{Zed,}\n@book{alpha,}\n@book{Alps,}\n@book{Algae,}";
+    let mut open = HashMap::from([(
+        bib.clone(),
+        Document::with_language(text.into(), 1, true, Arc::new(())),
+    )]);
+    let mut project = Project::default();
+    for (resource, expected_duplicates, expected_labels) in [
+        (
+            r"\bibliography{works}",
+            vec![(2, 1), (4, 1), (3, 0)],
+            vec!["Algae", "Alps"],
+        ),
+        (
+            r"\addbibresource{works.bib}",
+            vec![(3, 0), (4, 1)],
+            vec!["ALPHA"],
+        ),
+    ] {
+        open.insert(
+            uri.clone(),
+            Document::new(format!("{resource}\n😀 \\cite{{AL}}"), 1),
+        );
+        project.refresh(&open);
+        project.refresh_citations(&open);
+        let issues = project.citation_diagnostics(&bib, &open[&bib]);
+        let duplicates: Vec<_> = issues
+            .iter()
+            .map(|issue| {
+                let first = &issue.related_information.as_ref().unwrap()[0].location;
+                (issue.range.start.line, first.range.start.line)
+            })
+            .collect();
+        assert_eq!(duplicates, expected_duplicates);
+        let response = project
+            .citation_request(
+                &open,
+                &uri,
+                Position::new(1, 11),
+                "textDocument/completion",
+                &Value::Null,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(labels(response.get("items").unwrap()), expected_labels);
+        assert_eq!(response.get("isIncomplete"), Some(&Value::Bool(false)));
+    }
+}
+
+#[test]
+fn valid_citations_do_not_consume_the_diagnostic_limit() {
+    let directory = std::env::current_dir().unwrap();
+    let uri = output_uri(&directory.join("paper.tex"));
+    let bib = output_uri(&directory.join("works.bib"));
+    let source = format!(
+        "\\bibliography{{works}}\n{}😀 \\cite{{Valid,valid,missing}}",
+        "\\cite{Valid}\n".repeat(150)
+    );
+    let open = HashMap::from([
+        (uri.clone(), Document::new(source, 1)),
+        (
+            bib,
+            Document::with_language("@book{Valid,}".into(), 1, true, Arc::new(())),
+        ),
+    ]);
+    let mut project = Project::default();
+    project.refresh(&open);
+    project.refresh_citations(&open);
+    let issues = project.citation_diagnostics(&uri, &open[&uri]);
+    assert_eq!(issues.len(), 2);
+    assert_eq!(
+        issues[0].range,
+        Range::new(Position::new(151, 15), Position::new(151, 20))
+    );
+    assert_eq!(
+        issues[1].range,
+        Range::new(Position::new(151, 21), Position::new(151, 28))
+    );
+}

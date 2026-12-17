@@ -152,7 +152,7 @@ impl Catalog {
                 continue;
             };
             let lookup = if *classic { folded.as_str() } else { key };
-            for &index in database.keys(*classic).get(lookup).into_iter().flatten() {
+            for index in database.keys(*classic).matching(lookup) {
                 if found.len() == MAX_RELATED {
                     return found;
                 }

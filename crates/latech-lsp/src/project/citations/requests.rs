@@ -136,7 +136,7 @@ impl Definition {
             Self::Inline(uri, span) => Some(bibliography.sources.get(uri)?.slice(*span)),
             Self::Database(uri, span) => {
                 let database = bibliography.databases.get(uri)?;
-                Some(&database.entry(*span)?.spelling)
+                Some(database.spelling(*span))
             }
         }
     }
@@ -152,7 +152,7 @@ impl Bibliographies {
             let entry = database.entry_at(position)?;
             return Some(Site::Declaration(
                 Definition::Database(uri, entry.span),
-                &entry.spelling,
+                database.spelling(entry.span),
             ));
         }
         let source = self.sources.get(&uri)?;
@@ -192,7 +192,7 @@ impl Bibliographies {
                 let unique = if self.memberships.contains_key(&identity) {
                     matches!(self.bind(&identity, key), Binding::Unique(_))
                 } else {
-                    database.keys(false).get(key)?.len() == 1
+                    database.keys(false).matching(key).take(2).count() == 1
                 };
                 if !unique {
                     return None;
@@ -303,7 +303,7 @@ impl Bibliographies {
             }
             items.push(item);
         }
-        json!({"isIncomplete": incomplete, "items": items})
+        completion_list(items, incomplete)
     }
 
     fn completion_keys(&self, uri: &str, prefix: &str) -> (BTreeSet<String>, bool) {
@@ -335,18 +335,12 @@ impl Bibliographies {
                 } else {
                     prefix
                 };
-                for (_, entries) in database
-                    .keys(*classic)
-                    .range(lookup.to_owned()..)
-                    .take_while(|(key, _)| key.starts_with(lookup))
-                {
-                    for &index in entries {
-                        examined += 1;
-                        if examined > MAX_COMPLETION_CANDIDATES {
-                            return (names, true);
-                        }
-                        names.insert(database.entries[index].spelling.clone());
+                for index in database.keys(*classic).prefix(lookup) {
+                    examined += 1;
+                    if examined > MAX_COMPLETION_CANDIDATES {
+                        return (names, true);
                     }
+                    names.insert(database.spelling(database.entries[index].span).to_owned());
                 }
             }
         }
@@ -464,59 +458,61 @@ impl Bibliographies {
                 }
             }
         }
-        for span in citation_keys(&source.analysis, true) {
-            let spelling = source.slice(span);
-            let Some(range) = source.range(span) else {
-                continue;
-            };
-            let issue = match self.bind(&uri, spelling) {
-                Binding::Missing => Some(diagnostic(
-                    range,
-                    "BIB002",
-                    DiagnosticSeverity::WARNING,
-                    format!("Unresolved citation key {spelling:?}"),
-                )),
-                Binding::Ambiguous(definitions) => {
-                    let mut issue = diagnostic(
-                        range,
-                        "BIB003",
-                        DiagnosticSeverity::WARNING,
-                        format!("Ambiguous citation key {spelling:?}"),
-                    );
-                    issue.related_information = Some(
-                        definitions
-                            .iter()
-                            .filter_map(|definition| {
-                                Some(DiagnosticRelatedInformation {
-                                    location: definition.location(self, project)?,
-                                    message: "Citation key definition".into(),
-                                })
-                            })
-                            .collect(),
-                    );
-                    Some(issue)
-                }
-                Binding::Unique(definition) => definition
-                    .spelling(self)
-                    .filter(|key| *key != spelling)
-                    .map(|key| {
-                        diagnostic(
-                            range,
-                            "BIB004",
-                            DiagnosticSeverity::INFORMATION,
-                            format!("Bibliography spells this key {key:?}"),
-                        )
-                    }),
-                Binding::Unknown => None,
-            };
-            if let Some(issue) = issue {
-                issues.push(issue);
-                if issues.len() == MAX_DIAGNOSTICS {
-                    break;
-                }
-            }
-        }
+        let remaining = MAX_DIAGNOSTICS - issues.len();
+        issues.extend(
+            citation_keys(&source.analysis, true)
+                .filter_map(|span| self.citation_issue(project, &uri, source, span))
+                .take(remaining),
+        );
         issues
+    }
+
+    fn citation_issue(
+        &self,
+        project: &Project,
+        uri: &str,
+        source: &Source,
+        span: Span,
+    ) -> Option<Diagnostic> {
+        let spelling = source.slice(span);
+        match self.bind(uri, spelling) {
+            Binding::Missing => Some(diagnostic(
+                source.range(span)?,
+                "BIB002",
+                DiagnosticSeverity::WARNING,
+                format!("Unresolved citation key {spelling:?}"),
+            )),
+            Binding::Ambiguous(definitions) => {
+                let mut issue = diagnostic(
+                    source.range(span)?,
+                    "BIB003",
+                    DiagnosticSeverity::WARNING,
+                    format!("Ambiguous citation key {spelling:?}"),
+                );
+                issue.related_information = Some(
+                    definitions
+                        .iter()
+                        .filter_map(|definition| {
+                            Some(DiagnosticRelatedInformation {
+                                location: definition.location(self, project)?,
+                                message: "Citation key definition".into(),
+                            })
+                        })
+                        .collect(),
+                );
+                Some(issue)
+            }
+            Binding::Unique(definition) => {
+                let key = definition.spelling(self).filter(|key| *key != spelling)?;
+                Some(diagnostic(
+                    source.range(span)?,
+                    "BIB004",
+                    DiagnosticSeverity::INFORMATION,
+                    format!("Bibliography spells this key {key:?}"),
+                ))
+            }
+            Binding::Unknown => None,
+        }
     }
 
     fn database_diagnostics(&self, project: &Project, uri: &str) -> Vec<Diagnostic> {

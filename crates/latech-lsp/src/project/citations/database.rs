@@ -80,16 +80,57 @@ pub(super) struct Database {
     contents: Contents,
     pub(super) uri: String,
     pub(super) entries: Vec<Entry>,
-    folded: BTreeMap<String, Vec<usize>>,
-    exact: BTreeMap<String, Vec<usize>>,
+    folded: KeyIndex,
+    exact: KeyIndex,
     pub(super) diagnostics: Vec<bibtex::Diagnostic>,
     pub(super) complete: bool,
     pub(super) classic_duplicates: Vec<(Span, Span)>,
     pub(super) exact_duplicates: Vec<(Span, Span)>,
 }
 
+// The source index breaks ties in file order for duplicate diagnostics and
+// for the bounded list of definitions returned by a citation request.
+pub(super) struct KeyIndex(Vec<(String, usize)>);
+
+impl KeyIndex {
+    fn new(mut keys: Vec<(String, usize)>) -> Self {
+        keys.sort_unstable();
+        Self(keys)
+    }
+
+    fn lower_bound(&self, key: &str) -> &[(String, usize)] {
+        &self.0[self.0.partition_point(|(name, _)| name.as_str() < key)..]
+    }
+
+    pub(super) fn matching<'a>(&'a self, key: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.lower_bound(key)
+            .iter()
+            .take_while(move |(name, _)| name == key)
+            .map(|&(_, index)| index)
+    }
+
+    pub(super) fn prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.lower_bound(prefix)
+            .iter()
+            .take_while(move |(name, _)| name.starts_with(prefix))
+            .map(|&(_, index)| index)
+    }
+
+    fn duplicates(&self, entries: &[Entry]) -> Vec<(Span, Span)> {
+        self.0
+            .chunk_by(|a, b| a.0 == b.0)
+            .flat_map(|group| {
+                let first = entries[group[0].1].span;
+                group[1..]
+                    .iter()
+                    .map(move |&(_, index)| (first, entries[index].span))
+            })
+            .take(MAX_DIAGNOSTICS)
+            .collect()
+    }
+}
+
 pub(super) struct Entry {
-    pub(super) spelling: String,
     pub(super) span: Span,
     title: Option<Span>,
     author: Option<Span>,
@@ -101,9 +142,10 @@ impl Database {
         let bytes = contents.bytes();
         let (indexed, fields) =
             EntryIndex::with_literal_fields(path, bytes, [b"title", b"author", b"year", b"date"]);
-        let mut folded = BTreeMap::<String, Vec<usize>>::new();
-        let mut exact = BTreeMap::<String, Vec<usize>>::new();
-        let mut entries = Vec::new();
+        let count = indexed.entries.len();
+        let mut folded = Vec::with_capacity(count);
+        let mut exact = Vec::with_capacity(count);
+        let mut entries = Vec::with_capacity(count);
         let mut complete = indexed.complete;
         for (entry, [title, author, year, date]) in indexed.entries.into_iter().zip(fields) {
             let span = entry.key_span;
@@ -114,32 +156,19 @@ impl Database {
                 complete = false;
                 continue;
             }
-            folded
-                .entry(key.to_ascii_lowercase())
-                .or_default()
-                .push(entries.len());
-            exact.entry(key.to_owned()).or_default().push(entries.len());
+            folded.push((key.to_ascii_lowercase(), entries.len()));
+            exact.push((key.to_owned(), entries.len()));
             entries.push(Entry {
-                spelling: key.to_owned(),
                 span,
                 title,
                 author,
                 issued: year.or(date),
             });
         }
-        let repeats = |keys: &BTreeMap<String, Vec<usize>>| {
-            keys.values()
-                .flat_map(|group| {
-                    group
-                        .iter()
-                        .skip(1)
-                        .map(|&index| (entries[group[0]].span, entries[index].span))
-                })
-                .take(MAX_DIAGNOSTICS)
-                .collect::<Vec<_>>()
-        };
-        let classic_duplicates = repeats(&folded);
-        let exact_duplicates = repeats(&exact);
+        let folded = KeyIndex::new(folded);
+        let exact = KeyIndex::new(exact);
+        let classic_duplicates = folded.duplicates(&entries);
+        let exact_duplicates = exact.duplicates(&entries);
         Self {
             origin,
             revision,
@@ -155,8 +184,13 @@ impl Database {
         }
     }
 
-    pub(super) fn keys(&self, classic: bool) -> &BTreeMap<String, Vec<usize>> {
+    pub(super) fn keys(&self, classic: bool) -> &KeyIndex {
         if classic { &self.folded } else { &self.exact }
+    }
+
+    pub(super) fn spelling(&self, span: Span) -> &str {
+        std::str::from_utf8(&self.contents.bytes()[span.start..span.end])
+            .expect("indexed UTF-8 key")
     }
 
     pub(super) fn range(&self, span: Span) -> Option<Range> {
@@ -212,10 +246,9 @@ impl Database {
     }
 
     pub(super) fn preview(&self, span: Span) -> Option<String> {
-        let entry = self.entry(span)?;
         let summary = self.summary(span, "\n")?;
         let filename = self.uri.rsplit('/').next()?;
-        Some(format!("{summary}\n\n{} · {filename}", entry.spelling))
+        Some(format!("{summary}\n\n{} · {filename}", self.spelling(span)))
     }
 }
 
@@ -302,15 +335,16 @@ impl Databases {
             };
             let mut found = Vec::new();
             for entry in &database.entries {
-                let key = entry.spelling.to_ascii_lowercase();
+                let spelling = database.spelling(entry.span);
+                let key = spelling.to_ascii_lowercase();
                 let other = files
                     .iter()
                     .filter(|(candidate, _)| *candidate != uri)
                     .find_map(|(candidate, candidate_classic)| {
                         let database = self.current.get(candidate)?;
                         let fold = *classic || *candidate_classic;
-                        let key = if fold { &key } else { &entry.spelling };
-                        let first = *database.keys(fold).get(key)?.first()?;
+                        let key = if fold { &key } else { spelling };
+                        let first = database.keys(fold).matching(key).next()?;
                         let matching = &database.entries[first];
                         Some(Definition::Database(candidate.clone(), matching.span))
                     });

@@ -1,7 +1,7 @@
 //! LSP editor features over the shared raw-source syntax tree. Compiler
 //! diagnostics come from the separate, category-aware execution path.
 use std::{
-    cell::OnceCell,
+    cell::{LazyCell, OnceCell},
     collections::HashMap,
     error::Error,
     fs,
@@ -2570,10 +2570,10 @@ fn hover(
         }
         return json!({ "contents": {"kind": "markdown", "value": text}, "range": document.range(s.span) });
     }
-    let token =
-        document.syntax.tokens.iter().find(|t| {
-            t.kind == TokenKind::Command && t.span.start <= offset && offset < t.span.end
-        });
+    let tokens = &document.syntax.tokens;
+    let token = tokens
+        .get(tokens.partition_point(|token| token.span.end <= offset))
+        .filter(|token| token.kind == TokenKind::Command && token.span.start <= offset);
     let Some(token) = token else {
         return Value::Null;
     };
@@ -2619,13 +2619,14 @@ fn completion(
     if suppressed_completion_region(document, offset) {
         return json!([]);
     }
-    let scope = scope_at(document, offset);
-    let command = document
-        .syntax
-        .tokens
-        .iter()
-        .find_map(|t| {
-            (t.kind == TokenKind::Command && t.span.start < offset && offset <= t.span.end)
+    let scope = LazyCell::new(|| scope_at(document, offset));
+    let visible =
+        |ancestor| ancestor == document.syntax.root || scope_contains(document, ancestor, *scope);
+    let tokens = &document.syntax.tokens;
+    let command = tokens
+        .get(tokens.partition_point(|token| token.span.end < offset))
+        .and_then(|t| {
+            (t.kind == TokenKind::Command && t.span.start < offset)
                 .then(|| (&document.text[t.span.start + 1..offset], t.span))
         })
         .or_else(|| {
@@ -2645,10 +2646,7 @@ fn completion(
         let in_csname = constructed_control(&document.text, span);
         // Stable label deduplication keeps the most recent visible definition.
         for s in document.syntax.symbols.iter().rev() {
-            if s.kind == SymbolKind::MacroDefinition
-                && s.span.start < offset
-                && scope_contains(document, s.scope, scope)
-            {
+            if s.kind == SymbolKind::MacroDefinition && s.span.start < offset {
                 let name = s.name.strip_prefix('\\').unwrap_or(&s.name);
                 // A punctuation-bearing name needs \csname syntax. A direct
                 // command edit would terminate at the first non-letter.
@@ -2657,7 +2655,7 @@ fn completion(
                 {
                     continue;
                 }
-                if name.starts_with(prefix) {
+                if name.starts_with(prefix) && visible(s.scope) {
                     let label = if in_csname {
                         name.to_owned()
                     } else {
@@ -2702,11 +2700,14 @@ fn completion(
             // A matching string in a comment, escaped command, or verbatim
             // body is not an actual environment command token.
             let command_end = at + marker.len() - 1;
-            if !document.syntax.tokens.iter().any(|token| {
-                token.kind == TokenKind::Command
-                    && token.span.start == at
-                    && token.span.end == command_end
-            }) {
+            if !tokens
+                .get(tokens.partition_point(|token| token.span.start < at))
+                .is_some_and(|token| {
+                    token.kind == TokenKind::Command
+                        && token.span.start == at
+                        && token.span.end == command_end
+                })
+            {
                 return json!([]);
             }
             let start = at + marker.len();
@@ -2729,7 +2730,7 @@ fn completion(
                         if s.kind == SymbolKind::EnvironmentDefinition
                             && s.name.starts_with(prefix)
                             && s.span.start < offset
-                            && scope_contains(document, s.scope, scope)
+                            && visible(s.scope)
                         {
                             items.push(json!({"label": s.name, "kind": 7,
                                 "detail": "Document environment",
@@ -2764,7 +2765,15 @@ fn sorted_completions(mut items: Vec<Value>) -> Value {
             .cmp(&b.get("label").and_then(Value::as_str))
     });
     items.dedup_by(|a, b| a.get("label") == b.get("label"));
-    json!(items)
+    Value::Array(items)
+}
+
+fn completion_list(items: Vec<Value>, incomplete: bool) -> Value {
+    Value::object([
+        ("isIncomplete".into(), Value::Bool(incomplete)),
+        ("items".into(), Value::Array(items)),
+    ])
+    .expect("completion list allocation")
 }
 
 fn workspace_edit(uri: &str, edits: Value) -> Value {

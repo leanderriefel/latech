@@ -7,6 +7,8 @@ use std::collections::HashSet;
 
 mod citations;
 mod labels;
+#[cfg(test)]
+mod tests;
 pub(super) use citations::is_bibliography;
 
 const MAX_FILES: usize = 128;
@@ -225,12 +227,15 @@ impl Project {
                 .is_some_and(|doc| doc.text.contains("\\documentclass"));
             (!article, uri.clone())
         });
-        let mut overlays = latech_host::LocalFiles::new(Path::new("."));
-        for (uri, document) in open {
-            if let Ok(path) = file_uri_path(uri) {
-                let _ = overlays.overlay(&path, document.overlay_text());
+        let overlays = LazyCell::new(|| {
+            let mut overlays = latech_host::LocalFiles::new(Path::new("."));
+            for (uri, document) in open {
+                if let Ok(path) = file_uri_path(uri) {
+                    let _ = overlays.overlay(&path, document.overlay_text());
+                }
             }
-        }
+            overlays
+        });
         for seed in &seeds {
             if visited.contains(seed) {
                 continue;
@@ -238,8 +243,7 @@ impl Project {
             let Ok(path) = file_uri_path(seed) else {
                 continue;
             };
-            let mut files =
-                overlays.for_root_with_overlays(path.parent().unwrap_or(Path::new(".")));
+            let mut files = None;
             let mut pending = vec![(seed.clone(), 0)];
             while let Some((uri, depth)) = pending.pop() {
                 if visited.contains(&uri) {
@@ -276,6 +280,9 @@ impl Project {
                         gap = Some(Gap::Inputs);
                         break;
                     }
+                    let files = files.get_or_insert_with(|| {
+                        overlays.for_root_with_overlays(path.parent().unwrap_or(Path::new(".")))
+                    });
                     let name = &dependency.name;
                     let source = match files.try_load(&parent.to_string_lossy(), name) {
                         Ok(Some(source)) => source,
