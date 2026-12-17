@@ -751,7 +751,7 @@ impl Project {
                 super::location(document, self.uri(&target.uri), target.symbol)
             })
             .collect();
-        json!(found)
+        Value::Array(found)
     }
 
     fn occurrences(

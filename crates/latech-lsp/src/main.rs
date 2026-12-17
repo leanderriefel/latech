@@ -1590,7 +1590,10 @@ impl SpanIndex {
     }
 }
 
+const SYMBOL_BLOCK: usize = 64;
+
 struct SyntaxRegions {
+    symbol_bounds: Vec<Span>,
     suppressed: SpanIndex,
     macro_bodies: SpanIndex,
     dependency_arguments: SpanIndex,
@@ -1614,7 +1617,18 @@ impl SyntaxRegions {
                 _ => {}
             }
         }
+        let symbol_bounds = syntax
+            .symbols
+            .chunks(SYMBOL_BLOCK)
+            .map(|block| {
+                block.iter().fold(block[0].span, |bounds, symbol| Span {
+                    start: bounds.start.min(symbol.span.start),
+                    end: bounds.end.max(symbol.span.end),
+                })
+            })
+            .collect();
         Self {
+            symbol_bounds,
             suppressed: SpanIndex::new(suppressed),
             macro_bodies: SpanIndex::new(macro_bodies),
             dependency_arguments: SpanIndex::new(dependency_arguments),
@@ -1728,6 +1742,25 @@ impl Document {
             .unwrap_or_else(|| Rc::from(self.text.as_ref()))
     }
 
+    fn symbol_at(&self, offset: usize) -> Option<usize> {
+        self.regions
+            .symbol_bounds
+            .iter()
+            .enumerate()
+            .filter(|(_, span)| span.start <= offset && offset < span.end)
+            .flat_map(|(block, _)| {
+                let start = block * SYMBOL_BLOCK;
+                self.syntax.symbols[start..]
+                    .iter()
+                    .take(SYMBOL_BLOCK)
+                    .enumerate()
+                    .map(move |(i, symbol)| (start + i, symbol))
+            })
+            .filter(|(_, s)| s.span.start <= offset && offset < s.span.end)
+            .min_by_key(|(_, s)| (s.span.end - s.span.start, s.kind == SymbolKind::Section))
+            .map(|(index, _)| index)
+    }
+
     fn citations(&self) -> &CitationSyntax {
         self.citation_syntax
             .get_or_init(|| self.syntax.citation_syntax(&self.text))
@@ -1783,16 +1816,6 @@ impl Revision {
         } else {
             utf16_len(&self.text[start..end])
         }
-    }
-
-    fn symbol_at(&self, offset: usize) -> Option<usize> {
-        self.syntax
-            .symbols
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.span.start <= offset && offset < s.span.end)
-            .min_by_key(|(_, s)| (s.span.end - s.span.start, s.kind == SymbolKind::Section))
-            .map(|(index, _)| index)
     }
 }
 
@@ -2833,6 +2856,7 @@ fn folding_ranges(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
             - 1
     };
     let mut folds = Vec::<(u32, u32, Option<&str>)>::new();
+    let mut start = 0;
     for node in &document.syntax.nodes {
         if cancelled() {
             return Value::Null;
@@ -2847,9 +2871,19 @@ fn folding_ranges(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
             NodeKind::Comment => Some("comment"),
             _ => continue,
         };
-        let start = line_at(node.span.start);
-        let last = line_at(node.span.end.saturating_sub(1));
-        if last > start {
+        let lines = &document.line_starts;
+        if node.span.start < lines[start]
+            || lines
+                .get(start + 1)
+                .is_some_and(|&next| node.span.start >= next)
+        {
+            start = line_at(node.span.start);
+        }
+        if lines
+            .get(start + 1)
+            .is_some_and(|&next| next < node.span.end)
+        {
+            let last = line_at(node.span.end - 1);
             folds.push((start as u32, last as u32, kind));
         }
     }

@@ -3,8 +3,8 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use latech_core::TokenKind;
-use latech_json::Value;
+use latech_core::{Token, TokenKind};
+use latech_json::{Number, Value};
 
 use crate::{Revision, json::ToJson};
 
@@ -29,6 +29,7 @@ struct Snapshot {
     version: i32,
     result_id: String,
     data: Box<[u32]>,
+    layout: Option<Layout>,
 }
 
 impl Cache {
@@ -63,15 +64,26 @@ impl Cache {
             return Ok(current.reply(previous));
         }
 
-        let data = encode(document, cancelled, self.max_output_nodes)?;
+        let prior = self
+            .snapshots
+            .back()
+            .filter(|snapshot| snapshot.document.ptr_eq(&identity))
+            .and_then(|snapshot| {
+                snapshot
+                    .layout
+                    .as_ref()
+                    .map(|layout| (snapshot.data.as_ref(), layout))
+            });
+        let (data, layout) = encode(document, cancelled, self.max_output_nodes, prior)?;
         if data.len() > self.max_result_values {
-            return Ok(json!({"data": data}));
+            return Ok(json!({"data": TokenData(&data)}));
         }
         let current = Snapshot {
             document: identity,
             version: document.version,
             result_id: self.next_result_id.to_string(),
             data: data.into_boxed_slice(),
+            layout,
         };
         self.next_result_id += 1;
         let reply = current.reply(previous);
@@ -95,6 +107,9 @@ impl Cache {
             self.value_count -= evicted.data.len();
         }
         self.value_count += value_count;
+        if let Some(previous) = self.snapshots.back_mut() {
+            previous.layout = None;
+        }
         self.snapshots.push_back(snapshot);
     }
 }
@@ -102,7 +117,7 @@ impl Cache {
 impl Snapshot {
     fn reply(&self, previous: Option<&Self>) -> Value {
         let Some(previous) = previous else {
-            return json!({"resultId": self.result_id, "data": self.data.as_ref()});
+            return json!({"resultId": self.result_id, "data": TokenData(&self.data)});
         };
         let mut edits = Vec::new();
         if previous.result_id != self.result_id
@@ -122,21 +137,12 @@ struct Edit<'a> {
 
 impl<'a> Edit<'a> {
     fn between(previous: &[u32], current: &'a [u32]) -> Option<Self> {
-        let start = previous
-            .iter()
-            .zip(current)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let start = common_prefix(previous, current);
         let (previous, current) = (&previous[start..], &current[start..]);
         if previous.is_empty() && current.is_empty() {
             return None;
         }
-        let suffix = previous
-            .iter()
-            .rev()
-            .zip(current.iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let suffix = common_suffix(previous, current);
         Some(Self {
             start,
             delete_count: previous.len() - suffix,
@@ -150,42 +156,210 @@ impl ToJson for Edit<'_> {
         if self.data.is_empty() {
             json!({"start": self.start, "deleteCount": self.delete_count})
         } else {
-            json!({"start": self.start, "deleteCount": self.delete_count, "data": self.data})
+            json!({"start": self.start, "deleteCount": self.delete_count, "data": TokenData(self.data)})
         }
     }
+}
+
+struct TokenData<'a>(&'a [u32]);
+
+impl ToJson for TokenData<'_> {
+    fn to_json(&self) -> Value {
+        static SMALL: std::sync::LazyLock<[Number; 32]> =
+            std::sync::LazyLock::new(|| std::array::from_fn(Number::from));
+        let small = &*SMALL;
+        Value::Array(
+            self.0
+                .iter()
+                .map(|&n| {
+                    small
+                        .get(n as usize)
+                        .map_or_else(|| Value::from(n), |number| Value::Number(number.clone()))
+                })
+                .collect(),
+        )
+    }
+}
+
+fn common_prefix<T: Eq>(a: &[T], b: &[T]) -> usize {
+    let chunks = a
+        .chunks_exact(64)
+        .zip(b.chunks_exact(64))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let start = chunks * 64;
+    start
+        + a[start..]
+            .iter()
+            .zip(&b[start..])
+            .take_while(|(a, b)| a == b)
+            .count()
+}
+
+fn common_suffix<T: Eq>(a: &[T], b: &[T]) -> usize {
+    let chunks = a
+        .rchunks_exact(64)
+        .zip(b.rchunks_exact(64))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = chunks * 64;
+    end + a[..a.len() - end]
+        .iter()
+        .rev()
+        .zip(b[..b.len() - end].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SourceToken {
+    start: u32,
+    end: u32,
+    kind: u32,
+}
+
+struct Layout {
+    text: Arc<str>,
+    tokens: Vec<SourceToken>,
+}
+
+impl Layout {
+    // Match both bytes and parser output. An edit can change how verbatim
+    // regions elsewhere in the document are tokenized.
+    fn reusable(&self, old: &Self) -> (usize, usize) {
+        let prefix = common_prefix(self.text.as_bytes(), old.text.as_bytes());
+        let start = self
+            .tokens
+            .iter()
+            .zip(&old.tokens)
+            .take_while(|(a, b)| (a.end as usize) < prefix && a == b)
+            .count();
+        let suffix = common_suffix(
+            &self.text.as_bytes()[prefix..],
+            &old.text.as_bytes()[prefix..],
+        );
+        let new_base = (self.text.len() - suffix) as u32;
+        let old_base = (old.text.len() - suffix) as u32;
+        let matched = self
+            .tokens
+            .iter()
+            .rev()
+            .zip(old.tokens.iter().rev())
+            .take_while(|(a, b)| {
+                a.start > new_base
+                    && b.start > old_base
+                    && a.kind == b.kind
+                    && a.start - new_base == b.start - old_base
+                    && a.end - new_base == b.end - old_base
+            })
+            .count();
+        // Recompute the first matching token: its position is relative to the
+        // preceding emitted token, which may have changed.
+        (start, matched.saturating_sub(1))
+    }
+}
+
+fn semantic_token(token: &Token) -> Option<SourceToken> {
+    let kind = match token.kind {
+        TokenKind::Command => 0,
+        TokenKind::Comment => 1,
+        TokenKind::OpenBrace
+        | TokenKind::CloseBrace
+        | TokenKind::MathShift
+        | TokenKind::Alignment
+        | TokenKind::Superscript
+        | TokenKind::Subscript
+        | TokenKind::Active => 2,
+        TokenKind::Parameter => 3,
+        TokenKind::Text | TokenKind::Whitespace => return None,
+    };
+    Some(SourceToken {
+        start: token.span.start as u32,
+        end: token.span.end as u32,
+        kind,
+    })
 }
 
 fn encode(
     document: &Revision,
     cancelled: &impl Fn() -> bool,
     max_nodes: usize,
-) -> Result<Vec<u32>, &'static str> {
-    let mut data = Vec::<u32>::new();
-    let mut prior_line = 0;
-    let (mut line, mut cursor, mut previous_length) = (0, 0, 0);
-    for token in &document.syntax.tokens {
+    prior: Option<(&[u32], &Layout)>,
+) -> Result<(Vec<u32>, Option<Layout>), &'static str> {
+    const MAX_LAYOUT_BYTES: usize = 2 * 1024 * 1024;
+    let tokens = &document.syntax.tokens;
+    let raw = tokens
+        .iter()
+        .take_while(|_| !cancelled())
+        .filter_map(semantic_token);
+    let mut data = Vec::new();
+    if document.text.len() + tokens.len() * size_of::<SourceToken>() > MAX_LAYOUT_BYTES {
+        encode_spans(document, cancelled, max_nodes, &mut data, 0, raw)?;
+        return Ok((data, None));
+    }
+
+    let mut spans = Vec::with_capacity(tokens.len());
+    spans.extend(raw);
+    if cancelled() {
+        return Err("Document request cancelled");
+    }
+    let layout = Layout {
+        text: Arc::clone(&document.text),
+        tokens: spans,
+    };
+    let (previous, start, suffix) = prior.map_or((&[][..], 0, 0), |(data, old)| {
+        let (start, suffix) = layout.reusable(old);
+        (data, start, suffix)
+    });
+    let count = layout.tokens.len();
+    data.reserve((5 * count).min(max_nodes));
+    data.extend_from_slice(&previous[..5 * start]);
+    let prior_start = start.checked_sub(1).map_or(0, |i| layout.tokens[i].start);
+    let middle = &layout.tokens[start..count - suffix];
+    encode_spans(
+        document,
+        cancelled,
+        max_nodes,
+        &mut data,
+        prior_start,
+        middle.iter().copied(),
+    )?;
+    if data.len() + 5 * suffix > max_nodes {
+        return Err("Semantic tokens exceed the LSP output limit");
+    }
+    data.extend_from_slice(&previous[previous.len() - 5 * suffix..]);
+    // Multiline commands are skipped, so their indices cannot address five-word records.
+    let layout = (data.len() == 5 * count).then_some(layout);
+    Ok((data, layout))
+}
+
+fn encode_spans(
+    document: &Revision,
+    cancelled: &impl Fn() -> bool,
+    max_nodes: usize,
+    data: &mut Vec<u32>,
+    previous_start: u32,
+    tokens: impl Iterator<Item = SourceToken>,
+) -> Result<(), &'static str> {
+    let mut cursor = previous_start as usize;
+    let mut line = document
+        .line_starts
+        .partition_point(|&start| start <= cursor)
+        - 1;
+    let mut prior_line = line as u32;
+    let mut previous_length = 0;
+    for token in tokens {
+        let start = token.start as usize;
+        let end = token.end as usize;
         if cancelled() {
             return Err("Document request cancelled");
         }
-        let kind = match token.kind {
-            TokenKind::Command => 0,
-            TokenKind::Comment => 1,
-            TokenKind::OpenBrace
-            | TokenKind::CloseBrace
-            | TokenKind::MathShift
-            | TokenKind::Alignment
-            | TokenKind::Superscript
-            | TokenKind::Subscript
-            | TokenKind::Active => 2,
-            TokenKind::Parameter => 3,
-            TokenKind::Text | TokenKind::Whitespace => continue,
-        };
         // Raw tokens are contiguous and ordered. Count each UTF-16 span once,
         // even on long generated lines with many math delimiters.
         while document
             .line_starts
             .get(line + 1)
-            .is_some_and(|&offset| offset <= token.span.start)
+            .is_some_and(|&offset| offset <= start)
         {
             line += 1;
             cursor = document.line_starts[line];
@@ -194,11 +368,11 @@ fn encode(
         if document
             .line_starts
             .get(line + 1)
-            .is_some_and(|&offset| offset <= token.span.end)
+            .is_some_and(|&offset| offset <= end)
         {
             continue;
         }
-        let length = document.line_utf16_len(line, token.span.start, token.span.end) as u32;
+        let length = document.line_utf16_len(line, start, end) as u32;
         if length == 0 {
             continue;
         }
@@ -206,12 +380,14 @@ fn encode(
             return Err("Semantic tokens exceed the LSP output limit");
         }
         let line_delta = line as u32 - prior_line;
-        let start_delta =
-            previous_length + document.line_utf16_len(line, cursor, token.span.start) as u32;
-        data.extend([line_delta, start_delta, length, kind, 0]);
-        cursor = token.span.end;
+        let start_delta = previous_length + document.line_utf16_len(line, cursor, start) as u32;
+        data.extend([line_delta, start_delta, length, token.kind, 0]);
+        cursor = end;
         previous_length = length;
         prior_line = line as u32;
     }
-    Ok(data)
+    if cancelled() {
+        return Err("Document request cancelled");
+    }
+    Ok(())
 }
