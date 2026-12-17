@@ -32,6 +32,24 @@ pub(super) fn append(
                     PdfDestinationView::FitV => View::FitV(point(*x, *y)?.0),
                     PdfDestinationView::FitBH => View::FitBH(point(*x, *y)?.1),
                     PdfDestinationView::FitBV => View::FitBV(point(*x, *y)?.0),
+                    PdfDestinationView::FitR {
+                        width,
+                        height,
+                        depth,
+                    } => {
+                        let right = x
+                            .checked_add(*width)
+                            .ok_or("PDF FitR destination overflow")?;
+                        let top_sp = y
+                            .checked_sub(*height)
+                            .ok_or("PDF FitR destination overflow")?;
+                        let bottom_sp = y
+                            .checked_add(*depth)
+                            .ok_or("PDF FitR destination overflow")?;
+                        let (left, bottom) = point(*x, bottom_sp)?;
+                        let (right, top) = point(right, top_sp)?;
+                        View::FitR([left, bottom, right, top])
+                    }
                 };
                 PdfMark::Destination(name.to_vec(), Destination { page_index, view })
             }

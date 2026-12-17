@@ -1330,6 +1330,38 @@ impl TexEngine<'_> {
                         }
                         Operation::Destination { .. } if doing_leaders => Ok(()),
                         Operation::Destination { name, view } => {
+                            let defaults = if horizontal {
+                                let remaining = pen
+                                    .checked_sub(coordinates.start())
+                                    .and_then(|used| value.width.checked_sub(used))
+                                    .ok_or_else(|| {
+                                        self.source_map.error(
+                                            *origin,
+                                            "PDF destination running width overflow",
+                                        )
+                                    })?;
+                                [remaining, value.height, value.depth]
+                            } else {
+                                let above =
+                                    pen.checked_sub(coordinates.start()).ok_or_else(|| {
+                                        self.source_map.error(
+                                            *origin,
+                                            "PDF destination running height overflow",
+                                        )
+                                    })?;
+                                let below = value
+                                    .height
+                                    .checked_add(value.depth)
+                                    .and_then(|extent| extent.checked_sub(above))
+                                    .ok_or_else(|| {
+                                        self.source_map.error(
+                                            *origin,
+                                            "PDF destination running depth overflow",
+                                        )
+                                    })?;
+                                [value.width, above, below]
+                            };
+                            let view = view.resolve(defaults);
                             let inserted = self
                                 .page
                                 .pdf_links
@@ -1337,7 +1369,7 @@ impl TexEngine<'_> {
                                     &mut effects.links,
                                     name,
                                     coordinates.at(pen),
-                                    *view,
+                                    view,
                                     *origin,
                                 )
                                 .map_err(|message| self.source_map.error(*origin, message))?;

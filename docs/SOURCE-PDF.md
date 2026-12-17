@@ -311,9 +311,13 @@ and mail links. Beamer's navigation bar uses four named viewer commands.
 Latech writes `GoToPage`, `GoBack`, `Find` and `GoForward` as `/Named` actions.
 Their behavior depends on the viewer. Other viewer commands and chained
 actions are rejected.
-Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH
-and FitBV. Numeric targets, transformed link rectangles, FitR destinations
-and arbitrary actions remain open. `\pdfcatalog` validates supported
+Destination views include XYZ, Fit, FitB, FitH, FitV, FitBH and FitBV.
+`\pdfdest name{target} fitr` also accepts optional `width`, `height` and
+`depth` dimensions, in any order. The `/FitR` rectangle extends right by
+`width`, up by `height` and down by `depth` from the destination point.
+Omitted dimensions use the enclosing shipped box: remaining width to its right
+edge, and distance to its top and bottom edges. Numeric targets, transformed
+link rectangles and arbitrary actions remain open. `\pdfcatalog` validates supported
 dictionary entries and opening actions before the writer emits them.
 `\pdfinfo` supplies document information, including Unicode strings, explicit
 dates and the trapped flag. Later calls replace earlier values for the same

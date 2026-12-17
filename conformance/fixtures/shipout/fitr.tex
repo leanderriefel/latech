@@ -1,0 +1,11 @@
+% FitR destination rectangles compared with reference pdfTeX.
+\catcode123=1 \catcode125=2
+\pdfoutput=1
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\pdfhorigin=72bp \pdfvorigin=72bp
+\pdfcompresslevel=0 \pdfobjcompresslevel=0 \pdfdecimaldigits=3
+\shipout\hbox{\pdfdest name{explicit} fitr width 100bp height 20bp depth 5bp \vrule width 12pt height 6pt depth 3pt}
+\shipout\hbox to 80pt{\kern 20pt\pdfdest name{running} fitr \vrule width 10pt height 4pt depth 9pt\hss}
+\shipout\vbox{\hbox to 50pt{\vrule width 10pt height 4pt depth 9pt}\pdfdest name{partial} fitr depth 4bp \hbox to 50pt{\vrule width 10pt height 4pt depth 9pt}}
+\shipout\vbox{\pdfdest name{vertical} fitr \hbox to 50pt{\vrule width 10pt height 4pt depth 9pt}}
+\end

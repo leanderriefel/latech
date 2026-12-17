@@ -43,13 +43,50 @@ impl Command {
 
 #[derive(Clone, Copy, Debug)]
 pub enum PdfDestinationView {
-    Xyz { zoom: Option<i64> },
+    Xyz {
+        zoom: Option<i64>,
+    },
     Fit,
     FitB,
     FitH,
     FitV,
     FitBH,
     FitBV,
+    FitR {
+        /// Scaled points extending right from the destination point.
+        width: i64,
+        /// Scaled points extending up from the destination point.
+        height: i64,
+        /// Scaled points extending down from the destination point.
+        depth: i64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum DestinationSpec {
+    View(PdfDestinationView),
+    FitR {
+        width: Option<i64>,
+        height: Option<i64>,
+        depth: Option<i64>,
+    },
+}
+
+impl DestinationSpec {
+    pub(crate) fn resolve(self, defaults: [i64; 3]) -> PdfDestinationView {
+        match self {
+            Self::View(view) => view,
+            Self::FitR {
+                width,
+                height,
+                depth,
+            } => PdfDestinationView::FitR {
+                width: width.unwrap_or(defaults[0]),
+                height: height.unwrap_or(defaults[1]),
+                depth: depth.unwrap_or(defaults[2]),
+            },
+        }
+    }
 }
 
 /// Nonpainting PDF annotations and named anchors in the same scaled-point
@@ -84,7 +121,7 @@ pub(crate) enum Operation {
     Running(bool),
     Destination {
         name: Rc<[u8]>,
-        view: PdfDestinationView,
+        view: DestinationSpec,
     },
 }
 
@@ -226,7 +263,7 @@ impl TexEngine<'_> {
     fn scan_pdf_destination_view(
         &mut self,
         origin: Origin,
-    ) -> Result<PdfDestinationView, CompileError> {
+    ) -> Result<DestinationSpec, CompileError> {
         if self.measurement_keyword("xyz", origin)? {
             let zoom = if self.measurement_keyword("zoom", origin)? {
                 let zoom = self.read_integer(origin)?;
@@ -239,12 +276,15 @@ impl TexEngine<'_> {
             } else {
                 None
             };
-            return Ok(PdfDestinationView::Xyz { zoom });
+            return Ok(DestinationSpec::View(PdfDestinationView::Xyz { zoom }));
         }
         if self.measurement_keyword("fitr", origin)? {
-            return Err(self
-                .source_map
-                .error(origin, "\\pdfdest fitr is unsupported"));
+            let [width, height, depth] = self.scan_pdf_rule_dimensions(origin)?;
+            return Ok(DestinationSpec::FitR {
+                width,
+                height,
+                depth,
+            });
         }
         for (keyword, view) in [
             ("fitbh", PdfDestinationView::FitBH),
@@ -255,12 +295,32 @@ impl TexEngine<'_> {
             ("fit", PdfDestinationView::Fit),
         ] {
             if self.measurement_keyword(keyword, origin)? {
-                return Ok(view);
+                return Ok(DestinationSpec::View(view));
             }
         }
         Err(self
             .source_map
             .error(origin, "missing or unsupported \\pdfdest view"))
+    }
+
+    fn scan_pdf_rule_dimensions(
+        &mut self,
+        origin: Origin,
+    ) -> Result<[Option<i64>; 3], CompileError> {
+        let mut dimensions = [None; 3];
+        loop {
+            let axis = if self.measurement_keyword("width", origin)? {
+                0
+            } else if self.measurement_keyword("height", origin)? {
+                1
+            } else if self.measurement_keyword("depth", origin)? {
+                2
+            } else {
+                break;
+            };
+            dimensions[axis] = Some(self.read_dimension(origin)?);
+        }
+        Ok(dimensions)
     }
 
     fn scan_pdf_link_name(&mut self, origin: Origin) -> Result<Rc<[u8]>, CompileError> {
@@ -275,19 +335,7 @@ impl TexEngine<'_> {
     }
 
     fn scan_pdf_startlink(&mut self, origin: Origin) -> Result<Operation, CompileError> {
-        let mut dimensions = [None; 3];
-        loop {
-            let axis = if self.measurement_keyword("width", origin)? {
-                0
-            } else if self.measurement_keyword("height", origin)? {
-                1
-            } else if self.measurement_keyword("depth", origin)? {
-                2
-            } else {
-                break;
-            };
-            dimensions[axis] = Some(self.read_dimension(origin)?);
-        }
+        let dimensions = self.scan_pdf_rule_dimensions(origin)?;
         let attributes = if self.measurement_keyword("attr", origin)? {
             self.pdf_link_bytes(origin)?
         } else {

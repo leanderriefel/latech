@@ -176,6 +176,7 @@ pub(super) enum View {
     FitV(f64),
     FitBH(f64),
     FitBV(f64),
+    FitR([f64; 4]),
     Xyz([Option<f64>; 3]),
 }
 
@@ -492,6 +493,9 @@ impl View {
             View::FitV(x) => put!(out, " /FitV {x}"),
             View::FitBH(y) => put!(out, " /FitBH {y}"),
             View::FitBV(x) => put!(out, " /FitBV {x}"),
+            View::FitR([left, bottom, right, top]) => {
+                put!(out, " /FitR {left} {bottom} {right} {top}");
+            }
             View::Xyz(components) => {
                 out.extend_from_slice(b" /XYZ");
                 for v in components {
