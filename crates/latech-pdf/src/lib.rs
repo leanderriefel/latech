@@ -19,6 +19,18 @@ macro_rules! put {
     };
 }
 
+fn decimal_digits(mut value: u64, buffer: &mut [u8; 20]) -> &[u8] {
+    let mut cursor = buffer.len();
+    loop {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            return &buffer[cursor..];
+        }
+    }
+}
+
 fn format_fixed<const P: usize>(value: f64, out: &mut [u8; 40]) -> Option<usize> {
     if P > 8 || !value.is_finite() || value.abs() >= 1e15 {
         return None;
@@ -74,21 +86,10 @@ fn format_fixed<const P: usize>(value: f64, out: &mut [u8; 40]) -> Option<usize>
         out[pos] = b'-';
         pos += 1;
     }
-    let mut integer_buffer = [0_u8; 20];
-    let mut cursor = 20_usize;
-    let mut integer = integer;
-    loop {
-        cursor -= 1;
-        integer_buffer[cursor] = b'0' + (integer % 10) as u8;
-        integer /= 10;
-        if integer == 0 {
-            break;
-        }
-    }
-    for &digit in &integer_buffer[cursor..] {
-        out[pos] = digit;
-        pos += 1;
-    }
+    let mut buffer = [0; 20];
+    let whole = decimal_digits(integer, &mut buffer);
+    out[pos..pos + whole.len()].copy_from_slice(whole);
+    pos += whole.len();
     out[pos] = b'.';
     pos += 1;
     let end = pos + P;
@@ -744,8 +745,9 @@ fn unicode_cmap(codes: &BTreeMap<GlyphKey, CodedGlyph>) -> Vec<u8> {
     out
 }
 
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
 fn hex_u16(out: &mut Vec<u8>, value: u16) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     out.push(HEX[(value >> 12) as usize]);
     out.push(HEX[((value >> 8) & 15) as usize]);
     out.push(HEX[((value >> 4) & 15) as usize]);
@@ -757,21 +759,22 @@ fn pdf_name(name: &str) -> String {
 }
 
 fn pdf_name_bytes(name: &[u8]) -> String {
-    let mut out = String::new();
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = Vec::with_capacity(name.len());
+    push_pdf_name(&mut out, name);
+    String::from_utf8(out).expect("PDF names contain only ASCII")
+}
+
+fn push_pdf_name(out: &mut Vec<u8>, name: &[u8]) {
+    if name.is_empty() {
+        out.extend_from_slice(b"LatechFont");
+        return;
+    }
     for &byte in name {
         if (b'!'..=b'~').contains(&byte) && !b"#%()/<>[]{}".contains(&byte) {
-            out.push(char::from(byte));
+            out.push(byte);
         } else {
-            out.push('#');
-            out.push(char::from(HEX[(byte >> 4) as usize]));
-            out.push(char::from(HEX[(byte & 15) as usize]));
+            out.extend_from_slice(&[b'#', HEX[(byte >> 4) as usize], HEX[(byte & 15) as usize]]);
         }
-    }
-    if out.is_empty() {
-        "LatechFont".into()
-    } else {
-        out
     }
 }
 
@@ -873,9 +876,15 @@ impl Pdf {
         self.direct_object(number, body);
     }
 
-    fn direct_object(&mut self, number: u32, body: &[u8]) {
+    fn begin_object(&mut self, number: u32) {
         self.register(number, Location::File(self.bytes.len()));
-        put!(self.bytes, "{number} 0 obj\n");
+        self.bytes
+            .extend_from_slice(decimal_digits(u64::from(number), &mut [0; 20]));
+        self.bytes.extend_from_slice(b" 0 obj\n");
+    }
+
+    fn direct_object(&mut self, number: u32, body: &[u8]) {
+        self.begin_object(number);
         self.bytes.extend_from_slice(body);
         self.bytes.extend_from_slice(b"endobj\n");
     }
@@ -908,9 +917,7 @@ impl Pdf {
         length1: Option<usize>,
         entries: &[u8],
     ) {
-        let mut filtered = entries.to_vec();
-        filtered.extend_from_slice(b" /Filter /FlateDecode");
-        self.stream_with_entries(number, encoded, length1, &filtered);
+        self.write_stream(number, encoded, length1, entries, b" /Filter /FlateDecode");
     }
 
     fn stream_with_entries(
@@ -920,12 +927,24 @@ impl Pdf {
         length1: Option<usize>,
         entries: &[u8],
     ) {
-        self.register(number, Location::File(self.bytes.len()));
-        put!(self.bytes, "{number} 0 obj\n<< /Length {}", bytes.len());
+        self.write_stream(number, bytes, length1, entries, b"");
+    }
+
+    fn write_stream(
+        &mut self,
+        number: u32,
+        bytes: &[u8],
+        length1: Option<usize>,
+        entries: &[u8],
+        filter: &[u8],
+    ) {
+        self.begin_object(number);
+        put!(self.bytes, "<< /Length {}", bytes.len());
         if let Some(length1) = length1 {
             put!(self.bytes, " /Length1 {length1}");
         }
         self.bytes.extend_from_slice(entries);
+        self.bytes.extend_from_slice(filter);
         self.bytes.extend_from_slice(b" >>\nstream\n");
         self.bytes.extend_from_slice(bytes);
         self.bytes.extend_from_slice(b"\nendstream\nendobj\n");
@@ -982,7 +1001,13 @@ impl Pdf {
             if *offset as u64 > 9_999_999_999_u64 {
                 return Err("PDF exceeds classic xref offset range".into());
             }
-            put!(self.bytes, "{offset:010} 00000 n \n");
+            let mut row = *b"0000000000 00000 n \n";
+            let mut value = *offset;
+            for digit in row[..10].iter_mut().rev() {
+                *digit = b'0' + (value % 10) as u8;
+                value /= 10;
+            }
+            self.bytes.extend_from_slice(&row);
         }
         self.bytes.extend_from_slice(b"trailer\n<<");
         write_trailer(&mut self.bytes, count, info, file_id);
@@ -998,12 +1023,17 @@ impl Pdf {
         let mut data = Vec::new();
         for batch in packed.chunks(OBJECTS_PER_STREAM) {
             data.clear();
-            let mut relative = 0;
+            let mut relative = 0usize;
+            let mut buffer = [0; 20];
             for object in batch {
-                put!(data, "{} {relative} ", object.number);
+                data.extend_from_slice(decimal_digits(u64::from(object.number), &mut buffer));
+                data.push(b' ');
+                data.extend_from_slice(decimal_digits(relative as u64, &mut buffer));
+                data.push(b' ');
                 relative += object.body.len();
             }
             let first = data.len();
+            data.reserve(relative);
             for object in batch {
                 data.extend_from_slice(&object.body);
             }
@@ -1089,6 +1119,87 @@ pub fn demo_pdf() -> Vec<u8> {
     pdf.stream(5, b"BT /F1 22 Tf 48 780 Td (Latech PDF backend) Tj ET\nBT /F1 12 Tf 48 748 Td (Rust workspace initialized. LaTeX typesetting is the next milestone.) Tj ET\n", None);
     pdf.finish()
         .expect("demo PDF is far below classic xref limit")
+}
+
+#[cfg(test)]
+mod serialization_tests {
+    use super::*;
+
+    #[test]
+    fn unicode_aliases_use_their_own_codes_and_escape_font_names() {
+        let mut codes = BTreeMap::new();
+        for (text, code) in [(None, 1), (Some('∑'), 2), (Some('𝑥'), 65534)] {
+            codes.insert(
+                GlyphKey { text, glyph_id: 7 },
+                CodedGlyph { code, advance: 500 },
+            );
+        }
+        let cmap = String::from_utf8(unicode_cmap(&codes)).unwrap();
+        assert!(cmap.contains("2 beginbfchar\n<0002> <2211>\n<FFFE> <D835DC65>\nendbfchar"));
+        assert_eq!(
+            pdf_name_bytes(b"A #/%()<>[]{}\x00\xff"),
+            "A#20#23#2F#25#28#29#3C#3E#5B#5D#7B#7D#00#FF"
+        );
+        assert_eq!(pdf_name(""), "LatechFont");
+    }
+
+    #[test]
+    fn packed_offsets_and_xref_indices_restart_after_one_hundred_objects() {
+        let mut pdf = Pdf::new(&PdfSettings {
+            object_compression: PdfObjectCompression::Native,
+            ..Default::default()
+        });
+        for number in 1..=101 {
+            pdf.object(number, b"42\n");
+        }
+        let bytes = pdf.finish().unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let header = (1..=100)
+            .map(|id| format!("{id} {} ", (id - 1) * 3))
+            .collect::<String>();
+        assert!(text.contains(&format!(
+            "/N 100 /First {} >>\nstream\n{header}42\n",
+            header.len()
+        )));
+        assert!(text.contains("/N 1 /First 6 >>\nstream\n101 0 42\n"));
+        let xref = text
+            .split_once("startxref\n")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!(bytes[xref..].starts_with(b"104 0 obj\n"));
+        let stream = bytes[xref..]
+            .windows(8)
+            .position(|w| w == b"\nstream\n")
+            .unwrap()
+            + xref
+            + 8;
+        let rows = &bytes[stream..].as_chunks::<11>().0;
+        assert_eq!(rows[100], [2, 0, 0, 0, 0, 0, 0, 0, 102, 0, 99]);
+        assert_eq!(rows[101], [2, 0, 0, 0, 0, 0, 0, 0, 103, 0, 0]);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn classic_xref_checks_the_ten_digit_limit() {
+        let write = |offset| {
+            let mut pdf = Pdf::new(&PdfSettings::default());
+            pdf.register(1, Location::File(offset));
+            pdf.finish()
+        };
+        for offset in [0, 9, 10, 999_999_999, 1_000_000_000, 9_999_999_999] {
+            let pdf = write(offset).unwrap();
+            assert!(String::from_utf8_lossy(&pdf).contains(&format!("{offset:010} 00000 n \n")));
+        }
+        assert_eq!(
+            write(10_000_000_000).unwrap_err(),
+            "PDF exceeds classic xref offset range"
+        );
+    }
 }
 
 #[cfg(test)]

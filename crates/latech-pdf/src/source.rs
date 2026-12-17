@@ -1,7 +1,7 @@
 //! PDF painting of executed TeX shipouts. Font selection and Unicode semantics
 //! are explicit caller inputs; source character slots are never Unicode guesses.
 
-use super::{MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name};
+use super::{HEX, MAX_PAGE_POINTS, Pdf, PdfSettings, hex_u16, pdf_name, push_fixed, push_pdf_name};
 use crate::paint::PaintFont;
 use crate::paint::bitmap::BitmapFont;
 use crate::paint::virtual_fonts::{FontWarnings, Packets};
@@ -528,9 +528,9 @@ impl PreparedFont<'_> {
     }
 }
 
-struct CachedProgram {
+struct CachedProgram<'a> {
     program: Type1Program,
-    widths: BTreeMap<String, [f64; 2]>,
+    widths: BTreeMap<&'a str, [f64; 2]>,
     bbox: [f64; 4],
     cap_height: Option<f64>,
     file_id: u32,
@@ -1828,11 +1828,11 @@ fn decode_programs<'a>(
     decoded
 }
 
-fn prepare_type1<'a>(
+fn prepare_type1<'a, 'key>(
     id: u16,
     face: &'a Type1Font,
-    keys: &[GlyphKey<'_>],
-    programs: &mut BTreeMap<usize, CachedProgram>,
+    keys: &[GlyphKey<'key>],
+    programs: &mut BTreeMap<usize, CachedProgram<'key>>,
     decoded: Option<Result<Type1Program, String>>,
     next_id: &mut u32,
     font_bytes: &mut usize,
@@ -1915,7 +1915,7 @@ fn prepare_type1<'a>(
                     key.name
                 ));
             }
-            cached.widths.insert(key.name.to_owned(), width);
+            cached.widths.insert(key.name, width);
             width
         };
         widths.push(width[0]);
@@ -2032,7 +2032,7 @@ fn embed_font(
     for (bank, ((font_id, unicode_id), keys)) in
         font.banks.iter().zip(font.keys.chunks(256)).enumerate()
     {
-        let mut body = Vec::new();
+        let mut body = Vec::with_capacity(192 + keys.len() * 12);
         let start = bank * 256;
         let first = font.code(start);
         let last = font.code(start + keys.len() - 1);
@@ -2052,9 +2052,10 @@ fn embed_font(
             } else if let (Some(metrics), Some(slot)) = (metrics, key.tex_slot) {
                 let glyph = metrics.glyph(slot).ok_or("missing source font width")?;
                 let width = TextMetrics::new(metrics.size_sp(), glyph.width_sp, 0)?.width;
-                put!(body, " {}", width as f64 / 10.);
+                put!(body, " {}", Decimal(width as f64 / 10.));
             } else if let FontProgram::Type1(face) = &font.program {
-                put!(body, " {:.8}", face.widths[bank * 256 + index]);
+                body.push(b' ');
+                push_fixed::<8>(&mut body, face.widths[start + index]);
             }
         }
         body.extend_from_slice(b" ]");
@@ -2068,7 +2069,8 @@ fn embed_font(
             if code != next {
                 put!(body, " {code}");
             }
-            put!(body, " /{}", pdf_name(key.name));
+            body.extend_from_slice(b" /");
+            push_pdf_name(&mut body, key.name.as_bytes());
             next = code + 1;
         }
         body.extend_from_slice(b" ] >>");
@@ -2157,15 +2159,19 @@ fn embed_type1(
         // Explicit reencoding may include symbols outside Adobe Standard Latin.
         let flags =
             4 | u32::from(face.is_fixed_pitch() == Some(true)) | if italic != 0.0 { 64 } else { 0 };
-        let mut descriptor = Vec::new();
+        let mut descriptor = Vec::with_capacity(256);
         put!(
             descriptor,
-            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{:.8} {:.8} {:.8} {:.8}] /ItalicAngle {italic:.8}",
-            font.bbox[0],
-            font.bbox[1],
-            font.bbox[2],
-            font.bbox[3]
+            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox ["
         );
+        for (index, value) in font.bbox.into_iter().enumerate() {
+            if index != 0 {
+                descriptor.push(b' ');
+            }
+            push_fixed::<8>(&mut descriptor, value);
+        }
+        descriptor.extend_from_slice(b"] /ItalicAngle ");
+        push_fixed::<8>(&mut descriptor, italic);
         let cap_height = if let Some(metrics) = metrics {
             // pdfTeX samples physical TFM slots even for symbol fonts. The
             // full FontBBox can span several lines for extensible delimiters.
@@ -2182,17 +2188,16 @@ fn embed_type1(
             );
             Some(height(b'H') as f64)
         } else {
-            put!(
-                descriptor,
-                " /Ascent {:.8} /Descent {:.8}",
-                font.bbox[3],
-                font.bbox[1]
-            );
+            descriptor.extend_from_slice(b" /Ascent ");
+            push_fixed::<8>(&mut descriptor, font.bbox[3]);
+            descriptor.extend_from_slice(b" /Descent ");
+            push_fixed::<8>(&mut descriptor, font.bbox[1]);
             font.cap_height
         };
         put!(descriptor, " /StemV 0 /FontFile {} 0 R", font.file_id);
         if let Some(height) = cap_height {
-            put!(descriptor, " /CapHeight {height:.8}");
+            descriptor.extend_from_slice(b" /CapHeight ");
+            push_fixed::<8>(&mut descriptor, height);
         }
         descriptor.extend_from_slice(b" >>\n");
         pdf.object(font.descriptor_id, &descriptor);
@@ -2201,7 +2206,9 @@ fn embed_type1(
 }
 
 fn unicode_cmap(keys: &[GlyphKey<'_>], source_codes: bool) -> Vec<u8> {
-    let mut out = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechSourceUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n".to_vec();
+    let header = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /LatechSourceUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n";
+    let mut out = Vec::with_capacity(header.len() + 96 + 12 * keys.len());
+    out.extend_from_slice(header);
     for (chunk, entries) in keys.chunks(100).enumerate() {
         let count = entries.iter().filter(|key| !key.unicode.is_empty()).count();
         if count == 0 {
@@ -2219,7 +2226,7 @@ fn unicode_cmap(keys: &[GlyphKey<'_>], source_codes: bool) -> Vec<u8> {
             } else {
                 chunk * 100 + index
             };
-            put!(out, "<{code:02X}> <");
+            out.extend_from_slice(&[b'<', HEX[code >> 4], HEX[code & 15], b'>', b' ', b'<']);
             for unit in key.unicode.encode_utf16() {
                 hex_u16(&mut out, unit);
             }
@@ -2448,7 +2455,6 @@ impl TextRun {
         } else if adjust != 0 {
             put!(out, ">{}<", -adjust);
         }
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
         out.extend_from_slice(&[HEX[code >> 4], HEX[code & 15]]);
     }
 
@@ -2846,6 +2852,28 @@ mod font_tests {
     }
 
     #[test]
+    fn source_cmap_keeps_byte_codes_across_empty_entries_and_bfchar_blocks() {
+        let keys = (0..=255u8)
+            .map(|code| GlyphKey {
+                name: "symbol",
+                unicode: Cow::Borrowed(match code {
+                    99..=199 => "",
+                    255 => "𝛼β",
+                    _ => "∑",
+                }),
+                tex_slot: Some(code),
+            })
+            .collect::<Vec<_>>();
+        let cmap = String::from_utf8(unicode_cmap(&keys, false)).unwrap();
+        assert_eq!(cmap.matches("beginbfchar").count(), 2);
+        assert!(cmap.contains("99 beginbfchar\n<00> <2211>"));
+        assert!(cmap.contains("<62> <2211>\nendbfchar\n56 beginbfchar\n<C8> <2211>"));
+        assert!(cmap.contains("<FF> <D835DEFC03B2>\nendbfchar"));
+        let sparse = String::from_utf8(unicode_cmap(&keys[254..], true)).unwrap();
+        assert!(sparse.contains("2 beginbfchar\n<FE> <2211>\n<FF> <D835DEFC03B2>"));
+    }
+
+    #[test]
     fn native_text_and_graphics_keep_their_order_and_unicode() {
         let source = r"\catcode123=1 \catcode125=2
             \pdfdecimaldigits=3 \pdfcompresslevel=0 \pdfgentounicode=1
@@ -2855,7 +2883,14 @@ mod font_tests {
             \pdfliteral direct{0 0 m 2 3 l S}\vrule width 2pt height 3pt\pdfrefximage\pdflastximage\larger AA\f AA}\end";
         let bytes = paint_graphics(source).unwrap();
         let pdf = String::from_utf8_lossy(&bytes);
-        assert!(pdf.contains("<00> <00410301>"));
+        assert_eq!(pdf.matches("<00> <00410301>").count(), 2);
+        assert_eq!(pdf.matches("/Type /FontDescriptor ").count(), 1);
+        assert_eq!(
+            pdf.matches("/Widths [ 500 ] /FontDescriptor 6 0 R").count(),
+            2
+        );
+        assert_eq!(pdf.matches("/Differences [0 /A ]").count(), 2);
+        assert!(pdf.contains("/Font << /F7 7 0 R /F9 9 0 R >>"));
         assert!(pdf.contains("11.9552 Tf\n[<0000>] TJ\n/F7 9.9626 Tf\n[<0000>] TJ\n"));
         assert!(pdf.contains("/XObject << /Im4 4 0 R >>"));
         assert!(pdf.contains(concat!(
