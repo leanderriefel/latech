@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Fast Math table/markup reuse second wave on 2026-12-17
+
+The standalone Fast Math TypeScript renderer now reuses table-cell storage,
+precomputes static MathML wrappers/script tags, and consumes single-token
+macro delimiters in one scan while keeping public TypeScript declarations
+byte-identical. The accepted change is `1dcc379`, merged as `2dcc16c`.
+
+Pinned alternating pairs against frozen `f19a1d50` measured median µs/call:
+ordinary Node 1.928→1.912 (2.94%, 23/34), browser corpus 1.962→1.890 (4.56%,
+25/34), macro-heavy 5.020→4.809 (3.30%, 24/34), tables 2.517→2.470 (7.32%,
+24/34), error mix 19.335→17.466 (9.74%, 28/34), large grids 41.149→39.050
+(5.08%, 24/34), repeated macros 198.317→188.397 (6.36%, 30/34), scripts
+79.109→76.162 (5.54%, 26/34) and Chromium strings 1.629→1.508 (6.89%, 14/15).
+Ordinary Node, cold startup and forced layout were inconclusive; compiled
+module grew 1,316 bytes. 16,822 differential cases matched exactly (10,334
+errors; MathML hash `332b5b6b…`, errors `54acc49e…`); Chromium matched all
+160 frozen MathML/dimension outputs and KaTeX 0.19.1 normalized outputs;
+official Node KaTeX ratios were 32.05× compact, 20.55× mixed and 21.80× dense.
+TypeScript builds, Rust/WASM checks, smoke and 12 frontend contracts passed.
+Remaining hotspots are `readList` (22.7% of ordinary CPU samples), macro
+resolution/tokenization, error construction and browser layout.
+
 ## LSP bibliography indexing and editor-work deferral on 2026-12-17
 
 The LSP now indexes bibliography keys in source-stable order instead of
