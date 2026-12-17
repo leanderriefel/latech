@@ -1616,10 +1616,10 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         }
         critical.push(edge.y1);
     }
-    critical.sort_unstable_by(f32::total_cmp);
+    // Heights are finite, and dedup treats the two signed zeros as equal.
+    critical.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     critical.dedup();
-    // Assembly parts span many rows. Charge the row filter here and sample
-    // only the retained edges in the row's crossing budget below.
+    // Assembly work counts a full row scan plus the edges touching each row.
     let edge_scans = if ASSEMBLY {
         Some(height)
     } else {
@@ -1633,17 +1633,35 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     budget.charge(scan_work)?;
     result.rgba.resize(width * height * 4, 0);
     let mut coverage = vec![0.0_f32; width];
-    let mut starts = vec![usize::MAX; height];
+    let mut starts = vec![usize::MAX; critical.len()];
     let mut pending = Vec::with_capacity(edge_count);
+    let mut touch_deltas = if ASSEMBLY {
+        vec![0_isize; height]
+    } else {
+        Vec::new()
+    };
     for (edge, group) in edges {
-        // Midpoints can round onto either row boundary. Start at the first
-        // row whose upper boundary reaches the edge, including equality.
-        let first = (edge.y0.min(edge.y1).ceil() - origin[1] - 1.0) as usize;
-        if let Some(head) = starts.get_mut(first) {
-            pending.push((edge, group, std::mem::replace(head, pending.len())));
+        let start = if edge.y0 < edge.y1 { edge.y0 } else { edge.y1 };
+        let index = critical.partition_point(|&v| v < start);
+        pending.push((
+            edge,
+            group,
+            std::mem::replace(&mut starts[index], pending.len()),
+        ));
+        if ASSEMBLY {
+            // Assembly work includes edges that only touch the row boundary.
+            let first = (start.ceil() - origin[1] - 1.0) as usize;
+            let after = (edge.y0.max(edge.y1).floor() - origin[1] + 1.0) as usize;
+            if let Some(count) = touch_deltas.get_mut(first) {
+                *count += 1;
+            }
+            if let Some(count) = touch_deltas.get_mut(after) {
+                *count -= 1;
+            }
         }
     }
-    let mut row_edges = Vec::with_capacity(edge_count.min(8));
+    let mut touching = 0;
+    let mut row_edges: Vec<RowEdge<Group>> = Vec::with_capacity(edge_count.min(8));
     let mut offsets = [0.0; 16];
     let sample_offsets = &mut offsets[..rows];
     for (i, y) in sample_offsets.iter_mut().enumerate() {
@@ -1652,28 +1670,13 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
     let mut cuts = Vec::with_capacity(rows + 1);
     let mut vertices = critical.as_slice();
     let mut changes = vertices;
+    let mut starts = starts.into_iter();
     let mut next_change = f32::NEG_INFINITY;
-    let mut active = 0;
+    let mut crossing_work = 0;
 
-    for (row, mut head) in starts.into_iter().enumerate() {
+    for (row, pixels) in result.rgba.chunks_exact_mut(width * 4).enumerate() {
         coverage.fill(0.0);
         let low = origin[1] + row as f32;
-        while let Some(&(edge, group, next)) = pending.get(head) {
-            row_edges.push(RowEdge {
-                edge,
-                group,
-                direction: if edge.y0 < edge.y1 { 1 } else { -1 },
-                x: 0.0,
-            });
-            head = next;
-        }
-
-        if ASSEMBLY {
-            // Assembly work counts edges touching either boundary, even if no
-            // sample crosses them. Keep those edges until the next row.
-            row_edges.retain(|item| item.edge.y0 >= low || item.edge.y1 >= low);
-            next_change = f32::NEG_INFINITY;
-        }
         // Both sample heights and vertices are ordered. Merge each vertex once.
         while let Some((&y, rest)) = vertices.split_first()
             && y <= low
@@ -1696,38 +1699,43 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
         budget.charge(sort_work(cuts.len()))?;
         cuts.dedup();
         if ASSEMBLY {
-            budget.charge(cuts.len().saturating_sub(1).saturating_mul(row_edges.len()))?;
+            touching += touch_deltas[row];
+            budget.charge(
+                cuts.len()
+                    .saturating_sub(1)
+                    .saturating_mul(touching as usize),
+            )?;
         }
 
         for interval in cuts.windows(2) {
             let y = (interval[0] + interval[1]) * 0.5;
             let weight = (interval[1] - interval[0]) * rows as f32;
-            // A midpoint may round onto the next vertex. Compare the sampled
-            // height itself before reusing the active prefix.
-            if y >= next_change {
-                while changes.first().is_some_and(|&v| v <= y) {
-                    changes = &changes[1..];
+            // A midpoint can round onto a vertex. Process all starts through
+            // the sampled height, skipping edges whose end was also reached.
+            if next_change <= y {
+                row_edges.retain(|item| item.edge.y0 > y || item.edge.y1 > y);
+                while let Some((&v, rest)) = changes.split_first()
+                    && v <= y
+                {
+                    let mut head = starts.next().expect("one start list per vertex height");
+                    while let Some(&(edge, group, next)) = pending.get(head) {
+                        if edge.y0 > y || edge.y1 > y {
+                            row_edges.push(RowEdge {
+                                edge,
+                                group,
+                                direction: if edge.y0 < edge.y1 { 1 } else { -1 },
+                                x: 0.0,
+                            });
+                        }
+                        head = next;
+                    }
+                    changes = rest;
                 }
                 next_change = changes.first().copied().unwrap_or(f32::INFINITY);
-                active = 0;
-                let mut i = 0;
-                while i < row_edges.len() {
-                    let edge = row_edges[i].edge;
-                    if !ASSEMBLY && edge.y0 <= y && edge.y1 <= y {
-                        row_edges.swap_remove(i);
-                        continue;
-                    }
-                    if (edge.y0 <= y) != (edge.y1 <= y) {
-                        if active != i {
-                            row_edges.swap(active, i);
-                        }
-                        active += 1;
-                    }
-                    i += 1;
-                }
+                crossing_work = sort_work(row_edges.len());
             }
-            let crossings = &mut row_edges[..active];
-            budget.charge(sort_work(crossings.len()))?;
+            let crossings = row_edges.as_mut_slice();
+            budget.charge(crossing_work)?;
             if !ASSEMBLY
                 && let [a, b] = crossings
                 && a.direction != b.direction
@@ -1765,10 +1773,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
                 return Err("unbalanced glyph raster winding".into());
             }
         }
-        for (pixel, value) in result.rgba[row * width * 4..(row + 1) * width * 4]
-            .chunks_exact_mut(4)
-            .zip(&coverage)
-        {
+        for (pixel, value) in pixels.chunks_exact_mut(4).zip(&coverage) {
             pixel[..3].copy_from_slice(&options.color[..3]);
             let alpha = value / rows as f32 * f32::from(options.color[3]);
             // Widen before adding half so the f32 just below a tie stays below it.
@@ -1799,22 +1804,26 @@ mod tests {
     use super::*;
 
     fn stem(left: f32, right: f32) -> PreparedOutline {
+        stem_between(left, right, 0.0, 1.0)
+    }
+
+    fn stem_between(left: f32, right: f32, start: f32, end: f32) -> PreparedOutline {
         PreparedOutline {
             edges: vec![
                 Edge {
                     x0: left,
-                    y0: 0.0,
+                    y0: start,
                     x1: left,
-                    y1: 1.0,
+                    y1: end,
                 },
                 Edge {
                     x0: right,
-                    y0: 1.0,
+                    y0: end,
                     x1: right,
-                    y1: 0.0,
+                    y1: start,
                 },
             ],
-            bounds: Some([0.0, 0.0, 2.0, 1.0]),
+            bounds: Some([0.0, start, 2.0, end]),
         }
     }
 
@@ -2042,6 +2051,106 @@ mod tests {
                 render(work - 1).unwrap_err(),
                 "native raster work limit exceeded"
             );
+        }
+    }
+
+    #[test]
+    fn rounded_midpoint_skips_an_entire_edge_and_reaches_the_next_row() {
+        let y = 4_194_304.0;
+        let mut outline = stem_between(0.0, 1.0, y, y + 0.5);
+        outline
+            .edges
+            .extend(stem_between(1.0, 2.0, y + 0.5, y + 1.0).edges);
+        outline
+            .edges
+            .extend(stem_between(0.5, 1.5, y + 1.0, y + 2.0).edges);
+        outline.bounds = Some([0.0, y, 2.0, y + 2.0]);
+        let options = RasterOptions {
+            subpixel_rows: 1,
+            color: [11, 33, 96, 240],
+            ..Default::default()
+        };
+        let image = outline
+            .rasterize(options, &mut RasterBudget::new(MAX_WORK))
+            .unwrap();
+        assert_eq!((image.width, image.height, image.top), (2, 2, -(y as i32)));
+        assert_eq!(
+            image.rgba,
+            [
+                11, 33, 96, 180, 11, 33, 96, 60, 11, 33, 96, 120, 11, 33, 96, 120
+            ]
+        );
+    }
+
+    #[test]
+    fn fractional_assembly_charges_overlapping_edges_until_their_last_row() {
+        let parts = [
+            stem_between(0.0, 1.0, 0.0, 0.5),
+            stem_between(0.5, 1.5, 0.5, 1.5),
+            stem_between(1.0, 2.0, 1.5, 2.5),
+            stem_between(1.5, 0.5, 1.5, 2.5),
+        ];
+        let render = |work| {
+            PreparedOutline::rasterize_assembly(
+                parts.iter(),
+                RasterOptions {
+                    subpixel_rows: 1,
+                    color: [11, 33, 96, 240],
+                    ..Default::default()
+                },
+                &mut RasterBudget::new(work),
+                3,
+                6,
+            )
+        };
+        // Four, six and four edges touch the three rows, each split in half.
+        let work = 80 + 24 + 3 * 6 + 2 * (4 + 6 + 4) + (8 + 16 + 12) + (3 + 5 + 3);
+        let image = render(work).unwrap();
+        assert_eq!(
+            image.rgba.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>(),
+            [180, 60, 120, 180, 60, 120]
+        );
+        assert_eq!(
+            render(work - 1).unwrap_err(),
+            "native raster work limit exceeded"
+        );
+    }
+
+    #[test]
+    fn tiny_cubic_arch_keeps_its_area_across_subrow_counts() {
+        use CubicPathCommand::{Close, Curve, Move};
+        let arch = GlyphOutline::from_cubic_commands(
+            vec![
+                Move([0.0, 0.0]),
+                Curve([0.0, 1.0], [1.0, 1.0], [1.0, 0.0]),
+                Close,
+            ],
+            1.0,
+        )
+        .unwrap();
+        for (scale, alpha) in [(0.25, 8), (0.375, 18), (0.5, 32)] {
+            let transform = Affine {
+                xx: scale,
+                xy: 0.0,
+                yx: 0.0,
+                yy: scale,
+                dx: 0.25,
+                dy: 0.125,
+            };
+            let outline =
+                prepare_outline(&arch, transform, 0.0, &mut RasterBudget::new(MAX_WORK)).unwrap();
+            for subpixel_rows in [1, 3, 8, 16] {
+                let options = RasterOptions {
+                    pixels_per_em: scale,
+                    subpixel_rows,
+                    color: [7, 30, 120, 240],
+                };
+                let image = outline
+                    .rasterize(options, &mut RasterBudget::new(MAX_WORK))
+                    .unwrap();
+                assert_eq!((image.width, image.height), (1, 1));
+                assert_eq!(image.rgba, [7, 30, 120, alpha], "{scale} {subpixel_rows}");
+            }
         }
     }
 
