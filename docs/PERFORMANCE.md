@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native math layout temporary-allocation reduction on 2026-12-17
+
+Native math layout now removes transient command-name copies, glyph markup
+intermediates, atom-index allocations and repeated spacing formatting. The
+accepted change is `5d38111`, merged as `f2d2d29`.
+
+Fifteen alternating pinned release pairs against frozen `71a093b` measured
+complete SVG 8.793→7.663 ms (14/15, -13.89% paired time), flat expressions
+6.489→5.515 ms (12/15, -15.33%), scripts 5.589→4.661 ms (13/15, -14.87%),
+fractions 3.659→3.050 ms (14/15, -17.46%) and macros 8.359→7.828 ms (13/15,
+-11.46%); shared layout stage fell 3.367→2.409 ms for SVG and 4.505→3.510 ms
+for raster (11/11 each), and SVG instructions fell 11.84%. Raster/PNG changes
+were inconclusive (1–2%) and the raster experiment was reverted. Exact SVG
+`957d0824…`, RGBA `3cd9ef78…` and PNG `eec6a7dc…` hashes matched, plus 2,116
+additional layout cases, 28 expected errors, 2,731 bundled glyphs and 80
+explicit MATH-font outputs. Formatting, strict Clippy, 201 workspace tests,
+native/WASM/TypeScript, 12 frontend contracts, smoke and pinned conformance
+passed. Coverage/span fill remains 73.9% of raster CPU; full conformance still
+has existing unadapted/unsupported coverage gaps.
+
 ## WASM analysis rows and compact PDF responses on 2026-12-17
 
 Small nonnegative JSON integers now write directly into inline storage;
