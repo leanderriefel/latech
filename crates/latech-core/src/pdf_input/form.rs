@@ -1,14 +1,17 @@
 use super::page::{PageGeometry, PageRecord, SourceGroup};
 use super::syntax::{Dictionary, Entry, SourceRef, Value, separator};
 use super::xref::{Blob, Objects, object_error};
-use super::{Budget, PageRequest, PdfResult};
+use super::{Budget, MAX_JOB_STRUCTURE_BYTES, PageRequest, PdfResult};
 use crate::PdfVersion;
-use std::collections::{HashMap, hash_map::Entry as MapEntry};
+use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
 
 const MAX_FORM_OBJECTS: usize = 65_536;
 const FORM: ImportSlot = ImportSlot(0);
+const SLOT_CHARGE: usize = size_of::<SourceRef>() * 2 + size_of::<ImportSlot>();
+// Each page pays for its own copy of an object, including bodies it shares.
+const OBJECT_CHARGE: usize = size_of::<(Option<SourceRef>, usize, Dictionary<ImportSlot>, Blob)>();
 
 /// A validated, closed PDF page Form and its referenced objects.
 #[derive(Debug)]
@@ -18,6 +21,7 @@ pub struct PdfPageImage {
     geometry: PageGeometry,
     source_group: Option<ImportSlot>,
     objects: Box<[ImportObject]>,
+    links: Box<[ImportSlot]>,
 }
 
 impl PdfPageImage {
@@ -51,6 +55,7 @@ impl PdfPageImage {
             .map(move |(index, object)| ImportObjectView {
                 slot: ImportSlot(index),
                 object,
+                links: &self.links[object.first_link..],
                 snapshot,
             })
     }
@@ -76,6 +81,7 @@ pub struct ImportObjectKey {
 pub struct ImportObjectView<'a> {
     slot: ImportSlot,
     object: &'a ImportObject,
+    links: &'a [ImportSlot],
     snapshot: *const (),
 }
 
@@ -101,23 +107,24 @@ impl<'a> ImportObjectView<'a> {
         destinations: &[u32],
         output: &mut Vec<u8>,
     ) -> Result<EncodedBody<'a>, String> {
+        let body = &self.object.body;
         output
-            .try_reserve(self.object.encoded_size)
+            .try_reserve(body.encoded_size)
             .map_err(|_| "could not allocate encoded PDF import object")?;
-        let resolve = |slot: &ImportSlot| {
+        let resolve = |link: &Link| {
             destinations
-                .get(slot.index())
+                .get(self.links[link.0].index())
                 .copied()
                 .filter(|&id| id != 0)
                 .ok_or_else(|| "missing destination ID for imported PDF object".to_owned())
         };
-        match &self.object.body {
-            ImportBody::Plain(value) => {
+        match &body.content {
+            ImportContent::Plain(value) => {
                 encode_value(value, resolve, output)?;
                 output.push(b'\n');
                 Ok(EncodedBody::Plain)
             }
-            ImportBody::Stream { dictionary, bytes } => {
+            ImportContent::Stream { dictionary, bytes } => {
                 encode_entries(dictionary, resolve, output)?;
                 Ok(EncodedBody::Stream(bytes.bytes()))
             }
@@ -128,17 +135,78 @@ impl<'a> ImportObjectView<'a> {
 #[derive(Debug)]
 struct ImportObject {
     reference: Option<SourceRef>,
+    first_link: usize,
+    body: Rc<ImportBody>,
+}
+
+/// The position of a reference within its object's run of page links.
+#[derive(Debug)]
+struct Link(usize);
+
+/// A validated object body, independent of the page that reached it.
+#[derive(Debug)]
+struct ImportBody {
     encoded_size: usize,
-    body: ImportBody,
+    content: ImportContent,
+    /// Indices into [`ImportSources`], one per link.
+    sources: Box<[usize]>,
+    retained: usize,
 }
 
 #[derive(Debug)]
-enum ImportBody {
-    Plain(Value<ImportSlot>),
+enum ImportContent {
+    Plain(Value<Link>),
     Stream {
-        dictionary: Dictionary<ImportSlot>,
+        dictionary: Dictionary<Link>,
         bytes: Blob,
     },
+}
+
+impl ImportContent {
+    fn encoded_size(&self) -> usize {
+        match self {
+            Self::Plain(value) => value_size(value) + 1,
+            Self::Stream { dictionary, .. } => entries_size(dictionary),
+        }
+    }
+
+    fn stream_size(&self) -> usize {
+        match self {
+            Self::Plain(_) => 0,
+            Self::Stream { bytes, .. } => bytes.bytes().len(),
+        }
+    }
+}
+
+/// Source objects reached from any imported page of one input.
+#[derive(Clone, Default)]
+pub(super) struct ImportSources {
+    indices: HashMap<SourceRef, usize>,
+    entries: Vec<ImportSource>,
+    page: usize,
+}
+
+#[derive(Clone)]
+struct ImportSource {
+    reference: SourceRef,
+    body: Option<Rc<ImportBody>>,
+    /// The latest page to reach this source, and its slot there.
+    page: usize,
+    slot: ImportSlot,
+}
+
+impl ImportSources {
+    fn index(&mut self, reference: SourceRef) -> usize {
+        *self.indices.entry(reference).or_insert_with(|| {
+            self.entries.push(ImportSource {
+                reference,
+                body: None,
+                page: 0,
+                slot: FORM,
+            });
+            self.entries.len() - 1
+        })
+    }
 }
 
 pub(super) fn freeze(
@@ -147,6 +215,7 @@ pub(super) fn freeze(
     record: &PageRecord,
     request: PageRequest,
     objects: &mut Objects,
+    sources: &mut ImportSources,
     budget: &mut Budget,
 ) -> PdfResult<PdfPageImage> {
     let geometry = record.geometry(request.page_box, objects, budget)?;
@@ -154,16 +223,23 @@ pub(super) fn freeze(
     let group = record.group(&resources, objects, budget)?;
     let content = record.content(objects, budget)?;
     let direct_group = matches!(group, Some(SourceGroup::Direct(_))).then_some(ImportSlot(1));
+    sources.page += 1;
     let mut import = Closure {
         objects,
+        sources,
         budget,
         first_source: 1 + usize::from(direct_group.is_some()),
-        slots: HashMap::new(),
         pending: Vec::new(),
+        links: Vec::new(),
+        first_link: 0,
+        referenced: Vec::new(),
         frozen: Vec::new(),
     };
     let source_group = match &group {
-        Some(SourceGroup::Reference(reference)) => Some(import.slot(*reference)?),
+        Some(SourceGroup::Reference(reference)) => {
+            let source = import.sources.index(*reference);
+            Some(import.slot(source)?)
+        }
         _ => direct_group,
     };
 
@@ -188,7 +264,7 @@ pub(super) fn freeze(
         entries.push(entry(b"Interpolate", Value::Bool(interpolate)));
     }
     if let Some(slot) = source_group {
-        entries.push(entry(b"Group", Value::Ref(slot)));
+        entries.push(entry(b"Group", Value::Ref(import.link(slot))));
     } else if request.attributes.transparency {
         entries.push(entry(
             b"Group",
@@ -200,88 +276,132 @@ pub(super) fn freeze(
         ));
     }
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    import.push(
-        None,
-        ImportBody::Stream {
-            dictionary: Dictionary::from_ordered(entries),
-            bytes: content.bytes,
-        },
-    )?;
+    import.push_generated(ImportContent::Stream {
+        dictionary: Dictionary::from_ordered(entries),
+        bytes: content.bytes,
+    })?;
     if let Some(SourceGroup::Direct(dictionary)) = group {
         let dictionary = import.dictionary(&dictionary, false)?;
-        import.push(None, ImportBody::Plain(Value::Dict(dictionary)))?;
+        import.push_generated(ImportContent::Plain(Value::Dict(dictionary)))?;
     }
-    let objects = import.finish()?;
+    import.finish()?;
+    let objects = import.frozen.into();
+    let links = import.links.into();
     Ok(PdfPageImage {
         snapshot,
         version,
         geometry,
         source_group,
         objects,
+        links,
     })
 }
 
-fn entry(key: &[u8], value: Value<ImportSlot>) -> Entry<ImportSlot> {
+fn entry(key: &[u8], value: Value<Link>) -> Entry<Link> {
     (Rc::from(key), value)
 }
 
-fn name(bytes: &[u8]) -> Value<ImportSlot> {
+fn name(bytes: &[u8]) -> Value<Link> {
     Value::Name(Rc::from(bytes))
 }
 
 struct Closure<'a> {
     objects: &'a mut Objects,
+    sources: &'a mut ImportSources,
     budget: &'a mut Budget,
     first_source: usize,
-    slots: HashMap<SourceRef, ImportSlot>,
-    pending: Vec<SourceRef>,
+    pending: Vec<usize>,
+    links: Vec<ImportSlot>,
+    first_link: usize,
+    referenced: Vec<usize>,
     frozen: Vec<ImportObject>,
 }
 
 impl Closure<'_> {
-    fn slot(&mut self, reference: SourceRef) -> PdfResult<ImportSlot> {
-        match self.slots.entry(reference) {
-            MapEntry::Occupied(entry) => Ok(*entry.get()),
-            MapEntry::Vacant(entry) => {
-                let index = self.first_source + self.pending.len();
-                if index == MAX_FORM_OBJECTS {
-                    return Err("PDF page import object count exceeded".into());
-                }
-                self.budget
-                    .retain(size_of::<SourceRef>() * 2 + size_of::<ImportSlot>())?;
-                self.pending.push(reference);
-                Ok(*entry.insert(ImportSlot(index)))
+    fn slot(&mut self, source: usize) -> PdfResult<ImportSlot> {
+        let page = self.sources.page;
+        let entry = &mut self.sources.entries[source];
+        if entry.page != page {
+            let index = self.first_source + self.pending.len();
+            if index == MAX_FORM_OBJECTS {
+                return Err("PDF page import object count exceeded".into());
             }
+            self.budget.retain(SLOT_CHARGE)?;
+            self.pending.push(source);
+            entry.page = page;
+            entry.slot = ImportSlot(index);
         }
+        Ok(entry.slot)
     }
 
-    fn finish(mut self) -> PdfResult<Box<[ImportObject]>> {
+    fn link(&mut self, slot: ImportSlot) -> Link {
+        self.links.push(slot);
+        Link(self.links.len() - 1 - self.first_link)
+    }
+
+    fn finish(&mut self) -> PdfResult<()> {
         let mut cursor = 0;
-        while let Some(&reference) = self.pending.get(cursor) {
+        while let Some(&source) = self.pending.get(cursor) {
+            let reference = self.sources.entries[source].reference;
             let body = self
-                .source_object(reference)
+                .source_body(source, reference)
                 .map_err(|error| object_error(reference, error))?;
             self.push(Some(reference), body)?;
             cursor += 1;
         }
-        Ok(self.frozen.into_boxed_slice())
+        Ok(())
     }
 
-    fn source_object(&mut self, reference: SourceRef) -> PdfResult<ImportBody> {
-        let object = self.objects.required(reference, self.budget)?;
-        if let Some(bytes) = &object.stream {
-            let dictionary = object.dictionary()?;
-            self.objects.stream_filters(dictionary, self.budget)?;
-            Ok(ImportBody::Stream {
-                dictionary: self.dictionary(dictionary, true)?,
-                bytes: bytes.clone(),
-            })
-        } else {
-            Ok(ImportBody::Plain(self.value(&object.value)?))
+    fn source_body(&mut self, source: usize, reference: SourceRef) -> PdfResult<Rc<ImportBody>> {
+        if let Some(body) = self.shared_body(source)? {
+            return Ok(body);
         }
+        let object = self.objects.required(reference, self.budget)?;
+        if object.stream.is_some() {
+            self.objects
+                .stream_filters(object.dictionary()?, self.budget)?;
+        }
+        let retained = self.budget.retained;
+        let pending = self.pending.len();
+        let content = match &object.stream {
+            Some(bytes) => ImportContent::Stream {
+                dictionary: self.dictionary(object.dictionary()?, true)?,
+                bytes: bytes.clone(),
+            },
+            None => ImportContent::Plain(self.value(&object.value)?),
+        };
+        let slots = SLOT_CHARGE * (self.pending.len() - pending);
+        let body = Rc::new(ImportBody {
+            encoded_size: content.encoded_size(),
+            content,
+            sources: std::mem::take(&mut self.referenced).into(),
+            retained: self.budget.retained - retained - slots,
+        });
+        self.sources.entries[source].body = Some(Rc::clone(&body));
+        Ok(body)
     }
 
-    fn value(&mut self, value: &Value) -> PdfResult<Value<ImportSlot>> {
+    /// Link an already converted body to this page. Near a limit, convert it
+    /// again so the failing charge and its diagnostic stay the same.
+    fn shared_body(&mut self, source: usize) -> PdfResult<Option<Rc<ImportBody>>> {
+        let Some(body) = self.sources.entries[source].body.clone() else {
+            return Ok(None);
+        };
+        let slots = body.sources.len();
+        if self.first_source + self.pending.len() + slots > MAX_FORM_OBJECTS
+            || body.retained + SLOT_CHARGE * slots > MAX_JOB_STRUCTURE_BYTES - self.budget.retained
+        {
+            return Ok(None);
+        }
+        self.budget.retain(body.retained)?;
+        for &target in &body.sources {
+            let slot = self.slot(target)?;
+            self.links.push(slot);
+        }
+        Ok(Some(body))
+    }
+
+    fn value(&mut self, value: &Value) -> PdfResult<Value<Link>> {
         self.budget.retain(size_of::<Value<ImportSlot>>())?;
         Ok(match value {
             Value::Null => Value::Null,
@@ -298,7 +418,12 @@ impl Closure<'_> {
                     .into(),
             ),
             Value::Dict(dictionary) => Value::Dict(self.dictionary(dictionary, false)?),
-            Value::Ref(reference) => Value::Ref(self.slot(*reference)?),
+            Value::Ref(reference) => {
+                let source = self.sources.index(*reference);
+                let slot = self.slot(source)?;
+                self.referenced.push(source);
+                Value::Ref(self.link(slot))
+            }
         })
     }
 
@@ -306,7 +431,7 @@ impl Closure<'_> {
         &mut self,
         dictionary: &Dictionary<SourceRef>,
         stream: bool,
-    ) -> PdfResult<Dictionary<ImportSlot>> {
+    ) -> PdfResult<Dictionary<Link>> {
         check_paint_dictionary(dictionary, stream)?;
         let mut entries = Vec::new();
         for (key, value) in dictionary.entries() {
@@ -319,20 +444,27 @@ impl Closure<'_> {
         Ok(Dictionary::from_ordered(entries))
     }
 
-    fn push(&mut self, reference: Option<SourceRef>, body: ImportBody) -> PdfResult<()> {
-        self.budget.retain(size_of::<ImportObject>())?;
-        let (encoded_size, stream_size) = match &body {
-            ImportBody::Plain(value) => (value_size(value) + 1, 0),
-            ImportBody::Stream { dictionary, bytes } => {
-                (entries_size(dictionary), bytes.bytes().len())
-            }
-        };
-        self.budget.expand(encoded_size + stream_size)?;
+    fn push_generated(&mut self, content: ImportContent) -> PdfResult<()> {
+        self.referenced.clear();
+        let body = Rc::new(ImportBody {
+            encoded_size: content.encoded_size(),
+            content,
+            sources: Box::default(),
+            retained: 0,
+        });
+        self.push(None, body)
+    }
+
+    fn push(&mut self, reference: Option<SourceRef>, body: Rc<ImportBody>) -> PdfResult<()> {
+        self.budget.retain(OBJECT_CHARGE)?;
+        self.budget
+            .expand(body.encoded_size + body.content.stream_size())?;
         self.frozen.push(ImportObject {
             reference,
-            encoded_size,
+            first_link: self.first_link,
             body,
         });
+        self.first_link = self.links.len();
         Ok(())
     }
 }

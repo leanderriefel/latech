@@ -6,6 +6,8 @@ pub(crate) mod links;
 pub mod objects;
 mod page;
 mod syntax;
+#[cfg(test)]
+mod tests;
 mod xref;
 
 pub use form::{EncodedBody, ImportObjectKey, ImportObjectView, ImportSlot, PdfPageImage};
@@ -191,6 +193,7 @@ pub(crate) struct PdfInput {
     version: crate::PdfVersion,
     objects: Objects,
     pages: Vec<page::PageRecord>,
+    imports: form::ImportSources,
     plans: HashMap<PageRequest, Rc<PdfPageImage>>,
 }
 
@@ -205,6 +208,7 @@ impl PdfInput {
             version,
             objects,
             pages,
+            imports: form::ImportSources::default(),
             plans: HashMap::new(),
         })
     }
@@ -240,6 +244,7 @@ impl PdfInput {
             record,
             request,
             &mut self.objects,
+            &mut self.imports,
             budget,
         )
         .map_err(|error| object_error(record.reference, error))?;
