@@ -83,6 +83,23 @@ near the extremes). Single-page packed 4.58→4.73 ms (5/9), single-page classic
 4.61→4.78 ms (4/9) and repeated-page 10.90→10.83 ms (5/9) were neutral within
 noise. All PDF, stdout and stderr hashes matched on every pair.
 
+A second 25-pair window on core 6 confirmed 300-page deck packed 111.94→23.59
+ms (25/25, -78.70%), deck classic 110.09→23.17 ms (25/25, -78.89%), 80
+transparent imports 21.16→8.94 ms (25/25, -56.65%), 2,000-object packed
+20.83→17.85 ms (24/25, -13.58%), classic 15.86→13.51 ms (25/25, -14.16%),
+large page contents 24.83→21.88 ms (23/25, -13.78%), 40 figures 26.54→23.86 ms
+(23/25, -9.57%), single page 5.62→5.29 ms (19/25, overlapping ranges) and the
+same page imported 400 times 10.51→10.47 ms (16/25, inconclusive). Separate
+15-pair stage probes measured deck page selection and copying 66.99→8.20 ms
+(15/15), freeing 10.66→0.70 ms (15/15), xref opening 2.29→1.39 ms (15/15),
+page tree 9.54→7.14 ms (15/15) and one-figure page selection 204→149 µs
+(15/15). On the deck, allocation requests fell 276,195→43,014, retired
+instructions 517M→101M and peak memory 52.5→12.4 MB; peak memory rose about
+0.4–0.7 MB on three smaller fixtures. A real 40-page pdfLaTeX Beamer file
+selected pages in about 5.3→2.1 ms over three alternating runs. Remaining
+import cost is led by decompression (about a third of the deck job) and host
+file discovery (about 8%).
+
 Two complete LaTeX document jobs importing these pages stayed neutral because
 TeX execution dominates: handout 413.14→415.01 ms (3/5, ranges overlapping)
 and talk 1981.12→1976.96 ms (4/5), with identical final PDFs and streams.

@@ -4004,10 +4004,14 @@ publication, compressed output and a budget-exhaustion page.
 A stage probe built from the final tree matched the baseline on all fixture
 and real PDFs (100 differential `check`/`limits`/`fuzz`/`subst` comparisons,
 0 mismatches) and 34 revision, hybrid, object-stream, incremental and sparse
-mutation comparisons with up to 20,000 edits. The new regression tests cover
-shared objects, xref ordering and revisions, name/integer scanning, content
-validation and budgets. Formatting, strict workspace Clippy, all workspace
-debug tests, release CLI/LSP builds, release WASM and TypeScript builds,
-12/12 frontend contracts, strict smoke conformance (4 compatible passed, 1
-expected rejection) and the 26-test conformance verifier (1 skipped) passed on
-the merged tree.
+mutation comparisons with up to 20,000 edits; over 600,000 mutated PDFs gave
+the same outputs, errors and budget charges, including sweeps starting near
+each limit. Text and pixels matched across 121 rendered pages from five
+importing PDFs. The new regression tests cover shared objects, xref ordering
+and revisions, name/integer scanning, content validation and budgets; the
+nine added importer tests also pass against the pre-change importer.
+Formatting, strict workspace Clippy (native and wasm32), all workspace debug
+tests, release CLI/LSP builds, release WASM and TypeScript builds, 12/12
+frontend contracts, strict smoke conformance (4 compatible passed, 1 expected
+rejection) and the 26-test conformance verifier (1 skipped) passed on the
+merged tree.
