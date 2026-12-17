@@ -93,7 +93,8 @@ fn decrypt(bytes: &[u8], seed: u16, skip: usize) -> Result<Vec<u8>, String> {
             .wrapping_add(u16::from(b))
             .wrapping_mul(MUL)
             .wrapping_add(ADD);
-        result.extend_from_slice(&[a ^ (state >> 8) as u8, b ^ (next >> 8) as u8]);
+        let mask = (state >> 8) | (next & 0xff00);
+        result.extend_from_slice(&(u16::from_le_bytes([a, b]) ^ mask).to_le_bytes());
         state = start
             .wrapping_mul(MUL.wrapping_mul(MUL))
             .wrapping_add(offset);
@@ -244,6 +245,18 @@ impl<'a> Reader<'a> {
         let token = self.required()?;
         if token.kind != Kind::Word {
             return Err("Type 1 private integer required".into());
+        }
+        // Unsigned literals up to nine digits cannot overflow i32.
+        if token.bytes.len() <= 9 && token.bytes[0].is_ascii_digit() {
+            let mut n = 0;
+            for &byte in token.bytes {
+                let digit = byte.wrapping_sub(b'0');
+                if digit > 9 {
+                    return Err("Type 1 private literal integer required".into());
+                }
+                n = n * 10 + i32::from(digit);
+            }
+            return Ok(n);
         }
         std::str::from_utf8(token.bytes)
             .ok()
@@ -632,7 +645,7 @@ impl Type1Program {
             .get(name)
             .ok_or_else(|| format!("missing Type 1 glyph {name}"))?;
         let mut exec = Executor::new(self.paint_type, bytes.len());
-        exec.run(self, bytes, false, 0, budget)?;
+        exec.run(self, bytes, 0, budget, &mut Operands::default())?;
         if !exec.ended {
             return Err("Type 1 glyph lacks endchar or seac".into());
         }
@@ -728,10 +741,11 @@ fn decode_charstring(data: &[u8], len_iv: i32) -> Result<Vec<u8>, String> {
 }
 
 fn integer(value: f64, max: usize) -> Result<usize, String> {
-    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > max as f64 {
+    let n = value as usize;
+    if n > max || n as f64 != value {
         return Err("Type 1 charstring integer operand out of range".into());
     }
-    Ok(value as usize)
+    Ok(n)
 }
 
 fn translate(command: Type1PathCommand, delta: [f64; 2]) -> Type1PathCommand {
@@ -775,9 +789,62 @@ fn path_bounds(commands: &[Type1PathCommand]) -> [f64; 4] {
     }
 }
 
+#[derive(Default)]
+struct Operands {
+    values: [f64; 24],
+    len: usize,
+}
+
+impl Operands {
+    fn push_pair(&mut self, a: u8, b: u8) -> bool {
+        if self.len + 2 > self.values.len() {
+            return false;
+        }
+        self.values[self.len] = f64::from(i32::from(a) - 139);
+        self.values[self.len + 1] = f64::from(i32::from(b) - 139);
+        self.len += 2;
+        true
+    }
+
+    fn push(&mut self, value: f64) -> Result<(), String> {
+        if self.len >= self.values.len() {
+            return Err("Type 1 operand stack exceeds 24 entries".into());
+        }
+        self.values[self.len] = value;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn args<const N: usize>(&mut self) -> Result<[f64; N], String> {
+        if self.len != N {
+            return Err(format!(
+                "Type 1 charstring requires {N} operands, found {}",
+                self.len
+            ));
+        }
+        self.len = 0;
+        Ok(*self.values.first_chunk().unwrap())
+    }
+
+    fn take_last(&mut self, count: usize) -> Result<&[f64], String> {
+        let end = self.len;
+        self.len = end
+            .checked_sub(count)
+            .ok_or("Type 1 callothersubr operand underflow")?;
+        Ok(&self.values[self.len..end])
+    }
+
+    fn pop(&mut self) -> Result<f64, String> {
+        self.len = self
+            .len
+            .checked_sub(1)
+            .ok_or("Type 1 charstring operand stack underflow")?;
+        Ok(self.values[self.len])
+    }
+}
+
 struct Executor {
     outline: Type1Outline,
-    stack: Vec<f64>,
     results: Vec<f64>,
     current: [f64; 2],
     width: bool,
@@ -803,7 +870,6 @@ impl Executor {
                 bounds: [0.0; 4],
                 paint_type,
             },
-            stack: Vec::with_capacity(6),
             results: Vec::new(),
             current: [0.0; 2],
             width: false,
@@ -813,42 +879,22 @@ impl Executor {
             flex: None,
         }
     }
+    #[inline]
     fn push(&mut self, command: Type1PathCommand) -> Result<(), String> {
         if self.outline.commands.len() >= MAX_SEGMENTS {
             return Err("Type 1 outline segment limit exceeded".into());
         }
-        let points = match &command {
-            Type1PathCommand::Move(p) | Type1PathCommand::Line(p) => p.as_slice(),
+        match &command {
+            Type1PathCommand::Move(p) | Type1PathCommand::Line(p) => check_point(*p)?,
             Type1PathCommand::Curve(a, b, c) => {
-                for p in [a, b, c] {
-                    check_point(*p)?;
-                }
-                &[]
+                check_point(*a)?;
+                check_point(*b)?;
+                check_point(*c)?;
             }
-            Type1PathCommand::Close => &[],
-        };
-        if !points.is_empty() {
-            check_point([points[0], points[1]])?;
+            Type1PathCommand::Close => {}
         }
         self.outline.commands.push(command);
         Ok(())
-    }
-    fn args<const N: usize>(&mut self) -> Result<[f64; N], String> {
-        if self.stack.len() != N {
-            return Err(format!(
-                "Type 1 charstring requires {N} operands, found {}",
-                self.stack.len()
-            ));
-        }
-        let mut args = [0.0; N];
-        args.copy_from_slice(&self.stack);
-        self.stack.clear();
-        Ok(args)
-    }
-    fn pop(&mut self) -> Result<f64, String> {
-        self.stack
-            .pop()
-            .ok_or_else(|| "Type 1 charstring operand stack underflow".into())
     }
     fn moveto(&mut self, delta: [f64; 2]) -> Result<(), String> {
         self.current = [self.current[0] + delta[0], self.current[1] + delta[1]];
@@ -881,9 +927,9 @@ impl Executor {
         &mut self,
         font: &Type1Program,
         bytes: &[u8],
-        subr: bool,
         depth: usize,
         budget: &mut usize,
+        stack: &mut Operands,
     ) -> Result<(), String> {
         if depth >= 32 {
             return Err("Type 1 subroutine nesting limit exceeded".into());
@@ -895,15 +941,22 @@ impl Executor {
                 .ok_or("Type 1 charstring execution budget exceeded")?;
             pos += 1;
             if byte >= 32 {
+                // Keep the scalar path at either limit to preserve error order.
+                if byte <= 246
+                    && *budget > 0
+                    && let Some(&next @ 32..=246) = bytes.get(pos)
+                    && stack.push_pair(byte, next)
+                {
+                    *budget -= 1;
+                    pos += 1;
+                    continue;
+                }
                 let value = match byte {
                     32..=246 => f64::from(i32::from(byte) - 139),
                     247..=254 => {
                         let next = *bytes.get(pos).ok_or("truncated Type 1 charstring number")?;
                         pos += 1;
-                        let n = (i32::from(if byte <= 250 { byte - 247 } else { byte - 251 })
-                            * 256)
-                            + i32::from(next)
-                            + 108;
+                        let n = (i32::from((byte - 247) & 3) * 256) + i32::from(next) + 108;
                         f64::from(if byte <= 250 { n } else { -n })
                     }
                     255 => {
@@ -915,10 +968,7 @@ impl Executor {
                     }
                     _ => unreachable!(),
                 };
-                if self.stack.len() >= 24 {
-                    return Err("Type 1 operand stack exceeds 24 entries".into());
-                }
-                self.stack.push(value);
+                stack.push(value)?;
                 continue;
             }
             let op = if byte == 12 {
@@ -937,10 +987,10 @@ impl Executor {
                         return Err("duplicate Type 1 sidebearing/width command".into());
                     }
                     let (sb, aw) = if op == 13 {
-                        let [sb, w] = self.args()?;
+                        let [sb, w] = stack.args()?;
                         ([sb, 0.0], [w, 0.0])
                     } else {
-                        let [x, y, w, h] = self.args()?;
+                        let [x, y, w, h] = stack.args()?;
                         ([x, y], [w, h])
                     };
                     check_point(sb)?;
@@ -951,40 +1001,40 @@ impl Executor {
                     self.width = true;
                 }
                 1 | 3 => {
-                    let _: [f64; 2] = self.args()?;
+                    let _: [f64; 2] = stack.args()?;
                 }
                 257 | 258 => {
-                    let _: [f64; 6] = self.args()?;
+                    let _: [f64; 6] = stack.args()?;
                 }
                 256 => {
-                    let _: [f64; 0] = self.args()?;
+                    let _: [f64; 0] = stack.args()?;
                 }
                 4 => {
-                    let [y] = self.args()?;
+                    let [y] = stack.args()?;
                     self.moveto([0.0, y])?;
                 }
                 21 => {
-                    let p = self.args()?;
+                    let p = stack.args()?;
                     self.moveto(p)?;
                 }
                 22 => {
-                    let [x] = self.args()?;
+                    let [x] = stack.args()?;
                     self.moveto([x, 0.0])?;
                 }
                 5 => {
-                    let p = self.args()?;
+                    let p = stack.args()?;
                     self.line(p)?;
                 }
                 6 | 7 => {
-                    let [d] = self.args()?;
+                    let [d] = stack.args()?;
                     self.line(if op == 6 { [d, 0.0] } else { [0.0, d] })?;
                 }
                 8 => {
-                    let p = self.args()?;
+                    let p = stack.args()?;
                     self.curve(p)?;
                 }
                 30 | 31 => {
-                    let [a, b, c, d] = self.args()?;
+                    let [a, b, c, d] = stack.args()?;
                     self.curve(if op == 30 {
                         [0.0, a, b, c, d, 0.0]
                     } else {
@@ -992,7 +1042,7 @@ impl Executor {
                     })?;
                 }
                 9 => {
-                    let _: [f64; 0] = self.args()?;
+                    let _: [f64; 0] = stack.args()?;
                     if !self.path || self.flex.is_some() {
                         return Err("Type 1 closepath without an active path".into());
                     }
@@ -1000,25 +1050,25 @@ impl Executor {
                     self.path = false;
                 }
                 10 => {
-                    let index = integer(self.pop()?, font.subrs.len().saturating_sub(1))?;
+                    let index = integer(stack.pop()?, font.subrs.len().saturating_sub(1))?;
                     let code = font
                         .subrs
                         .get(index)
                         .and_then(Option::as_ref)
                         .ok_or("missing Type 1 subroutine")?;
-                    self.run(font, code, true, depth + 1, budget)?;
+                    self.run(font, code, depth + 1, budget, stack)?;
                     if self.ended {
                         return Ok(());
                     }
                 }
                 11 => {
-                    if !subr {
+                    if depth == 0 {
                         return Err("Type 1 return outside subroutine".into());
                     }
                     return Ok(());
                 }
                 14 => {
-                    let _: [f64; 0] = self.args()?;
+                    let _: [f64; 0] = stack.args()?;
                     if self.flex.is_some() {
                         return Err("unfinished Type 1 flex sequence".into());
                     }
@@ -1026,26 +1076,23 @@ impl Executor {
                     return Ok(());
                 }
                 262 => {
-                    self.composite = Some(self.args()?);
+                    self.composite = Some(stack.args()?);
                     self.ended = true;
                     return Ok(());
                 }
                 268 => {
-                    let divisor = self.pop()?;
-                    let numerator = self.pop()?;
+                    let divisor = stack.pop()?;
+                    let numerator = stack.pop()?;
                     let value = numerator / divisor;
                     if !value.is_finite() {
                         return Err("invalid Type 1 div result".into());
                     }
-                    self.stack.push(value);
+                    stack.push(value)?;
                 }
                 272 => {
-                    let id = integer(self.pop()?, u16::MAX as usize)?;
-                    let count = integer(self.pop()?, 24)?;
-                    if count > self.stack.len() {
-                        return Err("Type 1 callothersubr operand underflow".into());
-                    }
-                    let args = self.stack.split_off(self.stack.len() - count);
+                    let id = integer(stack.pop()?, u16::MAX as usize)?;
+                    let count = integer(stack.pop()?, 24)?;
+                    let args = stack.take_last(count)?;
                     self.results.clear();
                     match id {
                         1 if count == 0 => {
@@ -1085,20 +1132,17 @@ impl Executor {
                         .results
                         .pop()
                         .ok_or("Type 1 pop without an OtherSubrs result")?;
-                    if self.stack.len() >= 24 {
-                        return Err("Type 1 operand stack exceeds 24 entries".into());
-                    }
-                    self.stack.push(value);
+                    stack.push(value)?;
                 }
                 289 => {
-                    let p = self.args()?;
+                    let p = stack.args()?;
                     check_point(p)?;
                     self.current = p;
                 }
                 _ => return Err(format!("unsupported Type 1 charstring command {op}")),
             }
         }
-        Err(if subr {
+        Err(if depth > 0 {
             "Type 1 subroutine lacks return"
         } else {
             "Type 1 glyph lacks endchar or seac"
@@ -1108,7 +1152,7 @@ impl Executor {
 }
 
 fn check_point(point: [f64; 2]) -> Result<(), String> {
-    if point.iter().any(|v| !v.is_finite() || v.abs() > MAX_COORD) {
+    if !(point[0].abs() <= MAX_COORD && point[1].abs() <= MAX_COORD) {
         Err("Type 1 coordinate limit exceeded".into())
     } else {
         Ok(())

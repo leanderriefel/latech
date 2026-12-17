@@ -271,18 +271,20 @@ fn flex_retains_the_two_design_curves_without_grid_fitting() {
     }
     command(&mut glyph, &[50, 200, -10, 3, 0], &[12, 16]);
     glyph.extend([12, 17, 12, 17, 12, 33, 9, 14]);
-    let g = program(&[("shape", glyph)], &[], 4)
-        .outline("shape")
-        .unwrap();
-    assert_eq!(
-        g.commands,
-        vec![
-            Path::Move([100.0, -10.0]),
-            Path::Curve([115.0, -10.0], [125.0, 0.0], [150.0, 0.0]),
-            Path::Curve([175.0, 0.0], [185.0, -10.0], [200.0, -10.0]),
-            Path::Close
-        ]
-    );
+    for len_iv in [-1, 0, 4, 255] {
+        let g = program(&[("shape", glyph.clone())], &[], len_iv)
+            .outline("shape")
+            .unwrap();
+        assert_eq!(
+            g.commands,
+            vec![
+                Path::Move([100.0, -10.0]),
+                Path::Curve([115.0, -10.0], [125.0, 0.0], [150.0, 0.0]),
+                Path::Curve([175.0, 0.0], [185.0, -10.0], [200.0, -10.0]),
+                Path::Close
+            ]
+        );
+    }
 }
 
 #[test]
@@ -487,5 +489,135 @@ fn postscript_endlines_do_not_consume_binary_payload_whitespace() {
             .decode_program()
             .unwrap();
         assert_eq!(p.outline("shape").unwrap().sidebearing, [-107.0, 0.0]);
+    }
+}
+
+#[test]
+fn subroutine_endchar_stops_callers_and_preserves_partial_operands() {
+    let mut glyph = Vec::new();
+    command(&mut glyph, &[-107, 0], &[10]);
+    glyph.push(11);
+    let mut outer = Vec::new();
+    command(&mut outer, &[600], &[13]);
+    command(&mut outer, &[-107, 107], &[1]);
+    command(&mut outer, &[107, -107], &[21]);
+    command(&mut outer, &[1, 2, 1], &[10]);
+    outer.push(0);
+    let mut inner = Vec::new();
+    command(&mut inner, &[3, 4, 5, 6], &[8, 14]);
+    for len_iv in [-1, 0, 1, 4, 255] {
+        let p = program(
+            &[("shape", glyph.clone())],
+            &[outer.clone(), inner.clone()],
+            len_iv,
+        );
+        let g = p.outline("shape").unwrap();
+        assert_eq!(g.sidebearing, [-107.0, 0.0]);
+        assert_eq!(g.advance, [600.0, 0.0]);
+        assert_eq!(
+            g.commands,
+            [
+                Path::Move([0.0, -107.0]),
+                Path::Curve([1.0, -105.0], [4.0, -101.0], [9.0, -95.0]),
+            ]
+        );
+    }
+}
+
+#[test]
+fn operand_limit_preserves_number_and_subroutine_errors() {
+    for (n, tail, error) in [
+        (
+            22,
+            &[32, 246, 14][..],
+            "Type 1 charstring requires 0 operands, found 24",
+        ),
+        (23, &[32, 246], "Type 1 operand stack exceeds 24 entries"),
+        (24, &[247], "truncated Type 1 charstring number"),
+        (24, &[255, 0], "truncated Type 1 32-bit number"),
+        (
+            0,
+            &[140, 141, 12, 12, 10],
+            "Type 1 charstring integer operand out of range",
+        ),
+        (
+            0,
+            &[138, 10],
+            "Type 1 charstring integer operand out of range",
+        ),
+        (0, &[139, 10], "Type 1 subroutine lacks return"),
+        (
+            0,
+            &[140, 142, 12, 16],
+            "Type 1 callothersubr operand underflow",
+        ),
+    ] {
+        let mut glyph = width();
+        glyph.extend(std::iter::repeat_n(139, n));
+        glyph.extend(tail);
+        let p = program(&[("shape", glyph)], &[vec![], vec![11]], 4);
+        assert_eq!(p.outline("shape").unwrap_err(), error);
+    }
+}
+
+#[test]
+fn execution_budget_charges_each_operand_across_calls() {
+    let mut subr = [12, 0].repeat(32_000);
+    subr.push(11);
+    let mut glyph = width();
+    glyph.extend([139, 10].repeat(31));
+    // Width costs three operations, each call costs 32,003 including return.
+    glyph.extend([12, 0].repeat(1_000_000 - 3 - 31 * 32_003 - 4));
+    let mut exact = glyph.clone();
+    exact.extend([32, 246, 1, 14]);
+    let mut over = glyph.clone();
+    over.extend([12, 0, 32, 246, 1, 14]);
+    glyph.extend([12, 0].repeat(3));
+    glyph.extend([32, 246, 1, 14]);
+    let p = program(
+        &[("exact", exact), ("over", over), ("split", glyph)],
+        &[subr],
+        -1,
+    );
+    assert_eq!(p.outline("exact").unwrap().advance, [600.0, 0.0]);
+    for name in ["over", "split"] {
+        assert_eq!(
+            p.outline(name).unwrap_err(),
+            "Type 1 charstring execution budget exceeded"
+        );
+    }
+}
+
+#[test]
+fn private_length_accepts_signed_and_padded_literals_and_rejects_overflow() {
+    let data = private(&[], &[], 4);
+    for length in [
+        "+8",
+        "000000008",
+        "0000000008",
+        "8x",
+        "2147483648",
+        "999999999",
+    ] {
+        let changed = replace(&data, b"8 RD ", format!("{length} RD ").as_bytes());
+        let font = Type1Font::parse_pfb(&font_bytes(&changed, "0.001 0 0 0.001 0 0", 0)).unwrap();
+        match length {
+            "8x" | "2147483648" => assert_eq!(
+                font.decode_program().unwrap_err(),
+                "Type 1 private literal integer required"
+            ),
+            "999999999" => assert_eq!(
+                font.decode_program().unwrap_err(),
+                "Type 1 charstring length outside 0..65535"
+            ),
+            _ => assert_eq!(
+                font.decode_program()
+                    .unwrap()
+                    .outline(".notdef")
+                    .unwrap()
+                    .advance,
+                [0.0; 2]
+            ),
+        }
     }
 }
