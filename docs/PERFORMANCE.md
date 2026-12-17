@@ -6,6 +6,29 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native LSP semantic span reuse and symbol lookup index on 2026-12-17
+
+Semantic-token deltas now reuse verified token spans and layout metadata up
+to a 2 MiB per-document retention bound, and LSP symbol/hover/definition
+lookups use an indexed structure instead of repeated scans. Uncached
+revisions still scan raw tokens, and cancellation/version/transport behavior
+is unchanged. The accepted change is `c2f4858`, merged as `0afbf2a`.
+
+Twenty-one alternating pinned release pairs against `e6bd5632` on the
+301,661-byte framed fixture measured: full semantic tokens 13.897→8.762 ms
+(21/21), delta after edit 1.428→0.920 ms (19/21, repairing the earlier
+small-request tradeoff), folding ranges 2.014→1.629 ms (20/21), macro hover
+0.409→0.187 ms (21/21), label definition 0.376→0.165 ms (21/21) and
+references 2.941→2.153 ms (10/10). Cached delta stayed within noise
+0.173→0.174 ms (12/21) and combined edit-to-delta showed no reliable
+improvement because raw syntax/citation analysis dominates accepted edits.
+All measured responses matched byte-for-byte across every pair plus 3,321
+additional differential frames covering cancellation, UTF-16, stale versions,
+reopening, multiple documents, oversized inputs and edited examples
+(transcript SHA-256 `ba8081df…`). Formatting, strict Clippy, 148 workspace
+tests, 7/7 release LSP frontend contracts, strict smoke and conformance
+verifier passed.
+
 ## Single-core Type 1 parsing and glyph decoding on 2026-12-17
 
 Type 1 PFB parsing and glyph decoding now eliminate redundant dictionary
