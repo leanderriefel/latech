@@ -6,6 +6,24 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## WASM first-request compilation and allocation reduction on 2026-12-17
+
+Lazy WASM first-request code and name-list allocations were reduced without
+changing TypeScript declarations or binary interfaces. The accepted change is
+`fdbbc00`, merged as `12471ab`.
+
+First article PDF allocations fell 6,395→5,352 (-16.3%) and second paper
+analysis allocations 574→101 (-82.4%); V8 compiled 19,473 fewer WASM body
+bytes for first PDF and 24,442 fewer for first analysis; release WASM shrank
+6,474,873→6,474,247 bytes. Primed Node second paper analysis improved
+0.269→0.207 ms (14/14); cold setup/first PDF were inconclusive (Node setup
+30.83→30.75 ms 15/32, Node first PDF 112.55→113.06 ms 19/32, Chromium sync
+setup 31.10→30.75 ms 14/24, first PDF 84.45→85.75 ms 9/24), with core TeX
+execution and lazy V8 compilation remaining limiters. Formatting, strict
+Clippy, 251 workspace tests, native/WASM builds, TypeScript, 12 frontend
+contracts, 2,560 differential executions, exact limits/recovery, PDF
+extraction/rendering and conformance outcomes passed.
+
 ## TeX outer control lookup filtering and scanned-name reuse on 2026-12-17
 
 Outer control lookups now skip impossible binding searches with a conservative
