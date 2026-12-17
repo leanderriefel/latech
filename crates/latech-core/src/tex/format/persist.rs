@@ -598,7 +598,11 @@ fn read_source_map(
             }
             c.source.text.clone()
         } else {
-            reader.source_text()?
+            let original = checkpoint
+                .as_ref()
+                .and_then(|c| c.format.source_map.sources.get(index))
+                .map(|file| &file.text);
+            reader.source_text(original)?
         };
         let text = Rc::clone(snapshot.display_text());
         let physical_len = snapshot.len();

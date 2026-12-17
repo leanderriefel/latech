@@ -419,7 +419,7 @@ impl<'a> Decoder<'a> {
         self.cursor += count;
         Ok(value)
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn u8(&mut self) -> Result<u8> {
         Ok(self.raw(1)?[0])
     }
@@ -429,7 +429,7 @@ impl<'a> Decoder<'a> {
             self.raw(2)?.try_into().expect("fixed length"),
         ))
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(
             self.raw(4)?.try_into().expect("fixed length"),
@@ -465,7 +465,7 @@ impl<'a> Decoder<'a> {
             _ => self.fail("invalid boolean"),
         }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn char(&mut self) -> Result<char> {
         char::from_u32(self.u32()?)
             .ok_or_else(|| "native format contains an invalid Unicode scalar".into())
@@ -479,6 +479,7 @@ impl<'a> Decoder<'a> {
         }
         Ok(value)
     }
+    #[inline(always)]
     pub(crate) fn count(&mut self, max: usize, minimum_encoded_size: usize) -> Result<usize> {
         let count = self.usize()?;
         if count > max || count > self.remaining() / minimum_encoded_size.max(1) {
@@ -547,7 +548,7 @@ impl<'a> Decoder<'a> {
         let count = self.count(max, 1)?;
         self.raw(count)
     }
-    #[inline]
+    #[inline(always)]
     pub(super) fn string_slice(&mut self) -> Result<&'a str> {
         let bytes = self.bytes(MAX_NATIVE_FORMAT_BYTES)?;
         std::str::from_utf8(bytes).map_err(|_| "native format contains invalid UTF-8".into())
@@ -562,7 +563,7 @@ impl<'a> Decoder<'a> {
         string.push_str(value);
         Ok(string)
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn raw_origin(&mut self) -> Result<Origin> {
         let (start, end, id) = if let Some(bytes) = self.bytes[self.cursor..].first_chunk::<20>() {
             let start = u64::from_le_bytes(bytes[..8].try_into().expect("fixed length"));
@@ -572,13 +573,18 @@ impl<'a> Decoder<'a> {
             (Self::address(start)?, Self::address(end)?, id)
         } else {
             // Preserve the first incomplete field's offset on truncated input.
-            (self.usize()?, self.usize()?, self.u32()?)
+            self.partial_origin()?
         };
         Ok(Origin {
             span: self.relocate(Span { start, end })?,
             expansion: (id != u32::MAX).then_some(id),
         })
     }
+    #[cold]
+    fn partial_origin(&mut self) -> Result<(usize, usize, u32)> {
+        Ok((self.usize()?, self.usize()?, self.u32()?))
+    }
+
     #[inline]
     pub(super) fn relocate(&self, span: Span) -> Result<Span> {
         let Some((old, new_end)) = self.replacement else {
@@ -602,6 +608,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    #[inline(always)]
     pub(crate) fn validate_origin(&self, value: Origin) -> Result<()> {
         if value
             .expansion
@@ -612,37 +619,44 @@ impl<'a> Decoder<'a> {
         }
         Ok(())
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn valid_source_span(&self, span: Span) -> bool {
         if span.start > span.end {
             return false;
         }
-        let sources = &self.source_map.sources;
         let contains = |source: Span| source.start <= span.start && span.end <= source.end;
         // Expansion traces alternate between call and definition sources.
         let recent = self.recent_sources.get();
         if recent.is_some_and(|[first, second]| contains(first) || contains(second)) {
             return true;
         }
+        self.find_source_span(span)
+    }
+
+    #[cold]
+    fn find_source_span(&self, span: Span) -> bool {
+        let sources = &self.source_map.sources;
         let Some(index) = sources
             .partition_point(|source| source.span.start <= span.start)
             .checked_sub(1)
-            .filter(|&index| contains(sources[index].span))
+            .filter(|&index| span.end <= sources[index].span.end)
         else {
             return false;
         };
         let found = sources[index].span;
-        self.recent_sources
-            .set(Some([found, recent.map_or(found, |[first, _]| first)]));
+        self.recent_sources.set(Some([
+            found,
+            self.recent_sources.get().map_or(found, |[first, _]| first),
+        ]));
         true
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn origin(&mut self) -> Result<Origin> {
         let value = self.raw_origin()?;
         self.validate_origin(value)?;
         Ok(value)
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn name_id(&mut self) -> Result<u32> {
         let value = self.u32()?;
         if value as usize >= self.source_map.names.len() {
@@ -674,7 +688,7 @@ impl<'a> Decoder<'a> {
         }
         Ok(((value >> 1) as usize, new))
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn token_kind(&mut self) -> Result<TexTokenKind> {
         Ok(match self.u8()? {
             0 => {
@@ -697,7 +711,7 @@ impl<'a> Decoder<'a> {
             _ => return self.fail("invalid token kind"),
         })
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn token(&mut self) -> Result<TexToken> {
         Ok(TexToken {
             kind: self.token_kind()?,
@@ -990,23 +1004,33 @@ impl<'a> Decoder<'a> {
         Ok(value)
     }
 
-    pub(super) fn text(&mut self) -> Result<Rc<str>> {
+    fn text(&mut self, original: Option<&Rc<str>>) -> Result<Rc<str>> {
         let (id, new) = self.shared_header()?;
         if !new {
             return shared_get(&self.texts, id);
         }
         shared_start(&mut self.texts, id)?;
         let bytes = self.bytes(super::MAX_INPUT_BYTES)?;
-        let value = std::str::from_utf8(bytes).map_err(|_| "native format source is not UTF-8")?;
-        self.claim(value.len() + 16)?;
-        let text: Rc<str> = Rc::from(value);
+        // Distinct wire IDs must stay distinct when this checkpoint is saved again.
+        let text = if let Some(text) = original
+            && Rc::strong_count(text) == 1
+            && text.as_bytes() == bytes
+        {
+            self.claim(bytes.len() + 16)?;
+            Rc::clone(text)
+        } else {
+            let value =
+                std::str::from_utf8(bytes).map_err(|_| "native format source is not UTF-8")?;
+            self.claim(value.len() + 16)?;
+            Rc::from(value)
+        };
         self.texts[id] = Some(Rc::clone(&text));
         Ok(text)
     }
 
-    pub(super) fn source_text(&mut self) -> Result<crate::SourceText> {
+    pub(super) fn source_text(&mut self, original: Option<&Rc<str>>) -> Result<crate::SourceText> {
         if !self.bool()? {
-            return Ok(crate::SourceText::utf8(self.text()?));
+            return Ok(crate::SourceText::utf8(self.text(original)?));
         }
         let (id, new) = self.shared_header()?;
         if !new {

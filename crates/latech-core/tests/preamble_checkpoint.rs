@@ -108,6 +108,35 @@ fn body_changes_preserve_everyjob_hooks_origins_budgets_and_sibling_isolation() 
 }
 
 #[test]
+fn checkpoint_roundtrip_and_validation_order() {
+    let format = format();
+    let clock = JobClock::new(2026, 1, 1, 15).unwrap();
+    let input = source(r"\def\saved#1{\word#1}", r"\message{\saved{!}}");
+    let (_, mut bytes) = capture(&format, &input, clock);
+    let point = load(&bytes, &format, &input, clock).unwrap();
+    assert_eq!(point.checkpoint_bytes(&format).unwrap(), bytes);
+    let error = |data: &[u8]| load(data, &format, &input, clock).err().unwrap();
+    assert_eq!(
+        error(&bytes[..47]),
+        "native format at byte 16: truncated data"
+    );
+    *bytes.last_mut().unwrap() ^= 1;
+    assert!(error(&bytes).ends_with("corrupt checkpoint"));
+    let identity = format.checkpoint_identity().unwrap();
+    let offset = bytes
+        .windows(identity.len())
+        .position(|window| window == identity.as_bytes())
+        .unwrap();
+    bytes[offset] ^= 1;
+    assert!(error(&bytes).ends_with("changed format identity"));
+    bytes[16] ^= 1;
+    assert_eq!(
+        error(&bytes),
+        "native format at byte 48: invalid checkpoint header"
+    );
+}
+
+#[test]
 fn observed_clock_and_corrupted_or_foreign_states_are_rejected() {
     let format = format();
     let clock = JobClock::new(2026, 1, 1, 15).unwrap();
