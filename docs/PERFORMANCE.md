@@ -6,6 +6,29 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## TeX alignment cells and math-list allocation on 2026-12-17
+
+TeX alignment finishing now reuses naturally fitting cells when contents
+remain valid and reserves row storage; math-list conversion reduces temporary
+allocations and moves lists into their output. The accepted change is
+`7bf8e42`, merged as `156c0d8`.
+
+Eleven alternating pinned release pairs measured grid finishing 14.62→9.22 ms
+(11/11), mixed spans 8.83→6.25 ms (11/11), vertical finishing 5.00→2.73 ms
+(10/11) and AMS finishing 4.07→3.18 ms (5/5); formula conversion 8.25→8.14 ms
+(6/11) was inconclusive. Grid finishing allocations fell 48,350→17,142 and
+requested bytes 28.5M→8.8M; formula conversion allocations fell
+73,480→63,360. Full-build wins were mixed: grid 107.62→99.38 ms (9/11), mixed
+spans 72.88→66.51 ms (8/11), vertical 59.61→55.51 ms (9/11), formula
+47.31→44.72 ms (8/11), AMS 583.76→574.35 ms (3/5) and 42-page control
+460.60→446.57 ms (3/5); 18-page table pooled median was 0.8% slower with
+overlapping ranges (398.43→401.58 ms, 8/21), thermal-ring/research-paper were
+unchanged/inconclusive, so no whole-paper speedup is claimed. Formatting,
+strict Clippy, 215 workspace tests, native/WASM releases, all 1,985
+conformance outcomes, 249 differential jobs (36 expected errors), four
+cancellation checks, 19 source maps/14 AUX outputs and 191 rendered pages
+matched; geometry was cross-checked against e-TeX DVI output.
+
 ## Local provider path resolution and input reads on 2026-12-17
 
 The Linux local provider now avoids redundant path-walk canonicalization for
