@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## BibTeX in-loop builtins and tail-call depth on 2026-12-17
+
+BibTeX builtins and variable accesses now execute directly in the interpreter
+loop, and tail calls reuse the current interpreter depth. Accepted commits
+`2f825ea` and `c028e4c` were merged as `453f852` and `2fc99eb`.
+
+Against `c5ecea1`, paired release medians improved: 2,750 plain style iteration
+74.18→53.12 ms (13/13, -27.60%), 3,850 plain iteration 100.10→82.84 ms
+(10/11), 2,750 plain CLI 100.81→84.81 ms (12/13, -12.65%), abbrv
+100.01→81.76 ms (9/9), unsrt 71.75→61.60 ms (22/25), alpha 112.81→96.36 ms
+(9/9), 3,850 plain CLI 132.63→111.24 ms (9/9), 990 name-heavy 59.13→51.67 ms
+(8/9), 2,750 crossref-heavy 106.41→87.32 ms (9/9), 110-entry bibliography stage
+7.68→6.25 ms (11/11, -17.31%) and complete 110-entry build 358.71→342.72 ms
+(16/24, -4.65%). Complete research-paper was inconclusive (1459.63→1419.98 ms,
+2/5). Plain retired 13.66% fewer instructions and 46.45% fewer branch misses
+across 11/11 counter pairs; allocation counts/bytes were identical. Formatting,
+strict Clippy, 286 workspace tests, 1,040 differential cases, 1,985 conformance
+outcomes, exact BBL/BLG/AUX/PDF/stdout/stderr and 12 rendered pages matched.
+Interpreter/builtins remain 32.99% combined sampled cost.
+
 ## Fast Math symbol/fence reuse and list dispatch fourth wave on 2026-12-17
 
 Fast Math now simplifies list dispatch, precomputes symbol/fence markup and
