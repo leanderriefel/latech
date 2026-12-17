@@ -6,6 +6,46 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Initialization provenance trace-ID index on 2026-12-17
+
+Format-initialization provenance now indexes origins by 8-byte trace-ID slots
+instead of 32-byte entries, verifying full origins against the immutable arena
+on hash matches; public types, format wire encoding and allocation limits are
+unchanged. The accepted change is `2f63ff3`, merged as `2b132ab`.
+
+Alternating pinned release pairs measured macro-heavy wall 578→416 ms (9/9),
+with macro-heavy peak RSS down 63% (60,416→22,372 KiB) and cumulative
+requested allocation down 86.9M→34.5M bytes. Fresh kernel RSS fell
+99,336→97,084 KiB in all five pairs with 26.2M fewer allocated bytes; primitive,
+scanner and warm-example walls were inconclusive (rain-gauge 931→934 ms 2/5,
+research-paper 1827→1802 ms 2/5, slides 3596→3610 ms 1/5). All 8,850
+differential executions and 1,486 malformed-format rejections matched, fresh
+snapshots re-encoded byte-for-byte with identical 38,009,203-byte payload
+SHA-256 `d154fe2e…`, nine rendered pages matched, and formatting/strict
+Clippy/202 tests/release WASM/WASM checks passed. A 16-byte token prototype was
+withheld because overflow accounting and shared-body behavior were unproved;
+`next_raw` remains about 34% of kernel samples.
+
+## Raw syntax definition indexing and symbol analysis on 2026-12-17
+
+The raw editor parser now indexes definitions once, reuses label spans and
+scans `\let` operands and verbatim regions in source order. The accepted
+change is `2393d7a`, merged as `2e6083d`.
+
+Fifteen alternating pinned release pairs measured direct reparse medians:
+301 kB mixed 8.895→8.225 ms (15/15), expanded paper 3.729→2.968 ms (15/15),
+amsmath.sty 4.337→2.969 ms (15/15) and latex.ltx 45.069→32.245 ms (15/15).
+All 8,544 audited files and 45 minimized reproducers retained identical CLI
+output/exit statuses; the direct differential matched 37,502,323 tokens,
+41,111,830 nodes, 6,253,828 symbols and 33,106 diagnostics (audit SHA-256
+`ba3e6df1…`). Formatting, strict Clippy, 206 workspace tests, native/WASM,
+TypeScript, 12 frontend contracts, smoke and conformance passed. A 5,000-key
+citation list retained a ~0.02 ms edit regression in longer measurements;
+isolated citation extraction/handler changes were inconclusive; AMS/kernel
+reparse cumulative allocated bytes rose slightly. Node construction/teardown,
+lexing and kernel fallback tokenization remain the main parser costs; 303
+audited error-bearing files remain known false positives.
+
 ## Glyph outline edge reuse third wave on 2026-12-17
 
 Glyph outline rasterization now reuses active edges between sampled vertex
