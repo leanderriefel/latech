@@ -5,13 +5,14 @@
 //! https://adobe-type-tools.github.io/font-tech-notes/pdfs/5177.Type2.pdf.
 //! Hints are consumed and bounded, but do not grid-fit the design geometry.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::font::{Cff1Charset, Cff1FontInfo};
 use crate::font_outline::{CubicPathCommand, GlyphOutline};
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 262_144;
+const MAX_OPERANDS: usize = 48;
 const MAX_OPERATIONS: usize = 1_000_000;
 const MAX_SEGMENTS: usize = 262_144;
 const MAX_COORDINATE: f64 = 16_777_216.0;
@@ -76,25 +77,34 @@ impl<'a> Index<'a> {
         if !(1..=4).contains(&size) {
             return Err("invalid CFF INDEX offSize".into());
         }
-        let mut offsets = Vec::with_capacity(count + 1);
-        for _ in 0..=count {
+        let start = *cursor + (count + 1) * size;
+        let bytes = data.get(start..).unwrap_or_default();
+        let first = unsigned(data, cursor, size)?;
+        if first == 0 {
+            return Err("invalid CFF INDEX offsets".into());
+        }
+        let mut previous = first;
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
             let offset = unsigned(data, cursor, size)?;
-            if offset == 0 || offsets.last().is_some_and(|previous| offset < *previous) {
+            if offset < previous {
                 return Err("invalid CFF INDEX offsets".into());
             }
-            offsets.push(offset);
+            // Validate every offset before reporting an out-of-table range.
+            if let Some(item) = bytes.get(previous - 1..offset - 1) {
+                items.push(item);
+            }
+            previous = offset;
         }
-        if offsets[0] != 1 {
+        if first != 1 {
             return Err("CFF INDEX first offset is not one".into());
         }
-        let end = cursor
-            .checked_add(offsets[count] - 1)
+        let end = start
+            .checked_add(previous - 1)
             .ok_or("CFF INDEX range overflow")?;
-        let bytes = data.get(*cursor..end).ok_or("CFF INDEX outside table")?;
-        let items = offsets
-            .windows(2)
-            .map(|pair| &bytes[pair[0] - 1..pair[1] - 1])
-            .collect();
+        if end > data.len() {
+            return Err("CFF INDEX outside table".into());
+        }
         *cursor = end;
         Ok(Self { items })
     }
@@ -102,6 +112,7 @@ impl<'a> Index<'a> {
 
 type Dict = BTreeMap<u16, Vec<f64>>;
 
+#[inline(always)]
 fn number(data: &[u8], cursor: &mut usize, first: u8, dict: bool) -> Result<f64, String> {
     let value = match first {
         28 => unsigned(data, cursor, 2)? as u16 as i16 as f64,
@@ -134,7 +145,7 @@ fn number(data: &[u8], cursor: &mut usize, first: u8, dict: bool) -> Result<f64,
         255 if !dict => unsigned(data, cursor, 4)? as u32 as i32 as f64 / 65_536.0,
         _ => return Err("invalid CFF number encoding".into()),
     };
-    if !value.is_finite() {
+    if dict && !value.is_finite() {
         return Err("nonfinite CFF number".into());
     }
     Ok(value)
@@ -150,7 +161,7 @@ fn dictionary(data: &[u8]) -> Result<Dict, String> {
     while cursor < data.len() {
         let first = byte(data, &mut cursor)?;
         if matches!(first, 28..=30 | 32..=254) {
-            if stack.len() >= 48 {
+            if stack.len() >= MAX_OPERANDS {
                 return Err("CFF DICT operand stack limit exceeded".into());
             }
             stack.push(number(data, &mut cursor, first, true)?);
@@ -348,9 +359,14 @@ fn charset(
             values.push(value as u16);
         }
     }
-    let unique: BTreeSet<_> = values.iter().copied().collect();
-    if unique.len() != values.len() {
-        return Err("duplicate CFF charset identifier".into());
+    let mut seen = [0u64; (u16::MAX as usize + 1) / 64];
+    for &id in &values {
+        let word = &mut seen[usize::from(id / 64)];
+        let bit = 1u64 << (id % 64);
+        if *word & bit != 0 {
+            return Err("duplicate CFF charset identifier".into());
+        }
+        *word |= bit;
     }
     Ok(values)
 }
@@ -655,7 +671,7 @@ impl<'a> Cff<'a> {
             return Err("CFF charstring lacks endchar".into());
         }
         if let Some([dx, dy, base, accent]) = exec.composite {
-            if !composite || self.cid || !exec.commands.is_empty() {
+            if !composite || self.cid || !exec.path.commands.is_empty() {
                 return Err(
                     "nested, CID-keyed or path-bearing CFF endchar composition is invalid".into(),
                 );
@@ -669,7 +685,7 @@ impl<'a> Cff<'a> {
                     .position(|value| *value == sid)
                     .ok_or_else(|| "missing CFF composition glyph".into())
             };
-            exec.commands = self.decode(gid(base)?, false, budget)?;
+            exec.path.commands = self.decode(gid(base)?, false, budget)?;
             let accent = self.decode(gid(accent)?, false, budget)?;
             for mut command in accent {
                 let translate = |point: &mut [f64; 2]| -> Result<(), String> {
@@ -686,10 +702,10 @@ impl<'a> Cff<'a> {
                     }
                     CubicPathCommand::Close => {}
                 }
-                exec.push_command(command)?;
+                exec.path.push_command(command)?;
             }
         }
-        Ok(exec.commands)
+        Ok(exec.path.commands)
     }
 }
 
@@ -699,55 +715,64 @@ enum End {
     Glyph,
 }
 
-struct Executor {
-    stack: Vec<f64>,
-    transient: [Option<f64>; 32],
+struct Operands {
+    values: [f64; MAX_OPERANDS],
+    len: usize,
+}
+
+impl Operands {
+    fn push(&mut self, value: f64) -> Result<(), String> {
+        self.push_literal(checked(value)?)
+    }
+
+    // Type 2 literals are signed 16-bit integers or 16.16 fixed point at most.
+    fn push_literal(&mut self, value: f64) -> Result<(), String> {
+        if self.len >= self.values.len() {
+            return Err("Type 2 operand stack limit exceeded".into());
+        }
+        self.values[self.len] = value;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Result<f64, String> {
+        self.len = self
+            .len
+            .checked_sub(1)
+            .ok_or("Type 2 operand stack underflow")?;
+        Ok(self.values[self.len])
+    }
+
+    fn take(&mut self) -> &[f64] {
+        &self.values[..std::mem::take(&mut self.len)]
+    }
+
+    fn args(&mut self, count: usize) -> Result<&[f64], String> {
+        if self.len != count {
+            return Err(format!(
+                "Type 2 operator requires {count} operands, got {}",
+                self.len
+            ));
+        }
+        Ok(self.take())
+    }
+
+    fn remove_width(&mut self) -> f64 {
+        let width = self.values[0];
+        self.values.copy_within(1..self.len, 0);
+        self.len -= 1;
+        width
+    }
+}
+
+#[derive(Default)]
+struct Path {
     commands: Vec<CubicPathCommand>,
     current: [f64; 2],
     open: bool,
-    width_seen: bool,
-    width: f64,
-    stems: usize,
-    masked: bool,
-    composite: Option<[f64; 4]>,
 }
 
-impl Executor {
-    fn new(width: f64) -> Self {
-        Self {
-            stack: Vec::new(),
-            transient: [None; 32],
-            commands: Vec::new(),
-            current: [0.0; 2],
-            open: false,
-            width_seen: false,
-            width,
-            stems: 0,
-            masked: false,
-            composite: None,
-        }
-    }
-    fn push(&mut self, value: f64) -> Result<(), String> {
-        if self.stack.len() >= 48 {
-            return Err("Type 2 operand stack limit exceeded".into());
-        }
-        self.stack.push(checked(value)?);
-        Ok(())
-    }
-    fn pop(&mut self) -> Result<f64, String> {
-        self.stack
-            .pop()
-            .ok_or_else(|| "Type 2 operand stack underflow".into())
-    }
-    fn args(&mut self, count: usize) -> Result<Vec<f64>, String> {
-        if self.stack.len() != count {
-            return Err(format!(
-                "Type 2 operator requires {count} operands, got {}",
-                self.stack.len()
-            ));
-        }
-        Ok(std::mem::take(&mut self.stack))
-    }
+impl Path {
     fn push_command(&mut self, command: CubicPathCommand) -> Result<(), String> {
         if self.commands.len() >= MAX_SEGMENTS {
             return Err("Type 2 path segment limit exceeded".into());
@@ -785,28 +810,58 @@ impl Executor {
         let c = self.point(values[4], values[5])?;
         self.push_command(CubicPathCommand::Curve(a, b, c))
     }
+}
+
+struct Executor {
+    stack: Operands,
+    transient: [Option<f64>; 32],
+    path: Path,
+    width_seen: bool,
+    width: f64,
+    stems: usize,
+    masked: bool,
+    composite: Option<[f64; 4]>,
+}
+
+impl Executor {
+    fn new(width: f64) -> Self {
+        Self {
+            stack: Operands {
+                values: [0.0; MAX_OPERANDS],
+                len: 0,
+            },
+            transient: [None; 32],
+            path: Path::default(),
+            width_seen: false,
+            width,
+            stems: 0,
+            masked: false,
+            composite: None,
+        }
+    }
+
     fn width(&mut self, optional: bool, private: &Private<'_>) -> Result<(), String> {
         if !self.width_seen {
             if optional {
-                self.width = checked(private.nominal_width + self.stack.remove(0))?;
+                self.width = checked(private.nominal_width + self.stack.remove_width())?;
             }
             self.width_seen = true;
         }
         Ok(())
     }
     fn stems(&mut self, private: &Private<'_>, mask: bool) -> Result<(), String> {
-        self.width(!self.stack.len().is_multiple_of(2), private)?;
-        if !self.stack.len().is_multiple_of(2) || (!mask && self.stack.is_empty()) {
+        self.width(!self.stack.len.is_multiple_of(2), private)?;
+        if !self.stack.len.is_multiple_of(2) || (!mask && self.stack.len == 0) {
             return Err("Type 2 stem operator has an invalid operand count".into());
         }
-        if !self.stack.is_empty() && (self.masked || !self.commands.is_empty()) {
+        if self.stack.len != 0 && (self.masked || !self.path.commands.is_empty()) {
             return Err("Type 2 declares stems after masks or path construction".into());
         }
-        self.stems += self.stack.len() / 2;
+        self.stems += self.stack.len / 2;
         if self.stems > 96 {
             return Err("Type 2 stem hint limit exceeded".into());
         }
-        self.stack.clear();
+        self.stack.len = 0;
         Ok(())
     }
     fn run(
@@ -831,7 +886,8 @@ impl Executor {
                 .ok_or("Type 2 operation limit exceeded")?;
             let op = byte(data, &mut cursor)?;
             if matches!(op, 28 | 32..=255) {
-                self.push(number(data, &mut cursor, op, false)?)?;
+                self.stack
+                    .push_literal(number(data, &mut cursor, op, false)?)?;
                 continue;
             }
             match op {
@@ -851,35 +907,35 @@ impl Executor {
                 }
                 4 | 21 | 22 => {
                     let count = if op == 21 { 2 } else { 1 };
-                    self.width(self.stack.len() == count + 1, private)?;
-                    let args = self.args(count)?;
-                    self.close()?;
+                    self.width(self.stack.len == count + 1, private)?;
+                    let args = self.stack.args(count)?;
+                    self.path.close()?;
                     let (dx, dy) = match op {
                         4 => (0.0, args[0]),
                         22 => (args[0], 0.0),
                         _ => (args[0], args[1]),
                     };
-                    let point = self.point(dx, dy)?;
-                    self.push_command(CubicPathCommand::Move(point))?;
-                    self.open = true;
+                    let point = self.path.point(dx, dy)?;
+                    self.path.push_command(CubicPathCommand::Move(point))?;
+                    self.path.open = true;
                 }
                 5 => {
-                    let args = std::mem::take(&mut self.stack);
+                    let args = self.stack.take();
                     if args.is_empty() || !args.len().is_multiple_of(2) {
                         return Err("invalid Type 2 rlineto operands".into());
                     }
                     for pair in args.chunks_exact(2) {
-                        self.line(pair[0], pair[1])?;
+                        self.path.line(pair[0], pair[1])?;
                     }
                 }
                 6 | 7 => {
-                    let args = std::mem::take(&mut self.stack);
+                    let args = self.stack.take();
                     if args.is_empty() {
                         return Err("empty Type 2 alternating lineto".into());
                     }
                     let mut horizontal = op == 6;
-                    for value in args {
-                        self.line(
+                    for &value in args {
+                        self.path.line(
                             if horizontal { value } else { 0.0 },
                             if horizontal { 0.0 } else { value },
                         )?;
@@ -887,16 +943,16 @@ impl Executor {
                     }
                 }
                 8 => {
-                    let args = std::mem::take(&mut self.stack);
+                    let args = self.stack.take();
                     if args.is_empty() || !args.len().is_multiple_of(6) {
                         return Err("invalid Type 2 rrcurveto operands".into());
                     }
                     for values in args.chunks_exact(6) {
-                        self.curve(values)?;
+                        self.path.curve(values)?;
                     }
                 }
                 10 | 29 => {
-                    let index = signed(self.pop()?)?;
+                    let index = signed(self.stack.pop()?)?;
                     let subrs = if op == 10 {
                         &private.subrs
                     } else {
@@ -932,21 +988,25 @@ impl Executor {
                     self.escape(escaped)?;
                 }
                 14 => {
-                    self.width(matches!(self.stack.len(), 1 | 5), private)?;
-                    if self.stack.len() == 4 {
-                        self.composite =
-                            Some(self.args(4)?.try_into().expect("checked composite arity"));
+                    self.width(matches!(self.stack.len, 1 | 5), private)?;
+                    if self.stack.len == 4 {
+                        self.composite = Some(
+                            self.stack
+                                .args(4)?
+                                .try_into()
+                                .expect("checked composite arity"),
+                        );
                     } else {
-                        self.args(0)?;
+                        self.stack.args(0)?;
                     }
-                    self.close()?;
+                    self.path.close()?;
                     if cursor != data.len() {
                         return Err("Type 2 bytes follow endchar".into());
                     }
                     return Ok(End::Glyph);
                 }
                 24 | 25 => {
-                    let args = std::mem::take(&mut self.stack);
+                    let args = self.stack.take();
                     if args.len() < 8 {
                         return Err("insufficient Type 2 combined path operands".into());
                     }
@@ -956,22 +1016,22 @@ impl Executor {
                             return Err("invalid Type 2 rcurveline operands".into());
                         }
                         for values in args[..end].chunks_exact(6) {
-                            self.curve(values)?;
+                            self.path.curve(values)?;
                         }
-                        self.line(args[end], args[end + 1])?;
+                        self.path.line(args[end], args[end + 1])?;
                     } else {
                         let end = args.len() - 6;
                         if !end.is_multiple_of(2) {
                             return Err("invalid Type 2 rlinecurve operands".into());
                         }
                         for values in args[..end].chunks_exact(2) {
-                            self.line(values[0], values[1])?;
+                            self.path.line(values[0], values[1])?;
                         }
-                        self.curve(&args[end..])?;
+                        self.path.curve(&args[end..])?;
                     }
                 }
                 26 | 27 | 30 | 31 => {
-                    let args = std::mem::take(&mut self.stack);
+                    let args = self.stack.take();
                     if args.len() < 4 || !matches!(args.len() % 4, 0 | 1) {
                         return Err("invalid Type 2 specialized curveto operands".into());
                     }
@@ -982,11 +1042,11 @@ impl Executor {
                         {
                             let extra = if index == 0 && optional { args[0] } else { 0.0 };
                             if op == 26 {
-                                self.curve(&[
+                                self.path.curve(&[
                                     extra, values[0], values[1], values[2], 0.0, values[3],
                                 ])?;
                             } else {
-                                self.curve(&[
+                                self.path.curve(&[
                                     values[0], extra, values[1], values[2], values[3], 0.0,
                                 ])?;
                             }
@@ -1001,11 +1061,11 @@ impl Executor {
                                 0.0
                             };
                             if horizontal {
-                                self.curve(&[
+                                self.path.curve(&[
                                     values[0], 0.0, values[1], values[2], extra, values[3],
                                 ])?;
                             } else {
-                                self.curve(&[
+                                self.path.curve(&[
                                     0.0, values[0], values[1], values[2], values[3], extra,
                                 ])?;
                             }
@@ -1027,8 +1087,8 @@ impl Executor {
         match op {
             0 => {} // Deprecated dotsection is an unhinted design-geometry no-op.
             3 | 4 | 10..=12 | 15 | 24 => {
-                let b = self.pop()?;
-                let a = self.pop()?;
+                let b = self.stack.pop()?;
+                let a = self.stack.pop()?;
                 let value = match op {
                     3 => f64::from(u8::from(a != 0.0 && b != 0.0)),
                     4 => f64::from(u8::from(a != 0.0 || b != 0.0)),
@@ -1040,11 +1100,11 @@ impl Executor {
                     24 => a * b,
                     _ => unreachable!(),
                 };
-                self.push(value)?;
+                self.stack.push(value)?;
             }
             5 | 9 | 14 | 26 => {
-                let value = self.pop()?;
-                self.push(match op {
+                let value = self.stack.pop()?;
+                self.stack.push(match op {
                     5 => f64::from(u8::from(value == 0.0)),
                     9 => value.abs(),
                     14 => -value,
@@ -1053,87 +1113,90 @@ impl Executor {
                 })?;
             }
             18 => {
-                self.pop()?;
+                self.stack.pop()?;
             }
             20 => {
-                let index = integer(self.pop()?)?;
-                let value = self.pop()?;
+                let index = integer(self.stack.pop()?)?;
+                let value = self.stack.pop()?;
                 *self
                     .transient
                     .get_mut(index)
                     .ok_or("Type 2 transient array index outside bounds")? = Some(value);
             }
             21 => {
-                let index = integer(self.pop()?)?;
+                let index = integer(self.stack.pop()?)?;
                 let value = self
                     .transient
                     .get(index)
                     .copied()
                     .flatten()
                     .ok_or("Type 2 transient array read is outside bounds or uninitialized")?;
-                self.push(value)?;
+                self.stack.push(value)?;
             }
             22 => {
-                let v2 = self.pop()?;
-                let v1 = self.pop()?;
-                let s2 = self.pop()?;
-                let s1 = self.pop()?;
-                self.push(if v1 <= v2 { s1 } else { s2 })?;
+                let v2 = self.stack.pop()?;
+                let v1 = self.stack.pop()?;
+                let s2 = self.stack.pop()?;
+                let s1 = self.stack.pop()?;
+                self.stack.push(if v1 <= v2 { s1 } else { s2 })?;
             }
             23 => return Err("Type 2 random operator is unsupported".into()),
             27 => {
-                let value = *self.stack.last().ok_or("Type 2 dup stack underflow")?;
-                self.push(value)?;
+                let value = *self.stack.values[..self.stack.len]
+                    .last()
+                    .ok_or("Type 2 dup stack underflow")?;
+                self.stack.push(value)?;
             }
             28 => {
-                let b = self.pop()?;
-                let a = self.pop()?;
-                self.push(b)?;
-                self.push(a)?;
+                let b = self.stack.pop()?;
+                let a = self.stack.pop()?;
+                self.stack.push(b)?;
+                self.stack.push(a)?;
             }
             29 => {
-                let index = signed(self.pop()?)?.max(0) as usize;
+                let index = signed(self.stack.pop()?)?.max(0) as usize;
                 let index = self
                     .stack
-                    .len()
+                    .len
                     .checked_sub(index + 1)
                     .ok_or("Type 2 index stack underflow")?;
-                self.push(self.stack[index])?;
+                self.stack.push(self.stack.values[index])?;
             }
             30 => {
-                let shift = signed(self.pop()?)?;
-                let count = integer(self.pop()?)?;
+                let shift = signed(self.stack.pop()?)?;
+                let count = integer(self.stack.pop()?)?;
                 let start = self
                     .stack
-                    .len()
+                    .len
                     .checked_sub(count)
                     .ok_or("Type 2 roll stack underflow")?;
                 if count != 0 {
-                    self.stack[start..]
+                    self.stack.values[start..self.stack.len]
                         .rotate_right(i64::from(shift).rem_euclid(count as i64) as usize);
                 }
             }
             34 => {
-                let a = self.args(7)?;
-                self.curve(&[a[0], 0.0, a[1], a[2], a[3], 0.0])?;
-                self.curve(&[a[4], 0.0, a[5], -a[2], a[6], 0.0])?;
+                let a = self.stack.args(7)?;
+                self.path.curve(&[a[0], 0.0, a[1], a[2], a[3], 0.0])?;
+                self.path.curve(&[a[4], 0.0, a[5], -a[2], a[6], 0.0])?;
             }
             35 => {
-                let a = self.args(13)?;
-                self.curve(&a[..6])?;
-                self.curve(&a[6..12])?;
+                let a = self.stack.args(13)?;
+                self.path.curve(&a[..6])?;
+                self.path.curve(&a[6..12])?;
             }
             36 => {
-                let a = self.args(9)?;
-                self.curve(&[a[0], a[1], a[2], a[3], a[4], 0.0])?;
-                self.curve(&[a[5], 0.0, a[6], a[7], a[8], -(a[1] + a[3] + a[7])])?;
+                let a = self.stack.args(9)?;
+                self.path.curve(&[a[0], a[1], a[2], a[3], a[4], 0.0])?;
+                self.path
+                    .curve(&[a[5], 0.0, a[6], a[7], a[8], -(a[1] + a[3] + a[7])])?;
             }
             37 => {
-                let a = self.args(11)?;
+                let a = self.stack.args(11)?;
                 let dx = a[..10].iter().step_by(2).sum::<f64>();
                 let dy = a[1..10].iter().step_by(2).sum::<f64>();
-                self.curve(&a[..6])?;
-                self.curve(&[
+                self.path.curve(&a[..6])?;
+                self.path.curve(&[
                     a[6],
                     a[7],
                     a[8],
@@ -1629,3 +1692,6 @@ const STANDARD_STRINGS: [&[u8]; 391] = [
     b"Roman",
     b"Semibold",
 ];
+
+#[cfg(test)]
+mod tests;
