@@ -11,6 +11,7 @@ use super::format_io::{Decoder, Encoder, MAX_NATIVE_FORMAT_BYTES};
 use super::parameters::{LANGUAGE, SAVING_HYPH_CODES};
 use super::{CatCode, Key, Meaning, MissingNumber, Primitive, TexEngine, TexTokenKind};
 use crate::{CompileError, Origin};
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::mem::size_of;
@@ -174,7 +175,7 @@ struct Exception {
 pub(super) struct State {
     // Pattern construction ends at dump. Jobs can still redefine exceptions.
     trie: Rc<Trie>,
-    exceptions: HashMap<(u8, Vec<char>), Exception>,
+    exceptions: HashMap<(u8, Cow<'static, [char]>), Exception>,
     saved_codes: BTreeMap<u8, Rc<LowercaseSnapshot>>,
     patterns: usize,
     patterns_frozen: bool,
@@ -219,7 +220,7 @@ impl State {
         for ((language, word), exception) in entries {
             e.u8(*language)?;
             e.usize(word.len())?;
-            for &character in word {
+            for &character in word.iter() {
                 e.char(character)?;
             }
             e.usize(exception.positions.len())?;
@@ -370,7 +371,10 @@ impl State {
             }
             let origin = d.origin()?;
             if exceptions
-                .insert((language, word), Exception { positions, origin })
+                .insert(
+                    (language, Cow::Owned(word)),
+                    Exception { positions, origin },
+                )
                 .is_some()
             {
                 return d.fail("duplicate hyphenation exception");
@@ -542,12 +546,12 @@ impl TexEngine<'_> {
         if length < left + right {
             return;
         }
-        let permitted = |position: usize| position >= left && length - position >= right;
+        let permitted = left..=length - right;
         if !self.hyphenation.exceptions.is_empty() {
-            let key = (lang, letters.to_vec());
+            let key = (lang, Cow::Borrowed(letters));
             if let Some(exception) = self.hyphenation.exceptions.get(&key) {
                 for &position in &exception.positions {
-                    if permitted(position) {
+                    if permitted.contains(&position) {
                         emit(position, exception.origin);
                     }
                 }
@@ -570,7 +574,7 @@ impl TexEngine<'_> {
                     return;
                 };
                 let table = dense.get_or_init(|| DenseEdges::new(nodes, edges));
-                for start in 0..padded.len() {
+                for start in 0..=length - right + 1 {
                     let mut node = root;
                     for &character in &padded[start..] {
                         let begin = if node == 0 {
@@ -615,23 +619,12 @@ impl TexEngine<'_> {
                         }
                     }
                 }
-                for position in 0..=length {
-                    if permitted(position) && scores[position + 1] % 2 == 1 {
-                        let source = weight_nodes[position + 1];
-                        let origin = nodes[source as usize]
-                            .weights
-                            .as_ref()
-                            .expect("positive hyphen weight has a source")
-                            .origin;
-                        emit(position, origin);
-                    }
-                }
             }
             Trie::Building(nodes) => {
                 let Some(root) = find_edge(&nodes[0].edges, char::from(lang)) else {
                     return;
                 };
-                for start in 0..padded.len() {
+                for start in 0..=length - right + 1 {
                     let mut node = root;
                     for &character in &padded[start..] {
                         let Some(child) = find_edge(&nodes[node].edges, character) else {
@@ -648,17 +641,18 @@ impl TexEngine<'_> {
                         }
                     }
                 }
-                for position in 0..=length {
-                    if permitted(position) && scores[position + 1] % 2 == 1 {
-                        let source = weight_nodes[position + 1];
-                        let origin = nodes[source as usize]
-                            .weights
-                            .as_ref()
-                            .expect("positive hyphen weight has a source")
-                            .origin;
-                        emit(position, origin);
-                    }
-                }
+            }
+        }
+        for position in permitted {
+            if scores[position + 1] % 2 == 1 {
+                let source = weight_nodes[position + 1];
+                let origin = self
+                    .hyphenation
+                    .trie
+                    .weights(source as usize)
+                    .expect("positive hyphen weight has a source")
+                    .origin;
+                emit(position, origin);
             }
         }
     }
@@ -772,11 +766,11 @@ impl TexEngine<'_> {
                         )?;
                     }
                     Command::Exceptions if letters.len() > 1 => {
-                        if !self
-                            .hyphenation
-                            .exceptions
-                            .contains_key(&(lang, letters.clone()))
-                            && self.hyphenation.exceptions.len() >= MAX_EXCEPTIONS
+                        if self.hyphenation.exceptions.len() >= MAX_EXCEPTIONS
+                            && !self
+                                .hyphenation
+                                .exceptions
+                                .contains_key(&(lang, Cow::Borrowed(&letters[..])))
                         {
                             return Err(self.source_map.error(
                                 item_origin,
@@ -788,7 +782,7 @@ impl TexEngine<'_> {
                                 .error(item_origin, "unable to allocate hyphenation exception")
                         })?;
                         self.hyphenation.exceptions.insert(
-                            (lang, letters.clone()),
+                            (lang, Cow::Owned(letters.clone())),
                             Exception {
                                 positions: (0..=letters.len())
                                     .filter(|&position| positions & (1_u64 << position) != 0)
