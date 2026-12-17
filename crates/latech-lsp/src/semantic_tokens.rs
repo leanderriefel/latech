@@ -391,3 +391,35 @@ fn encode_spans(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Document;
+
+    #[test]
+    fn cancelled_and_oversized_requests_leave_the_previous_result_valid() {
+        let doc = Document::new("😀\\a\r\n\\b".into(), 1);
+        let mut cache = Cache::new(28);
+        let first = cache.result(&doc, None, &|| false).unwrap();
+        assert_eq!(first, json!({"resultId":"0","data":[0,2,2,0,0,1,0,2,0,0]}));
+        let other = Document::new("\\a\\b\\c\\d\\e\\f".into(), 1);
+        assert_eq!(
+            cache.result(&other, None, &|| true),
+            Err("Document request cancelled")
+        );
+        assert_eq!(
+            cache.result(&other, None, &|| false),
+            Err("Semantic tokens exceed the LSP output limit")
+        );
+        assert_eq!(
+            cache.result(&doc, Some("0"), &|| false),
+            Ok(json!({"resultId":"0","edits":[]}))
+        );
+        let reopened = Document::new("\\a".into(), 1);
+        assert_eq!(
+            cache.result(&reopened, Some("0"), &|| false),
+            Ok(json!({"resultId":"1","data":[0,0,2,0,0]}))
+        );
+    }
+}

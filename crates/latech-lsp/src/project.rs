@@ -744,20 +744,20 @@ impl Project {
         let Some(target) = self.target_at(open, uri, pos) else {
             return json!([]);
         };
-        // Canonicalize each result document once for this request. The cache
-        // ends here, so a later request still observes changed path identities.
         let occurrences = self.occurrences(open, &target, declaration);
-        let mut documents = HashMap::new();
-        let found: Vec<_> = occurrences
-            .iter()
-            .filter_map(|target| {
-                let document = documents
-                    .entry(target.uri.as_str())
-                    .or_insert_with(|| self.document(open, &target.uri))
-                    .as_ref()?;
-                super::location(document, self.uri(&target.uri), target.symbol)
-            })
-            .collect();
+        let mut found = Vec::with_capacity(occurrences.len());
+        for group in occurrences.chunk_by(|a, b| a.uri == b.uri) {
+            let uri = &group[0].uri;
+            let Some(document) = self.document(open, uri) else {
+                continue;
+            };
+            let uri = self.uri(uri);
+            let mut range = document.ranges();
+            found.extend(group.iter().filter_map(|target| {
+                let span = document.syntax.symbols.get(target.symbol)?.span;
+                Some(json!({"uri": uri, "range": range(span)?}))
+            }));
+        }
         Value::Array(found)
     }
 

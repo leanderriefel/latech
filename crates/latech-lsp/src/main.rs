@@ -1803,6 +1803,35 @@ impl Revision {
         ))
     }
 
+    fn ranges(&self) -> impl FnMut(Span) -> Option<Range> + '_ {
+        let mut previous = Position::default();
+        let mut cursor = 0;
+        let mut position = move |offset: usize| {
+            let line = previous.line as usize;
+            let next = if offset >= cursor
+                && self
+                    .line_starts
+                    .get(line + 1)
+                    .is_none_or(|&end| offset < end)
+            {
+                if !self.text.is_char_boundary(offset) {
+                    return None;
+                }
+                let length = self.line_utf16_len(line, cursor, offset);
+                Position::new(
+                    previous.line,
+                    previous.character.checked_add(length.try_into().ok()?)?,
+                )
+            } else {
+                self.position(offset)?
+            };
+            previous = next;
+            cursor = offset;
+            Some(next)
+        };
+        move |span| Some(Range::new(position(span.start)?, position(span.end)?))
+    }
+
     fn position(&self, offset: usize) -> Option<Position> {
         source_position_ascii(
             &self.text,
@@ -2044,6 +2073,7 @@ fn raw_diagnostics(
     documents: &HashMap<String, Document>,
     project: &Project,
 ) -> Vec<Diagnostic> {
+    let mut range = document.ranges();
     let mut resolved_labels = None;
     document
         .syntax
@@ -2059,7 +2089,7 @@ fn raw_diagnostics(
                 return None;
             }
             Some(Diagnostic {
-                range: document.range(item.span)?,
+                range: range(item.span)?,
                 severity: Some(match severity {
                     Severity::Error => DiagnosticSeverity::ERROR,
                     Severity::Warning => DiagnosticSeverity::WARNING,
@@ -2074,15 +2104,10 @@ fn raw_diagnostics(
         .collect()
 }
 
-fn publish(
-    output: &Output,
-    uri: Uri,
-    version: Option<i32>,
-    diagnostics: Vec<Diagnostic>,
-) -> Result<(), Box<dyn Error>> {
+fn publish(output: &Output, params: &PublishDiagnosticsParams) -> Result<(), Box<dyn Error>> {
     output.send(Message::Notification(Notification::new(
         "textDocument/publishDiagnostics".into(),
-        PublishDiagnosticsParams::new(uri, diagnostics, version).to_json(),
+        params.to_json(),
     )))?;
     Ok(())
 }
@@ -2108,7 +2133,8 @@ fn publish_document(
         generation
     };
     compiler.remove(uri.as_str());
-    publish(output, uri.clone(), Some(document.version), raw.clone())?;
+    let params = PublishDiagnosticsParams::new(uri.clone(), raw, Some(document.version));
+    publish(output, &params)?;
     // The compiler is intentionally separate from raw-source diagnostics. It
     // executes TeX category codes and may do substantially more work than parse.
     let source_profile = compiler.source_profile(uri.as_str());
@@ -2118,7 +2144,7 @@ fn publish_document(
             text: Arc::clone(&document.text),
             version: document.version,
             generation,
-            raw,
+            raw: params.diagnostics,
             overlays: documents
                 .iter()
                 .filter_map(|(uri, doc)| Some((file_uri_path(uri).ok()?, Arc::clone(&doc.text))))
@@ -2460,7 +2486,10 @@ fn notification(
             compiler.remove(uri.as_str());
             project.refresh(documents);
             project.refresh_citations(documents);
-            publish(output, uri.clone(), None, Vec::new())?;
+            publish(
+                output,
+                &PublishDiagnosticsParams::new(uri.clone(), Vec::new(), None),
+            )?;
             refresh_roots(output, documents, compiler, versions, uri.as_str(), project)?;
         }
         "workspace/didChangeWatchedFiles" => {
@@ -2815,11 +2844,12 @@ fn workspace_edit(uri: &str, edits: Value) -> Value {
 }
 
 fn document_symbols(document: &Revision, cancelled: &impl Fn() -> bool) -> Value {
+    let mut range = document.ranges();
     Value::Array(
         workspace::tex_declarations(&document.text, &document.syntax)
             .take_while(|_| !cancelled())
             .filter_map(|(kind, span)| {
-                let range = document.range(span)?;
+                let range = range(span)?;
                 let name = &document.text[span.start..span.end];
                 Some(json!({"name": name, "kind": kind, "range": range, "selectionRange": range}))
             })
@@ -3524,6 +3554,40 @@ mod tests {
             )),
             range_length: None,
             text: text.into(),
+        }
+    }
+
+    #[test]
+    fn response_ranges_match_independent_lookups_across_unicode_and_line_breaks() {
+        let doc = Document::new("😀abβ\r\nα😀xyz\ra\n😄".into(), 1);
+        let mut range = doc.ranges();
+        let offsets = 0..=doc.text.len() + 1;
+        for start in offsets.clone().chain(offsets.clone().rev()) {
+            for end in offsets.clone().skip(start) {
+                let span = Span { start, end };
+                assert_eq!(range(span), doc.range(span), "{span:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_symbol_responses_observe_utf16_offsets_and_cancellation() {
+        let doc = Document::new("😀\\label{a} β😀\\label{b}\r\n😀\\label{c}".into(), 1);
+        let body = || {
+            latech_json::serialize(&document_symbols(&doc, &|| false), Default::default()).unwrap()
+        };
+        let first = body();
+        assert_eq!(document_symbols(&doc, &|| true), json!([]));
+        assert_eq!(body(), first);
+        let symbols = latech_json::parse(&first, Default::default()).unwrap();
+        let expected = [("a", 0, 9), ("b", 0, 22), ("c", 1, 9)];
+        assert_eq!(symbols.as_array().unwrap().len(), expected.len());
+        for (i, (name, line, column)) in expected.into_iter().enumerate() {
+            let item = symbols.get_index(i).unwrap();
+            let range = Range::new(Position::new(line, column), Position::new(line, column + 1));
+            assert_eq!(item.get("name").unwrap().as_str(), Some(name));
+            assert_eq!(item.get("range"), Some(&range.to_json()));
+            assert_eq!(item.get("selectionRange"), item.get("range"));
         }
     }
 
