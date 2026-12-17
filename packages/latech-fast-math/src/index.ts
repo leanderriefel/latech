@@ -381,6 +381,9 @@ for (const character of "()[]|/") {
 // Build each single-atom group as one string so scripts and fractions can reuse it directly.
 const groupedAscii = ascii.map(value => value === undefined ? undefined : ["<mrow>", value, "</mrow>"].join(""));
 
+const superscripts = ascii.map(value => value === undefined ? undefined : [value, "</msup>"].join(""));
+const subscripts = ascii.map(value => value === undefined ? undefined : [value, "</msub>"].join(""));
+
 function registerSymbols(
   tag: string,
   symbols: Record<string, string>,
@@ -683,6 +686,12 @@ function macroTokens(source: string): MacroToken[] {
       continue;
     }
     const control = code === Code.Backslash;
+    if (!control && (code < 0xd800 || code > 0xdbff)) {
+      skipSpace = false;
+      tokens.push({ text: source[position]!, position });
+      end++;
+      continue;
+    }
     if (control) {
       end++;
       if (end === length) throw new ParseError("Expected a control sequence", position);
@@ -734,6 +743,18 @@ class MacroExpander {
   private group(): MacroToken[] {
     const opening = this.take();
     if (opening.text !== "{") throw new ParseError("Expected a group", opening.position);
+    const pending = this.pending;
+    const closing = pending[pending.length - 2];
+    if (closing?.text === "}") {
+      const single = pending[pending.length - 1]!;
+      if (single.text !== "{" && single.text !== "}") {
+        this.charge(single.text.length, single.position);
+        this.charge(closing.text.length, closing.position);
+        pending.pop();
+        pending.pop();
+        return [single];
+      }
+    }
     return this.delimited(closeGroupDelimiter, false);
   }
 
@@ -1035,13 +1056,13 @@ class MacroExpander {
       const backslash = firstCode === Code.Backslash;
       if (backslash) {
         const name = value.slice(1);
-        if (definitionNames.has(name)) {
-          this.define(name, token.position);
-          continue;
-        }
         const macro = this.lookup(name);
         if (macro) {
           this.expand(macro, token);
+          continue;
+        }
+        if (definitionNames.has(name)) {
+          this.define(name, token.position);
           continue;
         }
         const count = fractionArguments.get(name);
@@ -1412,6 +1433,19 @@ class Parser {
   private readScripts(
     atom: Atom, code: number, depth: number, roman: boolean, style: MathStyle,
   ): string {
+    if (typeof atom === "string" && !roman && depth < MAX_DEPTH &&
+      (code === Code.Superscript || code === Code.Subscript)) {
+      const { source, position } = this;
+      const next = source.charCodeAt(position + 2);
+      if ((next > Code.Percent && !isScript(next)) || position + 2 === source.length) {
+        const sup = code === Code.Superscript;
+        const suffix = (sup ? superscripts : subscripts)[source.charCodeAt(position + 1)];
+        if (suffix !== undefined) {
+          this.position += 2;
+          return (sup ? plainScripts.sup : plainScripts.sub) + atom + suffix;
+        }
+      }
+    }
     const argumentStyle = scriptStyle(style);
     const op = typeof atom === "string" ? undefined : atom;
     let placement: LimitPlacement = op?.defaultLimits ?? "side";

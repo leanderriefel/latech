@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok } from "node:assert/strict";
+import { deepStrictEqual, ok, throws } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import * as candidate from "../dist/index.js";
@@ -7,6 +7,14 @@ import { workloads } from "./corpus.mjs";
 if (!process.argv[2]) throw new Error("Usage: node bench/differential.mjs <frozen-renderer.mjs>");
 const baseline = await import(pathToFileURL(process.argv[2]));
 ok(baseline.renderToString !== candidate.renderToString, "Supply a separate baseline build");
+
+const target = { innerHTML: "previous" };
+for (const source of ["x_i%c\n_j", "\\def\\f#1{#1}\\f{\\unknown}", "\\def\\f{x}\\f{"]) {
+  throws(() => candidate.render(source, target), candidate.ParseError);
+  deepStrictEqual(target.innerHTML, "previous");
+}
+candidate.render("x_i", target);
+deepStrictEqual(target.innerHTML, baseline.renderToString("x_i"));
 
 function result(api, source, displayMode) {
   try {
@@ -29,6 +37,16 @@ function* expressions() {
     yield group;
     yield "\\def\\a#1{#1}\\a{" + group + "}";
     yield "x^" + group;
+    yield "{".repeat(depth) + "x^2" + "}".repeat(depth);
+  }
+  const recursive = "\\" + "f".repeat(57);
+  for (const [padding, exhaustedAt] of [["y", recursive + "{#1}"], ["yy", "}}"], ["yyy", "x"]]) {
+    const source = "\\def\\g{" + padding + "}\\def" + recursive + "#1{" + recursive + "{#1}}" +
+      recursive + "{x}";
+    deepStrictEqual(result(candidate, source, false), {
+      name: "ParseError", message: "Macro work limit exceeded", position: source.indexOf(exhaustedAt),
+    });
+    yield source;
   }
   for (const calls of [4095, 4096, 4097]) yield "\\def\\a{}" + "\\a".repeat(calls);
   for (const size of [28, 29]) yield "\\def\\f#1{\\f{#1}}\\f{" + "x".repeat(size) + "}";
@@ -53,6 +71,21 @@ function* expressions() {
   yield "\\def\\a#1{#1}\\a{\\unknown}";
   yield "\\newcommand{\\pair}[2][n]{#1+#2}\\pair[{a]b}]{x}";
   yield "\\def\\f#1{#1}\\def\\g#1#2{#2+#1}\\g{\\f{y}}{\\f{x}}";
+  for (const arg of ["", "x", "{x}", "{}", "\\}", "π", "😀", "\ud800", "\udc00", "%c\r\n x", "\\unknown"]) {
+    yield "\\def\\f#1{\\text{#1}}\\f{" + arg + "}";
+    yield "\\def\\f#1{#1}\\f{" + arg + "}}";
+    yield "\\def\\f#1;{#1}\\f{" + arg + "};";
+  }
+  for (const base of ["x", "\\sum", "\\sin", "\\mathrm{x_i}", "{a+b}", "π"]) {
+    for (const tail of ["", "+1", "_i", "%c\n_i", " ^3", "'", "\\limits", "\\right)", "}", "]"]) {
+      yield base + "^2" + tail;
+      yield "\\left(" + base + "_i" + tail;
+      yield "\\sqrt[" + base + "^2" + tail + "{x}";
+    }
+  }
+  yield "\\def\\f{x}{\\def\\f{y}\\f}\\f";
+  yield "\\def\\def{x}";
+  yield "\\def\\f#1{\\left(#1\\right)}\\f{{x_i}}";
 
   let state = 0x243f6a88;
   function pick(items) {
@@ -70,6 +103,7 @@ function* expressions() {
     yield "\\def\\a#1{#1^2}\\a" + gap + "{" + a + "}+\\a{" + b + "}";
     yield "\\newcommand{\\f}[2][x]{#1+#2}\\f[" + a + "]" + gap + "{" + b + "}";
     yield a + gap + pick(["^", "_", "'", "\\over ", "\\", "\\limits", "+"]) + b;
+    yield "\\def\\id#1{#1}\\id{" + a + "}_i" + gap + b;
   }
 }
 
