@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native math row storage and SVG transform reuse fifth wave on 2026-12-17
+
+Math layout now reserves row storage and avoids discarded number/operator
+markup, while SVG emission shares source escaping and reuses exact transform
+text within each SVG. The accepted change is `366a4ed`, merged as `ab2e238`.
+
+Across 21 alternating pinned release pairs, native complete SVG improved
+7.156→6.434 ms (17/21, -11.15% median paired), flat expressions
+5.495→4.233 ms (20/21), scripts 4.435→3.504 ms (21/21), fractions
+2.880→2.460 ms (19/21), macros 6.938→6.015 ms (20/21) and Node/WASM SVG
+23.996→22.355 ms (18/21, -4.94%). Raster results were inconclusive; WASM grew
+1,738 bytes. Native SVG instructions fell 54.660M→47.364M (9/9) and
+allocations 39,390→33,355 per batch; layout fell 2.662→2.284 ms and
+glyph/rule emission 1.468→1.071 ms, with sequential path hashing ~1.27 ms.
+Exact SVG/RGBA/PNG/Node hashes (`957d0824…`, `3cd9ef78…`, `eec6a7dc…`,
+`35954b38…`, `0bd0c7d1…`), 831 public API comparisons and 4,096 seeded WASM
+cases matched. Formatting, strict Clippy, 290 workspace tests, release
+WASM/TypeScript, 12 frontend contracts and strict smoke passed; full
+conformance retains 33 skips/1,928 unadapted/one unsupported case.
+
 ## Compact TeX body reads through expanded list scanning on 2026-12-17
 
 The TeX execution engine now eliminates intermediate token copies during macro
