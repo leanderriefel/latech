@@ -6,6 +6,28 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## In-place outer-command validation in raw token reads on 2026-12-17
+
+Raw token reads now validate outer commands in place, avoiding a full token
+copy on successful reads while recovery retains the original origin and
+expansion trace. The accepted change is `31d95c1`, merged as `1e51bc7`.
+
+Pinned alternating release pairs against `46b9bfe` measured cycles/token:
+fresh kernel+rain-gauge 184.10→156.92 (-14.57%, 5/5), warm rain-gauge
+201.61→172.82 (-12.80%, 7/7), research-paper 182.71→157.71 (-12.93%, 7/7),
+charging-slides 199.93→175.83 (-12.00%, 7/7), primitive loop 254.46→235.28
+(-7.90%, 7/7), macro loop 435.56→417.34 (-2.77%, 6/7) and physical scanner
+254.32→234.48 (-7.86%, 7/7). Fresh end-to-end wall fell 28.63→24.19 s
+(CPU 28.27→24.08 s; kernel setup ~27.75→23.41 s). Allocations were
+essentially unchanged and peak RSS rose slightly on several workloads; shared
+host contention affected wall variance. `next_raw` fell from 35.44% to 22.67%
+of kernel profile samples; frame dispatch/parameter handling remain prominent
+followed by `next_expanded_token_in` at 16.87%. Formatting, strict Clippy, 256
+workspace tests, release/WASM builds, 10,377 differential cases (6,042 errors)
+plus 1,486 malformed-format rejections, 94 timed output hashes, nine rendered
+pages and 1,985 conformance outcomes matched; fixed-clock payload SHA-256
+`d154fe2e…` and cross-envelope decode/re-encode matched.
+
 ## Incremental LSP syntax reuse on 2026-12-17
 
 The LSP now reuses raw syntax when an edit preserves token/node boundaries,
