@@ -135,3 +135,40 @@ fn initialization_reuses_only_identical_call_and_definition_origins() {
     assert_eq!(trace(0).call.span, trace(4).call.span);
     assert_ne!(trace(0).call.expansion, trace(4).call.expansion);
 }
+
+#[test]
+fn wide_macro_origins_survive_format_replay_in_sibling_jobs() {
+    let name = "a".repeat(300);
+    let source = format!(
+        r"\catcode123=1 \catcode125=2 \def\{name}{{X}}\def\call{{\{name}}}\toks0={{\call}}\edef\x{{\the\toks0}}\edef\y{{\x\x}}\dump"
+    );
+    let mut init = TexEngine::new_initialization(&source);
+    init.enable_format_capture().unwrap();
+    init.run_format_initialization().unwrap();
+    let bytes = init.capture_format().unwrap().to_bytes().unwrap();
+    let format = TexFormat::from_bytes(&bytes).unwrap();
+    let map = format.source_map();
+    let spelling = format!(r"\{name}");
+    for id in [2, 5] {
+        let trace = map.expansions.get(id).unwrap();
+        assert_eq!(trace.call.expansion, Some(id as u32 - 1));
+        assert_eq!(trace.call.span.start, source.rfind(&spelling).unwrap());
+        assert_eq!(trace.definition.span.start, source.find(&spelling).unwrap());
+        for origin in [trace.call, trace.definition] {
+            assert_eq!(map.source_slice(origin.span), Some(spelling.as_str()));
+        }
+    }
+
+    for (input, letter, parent) in [
+        (r"\the\toks0 \end", 'X', 7),
+        (r"\def\call{Y}\the\toks0 \end", 'Y', 6),
+        (r"\the\toks0 \end", 'X', 7),
+    ] {
+        let mut job = format.start_job(input, "job.tex").unwrap();
+        let token = job.next().unwrap().unwrap();
+        assert_eq!(token.kind, TexTokenKind::Character(letter, CatCode::Letter));
+        assert_eq!(token.origin.expansion, Some(parent));
+        assert!(job.next().unwrap().is_none());
+    }
+    assert_eq!(format.to_bytes().unwrap(), bytes);
+}
