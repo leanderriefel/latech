@@ -749,10 +749,6 @@ impl TexEngine<'_> {
                 return Ok(());
             };
             let origin = page.origin;
-            self.page
-                .builder
-                .prepend_remainder(page.remainder)
-                .map_err(|error| self.source_map.error(error.origin, error.message))?;
             self.set_count_value(OUTPUT_PENALTY, page.output_penalty, true, origin)?;
             self.ensure_void_output_box(BoxError::OccupiedOutput, origin)?;
             let (nodes, held) = self.extract_page_insertions(page.page, page.insertions, origin)?;

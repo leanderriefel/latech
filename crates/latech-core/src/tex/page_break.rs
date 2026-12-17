@@ -2,8 +2,8 @@
 //!
 //! This module owns accounting and the contribution/page boundary only. The
 //! caller runs output routines, handles marks, packs box 255 and ships pages.
-//! Unconsumed break nodes remain at the front of `PageBreak::remainder`; a
-//! selected penalty is changed to 10000 before that list is replayed.
+//! Unconsumed break nodes remain at the front of the contribution queue.
+//! A selected penalty is changed to 10000 before that list is replayed.
 //! Reference: TeX WEB build_page, freeze_page_specs and fire_up:
 //! https://github.com/TeX-Live/texlive-source/blob/trunk/texk/web2c/tex.web
 
@@ -35,7 +35,6 @@ pub(super) struct Settings {
 #[derive(Debug)]
 pub(super) struct PageBreak {
     pub(super) page: Vec<BoxNode>,
-    pub(super) remainder: Vec<BoxNode>,
     /// The goal saved when the winning candidate was selected.
     pub(super) goal: i64,
     pub(super) max_depth: i64,
@@ -217,15 +216,18 @@ impl State {
         let Some(first) = nodes.first() else {
             return Ok(());
         };
-        let origin = node_origin(first);
-        self.check_capacity(nodes.len(), origin)?;
-        self.pending
-            .try_reserve(nodes.len())
-            .map_err(|_| failure(origin, "could not restore page contributions"))?;
+        self.reserve_remainder(nodes.len(), node_origin(first))?;
         for node in nodes.into_iter().rev() {
             self.pending.push_front(node);
         }
         Ok(())
+    }
+
+    fn reserve_remainder(&mut self, added: usize, origin: Origin) -> Result<(), BreakError> {
+        self.check_capacity(added, origin)?;
+        self.pending
+            .try_reserve(added)
+            .map_err(|_| failure(origin, "could not restore page contributions"))
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -788,30 +790,29 @@ impl State {
         }
     }
 
-    fn fire(&mut self, current: BoxNode) -> Result<PageBreak, BreakError> {
+    fn fire(&mut self, mut current: BoxNode) -> Result<PageBreak, BreakError> {
         let origin = node_origin(&current);
         let best = self
             .best
             .ok_or_else(|| failure(origin, "page break has no selected candidate"))?;
         let mut page = std::mem::take(&mut self.page);
-        let mut remainder = Vec::new();
-        remainder
-            .try_reserve(page.len() - best + 1 + self.pending.len())
-            .map_err(|_| failure(origin, "could not allocate held-over page contributions"))?;
-        remainder.extend(page.drain(best..));
-        remainder.push(current);
-        remainder.extend(self.pending.drain(..));
-        let chosen_origin = node_origin(&remainder[0]);
-        let output_penalty = if let BoxNode::Penalty { value, .. } = &mut remainder[0] {
+        let chosen = page.get_mut(best).unwrap_or(&mut current);
+        let chosen_origin = node_origin(chosen);
+        let output_penalty = if let BoxNode::Penalty { value, .. } = chosen {
             let penalty = *value;
             *value = INF_PENALTY;
             penalty
         } else {
             INF_PENALTY
         };
+        // A single unvbox can queue many pages. Leave the unread suffix in place.
+        self.reserve_remainder(page.len() - best + 1, chosen_origin)?;
+        self.pending.push_front(current);
+        for node in page.drain(best..).rev() {
+            self.pending.push_front(node);
+        }
         let result = PageBreak {
             page,
-            remainder,
             goal: self.best_goal,
             max_depth: self.max_depth,
             output_penalty,

@@ -94,3 +94,38 @@ fn each_display_list_retains_its_own_shipout_bytes() {
         assert_eq!((*x_sp, *y_sp), (3 * 65536, 0));
     }
 }
+
+#[test]
+fn output_material_precedes_the_selected_break_and_unread_contributions() {
+    let engine = execute(
+        r"\catcode123=1 \catcode125=2
+\vsize=10pt \topskip=0pt \maxdepth=0pt
+\output={\global\advance\count0 by1
+  \count1=\outputpenalty \count2=\botmark\relax
+  \shipout\box255
+  \ifnum\count0<3 \hrule width9pt height1pt\fi}
+\setbox0=\vbox{
+  \mark{1}\hrule width1pt height10pt\penalty-99
+  \mark{2}\hrule width2pt height7pt\penalty-10000
+  \mark{3}\hrule width3pt height9pt\penalty-10000}
+\unvbox0\penalty-10000\end",
+    );
+    let pages = engine.shipped_pages();
+    assert_eq!(pages.len(), 3);
+    for (page, (number, penalty, widths)) in pages.iter().zip([
+        (1, -99, &[1][..]),
+        (2, -10000, &[9, 2]),
+        (3, -10000, &[9, 3]),
+    ]) {
+        assert_eq!(&page.counts[..3], &[number, penalty, number]);
+        assert_eq!(page.height_sp, 10 * 65536);
+        let items = page.display_list().unwrap();
+        assert_eq!(items.len(), widths.len());
+        for (item, width) in items.iter().zip(widths) {
+            let ShippedItem::Rule { width_sp, .. } = item else {
+                panic!("unexpected page item {item:?}");
+            };
+            assert_eq!(*width_sp, width * 65536);
+        }
+    }
+}
