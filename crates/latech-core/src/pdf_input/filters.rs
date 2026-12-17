@@ -1,6 +1,8 @@
 use super::syntax::{Dictionary, SourceRef, Value};
 use super::{Budget, PdfResult};
-use crate::deflate::{InflateError, OutputSize, inflate_zlib};
+use crate::deflate::{
+    InflateError, InflateScratch, OutputSize, inflate_zlib_with_scratch, validate_zlib,
+};
 use std::borrow::Cow;
 
 pub(super) fn check_local(dictionary: &Dictionary<SourceRef>) -> PdfResult<()> {
@@ -77,11 +79,54 @@ impl RcNameList {
     }
 }
 
+fn flate_predictor_columns(
+    parameters: &Dictionary<SourceRef>,
+    budget: &mut Budget,
+    resolve: &mut impl FnMut(&Value, &mut Budget) -> PdfResult<Value>,
+) -> PdfResult<Option<usize>> {
+    let mut parameter = |key: &[u8], default: i64| -> PdfResult<i64> {
+        let Some(value) = parameters.get(key) else {
+            return Ok(default);
+        };
+        resolve(value, budget)?
+            .integer()
+            .ok_or_else(|| format!("invalid PDF Flate /{}", String::from_utf8_lossy(key)))
+    };
+    let predictor = parameter(b"Predictor", 1)?;
+    if predictor == 1 {
+        Ok(None)
+    } else if (10..=15).contains(&predictor)
+        && parameter(b"Colors", 1)? == 1
+        && parameter(b"BitsPerComponent", 8)? == 8
+    {
+        Ok(Some(
+            usize::try_from(parameter(b"Columns", 1)?)
+                .ok()
+                .filter(|&value| (1..=MAX_PREDICTOR_COLUMNS).contains(&value))
+                .ok_or("PDF PNG predictor column count out of range")?,
+        ))
+    } else {
+        Err("unsupported PDF Flate predictor; expected none or 8-bit grayscale PNG".into())
+    }
+}
+
+fn inflate_error_message(error: InflateError) -> String {
+    match error {
+        InflateError::Invalid(reason) => format!("invalid PDF Flate stream ({reason})"),
+        InflateError::Header => "invalid PDF Flate zlib header".into(),
+        InflateError::Checksum => "PDF Flate zlib Adler-32 mismatch".into(),
+        InflateError::Overrun => "PDF decoded stream byte budget exceeded".into(),
+        InflateError::Allocation => "could not allocate PDF decoded stream".into(),
+        InflateError::Short => "short PDF Flate stream".into(),
+    }
+}
+
 pub(super) fn decode<'a>(
     data: &'a [u8],
     filters: &[Filter],
     expected: Option<usize>,
     budget: &mut Budget,
+    scratch: &mut InflateScratch,
     mut resolve: impl FnMut(&Value, &mut Budget) -> PdfResult<Value>,
 ) -> PdfResult<Cow<'a, [u8]>> {
     let mut decoded = Cow::Borrowed(data);
@@ -91,32 +136,7 @@ pub(super) fn decode<'a>(
                 "this PDF stream requires a structural filter other than FlateDecode".into(),
             );
         };
-        let mut parameter = |key: &[u8], default: i64| -> PdfResult<i64> {
-            let Some(value) = parameters.get(key) else {
-                return Ok(default);
-            };
-            resolve(value, budget)?
-                .integer()
-                .ok_or_else(|| format!("invalid PDF Flate /{}", String::from_utf8_lossy(key)))
-        };
-        let predictor = parameter(b"Predictor", 1)?;
-        let columns = if predictor == 1 {
-            None
-        } else if (10..=15).contains(&predictor)
-            && parameter(b"Colors", 1)? == 1
-            && parameter(b"BitsPerComponent", 8)? == 8
-        {
-            Some(
-                usize::try_from(parameter(b"Columns", 1)?)
-                    .ok()
-                    .filter(|&value| (1..=MAX_PREDICTOR_COLUMNS).contains(&value))
-                    .ok_or("PDF PNG predictor column count out of range")?,
-            )
-        } else {
-            return Err(
-                "unsupported PDF Flate predictor; expected none or 8-bit grayscale PNG".into(),
-            );
-        };
+        let columns = flate_predictor_columns(parameters, budget, &mut resolve)?;
 
         let size = if let Some(expected) = expected.filter(|_| index + 1 == filters.len()) {
             let encoded_rows = if let Some(columns) = columns {
@@ -136,14 +156,8 @@ pub(super) fn decode<'a>(
         } else {
             OutputSize::bounded(budget.decode_limit())
         };
-        let mut bytes = inflate_zlib(&decoded, size, false).map_err(|error| match error {
-            InflateError::Invalid(reason) => format!("invalid PDF Flate stream ({reason})"),
-            InflateError::Header => "invalid PDF Flate zlib header".into(),
-            InflateError::Checksum => "PDF Flate zlib Adler-32 mismatch".into(),
-            InflateError::Overrun => "PDF decoded stream byte budget exceeded".into(),
-            InflateError::Allocation => "could not allocate PDF decoded stream".into(),
-            InflateError::Short => "short PDF Flate stream".into(),
-        })?;
+        let mut bytes = inflate_zlib_with_scratch(&decoded, size, false, scratch)
+            .map_err(inflate_error_message)?;
         budget.decoded(bytes.len())?;
         if let Some(columns) = columns {
             reverse_png_rows(&mut bytes, columns)?;
@@ -154,6 +168,35 @@ pub(super) fn decode<'a>(
         return Err("PDF xref stream length does not match /Index and /W".into());
     }
     Ok(decoded)
+}
+
+pub(super) fn validate(
+    data: &[u8],
+    filters: &[Filter],
+    budget: &mut Budget,
+    scratch: &mut InflateScratch,
+    mut resolve: impl FnMut(&Value, &mut Budget) -> PdfResult<Value>,
+) -> PdfResult<()> {
+    if let [Filter::Flate(parameters)] = filters {
+        let columns = flate_predictor_columns(parameters, budget, &mut resolve)?;
+        if columns.is_none() {
+            let size = OutputSize::bounded(budget.decode_limit());
+            let decoded_len =
+                validate_zlib(data, size, false, scratch).map_err(inflate_error_message)?;
+            budget.decoded(decoded_len)?;
+            return Ok(());
+        }
+        let size = OutputSize::bounded(budget.decode_limit());
+        let mut bytes =
+            inflate_zlib_with_scratch(data, size, false, scratch).map_err(inflate_error_message)?;
+        budget.decoded(bytes.len())?;
+        if let Some(columns) = columns {
+            reverse_png_rows(&mut bytes, columns)?;
+        }
+        return Ok(());
+    }
+    decode(data, filters, None, budget, scratch, resolve)?;
+    Ok(())
 }
 
 const MAX_PREDICTOR_COLUMNS: usize = 65_536;
@@ -168,29 +211,71 @@ fn reverse_png_rows(bytes: &mut Vec<u8>, columns: usize) -> PdfResult<()> {
         let input = row * stride;
         let output = row * columns;
         let filter = bytes[input];
-        if filter > 4 {
-            return Err("invalid PDF PNG predictor row filter".into());
-        }
-        for col in 0..columns {
-            let left = if col > 0 { bytes[output + col - 1] } else { 0 };
-            let up = if row > 0 {
-                bytes[output + col - columns]
-            } else {
-                0
-            };
-            let corner = if col > 0 && row > 0 {
-                bytes[output + col - columns - 1]
-            } else {
-                0
-            };
-            let guess = match filter {
-                0 => 0,
-                1 => left,
-                2 => up,
-                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-                _ => crate::raster_png::paeth(left, up, corner),
-            };
-            bytes[output + col] = bytes[input + col + 1].wrapping_add(guess);
+        match filter {
+            0 => {
+                bytes.copy_within(input + 1..input + stride, output);
+            }
+            1 => {
+                let mut left = 0_u8;
+                for col in 0..columns {
+                    let value = bytes[input + col + 1].wrapping_add(left);
+                    bytes[output + col] = value;
+                    left = value;
+                }
+            }
+            2 => {
+                if row == 0 {
+                    bytes.copy_within(input + 1..input + stride, output);
+                } else {
+                    let prev = output - columns;
+                    for col in 0..columns {
+                        bytes[output + col] =
+                            bytes[input + col + 1].wrapping_add(bytes[prev + col]);
+                    }
+                }
+            }
+            3 => {
+                let mut left = 0_u8;
+                if row == 0 {
+                    for col in 0..columns {
+                        let value = bytes[input + col + 1].wrapping_add(left / 2);
+                        bytes[output + col] = value;
+                        left = value;
+                    }
+                } else {
+                    let prev = output - columns;
+                    for col in 0..columns {
+                        let up = bytes[prev + col];
+                        let guess = ((u16::from(left) + u16::from(up)) / 2) as u8;
+                        let value = bytes[input + col + 1].wrapping_add(guess);
+                        bytes[output + col] = value;
+                        left = value;
+                    }
+                }
+            }
+            4 => {
+                let mut left = 0_u8;
+                if row == 0 {
+                    for col in 0..columns {
+                        let value = bytes[input + col + 1]
+                            .wrapping_add(crate::raster_png::paeth(left, 0, 0));
+                        bytes[output + col] = value;
+                        left = value;
+                    }
+                } else {
+                    let prev = output - columns;
+                    let mut corner = 0_u8;
+                    for col in 0..columns {
+                        let up = bytes[prev + col];
+                        let value = bytes[input + col + 1]
+                            .wrapping_add(crate::raster_png::paeth(left, up, corner));
+                        bytes[output + col] = value;
+                        left = value;
+                        corner = up;
+                    }
+                }
+            }
+            _ => return Err("invalid PDF PNG predictor row filter".into()),
         }
     }
     bytes.truncate(rows * columns);

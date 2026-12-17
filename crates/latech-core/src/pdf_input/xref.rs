@@ -2,6 +2,7 @@ use super::filters;
 use super::syntax::{Dictionary, SourceRef, Syntax, Value, whitespace};
 use super::{Budget, PdfResult};
 use crate::PdfVersion;
+use crate::deflate::InflateScratch;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry as OffsetEntry};
 use std::ops::Range;
@@ -106,6 +107,27 @@ impl Object {
     }
 }
 
+#[derive(Default)]
+struct InflateScratchCache(Option<Box<InflateScratch>>);
+
+impl Clone for InflateScratchCache {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl InflateScratchCache {
+    fn take(&mut self) -> Box<InflateScratch> {
+        self.0
+            .take()
+            .unwrap_or_else(|| Box::new(InflateScratch::new()))
+    }
+
+    fn put(&mut self, scratch: Box<InflateScratch>) {
+        self.0 = Some(scratch);
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Objects {
     bytes: Rc<[u8]>,
@@ -116,6 +138,7 @@ pub(super) struct Objects {
     /// Decoded page contents, or only their validation when nothing read them.
     content: HashMap<SourceRef, Option<Blob>>,
     loading: Vec<SourceRef>,
+    scratch: InflateScratchCache,
 }
 
 impl Objects {
@@ -125,7 +148,7 @@ impl Objects {
             return Err("invalid PDF header at byte 0".into());
         }
         let version = PdfVersion::parse(&header[5..])?;
-        let (index, root) = read_index(&bytes, budget)?;
+        let (index, root, scratch) = read_index(&bytes, budget)?;
         Ok((
             Self {
                 bytes,
@@ -134,6 +157,7 @@ impl Objects {
                 streams: HashMap::new(),
                 content: HashMap::new(),
                 loading: Vec::new(),
+                scratch,
             },
             root,
             version,
@@ -216,10 +240,25 @@ impl Objects {
         &mut self,
         reference: SourceRef,
         object: &Object,
+        filters: &[filters::Filter],
         budget: &mut Budget,
     ) -> PdfResult<()> {
         if !self.content.contains_key(&reference) {
-            self.decode_stream(object, budget)?;
+            let stream = object
+                .stream
+                .as_ref()
+                .ok_or("expected PDF page content stream")?;
+            let mut scratch = self.scratch.take();
+            let result = filters::validate(
+                stream.bytes(),
+                filters,
+                budget,
+                &mut scratch,
+                |value, budget| self.resolve(value, budget),
+            );
+            self.scratch.put(scratch);
+            result?;
+            budget.retain(size_of::<SourceRef>() + size_of::<Blob>())?;
             self.content.insert(reference, None);
         }
         Ok(())
@@ -246,9 +285,17 @@ impl Objects {
         budget: &mut Budget,
     ) -> PdfResult<Cow<'a, [u8]>> {
         let filters = self.stream_filters(dictionary, budget)?;
-        filters::decode(stream.bytes(), &filters, None, budget, |value, budget| {
-            self.resolve(value, budget)
-        })
+        let mut scratch = self.scratch.take();
+        let result = filters::decode(
+            stream.bytes(),
+            &filters,
+            None,
+            budget,
+            &mut scratch,
+            |value, budget| self.resolve(value, budget),
+        );
+        self.scratch.put(scratch);
+        result
     }
 
     fn get(&mut self, reference: SourceRef, budget: &mut Budget) -> PdfResult<Option<Rc<Object>>> {
@@ -518,14 +565,19 @@ struct XrefReader<'a> {
     budget: &'a mut Budget,
     offsets: HashSet<usize>,
     rows: usize,
+    scratch: InflateScratchCache,
 }
 
-fn read_index(bytes: &[u8], budget: &mut Budget) -> PdfResult<(Index, SourceRef)> {
+fn read_index(
+    bytes: &[u8],
+    budget: &mut Budget,
+) -> PdfResult<(Index, SourceRef, InflateScratchCache)> {
     let mut reader = XrefReader {
         bytes,
         budget,
         offsets: HashSet::new(),
         rows: 0,
+        scratch: InflateScratchCache::default(),
     };
     let mut companions = BTreeMap::new();
     let mut current = reader.read_revision(start_xref(bytes)?, &mut companions)?;
@@ -562,7 +614,7 @@ fn read_index(bytes: &[u8], budget: &mut Budget) -> PdfResult<(Index, SourceRef)
     // The stable sort keeps the newest row of each object first.
     rows.sort_by_key(|row| row.0);
     rows.dedup_by_key(|row| row.0);
-    Ok((Index(rows), root))
+    Ok((Index(rows), root, reader.scratch))
 }
 
 fn append_older(rows: &mut Vec<(u32, Entry)>, Index(mut older): Index) {
@@ -832,14 +884,17 @@ fn stream_index(
         sections.push(section);
     }
     let filters = filters::filters(&dictionary, direct_xref_value)?;
+    let mut scratch = reader.scratch.take();
     let decoded = filters::decode(
         &syntax.bytes[range],
         &filters,
         Some(total * row_len),
         reader.budget,
+        &mut scratch,
         |value, _| direct_xref_value(value),
-    )
-    .map_err(|error| object_error(reference, error))?;
+    );
+    reader.scratch.put(scratch);
+    let decoded = decoded.map_err(|error| object_error(reference, error))?;
     rows.ordered.reserve(total);
     for (number, fields) in sections
         .into_iter()

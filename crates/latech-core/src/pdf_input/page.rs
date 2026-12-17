@@ -395,7 +395,7 @@ impl PageContent {
                 .all(|filter| matches!(filter, super::filters::Filter::Flate(_)))
         {
             objects
-                .validate_content(reference, object, budget)
+                .validate_content(reference, object, &filters, budget)
                 .map_err(|error| object_error(reference, error))?;
         }
         Ok(Self {
