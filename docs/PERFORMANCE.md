@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Native format and checkpoint decode second wave on 2026-12-17
+
+Token/origin decoding in native formats was optimized, uncommon validation
+paths isolated, and byte-identical checkpoint source text reused without
+changing allocation charges or object identity. The accepted change is
+`db6fb1f`, merged as `de3a2ab`.
+
+Pinned release pairs against frozen `19d2ecb` measured: stock decode
+56.79→52.90 ms (17/21), checkpoint restore 65.90→61.11 ms (15/21), stock CLI
+89.84→86.00 ms (18/25), article PDF 157.97→152.74 ms (12/13), checkpoint
+validation+restore 102.19→100.09 ms (28/39) and warm build 403.15→385.60 ms
+(12/13). Stock and checkpoint instruction counts fell 11.7% and 12.6%;
+checkpoint restore eliminated 53 allocations and 5,140,816 requested bytes.
+Provider validation rose 35.81→37.59 ms despite unchanged provider code;
+small CLI cases were inconclusive. Four format roundtrips, checkpoint payloads,
+malformed diagnostics, PDF/AUX/stdout/stderr, extracted text and rendered
+pixels matched. Formatting, strict workspace/WASM Clippy, 185 workspace tests
+and strict smoke passed; full upstream conformance was not rerun. Binding
+reconstruction, expansion traces and checksum remain significant costs.
+
 ## Fast Math table/markup reuse second wave on 2026-12-17
 
 The standalone Fast Math TypeScript renderer now reuses table-cell storage,
