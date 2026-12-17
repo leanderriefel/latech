@@ -1652,7 +1652,6 @@ struct Document {
     regions: SyntaxRegions,
     compiler_candidate: bool,
     bibliography_overlay: Option<Rc<str>>,
-    citation_syntax: OnceCell<CitationSyntax>,
     workspace_declarations: OnceCell<Arc<workspace::Declarations>>,
 }
 
@@ -1732,7 +1731,6 @@ impl Document {
             regions,
             compiler_candidate,
             bibliography_overlay,
-            citation_syntax: OnceCell::new(),
             workspace_declarations: OnceCell::new(),
         }
     }
@@ -1767,8 +1765,7 @@ impl Document {
     }
 
     fn citations(&self) -> &CitationSyntax {
-        self.citation_syntax
-            .get_or_init(|| self.syntax.citation_syntax(&self.text))
+        self.syntax.citations()
     }
 }
 

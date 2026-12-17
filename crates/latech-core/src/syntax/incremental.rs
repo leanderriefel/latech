@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// An editor snapshot that owns the exact source for its read-only tree.
 /// A caller can freely modify an ordinary SyntaxTree, so it cannot serve
@@ -8,6 +8,7 @@ pub struct SyntaxSnapshot {
     source: Arc<str>,
     tree: SyntaxTree,
     structure: Option<Structure>,
+    citations: OnceLock<CitationSyntax>,
 }
 
 impl std::ops::Deref for SyntaxSnapshot {
@@ -25,21 +26,26 @@ impl SyntaxSnapshot {
             source,
             tree,
             structure,
+            citations: OnceLock::new(),
         }
     }
 
-    /// Reuse a structurally equivalent token sequence or rebuild from scratch.
-    /// Always resolve names and diagnostics again when the source changes.
+    /// Obtain the literal citation and bibliography spans for this revision.
+    pub fn citations(&self) -> &CitationSyntax {
+        self.citations
+            .get_or_init(|| self.tree.citation_syntax(&self.source))
+    }
+
+    /// Reuse the token sequence and any provably unchanged semantic results.
     pub fn reparse(&mut self, source: Arc<str>) {
         if self.source == source {
             self.source = source;
             return;
         }
-        if !self
-            .structure
-            .as_mut()
-            .is_some_and(|structure| structure.update(&mut self.tree, &self.source, &source))
-        {
+        if !self.structure.as_mut().is_some_and(|structure| {
+            structure.update(&mut self.tree, &self.source, &source, &mut self.citations)
+        }) {
+            self.citations.take();
             self.structure = self.tree.rebuild(&source, true);
         }
         self.source = source;
@@ -52,10 +58,11 @@ pub(super) struct Structure {
     pub(super) commands: Vec<usize>,
     pub(super) protection: Protection,
     pub(super) text_opens: Vec<usize>,
+    pub(super) reads_raw_operands: bool,
 }
 
 impl Structure {
-    pub(super) fn bounded(self, tree: &SyntaxTree, source: &str) -> Option<Self> {
+    pub(super) fn bounded(mut self, tree: &SyntaxTree, source: &str) -> Option<Self> {
         const LIMIT: usize = 2 * 1024 * 1024;
         let bytes = (self.scopes.capacity()
             + self.commands.capacity()
@@ -72,13 +79,15 @@ impl Structure {
                     VerbatimRegion::Inline { .. } => 0,
                 })
                 .sum::<usize>();
-        if bytes > LIMIT
-            || self.commands.iter().any(|&i| {
-                let command = token_text(source, tree.tokens[i]);
-                command == r"\let" || is_inline_verbatim(command)
-            })
-        {
+        if bytes > LIMIT {
             return None;
+        }
+        for &i in &self.commands {
+            let command = token_text(source, tree.tokens[i]);
+            if command == r"\let" || is_inline_verbatim(command) {
+                return None;
+            }
+            self.reads_raw_operands |= matches!(command, r"\csname" | r"\font" | r"\endinput");
         }
         Some(self)
     }
@@ -135,12 +144,106 @@ impl Shifts {
         span.start = self.offset(span.start);
         span.end = self.offset(span.end);
     }
+
+    fn summaries(&self, tree: &mut SyntaxTree, citations: &mut OnceLock<CitationSyntax>) {
+        if self.0.is_empty() {
+            return;
+        }
+        for symbol in &mut tree.symbols {
+            self.span(&mut symbol.span);
+        }
+        for diagnostic in &mut tree.diagnostics {
+            self.span(&mut diagnostic.span);
+        }
+        tree.reference_arguments = tree
+            .reference_arguments
+            .drain()
+            .map(|(open, list)| (self.offset(open), list))
+            .collect();
+        if let Some(syntax) = citations.get_mut() {
+            for resource in &mut syntax.bibliographies {
+                self.span(&mut resource.span);
+                if let Some(options) = &mut resource.options {
+                    self.span(options);
+                }
+            }
+            for item in &mut syntax.bibitems {
+                self.span(&mut item.key);
+                if let Some(label) = &mut item.label {
+                    self.span(label);
+                }
+            }
+            for call in &mut syntax.citations {
+                self.span(&mut call.command);
+                self.span(&mut call.argument);
+                for slot in &mut call.slots {
+                    self.span(&mut slot.span);
+                    if let CitationSlotKind::Key(key) = &mut slot.kind {
+                        self.span(key);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn plain_word(text: &str) -> bool {
+    const MAX_WORD_BYTES: usize = 256;
+    text.len() <= MAX_WORD_BYTES
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | ':'))
+}
+
+// Symbol spellings, package options and resource declarations read argument
+// interiors, even when the node builder suppresses a group in an opaque span.
+// Count lexical delimiters independently of the tree. A lone citation key
+// can change spelling because the citation index stores only its extent.
+fn can_reuse_summaries(tokens: &[Token], source: &str, changed: &[usize]) -> bool {
+    let (mut braces, mut brackets) = (0usize, 0usize);
+    let mut next = 0;
+    for &index in changed {
+        for &token in &tokens[next..index] {
+            match token.kind {
+                TokenKind::OpenBrace => braces += 1,
+                TokenKind::CloseBrace => braces = braces.saturating_sub(1),
+                TokenKind::Text if braces == 0 && token.span.end - token.span.start == 1 => {
+                    match source.as_bytes()[token.span.start] {
+                        b'[' => brackets += 1,
+                        b']' => brackets = brackets.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        next = index + 1;
+        if brackets != 0 {
+            return false;
+        }
+        if braces != 0
+            && !(braces == 1
+                && index >= 2
+                && tokens[index].kind == TokenKind::Text
+                && tokens[index - 1].kind == TokenKind::OpenBrace
+                && tokens[index - 2].kind == TokenKind::Command
+                && token_text(source, tokens[index - 2]) == r"\cite"
+                && tokens
+                    .get(index + 1)
+                    .is_some_and(|t| t.kind == TokenKind::CloseBrace))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 impl Structure {
     // Each mismatch must relex as one token of the same kind. Stop before
     // accepting a changed argument to a command that can consume raw bytes.
-    fn edits(&self, tokens: &[Token], old: &str, new: &str) -> Option<Shifts> {
+    fn edits(&self, tokens: &[Token], old: &str, new: &str) -> Option<(Shifts, bool)> {
+        let mut changed = Vec::new();
+        let mut reuse = !self.reads_raw_operands;
         let mut shifts = Shifts::default();
         let (mut a, mut b) = (0, 0);
         const MAX_PROBES: usize = 256;
@@ -148,7 +251,7 @@ impl Structure {
             let same = common_prefix(&old.as_bytes()[a..], &new.as_bytes()[b..]);
             let diff = a + same;
             if diff == old.len() && b + same == new.len() {
-                return Some(shifts);
+                return Some((shifts, reuse && can_reuse_summaries(tokens, old, &changed)));
             }
             let mut index = tokens.partition_point(|t| t.span.end < diff);
             let mut token = *tokens.get(index)?;
@@ -214,6 +317,11 @@ impl Structure {
             {
                 return None;
             }
+            if reuse {
+                reuse = token.kind != TokenKind::Text
+                    || (plain_word(token_text(old, token)) && plain_word(&new[start..end]));
+                changed.push(index);
+            }
             if end - start != token.span.end - token.span.start {
                 shifts
                     .0
@@ -225,8 +333,14 @@ impl Structure {
         None
     }
 
-    fn update(&mut self, tree: &mut SyntaxTree, old: &str, source: &str) -> bool {
-        let Some(shifts) = self.edits(&tree.tokens, old, source) else {
+    fn update(
+        &mut self,
+        tree: &mut SyntaxTree,
+        old: &str,
+        source: &str,
+        citations: &mut OnceLock<CitationSyntax>,
+    ) -> bool {
+        let Some((shifts, reuse)) = self.edits(&tree.tokens, old, source) else {
             return false;
         };
         if !shifts.0.is_empty() {
@@ -279,6 +393,11 @@ impl Structure {
                 };
             }
         }
+        if reuse {
+            shifts.summaries(tree, citations);
+            return true;
+        }
+        citations.take();
         tree.diagnostics.clear();
         tree.analyze(SymbolContext {
             source,

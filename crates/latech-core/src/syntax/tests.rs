@@ -75,7 +75,11 @@ fn check_snapshot(snapshot: &mut super::SyntaxSnapshot, text: &str) {
     assert_eq!(snapshot.symbols, fresh.symbols);
     assert_eq!(snapshot.reference_arguments, fresh.reference_arguments);
     assert_eq!(snapshot.diagnostics, fresh.diagnostics);
-    assert_eq!(snapshot.citation_syntax(text), fresh.citation_syntax(text));
+    assert_eq!(
+        snapshot.citations(),
+        &fresh.citation_syntax(text),
+        "{text:?}"
+    );
 }
 
 #[test]
@@ -102,6 +106,66 @@ fn edits_preserve_structure_and_refresh_meanings() {
     ] {
         check_snapshot(&mut snapshot, &text);
         check_snapshot(&mut snapshot, source);
+    }
+}
+
+#[test]
+fn edits_keep_cached_citations_and_semantic_spans_in_sync() {
+    let source = r"% header
+\documentclass{article}
+\usepackage{natbib}\usepackage{biblatex}
+\addbibresource[location=local]{refs.bib}
+\begin{document}
+Intro \section{Title} \label{alpha}\label{alpha}
+\cref{alpha,beta} \cite{first} \citep[see]{x, y} \nocite{*}
+Middle \begin{thebibliography}{9}\bibitem[Name]{first} Entry\end{thebibliography}
+\catcode 64=11 \end{document}";
+    let mut snapshot = super::SyntaxSnapshot::new(source.into());
+    assert_eq!(snapshot.citations().citations.len(), 3);
+    for text in [
+        source
+            .replace("Intro", "Δ")
+            .replace("Middle", "longer")
+            .replace("first}", "short}"),
+        source
+            .replace("header", "😀")
+            .replace("Intro", "α")
+            .replace("Middle", "additional"),
+        source.replacen("first", "αβγ", 1),
+        source.replacen("first", "a,b", 1),
+        source.replace("Title", "chapter"),
+        source.replace("alpha,beta", "beta,alpha,gamma"),
+        source.replacen("alpha", "beta", 1),
+        source.replace("natbib", "graphicx"),
+        source.replace("local", "remote"),
+        source.replace("Name", "Other"),
+        source.replace('\n', "\r\n"),
+    ] {
+        check_snapshot(&mut snapshot, &text);
+        check_snapshot(&mut snapshot, source);
+    }
+}
+
+#[test]
+fn semantic_edits_recheck_arguments_and_raw_operands() {
+    for source in [
+        r"\section{Title \cite{old}} \ref{old}",
+        r"\def\foo{\label{old}}\foo \ref{new}",
+        r"\csname old\endcsname \cite{a}",
+        r"\font\foo=old \foo",
+        r"\bibliography{old}\cite{old}",
+        r"\addbibresource[label={old}]{old.bib}",
+        r"\usepackage[old]{geometry}\usepackage[new]{geometry}",
+        r"\newenvironment{old}{}{}\begin{old}\end{old}",
+        r"\endinput old \cite{a}",
+        r"\begin{verbatim}old\end{verbatim} \cite{old}",
+    ] {
+        let mut snapshot = super::SyntaxSnapshot::new(source.into());
+        check_snapshot(&mut snapshot, source);
+        for value in ["new", "β", "*", "x,y", "\n", ""] {
+            check_snapshot(&mut snapshot, &source.replace("old", value));
+            check_snapshot(&mut snapshot, source);
+        }
     }
 }
 
@@ -141,6 +205,8 @@ fn randomized_edits_match_fresh_syntax() {
         r"\DefineVerbatimEnvironment{a}{Verbatim}{}\begin{a}%}\end{a}",
         r"\let\a=\verb \verb|}%|\catcode 64=11 \foo{",
         r"\newcommand{\foo}[1]{\verb|#1|}\section[bad{x}",
+        r"alpha \cite{xy} \label{a} \cref{a,b} \bibliography{refs} ω",
+        r"\addbibresource[location=local]{a.bib}\cite[see]{a,b}\nocite{*}",
     ] {
         let mut snapshot = super::SyntaxSnapshot::new(base.into());
         for _ in 0..80 {

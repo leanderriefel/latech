@@ -3768,6 +3768,7 @@ impl SyntaxTree {
             commands: command_indices?,
             protection,
             text_opens,
+            reads_raw_operands: false,
         }
         .bounded(self, source)
     }
