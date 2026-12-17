@@ -1546,6 +1546,28 @@ fn add_span(
     weight: f32,
     budget: &mut RasterBudget,
 ) -> bool {
+    // Four-pixel blocks only pay off with four-lane registers in the baseline
+    // target, which the portable WebAssembly build does not have.
+    if cfg!(any(
+        target_feature = "sse2",
+        target_feature = "neon",
+        target_feature = "simd128"
+    )) {
+        add_span_blocks(coverage, width, start, x, weight, budget)
+    } else {
+        add_span_pixels(coverage, width, start, x, weight, budget)
+    }
+}
+
+#[inline]
+fn add_span_blocks(
+    coverage: &mut [[f32; 4]],
+    width: f32,
+    start: f32,
+    x: f32,
+    weight: f32,
+    budget: &mut RasterBudget,
+) -> bool {
     let from = start.max(0.0);
     let to = x.min(width);
     if to > from {
@@ -1567,6 +1589,39 @@ fn add_span(
                 *pixel += if covered > 0.0 { covered } else { 0.0 } * weight;
                 *left += 4.0;
             }
+        }
+    }
+    true
+}
+
+#[inline]
+fn add_span_pixels(
+    coverage: &mut [[f32; 4]],
+    width: f32,
+    start: f32,
+    x: f32,
+    weight: f32,
+    budget: &mut RasterBudget,
+) -> bool {
+    // WebAssembly lowers `f32::max` and `f32::min` to library calls.
+    let from = if start > 0.0 { start } else { 0.0 };
+    let to = if x < width { x } else { width };
+    if to > from {
+        let first = from as i32 as usize;
+        let last = f32::from_bits(to.to_bits() - 1) as i32 as usize;
+        if !budget.spend(last + 1 - first) {
+            return false;
+        }
+        match &mut coverage.as_flattened_mut()[first..=last] {
+            [only] => *only += (to - from) * weight,
+            [left, full @ .., right] => {
+                *left += (first as i32 as f32 + 1.0 - from) * weight;
+                for pixel in full {
+                    *pixel += weight;
+                }
+                *right += (to - last as i32 as f32) * weight;
+            }
+            [] => {}
         }
     }
     true
@@ -1615,7 +1670,7 @@ impl<Group> RowEdge<Group> {
             y0: edge.y0,
             dx: edge.x1 - edge.x0,
             dy,
-            end: edge.y0.max(edge.y1),
+            end: if edge.y0 < edge.y1 { edge.y1 } else { edge.y0 },
             x: 0.0,
             direction: if edge.y0 < edge.y1 { 1 } else { -1 },
             group,
@@ -1637,6 +1692,25 @@ fn alpha_level(alpha: f32) -> u32 {
     // That sum rounds ties to even, so lift the ones that went down.
     let tie = u32::from(alpha - (shifted - UNIT) >= 0.5);
     shifted.to_bits() - UNIT.to_bits() + tie
+}
+
+/// Finds the first edge that ended by `y`, or the list length. Edges before
+/// `slot` are known to continue. Short lists are scanned whole, because a fixed
+/// number of steps predicts better than an early exit.
+#[inline]
+fn next_ended<Group>(edges: &[RowEdge<Group>], slot: usize, y: f32) -> usize {
+    if edges.len() <= 8 {
+        let scan = edges.iter().enumerate().rev();
+        scan.fold(
+            edges.len(),
+            |first, (i, item)| {
+                if item.end > y { first } else { i }
+            },
+        )
+    } else {
+        let rest = edges[slot..].iter().position(|item| item.end <= y);
+        rest.map_or(edges.len(), |i| slot + i)
+    }
 }
 
 /// Distinct intervals of one pixel row between vertices and sample heights.
@@ -1796,19 +1870,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
             if next_change <= y {
                 // Contours usually continue past a vertex. Reusing the slot of
                 // the edge that ended keeps the list in crossing order.
-                let ended = |edges: &[RowEdge<Group>]| {
-                    edges
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .fold(
-                            edges.len(),
-                            |slot, (i, item)| {
-                                if item.end > y { slot } else { i }
-                            },
-                        )
-                };
-                let mut slot = ended(&row_edges);
+                let mut slot = next_ended(&row_edges, 0, y);
                 while let Some((&(v, mut head), rest)) = changes.split_first()
                     && v <= y
                 {
@@ -1817,7 +1879,7 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
                         if item.end > y {
                             if let Some(old) = row_edges.get_mut(slot) {
                                 *old = item;
-                                slot = ended(&row_edges);
+                                slot = next_ended(&row_edges, slot + 1, y);
                             } else {
                                 row_edges.push(item);
                                 slot += 1;
@@ -1892,12 +1954,25 @@ fn coverage<'a, Group: Copy, const ASSEMBLY: bool>(
                 return Err("unbalanced glyph raster winding".into());
             }
         }
-        for (pixels, block) in pixels.chunks_mut(16).zip(&coverage) {
-            let mut packed = [[0; 4]; 4];
-            for (pixel, value) in packed.iter_mut().zip(block) {
-                *pixel = (rgb | alpha_level(value / rows as f32 * opacity) << 24).to_le_bytes();
+        if cfg!(any(
+            target_feature = "sse2",
+            target_feature = "neon",
+            target_feature = "simd128"
+        )) {
+            for (pixels, block) in pixels.chunks_mut(16).zip(&coverage) {
+                let mut packed = [[0; 4]; 4];
+                for (pixel, value) in packed.iter_mut().zip(block) {
+                    *pixel = (rgb | alpha_level(value / rows as f32 * opacity) << 24).to_le_bytes();
+                }
+                pixels.copy_from_slice(&packed.as_flattened()[..pixels.len()]);
             }
-            pixels.copy_from_slice(&packed.as_flattened()[..pixels.len()]);
+        } else {
+            for (pixel, value) in pixels.chunks_exact_mut(4).zip(coverage.as_flattened()) {
+                pixel[..3].copy_from_slice(&options.color[..3]);
+                let alpha = value / rows as f32 * f32::from(options.color[3]);
+                // Widen before adding half so the f32 just below a tie stays below it.
+                pixel[3] = (f64::from(alpha) + 0.5) as u8;
+            }
         }
     }
     Ok(())
@@ -2346,6 +2421,83 @@ mod tests {
                     .unwrap();
                 assert_eq!((image.width, image.height), (1, 1));
                 assert_eq!(image.rgba, [7, 30, 120, alpha], "{scale} {subpixel_rows}");
+            }
+        }
+    }
+
+    #[test]
+    fn block_and_pixel_spans_accumulate_identical_coverage_and_work() {
+        // Native tests cover the pixel path that only WebAssembly selects.
+        // The second width also reaches spans crossing many blocks.
+        for width in [13_u8, 41] {
+            let extent = f32::from(width);
+            let mut ends = vec![-1.5, -0.0, 1e-9, extent + 0.5, 4096.0];
+            for pixel in 0..=width {
+                let x = f32::from(pixel);
+                ends.extend([x, x.next_down(), x.next_up(), x + 0.1, x + 0.5]);
+            }
+            let mut blocks = [[0.0; 4]; 11];
+            let mut pixels = blocks;
+            let mut limits = [400, MAX_WORK].map(RasterBudget::new);
+            let mut others = [400, MAX_WORK].map(RasterBudget::new);
+            for &start in &ends {
+                for &end in &ends {
+                    let weight = 0.1 + end.abs().min(extent) / 64.0;
+                    for (a, b) in limits.iter_mut().zip(&mut others) {
+                        assert_eq!(
+                            add_span_blocks(&mut blocks, extent, start, end, weight, a),
+                            add_span_pixels(&mut pixels, extent, start, end, weight, b)
+                        );
+                        assert_eq!(a.remaining, b.remaining);
+                    }
+                    let bits = |coverage: &[[f32; 4]]| -> Vec<u32> {
+                        coverage
+                            .as_flattened()
+                            .iter()
+                            .map(|v| v.to_bits())
+                            .collect()
+                    };
+                    assert_eq!(bits(&blocks), bits(&pixels), "{start} {end}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stems_ending_and_starting_together_keep_only_live_edges() {
+        for continuing in [1, 3, 9] {
+            for (ending, starting) in [(0, 4), (4, 0), (1, 5), (5, 1), (6, 6)] {
+                let mut outline = PreparedOutline {
+                    edges: Vec::new(),
+                    bounds: Some([0.0, 0.0, 24.0, 1.0]),
+                };
+                let mut expected = [0_u8; 24];
+                let mut draw = |x: usize, start, end, alpha| {
+                    let left = x as f32 + 0.25;
+                    outline
+                        .edges
+                        .extend(stem_between(left, left + 0.5, start, end).edges);
+                    expected[x] = alpha;
+                };
+                // Multiplying by seven scatters the groups across the row.
+                let mut columns = (0..24).map(|i| i * 7 % 24);
+                for x in columns.by_ref().take(continuing) {
+                    draw(x, 0.0, 1.0, 128);
+                }
+                for x in columns.by_ref().take(ending) {
+                    draw(x, 0.0, 0.5, 64);
+                }
+                for x in columns.by_ref().take(starting) {
+                    draw(x, 0.5, 1.0, 64);
+                }
+                for _ in 0..outline.edges.len() {
+                    let image = outline
+                        .rasterize(RasterOptions::default(), &mut RasterBudget::new(MAX_WORK))
+                        .unwrap();
+                    let alphas: Vec<_> = image.rgba.chunks_exact(4).map(|p| p[3]).collect();
+                    assert_eq!(alphas, expected, "{continuing} {ending} {starting}");
+                    outline.edges.rotate_left(1);
+                }
             }
         }
     }
