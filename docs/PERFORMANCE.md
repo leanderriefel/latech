@@ -6,6 +6,26 @@ acceptance gates for every optimization. A smaller accepted language, discarded
 source tracking, reduced raster quality or an early unsupported error is not a
 performance improvement.
 
+## Glyph outline edge reuse third wave on 2026-12-17
+
+Glyph outline rasterization now reuses active edges between sampled vertex
+heights while preserving intersection arithmetic, winding and work charges.
+The accepted change is `ddc41bd`, merged as `6d222a9`.
+
+Eleven alternating pinned release pairs against `c36ac83` measured median
+batch times: native RGBA 126.51→109.62 ms (11/11, -14.13%), native PNG
+161.20→150.30 ms (10/11, -7.34%), native glyphs 143.05→121.89 ms (10/11,
+-14.87%), fractional glyphs 77.85→66.48 ms (11/11, -12.76%), Node/WASM RGBA
+181.33→155.17 ms (11/11, -11.39%), Node glyphs 177.54→158.88 ms (11/11,
+-7.78%) and fractional Node 107.80→98.83 ms (11/11, -6.74%). Native RGBA
+instructions fell 12.09% and cycles 16.06%. Exact hashes matched for RGBA,
+PNG, all 2,731 glyphs, fractional sizes, cubic outlines and extended math
+fonts; 80,000 differential runs, 944 cases across all four bridge/WASM
+combinations, formatting, strict Clippy, 205 workspace tests, release
+WASM/TypeScript, 12 frontend contracts and conformance outcomes passed.
+Coverage/span filling remains 69.18% of native RGBA samples and 55.2% of Node
+samples; full conformance still has existing unadapted/unsupported gaps.
+
 ## Page-builder queued contributions on 2026-12-17
 
 The page builder now keeps unread contributions queued across page breaks
