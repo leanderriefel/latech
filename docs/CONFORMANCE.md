@@ -188,6 +188,28 @@ TeX's 79-column wrapping for comparison. Full log and terminal comparisons,
 including tracing, resource statistics and interaction, remain open for
 both protocols. Neither run counts as a full conformance pass.
 
+`scripts/check-trip.py` automates the local TRIP and e-TRIP comparison
+protocols. It stages the unmodified pinned inputs, verifies their hashes against
+the catalog, renders the PL/TFM round trip with `pltotf` and `tftopl`, runs
+format initialization, restored-format and source-DVI jobs, reconstructs log
+and terminal event transcripts, and applies the exact upstream `sed` filters.
+Every comparison writes raw and normalized unified diffs and a JSON report with
+raw and normalized line counts; a failed or partial transcript is never a pass.
+`--protocol`, `--binary`, `--reference-dir`, `--reference-bin`, `--work-dir`,
+`--timeout` and `--report` bound the run. The built-in self-test checks the
+filter interpreter, event transcript parsing and diff accounting:
+
+```powershell
+python scripts/check-trip.py --self-test
+python scripts/check-trip.py --protocol all --binary target/release/latech --work-dir target/conformance/trip --report target/conformance/trip-report.json
+```
+
+The current report records the remaining TRIP and e-TRIP transcript and DVI
+differences instead of collapsing them into a compatibility pass. The e-TRIP
+compatibility-mode stage is reported as `UNSUPPORTED` because the pinned cache
+has no `ctrip`/`xtrip` reference logs and the native engine does not expose the
+e-TeX compatibility switch. A full protocol pass remains open.
+
 A separate extended-mode probe compared all 66 e-TeX control sequences
 and their aliases before and after format reload. Their meanings, existence
 checks, token categories and sampled values matched. Further checks
