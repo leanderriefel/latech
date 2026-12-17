@@ -33,6 +33,54 @@ fn bundled_svg_matches_a_fresh_face_across_expressions() {
 }
 
 #[test]
+fn numbers_and_multiword_operators_keep_one_mathml_token_each() {
+    let output = render_math(r"\limsup 12.34+.5", MathOptions::default()).unwrap();
+    assert!(output.mathml.contains(
+        r#"<mo form="prefix" movablelimits="true" lspace="0em" rspace="0em">lim sup</mo>"#
+    ));
+    assert!(output.mathml.contains("<mn>12.34</mn>"));
+    assert!(output.mathml.contains("<mn>.5</mn>"));
+    assert_eq!(output.mathml.matches("<mn>").count(), 2);
+    assert_eq!(output.svg.matches("<use ").count(), 14);
+}
+
+#[test]
+fn svg_keeps_individual_glyph_transforms_across_style_changes() {
+    let output = render_math(r"x\mathbf{A}y^{ab_{12}}<z", MathOptions::default()).unwrap();
+    let glyphs: Vec<_> = output.svg.split("<g transform=\"matrix(").skip(1).collect();
+    let units = f32::from(Font::bundled().unwrap().units_per_em());
+    let styles = [
+        (1.0, true, false),
+        (1.0, false, true),
+        (1.0, true, false),
+        (0.7, true, false),
+        (0.7, true, false),
+        (0.5, false, false),
+        (0.5, false, false),
+        (1.0, false, false),
+        (1.0, true, false),
+    ];
+    assert_eq!(glyphs.len(), styles.len());
+    for (glyph, (size, italic, bold)) in glyphs.iter().zip(styles) {
+        let shear = if italic { -0.2_f32 } else { 0.0 };
+        assert!(glyph.starts_with(&format!("1.00000 0 {shear:.5} 1.00000 ")));
+        let scale = size / units;
+        assert!(glyph.contains(&format!("scale({scale:.8} -{scale:.8})")));
+        assert_eq!(glyph.contains("stroke-width="), bold);
+    }
+    assert!(
+        output
+            .svg
+            .contains(r#"aria-label="x\mathbf{A}y^{ab_{12}}&lt;z""#)
+    );
+    assert!(
+        output
+            .mathml
+            .contains(r"x\mathbf{A}y^{ab_{12}}&lt;z</annotation>")
+    );
+}
+
+#[test]
 fn fractional_glyph_preserves_subpixel_coverage_and_limits() {
     let face = Font::bundled().unwrap();
     let glyph = face.glyph('é').unwrap();

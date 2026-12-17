@@ -101,10 +101,10 @@ fn render_svg(
     } else {
         "inline"
     };
+    let escaped_source = escape_xml(source);
     let mathml = format!(
-        "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"{display}\"><semantics>{}<annotation encoding=\"application/x-tex\">{}</annotation></semantics></math>",
+        "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"{display}\"><semantics>{}<annotation encoding=\"application/x-tex\">{escaped_source}</annotation></semantics></math>",
         value.mathml,
-        escape_xml(source),
     );
     // Decode each used glyph once. Definitions avoid repeated contour data and
     // make rendering independent of browser font loading and text shaping.
@@ -213,7 +213,7 @@ fn render_svg(
     write!(svg,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}em\" height=\"{}em\" viewBox=\"{} {} {} {}\" role=\"img\" aria-label=\"{}\" style=\"vertical-align:-{}em\"><defs>",
         Fixed::<5>(svg_width), Fixed::<5>(svg_height), Fixed::<5>(left), Fixed::<5>(top),
-        Fixed::<5>(svg_width), Fixed::<5>(svg_height), escape_xml(source), Fixed::<5>(bottom - value.height),
+        Fixed::<5>(svg_width), Fixed::<5>(svg_height), escaped_source, Fixed::<5>(bottom - value.height),
     ).expect("writing to String cannot fail");
     let signature = format!("{signature:016x}");
     for (id, glyph) in &glyphs {
@@ -222,20 +222,34 @@ fn render_svg(
         svg.push_str("\"/>");
     }
     svg.push_str("</defs><g fill=\"currentColor\">");
+    let mut previous_scale = None;
     for piece in &value.pieces {
         let origin = piece.origin;
         let call = call_origin(origin, &source_map);
-        let shear = if piece.italic {
-            -0.2 * piece.x_scale
+        if piece.x_scale == 1.0 && piece.y_scale == 1.0 {
+            svg.push_str(if piece.italic {
+                "<g transform=\"matrix(1.00000 0 -0.20000 1.00000 "
+            } else {
+                "<g transform=\"matrix(1.00000 0 0.00000 1.00000 "
+            });
         } else {
-            0.0
-        };
+            let shear = if piece.italic {
+                -0.2 * piece.x_scale
+            } else {
+                0.0
+            };
+            write!(
+                svg,
+                "<g transform=\"matrix({} 0 {} {} ",
+                Fixed::<5>(piece.x_scale),
+                Fixed::<5>(shear),
+                Fixed::<5>(piece.y_scale),
+            )
+            .expect("String write");
+        }
         write!(
             svg,
-            "<g transform=\"matrix({} 0 {} {} {} {})\" data-source-start=\"{}\" data-source-end=\"{}\" data-origin-start=\"{}\" data-origin-end=\"{}\"",
-            Fixed::<5>(piece.x_scale),
-            Fixed::<5>(shear),
-            Fixed::<5>(piece.y_scale),
+            "{} {})\" data-source-start=\"{}\" data-source-end=\"{}\" data-origin-start=\"{}\" data-origin-end=\"{}\"",
             Fixed::<5>(piece.x),
             Fixed::<5>(value.height - piece.y),
             call.span.start, call.span.end, origin.span.start, origin.span.end
@@ -247,7 +261,23 @@ fn render_svg(
         svg.push('>');
         if glyphs[&piece.glyph_id].bounds.is_some() {
             let scale = piece.size / units;
-            write!(svg, "<use href=\"#latech-{signature}-{}\" transform=\"translate(0.00000 0) scale({} {})\"", piece.glyph_id, Fixed::<8>(scale), Fixed::<8>(-scale)).expect("String write");
+            write!(svg, "<use href=\"#latech-{signature}-{}\"", piece.glyph_id)
+                .expect("String write");
+            if let Some((bits, start, end)) = previous_scale
+                && bits == scale.to_bits()
+            {
+                svg.extend_from_within(start..end);
+            } else {
+                let start = svg.len();
+                write!(
+                    svg,
+                    " transform=\"translate(0.00000 0) scale({} {})\"",
+                    Fixed::<8>(scale),
+                    Fixed::<8>(-scale)
+                )
+                .expect("String write");
+                previous_scale = Some((scale.to_bits(), start, svg.len()));
+            }
             if piece.bold {
                 write!(svg,
                     " stroke=\"currentColor\" stroke-width=\"{}\" stroke-linejoin=\"miter\" stroke-miterlimit=\"4\" paint-order=\"stroke fill\"",

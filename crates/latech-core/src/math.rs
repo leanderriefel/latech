@@ -100,6 +100,9 @@ impl MathBox {
     }
     fn append(&mut self, other: MathBox) {
         self.mathml.push_str(&other.mathml);
+        self.append_geometry(other);
+    }
+    fn append_geometry(&mut self, other: MathBox) {
         let width = other.width;
         self.place(other, self.width, 0.0);
         self.width += width;
@@ -1610,7 +1613,9 @@ impl Parser<'_, '_> {
         group_floor: usize,
     ) -> Result<Atom, CompileError> {
         let mut value = self.glyph(head, origin, Class::Ord)?;
-        let mut digits = head.to_string();
+        value.mathml.clear();
+        value.mathml.push_str("<mn>");
+        value.mathml.push(head);
         let mut dot = head == '.';
         while let Some(next) = self.adjacent_token(group_floor)? {
             let TexTokenKind::Character(c, CatCode::Other) = next.kind else {
@@ -1621,10 +1626,10 @@ impl Parser<'_, '_> {
             }
             dot |= c == '.';
             self.cursor += 1;
-            value.append(self.glyph(c, next.origin, Class::Ord)?);
-            digits.push(c);
+            value.append_geometry(self.glyph(c, next.origin, Class::Ord)?);
+            value.mathml.push(c);
         }
-        value.mathml = format!("<mn>{digits}</mn>");
+        value.mathml.push_str("</mn>");
         Ok(Atom::new(value, Class::Ord))
     }
     fn decimal_tail(&self) -> bool {
@@ -1918,13 +1923,13 @@ impl Parser<'_, '_> {
         let mut value = MathBox::default();
         for c in text.chars() {
             if c == ' ' {
-                value.append(self.space(self.style.em() / 6.0, origin));
+                value.append_geometry(self.space(self.style.em() / 6.0, origin));
             } else {
                 let mut glyph = self.glyph(c, origin, Class::Op)?;
                 if let Some(piece) = glyph.pieces.first_mut() {
                     piece.italic = false;
                 }
-                value.append(glyph);
+                value.append_geometry(glyph);
             }
         }
         value.mathml = format!(
@@ -3212,7 +3217,26 @@ impl Parser<'_, '_> {
             }
             previous = Some(atom.class);
         }
-        let mut value = MathBox::default();
+        let mut text = 0;
+        let mut sources = 0;
+        let mut pieces = 0;
+        let mut rules = 0;
+        let mut markup = "<mrow></mrow>".len();
+        for atom in &atoms {
+            text += atom.value.text.len();
+            sources += atom.value.sources.len();
+            pieces += atom.value.pieces.len();
+            rules += atom.value.rules.len();
+            markup += atom.value.mathml.len();
+        }
+        let mut value = MathBox {
+            text: String::with_capacity(text),
+            sources: Vec::with_capacity(sources),
+            pieces: Vec::with_capacity(pieces),
+            rules: Vec::with_capacity(rules),
+            mathml: String::with_capacity(markup),
+            ..MathBox::default()
+        };
         value.mathml.push_str("<mrow>");
         let mut previous = None;
         for atom in atoms {
