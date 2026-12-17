@@ -149,32 +149,11 @@ pub struct ScaledTfm {
     parameters: Vec<i64>,
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl Reader<'_> {
-    fn word(&mut self) -> Result<[u8; 4], String> {
-        let word = self
-            .bytes
-            .get(self.offset..self.offset + 4)
-            .ok_or("truncated TFM table")?;
-        self.offset += 4;
-        Ok([word[0], word[1], word[2], word[3]])
+fn dimensions(words: &[[u8; 4]], table: &str) -> Result<Vec<i32>, String> {
+    if words.iter().any(|word| !matches!(word[0], 0 | 255)) {
+        return Err(format!("TFM {table} value exceeds 16 design-size units"));
     }
-
-    fn dimensions(&mut self, count: usize, table: &str) -> Result<Vec<i32>, String> {
-        let mut values = Vec::with_capacity(count);
-        for _ in 0..count {
-            let word = self.word()?;
-            if !matches!(word[0], 0 | 255) {
-                return Err(format!("TFM {table} value exceeds 16 design-size units"));
-            }
-            values.push(i32::from_be_bytes(word));
-        }
-        Ok(values)
-    }
+    Ok(words.iter().copied().map(i32::from_be_bytes).collect())
 }
 
 impl Tfm {
@@ -303,8 +282,7 @@ impl Tfm {
         if lf != 6 + lh + chars + nw + nh + nd + ni + nl + nk + ne + np {
             return d.fail("native TFM directory does not match tables");
         }
-        // The ordinary parser has at most 32767 words, so charge all retained
-        // vectors, its temporary parameter vector, and the Rc before parsing.
+        // Keep the original decode budget, including the former parameter scratch.
         d.claim(
             std::mem::size_of::<TfmData>()
                 + 2 * std::mem::size_of::<usize>()
@@ -366,20 +344,14 @@ impl Tfm {
         let declared = bytes
             .get(..lf * 4)
             .ok_or("TFM file is shorter than its declared word count")?;
-        let mut reader = Reader {
-            bytes: declared,
-            offset: 24,
-        };
-        let mut header = Vec::with_capacity(lh);
-        for _ in 0..lh {
-            header.push(u32::from_be_bytes(reader.word()?));
-        }
+        let mut words = declared[24..].as_chunks::<4>().0;
+        let mut take = |count| words.split_off(..count).ok_or("truncated TFM table");
+        let header: Vec<_> = take(lh)?.iter().copied().map(u32::from_be_bytes).collect();
         if header[1] >> 31 != 0 || i64::from(header[1] >> 4) < UNITY {
             return Err("TFM design size must be at least one point and below 2048 points".into());
         }
         let mut chars = Vec::with_capacity(char_count);
-        for code in bc..=ec {
-            let [width, hd, it, remainder] = reader.word()?;
+        for (code, &[width, hd, it, remainder]) in (bc..=ec).zip(take(char_count)?) {
             let height = hd >> 4;
             let depth = hd & 15;
             let italic = it >> 2;
@@ -431,10 +403,10 @@ impl Tfm {
                 }
             }
         }
-        let width = reader.dimensions(nw, "width")?;
-        let height = reader.dimensions(nh, "height")?;
-        let depth = reader.dimensions(nd, "depth")?;
-        let italic = reader.dimensions(ni, "italic correction")?;
+        let width = dimensions(take(nw)?, "width")?;
+        let height = dimensions(take(nh)?, "height")?;
+        let depth = dimensions(take(nd)?, "depth")?;
+        let italic = dimensions(take(ni)?, "italic correction")?;
         let exists = |code: u8| {
             let code = usize::from(code);
             code >= bc && code <= ec && chars[code - bc].width != 0
@@ -442,8 +414,7 @@ impl Tfm {
         let mut lig_kern = Vec::with_capacity(nl);
         let mut boundary_char = None;
         let mut boundary_program = None;
-        for index in 0..nl {
-            let [skip, next_char, op, remainder] = reader.word()?;
+        for (index, &[skip, next_char, op, remainder]) in take(nl)?.iter().enumerate() {
             let step = TfmLigKernStep {
                 skip,
                 next_char,
@@ -490,10 +461,9 @@ impl Tfm {
             }
             lig_kern.push(step);
         }
-        let kern = reader.dimensions(nk, "kern")?;
+        let kern = dimensions(take(nk)?, "kern")?;
         let mut extensible = Vec::with_capacity(ne);
-        for index in 0..ne {
-            let [top, middle, bottom, repeat] = reader.word()?;
+        for (index, &[top, middle, bottom, repeat]) in take(ne)?.iter().enumerate() {
             if [top, middle, bottom]
                 .into_iter()
                 .any(|code| code != 0 && !exists(code))
@@ -511,9 +481,14 @@ impl Tfm {
             });
         }
         let mut parameters = Vec::with_capacity(np);
-        if np != 0 {
-            parameters.push(i32::from_be_bytes(reader.word()?));
-            parameters.extend(reader.dimensions(np - 1, "font parameter")?);
+        if let Some((&slant, rest)) = take(np)?.split_first() {
+            parameters.push(i32::from_be_bytes(slant));
+            for &word in rest {
+                if !matches!(word[0], 0 | 255) {
+                    return Err("TFM font parameter value exceeds 16 design-size units".into());
+                }
+                parameters.push(i32::from_be_bytes(word));
+            }
         }
         Ok(Self {
             data: Rc::new(TfmData {
@@ -677,39 +652,27 @@ impl Tfm {
     }
 }
 
-/// Portable byte-by-byte conversion from TeX: The Program, section 571.
-/// Reducing sizes >=2^23 SP before multiplication is deliberate: multiplying
-/// the original size by a fix_word in i64 would not reproduce TeX's result.
+/// TeX section 571 halves large sizes before multiplying, discarding low bits.
+/// Each halving also halves the divisor for the 20-bit fractional part.
 struct Scale {
     size: i64,
-    alpha: i64,
-    beta: i64,
+    shift: u32,
 }
 
 impl Scale {
     fn new(mut size: i64) -> Self {
-        let mut factor = 16;
+        let mut shift = 20;
         while size >= 1 << 23 {
-            size /= 2;
-            factor *= 2;
+            size >>= 1;
+            shift -= 1;
         }
-        Self {
-            size,
-            alpha: factor * size,
-            beta: 256 / factor,
-        }
+        Self { size, shift }
     }
 
     fn apply(&self, value: i32) -> i64 {
-        let [a, b, c, d] = value.to_be_bytes();
-        let magnitude = (((i64::from(d) * self.size / 256 + i64::from(c) * self.size) / 256)
-            + i64::from(b) * self.size)
-            / self.beta;
-        if a == 255 {
-            magnitude - self.alpha
-        } else {
-            magnitude
-        }
+        // Validated fix_words fit in 25 signed bits. Arithmetic shift floors
+        // negative products like TeX's byte divisions and sign correction.
+        (i64::from(value) * self.size) >> self.shift
     }
 }
 
@@ -786,7 +749,7 @@ impl ScaledTfm {
             None => usize::from(self.tfm.boundary_program()?),
         };
         let right = match right {
-            Some(code) if self.glyph(code).is_some() => code,
+            Some(code) if self.has_glyph(code) => code,
             Some(_) => return None,
             None => self.tfm.boundary_char()?,
         };

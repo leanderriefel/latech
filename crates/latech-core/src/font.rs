@@ -517,17 +517,22 @@ impl<'a> Font<'a> {
 
     fn cache_advances(&mut self) -> Result<(), String> {
         let count = usize::from(self.glyph_count);
+        let metric_count = usize::from(self.metric_count);
+        let (metrics, _) = self.metrics[..metric_count * 4].as_chunks::<4>();
+        let mut advances = Vec::with_capacity(count);
+        advances.extend(
+            metrics
+                .iter()
+                .map(|&[a, b, _, _]| u16::from_be_bytes([a, b])),
+        );
+        // The remaining hmtx records store bearings only and reuse the last advance.
+        advances.resize(count, advances[metric_count - 1]);
         if self.cff.is_some() {
-            // OpenType hmtx is the authoritative layout metric for a CFF face.
-            self.advances = (0..self.glyph_count)
-                .map(|id| self.glyph_metrics(id).map(|metric| metric.0))
-                .collect::<Result<_, _>>()?;
+            self.advances = advances;
             return Ok(());
         }
         let mut inherited = Vec::with_capacity(count);
-        let mut advances = Vec::with_capacity(count);
         for id in 0..self.glyph_count {
-            advances.push(self.glyph_metrics(id)?.0);
             let data = self.glyph_data(id)?;
             let inherited_metric = if data.is_empty() || (data.len() >= 2 && data[0] < 0x80) {
                 None

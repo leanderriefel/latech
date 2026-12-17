@@ -55,6 +55,11 @@ pub fn glyph_name_to_unicode_zapf_strict(name: &str) -> Option<String> {
 }
 
 fn map_name(name: &str, zapf: bool, strict: bool) -> Option<String> {
+    if let [letter] = name.as_bytes()
+        && letter.is_ascii_alphabetic()
+    {
+        return Some(name.to_owned());
+    }
     if name.len() > MAX_GLYPH_NAME_BYTES {
         return None;
     }
@@ -81,11 +86,29 @@ fn lookup(table: &'static [(&str, &str)], name: &str) -> Option<&'static str> {
         .map(|index| table[index].1)
 }
 
+fn agl_name(name: &str) -> Option<&'static str> {
+    const STARTS: [usize; 257] = {
+        let mut starts = [0; 257];
+        let mut index = 0;
+        let mut byte = 0;
+        while byte <= 256 {
+            while index < data::AGL.len() && (data::AGL[index].0.as_bytes()[0] as usize) < byte {
+                index += 1;
+            }
+            starts[byte] = index;
+            byte += 1;
+        }
+        starts
+    };
+    let byte = usize::from(*name.as_bytes().first()?);
+    lookup(&data::AGL[STARTS[byte]..STARTS[byte + 1]], name)
+}
+
 fn append_component(text: &mut String, component: &str, zapf: bool) -> bool {
     if let Some(mapped) = zapf
         .then(|| lookup(data::ZAPF_DINGBATS, component))
         .flatten()
-        .or_else(|| lookup(data::AGL, component))
+        .or_else(|| agl_name(component))
     {
         text.push_str(mapped);
         return true;
