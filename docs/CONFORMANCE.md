@@ -188,6 +188,8 @@ TeX's 79-column wrapping for comparison. Full log and terminal comparisons,
 including tracing, resource statistics and interaction, remain open for
 both protocols. Neither run counts as a full conformance pass.
 
+### TRIP and e-TRIP protocol automation
+
 `scripts/check-trip.py` automates the local TRIP and e-TRIP comparison
 protocols. It stages the unmodified pinned inputs, verifies their hashes against
 the catalog, renders the PL/TFM round trip with `pltotf` and `tftopl`, runs
