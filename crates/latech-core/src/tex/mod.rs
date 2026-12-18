@@ -2680,6 +2680,7 @@ impl<'a> TexEngine<'a> {
         if tokens.is_empty() {
             return Ok(());
         }
+        self.finish_depleted_frames()?;
         self.prepare_replay(origin)?;
         self.frames.push(InputFrame::Replay {
             tokens: tokens.into(),
@@ -2723,6 +2724,7 @@ impl<'a> TexEngine<'a> {
         if tokens.len() == 1 {
             return self.back_input(tokens[0]);
         }
+        self.finish_depleted_frames()?;
         self.prepare_replay(origin)?;
         for token in tokens.iter_mut().rev() {
             *token = self.alignment_back_token(*token);
@@ -2736,10 +2738,8 @@ impl<'a> TexEngine<'a> {
 
     fn back_input(&mut self, token: TexToken) -> Result<(), CompileError> {
         // WEB back_input discards exhausted lists, including an empty
-        // replacement left by expandafter. The alignment template stays live.
-        while self.frame_is_finished() {
-            self.frames.pop();
-        }
+        // replacement left by expandafter, but not a closing v_template.
+        self.finish_depleted_frames()?;
         self.prepare_replay(token.origin)?;
         let token = self.alignment_back_token(token);
         self.push_backed_token(token)
@@ -2865,6 +2865,7 @@ impl<'a> TexEngine<'a> {
     }
 
     fn push_backed_token(&mut self, token: TexToken) -> Result<(), CompileError> {
+        self.finish_depleted_frames()?;
         if self.frames.len() >= MAX_EXPANSION_DEPTH {
             return Err(self
                 .source_map
@@ -4648,6 +4649,8 @@ impl<'a> TexEngine<'a> {
             args
         };
         let trace = self.macro_expansion_trace(call, definition.definition, name)?;
+        // WEB macro_call drops exhausted lists before feeding the replacement.
+        self.finish_depleted_frames()?;
         // Optional-argument probing can leave the first following token unread.
         // Resume it after the replacement, never before the macro body.
         if self.frames.len() + 1 + usize::from(self.lookahead.is_some()) > MAX_EXPANSION_DEPTH {
@@ -5735,6 +5738,26 @@ impl<'a> TexEngine<'a> {
             }
         };
         Ok(step)
+    }
+
+    fn finish_depleted_frames(&mut self) -> Result<(), CompileError> {
+        loop {
+            if let Some(InputFrame::AlignmentTemplate(template)) = self.frames.last() {
+                if template.prefix && template.index >= template.tokens.len() {
+                    let (id, origin) = (template.alignment, template.origin);
+                    self.frames.pop();
+                    self.finish_alignment_prefix(id, origin)?;
+                    continue;
+                }
+                break;
+            }
+            if self.frame_is_finished() {
+                self.frames.pop();
+            } else {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn frame_is_finished(&self) -> bool {
