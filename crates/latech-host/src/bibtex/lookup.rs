@@ -72,6 +72,42 @@ impl BibliographyLookup {
         self.trees.iter().map(|tree| tree.index.as_path())
     }
 
+    pub(crate) fn select_file(
+        &self,
+        job_directory: &Path,
+        name: &OsStr,
+        overlays: Option<&LocalFiles>,
+    ) -> io::Result<Option<Candidate>> {
+        let requested = Path::new(name);
+        if requested.is_absolute() {
+            return if overlays.is_none() {
+                fs::canonicalize(requested).map(|path| Some(Candidate::Disk(path)))
+            } else {
+                local_candidate(requested, overlays, false)
+            };
+        }
+        let roots =
+            std::iter::once(job_directory).chain(self.includes.iter().map(PathBuf::as_path));
+        for directory in roots {
+            let candidate = lookup_path(directory, requested);
+            if let Some(selected) = local_candidate(&candidate, overlays, true)? {
+                return Ok(Some(selected));
+            }
+        }
+        if let Some(requested) = requested.to_str() {
+            for tree in &self.trees {
+                if let Some(path) = tree
+                    .tree
+                    .resolve(requested, crate::texmf::TreeInputKind::Bib)
+                    .map_err(io::Error::other)?
+                {
+                    return Ok(Some(Candidate::Disk(path)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn select(
         &self,
         job_directory: &Path,
@@ -115,7 +151,7 @@ impl BibliographyLookup {
     }
 }
 
-pub(super) enum Candidate {
+pub(crate) enum Candidate {
     Disk(PathBuf),
     Overlay(PathBuf),
 }

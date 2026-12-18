@@ -2,6 +2,7 @@ use super::{Config, auxiliary_cache::BibInputs, same_path};
 use latech_core::{GeneratedFile, InputSnapshot, SourceMap, SourceText};
 use latech_host::{
     BuildInputs, LocalFiles, ValidatedOutputs,
+    biblatex::{biber_requested, prepare_biblatex_observed},
     bibtex::{
         BibliographyLookup, JobStatus, Severity, bibliography_requested,
         prepare_bibliography_observed,
@@ -18,6 +19,7 @@ use std::{
 pub(super) struct Options {
     pub rerun: bool,
     pub bibtex: bool,
+    pub biber: bool,
     pub auto_bibtex: bool,
     pub limit: Option<usize>,
 }
@@ -43,8 +45,10 @@ pub(super) struct Passes<'a> {
 
 struct Bibliography<'a> {
     auxiliary: PathBuf,
+    control: PathBuf,
     config: &'a Config,
     mode: Mode,
+    lookup: Option<BibliographyLookup>,
     outputs: Vec<InputSnapshot>,
     warnings: Vec<String>,
     messages: Vec<Vec<u8>>,
@@ -52,33 +56,77 @@ struct Bibliography<'a> {
     observations: BibInputs,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Explicit(BibliographyLookup),
-    Automatic(Option<BibliographyLookup>),
+    ExplicitClassic,
+    ExplicitBiber,
+    Automatic,
     Supplied,
+}
+
+impl Mode {
+    fn explicit(self) -> bool {
+        matches!(self, Self::ExplicitClassic | Self::ExplicitBiber)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Backend {
+    Classic,
+    Biber,
+}
+
+impl Backend {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "BibTeX",
+            Self::Biber => "Biber",
+        }
+    }
+
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Classic => "bibtex",
+            Self::Biber => "biber",
+        }
+    }
 }
 
 impl<'a> Passes<'a> {
     pub fn new(config: &'a Config, files: &LocalFiles) -> Result<Option<Self>, Box<dyn Error>> {
         let options = &config.passes;
-        let enable_bibtex = options.bibtex || options.auto_bibtex;
-        if !options.rerun && !enable_bibtex && options.limit.is_none() {
+        if options.bibtex && options.biber {
+            return Err("choose only one of --bibtex and --biber".into());
+        }
+        let enable_bib = options.bibtex || options.biber || options.auto_bibtex;
+        if !options.rerun && !enable_bib && options.limit.is_none() {
             return Ok(None);
         }
-        let feedback = options.bibtex.then(|| config.input.with_extension("bbl"));
+        let feedback =
+            (options.bibtex || options.biber).then(|| config.input.with_extension("bbl"));
         let mut inputs = BuildInputs::new(files, feedback);
         for tree in &config.trees {
             inputs.protect(&tree.root().join("ls-R"))?;
         }
-        let bibliography = if enable_bibtex {
+        let bibliography = if enable_bib {
+            let mode = if options.bibtex {
+                Mode::ExplicitClassic
+            } else if options.biber {
+                Mode::ExplicitBiber
+            } else {
+                Mode::Automatic
+            };
+            let lookup = if mode.explicit() {
+                Some(Bibliography::lookup(config)?)
+            } else {
+                None
+            };
             Some(Bibliography {
                 auxiliary: config.input.with_extension("aux"),
+                control: config.input.with_extension("bcf"),
                 config,
-                mode: if options.bibtex {
-                    Mode::Explicit(Bibliography::lookup(config)?)
-                } else {
-                    Mode::Automatic(None)
-                },
+                mode,
+                lookup,
                 outputs: Vec::new(),
                 warnings: Vec::new(),
                 messages: Vec::new(),
@@ -117,7 +165,7 @@ impl<'a> Passes<'a> {
             && self
                 .bibliography
                 .as_ref()
-                .is_some_and(|bib| matches!(bib.mode, Mode::Explicit(_)))
+                .is_some_and(|bib| bib.mode.explicit())
         {
             return Ok(false);
         }
@@ -197,6 +245,7 @@ impl Bibliography<'_> {
 
     fn supplied(
         auxiliary: &Path,
+        backend: Backend,
         inputs: &mut BuildInputs,
         pending: &mut Option<Vec<String>>,
     ) -> Result<bool, Box<dyn Error>> {
@@ -208,7 +257,8 @@ impl Bibliography<'_> {
                 notice(
                     pending,
                     format!(
-                        "Using existing bibliography {filename}. Use --bibtex to regenerate it."
+                        "Using existing bibliography {filename}. Use --{} to regenerate it.",
+                        backend.flag()
                     ),
                 );
                 Ok(true)
@@ -228,58 +278,114 @@ impl Bibliography<'_> {
         // A subsequent pass can change or remove a citation.
         self.warnings.clear();
         self.messages.clear();
-        let name = self.auxiliary.to_string_lossy();
-        let generated = files.iter().any(|f| same_path(&f.path, &name));
-        let lookup = match &mut self.mode {
-            Mode::Supplied => return Ok(()),
-            Mode::Explicit(lookup) => {
-                if !generated {
-                    return Err(format!("--bibtex needs the generated AUX file {name}").into());
+        if self.mode == Mode::Supplied {
+            return Ok(());
+        }
+        let aux_name = self.auxiliary.to_string_lossy();
+        let control_name = self.control.to_string_lossy();
+        let aux_generated = files.iter().any(|f| same_path(&f.path, &aux_name));
+        let control_generated = files.iter().any(|f| same_path(&f.path, &control_name));
+        let automatic = self.mode == Mode::Automatic;
+        let backend = match self.mode {
+            Mode::ExplicitClassic => {
+                if !aux_generated {
+                    return Err(format!("--bibtex needs the generated AUX file {aux_name}").into());
                 }
-                lookup
+                Backend::Classic
             }
-            Mode::Automatic(lookup) => {
-                let config = self.config;
-                if !generated || !bibliography_requested(&self.auxiliary, next, &config.roots)? {
+            Mode::ExplicitBiber => {
+                if !control_generated {
+                    return Err(
+                        format!("--biber needs the generated BCF file {control_name}").into(),
+                    );
+                }
+                Backend::Biber
+            }
+            Mode::Automatic => {
+                if control_generated && biber_requested(&self.control, next) {
+                    Backend::Biber
+                } else if aux_generated
+                    && bibliography_requested(&self.auxiliary, next, &self.config.roots)?
+                {
+                    Backend::Classic
+                } else {
                     return Ok(());
                 }
-                if let Some(lookup) = lookup {
-                    lookup
-                } else {
-                    if Self::supplied(&self.auxiliary, inputs, &mut self.pending)? {
-                        self.mode = Mode::Supplied;
-                        return Ok(());
-                    }
-                    let filename = self
-                        .auxiliary
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy();
-                    notice(
-                        &mut self.pending,
-                        format!("Running BibTeX in memory for {filename}."),
-                    );
-                    lookup.insert(Self::lookup(config)?)
-                }
+            }
+            Mode::Supplied => return Ok(()),
+        };
+        if automatic && self.lookup.is_none() {
+            if Self::supplied(&self.auxiliary, backend, inputs, &mut self.pending)? {
+                self.mode = Mode::Supplied;
+                return Ok(());
+            }
+            let path = match backend {
+                Backend::Classic => &self.auxiliary,
+                Backend::Biber => &self.control,
+            };
+            let filename = path.file_name().unwrap_or_default().to_string_lossy();
+            notice(
+                &mut self.pending,
+                format!("Running {} in memory for {filename}.", backend.label()),
+            );
+            self.lookup = Some(Self::lookup(self.config)?);
+        }
+        let lookup = self
+            .lookup
+            .as_ref()
+            .ok_or("bibliography lookup is unavailable")?;
+        let observations = &mut self.observations;
+        let (diagnostics, messages, status, prepared_inputs, bbl, log) = match backend {
+            Backend::Classic => {
+                let prepared = prepare_bibliography_observed(
+                    &self.auxiliary,
+                    lookup,
+                    next,
+                    2,
+                    |name, path, data| {
+                        observations.input(name, path, data);
+                    },
+                )?;
+                (
+                    prepared.diagnostics,
+                    prepared.messages,
+                    prepared.status,
+                    prepared.inputs,
+                    prepared.bbl,
+                    prepared.log,
+                )
+            }
+            Backend::Biber => {
+                let prepared =
+                    prepare_biblatex_observed(&self.control, lookup, next, |name, path, data| {
+                        observations.input(name, path, data);
+                        Ok(())
+                    })?;
+                (
+                    prepared.diagnostics,
+                    prepared.messages,
+                    prepared.status,
+                    prepared.inputs,
+                    prepared.bbl,
+                    prepared.log,
+                )
             }
         };
-        let prepared =
-            prepare_bibliography_observed(&self.auxiliary, lookup, next, 2, |name, path, data| {
-                self.observations.input(name, path, data);
-            })?;
-        if self.pending.is_some() && prepared.status != JobStatus::Success {
+        if self.pending.is_some() && status != JobStatus::Success {
             return Err("bibliography processing failed".into());
         }
-        let automatic = matches!(self.mode, Mode::Automatic(_));
-        let defer = self.config.build && prepared.status == JobStatus::Success;
-        for diagnostic in prepared.diagnostics {
+        let base = match backend {
+            Backend::Classic => &self.auxiliary,
+            Backend::Biber => &self.control,
+        };
+        let defer = self.config.build && status == JobStatus::Success;
+        for diagnostic in diagnostics {
             let path = diagnostic.location.path.as_ref();
-            let text = if !automatic || prepared.inputs.contains(path) {
+            let text = if !automatic || prepared_inputs.contains(path) {
                 diagnostic.to_string()
             } else {
                 // Staged input offsets need not correspond to any file on disk.
-                let name = self
-                    .auxiliary
+                let name = base
                     .parent()
                     .and_then(|root| path.strip_prefix(root).ok())
                     .unwrap_or(path);
@@ -288,7 +394,8 @@ impl Bibliography<'_> {
                     Severity::Warning => "warning",
                 };
                 format!(
-                    "BibTeX {severity} (in-memory {}): {}",
+                    "{} {severity} (in-memory {}): {}",
+                    backend.label(),
                     name.display(),
                     diagnostic.message
                 )
@@ -301,20 +408,20 @@ impl Bibliography<'_> {
         }
         if self.config.verbose {
             if defer {
-                self.messages = prepared.messages;
+                self.messages = messages;
             } else {
-                write_messages(&prepared.messages)?;
+                write_messages(&messages)?;
             }
         }
-        if prepared.status != JobStatus::Success {
+        if status != JobStatus::Success {
             return Err("bibliography processing failed".into());
         }
-        for input in prepared.inputs {
+        for input in prepared_inputs {
             inputs.protect(&input)?;
         }
-        let bbl = prepared.bbl.ok_or("bibliography produced no BBL")?;
+        let bbl = bbl.ok_or("bibliography produced no BBL")?;
         self.outputs.clear();
-        for (extension, bytes) in [("bbl", bbl), ("blg", prepared.log)] {
+        for (extension, bytes) in [("bbl", bbl), ("blg", log)] {
             let path = self.auxiliary.with_extension(extension);
             self.observations.input(extension.as_ref(), &path, &bytes);
             let text = SourceText::from_bytes(bytes)?;

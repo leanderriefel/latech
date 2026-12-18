@@ -2,6 +2,7 @@
 
 mod article;
 mod article_parse;
+pub mod biblatex;
 pub mod bibtex;
 mod bundled_font;
 mod cff;

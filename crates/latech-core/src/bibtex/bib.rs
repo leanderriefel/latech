@@ -8,8 +8,8 @@ use std::{
 };
 
 use super::{
-    AuxPlan, Diagnostics, Failure, InputFile, JobLog, Location, MAX_CITATIONS, Outcome, Reference,
-    ScanResult, Severity, log::SourceLines, show,
+    AuxPlan, Diagnostics, Failure, InputBudget, InputFile, JobLog, Location, MAX_CITATIONS,
+    Outcome, Reference, ScanResult, Severity, log::SourceLines, show,
 };
 pub use index::{EntryIndex, IndexedEntry, index_entries};
 use syntax::{Atom, Record, RecordType, Scanner, Token, white};
@@ -98,6 +98,12 @@ impl Entry {
     pub fn field(&self, name: &[u8]) -> Option<&Value> {
         self.fields.get(name)
     }
+
+    pub(crate) fn iter_fields(&self) -> impl Iterator<Item = (&[u8], &Value)> {
+        self.fields
+            .iter()
+            .map(|(name, value)| (name.as_slice(), value))
+    }
 }
 
 #[derive(Debug)]
@@ -139,6 +145,67 @@ pub(super) fn read_databases_recorded(
     reader.diagnostics.finish(data)
 }
 
+/// Read selected BibTeX databases for a BibLaTeX/Biber job. Citations come
+/// from the BCF section and databases from its bibdata section.
+pub(crate) fn read_biblatex_databases(
+    main: &InputFile,
+    databases: &[Reference],
+    citations: &[Reference],
+    wildcard_at: Option<usize>,
+    schema: &ReadSchema<'_>,
+    mut resolve: impl FnMut(&Reference, usize) -> io::Result<InputFile>,
+) -> Outcome<ReadData> {
+    let anchor = databases
+        .first()
+        .map(|reference| reference.location.clone())
+        .unwrap_or_else(|| main.location(0, 0));
+    if let Err(failure) = schema.check_size(&anchor) {
+        let mut diagnostics = Diagnostics::new(None);
+        failure.report(&mut diagnostics);
+        return diagnostics.finish(None);
+    }
+    let mut budget = match InputBudget::main(main) {
+        Ok(budget) => budget,
+        Err(failure) => {
+            let mut diagnostics = Diagnostics::new(None);
+            failure.report(&mut diagnostics);
+            return diagnostics.finish(None);
+        }
+    };
+    let mut reader = DatabaseReader::new_with_selection(
+        Selection::from_parts(citations, wildcard_at),
+        schema,
+        None,
+    );
+    let result = (|| -> ScanResult<Option<ReadData>> {
+        reader.define_schema_macros(schema, &anchor)?;
+        for reference in databases {
+            match budget.load(reference, "BIB database", &mut resolve) {
+                Ok(file) => {
+                    reader.scan(&file)?;
+                }
+                Err(failure) if failure.stops_job() => return Err(failure),
+                Err(failure) => {
+                    failure.report(&mut reader.diagnostics);
+                    break;
+                }
+            }
+            if reader.diagnostics.exceeded() {
+                return Ok(None);
+            }
+        }
+        reader.finish(schema.min_crossrefs).map(Some)
+    })();
+    let data = match result {
+        Ok(data) => data,
+        Err(failure) => {
+            failure.report(&mut reader.diagnostics);
+            None
+        }
+    };
+    reader.diagnostics.finish(data)
+}
+
 struct DatabaseSource<'a> {
     name: &'a [u8],
     lines: SourceLines<'a>,
@@ -169,6 +236,14 @@ struct DatabaseReader<'a> {
 
 impl<'a> DatabaseReader<'a> {
     fn new(plan: &AuxPlan, schema: &ReadSchema<'_>, log: Option<&'a mut JobLog>) -> Self {
+        Self::new_with_selection(Selection::new(plan), schema, log)
+    }
+
+    fn new_with_selection(
+        selection: Selection,
+        schema: &ReadSchema<'_>,
+        log: Option<&'a mut JobLog>,
+    ) -> Self {
         let mut fields: HashSet<_> = schema
             .fields
             .iter()
@@ -177,7 +252,7 @@ impl<'a> DatabaseReader<'a> {
         fields.insert(CROSSREF.to_vec());
         Self {
             diagnostics: Diagnostics::new(log),
-            selection: Selection::new(plan),
+            selection,
             fields,
             entry_types: schema
                 .entry_types
@@ -192,6 +267,21 @@ impl<'a> DatabaseReader<'a> {
         }
     }
 
+    fn define_schema_macros(
+        &mut self,
+        schema: &ReadSchema<'_>,
+        location: &Location,
+    ) -> ScanResult<()> {
+        for (name, value) in schema.macros {
+            let name = name.to_ascii_lowercase();
+            let mut normalized = Vec::new();
+            self.append_text(&mut normalized, value, location)?;
+            self.expanded += normalized.len();
+            self.define_macro(name, Arc::from(normalized), location)?;
+        }
+        Ok(())
+    }
+
     fn read(
         &mut self,
         plan: &AuxPlan,
@@ -199,13 +289,7 @@ impl<'a> DatabaseReader<'a> {
         resolve: &mut impl FnMut(&Reference, usize) -> io::Result<InputFile>,
     ) -> ScanResult<Option<ReadData>> {
         let style_span = &plan.style().location;
-        for (name, value) in schema.macros {
-            let name = name.to_ascii_lowercase();
-            let mut normalized = Vec::new();
-            self.append_text(&mut normalized, value, style_span)?;
-            self.expanded += normalized.len();
-            self.define_macro(name, Arc::from(normalized), style_span)?;
-        }
+        self.define_schema_macros(schema, style_span)?;
         let mut budget = plan.input_budget;
         for (index, reference) in plan.databases().iter().enumerate() {
             match budget.load(reference, "BIB database", resolve) {
@@ -715,15 +799,17 @@ struct Selection {
 
 impl Selection {
     fn new(plan: &AuxPlan) -> Self {
-        let explicit_count = plan.citations().len();
-        let indices = plan
-            .citations()
+        Self::from_parts(plan.citations(), plan.wildcard_at())
+    }
+
+    fn from_parts(citations: &[Reference], wildcard_at: Option<usize>) -> Self {
+        let explicit_count = citations.len();
+        let indices = citations
             .iter()
             .enumerate()
             .map(|(index, reference)| (reference.name.to_ascii_lowercase(), index))
             .collect();
-        let slots = plan
-            .citations()
+        let slots = citations
             .iter()
             .map(|reference| Slot {
                 reference: reference.clone(),
@@ -735,7 +821,7 @@ impl Selection {
             indices,
             slots,
             explicit_count,
-            wildcard_at: plan.wildcard_at(),
+            wildcard_at,
             wildcard_entries: Vec::new(),
         }
     }

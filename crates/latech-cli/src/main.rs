@@ -10,6 +10,7 @@ use latech_core::{
     render_math_raster_with_font, render_math_with_font,
 };
 use latech_host as files;
+mod biber;
 mod bibtex;
 mod font_glyph;
 mod font_input;
@@ -431,7 +432,7 @@ fn run_source_format(
     })
 }
 
-const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [--code-limits native|tex82|etex] [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [--code-limits native|tex82|etex] [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: TrueType (including fvar/gvar/HVAR instances), static CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\n--variation axis=value: select a variable-font design coordinate (repeatable); --instance selects a named fvar instance\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
+const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.pdf]\n  latech bibtex <job.aux> ... | latech biber <job.bcf> ...\n  latech math <expression.tex> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [--code-limits native|tex82|etex] [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [--code-limits native|tex82|etex] [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: TrueType (including fvar/gvar/HVAR instances), static CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\n--variation axis=value: select a variable-font design coordinate (repeatable); --instance selects a named fvar instance\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
@@ -445,6 +446,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             native_format::HELP,
             bibtex::HELP
         );
+        print!("{}", biber::HELP);
         return Ok(ExitCode::SUCCESS);
     };
     if command == "type1-glyph" {
@@ -473,6 +475,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     }
     if command == "bibtex" {
         return bibtex::run(args);
+    }
+    if command == "biber" {
+        return biber::run(args);
     }
     if command == "build" {
         return source::build(args);

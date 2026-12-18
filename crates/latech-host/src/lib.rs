@@ -13,6 +13,7 @@ use std::{
     rc::Rc,
 };
 
+pub mod biblatex;
 pub mod bibtex;
 mod input_journal;
 mod publication;

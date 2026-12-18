@@ -13,3 +13,4 @@ pub use latech_core::bibtex::{
     Value, index_entries, read_aux, read_databases, run_style,
 };
 pub use lookup::BibliographyLookup;
+pub(crate) use lookup::Candidate;

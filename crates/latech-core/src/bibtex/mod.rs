@@ -18,6 +18,7 @@ use crate::Span;
 use log::JobLog;
 
 pub use auxiliary::{AuxPlan, read_aux};
+pub(crate) use bib::read_biblatex_databases;
 pub use bib::{
     Entry, EntryIndex, IndexedEntry, ReadData, ReadSchema, Value, index_entries, read_databases,
 };
@@ -53,17 +54,21 @@ impl InputFile {
         self
     }
 
-    fn name(&self) -> &[u8] {
-        self.logical_name
-            .as_deref()
-            .unwrap_or_else(|| self.path.as_os_str().as_encoded_bytes())
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
-    fn location(&self, start: usize, end: usize) -> Location {
+    pub(crate) fn location(&self, start: usize, end: usize) -> Location {
         Location {
             path: Arc::clone(&self.path),
             span: Span { start, end },
         }
+    }
+
+    fn name(&self) -> &[u8] {
+        self.logical_name
+            .as_deref()
+            .unwrap_or_else(|| self.path.as_os_str().as_encoded_bytes())
     }
 }
 

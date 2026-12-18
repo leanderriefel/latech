@@ -20,13 +20,14 @@ const DRIVER: &str = "tex/latex/tex-ini-files/pdflatex.ini";
 const INIT_TOKENS: usize = 640_000_000;
 pub(super) const HELP: &str = "\
 Usage: latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--format saved.ltf]
-       [--fresh] [--verbose] [--max-passes count] [--bibtex] [-I directory]
+       [--fresh] [--verbose] [--max-passes count] [--bibtex] [--biber] [-I directory]
 
 Compile a LaTeX project to PDF. A directory selects main.tex or its single
 top-level .tex file. Without a path, use the current directory.
-Automatic builds use TeX Live source files and resolve references and BibTeX
-in memory. Existing intermediate files stay on disk unchanged.
-An existing BBL is used as supplied. --bibtex explicitly rebuilds and writes it.
+Automatic builds use TeX Live source files and resolve references, BibTeX and
+BibLaTeX/Biber in memory. Existing intermediate files stay on disk unchanged.
+An existing BBL is used as supplied. --bibtex or --biber explicitly rebuilds and
+writes it.
 --fresh rebuilds the private format. --verbose includes engine messages.
 --max-tokens changes the per-pass document budget (default 160000000).
 Set LATECH_TIMINGS=1 to print setup, pass and output timings to stderr.
@@ -118,7 +119,7 @@ pub(super) fn configure(
         );
     }
     config.passes.rerun = true;
-    config.passes.auto_bibtex = !config.passes.bibtex;
+    config.passes.auto_bibtex = !config.passes.bibtex && !config.passes.biber;
     config.limits.tokens.get_or_insert(160_000_000);
     discover(paths)?;
     if config.format.is_some() {

@@ -110,6 +110,7 @@ impl Cache {
             || config.fresh
             || config.interaction.is_some()
             || config.passes.bibtex
+            || config.passes.biber
             || env::var_os("LATECH_BUILD_CACHE")? != "1"
             || !matches!(&config.target, Target::Pdf(p) if matches!(p.backend, SourceBackend::Native))
         {

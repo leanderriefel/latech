@@ -21,8 +21,8 @@ mod build;
 mod passes;
 use passes::Passes;
 
-const PDF_HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
---rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex (native BibTeX on the job AUX) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n\
+const PDF_HELP: &str = "Usage: latech source-pdf <job.tex> [-o output.pdf] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--font-map tex-name=font.pfb] [--dvips-map file.map] [--encoding tex-name=font.enc] [--unicode-map tex-name=glyphlist.txt] [--backend dvips] [--ps-header name=path] [--eps name=path] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--biber] [--max-tokens count] [--paper-sp width height] [--offset-sp x y]\n\
+--rerun repeats TeX in memory until generated files stabilize. --max-passes (2 through 16, default 6), --bibtex (native BibTeX on the job AUX) and --biber (native BibLaTeX/Biber on the job BCF) each imply --rerun. Grant replaceable auxiliary inputs with --managed-output. Only a stable, error-free job publishes files.\n\
 --format restores a compatible native snapshot and inherits its input mode. Use either --format or --init. Input defaults to Unicode scalars. --pdftex-compat selects classic-byte input and pdfTeX compatibility metadata for fresh source jobs and --init. classic-bytes passes physical bytes through TeX catcodes, including non-UTF-8 input. Supply search roots and output grants for each job.\n\
 --code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n\
 --texlive-root adds texmf-var then texmf-dist in option order. Both need ls-R. For text and images, the first file in ls-R wins within tex/latex or tex/generic. Use at most 16 distinct trees across both options.\n\
@@ -31,12 +31,12 @@ Font bindings use --font-map first, then matching --dvips-map records, then the 
 The native backend also accepts --font-map tex-name=font.600pk. For unmapped fonts it looks for name.<dpi>pk or name.pk in local roots and indexed fonts/pk directories. It uses \\pdfpkresolution from the first PDF page or immediate form, clamped to 72..8000 dpi, scaled by the font size divided by its design size. Latech never generates missing bitmaps.\n\
 The optional dvips backend loads exact --ps-header grants before looking up .pro files under the indexed dvips subtree. --eps grants a named ASCII vector EPS file to a dvips PSfile special. A bare PSfile can include the final staged contents of a file granted with --managed-output. Unimplemented operations fail before PDF or AUX publication. See docs/SOURCE-PDF.md.\n";
 
-const DVI_HELP: &str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--max-tokens count]\n\
+const DVI_HELP: &str = "Usage: latech source-dvi <job.tex> [-o output.dvi] [--init init.tex | --format saved.ltf] [--pdftex-compat] [--input-mode unicode|classic-bytes] [--code-limits native|tex82|etex] [-I directory] [--texlive-root directory] [--texmf-tree directory] [--managed-output path] [--rerun] [--max-passes count] [--bibtex] [--biber] [--max-tokens count]\n\
 Write classic DVI beside the input by default. DVI retains TeX font references and raw specials. Supply the font metrics through local directories or indexed trees. Positive \\pdfoutput requires source-pdf.\n\
 --format inherits the saved input mode. Fresh jobs and --init default to Unicode. --pdftex-compat selects classic bytes and pdfTeX compatibility metadata.\n\
 --code-limits selects numeric bounds independently of input mode. Fresh jobs default to native. tex82 limits character codes and registers to 255. etex keeps the character limit and permits registers through 32767. --format inherits the saved limits and rejects conflicts.\n\
 --texlive-root adds texmf-var then texmf-dist. For installed text and images, the first file in ls-R wins within tex/latex or tex/generic. Each --texmf-tree needs an ls-R index and rejects ambiguous matches. Local and -I directories take precedence.\n\
---managed-output grants permission to replace a job auxiliary input. --rerun repeats TeX until generated files stabilize. --max-passes (2 through 16, default 6) and --bibtex imply --rerun. Reruns publish only after an error-free, stable pass.\n";
+--managed-output grants permission to replace a job auxiliary input. --rerun repeats TeX until generated files stabilize. --max-passes (2 through 16, default 6), --bibtex and --biber imply --rerun. Reruns publish only after an error-free, stable pass.\n";
 
 pub(super) enum Target {
     Pdf(SourcePaintOptions),
@@ -211,6 +211,7 @@ impl Config {
                 }
                 (Some("--rerun"), _) if !value.passes.rerun => value.passes.rerun = true,
                 (Some("--bibtex"), _) if !value.passes.bibtex => value.passes.bibtex = true,
+                (Some("--biber"), _) if !value.passes.biber => value.passes.biber = true,
                 (Some("--max-passes"), _) if value.passes.limit.is_none() => {
                     let count = args.next().ok_or("--max-passes requires a count")?;
                     value
@@ -267,6 +268,9 @@ impl Config {
         }
         if value.init.is_some() && value.format.is_some() {
             return Err("--init and --format are mutually exclusive".into());
+        }
+        if value.passes.bibtex && value.passes.biber {
+            return Err("--bibtex and --biber are mutually exclusive".into());
         }
         if value.pdftex_compat {
             if value.format.is_some() {

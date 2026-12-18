@@ -424,8 +424,41 @@ For traditional BibTeX, use `--bibtex` instead of `--rerun`. It runs the native
 bibliography processor on the job's generated AUX and any included AUX files
 after each change. The database and style come from disk. The job's BBL and
 BLG are staged alongside the TeX files. The next pass reads the new BBL.
-The processor uses the usual minimum of two cross-references. BibLaTeX,
-Biber and arbitrary external commands are unsupported.
+The processor uses the usual minimum of two cross-references.
+
+For BibLaTeX documents using Biber, use `--biber` instead of `--rerun`, or let
+`latech build` choose the backend from the generated control file. The native
+Biber backend reads the generated `job.bcf`, the selected BibTeX databases and
+the standard BibLaTeX driver source maps, then stages a BibLaTeX `job.bbl`
+(format version 3.3) and a deterministic `job.blg` for the next pass. It does
+not launch an external `biber` command. The unchanged installed `biblatex.sty`
+reads the BBL and formats citations and the bibliography. For the tested
+BibLaTeX 3.21 control file (BCF 3.11), Latech's generated BCF and run XML
+match the local pdfLaTeX/Biber reference byte-for-byte. Without `--biber`,
+`latech build` uses an existing BBL on disk as supplied; `--biber` explicitly
+rebuilds and publishes the BBL and BLG. The same processor is available
+standalone:
+
+```sh
+latech biber main.bcf -I . --texlive-root /path/to/texlive
+```
+
+The native backend covers a bounded subset of BibLaTeX/Biber. It accepts one
+refsection (section 0) with one datalist, file bibtex datasources (non-glob),
+one or more citekeys, `\nocite{*}`, and the standard entry-type and field
+source maps. Names support BibTeX comma, von-part, suffix, braced literal and
+`and others` forms; fields cover BibTeX lists, names, standard literal fields,
+verbatim URI/DOI fields, `--` page ranges, numeric month names and simple ISO
+`date`/`urldate` parts. Standard default and `none` sorting templates are
+implemented with deterministic text/numeric ordering. Missing citekeys produce
+a warning and `\missing{key}` in the BBL. BCF versions other than 3.21, extra
+refsections/datalists, glob or non-BibTeX datasources, and unsupported source
+map conditions are rejected or reported rather than silently accepted.
+Remaining gaps include multiple bibliographies/reference sections, custom
+source-map expressions, full Biber data-model features (sets, xdata,
+annotations, label/extra-date computation, Biber byte-identical hashes and
+Unicode collation), and verified coverage of styles beyond numeric/
+`sorting=none`. Arbitrary external commands remain unsupported.
 
 If TeX reports an error, bibliography processing fails, painting fails or the
 pass limit is reached, the build leaves the previous PDF and auxiliary files

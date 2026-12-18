@@ -215,8 +215,12 @@ Still missing:
   remaining math noad families and additional token/string conversions. Engine
   characters are Unicode scalars; this is not an 8-bit input-encoding emulation.
 - Full document execution of modern kernel/expl3 hooks, complete class
-  families, resource extension conventions, graphics, BibLaTeX and floats.
-  The native CLI supports [multi-pass references and BibTeX](SOURCE-PDF.md#resolve-references-and-bibliographies).
+  families, resource extension conventions, graphics and floats. The unchanged
+  installed `biblatex.sty` loads in a restored job and a minimal `article`
+  document with `backend=biber`, `\cite` and `\printbibliography` completes
+  with Latech's [native Biber backend](SOURCE-PDF.md#resolve-references-and-bibliographies).
+  The native CLI also supports multi-pass references and classic BibTeX. Full
+  BibLaTeX package coverage and Biber parity remain open.
 
 These gaps are reported rather than ignored. Renderer coverage is in
 [ARTICLE.md](ARTICLE.md) and [MATH.md](MATH.md). Full compatibility and production

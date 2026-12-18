@@ -1,0 +1,207 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+const BCF: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bcf:controlfile version="3.11" bltxversion="3.21">
+  <bcf:datamodel>
+    <bcf:entrytypes>
+      <bcf:entrytype>book</bcf:entrytype>
+    </bcf:entrytypes>
+    <bcf:fields>
+      <bcf:field fieldtype="list" datatype="name">author</bcf:field>
+      <bcf:field fieldtype="field" datatype="literal">title</bcf:field>
+      <bcf:field fieldtype="field" datatype="datepart">year</bcf:field>
+    </bcf:fields>
+  </bcf:datamodel>
+  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+  </bcf:bibdata>
+  <bcf:section number="0">
+    <bcf:citekey order="1" intorder="1">tiny</bcf:citekey>
+  </bcf:section>
+  <bcf:sortingtemplate name="nty">
+    <bcf:sort order="1">
+      <bcf:sortitem order="1">title</bcf:sortitem>
+    </bcf:sort>
+  </bcf:sortingtemplate>
+  <bcf:datalist section="0" name="nty/global//global/global/global"
+    type="entry" sortingtemplatename="nty"></bcf:datalist>
+</bcf:controlfile>
+"#;
+
+const BIB: &str = r#"@book{tiny,
+  author = {Ada Lovelace},
+  title = {Notes on the Analytical Engine},
+  year = {1843}
+}
+"#;
+
+struct Project(PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+impl Project {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "latech-biblatex-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        let project = Self(path);
+        project.write("main.bcf", BCF);
+        project.write("refs.bib", BIB);
+        project
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.0.join(name), text).unwrap();
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_latech"));
+        command
+            .current_dir(&self.0)
+            .env_remove("LATECH_TEXLIVE_ROOT")
+            .env_remove("LATECH_TIMINGS")
+            .env_remove("LATECH_BUILD_CACHE")
+            .env("PATH", "")
+            .env("LATECH_CACHE_DIR", self.0.join("cache"));
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().unwrap()
+    }
+
+    fn tex_document(&self) {
+        let _ = fs::remove_file(self.0.join("main.bcf"));
+        let mut lines = String::from("\\immediate\\openout1=main.bcf\n");
+        for line in BCF.lines() {
+            lines.push_str(&format!("\\immediate\\write1{{{line}}}\n"));
+        }
+        lines.push_str(
+            "\\immediate\\closeout1\n\
+             \\openin3=main.aux\n\
+             \\ifeof3\n\
+             \\immediate\\openout3=main.aux\n\
+             \\immediate\\write3{seen}\n\
+             \\immediate\\closeout3\n\
+             \\else\n\
+             \\closein3\n\
+             \\openin2=main.bbl\n\
+             \\ifeof2\n\
+             \\errmessage{missing staged BBL}\n\
+             \\else\n\
+             \\closein2\n\
+             \\fi\n\
+             \\fi\n\
+             \\shipout\\hbox{\\vrule width 1pt height 4pt}\n\
+             \\end\n",
+        );
+        self.write("main.tex", &lines);
+        self.write("init.tex", "\\catcode123=1 \\catcode125=2 \\dump");
+        let output = self.run(&["make-format", "init.tex", "-o", "init.ltf"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn biber_cli_writes_bbl_and_log_and_reports_errors() {
+    let project = Project::new();
+    let output = project.run(&["biber", "main.bcf"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("Reading 'main.bcf'"), "{stdout}");
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    assert!(bbl.contains("\\entry{tiny}{book}{}{}"));
+    assert!(bbl.contains("family={Lovelace}"));
+    assert!(bbl.contains("given={Ada}"));
+    assert!(bbl.contains("\\field{title}{Notes on the Analytical Engine}"));
+    assert!(bbl.contains("\\field{year}{1843}"));
+    let blg = fs::read_to_string(project.0.join("main.blg")).unwrap();
+    assert!(blg.contains("Writing 'main.bbl' with encoding 'UTF-8'"));
+    assert!(blg.contains("Found BibTeX data source 'refs.bib'"));
+
+    fs::remove_file(project.0.join("refs.bib")).unwrap();
+    fs::remove_file(project.0.join("main.bbl")).unwrap();
+    let missing = project.run(&["biber", "main.bcf"]);
+    assert!(!missing.status.success());
+    assert!(!project.0.join("main.bbl").exists());
+
+    project.write("main.bcf", "<bcf:controlfile>");
+    let broken = project.run(&["biber", "main.bcf"]);
+    assert!(!broken.status.success());
+    assert!(!project.0.join("main.bbl").exists());
+}
+
+#[test]
+fn build_and_source_pdf_run_staged_biber() {
+    let project = Project::new();
+    project.tex_document();
+    let output = project.run(&["build", "main.tex", "--format", "init.ltf", "-o", "out.pdf"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Running Biber in memory for main.bcf."),
+        "{stderr}"
+    );
+    assert!(project.0.join("out.pdf").is_file());
+    assert!(!project.0.join("main.bcf").exists());
+    assert!(!project.0.join("main.bbl").exists());
+    assert!(!project.0.join("main.blg").exists());
+
+    let explicit = project.run(&[
+        "build",
+        "main.tex",
+        "--format",
+        "init.ltf",
+        "--biber",
+        "-o",
+        "explicit.pdf",
+    ]);
+    let stderr = String::from_utf8_lossy(&explicit.stderr);
+    assert!(explicit.status.success(), "{stderr}");
+    assert!(project.0.join("explicit.pdf").is_file());
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    assert!(bbl.contains("\\entry{tiny}{book}{}{}"));
+    assert!(project.0.join("main.blg").is_file());
+
+    fs::remove_file(project.0.join("main.bbl")).unwrap();
+    fs::remove_file(project.0.join("main.blg")).unwrap();
+    let source = project.run(&[
+        "source-pdf",
+        "main.tex",
+        "--format",
+        "init.ltf",
+        "--managed-output",
+        "main.aux",
+        "--managed-output",
+        "main.bcf",
+        "--biber",
+        "-o",
+        "source.pdf",
+    ]);
+    let stdout = String::from_utf8_lossy(&source.stdout);
+    let stderr = String::from_utf8_lossy(&source.stderr);
+    assert!(source.status.success(), "{stdout}\n{stderr}");
+    assert!(project.0.join("source.pdf").is_file());
+    let bbl = fs::read_to_string(project.0.join("main.bbl")).unwrap();
+    assert!(bbl.contains("\\entry{tiny}{book}{}{}"));
+    assert!(project.0.join("main.blg").is_file());
+}
