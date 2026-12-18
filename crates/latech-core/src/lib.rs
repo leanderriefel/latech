@@ -31,6 +31,7 @@ mod tex;
 mod tex_box_render;
 mod tfm;
 mod type1;
+mod variation;
 
 pub use article::{
     Document, Line, Page, Rule, TextRun, compile, compile_with_cancellation, compile_with_provider,
@@ -100,6 +101,7 @@ pub use tfm::{
     ScaledTfm, ScaledTfmGlyph, Tfm, TfmExtensibleRecipe, TfmGlyph, TfmGlyphTag,
     TfmLigKernOperation, TfmLigKernStep,
 };
+pub use variation::{VariationAxis, VariationInstance};
 
 pub const BUNDLED_FONT: &[u8] = include_bytes!("../../../assets/fonts/LibertinusSerif-Regular.ttf");
 pub use type1::{Type1Encoding, Type1Font, Type1Outline, Type1PathCommand, Type1Program};

@@ -431,7 +431,7 @@ fn run_source_format(
     })
 }
 
-const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [--code-limits native|tex82|etex] [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [--code-limits native|tex82|etex] [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: complete static TrueType or OpenType CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
+const HELP: &str = "Latech: experimental Rust LaTeX toolchain\n\nUsage:\n  latech build [paper.tex | directory] [-o paper.pdf] [--texlive-root directory] [--verbose]\n  latech compile <file.tex> [-I directory] [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.pdf]\n  latech math <expression.tex> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o output.svg|mathml|png] [--display] [--size pixels-per-em]\n  latech glyph <character> [--font font.ttf|font.otf] [--variation axis=value]... [--instance name] [-o glyph.png|glyph.svg] [--size pixels-per-em]\n  latech expand <file.tex> [--latex] [-I directory] [--max-tokens count]\n  latech initex <file.tex> [--code-limits native|tex82|etex] [-I directory] [--max-tokens count]\n  latech run-format <init.tex> <job.tex> [--code-limits native|tex82|etex] [-I directory] [--managed-output path] [--max-tokens count]\n  latech run-format --format <format.ltf> <job.tex> [run-format options]\n  latech trace <file.tex> [-I directory]\n  latech check <file.tex> [--lint CODE=LEVEL]...\n  latech syntax <file.tex>\n  latech tokens <file.tex>\n  latech bench-lex <file.tex> <iterations>\n  latech demo-pdf <output.pdf>\n\nCompiler: source-executed native LaTeX bootstrap, classes/packages, article layout and math.\nCompatibility and limits: docs/KERNEL.md, docs/ARTICLE.md, docs/MATH.md.\n-I: additional local class/package/input directory; repeatable, no automatic downloads\nmath: bare TeX expression to native glyph-path SVG, MathML or software-rasterized PNG\ncompile --font: TrueType (including fvar/gvar/HVAR instances), static CFF1 font, shared metrics and PDF embedding; default is bundled Libertinus\n--variation axis=value: select a variable-font design coordinate (repeatable); --instance selects a named fvar instance\nglyph: native unhinted TrueType/CFF1 outlines to PNG or SVG; --size specifies pixels per em\nexpand: executed catcode-aware tokens; --latex loads the native bootstrap\ninitex: execute initialization source and persist staged text outputs; disk format dumps and source-profile PDF serialization are unsupported\nrun-format: execute INITEX through dump, capture an in-memory format, then print executed job tokens and shipout summaries; no source-profile PDF serialization\n--managed-output: caller-declared replaceable job artifact, relative to job input directory; repeatable for run-format; main/format and binary inputs stay protected\n--max-tokens: explicit finite budget for initex/expand and each run-format phase; other resource guards still apply\ntrace: compiler layout/source mappings; syntax: recoverable editor tree and symbols\ncheck: raw source lint diagnostics; editor server: latech-lsp (stdio)\n";
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = env::args_os().skip(1).peekable();
@@ -538,6 +538,8 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let mut limits = ExecutionLimits::default();
     let mut interaction = None;
     let mut font_path = None;
+    let mut font_instance = None;
+    let mut font_variations = Vec::new();
     let mut lint_policy = LintPolicy::default();
     let output = if command == "check" {
         while let Some(option) = args.next() {
@@ -562,13 +564,25 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 Some("--font") if font_path.is_none() => {
                     font_path = Some(PathBuf::from(args.next().ok_or("--font expects a .ttf or .otf path")?));
                 }
+                Some("--variation") => font_variations.push(font_input::parse_variation(
+                    &args.next().ok_or("--variation expects <axis>=<value>")?,
+                )?),
+                Some("--instance") if font_instance.is_none() => {
+                    font_instance = Some(
+                        args.next()
+                            .ok_or("--instance expects a named variation instance")?
+                            .to_str()
+                            .ok_or("instance name is not UTF-8")?
+                            .to_owned(),
+                    );
+                }
                 Some("--size") if raster_size.is_none() => raster_size = Some(args.next().ok_or("missing raster size")?.to_str().ok_or("raster size is not UTF-8")?.parse::<f32>()?),
                 Some("-o") if output.is_none() => {
                     output = Some(PathBuf::from(
                         args.next().ok_or("missing output path after -o")?,
                     ))
                 }
-                _ => return Err("math accepts -o <output.svg|mathml|png>, --font <font.ttf|font.otf>, --display, and --size <pixels-per-em> for PNG, each once".into()),
+                _ => return Err("math accepts -o <output.svg|mathml|png>, --font <font.ttf|font.otf>, --variation <axis>=<value>, --instance <name>, --display, and --size <pixels-per-em> for PNG".into()),
             }
         }
         Some(output.unwrap_or_else(|| PathBuf::from(&path).with_extension("svg")))
@@ -586,6 +600,20 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                 }
                 Some("--font") if command == "compile" && font_path.is_none() => {
                     font_path = Some(PathBuf::from(args.next().ok_or("--font expects a .ttf or .otf path")?));
+                }
+                Some("--variation") if command == "compile" => {
+                    font_variations.push(font_input::parse_variation(
+                        &args.next().ok_or("--variation expects <axis>=<value>")?,
+                    )?);
+                }
+                Some("--instance") if command == "compile" && font_instance.is_none() => {
+                    font_instance = Some(
+                        args.next()
+                            .ok_or("--instance expects a named variation instance")?
+                            .to_str()
+                            .ok_or("instance name is not UTF-8")?
+                            .to_owned(),
+                    );
                 }
                 Some("-I" | "--include-directory") => {
                     let directory =
@@ -624,7 +652,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
                     parse_interaction_option(option, &mut args, &mut interaction)?;
                 }
                 _ => return Err(
-                    "expected -I <directory>, -o <output.pdf> or --font <font.ttf|font.otf> for compile, --latex for expand, --managed-output <path> for run-format, --code-limits native|tex82|etex for initex/run-format, or --max-tokens <count> or --interaction=<mode> for initex/expand/run-format"
+                    "expected -I <directory>, -o <output.pdf>, --font <font.ttf|font.otf>, --variation <axis>=<value> or --instance <name> for compile, --latex for expand, --managed-output <path> for run-format, --code-limits native|tex82|etex for initex/run-format, or --max-tokens <count> or --interaction=<mode> for initex/expand/run-format"
                         .into(),
                 ),
             }
@@ -676,10 +704,12 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             .as_deref()
             .map(font_input::FontInput::read)
             .transpose()?;
-        let font = Font::parse(
+        let font = font_input::parse_font(
             supplied_font
                 .as_ref()
                 .map_or(BUNDLED_FONT, |input| input.data.as_slice()),
+            font_instance.as_deref(),
+            &font_variations,
         )?;
         let write_math_output = |bytes: &[u8]| -> Result<(), Box<dyn Error>> {
             if let Some(input) = &supplied_font {
@@ -973,10 +1003,12 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             .as_deref()
             .map(font_input::FontInput::read)
             .transpose()?;
-        let font = Font::parse(
+        let font = font_input::parse_font(
             supplied_font
                 .as_ref()
                 .map_or(BUNDLED_FONT, |input| input.data.as_slice()),
+            font_instance.as_deref(),
+            &font_variations,
         )?;
         let layout_started = Instant::now();
         let absolute = fs::canonicalize(&path)?;

@@ -161,6 +161,17 @@ impl Matrix {
     }
 }
 
+struct CompositeComponent {
+    flags: u16,
+    glyph: u16,
+    a: i32,
+    b: i32,
+    matrix: Matrix,
+    xy: bool,
+    delta_x: f32,
+    delta_y: f32,
+}
+
 struct Decoder<'a, 'font> {
     font: &'a Font<'font>,
     stack: Vec<u16>,
@@ -184,7 +195,12 @@ impl Decoder<'_, '_> {
 
     fn decode_inner(&mut self, id: u16) -> Result<GlyphOutline, String> {
         let data = self.font.glyph_data(id)?;
-        let (advance, bearing) = self.font.glyph_metrics(id)?;
+        let advance = self
+            .font
+            .glyph_by_id(id)
+            .ok_or("glyph identifier outside font")?
+            .advance;
+        let (_, bearing) = self.font.glyph_metrics(id)?;
         let mut reader = Reader::new(data);
         let count = if data.is_empty() { 0 } else { reader.signed()? };
         let mut header = [0_i16; 4];
@@ -219,11 +235,50 @@ impl Decoder<'_, '_> {
         };
         if count >= 0 {
             self.simple(&mut reader, count as usize, &mut outline)?;
+            self.apply_simple_variation(id, &mut outline)?;
         } else {
-            self.composite(&mut reader, &mut outline)?;
+            self.composite(id, &mut reader, &mut outline)?;
         }
         outline.update_bounds()?;
         Ok(outline)
+    }
+
+    fn apply_simple_variation(&self, id: u16, outline: &mut GlyphOutline) -> Result<(), String> {
+        if !self.font.is_variable() {
+            return Ok(());
+        }
+        let mut base_x = Vec::new();
+        let mut base_y = Vec::new();
+        let mut contours = Vec::with_capacity(outline.contours.len());
+        for contour in &outline.contours {
+            let start = base_x.len();
+            for point in &contour.points {
+                base_x.push(point.x);
+                base_y.push(point.y);
+            }
+            contours.push(start..base_x.len());
+        }
+        let Some(deltas) =
+            self.font
+                .variation_deltas(id, base_x.len(), false, &base_x, &base_y, &contours)?
+        else {
+            return Ok(());
+        };
+        let mut index = 0;
+        for point in outline
+            .contours
+            .iter_mut()
+            .flat_map(|contour| &mut contour.points)
+        {
+            point.x += deltas.x[index];
+            point.y += deltas.y[index];
+            index += 1;
+        }
+        outline.phantom[0].x += deltas.x[index];
+        outline.phantom[1].x += deltas.x[index + 1];
+        outline.phantom[2].y += deltas.y[index + 2];
+        outline.phantom[3].y += deltas.y[index + 3];
+        Ok(())
     }
 
     fn simple(
@@ -310,11 +365,13 @@ impl Decoder<'_, '_> {
 
     fn composite(
         &mut self,
+        id: u16,
         reader: &mut Reader<'_>,
         outline: &mut GlyphOutline,
     ) -> Result<(), String> {
         let mut instructions = false;
         let mut first = true;
+        let mut components = Vec::new();
         loop {
             self.components += 1;
             if self.components > MAX_COMPONENTS {
@@ -327,7 +384,7 @@ impl Decoder<'_, '_> {
             if (flags & (8 | 64 | 128)).count_ones() > 1 {
                 return Err("conflicting TrueType component transforms".into());
             }
-            let id = reader.unsigned()?;
+            let glyph = reader.unsigned()?;
             let xy = flags & 2 != 0;
             if first && !xy {
                 return Err("first TrueType component requires an offset".into());
@@ -361,61 +418,16 @@ impl Decoder<'_, '_> {
                 matrix.xy = reader.fixed()?;
                 matrix.yy = reader.fixed()?;
             }
-            let mut child = self.decode(id)?;
-            // USE_MY_METRICS selects the child's metrics before the component
-            // transform and offset; it does not scale its advance width.
-            let metric_phantom = child.phantom;
-            let metric_advance = child.advance_width;
-            for point in child.contours.iter_mut().flat_map(|c| &mut c.points) {
-                *point = matrix.apply(*point);
-            }
-            for point in &mut child.phantom {
-                *point = matrix.apply(*point);
-            }
-            let offset = if xy {
-                let offset = GlyphPoint::new(a as f32, b as f32, true);
-                // The recommended unscaled default also covers conflicting offset flags.
-                if flags & 0x1800 == 0x0800 {
-                    matrix.apply(offset)
-                } else {
-                    offset
-                }
-            } else {
-                let parent_point = outline
-                    .point(a as usize)
-                    .ok_or("TrueType parent attachment point outside glyph")?;
-                let child_point = child
-                    .point(b as usize)
-                    .ok_or("TrueType child attachment point outside glyph")?;
-                GlyphPoint::new(
-                    parent_point.x - child_point.x,
-                    parent_point.y - child_point.y,
-                    true,
-                )
-            };
-            for point in child
-                .contours
-                .iter_mut()
-                .flat_map(|c| &mut c.points)
-                .chain(&mut child.phantom)
-            {
-                point.x += offset.x;
-                point.y += offset.y;
-            }
-            if flags & 512 != 0 {
-                if matrix.xy != 0.0 || matrix.yx != 0.0 {
-                    return Err(
-                        "USE_MY_METRICS with a rotated TrueType component is undefined".into(),
-                    );
-                }
-                outline.phantom = metric_phantom;
-                outline.vertical_phantoms = child.vertical_phantoms;
-                outline.advance_width = metric_advance;
-            }
-            if outline.contours.len() + child.contours.len() > MAX_CONTOURS {
-                return Err("TrueType contour limit exceeded".into());
-            }
-            outline.contours.append(&mut child.contours);
+            components.push(CompositeComponent {
+                flags,
+                glyph,
+                a,
+                b,
+                matrix,
+                xy,
+                delta_x: 0.0,
+                delta_y: 0.0,
+            });
             instructions |= flags & 256 != 0;
             first = false;
             if flags & 32 == 0 {
@@ -425,6 +437,91 @@ impl Decoder<'_, '_> {
         if instructions {
             reader.instructions()?;
         }
+        if self.font.is_variable()
+            && let Some(deltas) =
+                self.font
+                    .variation_deltas(id, components.len(), true, &[], &[], &[])?
+        {
+            let base = components.len();
+            outline.phantom[0].x += deltas.x[base];
+            outline.phantom[1].x += deltas.x[base + 1];
+            outline.phantom[2].y += deltas.y[base + 2];
+            outline.phantom[3].y += deltas.y[base + 3];
+            for (index, component) in components.iter_mut().enumerate() {
+                component.delta_x = deltas.x[index];
+                component.delta_y = deltas.y[index];
+            }
+        }
+        for component in components {
+            self.attach_component(component, outline)?;
+        }
+        Ok(())
+    }
+
+    fn attach_component(
+        &mut self,
+        component: CompositeComponent,
+        outline: &mut GlyphOutline,
+    ) -> Result<(), String> {
+        let mut child = self.decode(component.glyph)?;
+        // USE_MY_METRICS selects the child's metrics before the component
+        // transform and offset; it does not scale its advance width.
+        let metric_phantom = child.phantom;
+        let metric_advance = child.advance_width;
+        let matrix = component.matrix;
+        for point in child.contours.iter_mut().flat_map(|c| &mut c.points) {
+            *point = matrix.apply(*point);
+        }
+        for point in &mut child.phantom {
+            *point = matrix.apply(*point);
+        }
+        let flags = component.flags;
+        let offset = if component.xy {
+            let offset = GlyphPoint::new(
+                component.a as f32 + component.delta_x,
+                component.b as f32 + component.delta_y,
+                true,
+            );
+            // The recommended unscaled default also covers conflicting offset flags.
+            if flags & 0x1800 == 0x0800 {
+                matrix.apply(offset)
+            } else {
+                offset
+            }
+        } else {
+            let parent_point = outline
+                .point(component.a as usize)
+                .ok_or("TrueType parent attachment point outside glyph")?;
+            let child_point = child
+                .point(component.b as usize)
+                .ok_or("TrueType child attachment point outside glyph")?;
+            GlyphPoint::new(
+                parent_point.x - child_point.x,
+                parent_point.y - child_point.y,
+                true,
+            )
+        };
+        for point in child
+            .contours
+            .iter_mut()
+            .flat_map(|c| &mut c.points)
+            .chain(&mut child.phantom)
+        {
+            point.x += offset.x;
+            point.y += offset.y;
+        }
+        if flags & 512 != 0 {
+            if matrix.xy != 0.0 || matrix.yx != 0.0 {
+                return Err("USE_MY_METRICS with a rotated TrueType component is undefined".into());
+            }
+            outline.phantom = metric_phantom;
+            outline.vertical_phantoms = child.vertical_phantoms;
+            outline.advance_width = metric_advance;
+        }
+        if outline.contours.len() + child.contours.len() > MAX_CONTOURS {
+            return Err("TrueType contour limit exceeded".into());
+        }
+        outline.contours.append(&mut child.contours);
         Ok(())
     }
 }

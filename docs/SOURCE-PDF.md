@@ -2134,6 +2134,71 @@ original and expanded display lists count against the two-million-item
 limit independently. Cycles, malformed packets and missing dependencies
 stop publication.
 
+## Variable TrueType fonts
+
+`Font::parse` accepts TrueType `glyf` variable fonts and uses their default
+instance. `Font::with_variation` selects user-scale axis coordinates, and
+`Font::with_named_instance` selects an `fvar` named instance by subfamily or
+PostScript name. `VariationAxis` and `VariationInstance` expose the axis ranges,
+defaults and instances. Axis values are clamped to their declared ranges.
+Unspecified axes retain their defaults. Unknown axes, duplicate axes, missing
+named instances and unsupported tables fail explicitly.
+
+The `math`, `glyph` and `compile` commands expose the same selection:
+
+```sh
+latech glyph A --font Quicksand.ttf --variation wght=700 -o bold-A.svg
+latech glyph A --font Quicksand.ttf --instance Bold -o bold-A.png --size 96
+latech math 'x^2+y^2' --font Quicksand.ttf --variation wght=550 -o math.png --size 64
+latech compile paper.tex --font Quicksand.ttf --instance Bold -o paper.pdf
+```
+
+`--variation axis=value` is repeatable. `--instance` selects one named `fvar`
+instance and cannot be combined with `--variation`. Without a supplied font the
+bundled Libertinus face is used unchanged.
+
+The supported variation profile is bounded:
+
+- `fvar` version 1.0 (up to 64 axes and 1,024 named instances), optional `avar`
+  version 1.0, `gvar` version 1.0 and optional `HVAR` version 1.0.
+- Coordinate normalization follows the OpenType 16.16 to 2.14 conversion,
+  including `avar` segment maps. `gvar` applies scalar-weighted tuple deltas for
+  shared and embedded peak tuples, intermediate regions, shared or private
+  packed point lists, all-points lists, packed 8/16-bit deltas and contour IUP
+  interpolation for simple glyphs. Composite glyph variation deltas adjust
+  XY-offset components per the specification and ignore point-attached component
+  deltas. Phantom-point deltas update side-bearing origin geometry.
+- `HVAR` uses an ItemVariationStore format 1 and optional format 0
+  DeltaSetIndexMap for advance widths. Scaled advance deltas are applied to
+  `hmtx`, rounded to the nearest font unit and must remain in the unsigned
+  16-bit range. Non-default instances require `HVAR`; fonts without it remain
+  usable only at their default instance. HVAR left/right side-bearing mapping
+  subtables are rejected rather than ignored.
+- `gvar` work is limited per glyph (4,095 tuple headers and 8,000,000
+  point-tuple operations), alongside the existing glyph point, contour,
+  composite and raster budgets.
+
+`compile --font` uses the varied outlines and advances for document layout and
+PDF embedding. For a variable font, the PDF writer materializes a static
+TrueType subset for the `.notdef` and used glyphs: it flattens each varied
+outline into simple `glyf` contours rounded to integer design units, writes
+varied `hmtx` advances and `lsb == xMin`, recomputes `head` bounds and the
+`loca`/`hhea`/`maxp` fields, and names the subset with the selected coordinates.
+The emitted program omits `fvar`, `gvar`, `HVAR`, `avar`, `STAT`, composite
+glyph records and hinting instructions. PDF widths use the varied advances. An
+OS/2 `fsType` no-subsetting flag (`0x0100`) rejects this materialized static
+embedding rather than emitting a modified font program.
+
+`glyph` and `math` render the varied design outlines directly with the native
+unhinted rasterizer. Remaining variation support is explicitly unclaimed:
+CFF2/variable CFF fonts, `MVAR`/`VVAR`/`cvar`, `STAT`-driven selection,
+`GSUB`/`GPOS` feature variations, `avar` version 2, HVAR side-bearing maps and
+fonts requiring variation without `HVAR`. Font-wide metrics such as ascender,
+descender, cap height and OS/2 x-height remain at their default values. TrueType
+hint instructions are still not executed or grid-fitted; the static PDF
+instance also drops hinting programs and composite structure. General shaping,
+bidi, variation selectors and MATH table variation remain separate work.
+
 ## Geometry, publication and limits
 
 The default paper is A4, with a one-TeX-inch driver origin. When either

@@ -1,0 +1,1447 @@
+//! Bounded OpenType TrueType variation data (`fvar`, `avar`, `gvar`, `HVAR`).
+//!
+//! The supported subset applies design-space coordinates to TrueType `glyf`
+//! outlines and horizontal advances. CFF2, MVAR/VVAR, GSUB/GPOS variation data
+//! and TrueType hinting programs remain outside this module.
+
+use std::ops::Range;
+
+use crate::font::u16_at;
+
+const MAX_AXES: usize = 64;
+const MAX_NAMED_INSTANCES: usize = 1024;
+const MAX_TUPLES_PER_GLYPH: usize = 4095;
+const MAX_GLYPH_VARIATION_WORK: usize = 8_000_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariationAxis {
+    pub tag: String,
+    pub name: String,
+    pub min: f32,
+    pub default_value: f32,
+    pub max: f32,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariationInstance {
+    pub name: String,
+    pub postscript_name: Option<String>,
+    pub coordinates: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GlyphDeltas {
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
+}
+
+pub(crate) struct GlyphVariation<'a> {
+    pub glyph_id: u16,
+    pub points: usize,
+    pub composite: bool,
+    pub base_x: &'a [f32],
+    pub base_y: &'a [f32],
+    pub contours: &'a [Range<usize>],
+}
+
+#[derive(Debug)]
+pub(crate) struct VariationData<'a> {
+    axes: Vec<VariationAxis>,
+    instances: Vec<VariationInstance>,
+    avar: Option<Avar>,
+    gvar: Option<Gvar<'a>>,
+    hvar: Option<Hvar<'a>>,
+}
+
+#[derive(Debug)]
+struct Avar {
+    maps: Vec<Vec<(f32, f32)>>,
+}
+
+#[derive(Debug)]
+struct Gvar<'a> {
+    data: &'a [u8],
+    axis_count: usize,
+    shared_tuples: Vec<Vec<f32>>,
+    data_offset: usize,
+    offsets: Vec<usize>,
+}
+
+#[derive(Debug)]
+struct Hvar<'a> {
+    store: ItemVariationStore<'a>,
+    advance_map: Option<DeltaSetIndexMap<'a>>,
+}
+
+#[derive(Debug)]
+struct ItemVariationStore<'a> {
+    regions: Vec<Vec<(f32, f32, f32)>>,
+    data: Vec<Option<ItemVariationData<'a>>>,
+}
+
+#[derive(Debug)]
+struct ItemVariationData<'a> {
+    item_count: usize,
+    word_delta_count: usize,
+    long_words: bool,
+    region_indexes: Vec<usize>,
+    rows: &'a [u8],
+}
+
+#[derive(Debug)]
+struct DeltaSetIndexMap<'a> {
+    inner_bits: u32,
+    entry_size: usize,
+    map_count: usize,
+    entries: &'a [u8],
+}
+
+struct Cursor<'a> {
+    data: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, position: 0 }
+    }
+
+    fn at(value: &'a [u8], position: usize) -> Result<Self, String> {
+        if position > value.len() {
+            return Err("variation table offset outside table".into());
+        }
+        Ok(Self {
+            data: value,
+            position,
+        })
+    }
+
+    fn bytes(&mut self, count: usize) -> Result<&'a [u8], String> {
+        let end = self
+            .position
+            .checked_add(count)
+            .ok_or("variation table range overflow")?;
+        let bytes = self
+            .data
+            .get(self.position..end)
+            .ok_or("truncated variation table")?;
+        self.position = end;
+        Ok(bytes)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, String> {
+        let bytes = self.bytes(2)?;
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn i16(&mut self) -> Result<i16, String> {
+        Ok(self.u16()? as i16)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        let bytes = self.bytes(4)?;
+        Ok(u32::from_be_bytes(bytes.try_into().expect("four bytes")))
+    }
+
+    fn i32(&mut self) -> Result<i32, String> {
+        Ok(self.u32()? as i32)
+    }
+
+    fn f2dot14(&mut self) -> Result<f32, String> {
+        Ok(f32::from(self.i16()?) / 16384.0)
+    }
+}
+
+fn fixed_to_f32(value: i32) -> f32 {
+    value as f32 / 65536.0
+}
+
+struct NameTable<'a> {
+    data: &'a [u8],
+    count: usize,
+    storage: usize,
+}
+
+impl<'a> NameTable<'a> {
+    fn parse(data: &'a [u8]) -> Result<Self, String> {
+        if data.len() < 6 {
+            return Err("truncated name table".into());
+        }
+        let count = usize::from(u16_at(data, 2).ok_or("truncated name count")?);
+        let storage = usize::from(u16_at(data, 4).ok_or("truncated name storage")?);
+        let end = 6_usize
+            .checked_add(count.checked_mul(12).ok_or("name record range overflow")?)
+            .ok_or("name record range overflow")?;
+        if end > data.len() || storage > data.len() {
+            return Err("name records outside table".into());
+        }
+        Ok(Self {
+            data,
+            count,
+            storage,
+        })
+    }
+
+    fn lookup(&self, id: u16) -> Option<String> {
+        let mut best: Option<(u8, String)> = None;
+        for index in 0..self.count {
+            let record = &self.data[6 + 12 * index..6 + 12 * (index + 1)];
+            let platform = u16::from_be_bytes([record[0], record[1]]);
+            let encoding = u16::from_be_bytes([record[2], record[3]]);
+            let language = u16::from_be_bytes([record[4], record[5]]);
+            if u16::from_be_bytes([record[6], record[7]]) != id {
+                continue;
+            }
+            let length = usize::from(u16::from_be_bytes([record[8], record[9]]));
+            let offset = usize::from(u16::from_be_bytes([record[10], record[11]]));
+            let Some(bytes) = self
+                .storage
+                .checked_add(offset)
+                .and_then(|start| start.checked_add(length))
+                .and_then(|end| self.data.get(self.storage + offset..end))
+            else {
+                continue;
+            };
+            let (priority, text) = match platform {
+                3 | 0 if length.is_multiple_of(2) => {
+                    let words: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                        .collect();
+                    let Ok(text) = String::from_utf16(&words) else {
+                        continue;
+                    };
+                    let priority = if platform == 3 && language == 0x0409 {
+                        0
+                    } else if platform == 3 && encoding == 10 {
+                        1
+                    } else if platform == 3 {
+                        2
+                    } else {
+                        3
+                    };
+                    (priority, text)
+                }
+                1 => (4, bytes.iter().map(|&byte| char::from(byte)).collect()),
+                _ => continue,
+            };
+            if text.is_empty() || text.len() > 4096 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(current, _)| priority < *current) {
+                best = Some((priority, text));
+            }
+        }
+        best.map(|(_, text)| text)
+    }
+
+    fn required(&self, id: u16, context: &str) -> Result<String, String> {
+        self.lookup(id)
+            .ok_or_else(|| format!("missing name ID {id} for {context}"))
+    }
+}
+
+impl<'a> VariationData<'a> {
+    pub(crate) fn parse(data: &'a [u8], glyph_count: u16) -> Result<Option<Self>, String> {
+        let Some(range) = crate::font::optional_table_range(data, b"fvar")? else {
+            return Ok(None);
+        };
+        let name_table = NameTable::parse(crate::font::table(data, b"name")?)?;
+        let fvar = &data[range];
+        let (axes, instances) = parse_fvar(fvar, &name_table)?;
+        let avar = match crate::font::optional_table_range(data, b"avar")? {
+            Some(range) => Some(Avar::parse(&data[range], axes.len())?),
+            None => None,
+        };
+        let gvar = match crate::font::optional_table_range(data, b"gvar")? {
+            Some(range) => Some(Gvar::parse(&data[range], axes.len(), glyph_count)?),
+            None => None,
+        };
+        let hvar = match crate::font::optional_table_range(data, b"HVAR")? {
+            Some(range) => Some(Hvar::parse(&data[range], axes.len())?),
+            None => None,
+        };
+        Ok(Some(Self {
+            axes,
+            instances,
+            avar,
+            gvar,
+            hvar,
+        }))
+    }
+
+    pub(crate) fn axes(&self) -> &[VariationAxis] {
+        &self.axes
+    }
+
+    pub(crate) fn instances(&self) -> &[VariationInstance] {
+        &self.instances
+    }
+
+    pub(crate) fn default_coordinates(&self) -> Vec<f32> {
+        self.axes.iter().map(|axis| axis.default_value).collect()
+    }
+
+    pub(crate) fn resolve_axes(&self, requested: &[(&str, f32)]) -> Result<Vec<f32>, String> {
+        let mut coordinates = self.default_coordinates();
+        let mut seen = vec![false; self.axes.len()];
+        for &(tag, value) in requested {
+            if !value.is_finite() {
+                return Err(format!("variation axis {tag:?} value must be finite"));
+            }
+            let Some(index) = self.axes.iter().position(|axis| axis.tag == tag) else {
+                return Err(format!("font has no variation axis {tag:?}"));
+            };
+            if std::mem::replace(&mut seen[index], true) {
+                return Err(format!(
+                    "variation axis {tag:?} was specified more than once"
+                ));
+            }
+            let axis = &self.axes[index];
+            coordinates[index] = value.clamp(axis.min, axis.max);
+        }
+        Ok(coordinates)
+    }
+
+    pub(crate) fn named_instance(&self, name: &str) -> Result<Vec<f32>, String> {
+        if let Some(instance) = self
+            .instances
+            .iter()
+            .find(|instance| instance.name == name)
+            .or_else(|| {
+                self.instances
+                    .iter()
+                    .find(|instance| instance.postscript_name.as_deref() == Some(name))
+            })
+        {
+            return Ok(instance.coordinates.clone());
+        }
+        if name == "default" {
+            return Ok(self.default_coordinates());
+        }
+        Err(format!("font has no named variation instance {name:?}"))
+    }
+
+    pub(crate) fn normalize(&self, coordinates: &[f32]) -> Vec<f32> {
+        let mut normalized = Vec::with_capacity(self.axes.len());
+        for (index, (axis, &coordinate)) in self.axes.iter().zip(coordinates).enumerate() {
+            let raw = ((coordinate.clamp(axis.min, axis.max) as f64) * 65536.0).round() as i64;
+            let min = f64::from(axis.min) * 65536.0;
+            let default = f64::from(axis.default_value) * 65536.0;
+            let max = f64::from(axis.max) * 65536.0;
+            let mut value = if raw < default.round() as i64 {
+                let denominator = default - min;
+                if denominator <= 0.0 {
+                    0.0
+                } else {
+                    -((default.round() as i64 - raw) as f64 / denominator)
+                }
+            } else if raw > default.round() as i64 {
+                let denominator = max - default;
+                if denominator <= 0.0 {
+                    0.0
+                } else {
+                    (raw - default.round() as i64) as f64 / denominator
+                }
+            } else {
+                0.0
+            };
+            if let Some(avar) = &self.avar {
+                value = avar.map(index, value).clamp(-1.0, 1.0);
+            }
+            value = value.clamp(-1.0, 1.0);
+            // OpenType 16.16 -> 2.14 rounds by adding 2 and shifting by 2.
+            let quantized = ((value * 65536.0).round() as i64 + 2) >> 2;
+            normalized.push(quantized as f32 / 16384.0);
+        }
+        normalized
+    }
+
+    pub(crate) fn is_default_normalized(normalized: &[f32]) -> bool {
+        normalized.iter().all(|&value| value == 0.0)
+    }
+
+    pub(crate) fn advance_deltas(
+        &self,
+        normalized: &[f32],
+        glyph_count: u16,
+    ) -> Result<Vec<f32>, String> {
+        match &self.hvar {
+            Some(hvar) => hvar.advance_deltas(normalized, glyph_count),
+            None => Ok(vec![0.0; usize::from(glyph_count)]),
+        }
+    }
+
+    pub(crate) fn has_hvar(&self) -> bool {
+        self.hvar.is_some()
+    }
+
+    pub(crate) fn glyph_deltas(
+        &self,
+        normalized: &[f32],
+        glyph: &GlyphVariation<'_>,
+    ) -> Result<Option<GlyphDeltas>, String> {
+        let Some(gvar) = &self.gvar else {
+            return Ok(None);
+        };
+        if Self::is_default_normalized(normalized) {
+            return Ok(None);
+        }
+        if glyph.composite {
+            if !glyph.base_x.is_empty() || !glyph.base_y.is_empty() || !glyph.contours.is_empty() {
+                return Err("composite variation requires no outline points".into());
+            }
+        } else if glyph.base_x.len() != glyph.points || glyph.base_y.len() != glyph.points {
+            return Err("variation point coordinates do not match point count".into());
+        }
+        gvar.glyph_deltas(normalized, glyph)
+    }
+}
+
+impl Avar {
+    fn parse(data: &[u8], axis_count: usize) -> Result<Self, String> {
+        let mut cursor = Cursor::new(data);
+        let major = cursor.u16()?;
+        let minor = cursor.u16()?;
+        if major != 1 || minor != 0 {
+            return Err(format!(
+                "unsupported avar table version {major}.{minor}; only 1.0 is supported"
+            ));
+        }
+        let _reserved = cursor.u16()?;
+        let map_count = usize::from(cursor.u16()?);
+        if map_count != axis_count {
+            return Err("avar axis segment map count does not match fvar".into());
+        }
+        let mut maps = Vec::with_capacity(map_count);
+        for _ in 0..axis_count {
+            let count = usize::from(cursor.u16()?);
+            if !(2..=4096).contains(&count) {
+                return Err("invalid avar position map count".into());
+            }
+            let mut map = Vec::with_capacity(count);
+            let mut previous = f32::NEG_INFINITY;
+            for _ in 0..count {
+                let from = cursor.f2dot14()?;
+                let to = cursor.f2dot14()?;
+                if !(-1.0..=1.0).contains(&from) || !(-1.0..=1.0).contains(&to) || from <= previous
+                {
+                    return Err("invalid avar axis value map".into());
+                }
+                previous = from;
+                map.push((from, to));
+            }
+            maps.push(map);
+        }
+        for map in &maps {
+            if map.first().is_none_or(|entry| entry.0 != -1.0)
+                || map.last().is_none_or(|entry| entry.0 != 1.0)
+            {
+                return Err("avar position map must span normalized -1 to 1".into());
+            }
+            if !map.iter().any(|entry| entry.0 == 0.0 && entry.1 == 0.0) {
+                return Err("avar position map must map normalized zero to zero".into());
+            }
+        }
+        Ok(Self { maps })
+    }
+
+    fn map(&self, axis: usize, value: f64) -> f64 {
+        let Some(map) = self.maps.get(axis) else {
+            return value;
+        };
+        let mut end = 1;
+        while end < map.len() && f64::from(map[end].0) < value {
+            end += 1;
+        }
+        let (from0, to0) = map[end - 1];
+        let (from1, to1) = map[end];
+        if f64::from(from1) == value {
+            return f64::from(to1);
+        }
+        let span = f64::from(from1) - f64::from(from0);
+        if span == 0.0 {
+            return f64::from(to1);
+        }
+        let ratio = (value - f64::from(from0)) / span;
+        f64::from(to0) + ratio * (f64::from(to1) - f64::from(to0))
+    }
+}
+
+fn parse_fvar(
+    data: &[u8],
+    names: &NameTable<'_>,
+) -> Result<(Vec<VariationAxis>, Vec<VariationInstance>), String> {
+    if data.len() < 16 {
+        return Err("truncated fvar header".into());
+    }
+    let mut cursor = Cursor::new(data);
+    let major = cursor.u16()?;
+    let minor = cursor.u16()?;
+    if major != 1 || minor != 0 {
+        return Err(format!(
+            "unsupported fvar table version {major}.{minor}; only 1.0 is supported"
+        ));
+    }
+    let axes_offset = usize::from(cursor.u16()?);
+    let reserved = cursor.u16()?;
+    let axis_count = usize::from(cursor.u16()?);
+    let axis_size = usize::from(cursor.u16()?);
+    let instance_count = usize::from(cursor.u16()?);
+    let instance_size = usize::from(cursor.u16()?);
+    if reserved != 2 {
+        return Err("invalid fvar reserved field".into());
+    }
+    if axis_count == 0 || axis_count > MAX_AXES {
+        return Err("variable font has an unsupported number of axes".into());
+    }
+    if instance_count > MAX_NAMED_INSTANCES {
+        return Err("variable font named-instance limit exceeded".into());
+    }
+    if axis_size != 20 {
+        return Err("unsupported fvar axis record size".into());
+    }
+    let expected_instance_size = 4 + 4 * axis_count;
+    if instance_size != expected_instance_size && instance_size != expected_instance_size + 2 {
+        return Err("unsupported fvar instance record size".into());
+    }
+    if axes_offset < 16 || axes_offset > data.len() {
+        return Err("fvar axes outside table".into());
+    }
+    let axes_bytes = axis_count
+        .checked_mul(axis_size)
+        .ok_or("fvar axes range overflow")?;
+    let instances_offset = axes_offset
+        .checked_add(axes_bytes)
+        .ok_or("fvar axes range overflow")?;
+    let instances_bytes = instance_count
+        .checked_mul(instance_size)
+        .ok_or("fvar instance range overflow")?;
+    let instances_end = instances_offset
+        .checked_add(instances_bytes)
+        .ok_or("fvar instance range overflow")?;
+    if instances_end > data.len() {
+        return Err("fvar records outside table".into());
+    }
+    let mut axes = Vec::with_capacity(axis_count);
+    let mut axis_cursor = Cursor::at(data, axes_offset)?;
+    let mut tags = Vec::with_capacity(axis_count);
+    for _ in 0..axis_count {
+        let tag_bytes = axis_cursor.bytes(4)?;
+        if !tag_bytes.iter().all(|&byte| (0x20..=0x7e).contains(&byte)) {
+            return Err("fvar axis tag is not printable ASCII".into());
+        }
+        let tag = std::str::from_utf8(tag_bytes)
+            .map_err(|_| "fvar axis tag is not UTF-8")?
+            .to_owned();
+        if tags.contains(&tag) {
+            return Err("duplicate fvar axis tag".into());
+        }
+        tags.push(tag.clone());
+        let min = axis_cursor.i32()?;
+        let default = axis_cursor.i32()?;
+        let max = axis_cursor.i32()?;
+        let flags = axis_cursor.u16()?;
+        let name_id = axis_cursor.u16()?;
+        if flags & 0xfffe != 0 {
+            return Err("reserved fvar axis flag".into());
+        }
+        if min > default || default > max {
+            return Err("invalid fvar axis range".into());
+        }
+        let name = names.required(name_id, "variation axis")?;
+        axes.push(VariationAxis {
+            tag,
+            name,
+            min: fixed_to_f32(min),
+            default_value: fixed_to_f32(default),
+            max: fixed_to_f32(max),
+            hidden: flags & 1 != 0,
+        });
+    }
+    let mut instances = Vec::with_capacity(instance_count);
+    let mut instance_cursor = Cursor::at(data, instances_offset)?;
+    for _ in 0..instance_count {
+        let name_id = instance_cursor.u16()?;
+        let flags = instance_cursor.u16()?;
+        if flags != 0 {
+            return Err("reserved fvar instance flag".into());
+        }
+        let mut coordinates = Vec::with_capacity(axis_count);
+        for axis in &axes {
+            let raw = instance_cursor.i32()?;
+            let value = fixed_to_f32(raw);
+            if !(axis.min..=axis.max).contains(&value) {
+                return Err("fvar named instance coordinate outside axis range".into());
+            }
+            coordinates.push(value);
+        }
+        let postscript_name = if instance_size == expected_instance_size + 2 {
+            match instance_cursor.u16()? {
+                0xffff => None,
+                id => Some(names.required(id, "variation instance PostScript name")?),
+            }
+        } else {
+            None
+        };
+        let name = names.required(name_id, "named variation instance")?;
+        instances.push(VariationInstance {
+            name,
+            postscript_name,
+            coordinates,
+        });
+    }
+    Ok((axes, instances))
+}
+
+fn region_scalar(instance: &[f32], start: &[f32], peak: &[f32], end: &[f32]) -> f32 {
+    let mut scalar = 1.0_f32;
+    for axis in 0..instance.len() {
+        let (start, peak, end) = (start[axis], peak[axis], end[axis]);
+        let ignores_axis =
+            start > peak || peak > end || (start < 0.0 && end > 0.0 && peak != 0.0) || peak == 0.0;
+        let axis_scalar = if ignores_axis {
+            1.0
+        } else if instance[axis] < start || instance[axis] > end {
+            0.0
+        } else if instance[axis] == peak {
+            1.0
+        } else if instance[axis] < peak {
+            (instance[axis] - start) / (peak - start)
+        } else {
+            (end - instance[axis]) / (end - peak)
+        };
+        scalar *= axis_scalar;
+    }
+    scalar.clamp(0.0, 1.0)
+}
+
+struct TupleHeader {
+    size: usize,
+    flags: u16,
+    peak: Vec<f32>,
+    start: Vec<f32>,
+    end: Vec<f32>,
+}
+
+impl<'a> Gvar<'a> {
+    fn parse(data: &'a [u8], axis_count: usize, glyph_count: u16) -> Result<Self, String> {
+        let mut cursor = Cursor::new(data);
+        let major = cursor.u16()?;
+        let minor = cursor.u16()?;
+        if major != 1 || minor != 0 {
+            return Err(format!(
+                "unsupported gvar table version {major}.{minor}; only 1.0 is supported"
+            ));
+        }
+        let gvar_axes = usize::from(cursor.u16()?);
+        if gvar_axes != axis_count {
+            return Err("gvar axis count does not match fvar".into());
+        }
+        let shared_tuple_count = usize::from(cursor.u16()?);
+        let shared_tuples_offset = cursor.u32()? as usize;
+        let gvar_glyph_count = cursor.u16()?;
+        if gvar_glyph_count != glyph_count {
+            return Err("gvar glyph count does not match maxp".into());
+        }
+        let flags = cursor.u16()?;
+        if flags & !1 != 0 {
+            return Err("reserved gvar header flag".into());
+        }
+        let data_offset = cursor.u32()? as usize;
+        if data_offset > data.len() {
+            return Err("gvar glyph data offset outside table".into());
+        }
+        let shared_end = shared_tuple_count
+            .checked_mul(axis_count)
+            .and_then(|count| count.checked_mul(2))
+            .and_then(|bytes| shared_tuples_offset.checked_add(bytes))
+            .ok_or("gvar shared tuple range overflow")?;
+        if shared_end > data.len() {
+            return Err("gvar shared tuples outside table".into());
+        }
+        let mut shared_tuples = Vec::with_capacity(shared_tuple_count);
+        let mut shared_cursor = Cursor::at(data, shared_tuples_offset)?;
+        for _ in 0..shared_tuple_count {
+            let mut tuple = Vec::with_capacity(axis_count);
+            for _ in 0..axis_count {
+                tuple.push(shared_cursor.f2dot14()?);
+            }
+            shared_tuples.push(tuple);
+        }
+        let offset_count = usize::from(glyph_count) + 1;
+        let offsets_end = 20_usize
+            .checked_add(offset_count * if flags & 1 != 0 { 4 } else { 2 })
+            .ok_or("gvar offset array range overflow")?;
+        if offsets_end > data.len() {
+            return Err("truncated gvar offset array".into());
+        }
+        let mut offsets = Vec::with_capacity(offset_count);
+        let mut previous = 0_usize;
+        let mut offset_cursor = Cursor::at(data, 20)?;
+        for _ in 0..offset_count {
+            let offset = if flags & 1 != 0 {
+                offset_cursor.u32()? as usize
+            } else {
+                usize::from(offset_cursor.u16()?) * 2
+            };
+            if offset < previous {
+                return Err("gvar glyph data offsets are not monotonic".into());
+            }
+            let end = data_offset
+                .checked_add(offset)
+                .ok_or("gvar glyph data range overflow")?;
+            if end > data.len() {
+                return Err("gvar glyph data outside table".into());
+            }
+            offsets.push(offset);
+            previous = offset;
+        }
+        Ok(Self {
+            data,
+            axis_count,
+            shared_tuples,
+            data_offset,
+            offsets,
+        })
+    }
+
+    fn glyph_deltas(
+        &self,
+        normalized: &[f32],
+        glyph: &GlyphVariation<'_>,
+    ) -> Result<Option<GlyphDeltas>, String> {
+        let GlyphVariation {
+            glyph_id,
+            points,
+            composite,
+            base_x,
+            base_y,
+            contours,
+        } = *glyph;
+        let total_points = points
+            .checked_add(4)
+            .ok_or("variation point count overflow")?;
+        let index = usize::from(glyph_id);
+        let start = *self
+            .offsets
+            .get(index)
+            .ok_or("gvar glyph identifier outside font")?;
+        let end = *self
+            .offsets
+            .get(index + 1)
+            .ok_or("gvar glyph identifier outside font")?;
+        if start == end {
+            return Ok(None);
+        }
+        let data_start = self
+            .data_offset
+            .checked_add(start)
+            .ok_or("gvar glyph data range overflow")?;
+        let data_end = self
+            .data_offset
+            .checked_add(end)
+            .ok_or("gvar glyph data range overflow")?;
+        let glyph_data = self
+            .data
+            .get(data_start..data_end)
+            .ok_or("gvar glyph data outside table")?;
+        let mut cursor = Cursor::new(glyph_data);
+        let tuple_header = cursor.u16()?;
+        if tuple_header & 0x7000 != 0 {
+            return Err("reserved gvar tuple variation flag".into());
+        }
+        let tuple_count = usize::from(tuple_header & 0x0fff);
+        if tuple_count == 0 || tuple_count > MAX_TUPLES_PER_GLYPH {
+            return Err("invalid gvar tuple variation count".into());
+        }
+        let data_offset = cursor.u16()? as usize;
+        if data_offset > glyph_data.len() {
+            return Err("gvar serialized data offset outside glyph data".into());
+        }
+        let mut headers = Vec::with_capacity(tuple_count);
+        for _ in 0..tuple_count {
+            let size = usize::from(cursor.u16()?);
+            let tuple_index = cursor.u16()?;
+            if tuple_index & 0x1000 != 0 {
+                return Err("reserved gvar tuple index flag".into());
+            }
+            let peak = if tuple_index & 0x8000 != 0 {
+                let mut tuple = Vec::with_capacity(self.axis_count);
+                for _ in 0..self.axis_count {
+                    tuple.push(cursor.f2dot14()?);
+                }
+                tuple
+            } else {
+                self.shared_tuples
+                    .get(usize::from(tuple_index & 0x0fff))
+                    .cloned()
+                    .ok_or("gvar shared tuple index outside table")?
+            };
+            let (start, end) = if tuple_index & 0x4000 != 0 {
+                let mut start = Vec::with_capacity(self.axis_count);
+                for _ in 0..self.axis_count {
+                    start.push(cursor.f2dot14()?);
+                }
+                let mut end = Vec::with_capacity(self.axis_count);
+                for _ in 0..self.axis_count {
+                    end.push(cursor.f2dot14()?);
+                }
+                (start, end)
+            } else {
+                (
+                    peak.iter().map(|&value| value.min(0.0)).collect(),
+                    peak.iter().map(|&value| value.max(0.0)).collect(),
+                )
+            };
+            headers.push(TupleHeader {
+                size,
+                flags: tuple_index,
+                peak,
+                start,
+                end,
+            });
+        }
+        if cursor.position > data_offset {
+            return Err("gvar tuple headers exceed serialized data offset".into());
+        }
+        let mut data_cursor = Cursor::at(glyph_data, data_offset)?;
+        let shared_points = if tuple_header & 0x8000 != 0 {
+            Some(read_packed_points(
+                &mut data_cursor,
+                glyph_data.len(),
+                total_points,
+            )?)
+        } else {
+            None
+        };
+        let mut net_x = vec![0.0_f32; total_points];
+        let mut net_y = vec![0.0_f32; total_points];
+        let mut work = 0_usize;
+        for header in &headers {
+            let block_start = data_cursor.position;
+            let block_end = block_start
+                .checked_add(header.size)
+                .ok_or("gvar tuple data range overflow")?;
+            if block_end > glyph_data.len() {
+                return Err("truncated gvar tuple data".into());
+            }
+            let scalar = region_scalar(normalized, &header.start, &header.peak, &header.end);
+            if scalar != 0.0 {
+                work = work
+                    .checked_add(total_points)
+                    .ok_or("glyph variation work overflow")?;
+                if work > MAX_GLYPH_VARIATION_WORK {
+                    return Err("glyph variation work limit exceeded".into());
+                }
+                let mut tuple_cursor = Cursor::at(glyph_data, block_start)?;
+                let private_points = header.flags & 0x2000 != 0;
+                let explicit_points = if private_points {
+                    Some(read_packed_points(
+                        &mut tuple_cursor,
+                        block_end,
+                        total_points,
+                    )?)
+                } else if let Some(points) = &shared_points {
+                    Some(points.clone())
+                } else {
+                    return Err("gvar tuple lacks point number data".into());
+                };
+                let (point_ids, explicit_count) = match &explicit_points {
+                    Some(Some(points)) => (points.clone(), points.len()),
+                    Some(None) => ((0..total_points).collect::<Vec<_>>(), total_points),
+                    None => return Err("gvar tuple lacks point number data".into()),
+                };
+                if explicit_count == 0 {
+                    return Err("gvar tuple has no explicit deltas".into());
+                }
+                let mut dx = Vec::with_capacity(explicit_count);
+                let mut dy = Vec::with_capacity(explicit_count);
+                read_packed_deltas(&mut tuple_cursor, block_end, explicit_count, &mut dx)?;
+                read_packed_deltas(&mut tuple_cursor, block_end, explicit_count, &mut dy)?;
+                if tuple_cursor.position != block_end {
+                    return Err("gvar tuple data size mismatch".into());
+                }
+                for (&point, (&x, &y)) in point_ids.iter().zip(dx.iter().zip(dy.iter())) {
+                    if point >= total_points {
+                        return Err("gvar point number outside glyph".into());
+                    }
+                    if composite {
+                        net_x[point] += scalar * x;
+                        net_y[point] += scalar * y;
+                    }
+                }
+                if !composite {
+                    let all_points = explicit_points.is_none();
+                    let mut ex = vec![0.0_f32; total_points];
+                    let mut ey = vec![0.0_f32; total_points];
+                    let mut touched = vec![false; total_points];
+                    for (&point, (&x, &y)) in point_ids.iter().zip(dx.iter().zip(dy.iter())) {
+                        ex[point] += x;
+                        ey[point] += y;
+                        touched[point] = true;
+                    }
+                    if !all_points {
+                        for contour in contours {
+                            if contour.start > contour.end || contour.end > points {
+                                return Err("variation contour range outside glyph".into());
+                            }
+                            if !contour.clone().any(|point| touched[point]) {
+                                continue;
+                            }
+                            for point in contour.clone() {
+                                if touched[point] {
+                                    continue;
+                                }
+                                let mut previous = None;
+                                for offset in 1..=contour.len() {
+                                    let candidate = contour.start
+                                        + (point - contour.start + contour.len() - offset)
+                                            % contour.len();
+                                    if touched[candidate] {
+                                        previous = Some(candidate);
+                                        break;
+                                    }
+                                }
+                                let mut next = None;
+                                for offset in 1..=contour.len() {
+                                    let candidate = contour.start
+                                        + (point - contour.start + offset) % contour.len();
+                                    if touched[candidate] {
+                                        next = Some(candidate);
+                                        break;
+                                    }
+                                }
+                                let (previous, next) = (
+                                    previous.ok_or("variation contour interpolation failed")?,
+                                    next.ok_or("variation contour interpolation failed")?,
+                                );
+                                ex[point] = infer_delta(
+                                    base_x[previous],
+                                    base_x[next],
+                                    base_x[point],
+                                    ex[previous],
+                                    ex[next],
+                                );
+                                ey[point] = infer_delta(
+                                    base_y[previous],
+                                    base_y[next],
+                                    base_y[point],
+                                    ey[previous],
+                                    ey[next],
+                                );
+                            }
+                        }
+                    }
+                    for point in 0..total_points {
+                        net_x[point] += scalar * ex[point];
+                        net_y[point] += scalar * ey[point];
+                    }
+                }
+            }
+            data_cursor = Cursor::at(glyph_data, block_end)?;
+        }
+        if glyph_data[data_cursor.position..]
+            .iter()
+            .any(|&byte| byte != 0)
+        {
+            return Err("gvar trailing glyph variation data".into());
+        }
+        Ok(Some(GlyphDeltas { x: net_x, y: net_y }))
+    }
+}
+
+fn infer_delta(coord0: f32, coord1: f32, coord: f32, delta0: f32, delta1: f32) -> f32 {
+    if coord0 == coord1 {
+        return if delta0 == delta1 { delta0 } else { 0.0 };
+    }
+    let low = coord0.min(coord1);
+    let high = coord0.max(coord1);
+    if coord <= low {
+        return if coord0 < coord1 { delta0 } else { delta1 };
+    }
+    if coord >= high {
+        return if coord0 > coord1 { delta0 } else { delta1 };
+    }
+    let proportion = (coord - coord0) / (coord1 - coord0);
+    (1.0 - proportion) * delta0 + proportion * delta1
+}
+
+fn read_packed_points(
+    cursor: &mut Cursor<'_>,
+    limit: usize,
+    allowed: usize,
+) -> Result<Option<Vec<usize>>, String> {
+    let first = cursor.u8()?;
+    let count = if first == 0 {
+        return Ok(None);
+    } else if first & 0x80 != 0 {
+        ((usize::from(first & 0x7f)) << 8) | usize::from(cursor.u8()?)
+    } else {
+        usize::from(first)
+    };
+    if count > allowed {
+        return Err("gvar point count exceeds glyph points".into());
+    }
+    let mut points = Vec::with_capacity(count);
+    let mut previous = 0_usize;
+    while points.len() < count {
+        let control = cursor.u8()?;
+        if cursor.position > limit {
+            return Err("gvar point numbers exceed tuple data".into());
+        }
+        let words = control & 0x80 != 0;
+        let run = usize::from(control & 0x7f) + 1;
+        if points.len() + run > count {
+            return Err("gvar point number run exceeds declared count".into());
+        }
+        for _ in 0..run {
+            let delta = if words {
+                usize::from(cursor.u16()?)
+            } else {
+                usize::from(cursor.u8()?)
+            };
+            previous = previous
+                .checked_add(delta)
+                .ok_or("gvar point number overflow")?;
+            points.push(previous);
+        }
+        if cursor.position > limit {
+            return Err("gvar point numbers exceed tuple data".into());
+        }
+    }
+    if points.iter().any(|&point| point >= allowed) {
+        return Err("gvar point number outside glyph".into());
+    }
+    Ok(Some(points))
+}
+
+fn read_packed_deltas(
+    cursor: &mut Cursor<'_>,
+    limit: usize,
+    count: usize,
+    output: &mut Vec<f32>,
+) -> Result<(), String> {
+    while output.len() < count {
+        if cursor.position >= limit {
+            return Err("truncated gvar packed deltas".into());
+        }
+        let control = cursor.u8()?;
+        let run = usize::from(control & 0x3f) + 1;
+        if output.len() + run > count {
+            return Err("gvar delta run exceeds declared count".into());
+        }
+        if control & 0x80 != 0 {
+            output.resize(output.len() + run, 0.0);
+        } else if control & 0x40 != 0 {
+            for _ in 0..run {
+                output.push(f32::from(cursor.i16()?));
+            }
+        } else {
+            for _ in 0..run {
+                output.push(cursor.u8()? as i8 as f32);
+            }
+        }
+        if cursor.position > limit {
+            return Err("gvar deltas exceed tuple data".into());
+        }
+    }
+    Ok(())
+}
+
+impl<'a> Hvar<'a> {
+    fn parse(data: &'a [u8], axis_count: usize) -> Result<Self, String> {
+        if data.len() < 20 {
+            return Err("truncated HVAR header".into());
+        }
+        let mut cursor = Cursor::new(data);
+        let major = cursor.u16()?;
+        let minor = cursor.u16()?;
+        if major != 1 || minor != 0 {
+            return Err(format!(
+                "unsupported HVAR table version {major}.{minor}; only 1.0 is supported"
+            ));
+        }
+        let store_offset = cursor.u32()? as usize;
+        let advance_map_offset = cursor.u32()? as usize;
+        let lsb_map_offset = cursor.u32()? as usize;
+        let rsb_map_offset = cursor.u32()? as usize;
+        if store_offset == 0 || store_offset >= data.len() {
+            return Err("HVAR item variation store outside table".into());
+        }
+        if lsb_map_offset != 0 || rsb_map_offset != 0 {
+            return Err("HVAR side-bearing variation mappings are unsupported".into());
+        }
+        if advance_map_offset >= data.len() {
+            return Err("HVAR advance map outside table".into());
+        }
+        let store = ItemVariationStore::parse(&data[store_offset..], axis_count)?;
+        let advance_map = if advance_map_offset == 0 {
+            None
+        } else {
+            Some(DeltaSetIndexMap::parse(&data[advance_map_offset..])?)
+        };
+        Ok(Self { store, advance_map })
+    }
+
+    fn advance_deltas(&self, normalized: &[f32], glyph_count: u16) -> Result<Vec<f32>, String> {
+        let scalars = self.store.region_scalars(normalized);
+        let mut deltas = Vec::with_capacity(usize::from(glyph_count));
+        for glyph_id in 0..usize::from(glyph_count) {
+            let (outer, inner) = match &self.advance_map {
+                Some(map) => map.lookup(glyph_id)?,
+                None => (0, glyph_id),
+            };
+            let delta = if outer == 0xffff && inner == 0xffff {
+                0.0
+            } else {
+                self.store.delta(outer, inner, &scalars)?
+            };
+            deltas.push(delta);
+        }
+        Ok(deltas)
+    }
+}
+
+impl<'a> ItemVariationStore<'a> {
+    fn parse(data: &'a [u8], axis_count: usize) -> Result<Self, String> {
+        let mut cursor = Cursor::new(data);
+        let format = cursor.u16()?;
+        if format != 1 {
+            return Err("unsupported item variation store format".into());
+        }
+        let region_list_offset = cursor.u32()? as usize;
+        let data_count = usize::from(cursor.u16()?);
+        if data_count == 0 || data_count > 4096 {
+            return Err("invalid item variation data count".into());
+        }
+        let mut data_offsets = Vec::with_capacity(data_count);
+        for _ in 0..data_count {
+            data_offsets.push(cursor.u32()? as usize);
+        }
+        if region_list_offset >= data.len() {
+            return Err("item variation region list outside store".into());
+        }
+        let mut region_cursor = Cursor::at(data, region_list_offset)?;
+        let region_axes = usize::from(region_cursor.u16()?);
+        if region_axes != axis_count {
+            return Err("item variation region axis count does not match fvar".into());
+        }
+        let region_count = usize::from(region_cursor.u16()?);
+        if region_count == 0 || region_count >= 0x8000 {
+            return Err("invalid item variation region count".into());
+        }
+        let mut regions = Vec::with_capacity(region_count);
+        for _ in 0..region_count {
+            let mut axes = Vec::with_capacity(axis_count);
+            for _ in 0..axis_count {
+                let start = region_cursor.f2dot14()?;
+                let peak = region_cursor.f2dot14()?;
+                let end = region_cursor.f2dot14()?;
+                axes.push((start, peak, end));
+            }
+            regions.push(axes);
+        }
+        let mut subtables = Vec::with_capacity(data_count);
+        for offset in data_offsets {
+            if offset == 0 {
+                subtables.push(None);
+                continue;
+            }
+            if offset >= data.len() {
+                return Err("item variation data outside store".into());
+            }
+            let mut cursor = Cursor::at(data, offset)?;
+            let item_count = usize::from(cursor.u16()?);
+            let word_delta_count = cursor.u16()?;
+            let long_words = word_delta_count & 0x8000 != 0;
+            let word_count = usize::from(word_delta_count & 0x7fff);
+            let region_index_count = usize::from(cursor.u16()?);
+            if word_count > region_index_count {
+                return Err("item variation word delta count exceeds region count".into());
+            }
+            let mut region_indexes = Vec::with_capacity(region_index_count);
+            for _ in 0..region_index_count {
+                let region = usize::from(cursor.u16()?);
+                if region >= region_count {
+                    return Err("item variation region index outside region list".into());
+                }
+                region_indexes.push(region);
+            }
+            let row_size = if long_words {
+                2 * (region_index_count + word_count)
+            } else {
+                region_index_count + word_count
+            };
+            let total = item_count
+                .checked_mul(row_size)
+                .ok_or("item variation data size overflow")?;
+            let rows = cursor.bytes(total)?;
+            subtables.push(Some(ItemVariationData {
+                item_count,
+                word_delta_count: word_count,
+                long_words,
+                region_indexes,
+                rows,
+            }));
+        }
+        Ok(Self {
+            regions,
+            data: subtables,
+        })
+    }
+
+    fn region_scalars(&self, normalized: &[f32]) -> Vec<f32> {
+        self.regions
+            .iter()
+            .map(|region| {
+                let start: Vec<f32> = region.iter().map(|axis| axis.0).collect();
+                let peak: Vec<f32> = region.iter().map(|axis| axis.1).collect();
+                let end: Vec<f32> = region.iter().map(|axis| axis.2).collect();
+                region_scalar(normalized, &start, &peak, &end)
+            })
+            .collect()
+    }
+
+    fn delta(&self, outer: usize, inner: usize, scalars: &[f32]) -> Result<f32, String> {
+        let Some(data) = self.data.get(outer).and_then(Option::as_ref) else {
+            return Ok(0.0);
+        };
+        if inner >= data.item_count {
+            return Err("item variation delta-set index outside subtable".into());
+        }
+        let region_count = data.region_indexes.len();
+        let long_bytes = if data.long_words { 4 } else { 2 };
+        let short_bytes = if data.long_words { 2 } else { 1 };
+        let row_size = data.word_delta_count * long_bytes
+            + (region_count - data.word_delta_count) * short_bytes;
+        let row = &data.rows[inner * row_size..(inner + 1) * row_size];
+        let mut position = 0_usize;
+        let mut delta = 0.0_f32;
+        for (index, &region) in data.region_indexes.iter().enumerate() {
+            let value = if index < data.word_delta_count {
+                if data.long_words {
+                    let bytes: [u8; 4] =
+                        row[position..position + 4].try_into().expect("four bytes");
+                    position += 4;
+                    i32::from_be_bytes(bytes) as f32
+                } else {
+                    let bytes: [u8; 2] = row[position..position + 2].try_into().expect("two bytes");
+                    position += 2;
+                    i16::from_be_bytes(bytes) as f32
+                }
+            } else if data.long_words {
+                let bytes: [u8; 2] = row[position..position + 2].try_into().expect("two bytes");
+                position += 2;
+                f32::from(i16::from_be_bytes(bytes))
+            } else {
+                let value = row[position] as i8;
+                position += 1;
+                value as f32
+            };
+            delta += scalars[region] * value;
+        }
+        Ok(delta)
+    }
+}
+
+impl<'a> DeltaSetIndexMap<'a> {
+    fn parse(data: &'a [u8]) -> Result<Self, String> {
+        if data.len() < 4 {
+            return Err("truncated HVAR delta-set index map".into());
+        }
+        if data[0] != 0 {
+            return Err("unsupported HVAR delta-set index map format".into());
+        }
+        let entry_format = data[1];
+        if entry_format & 0xc0 != 0 {
+            return Err("reserved HVAR delta-set index map entry format bits".into());
+        }
+        let inner_bits = u32::from(entry_format & 0x0f) + 1;
+        let entry_size = usize::from((entry_format & 0x30) >> 4) + 1;
+        let map_count = usize::from(u16::from_be_bytes([data[2], data[3]]));
+        if map_count == 0 {
+            return Err("HVAR delta-set index map has no entries".into());
+        }
+        let end = 4_usize
+            .checked_add(
+                map_count
+                    .checked_mul(entry_size)
+                    .ok_or("HVAR delta-set index map range overflow")?,
+            )
+            .ok_or("HVAR delta-set index map range overflow")?;
+        let entries = data
+            .get(4..end)
+            .ok_or("truncated HVAR delta-set index map entries")?;
+        Ok(Self {
+            inner_bits,
+            entry_size,
+            map_count,
+            entries,
+        })
+    }
+
+    fn lookup(&self, index: usize) -> Result<(usize, usize), String> {
+        let index = index.min(self.map_count - 1);
+        let start = index * self.entry_size;
+        let bytes = &self.entries[start..start + self.entry_size];
+        let mut entry = 0_u32;
+        for &byte in bytes {
+            entry = (entry << 8) | u32::from(byte);
+        }
+        let mask = (1_u32 << self.inner_bits) - 1;
+        let inner = (entry & mask) as usize;
+        let outer = (entry >> self.inner_bits) as usize;
+        Ok((outer, inner))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_u16(data: &mut Vec<u8>, value: u16) {
+        data.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn push_i16(data: &mut Vec<u8>, value: i16) {
+        data.extend_from_slice(&value.to_be_bytes());
+    }
+
+    #[test]
+    fn region_scalars_cover_linear_intermediate_and_zero_peak_regions() {
+        assert!((region_scalar(&[0.5], &[0.0], &[1.0], &[1.0]) - 0.5).abs() < 1e-6);
+        assert!((region_scalar(&[-0.5], &[-1.0], &[-1.0], &[0.0]) - 0.5).abs() < 1e-6);
+        assert!((region_scalar(&[0.8], &[0.2], &[0.6], &[1.0]) - 0.5).abs() < 1e-6);
+        assert_eq!(region_scalar(&[0.9], &[0.0], &[0.0], &[1.0]), 1.0);
+        assert_eq!(region_scalar(&[0.9], &[0.0], &[0.5], &[0.7]), 0.0);
+        assert_eq!(region_scalar(&[0.5], &[0.8], &[0.2], &[1.0]), 1.0);
+    }
+
+    #[test]
+    fn inferred_deltas_match_clamping_and_interpolation_rules() {
+        assert_eq!(infer_delta(0.0, 0.0, 0.0, 3.0, 3.0), 3.0);
+        assert_eq!(infer_delta(0.0, 0.0, 0.0, 3.0, 4.0), 0.0);
+        assert_eq!(infer_delta(10.0, 20.0, 5.0, 1.0, 2.0), 1.0);
+        assert_eq!(infer_delta(10.0, 20.0, 25.0, 1.0, 2.0), 2.0);
+        assert!((infer_delta(10.0, 20.0, 15.0, 2.0, 6.0) - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn packed_points_and_deltas_follow_the_opentype_encoding() {
+        let points = [2_u8, 1, 0, 0];
+        let mut cursor = Cursor::new(&points);
+        assert_eq!(
+            read_packed_points(&mut cursor, points.len(), 8).unwrap(),
+            Some(vec![0, 0])
+        );
+        let all = [0_u8];
+        let mut cursor = Cursor::new(&all);
+        assert_eq!(read_packed_points(&mut cursor, all.len(), 8).unwrap(), None);
+
+        let packed = [
+            0x03, 0x0a, 0x97, 0x00, 0xc6, 0x87, 0x41, 0x10, 0x22, 0xfb, 0x34,
+        ];
+        let mut cursor = Cursor::new(&packed);
+        let mut values = Vec::new();
+        read_packed_deltas(&mut cursor, packed.len(), 14, &mut values).unwrap();
+        assert_eq!(
+            values,
+            vec![
+                10.0, -105.0, 0.0, -58.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4130.0, -1228.0
+            ]
+        );
+        assert!(
+            read_packed_deltas(&mut Cursor::new(&packed), packed.len(), 15, &mut Vec::new())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn avar_maps_intermediate_normalized_coordinates() {
+        let mut table = Vec::new();
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 5);
+        for (from, to) in [
+            (-1.0, -1.0),
+            (-0.5, -0.25),
+            (0.0, 0.0),
+            (0.5, 0.75),
+            (1.0, 1.0),
+        ] {
+            push_i16(&mut table, (from * 16384.0) as i16);
+            push_i16(&mut table, (to * 16384.0) as i16);
+        }
+        let avar = Avar::parse(&table, 1).unwrap();
+        assert!((avar.map(0, 0.25) - 0.375).abs() < 1e-6);
+        assert!((avar.map(0, -0.25) + 0.125).abs() < 1e-6);
+        assert_eq!(avar.map(0, -1.0), -1.0);
+        assert_eq!(avar.map(0, 1.0), 1.0);
+        let mut wrong_version = table.clone();
+        wrong_version[1] = 2;
+        assert!(Avar::parse(&wrong_version, 1).is_err());
+        let mut missing_zero = table;
+        missing_zero[21] = 1;
+        assert!(Avar::parse(&missing_zero, 1).is_err());
+    }
+
+    #[test]
+    fn gvar_applies_embedded_peak_intermediate_private_points_and_packed_deltas() {
+        let mut table = Vec::new();
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 0);
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 0);
+        table.extend_from_slice(&28_u32.to_be_bytes());
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 1);
+        table.extend_from_slice(&28_u32.to_be_bytes());
+        table.extend_from_slice(&0_u32.to_be_bytes());
+        table.extend_from_slice(&22_u32.to_be_bytes());
+        push_u16(&mut table, 1);
+        push_u16(&mut table, 14);
+        push_u16(&mut table, 8);
+        push_u16(&mut table, 0xe000);
+        push_i16(&mut table, 0x2000);
+        push_i16(&mut table, 0x1000);
+        push_i16(&mut table, 0x3000);
+        table.push(0);
+        table.extend_from_slice(&[0x04, 10, 0, 0, 0, 0, 0x84]);
+        let gvar = Gvar::parse(&table, 1, 1).unwrap();
+        let input = GlyphVariation {
+            glyph_id: 0,
+            points: 1,
+            composite: false,
+            base_x: &[0.0],
+            base_y: &[0.0],
+            contours: &[],
+        };
+        let at_peak = gvar.glyph_deltas(&[0.5], &input).unwrap().unwrap();
+        assert_eq!(at_peak.x[0], 10.0);
+        assert_eq!(at_peak.y[0], 0.0);
+        assert_eq!(at_peak.x.len(), 5);
+        let halfway = gvar.glyph_deltas(&[0.375], &input).unwrap().unwrap();
+        assert!((halfway.x[0] - 5.0).abs() < 1e-6);
+        let outside = gvar.glyph_deltas(&[0.0], &input).unwrap().unwrap();
+        assert_eq!(outside.x[0], 0.0);
+    }
+
+    #[test]
+    fn hvar_delta_set_index_map_reads_packed_entries_and_clamps() {
+        let table = [0, 0x13, 0, 2, 0x00, 0x21, 0x00, 0x12];
+        let map = DeltaSetIndexMap::parse(&table).unwrap();
+        assert_eq!(map.lookup(0).unwrap(), (2, 1));
+        assert_eq!(map.lookup(1).unwrap(), (1, 2));
+        assert_eq!(map.lookup(99).unwrap(), (1, 2));
+        assert!(DeltaSetIndexMap::parse(&[1, 0, 0, 1, 0]).is_err());
+        assert!(DeltaSetIndexMap::parse(&[0, 0x40, 0, 1, 0]).is_err());
+    }
+}

@@ -1,4 +1,4 @@
-use latech_core::{BUNDLED_FONT, Font, RasterOptions, SourceMap, encode_png_rgba};
+use latech_core::{BUNDLED_FONT, RasterOptions, SourceMap, encode_png_rgba};
 use std::{error::Error, ffi::OsString, path::PathBuf, process::ExitCode};
 
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
@@ -12,13 +12,27 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
     let mut output = PathBuf::from("glyph.png");
     let mut input = None;
     let mut options = RasterOptions::default();
+    let mut instance = None;
+    let mut variations = Vec::new();
     let (mut output_seen, mut size_seen) = (false, false);
     while let Some(option) = args.next() {
         match option.to_str() {
             Some("--font") if input.is_none() => input = Some(PathBuf::from(args.next().ok_or("--font expects a .ttf or .otf path")?)),
             Some("--size") if !size_seen => { options.pixels_per_em = args.next().ok_or("missing glyph size")?.to_str().ok_or("glyph size is not UTF-8")?.parse()?; size_seen = true; },
+            Some("--variation") => variations.push(super::font_input::parse_variation(
+                &args.next().ok_or("--variation expects <axis>=<value>")?,
+            )?),
+            Some("--instance") if instance.is_none() => {
+                instance = Some(
+                    args.next()
+                        .ok_or("--instance expects a named variation instance")?
+                        .to_str()
+                        .ok_or("instance name is not UTF-8")?
+                        .to_owned(),
+                );
+            }
             Some("-o") if !output_seen => { output = PathBuf::from(args.next().ok_or("missing glyph output path")?); output_seen = true; },
-            _ => return Err("glyph accepts --font <font.ttf|font.otf>, --size <pixels-per-em>, and -o <output.png|output.svg>, each once".into()),
+            _ => return Err("glyph accepts --font <font.ttf|font.otf>, --size <pixels-per-em>, --variation <axis>=<value>, --instance <name>, and -o <output.png|output.svg>, each once (--variation is repeatable)".into()),
         }
     }
     if !options.pixels_per_em.is_finite() || !(0.25..=4096.0).contains(&options.pixels_per_em) {
@@ -41,10 +55,12 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, 
         input.record(&mut map);
     }
     latech_host::validate_outputs(&map, Some(&output))?;
-    let font = Font::parse(
+    let font = super::font_input::parse_font(
         input
             .as_ref()
             .map_or(BUNDLED_FONT, |input| input.data.as_slice()),
+        instance.as_deref(),
+        &variations,
     )?;
     let glyph = font
         .glyph(character)

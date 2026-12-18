@@ -475,9 +475,10 @@ renderer selector exposes vector and native pixel paths with accessible MathML.
 
 ## Supplied fonts
 
-Upload a static TrueType (`glyf`) or OpenType CFF1 font once, then pass its handle
-as `font` to `compilePdf`, `renderMath`, `renderToString`, `render`,
-`rasterizeGlyph`, or `rasterizeMath`. Omit `font` to use bundled Libertinus.
+Upload a TrueType (`glyf`, static or variable at its default instance) or
+OpenType CFF1 font once, then pass its handle as `font` to `compilePdf`,
+`renderMath`, `renderToString`, `render`, `rasterizeGlyph`, or
+`rasterizeMath`. Omit `font` to use bundled Libertinus.
 Each engine rejects disposed handles and handles from other engines.
 `compilePdf` uses one face for document layout and PDF embedding.
 
@@ -510,8 +511,8 @@ keeps ownership safe without leaks or self-referential allocations; it does
 not promise cached parse setup or a rendering speedup. Glyph contours retain
 the existing per-expression reuse. Coverage and embedding-permission checks
 are the same as the native `Font` API: unsupported/missing glyphs and malformed
-outlines fail explicitly. CFF2, variable fonts, shaping, hint execution, and
-OpenType MATH typography remain unsupported.
+outlines fail explicitly. CFF2, variable-font axis selection, shaping, hint
+execution, and OpenType MATH typography remain unsupported.
 
 Direct ABI 1 consumers can detect the optional extension with
 `latech_font_abi_version() === 1`. Call `latech_font_begin(length)`, copy the raw

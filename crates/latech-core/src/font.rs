@@ -1,9 +1,13 @@
-//! Bounds-checked static OpenType metrics and TrueType/CFF1 outlines. No shaping.
+//! Bounds-checked OpenType metrics, TrueType/CFF1 outlines and bounded
+//! TrueType variation instancing. No shaping.
 
 use std::{ops::Range, sync::OnceLock};
 
 use crate::cff::Cff;
 use crate::font_math::{MathTable, MathTableError};
+use crate::variation::{
+    GlyphDeltas, GlyphVariation, VariationAxis, VariationData, VariationInstance,
+};
 
 /// Character identifiers used by an embedded CFF1 font, independently of its
 /// OpenType Unicode cmap. Name-keyed CFF uses glyph indices as PDF CIDs.
@@ -71,11 +75,14 @@ pub struct Font<'a> {
     angle: f32,
     name: String,
     ascii: [Glyph; 128],
+    variation: Option<VariationData<'a>>,
+    variation_coordinates: Vec<f32>,
+    variation_normalized: Vec<f32>,
     math: OnceLock<Result<Option<Range<usize>>, MathTableError>>,
     kern: OnceLock<Option<crate::shaping::KernData>>,
 }
 
-pub(super) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
+pub(crate) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
         data.get(offset..offset.checked_add(2)?)?.try_into().ok()?,
     ))
@@ -87,7 +94,10 @@ fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
-fn optional_table_range(data: &[u8], tag: &[u8; 4]) -> Result<Option<Range<usize>>, &'static str> {
+pub(crate) fn optional_table_range(
+    data: &[u8],
+    tag: &[u8; 4],
+) -> Result<Option<Range<usize>>, &'static str> {
     let count = u16_at(data, 4).ok_or("truncated TrueType directory")? as usize;
     let directory = data
         .get(12..12 + 16 * count)
@@ -112,7 +122,7 @@ fn optional_table_range(data: &[u8], tag: &[u8; 4]) -> Result<Option<Range<usize
     Ok(found)
 }
 
-fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], String> {
+pub(crate) fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], String> {
     optional_table_range(data, tag)?
         .map(|range| &data[range])
         .ok_or_else(|| format!("missing TrueType {} table", String::from_utf8_lossy(tag)))
@@ -350,22 +360,32 @@ fn resolve_advance(
     Ok(())
 }
 
+enum VariationRequest<'a> {
+    Named(&'a str),
+    Axes(&'a [(&'a str, f32)]),
+}
+
 impl<'a> Font<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, String> {
+        Self::parse_with_request(data, None)
+    }
+
+    fn parse_with_request(
+        data: &'a [u8],
+        request: Option<VariationRequest<'_>>,
+    ) -> Result<Self, String> {
         let cff_format = match u32_at(data, 0) {
             Some(0x00010000) => false,
             Some(0x4f54544f) => true,
             _ => {
-                return Err(
-                    "only static TrueType glyf or OpenType CFF1 fonts are supported".into(),
-                );
+                return Err("only TrueType glyf or OpenType CFF1 fonts are supported".into());
             }
         };
-        if table(data, b"fvar").is_ok() {
-            return Err("variable fonts are unsupported".into());
-        }
         if cff_format && table(data, b"CFF2").is_ok() {
             return Err("OpenType CFF2 fonts are unsupported".into());
+        }
+        if cff_format && optional_table_range(data, b"fvar")?.is_some() {
+            return Err("variable OpenType CFF fonts are unsupported".into());
         }
         let glyf = if cff_format {
             &[][..]
@@ -465,6 +485,30 @@ impl<'a> Font<'a> {
         };
         let post = table(data, b"post")?;
         let angle = u32_at(post, 4).ok_or("truncated italic angle")? as i32 as f32 / 65536.0;
+        let variation = VariationData::parse(data, glyph_count)?;
+        let (variation_coordinates, variation_normalized) = match &variation {
+            Some(variation) => {
+                let coordinates = match request {
+                    None => variation.default_coordinates(),
+                    Some(VariationRequest::Named(name)) => variation.named_instance(name)?,
+                    Some(VariationRequest::Axes(axes)) => variation.resolve_axes(axes)?,
+                };
+                let normalized = variation.normalize(&coordinates);
+                if !VariationData::is_default_normalized(&normalized) && !variation.has_hvar() {
+                    return Err(
+                        "variable TrueType font without HVAR cannot select a non-default instance"
+                            .into(),
+                    );
+                }
+                (coordinates, normalized)
+            }
+            None => {
+                if request.is_some() {
+                    return Err("font is not a variable font".into());
+                }
+                (Vec::new(), Vec::new())
+            }
+        };
         let mut font = Self {
             data,
             cmap: cmap(table(data, b"cmap")?, glyph_count)?,
@@ -493,6 +537,9 @@ impl<'a> Font<'a> {
             angle,
             name: postscript_name(table(data, b"name")?)?,
             ascii: [Glyph::default(); 128],
+            variation,
+            variation_coordinates,
+            variation_normalized,
             math: OnceLock::new(),
             kern: OnceLock::new(),
         };
@@ -532,6 +579,18 @@ impl<'a> Font<'a> {
         if self.cff.is_some() {
             self.advances = advances;
             return Ok(());
+        }
+        if let Some(variation) = &self.variation
+            && !VariationData::is_default_normalized(&self.variation_normalized)
+        {
+            let deltas = variation.advance_deltas(&self.variation_normalized, self.glyph_count)?;
+            for (advance, delta) in advances.iter_mut().zip(deltas) {
+                let varied = (f64::from(*advance) + f64::from(delta)).round();
+                if !varied.is_finite() || !(0.0..=65535.0).contains(&varied) {
+                    return Err("variable advance width outside OpenType range".into());
+                }
+                *advance = varied as u16;
+            }
         }
         let mut inherited = Vec::with_capacity(count);
         for id in 0..self.glyph_count {
@@ -771,5 +830,63 @@ impl<'a> Font<'a> {
     }
     pub fn postscript_name(&self) -> &str {
         &self.name
+    }
+
+    pub fn is_variable(&self) -> bool {
+        self.variation.is_some()
+    }
+
+    pub fn variation_axes(&self) -> &[VariationAxis] {
+        self.variation.as_ref().map_or(&[], VariationData::axes)
+    }
+
+    pub fn named_instances(&self) -> &[VariationInstance] {
+        self.variation
+            .as_ref()
+            .map_or(&[], VariationData::instances)
+    }
+
+    pub fn variation_coordinates(&self) -> &[f32] {
+        &self.variation_coordinates
+    }
+
+    pub fn normalized_variation(&self) -> &[f32] {
+        &self.variation_normalized
+    }
+
+    /// Select a design-space location by user-scale axis coordinates.
+    /// Unspecified axes keep their defaults; out-of-range values are clamped.
+    pub fn with_variation(&self, location: &[(&str, f32)]) -> Result<Self, String> {
+        Self::parse_with_request(self.data, Some(VariationRequest::Axes(location)))
+    }
+
+    /// Select a named `fvar` instance by subfamily or PostScript name.
+    pub fn with_named_instance(&self, name: &str) -> Result<Self, String> {
+        Self::parse_with_request(self.data, Some(VariationRequest::Named(name)))
+    }
+
+    pub(crate) fn variation_deltas(
+        &self,
+        glyph_id: u16,
+        points: usize,
+        composite: bool,
+        base_x: &[f32],
+        base_y: &[f32],
+        contours: &[Range<usize>],
+    ) -> Result<Option<GlyphDeltas>, String> {
+        let Some(variation) = &self.variation else {
+            return Ok(None);
+        };
+        variation.glyph_deltas(
+            &self.variation_normalized,
+            &GlyphVariation {
+                glyph_id,
+                points,
+                composite,
+                base_x,
+                base_y,
+                contours,
+            },
+        )
     }
 }

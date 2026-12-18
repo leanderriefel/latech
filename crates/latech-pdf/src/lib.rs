@@ -341,7 +341,7 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
         cff::write_font(&mut pdf, font, &codes.positioned)?;
     } else {
         let embedded =
-            truetype::Program::for_document(font, codes.positioned.keys().map(|key| key.glyph_id));
+            truetype::Program::for_document(font, codes.positioned.keys().map(|key| key.glyph_id))?;
         let name = pdf_name(embedded.name());
         let mut type0 = Vec::new();
         put!(
@@ -369,7 +369,7 @@ pub fn render(document: &Document<'_>, font: &Font<'_>) -> Result<Vec<u8>, Strin
         cidfont.extend_from_slice(b" ] >>\n");
         pdf.object(4, &cidfont);
 
-        let bbox = font.bbox();
+        let bbox = embedded.bbox().unwrap_or_else(|| font.bbox());
         let scaled = |value: i16| f64::from(value) * 1000.0 / f64::from(units);
         let italic = font.italic_angle();
         if !italic.is_finite() {

@@ -1,9 +1,11 @@
 # Native OpenType CFF1 outlines and PDF fonts
 
-`Font::parse` accepts static TrueType `glyf` faces and static OpenType `OTTO`
-faces containing CFF version 1.0 Type 2 charstrings. Both use the same Unicode
-lookup, metric, exact outline, SVG and native unhinted RGBA APIs. The reader,
-interpreter, coverage renderer and PNG encoder use Rust's standard library.
+`Font::parse` accepts TrueType `glyf` faces (including the bounded variable-font
+profile in [SOURCE-PDF.md](SOURCE-PDF.md#variable-truetype-fonts)) and static
+OpenType `OTTO` faces containing CFF version 1.0 Type 2 charstrings. Both use
+the same Unicode lookup, metric, exact outline, SVG and native unhinted RGBA
+APIs. The reader, interpreter, coverage renderer and PNG encoder use Rust's
+standard library.
 
 ```powershell
 cargo build -p latech-cli --locked
@@ -60,12 +62,13 @@ Limits include 64 MiB of CFF data, 262,144 cumulative INDEX entries, 48 operands
 Malformed or unsupported execution reports an error. Parsing is lazy and does
 not establish that every unused charstring will execute successfully.
 
-CFF2 and variable fonts, per-FD FontMatrix, synthetic/multiple-master programs,
-PaintType stroking and the Type 2 random operator remain explicit rejections.
-Hints are consumed without grid fitting. The article layout applies horizontal
-GPOS `kern` PairPos adjustments (including PairPos format 1); GSUB, mark
-attachment, bidi, variation selectors, the remaining GPOS features and OpenType
-MATH typography are separate work. See [article text](ARTICLE.md#documents-and-text).
+CFF2 and variable CFF fonts, per-FD FontMatrix, synthetic/multiple-master
+programs, PaintType stroking and the Type 2 random operator remain explicit
+rejections. Variable TrueType instancing is separate from this CFF reader. Hints
+are consumed without grid fitting. The article layout applies horizontal GPOS
+`kern` PairPos adjustments (including PairPos format 1); GSUB, mark attachment,
+bidi, variation selectors, the remaining GPOS features and OpenType MATH
+typography are separate work. See [article text](ARTICLE.md#documents-and-text).
 
 ## PDF embedding
 
