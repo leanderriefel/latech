@@ -72,6 +72,7 @@ pub struct Font<'a> {
     name: String,
     ascii: [Glyph; 128],
     math: OnceLock<Result<Option<Range<usize>>, MathTableError>>,
+    kern: OnceLock<Option<crate::shaping::KernData>>,
 }
 
 pub(super) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
@@ -493,6 +494,7 @@ impl<'a> Font<'a> {
             name: postscript_name(table(data, b"name")?)?,
             ascii: [Glyph::default(); 128],
             math: OnceLock::new(),
+            kern: OnceLock::new(),
         };
         font.cache_advances()?;
         for code in 0..128 {
@@ -711,6 +713,19 @@ impl<'a> Font<'a> {
         };
         let bearing = u16_at(self.metrics, bearing_offset).ok_or("truncated glyph bearing")? as i16;
         Ok((advance, bearing))
+    }
+
+    pub(crate) fn table_bytes(&self, tag: &[u8; 4]) -> Option<&'a [u8]> {
+        optional_table_range(self.data, tag)
+            .ok()
+            .flatten()
+            .map(|range| &self.data[range])
+    }
+
+    pub(crate) fn kern_data(&self) -> Option<&crate::shaping::KernData> {
+        self.kern
+            .get_or_init(|| crate::shaping::parse_kern(self))
+            .as_ref()
     }
 
     pub(crate) fn glyph_vertical_metrics(&self, id: u16) -> Result<Option<(u16, i16)>, String> {

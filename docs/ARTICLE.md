@@ -59,8 +59,22 @@ glyphs and are rejected when painting is requested.
   `---`, two backticks, and two apostrophes become en/em dashes and double quotes.
 - Text is accepted when the embedded font contains its glyph, except control
   characters, U+0300–036F combining marks, and U+0590–08FF text requiring missing
-  shaping support. Use precomposed accents. This is a glyph renderer, not a Unicode
-  shaper; unsupported glyphs and combining sequences fail explicitly.
+  shaping support. Use precomposed accents. Unsupported glyphs and combining
+  sequences fail explicitly.
+- Horizontal article layout applies OpenType GPOS `kern` pair positioning for
+  the default language system of the first strong script in each space-delimited
+  word. PairPos format 1 and format 2 subtables adjust horizontal `xPlacement`
+  and `xAdvance` in font design units. Those adjustments affect line-breaking
+  widths, table column widths and PDF glyph positions; the bundled Libertinus
+  Serif face kerns Latin, Greek and Cyrillic text, and the supplied CFF1 fixture
+  kerns Latin text.
+- Pair shaping uses the font's existing glyph IDs and runs only within one
+  style and between spaces. It does not apply GSUB substitutions or ligatures,
+  mark attachment or `mkmk`, language-specific LangSys records, device-table
+  adjustments, vertical values, bidi reordering, Arabic joining forms or
+  combining marks. Lookups with nonzero flags, unsupported lookup types and
+  malformed GPOS data are ignored. Text in scripts without a supported `kern`
+  feature, including the bundled face's Hebrew coverage, keeps plain advances.
 - `\textbf`, `\textit`, `\emph`, `\textrm`, `\textnormal` take braced inline
   arguments. Nested emphasis toggles italic. Declarations `\bfseries`, `\itshape`,
   `\normalfont`, `\normalsize`, `\tiny`, `\small`, `\large`, `\Large`, `\huge` are scoped.

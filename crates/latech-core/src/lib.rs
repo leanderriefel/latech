@@ -23,6 +23,7 @@ mod project;
 mod raster;
 mod raster_jpeg;
 mod raster_png;
+mod shaping;
 mod source;
 mod source_text;
 mod syntax;

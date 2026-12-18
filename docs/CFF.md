@@ -62,8 +62,10 @@ not establish that every unused charstring will execute successfully.
 
 CFF2 and variable fonts, per-FD FontMatrix, synthetic/multiple-master programs,
 PaintType stroking and the Type 2 random operator remain explicit rejections.
-Hints are consumed without grid fitting. General shaping, bidi, variation
-selectors, GSUB/GPOS and OpenType MATH typography are separate work.
+Hints are consumed without grid fitting. The article layout applies horizontal
+GPOS `kern` PairPos adjustments (including PairPos format 1); GSUB, mark
+attachment, bidi, variation selectors, the remaining GPOS features and OpenType
+MATH typography are separate work. See [article text](ARTICLE.md#documents-and-text).
 
 ## PDF embedding
 
@@ -114,7 +116,8 @@ each reader's hinting and antialiasing and need not equal unhinted path pixels.
 
 The WASM glyph/math adapter can reuse explicitly loaded static-font handles;
 see [the browser package](../packages/latech-math/README.md). PDF font embedding
-does not add general shaping, bidi or OpenType MATH typography.
+does not add GSUB, mark attachment, bidi or OpenType MATH typography; article
+layout supplies the limited GPOS pair kerning described above.
 
 The unchanged, licensed Latin Modern fixture and original interpreter controls
 run locally through ignored manual harnesses; the existing workspace tests are

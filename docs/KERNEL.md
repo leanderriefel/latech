@@ -896,7 +896,9 @@ numbers change sides and the math itself stays left-to-right. The engine
 measures the visible end of each run without copying the line. Shipout
 resolves the runs before placing glyphs, rules, leaders and specials and
 executing deferred writes. This requires explicit direction controls.
-Automatic Unicode bidi resolution and contextual shaping remain open.
+Automatic Unicode bidi resolution and contextual shaping remain open in the
+source TeX engine. The separate native article profile applies only horizontal
+GPOS `kern` pair positioning; see [article text](ARTICLE.md#documents-and-text).
 
 The native clock defaults to UTC. A provider can supply a validated `JobClock`;
 the TypeScript wrapper supplies local wall-clock fields once per compile, and

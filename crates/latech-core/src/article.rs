@@ -95,8 +95,59 @@ fn style_at(content: &Content, offset: usize) -> Style {
         .filter(|run| run.range.start <= offset)
         .map_or_else(Style::default, |run| run.style)
 }
+struct PlacedGlyph {
+    byte_start: usize,
+    byte_len: usize,
+    x: f32,
+}
+
+struct TextLayout {
+    glyphs: Vec<PlacedGlyph>,
+    width: f32,
+    adjusted: bool,
+}
+
+fn text_chunk_end(content: &Content, start: usize, limit: usize, style: Style) -> usize {
+    let mut cursor = start;
+    while cursor < limit {
+        if content.math.iter().any(|math| math.range.start == cursor)
+            || style_at(content, cursor) != style
+        {
+            break;
+        }
+        let character = content.text[cursor..]
+            .chars()
+            .next()
+            .expect("character exists");
+        cursor += character.len_utf8();
+    }
+    cursor
+}
+
+fn layout_text(text: &str, style: Style, size: f32, font: &Font<'_>) -> TextLayout {
+    let shaped = font.shape_text(text);
+    debug_assert_eq!(shaped.glyphs.len(), text.chars().count());
+    let scale = size * style.scale / f32::from(font.units_per_em());
+    let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+    let mut pen = 0_i64;
+    for ((offset, character), shaped_glyph) in text.char_indices().zip(shaped.glyphs.iter()) {
+        glyphs.push(PlacedGlyph {
+            byte_start: offset,
+            byte_len: character.len_utf8(),
+            x: (pen + shaped_glyph.x_offset) as f32 * scale,
+        });
+        pen += shaped_glyph.advance;
+    }
+    debug_assert_eq!(pen, shaped.width);
+    TextLayout {
+        glyphs,
+        width: shaped.width as f32 * scale,
+        adjusted: shaped.adjusted,
+    }
+}
+
 fn width(content: &Content, range: Span, size: f32, font: &Font<'_>) -> f32 {
-    if content.math.is_empty() && content.styles.len() <= 1 {
+    if content.math.is_empty() && content.styles.len() <= 1 && !font.has_pair_kerning() {
         let scale = content.styles.first().map_or(1.0, |run| run.style.scale);
         let units: u64 = content.text[range.start..range.end]
             .chars()
@@ -118,15 +169,9 @@ fn width(content: &Content, range: Span, size: f32, font: &Font<'_>) -> f32 {
             continue;
         }
         let style = style_at(content, cursor);
-        let c = content.text[cursor..]
-            .chars()
-            .next()
-            .expect("character exists");
-        x += f32::from(font.glyph(c).expect("frontend validated glyph").advance)
-            * size
-            * style.scale
-            / f32::from(font.units_per_em());
-        cursor += c.len_utf8();
+        let end = text_chunk_end(content, cursor, range.end, style);
+        x += layout_text(&content.text[cursor..end], style, size, font).width;
+        cursor = end;
     }
     x
 }
@@ -158,11 +203,9 @@ fn display_line(
         height: size * 0.9,
         depth: size * 0.25,
     };
-    if plain {
-        return line;
-    }
     let mut cursor = range.start;
     let mut pen = 0.0;
+    let mut adjusted = false;
     while cursor < range.end {
         let math_index = content
             .math
@@ -204,43 +247,66 @@ fn display_line(
         }
         let style = style_at(content, cursor);
         let start = cursor;
-        let run_x = pen;
-        while cursor < range.end {
-            if content.math.iter().any(|m| m.range.start == cursor)
-                || style_at(content, cursor) != style
-            {
-                break;
+        let end = text_chunk_end(content, cursor, range.end, style);
+        let chunk = &content.text[start..end];
+        let layout = layout_text(chunk, style, size, font);
+        let run_size = size * style.scale;
+        if layout.adjusted {
+            adjusted = true;
+            let mut spaces_before = 0_usize;
+            for (placed, character) in layout.glyphs.iter().zip(chunk.chars()) {
+                let run_start = start + placed.byte_start;
+                line.runs.push(TextRun {
+                    glyph_id: None,
+                    range: Span {
+                        start: run_start - range.start,
+                        end: run_start + placed.byte_len - range.start,
+                    },
+                    x: pen + placed.x + spaces_before as f32 * extra,
+                    y: 0.0,
+                    size: run_size,
+                    bold: style.bold,
+                    italic: style.italic,
+                    x_scale: 1.0,
+                    y_scale: 1.0,
+                    color: None,
+                });
+                if character == ' ' {
+                    spaces_before += 1;
+                }
             }
-            let c = content.text[cursor..]
-                .chars()
-                .next()
-                .expect("character exists");
-            pen += f32::from(font.glyph(c).expect("frontend validated glyph").advance)
-                * size
-                * style.scale
-                / f32::from(font.units_per_em());
-            if c == ' ' {
-                pen += extra;
-            }
-            cursor += c.len_utf8();
+            pen += layout.width + spaces_before as f32 * extra;
+        } else {
+            let run_x = pen;
+            let spaces = chunk.chars().filter(|&character| character == ' ').count();
+            pen += layout.width + spaces as f32 * extra;
+            line.runs.push(TextRun {
+                glyph_id: None,
+                range: Span {
+                    start: start - range.start,
+                    end: end - range.start,
+                },
+                x: run_x,
+                y: 0.0,
+                size: run_size,
+                bold: style.bold,
+                italic: style.italic,
+                x_scale: 1.0,
+                y_scale: 1.0,
+                color: None,
+            });
         }
-        line.runs.push(TextRun {
-            glyph_id: None,
-            range: Span {
-                start: start - range.start,
-                end: cursor - range.start,
-            },
-            x: run_x,
-            y: 0.0,
-            size: size * style.scale,
-            bold: style.bold,
-            italic: style.italic,
-            x_scale: 1.0,
-            y_scale: 1.0,
-            color: None,
-        });
-        line.height = line.height.max(size * style.scale * 0.9);
-        line.depth = line.depth.max(size * style.scale * 0.25);
+        line.height = line.height.max(run_size * 0.9);
+        line.depth = line.depth.max(run_size * 0.25);
+        cursor = end;
+    }
+    if plain {
+        if adjusted {
+            line.positioned = true;
+        } else {
+            line.positioned = false;
+            line.runs.clear();
+        }
     }
     line
 }
