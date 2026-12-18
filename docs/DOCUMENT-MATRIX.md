@@ -134,11 +134,12 @@ link, font and render observation stays identical.
 
 ## Current coverage and limits
 
-The tracked manifest contains 30 cases:
+The tracked manifest contains 35 cases:
 
-- 8 real documents from `examples/`: a multi-file research article, microtype
+- 13 real documents from `examples/`: a multi-file research article, microtype
   note, REVTeX paper, Elsevier preprint, ACM paper, PGFPlots article, Beamer
-  deck and standalone TikZ graph.
+  deck, standalone TikZ graph, source-latex main, footnotes, alignments, 13-page
+  book and itemize examples.
 - 6 installed base classes: `article`, `report`, `book`, `letter`, `proc` and
   `minimal`.
 - 9 package families: AMS math and symbols, `array`, Babel English, Booktabs

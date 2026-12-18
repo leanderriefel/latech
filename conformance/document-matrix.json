@@ -182,6 +182,98 @@
       "reference": {"engine": "pdflatex", "passes": 2}
     },
     {
+      "id": "source-main",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/main.tex",
+      "workspace": "examples/source-latex",
+      "description": "Source-latex article with inline math and a numbered display.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "This paragraph is executed by the installed LaTeX kernel",
+          "a + b = c"
+        ],
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "source-footnotes",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/footnotes.tex",
+      "workspace": "examples/source-latex",
+      "description": "Article with two footnotes, inline math and a numbered display.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "This paragraph has a footnote",
+          "The next paragraph has another note"
+        ],
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "source-alignments",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/alignments.tex",
+      "workspace": "examples/source-latex",
+      "description": "Two-page article with tabular spans, stored boxes, arrays and a footnote.",
+      "expect": {
+        "exit": 0,
+        "pages": 2,
+        "text": [
+          "Native source alignments",
+          "Stored boxes and mathematical arrays"
+        ],
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "source-book",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/book.tex",
+      "workspace": "examples/source-latex",
+      "description": "Thirteen-page book example with front matter, contents, chapters and references.",
+      "expect": {
+        "exit": 0,
+        "pages": 13,
+        "text": [
+          "The Field Notebook",
+          "Observations",
+          "Interpretation"
+        ],
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
+      "id": "source-itemize",
+      "group": "real-document",
+      "profile": "build",
+      "path": "examples/source-latex/itemize.tex",
+      "workspace": "examples/source-latex",
+      "description": "Article with a two-item list and inline math.",
+      "expect": {
+        "exit": 0,
+        "pages": 1,
+        "text": [
+          "First item.",
+          "Second with inline",
+          "After the list."
+        ],
+        "fonts_embedded": true
+      },
+      "reference": {"engine": "pdflatex", "passes": 2}
+    },
+    {
       "id": "class-article",
       "group": "base-class",
       "profile": "build",
