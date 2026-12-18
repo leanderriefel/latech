@@ -454,7 +454,9 @@ The headless transcript retains the listing, and the editor keeps shipout
 traces out of its warning diagnostics.
 Source jobs also record successful physical `\input` opens and closes in the
 ordered transcript. Paths inside the job directory appear relative to its main
-input. Batch mode retains the entries as log output.
+input. Batch mode retains the entries as log output. Batch mode also routes
+recovered errors, `\show`/`\showthe` context, `\showlists` notices and runaway
+previews to log output; nonstop and scroll mode restore terminal output.
 Opted-in execution continues in nonstop, scroll, or batch mode after a
 well-formed `\errmessage` or an out-of-range value for `\mathchar`,
 `\mathchardef`, or `\font ... scaled`. The engine reports the bad value and
@@ -580,7 +582,8 @@ If its TFM file is missing or malformed, the definition selects nullfont. The
 live interaction value controls each error, so `\errorstopmode` restores immediate failure.
 Reports include live input context and help.
 `\errmessage` prints the expanded message and uses `\errhelp` when set.
-The CLI includes the transcript in stderr diagnostics, including in batch mode.
+The CLI includes the transcript in stderr diagnostics, including in batch mode;
+log-only reports retain the `(log)` channel marker.
 Terminal output and log-only writes retain their execution order and source
 locations. Each job allows 4,096 log-only writes. Document jobs apply the
 256-message count to structured warnings and informational diagnostics. All

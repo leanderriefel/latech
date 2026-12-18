@@ -251,6 +251,16 @@ notices matched in order, including a rejected oversized page. TeX82 reports
 the opening and closing brackets around the error. Long progress messages
 can wrap at different columns. Allocator statistics still differ.
 
+Batch mode now routes recovered errors, `\show`/`\showthe` context,
+`\showlists` notices and runaway previews to log output only, and
+nonstop or scroll mode restores terminal output. Under the exact upstream
+filters, the TRIP terminal transcript fell from 2,058 to 99 lines, leaving 49
+extra and 33 missing normalized lines. The e-TRIP terminal transcript fell from
+1,393 to 34 lines, leaving 8 extra and 18 missing normalized lines (raw: 8
+extra and 19 missing). Remaining terminal differences include startup
+banners, terminal help-line suppression, error-context widths and allocator
+notices.
+
 The serialized DVI matched TeX Live on the ten counters for each of 16 pages,
 four font definitions, magnification and maximum page extents. All 173 glyphs,
 22 rules and two special payloads matched in order and at the same scaled-point

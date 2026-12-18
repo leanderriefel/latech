@@ -343,7 +343,11 @@ impl TexEngine<'_> {
             self.diagnostic_byte_print(),
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
-        self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))
+        if self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8 {
+            self.queue_log_diagnostic(origin, format!("TeX diagnostic (log): {text}"))
+        } else {
+            self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))
+        }
     }
 
     /// Intentional TeX diagnostic reports and errors that continued
@@ -2661,9 +2665,13 @@ impl TexEngine<'_> {
         }
         self.charge_printed_diagnostic(text.len(), origin)?;
 
-        let mut diagnostic = self
-            .source_map
-            .error(origin, format!("TeX diagnostic: {text}"));
+        let label =
+            if self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8 {
+                "TeX diagnostic (log)"
+            } else {
+                "TeX diagnostic"
+            };
+        let mut diagnostic = self.source_map.error(origin, format!("{label}: {text}"));
         if let Some(origin) = help_origin {
             self.attach_error_help_note(
                 &mut diagnostic,
@@ -2769,7 +2777,11 @@ impl TexEngine<'_> {
             |offset| offset >= meaning_end || Some(offset) == meaning_break,
         );
         self.charge_printed_diagnostic(text.len(), origin)?;
-        self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))?;
+        if self.runtime.format_interaction_mode() == crate::TexInteractionMode::Batch as u8 {
+            self.queue_log_diagnostic(origin, format!("TeX diagnostic (log): {text}"))?;
+        } else {
+            self.queue_terminal_output(origin, format!("TeX diagnostic: {text}"))?;
+        }
         self.diagnostic_reports += 1;
         Ok(())
     }
@@ -2803,7 +2815,11 @@ impl TexEngine<'_> {
         if log_only {
             self.queue_log_write(origin, format!("TeX diagnostic (log): {body}"))?;
         }
-        self.queue_terminal_output(origin, format!("TeX diagnostic: {report}"))?;
+        if batch {
+            self.queue_log_diagnostic(origin, format!("TeX diagnostic (log): {report}"))?;
+        } else {
+            self.queue_terminal_output(origin, format!("TeX diagnostic: {report}"))?;
+        }
         self.diagnostic_reports += 1;
         Ok(())
     }
