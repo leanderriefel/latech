@@ -223,13 +223,16 @@ impl TexEngine<'_> {
         Ok(())
     }
 
-    pub(super) fn set_source_language(&mut self, origin: Origin) -> Result<(), CompileError> {
-        if self
-            .boxes
-            .active
-            .last()
-            .is_none_or(|builder| builder.kind != BoxKind::Horizontal)
-        {
+    pub(super) fn set_source_language(&mut self, token: TexToken) -> Result<(), CompileError> {
+        let origin = token.origin;
+        if !matches!(
+            self.semantic_mode(),
+            super::boxes::SemanticMode::Horizontal
+                | super::boxes::SemanticMode::RestrictedHorizontal
+        ) {
+            if let Some(recovery) = self.runtime.active_error_recovery() {
+                return self.report_illegal_mode(token, recovery);
+            }
             return Err(self
                 .source_map
                 .error(origin, "setlanguage requires horizontal TeX mode"));

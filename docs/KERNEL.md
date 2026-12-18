@@ -67,7 +67,7 @@ match; font metrics, line breaking, margins, and other renderer details differ.
 | Fonts | `\font` with design size / `at` / `scaled`, stable font tokens, scoped selectors, `\fontname`, `\fontdimen`, `\hyphenchar`, `\skewchar`, and scoped defaults; native TFM loading and exact TeX fixed-point scaling; `\iffontchar` and `\fontcharwd` / `\fontcharht` / `\fontchardp` / `\fontcharic` inspect source TFM characters |
 | Source math | Scoped family fonts, inline/display groups and hooks, paragraph/display continuation, equation numbers, encoded atoms, styles, mu spacing, scripts, TFM math ligatures/kerns, operators/limits, all six infix fractions, radicals, math accents, scoped left/right/middle fences, variable delimiter chains/recipes, shifted boxed fields, all four executed math-choice bodies and axis-centered internal vertical lists; remaining constructs reject explicitly |
 | Boxes | Scoped `\setbox`, `\newbox`, destructive `\box`, independent-header `\copy`, `\wd`/`\ht`/`\dp` and box conditions; restricted `\hbox`/`\vbox`/`\vtop`, natural / `to` / `spread` packing |
-| Lists | Rules with running dimensions, kerns, finite/infinite glue, shifts, unpacking, `\lastbox`, vertical baseline glue / `\prevdepth`; horizontal spacefactor / sfcode, italic correction, TFM ligatures/kerns and `\noboundary` |
+| Lists | Rules with running dimensions, kerns, finite/infinite glue, shifts, unpacking, `\lastbox`, vertical baseline glue / `\prevdepth`; horizontal spacefactor / sfcode, italic correction, TFM ligatures/kerns and `\noboundary`, with `\special` and `\noboundary` math-list behavior |
 | Box hooks | Scoped `\everyhbox` / `\everyvbox` token registers execute inside the new box's group and retain source/catcode identity |
 | Vertical splitting | `\vsplit` selects glue/kern/penalty breaks, packs to the requested height, prunes the remainder and inserts `\splittopskip`; `\splitmaxdepth` limits the returned depth. `\savingvdiscards` retains discarded material for `\pagediscards` and `\splitdiscards` |
 | Delayed tokens | `\afterassignment` replays one raw token at genuine primitive assignment boundaries; scoped `\aftergroup` replays raw tokens after restoration |
@@ -639,9 +639,9 @@ or relation. A line that breaks at a penalty keeps that node before `\rightskip`
 
 The read-only `\lastnodetype` reports `-1` for an empty list or mode-zero write
 rescanning, `0` for a glyph, `1` for an hbox, `2` for a vbox/vtop, `3` for a rule,
-`5` for a mark, `7` for a ligature, `9` for deferred output, `11` for glue, `12`
-for kerns and `13` for penalties. Unsupported node families still require their
-own execution and IR support.
+`5` for a mark, `7` for a ligature, `9` for whatsits including specials and
+deferred output, `11` for glue, `12` for kerns and `13` for penalties.
+Unsupported node families still require their own execution and IR support.
 During buffered word scanning the logical tail is a character (`0`), so
 last-penalty/kern/skip queries return zero. Completed ligatures become type `7`
 after their word boundary; inspection does not prematurely terminate the word.
@@ -681,6 +681,17 @@ escape character and control-sequence printing rules. Raw byte characters are
 preserved. Each shipped copy captures its own immutable payload, exposed by
 `ShippedPage::specials`; this does not interpret backend instructions. Native
 article PDF compilation explicitly rejects uninterpreted specials.
+
+The same `\special` and `\special shipout` behavior is available inside a source
+math list. The whatsit is a zero-size math passthrough, its operand expansion
+sees node type `9` through `\lastnodetype`, and a deferred shipout payload
+expands with the live meanings at output time. `\noboundary` is a no-op in math
+mode. `\setlanguage` reports TeX's illegal-mode diagnostic and leaves its
+following token unread when the current mode is math, display math, vertical or
+internal vertical; with recovery enabled it continues after the diagnostic.
+Other mode-sensitive math commands retain their existing TeX diagnostics or
+explicit gaps: `\shipout` inside math and remaining page/list operations are not
+yet implemented.
 
 `ShippedPage::display_list` returns bounded positioned `ShippedItem` values for
 glyphs, rules and specials, retaining font identities, ligature components and

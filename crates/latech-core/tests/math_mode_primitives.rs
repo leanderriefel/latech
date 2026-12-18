@@ -1,0 +1,162 @@
+use latech_core::{MemoryFiles, ShippedItem, TexEngine, TexInteractionMode};
+
+fn fonts() -> MemoryFiles {
+    // One 5pt-wide A at 10pt, with enough font dimensions for all math families.
+    let mut tfm: Vec<_> = [36_u16, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 22]
+        .into_iter()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    tfm.extend(
+        [0_u32, 10 << 20, 1 << 24, 0, 1 << 19]
+            .into_iter()
+            .flat_map(u32::to_be_bytes),
+    );
+    tfm.resize(36 * 4, 0);
+    let mut files = MemoryFiles::new();
+    files.insert_binary("single.tfm", tfm).unwrap();
+    files
+}
+
+const SETUP: &str = r"\catcode123=1 \catcode125=2 \catcode35=6 \catcode36=3
+\font\face=single \mathcode65=65
+\textfont0=\face \scriptfont0=\face \scriptscriptfont0=\face
+\textfont1=\face \scriptfont1=\face \scriptscriptfont1=\face
+\textfont2=\face \scriptfont2=\face \scriptscriptfont2=\face
+\textfont3=\face \scriptfont3=\face \scriptscriptfont3=\face";
+
+fn finish(engine: &mut TexEngine<'_>) {
+    while let Some(token) = engine.next().unwrap() {
+        assert!(engine.initialization_output_allowed(token.kind));
+    }
+}
+
+fn messages(warnings: &[latech_core::CompileError]) -> Vec<&str> {
+    warnings
+        .iter()
+        .filter_map(|warning| warning.message.strip_prefix("TeX message: "))
+        .collect()
+}
+
+#[test]
+fn math_specials_are_zero_size_nodes_with_late_expansion() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\def\word{first}
+\setbox0=\hbox{$\vrule width5pt height1pt depth0pt
+  \special{inline}\special shipout{deferred:\word}\special{\number\lastnodetype}$}
+\def\word{second}\shipout\box0\end"
+    );
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "specials.tex", &mut files);
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 0);
+    let page = &engine.shipped_pages()[0];
+    let mut rules = Vec::new();
+    let mut specials = Vec::new();
+    for item in page.display_list().unwrap() {
+        match item {
+            ShippedItem::Rule {
+                x_sp,
+                y_sp,
+                width_sp,
+                height_sp,
+                ..
+            } => rules.push((x_sp, y_sp, width_sp, height_sp)),
+            ShippedItem::Special {
+                payload,
+                x_sp,
+                y_sp,
+                ..
+            } => specials.push((String::from_utf8(payload.to_vec()).unwrap(), x_sp, y_sp)),
+            ShippedItem::MathBoundary { .. } => {}
+            other => panic!("unexpected math shipout item: {other:?}"),
+        }
+    }
+    assert_eq!(rules, [(0, 0, 5 * 65_536, 65_536)]);
+    assert_eq!(
+        specials,
+        [
+            ("inline".into(), 5 * 65_536, 65_536),
+            ("deferred:second".into(), 5 * 65_536, 65_536),
+            ("9".into(), 5 * 65_536, 65_536),
+        ]
+    );
+}
+
+#[test]
+fn noboundary_in_math_is_a_no_op() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\setbox0=\hbox{$AA$}\message{PLAIN=\the\wd0}
+\setbox0=\hbox{$A\noboundary A$}\message{BOUND=\the\wd0}\end"
+    );
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "boundary.tex", &mut files);
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 0);
+    let source_map = engine.take_source_map();
+    assert_eq!(
+        messages(&source_map.warnings),
+        ["PLAIN=10.0pt", "BOUND=10.0pt"]
+    );
+}
+
+#[test]
+fn setlanguage_reports_illegal_mode_without_scanning_its_argument() {
+    let source = format!(
+        "{SETUP}{}",
+        r"\def\Marker{\global\count0=5}
+\setbox0=\hbox{$\setlanguage\Marker$}\message{MATH=\the\count0}
+\setbox0=\hbox{\vbox{\setlanguage\Marker}}\message{VERTICAL=\the\count0}
+\setbox0=\hbox{\setlanguage3\message{HORIZONTAL=\the\language}}
+\end"
+    );
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "language.tex", &mut files);
+    engine
+        .enable_error_recovery(TexInteractionMode::Nonstop)
+        .unwrap();
+    finish(&mut engine);
+    assert_eq!(engine.diagnostic_count(), 2);
+    let source_map = engine.take_source_map();
+    let diagnostics: Vec<_> = source_map
+        .recovered_errors
+        .iter()
+        .map(|error| error.diagnostic.message.as_str())
+        .collect();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("You can't use `\\setlanguage' in math mode.")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message
+                .contains("You can't use `\\setlanguage' in internal vertical mode.")),
+        "{diagnostics:?}"
+    );
+    assert_eq!(
+        messages(&source_map.warnings),
+        ["MATH=5", "VERTICAL=5", "HORIZONTAL=0"]
+    );
+}
+
+#[test]
+fn invalid_setlanguage_still_stops_strict_jobs() {
+    let source = format!("{SETUP}{}", r"\setbox0=\hbox{$\setlanguage1$}\end");
+    let mut files = fonts();
+    let mut engine = TexEngine::initialization_with_provider(&source, "strict.tex", &mut files);
+    let error = loop {
+        match engine.next() {
+            Ok(Some(token)) => {
+                assert!(engine.initialization_output_allowed(token.kind));
+            }
+            Ok(None) => panic!("strict math setlanguage should fail"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error.message, "setlanguage is unavailable in math mode");
+    assert_eq!(error.span.start, source.rfind("\\setlanguage").unwrap());
+}

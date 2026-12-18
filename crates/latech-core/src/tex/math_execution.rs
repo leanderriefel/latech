@@ -576,6 +576,15 @@ impl TexEngine<'_> {
                 self.report_illegal_mode(token, recovery)?;
                 Ok(true)
             }
+            Some(Primitive::Box(BoxCommand::Setlanguage)) => {
+                let recovery = self.runtime.active_error_recovery().ok_or_else(|| {
+                    self.source_map
+                        .error(token.origin, "setlanguage is unavailable in math mode")
+                })?;
+                self.report_illegal_mode(token, recovery)?;
+                Ok(true)
+            }
+            Some(Primitive::Box(BoxCommand::Noboundary)) => Ok(true),
             Some(Primitive::Box(super::boxes::Command::ItalicCorrection)) => {
                 self.append_source_math_passthrough(
                     BoxNode::Kern {
@@ -650,6 +659,10 @@ impl TexEngine<'_> {
                 "this box operation in a TeX math list is not yet implemented",
             )),
             Some(Primitive::Page(command)) if command.assignment() => Ok(false),
+            Some(Primitive::Page(PageCommand::Special)) => {
+                self.execute_special(token.origin)?;
+                Ok(true)
+            }
             Some(Primitive::Page(
                 command @ (PageCommand::Unskip | PageCommand::Unkern | PageCommand::Unpenalty),
             )) => {

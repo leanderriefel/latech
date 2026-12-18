@@ -878,14 +878,24 @@ impl TexEngine<'_> {
         special: super::specials::Special,
     ) -> Result<(), CompileError> {
         let origin = special.origin;
-        self.append_box_node(BoxNode::Special(special), origin)
+        let node = BoxNode::Special(special);
+        if self.in_source_math() {
+            self.append_source_math_passthrough(node, origin)
+        } else {
+            self.append_box_node(node, origin)
+        }
     }
     pub(super) fn seal_special_node(
         &mut self,
         special: super::specials::Special,
     ) -> Result<(), CompileError> {
-        let linked = self.current_alignment_tail().is_some();
-        match self.current_list_tail_mut() {
+        let linked = !self.in_source_math() && self.current_alignment_tail().is_some();
+        let tail = if self.in_source_math() {
+            self.source_math_box_tail_mut()
+        } else {
+            self.current_list_tail_mut()
+        };
+        match tail {
             Some(BoxNode::Special(saved)) if saved.origin == special.origin => {
                 *saved = special;
                 Ok(())
@@ -1588,7 +1598,7 @@ impl TexEngine<'_> {
             Command::Leaders | Command::Cleaders | Command::Xleaders => {
                 self.execute_leaders(command, origin)
             }
-            Command::Setlanguage => self.set_source_language(origin),
+            Command::Setlanguage => self.set_source_language(target),
             Command::Noboundary => unreachable!("boundary handled before word flush"),
             Command::Everyhbox | Command::Everyvbox => self.assign_toks(
                 command.token_parameter().expect("everybox register"),
