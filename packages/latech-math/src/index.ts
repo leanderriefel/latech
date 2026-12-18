@@ -463,6 +463,7 @@ interface NativeExports {
   latech_binary_len(): number;
   latech_reset(): void;
   latech_compile_pdf_font_abi_version?(): number;
+  latech_compile_pdf_source_abi_version?(): number;
 }
 interface FontExports extends NativeExports {
   latech_font_abi_version(): number;
@@ -561,20 +562,35 @@ function stringRecord(value: unknown, label: string, maxEntries = Infinity): Rec
   }
   return Object.fromEntries(entries) as Record<string, string>;
 }
-function binaryRecord(value: unknown): Record<string, number[]> | undefined {
+type BinaryFileEntry = [string, Uint8Array];
+function binaryEntries(value: unknown): BinaryFileEntry[] | undefined {
   if (value === undefined) return undefined;
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("binaryFiles must be an object of Uint8Array values");
   }
-  const entries = Object.entries(value);
+  const entries = Object.entries(value).sort(([left], [right]) => virtualKeyOrder(left, right));
   if (entries.length > 1024) throw new TypeError("binaryFiles exceeds the 1024 file limit");
-  let remaining = 1_048_576;
   for (const [key, item] of entries) {
+    virtualPath(key);
     if (!(item instanceof Uint8Array)) throw new TypeError(`binaryFiles[${JSON.stringify(key)}] must be a Uint8Array`);
+  }
+  return entries as BinaryFileEntry[];
+}
+function binaryRecord(entries: BinaryFileEntry[] | undefined): Record<string, number[]> | undefined {
+  if (entries === undefined) return undefined;
+  let remaining = 1_048_576;
+  for (const [, item] of entries) {
     if (item.byteLength > remaining) throw new ParseError({ code: "inputLimit", message: "Binary files exceed the 1 MiB decoded input limit", notes: [] });
     remaining -= item.byteLength;
   }
-  return Object.fromEntries(entries.map(([key, item]) => [key, Array.from(item as Uint8Array)]));
+  return Object.fromEntries(entries.map(([key, item]) => [key, Array.from(item)]));
+}
+function compilePdfUploadNative(native: NativeExports): SourcePdfExports | undefined {
+  if (typeof native.latech_compile_pdf_source_abi_version !== "function"
+      || native.latech_compile_pdf_source_abi_version() !== 1
+      || !sourcePdfExportedFunctions.every(name => typeof (native as unknown as Record<string, unknown>)[name] === "function")) return undefined;
+  const source = native as SourcePdfExports;
+  return source.latech_source_abi_version() === 1 ? source : undefined;
 }
 function jobClock(value: unknown): JobClock {
   if (value === undefined) {
@@ -756,6 +772,136 @@ function virtualPath(value: string): string {
   if (parts.length === 0) throw new ParseError({ code: "files", message: "input path has no filename", notes: [] });
   return parts.join("/");
 }
+function quotedPath(path: string): string {
+  let result = '"';
+  for (const character of path) {
+    const code = character.codePointAt(0)!;
+    if (character === '"') result += '\\"';
+    else if (character === "\\") result += "\\\\";
+    else if (character === "\t") result += "\\t";
+    else if (character === "\r") result += "\\r";
+    else if (character === "\n") result += "\\n";
+    else if (character === "\0") result += "\\0";
+    else if (code < 0x20 || (code >= 0x7f && code <= 0xa0)) result += `\\u{${code.toString(16)}}`;
+    else result += character;
+  }
+  return result + '"';
+}
+function virtualKeyOrder(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+function registerVirtualInput(supplied: Map<string, boolean>, name: string, canManage: boolean): string {
+  const path = virtualPath(name);
+  if (supplied.has(path)) {
+    throw new ParseError({ code: "files", message: `Duplicate virtual input path ${quotedPath(path)}`, notes: [] });
+  }
+  supplied.set(path, canManage);
+  return path;
+}
+function checkedMainPath(value: unknown, fallback: string): string {
+  if (value !== undefined && typeof value !== "string") throw new TypeError("path must be a string");
+  return virtualPath(value ?? fallback);
+}
+function checkedTokenBudget(value: unknown, limit: number): number | undefined {
+  if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > limit)) {
+    throw new TypeError(`maxTokens must be an integer in 1..${limit}`);
+  }
+  return value as number | undefined;
+}
+function withLtfExtension(path: string): string {
+  const slash = path.lastIndexOf("/");
+  const file = path.slice(slash + 1);
+  if (!file || file === "." || file === "..") return path;
+  let prefix = path;
+  const extensionDot = file.lastIndexOf(".");
+  if (extensionDot > 0) {
+    prefix = path.slice(0, path.length - (file.length - extensionDot - 1));
+  }
+  const prefixSlash = prefix.lastIndexOf("/");
+  const prefixDirectory = prefixSlash < 0 ? "" : prefix.slice(0, prefixSlash + 1);
+  const prefixFile = prefix.slice(prefixSlash + 1);
+  if (!prefixFile || prefixFile === "." || prefixFile === "..") return prefix;
+  const stemDot = prefixFile.lastIndexOf(".");
+  const stem = stemDot > 0 ? prefixFile.slice(0, stemDot) : prefixFile;
+  return `${prefixDirectory}${stem}.ltf`;
+}
+function checkedSearchRoots(value: unknown): string[] | undefined {
+  const roots = sourceStringList(value, "searchRoots", MAX_SOURCE_ROOTS);
+  if (roots === undefined) return undefined;
+  for (const root of roots) {
+    if (root !== "." && root !== "/") virtualPath(root);
+  }
+  return roots;
+}
+function checkedManagedOutputs(value: unknown, supplied: Map<string, boolean>): string[] | undefined {
+  const outputs = sourceStringList(value, "managedOutputs", MAX_SOURCE_FILES);
+  if (outputs === undefined) return undefined;
+  for (const output of outputs) {
+    const path = virtualPath(output);
+    if (supplied.get(path) === false) {
+      throw new ParseError({ code: "files", message: `Managed output ${quotedPath(path)} refers to a protected input`, notes: [] });
+    }
+  }
+  return outputs;
+}
+type SourceProjectMetadata = {
+  path: unknown;
+  source: unknown;
+  files: Record<string, unknown>;
+  binaryFiles: Record<string, unknown>;
+  textPaths: string[];
+  binaryPaths: string[];
+  searchRoots: string[] | undefined;
+  managedOutputs: string[] | undefined;
+  maxTokens: number | undefined;
+  clock: JobClock;
+};
+function sourceProjectMetadata(
+  checked: Record<string, unknown>,
+  formatPath: string,
+  mainPath: string,
+  maxTokens: number | undefined,
+): SourceProjectMetadata {
+  const files = sourceFileRecord(checked.files, "files");
+  const binaryFiles = sourceFileRecord(checked.binaryFiles, "binaryFiles");
+  const textPaths = Object.keys(files).sort(virtualKeyOrder);
+  const binaryPaths = Object.keys(binaryFiles).sort(virtualKeyOrder);
+  if (textPaths.length + binaryPaths.length > MAX_SOURCE_FILES) {
+    throw new ParseError({ code: "inputLimit", message: `Source projects are limited to ${MAX_SOURCE_FILES} virtual input files`, notes: [] });
+  }
+  const clock = jobClock(checked.clock);
+  const supplied = new Map<string, boolean>();
+  registerVirtualInput(supplied, formatPath, false);
+  registerVirtualInput(supplied, mainPath, false);
+  for (const name of textPaths) registerVirtualInput(supplied, name, true);
+  for (const name of binaryPaths) registerVirtualInput(supplied, name, false);
+  const searchRoots = checkedSearchRoots(checked.searchRoots);
+  const managedOutputs = checkedManagedOutputs(checked.managedOutputs, supplied);
+  return {
+    path: checked.path,
+    source: checked.source,
+    files,
+    binaryFiles,
+    textPaths,
+    binaryPaths,
+    searchRoots,
+    managedOutputs,
+    maxTokens,
+    clock,
+  };
+}
+function addSourceProject(project: SourceProjectMetadata, add: ReturnType<typeof sourceUpload>["add"]) {
+  return {
+    path: project.path,
+    source: add(project.source, "source", true),
+    files: Object.fromEntries(project.textPaths.map(name => [name, add(project.files[name], name, true)])),
+    binaryFiles: Object.fromEntries(project.binaryPaths.map(name => [name, add(project.binaryFiles[name], name)])),
+    searchRoots: project.searchRoots,
+    managedOutputs: project.managedOutputs,
+    maxTokens: project.maxTokens,
+    clock: project.clock,
+  };
+}
 function sourceFormatOptions(value: unknown) {
   const compiled = typeof value === "object" && value !== null
     && "inputMode" in value && "tokenCount" in value && "sourceMap" in value;
@@ -763,32 +909,6 @@ function sourceFormatOptions(value: unknown) {
   const path = format.path;
   if (typeof path !== "string") throw new TypeError("format.path must be a string");
   return { path: virtualPath(path), bytes: format.bytes };
-}
-
-function sourceProject(checked: Record<string, unknown>, add: ReturnType<typeof sourceUpload>["add"], tokenLimit: number) {
-  const path = checked.path;
-  if (path !== undefined && typeof path !== "string") throw new TypeError("path must be a string");
-  const maxTokens = checked.maxTokens;
-  if (maxTokens !== undefined && (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > tokenLimit)) {
-    throw new TypeError(`maxTokens must be an integer in 1..${tokenLimit}`);
-  }
-  const files = sourceFileRecord(checked.files, "files");
-  const binaryFiles = sourceFileRecord(checked.binaryFiles, "binaryFiles");
-  const textPaths = Object.keys(files);
-  const binaryPaths = Object.keys(binaryFiles);
-  if (textPaths.length + binaryPaths.length > MAX_SOURCE_FILES) {
-    throw new ParseError({ code: "inputLimit", message: `Source projects are limited to ${MAX_SOURCE_FILES} virtual input files`, notes: [] });
-  }
-  return {
-    path,
-    source: add(checked.source, "source", true),
-    files: Object.fromEntries(textPaths.map(name => [name, add(files[name], name, true)])),
-    binaryFiles: Object.fromEntries(binaryPaths.map(name => [name, add(binaryFiles[name], name)])),
-    searchRoots: sourceStringList(checked.searchRoots, "searchRoots", MAX_SOURCE_ROOTS),
-    managedOutputs: sourceStringList(checked.managedOutputs, "managedOutputs", MAX_SOURCE_FILES),
-    maxTokens,
-    clock: jobClock(checked.clock),
-  };
 }
 
 function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
@@ -799,47 +919,69 @@ function sourceFormatPlan(request: unknown, native: SourcePdfExports) {
   }
   const pdftexCompat = optionalBoolean(checked, "pdftexCompat");
   if (pdftexCompat && inputMode === "unicode") throw new TypeError('pdftexCompat requires "classic-bytes" input');
+  const maxTokens = checkedTokenBudget(checked.maxTokens, MAX_FORMAT_TOKENS);
+  const mainPath = checkedMainPath(checked.path, "init.tex");
   if (outputPath !== undefined && typeof outputPath !== "string") throw new TypeError("outputPath must be a string");
+  const formatPath = virtualPath(outputPath === undefined ? withLtfExtension(mainPath) : outputPath);
+  const project = sourceProjectMetadata(checked, formatPath, mainPath, maxTokens);
   const { add, finish } = sourceUpload({ kind: "job", native });
   return finish({
     operation: "makeSourceFormat",
-    ...sourceProject(checked, add, MAX_FORMAT_TOKENS),
+    ...addSourceProject(project, add),
     inputMode, pdftexCompat, outputPath,
   });
 }
 
+function resourceTargets(value: unknown, label: string): Record<string, string> | undefined {
+  const bindings = stringRecord(value, label, MAX_SOURCE_FILES);
+  if (bindings === undefined) return undefined;
+  for (const key of Object.keys(bindings).sort(virtualKeyOrder)) virtualPath(bindings[key]!);
+  return bindings;
+}
 function sourcePaintOptions(checked: Record<string, unknown>) {
+  const paper = sourcePaper(checked.paper);
+  const fontMap = resourceTargets(checked.fontMap, "fontMap");
+  const encodings = resourceTargets(checked.encodings, "encodings");
+  const unicodeMap = resourceTargets(checked.unicodeMap, "unicodeMap");
+  const psHeaders = resourceTargets(checked.psHeaders, "psHeaders");
+  const eps = resourceTargets(checked.eps, "eps");
   const backend = checked.backend;
   if (backend !== undefined && backend !== "native" && backend !== "dvips") throw new TypeError('backend must be "native" or "dvips"');
-  return {
-    fontMap: stringRecord(checked.fontMap, "fontMap", MAX_SOURCE_FILES),
-    encodings: stringRecord(checked.encodings, "encodings", MAX_SOURCE_FILES),
-    unicodeMap: stringRecord(checked.unicodeMap, "unicodeMap", MAX_SOURCE_FILES),
-    backend,
-    psHeaders: stringRecord(checked.psHeaders, "psHeaders", MAX_SOURCE_FILES),
-    eps: stringRecord(checked.eps, "eps", MAX_SOURCE_FILES),
-    paper: sourcePaper(checked.paper),
-  };
+  if (backend !== "dvips") {
+    for (const name of ["psHeaders", "eps"]) {
+      if (checked[name] !== undefined) {
+        throw new ParseError({ code: "options", message: `${name} requires the dvips backend`, notes: [] });
+      }
+    }
+  }
+  return { fontMap, encodings, unicodeMap, backend, psHeaders, eps, paper };
 }
 type SourceOperation = "compileSourcePdf" | "compileSourceDvi";
-interface RetainedFormat { id: number; jobBytes: number }
+interface RetainedFormat { id: number; jobBytes: number; path: string }
 function sourceJobPlan(operation: SourceOperation, request: unknown, native: SourcePdfExports, retained?: RetainedFormat) {
   const fields = operation === "compileSourceDvi" ? sourceJobFields : sourcePdfJobFields;
   const checked = objectOptions(request, retained ? fields : [...fields, "format"]);
+  const mainPath = checkedMainPath(checked.path, "main.tex");
   const format = retained?.id ?? sourceFormatOptions(checked.format);
+  const formatPath = typeof format === "number" ? retained!.path : format.path;
   const maxPasses = checked.maxPasses;
   if (maxPasses !== undefined && (typeof maxPasses !== "number" || !Number.isInteger(maxPasses) || maxPasses < 2 || maxPasses > 16)) {
     throw new TypeError("maxPasses must be an integer in 2..16");
   }
+  const maxTokens = checkedTokenBudget(checked.maxTokens, MAX_SOURCE_TOKENS);
+  const paint = operation === "compileSourcePdf" ? sourcePaintOptions(checked) : undefined;
+  const project = sourceProjectMetadata(checked, formatPath, mainPath, maxTokens);
+  const rerun = optionalBoolean(checked, "rerun");
+  const bibtex = optionalBoolean(checked, "bibtex");
   const { add, finish } = sourceUpload({kind: "job", native, retainedBytes: retained?.jobBytes ?? 0});
   return finish({
     operation,
     format: typeof format === "number" ? format : { path: format.path, ...add(format.bytes, "format.bytes") },
-    ...sourceProject(checked, add, MAX_SOURCE_TOKENS),
-    ...(operation === "compileSourcePdf" ? sourcePaintOptions(checked) : {}),
-    rerun: optionalBoolean(checked, "rerun"),
+    ...addSourceProject(project, add),
+    ...(paint ?? {}),
+    rerun,
     maxPasses,
-    bibtex: optionalBoolean(checked, "bibtex"),
+    bibtex,
   });
 }
 function mathOptions(options: Record<string, unknown>): MathOptions {
@@ -909,6 +1051,7 @@ export class LatechMath {
   get supportsSourceDvi(): boolean { return this.sourceDviNative !== undefined; }
   get supportsSourceFormatCapture(): boolean { return this.sourceCaptureNative !== undefined; }
   get supportsSourceFormatHandles(): boolean { return this.sourceFormatNative !== undefined; }
+  get supportsCompilePdfSourceUpload(): boolean { return compilePdfUploadNative(this.native) !== undefined; }
 
   private bytes(pointer: number, length: number, limit: number): Uint8Array {
     const buffer = this.native.memory.buffer;
@@ -1120,6 +1263,14 @@ export class LatechMath {
     if (typeof source !== "string") throw new TypeError("source must be a string");
     const checked = objectOptions(options, ["path", "files", "binaryFiles", "clock", "includeLayout", "font"]);
     if (checked.path !== undefined && typeof checked.path !== "string") throw new TypeError("path must be a string");
+    if (checked.path !== undefined) virtualPath(checked.path);
+    const files = stringRecord(checked.files, "files");
+    if (files !== undefined) {
+      for (const name of Object.keys(files).sort(virtualKeyOrder)) virtualPath(name);
+    }
+    const binaryFiles = binaryEntries(checked.binaryFiles);
+    const clock = jobClock(checked.clock);
+    const includeLayout = optionalBoolean(checked, "includeLayout");
     const font = this.fontId(checked.font);
     if (font !== undefined && (
       typeof this.native.latech_compile_pdf_font_abi_version !== "function" ||
@@ -1127,14 +1278,23 @@ export class LatechMath {
     )) {
       throw new Error("This Latech WASM module does not support supplied fonts for PDF compilation");
     }
-    const { result, binary } = this.request<Omit<CompiledPdf, "pdf">>({
+    const uploadNative = compilePdfUploadNative(this.native);
+    if (uploadNative !== undefined && binaryFiles !== undefined && binaryFiles.length > 0) {
+      const { add, finish } = sourceUpload({ kind: "job", native: uploadNative });
+      const ranges = Object.fromEntries(binaryFiles.map(([name, bytes]) => [name, add(bytes, name)]));
+      const { manifest, input } = finish({
+        operation: "compilePdf", source, path: checked.path, files, binaryFiles: ranges,
+        clock, includeLayout, font,
+      });
+      const { result, binary: pdf } = this.run(() => this.executeRequest<Omit<CompiledPdf, "pdf">>(manifest, input));
+      return { ...result, pdf };
+    }
+    const { result, binary: pdf } = this.request<Omit<CompiledPdf, "pdf">>({
       operation: "compilePdf", source, path: checked.path,
-      files: stringRecord(checked.files, "files"), binaryFiles: binaryRecord(checked.binaryFiles),
-      clock: jobClock(checked.clock),
-      includeLayout: optionalBoolean(checked, "includeLayout"),
-      font,
+      files, binaryFiles: binaryRecord(binaryFiles),
+      clock, includeLayout, font,
     });
-    return { ...result, pdf: binary };
+    return { ...result, pdf };
   }
 
   /** Run initialization through \dump and copy the resulting .ltf snapshot. */
@@ -1203,7 +1363,7 @@ export class LatechMath {
     const engine = this;
     function retained() {
       if (released) throw new ParseError({ code: "formatHandle", message: "This source format has been released", notes: [] });
-      return { id, jobBytes };
+      return { id, jobBytes, path };
     }
     return Object.freeze({
       path, byteLength,

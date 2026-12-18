@@ -33,6 +33,14 @@ async function failure(action) {
   throw new Error("expected the operation to fail");
 }
 
+async function expectParseError(action, code, message) {
+  const error = await failure(action);
+  assert.equal(error instanceof ParseError, true, `expected ParseError, got ${error?.constructor?.name}: ${error?.message}`);
+  assert.equal(error.code, code);
+  if (message !== undefined) assert.equal(error.message, message);
+  return error;
+}
+
 await check("wasm-loading-modes", async () => {
   const bytes = new Uint8Array(await readFile(wasmPath));
   const padded = new Uint8Array(bytes.byteLength + 16);
@@ -160,6 +168,245 @@ await check("invalid-format-path-errors", async () => {
       assert.equal(inline.message, message);
     }
     return { cases: cases.length };
+  } finally {
+    engine.dispose();
+  }
+});
+
+await check("source-project-early-path-validation", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const snapshot = engine.makeSourceFormat({ source: MINIMAL_INIT });
+    let cases = 0;
+    const filesError = async (action, message) => {
+      await expectParseError(action, "files", message);
+      cases++;
+    };
+    const badPaths = [
+      ["", "input path must be nonempty and contain no NUL"],
+      [".", "input path has no filename"],
+      ["/", "input path has no filename"],
+      ["../x.tex", "input path escapes the virtual project root"],
+      ["a/../../x.tex", "input path escapes the virtual project root"],
+      ["a\0b.tex", "input path must be nonempty and contain no NUL"],
+    ];
+    for (const [path, message] of badPaths) {
+      await filesError(() => engine.compileSourcePdf({ format: snapshot, source: SHIPOUT, path }), message);
+      await filesError(() => engine.compileSourceDvi({ format: snapshot, source: SHIPOUT, path }), message);
+      await filesError(() => engine.makeSourceFormat({ source: MINIMAL_INIT, path }), message);
+    }
+    // Main path, source encoding and metadata failures precede upload work and match native ordering.
+    await filesError(() => engine.compileSourcePdf({
+      format: { path: "../f.ltf", bytes: snapshot.bytes }, source: SHIPOUT, path: ".",
+    }), "input path has no filename");
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, path: "../m.tex", maxTokens: 0,
+    }), "input path escapes the virtual project root");
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: "bad\ud800", path: "../m.tex",
+    }), "input path escapes the virtual project root");
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: ".", outputPath: "../out.ltf",
+    }), "input path has no filename");
+    for (const [key, message] of [
+      ["", "input path must be nonempty and contain no NUL"],
+      ["/", "input path has no filename"],
+      ["../x.tex", "input path escapes the virtual project root"],
+      ["a\0b.tex", "input path must be nonempty and contain no NUL"],
+    ]) {
+      await filesError(() => engine.compileSourcePdf({ format: snapshot, source: SHIPOUT, files: { [key]: "x" } }), message);
+      await filesError(() => engine.compileSourcePdf({
+        format: snapshot, source: SHIPOUT, binaryFiles: { [key]: new Uint8Array(1) },
+      }), message);
+      await filesError(() => engine.makeSourceFormat({ source: MINIMAL_INIT, files: { [key]: "x" } }), message);
+    }
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, files: { "a/../b.tex": "1", "b.tex": "2" },
+    }), 'Duplicate virtual input path "b.tex"');
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, files: { "./main.tex": "x" },
+    }), 'Duplicate virtual input path "main.tex"');
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, binaryFiles: { "./main.tex": new Uint8Array(1) },
+    }), 'Duplicate virtual input path "main.tex"');
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT,
+      files: { "a/../x.tex": "1" }, binaryFiles: { "x.tex": new Uint8Array(1) },
+    }), 'Duplicate virtual input path "x.tex"');
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "x.tex", outputPath: "./x.tex",
+    }), 'Duplicate virtual input path "x.tex"');
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "x.tex", files: { "x.ltf": "x" },
+    }), 'Duplicate virtual input path "x.ltf"');
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "x.tex", outputPath: "y.ltf", files: { "./y.ltf": "x" },
+    }), 'Duplicate virtual input path "y.ltf"');
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, files: { "../x.tex": "bad\ud800" },
+    }), "input path escapes the virtual project root");
+    await filesError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, binaryFiles: { "../x.tfm": "not bytes" },
+    }), "input path escapes the virtual project root");
+    for (const [roots, message] of [
+      [[""], "input path must be nonempty and contain no NUL"],
+      [["./"], "input path has no filename"],
+      [["../root"], "input path escapes the virtual project root"],
+      [["a/.."], "input path has no filename"],
+      [["a\0b"], "input path must be nonempty and contain no NUL"],
+    ]) {
+      await filesError(() => engine.compileSourcePdf({ format: snapshot, source: SHIPOUT, searchRoots: roots }), message);
+      await filesError(() => engine.makeSourceFormat({ source: MINIMAL_INIT, searchRoots: roots }), message);
+    }
+    assert.equal(engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, searchRoots: [".", "/", "dir/", "dir\\sub"],
+    }).pageCount, 1);
+    for (const [outputs, message] of [
+      [[""], "input path must be nonempty and contain no NUL"],
+      [["../out.aux"], "input path escapes the virtual project root"],
+      [["a/.."], "input path has no filename"],
+      [["./main.tex"], 'Managed output "main.tex" refers to a protected input'],
+      [["./k.ltf"], 'Managed output "k.ltf" refers to a protected input'],
+      [["font.tfm"], 'Managed output "font.tfm" refers to a protected input'],
+    ]) {
+      await filesError(() => engine.compileSourcePdf({
+        format: { path: "./k.ltf", bytes: snapshot.bytes }, source: SHIPOUT,
+        files: { "notes.tex": "hi" }, binaryFiles: { "font.tfm": new Uint8Array(1) }, managedOutputs: outputs,
+      }), message);
+    }
+    const handle = engine.loadSourceFormat({ path: "./retained.ltf", bytes: snapshot.bytes });
+    try {
+      await filesError(() => handle.compileSourcePdf({
+        source: SHIPOUT, managedOutputs: ["./retained.ltf"],
+      }), 'Managed output "retained.ltf" refers to a protected input');
+    } finally {
+      handle.dispose();
+    }
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "x.tex", managedOutputs: ["./x.tex"],
+    }), 'Managed output "x.tex" refers to a protected input');
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "x.tex", managedOutputs: ["./x.ltf"],
+    }), 'Managed output "x.ltf" refers to a protected input');
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "x.tex", outputPath: "y.ltf", managedOutputs: ["./y.ltf"],
+    }), 'Managed output "y.ltf" refers to a protected input');
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "x.tex", outputPath: "y.ltf",
+      binaryFiles: { "f.tfm": new Uint8Array(1) }, managedOutputs: ["f.tfm"],
+    }), 'Managed output "f.tfm" refers to a protected input');
+    assert.equal(engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, files: { "notes.tex": "hi" }, managedOutputs: ["notes.tex"],
+    }).pageCount, 1);
+    assert.equal(engine.makeSourceFormat({
+      source: MINIMAL_INIT, files: { "notes.tex": "hi" }, managedOutputs: ["notes.tex"],
+    }).inputMode, "unicode");
+    for (const [outputPath, message] of [
+      ["", "input path must be nonempty and contain no NUL"],
+      ["/", "input path has no filename"],
+      ["../out.ltf", "input path escapes the virtual project root"],
+      ["a\0b.ltf", "input path must be nonempty and contain no NUL"],
+    ]) {
+      await filesError(() => engine.makeSourceFormat({ source: MINIMAL_INIT, outputPath }), message);
+    }
+    await filesError(() => engine.makeSourceFormat({
+      source: MINIMAL_INIT, path: "a/..hidden",
+    }), "input path has no filename");
+    for (const [path, expected] of [
+      ["dir/foo.tex", "dir/foo.ltf"],
+      ["foo.", "foo.ltf"],
+      [".hidden", ".hidden.ltf"],
+      ["a/b.tar.gz", "a/b.tar.ltf"],
+    ]) {
+      assert.equal(engine.makeSourceFormat({ source: MINIMAL_INIT, path }).path, expected);
+      cases++;
+    }
+    for (const field of ["fontMap", "encodings", "unicodeMap", "psHeaders", "eps"]) {
+      const backend = field === "psHeaders" || field === "eps" ? { backend: "dvips" } : {};
+      for (const [target, message] of [
+        ["", "input path must be nonempty and contain no NUL"],
+        ["../x.resource", "input path escapes the virtual project root"],
+        ["a/..", "input path has no filename"],
+        ["a\0b.resource", "input path must be nonempty and contain no NUL"],
+      ]) {
+        await filesError(() => engine.compileSourcePdf({
+          format: snapshot, source: SHIPOUT, ...backend, [field]: { binding: target },
+        }), message);
+      }
+    }
+    await expectParseError(() => engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, psHeaders: { "tex.pro": "missing" },
+    }), "options", "psHeaders requires the dvips backend");
+    cases++;
+    assert.equal(engine.compileSourcePdf({
+      format: snapshot, source: SHIPOUT, fontMap: { binding: "dir\\sub\\x.pfb" },
+    }).pageCount, 1);
+    return { cases };
+  } finally {
+    engine.dispose();
+  }
+});
+
+await check("compile-pdf-paths-and-binary-upload", async () => {
+  const engine = await createLatechMath(wasmPath);
+  try {
+    const source = String.raw`\documentclass{article}\begin{document}Binary upload.\end{document}`;
+    for (const [path, message] of [
+      ["", "input path must be nonempty and contain no NUL"],
+      [".", "input path has no filename"],
+      ["../x.tex", "input path escapes the virtual project root"],
+    ]) {
+      await expectParseError(() => engine.compilePdf(source, { path }), "files", message);
+    }
+    await expectParseError(() => engine.compilePdf(source, {
+      path: ".", files: { "../x.tex": "x" },
+    }), "files", "input path has no filename");
+    await expectParseError(() => engine.compilePdf(source, {
+      files: { "../x.tex": "x" },
+    }), "files", "input path escapes the virtual project root");
+    await expectParseError(() => engine.compilePdf(source, {
+      binaryFiles: { "../x.tfm": new Uint8Array(1) },
+    }), "files", "input path escapes the virtual project root");
+    const normalized = engine.compilePdf(source, { path: "dir\\sub\\.\\x.tex" });
+    assert.equal(normalized.sourceMap.sources[0]?.path, "dir/sub/x.tex");
+    const duplicate = engine.compilePdf(source, {
+      files: { "a/../b.tex": "\\section{A}", "b.tex": "\\section{B}" },
+    });
+    assert.equal(duplicate.pageCount, 1);
+    const tfm = new Uint8Array(36 * 4);
+    const view = new DataView(tfm.buffer);
+    for (const [index, value] of [36, 2, 65, 65, 2, 1, 1, 1, 0, 0, 0, 22].entries()) {
+      view.setUint16(index * 2, value, false);
+    }
+    for (const [index, value] of [0, 10 << 20, 1 << 24, 0, 1 << 19].entries()) {
+      view.setUint32(24 + index * 4, value, false);
+    }
+    const fontSource = String.raw`\documentclass{article}
+\begin{document}
+\font\face=single at 10pt
+{\face A}
+\end{document}`;
+    const fontError = await expectParseError(() => engine.compilePdf(fontSource, {
+      binaryFiles: { "dir/../single.tfm": tfm },
+    }), "compile");
+    const loaded = fontError.sourceMap?.binarySources.find(source => source.path === "single.tfm");
+    assert.equal(loaded?.byteLength, tfm.byteLength);
+    assert.equal(loaded?.loadedFrom.path, "main.tex");
+    const large = new Uint8Array(1024 * 1024 + 1);
+    if (engine.supportsCompilePdfSourceUpload) {
+      const document = engine.compilePdf(source, { binaryFiles: { "large.tfm": large } });
+      assert.equal(document.pageCount, 1);
+      assert.equal(Buffer.from(document.pdf.subarray(0, 5)).toString(), "%PDF-");
+    } else {
+      await expectParseError(() => engine.compilePdf(source, {
+        binaryFiles: { "large.tfm": large },
+      }), "inputLimit", "Binary files exceed the 1 MiB decoded input limit");
+    }
+    return {
+      upload: engine.supportsCompilePdfSourceUpload,
+      largeInput: engine.supportsCompilePdfSourceUpload ? "accepted" : "rejected",
+      fontMetricBytes: tfm.byteLength,
+    };
   } finally {
     engine.dispose();
   }

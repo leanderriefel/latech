@@ -102,7 +102,11 @@ and the PDF resources. Reopening it skips initialization. Select the original fi
 Use either `initialization` or `format` in a version 1 manifest.
 `initialization.source` names a file relative to the bundle. Its contents must run
 through `\dump`. The virtual input `path` defaults to that filename. The virtual
-`outputPath` defaults to `kernel.ltf`. Use relative paths for both.
+`outputPath` defaults to `kernel.ltf`. Use relative paths for both. The
+TypeScript bridge validates both paths, virtual file keys, search roots, and
+managed outputs before uploading job bytes; escaping or invalid paths and
+protected managed outputs fail with the native `files` error before a native
+request starts.
 List initialization dependencies under `initialization.files` and
 `initialization.binaryFiles`. Each maps virtual paths to bundle files, preserving
 the original bytes. The top-level mappings supply PDF jobs separately.
@@ -231,7 +235,13 @@ format once and reuses it across compile requests. Each request starts a fresh
 TeX job with the current project files and output grants. A retained handle
 reports the canonical virtual format path, with forward slashes and `.`/`..`
 segments resolved; the TypeScript package rejects invalid or root-escaping
-format paths before uploading snapshot bytes. Replacing the bundle
+format paths before uploading snapshot bytes. Source-format jobs apply the same
+pre-upload validation to the main path, virtual file keys and canonical
+duplicates, search roots, managed output grants, and resource-map targets.
+When the module exports `latech_compile_pdf_source_abi_version() === 1`,
+`compilePdf` also sends nonempty `binaryFiles` through the 64 MiB source upload
+buffer instead of the 1 MiB JSON byte arrays; older modules keep the JSON
+fallback. Replacing the bundle
 releases the previous handle. A format that fails to load produces a diagnostic
 and leaves the PDF panel empty for the new bundle.
 

@@ -572,6 +572,13 @@ pub extern "C" fn latech_compile_pdf_font_abi_version() -> u32 {
     1
 }
 
+/// Upload binary compilePdf inputs outside the JSON request.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn latech_compile_pdf_source_abi_version() -> u32 {
+    1
+}
+
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn latech_max_font_bytes() -> u32 {
@@ -803,10 +810,10 @@ fn dispatch(
         })?;
         return source_pdf::compile(object, bytes, state.source_format.as_ref(), target);
     }
-    if source_input.is_some() {
+    if source_input.is_some() && operation != "compilePdf" {
         return Err(failure(
             "protocol",
-            "Source input requires a source job or format request",
+            "Source input requires a source job, compilePdf or format request",
         ));
     }
     let source = object
@@ -917,7 +924,7 @@ fn dispatch(
                     "font",
                 ],
             )?;
-            compile_request(source, object, fonts, compact)
+            compile_request(source, object, fonts, compact, source_input)
         }
         "analyze" => {
             known_fields(object, &["operation", "source", "includeTokens", "lint"])?;
@@ -1819,6 +1826,7 @@ fn compile_request(
     options: &Object,
     fonts: &[StoredFont],
     compact: Option<&mut CompactResponse>,
+    binary_upload: Option<&[u8]>,
 ) -> Result<(Value, Vec<u8>), BridgeError> {
     let include_layout = bool_field(options, "includeLayout", false)?;
     let path = MemoryFiles::normalize_path(match options.get("path") {
@@ -1850,48 +1858,66 @@ fn compile_request(
         }
     }
     if let Some(file_values) = options.get("binaryFiles") {
-        let file_values = file_values
-            .as_object()
-            .ok_or_else(|| failure("options", "binaryFiles must be an object of byte arrays"))?;
+        let file_values = if binary_upload.is_some() {
+            file_values
+                .as_object()
+                .ok_or_else(|| failure("options", "binaryFiles must be an object of byte ranges"))?
+        } else {
+            file_values
+                .as_object()
+                .ok_or_else(|| failure("options", "binaryFiles must be an object of byte arrays"))?
+        };
         if file_values.len() > MAX_FILES - file_count {
             return Err(failure(
                 "options",
                 "files and binaryFiles exceed the combined 1024 file limit",
             ));
         }
-        let mut remaining = MAX_INPUT;
-        for (name, value) in file_values.iter() {
-            let values = value.as_array().ok_or_else(|| {
-                failure(
-                    "options",
-                    format!("Binary file {name:?} must be a byte array"),
-                )
-            })?;
-            if values.len() > remaining {
-                return Err(failure(
-                    "inputLimit",
-                    "Binary files exceed the 1 MiB decoded input limit",
-                ));
+        if let Some(bytes) = binary_upload {
+            let mut input = source_pdf::Upload::job(bytes);
+            for (name, value) in file_values.iter() {
+                let data = input.file(value, name)?;
+                files
+                    .insert_binary(name, data)
+                    .map_err(|error| failure("files", error))?;
             }
-            remaining -= values.len();
-            let mut data = Vec::new();
-            data.try_reserve_exact(values.len())
-                .map_err(|_| allocation_error())?;
-            for value in values {
-                let byte = value
-                    .as_u64()
-                    .and_then(|value| u8::try_from(value).ok())
-                    .ok_or_else(|| {
-                        failure(
-                            "options",
-                            format!("Binary file {name:?} must contain integer bytes in 0..255"),
-                        )
-                    })?;
-                data.push(byte);
+        } else {
+            let mut remaining = MAX_INPUT;
+            for (name, value) in file_values.iter() {
+                let values = value.as_array().ok_or_else(|| {
+                    failure(
+                        "options",
+                        format!("Binary file {name:?} must be a byte array"),
+                    )
+                })?;
+                if values.len() > remaining {
+                    return Err(failure(
+                        "inputLimit",
+                        "Binary files exceed the 1 MiB decoded input limit",
+                    ));
+                }
+                remaining -= values.len();
+                let mut data = Vec::new();
+                data.try_reserve_exact(values.len())
+                    .map_err(|_| allocation_error())?;
+                for value in values {
+                    let byte = value
+                        .as_u64()
+                        .and_then(|value| u8::try_from(value).ok())
+                        .ok_or_else(|| {
+                            failure(
+                                "options",
+                                format!(
+                                    "Binary file {name:?} must contain integer bytes in 0..255"
+                                ),
+                            )
+                        })?;
+                    data.push(byte);
+                }
+                files
+                    .insert_binary(name, data)
+                    .map_err(|error| failure("files", error))?;
             }
-            files
-                .insert_binary(name, data)
-                .map_err(|error| failure("files", error))?;
         }
     }
     files
@@ -2498,7 +2524,7 @@ mod tests {
         let source = r"\documentclass{article}\begin{document}\def\sample{abc}\sample\sample\sample\end{document}";
         let options = fields([("path", string("é-\"main\".tex").unwrap())]).unwrap();
         let compile = |compact: Option<&mut CompactResponse>| {
-            compile_request(source, &options, &[], compact)
+            compile_request(source, &options, &[], compact, None)
                 .ok()
                 .unwrap()
                 .0

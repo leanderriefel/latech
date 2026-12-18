@@ -63,7 +63,7 @@ duplicate labels as errors and hides unresolved references. Each
 [raw-source rule](https://github.com/leanderriefel/latech/blob/main/docs/EDITOR.md#configure-raw-source-warnings) accepts
 `off`, `warning` (default), or `error`. Syntax errors stay visible.
 
-PDF bytes are returned as an independent `Uint8Array` copy. With `includeLayout`, positioned runs include `xScale` and `yScale` so clients can reproduce stretched glyph geometry. A run's optional `glyphId` selects a physical glyph in the supplied font, while its range identifies the original text. Positioned runs and rules with explicit paint include a three-byte RGB color. When a line's `positioned` flag is true, its explicit runs/rules are authoritative even when its run array is empty; invisible phantom content must not fall back to drawing the plain text. Virtual main-file paths and dependency paths normalize separators and `.`/`..` segments to a common identity; paths escaping the project root fail. Virtual files are explicitly supplied; the WASM module cannot read files, make network requests, execute shell commands, or load installed TeX packages. `analyze` returns the recoverable raw-source syntax tree, symbols, lint diagnostics, and the native `mathCommands` registry under ordinary LaTeX category assumptions. Its `mathCommands` array exposes the native command registry without leading backslashes for completion tooling; glyph coverage still depends on the bundled font. It does not replace TeX's category-aware execution tokenizer or promise semantic compiler diagnostics; `compilePdf` runs that compiler separately.
+PDF bytes are returned as an independent `Uint8Array` copy. With `includeLayout`, positioned runs include `xScale` and `yScale` so clients can reproduce stretched glyph geometry. A run's optional `glyphId` selects a physical glyph in the supplied font, while its range identifies the original text. Positioned runs and rules with explicit paint include a three-byte RGB color. When a line's `positioned` flag is true, its explicit runs/rules are authoritative even when its run array is empty; invisible phantom content must not fall back to drawing the plain text. Virtual main-file paths and dependency paths normalize separators and `.`/`..` segments to a common identity; paths escaping the project root fail. Source-format jobs and format capture validate the main path, capture output path, virtual file keys (including canonical duplicates), search roots, managed output grants, and PDF resource-map targets in the TypeScript bridge before uploading job bytes, using the native `ParseError` code `files` and messages. Managed outputs that name the format, main input, or a binary input fail before upload as protected inputs. Virtual files are explicitly supplied; the WASM module cannot read files, make network requests, execute shell commands, or load installed TeX packages. `analyze` returns the recoverable raw-source syntax tree, symbols, lint diagnostics, and the native `mathCommands` registry under ordinary LaTeX category assumptions. Its `mathCommands` array exposes the native command registry without leading backslashes for completion tooling; glyph coverage still depends on the bundled font. It does not replace TeX's category-aware execution tokenizer or promise semantic compiler diagnostics; `compilePdf` runs that compiler separately.
 
 All spans use half-open UTF-8 byte offsets. Editor ranges use zero-based UTF-16 positions. Project source maps include file paths, global byte ranges, and `includedFrom` origins; origins also provide a file-local span. Math macro definitions are prepended to the expression using native `\def`; SVG `data-source-*` attributes and expansion traces refer to that effective source. `sourceMap.inputOffset` is the preamble's UTF-8 byte length, and `macroDefinitions` describes its ranges. Subtract `inputOffset` for spans within the supplied expression. `ParseError.inputSpan` performs that conversion for a math error. Macro definitions are local to each request and do not mutate the options object.
 
@@ -77,10 +77,13 @@ Supply binary font inputs through `binaryFiles`, whose values are `Uint8Array`
 objects. TeX font filenames resolve relative to the requesting source file;
 extensionless names request `.tfm`. Loaded inputs appear in
 `sourceMap.binarySources` with their byte lengths and requesting command origins.
-Text and binary files share a 1,024-file limit, and binary byte arrays are encoded
-into the existing 1 MiB JSON request limit. TFM data supplies font metrics and
-ligature/kern programs; it does not supply glyph outlines or enable painting a
-font whose visual face is unavailable.
+Text and binary files share a 1,024-file limit. When the WASM module exports
+`latech_compile_pdf_source_abi_version() === 1`, nonempty `binaryFiles` use the
+64 MiB source upload buffer instead of JSON number arrays;
+`engine.supportsCompilePdfSourceUpload` reports that capability. Older WASM
+modules keep the JSON fallback with its 1 MiB binary input limit. TFM data
+supplies font metrics and ligature/kern programs; it does not supply glyph
+outlines or enable painting a font whose visual face is unavailable.
 `sourceMap.sources[].role` is `executed`, `stream`, or `generated`. Generated
 sources execute closed staged output and retain distinct immutable snapshots
 when the same destination is rewritten. Stream snapshots are read data.
@@ -222,7 +225,8 @@ try {
 
 `SourceFormatRequest` requires `source`. The virtual input `path` defaults to
 `init.tex`. The optional `outputPath` defaults to the input path with a `.ltf`
-extension. Supply dependencies through `files`, `binaryFiles`, and `searchRoots`.
+extension. Both paths and every virtual input key normalize and validate before
+upload. Supply dependencies through `files`, `binaryFiles`, and `searchRoots`.
 Initialization shares the source PDF job's `clock` and `managedOutputs` options.
 The upload allows 64 MiB total, up to 1,024 virtual files in addition to
 the main input, and up to 64 search roots. Set `maxTokens` to an integer
@@ -310,8 +314,11 @@ directly, including non-UTF-8 bytes in the main file and included sources.
 `format.bytes` and `binaryFiles` values are `Uint8Array` views. TeX searches
 relative to the requesting file and then through up to 64 ordered `searchRoots`.
 The targets in `fontMap`, `encodings`, `unicodeMap`, `psHeaders`, and `eps`
-name exact resources relative to the virtual project root. For Type 1 fonts,
-supply a PFB binding and an encoding file where the slots require one.
+name exact resources relative to the virtual project root. Invalid or
+root-escaping targets, file keys, search roots, and managed outputs fail with
+`ParseError` code `files` before the job upload starts, matching the native
+driver's normalization messages and duplicate/protected-input checks. For
+Type 1 fonts, supply a PFB binding and an encoding file where the slots require one.
 
 The native PDF backend also accepts [PK bitmap fonts](https://github.com/leanderriefel/latech/blob/main/docs/SOURCE-PDF.md#pk-bitmap-fonts).
 For example, include `lhr10.tfm` and `lhr10.600pk` in `binaryFiles`.
@@ -355,8 +362,9 @@ paints the same original bytes. Supply `special.pro` in `psHeaders`. Direct
 
 Source PDF and DVI jobs share the 1 MiB JSON control and 32 MiB result limits with
 the other APIs. Inline jobs and retained formats up to 64 MiB share a 64 MiB
-budget for the format, source and resources. The project can supply up to
-1,024 virtual files in addition to the main input and format.
+budget for the format, source and resources. `compilePdf` binary uploads use
+the same 64 MiB job budget on modules with the compile-PDF source upload ABI.
+The project can supply up to 1,024 virtual files in addition to the main input and format.
 
 Call `loadSourceFormat({ path, bytes })` to reuse a decoded format. It also
 accepts a `CompiledSourceFormat` directly. The handle reports the canonical
@@ -431,6 +439,13 @@ to the source ABI. Use the same job upload with operation `makeSourceFormat`
 and omit `format`. The JSON result contains `path`, `inputMode`, `tokenCount`,
 and `sourceMap`. Copy the snapshot from `latech_binary_ptr()` using
 `latech_binary_len()` before the next request.
+
+For `compilePdf` binary inputs, check
+`latech_compile_pdf_source_abi_version() === 1` in addition to the source ABI.
+Use the same job upload with operation `compilePdf`, keep `source` as a JSON
+string, and describe each `binaryFiles` value as `{offset, byteLength}` within
+the upload. The upload size shares `latech_max_source_input_len()`. Older
+modules omit this export and accept only JSON byte arrays up to 1 MiB.
 
 For large retained formats, detect
 `latech_source_format_upload_abi_version() === 1` and get the format byte limit

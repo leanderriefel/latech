@@ -159,12 +159,19 @@ pub extern "C" fn latech_source_input_byte(index: u32, byte: u32) -> u32 {
     })
 }
 
-struct Upload<'a> {
+pub(super) struct Upload<'a> {
     bytes: &'a [u8],
     remaining: usize,
 }
 
 impl<'a> Upload<'a> {
+    pub(super) fn job(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            remaining: MAX_SOURCE_INPUT,
+        }
+    }
+
     fn range(&mut self, descriptor: &Object, name: &str) -> Result<&'a [u8], BridgeError> {
         let field = |key| {
             descriptor
@@ -195,7 +202,7 @@ impl<'a> Upload<'a> {
         Ok(bytes)
     }
 
-    fn file(&mut self, value: &Value, name: &str) -> Result<&'a [u8], BridgeError> {
+    pub(super) fn file(&mut self, value: &Value, name: &str) -> Result<&'a [u8], BridgeError> {
         let descriptor = value.as_object().ok_or_else(|| {
             failure(
                 "options",
